@@ -5,7 +5,7 @@ use std::{
 };
 
 use crate::{
-    clock_read, close_handle, delete_path, export_file, file_append, frame,
+    clock_read, close_handle, delete_path, export_file, frame,
     host::Answer,
     open_path, post_bytes, request_bytes,
     rows::{Mark, Rows, Sink},
@@ -244,28 +244,28 @@ pub unsafe extern "C" fn cem_delete_path(path: *const c_char) -> CemBuffer {
     }
 }
 
-/// Write the bytes of the file `key` names to `path`, answering whether the store holds them.
+/// Write the `size` bytes the transfer `op` reads to `path`, answering whether the store held them
+/// all.
 ///
 /// On failure this returns `false` and writes a UTF-8 error into `error` when it is non-null.
 ///
 /// # Safety
 ///
-/// `key` and `path` must be valid NUL-terminated C strings. A non-null `error` must point to
-/// writable `CemBuffer` storage.
+/// `path` must be a valid NUL-terminated C string. A non-null `error` must point to writable
+/// `CemBuffer` storage.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_export_file(
     handle: u64,
-    key: *const c_char,
+    op: u32,
+    size: u64,
     path: *const c_char,
     error: *mut CemBuffer,
 ) -> bool {
     ffi_result(error, || {
-        // SAFETY: this exported function's contract requires both inputs to be valid,
-        // NUL-terminated C strings for the duration of this synchronous call.
-        let key = unsafe { required_string(key, "key")? };
-        // SAFETY: same foreign-caller contract as above.
+        // SAFETY: this exported function's contract requires `path` to be a valid,
+        // NUL-terminated C string for the duration of this synchronous call.
         let path = unsafe { required_string(path, "path")? };
-        export_file(handle, &key, &path)
+        export_file(handle, op, size, &path)
     })
     .unwrap_or(false)
 }
@@ -303,7 +303,7 @@ pub unsafe extern "C" fn cem_transfer_chunk(
     CemBuffer::from_vec(out)
 }
 
-/// Append one piece a download the module streams received to the stage the read `op` fills.
+/// Append one piece a transfer the module streams to the stage the transfer `op` fills.
 /// The returned UTF-8 buffer is empty on success and contains an error otherwise, as it does
 /// once `op` is no longer outstanding.
 ///
@@ -327,34 +327,6 @@ pub unsafe extern "C" fn cem_transfer_append(
         Ok(Ok(())) => CemBuffer::empty(),
         Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
         Err(_) => CemBuffer::from_vec(b"mobile append panicked".to_vec()),
-    }
-}
-
-/// Append one piece the module read of a local file to the stage `stage` names. The returned
-/// UTF-8 buffer is empty on success and contains an error otherwise.
-///
-/// # Safety
-///
-/// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes for this
-/// synchronous call, which appends them on this thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_file_append(
-    handle: u64,
-    stage: i64,
-    bytes: *const u8,
-    len: usize,
-) -> CemBuffer {
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: this exported function's contract requires `bytes` to describe `len`
-        // initialized bytes for this synchronous call.
-        unsafe { borrowed(bytes, len) }.and_then(|piece| file_append(handle, stage, piece))
-    }));
-    match result {
-        Ok(Ok(())) => CemBuffer::empty(),
-        Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
-        Err(_) => CemBuffer::from_vec(
-            b"[convex-embedded:EMBEDDED_INVARIANT] mobile append panicked".to_vec(),
-        ),
     }
 }
 

@@ -151,17 +151,17 @@ class ConvexEmbeddedNativeModule : Module() {
       Function("clockRead") { store: ConvexEmbeddedNativeStore ->
         store.clockRead()
       }
-      AsyncFunction("exportFile") { store: ConvexEmbeddedNativeStore, key: String, contentType: String? ->
-        store.exportFile(key, contentType)
+      AsyncFunction("exportFile") { store: ConvexEmbeddedNativeStore, key: String, op: Int, size: Long, contentType: String? ->
+        store.exportFile(key, op, size, contentType)
       }.runOnQueue(appContext.backgroundCoroutineScope)
       Function("releaseFile") { store: ConvexEmbeddedNativeStore, url: String ->
         store.files.release(url)
       }
-      AsyncFunction("importBlob") { store: ConvexEmbeddedNativeStore, blobId: String, offset: Long, size: Long, stage: Long, chunk: Int ->
-        store.importBlob(written(), blobId, offset, size, stage, chunk)
+      AsyncFunction("importBlob") { store: ConvexEmbeddedNativeStore, blobId: String, offset: Long, size: Long, op: Int, chunk: Int ->
+        store.importBlob(written(), blobId, offset, size, op, chunk)
       }.runOnQueue(appContext.backgroundCoroutineScope)
-      AsyncFunction("exportBlob") { store: ConvexEmbeddedNativeStore, key: String ->
-        store.exportBlob(blobs(), key)
+      AsyncFunction("exportBlob") { store: ConvexEmbeddedNativeStore, key: String, op: Int, size: Long ->
+        store.exportBlob(blobs(), key, op, size)
       }.runOnQueue(appContext.backgroundCoroutineScope)
       AsyncFunction("upload") { store: ConvexEmbeddedNativeStore, uploadUrl: String, contentType: String?, op: Int, size: Long ->
         store.upload(uploadUrl, contentType, op, size)
@@ -224,42 +224,44 @@ class ConvexEmbeddedNativeStore(
 
   fun clockRead(): Double = Native.clockRead(openHandle())
 
-  /** A `file://` URL of the file `key` names, or null when the store holds no bytes for it. */
-  fun exportFile(key: String, contentType: String?): String? {
+  /**
+   * A `file://` URL of the file `key` names, whose `size` bytes the transfer `op` reads, or null
+   * when the store no longer holds them all.
+   */
+  fun exportFile(key: String, op: Int, size: Long, contentType: String?): String? {
     val file = files.next(contentType)
-    return if (Native.exportFile(openHandle(), key, file.absolutePath)) file.toURI().toString() else null
+    return if (Native.exportFile(openHandle(), op, size, file.absolutePath)) file.toURI().toString() else null
   }
 
   /**
-   * Appends the `size` bytes at `offset` of React Native's blob `blobId` to the store's stage
-   * `stage`, in pieces of `chunk` bytes (the last one shorter). The blob module answers the whole
+   * Appends the `size` bytes at `offset` of React Native's blob `blobId` to the stage the
+   * transfer `op` fills, in pieces of `chunk` bytes (the last one shorter). The blob module answers the whole
    * blob's own array, which the library reads each piece out of once.
    */
-  fun importBlob(blobs: BlobModule, blobId: String, offset: Long, size: Long, stage: Long, chunk: Int) {
+  fun importBlob(blobs: BlobModule, blobId: String, offset: Long, size: Long, op: Int, chunk: Int) {
     val handle = openHandle()
     val data = blobs.resolve(blobId, 0, -1)
     if (data == null || offset < 0 || size < 0 || offset + size > data.size) {
       throw NativeStoreException("The Blob's bytes are no longer held.")
     }
-    Native.fileImport(handle, stage, data, offset.toInt(), size.toInt(), chunk)
+    Native.fileImport(handle, op, data, offset.toInt(), size.toInt(), chunk)
   }
 
   /**
-   * Hands React Native's blob module the bytes of the file `key` names, answering the blob's id
-   * and size, or null when the store holds no bytes for it. The module keeps a Blob's bytes as one
+   * Hands React Native's blob module the `size` bytes the transfer `op` reads, the file `key`
+   * names, answering the blob's id and size, or null when the store no longer holds them all. The module keeps a Blob's bytes as one
    * array on the heap, so the library reads them into one array of their size, a chunk at a time;
    * a file whose array the heap cannot hold answers the refusal's text as `refused`.
    */
-  fun exportBlob(blobs: BlobModule, key: String): Map<String, Any>? {
+  fun exportBlob(blobs: BlobModule, key: String, op: Int, size: Long): Map<String, Any>? {
     val handle = openHandle()
-    val (content, size) = Native.fileBody(handle, key) ?: return null
     if (size > Int.MAX_VALUE) return mapOf("refused" to heapRefusal(size))
     val data = try {
       ByteArray(size.toInt())
     } catch (_: OutOfMemoryError) {
       return mapOf("refused" to heapRefusal(size))
     }
-    if (!Native.fileFill(handle, content, size, data)) return null
+    if (!Native.fileFill(handle, op, size, data)) return null
     return mapOf("blobId" to blobs.store(data), "size" to data.size)
   }
 

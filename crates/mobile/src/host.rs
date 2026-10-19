@@ -13,19 +13,6 @@ use crate::once::Once;
 use crate::runner::{closed, Event, Runner};
 use crate::{BridgeError, BridgeResult};
 
-/// What a chunk is read from: a stored file's content, or the POST a transfer performs.
-#[derive(Clone, Copy)]
-pub(crate) enum Source {
-    Content(u64),
-    Transfer(u32),
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct Body {
-    pub(crate) content: u64,
-    pub(crate) size: u64,
-}
-
 pub(crate) struct StoreHost {
     inbox: mpsc::Sender<Event>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -108,51 +95,10 @@ impl StoreHost {
         binding::read_store_clock_read(&self.call(&binding::store_clock_read())).map_err(host_error)
     }
 
-    /// The answer to one read of the core.
-    fn read(&self, read: binding::Read<'_>) -> BridgeResult<binding::ReadAnswer> {
-        let answers = binding::read_store_read(&self.call(&binding::store_read(&[read])))
-            .map_err(host_error)?;
-        match answers.into_iter().next() {
-            Some(binding::ReadAnswer::Failed { error }) => Err(host_error(Failure(error))),
-            Some(answer) => Ok(answer),
-            None => Err(host_error(Failure("the core answered no read".to_owned()))),
-        }
-    }
-
-    pub(crate) fn body(&self, key: &str) -> BridgeResult<Option<Body>> {
-        let binding::ReadAnswer::File { file } = self.read(binding::Read::File {
-            storage_id: key.to_owned(),
-        })?
-        else {
-            return Ok(None);
-        };
-        let Some(metadata) = file else {
-            return Ok(None);
-        };
-        let binding::ReadAnswer::Body { body } = self.read(binding::Read::Body {
-            sha256: metadata.sha256,
-        })?
-        else {
-            return Ok(None);
-        };
-        body.map(|body| {
-            Ok(Body {
-                content: crate::content_id(body.content)?,
-                size: crate::content_id(body.size)?,
-            })
-        })
-        .transpose()
-    }
-
-    pub(crate) fn chunk(
-        &self,
-        source: Source,
-        index: u32,
-        out: &mut Vec<u8>,
-    ) -> BridgeResult<bool> {
+    pub(crate) fn chunk(&self, op: u32, index: u32, out: &mut Vec<u8>) -> BridgeResult<bool> {
         let (sent, answered) = mpsc::sync_channel(1);
         self.send(Event::Chunk {
-            source,
+            op,
             index,
             out: std::mem::take(out),
             answer: Once::new(
@@ -171,24 +117,24 @@ impl StoreHost {
         Ok(read)
     }
 
-    pub(crate) fn chunks(&self, body: Body, visit: &mut dyn FnMut(&[u8])) -> BridgeResult<bool> {
+    /// Reads the `size` bytes the transfer `op` reads, a chunk at a time, whether they were all
+    /// there.
+    pub(crate) fn chunks(
+        &self,
+        op: u32,
+        size: u64,
+        visit: &mut dyn FnMut(&[u8]),
+    ) -> BridgeResult<bool> {
         let mut out = Vec::new();
         let mut read = 0;
         let mut index = 0;
-        while self.chunk(Source::Content(body.content), index, &mut out)? {
+        while self.chunk(op, index, &mut out)? {
             let chunk = &out[storage::CHUNK_ROOM..];
             read += chunk.len() as u64;
             visit(chunk);
             index += 1;
         }
-        Ok(read == body.size)
-    }
-
-    pub(crate) fn append(&self, stage: u64, piece: &[u8]) -> BridgeResult<()> {
-        let stage = i64::try_from(stage)
-            .map_err(|_| BridgeError::Protocol("the file stage is outside i64".to_owned()))?;
-        binding::read_store_file_append(&self.call(&binding::store_file_append(stage, piece)))
-            .map_err(host_error)
+        Ok(read == size)
     }
 
     pub(crate) fn transfer(&self, op: u32, piece: &[u8]) -> BridgeResult<()> {
@@ -203,16 +149,13 @@ impl StoreHost {
             .map_err(host_error)
     }
 
-    pub(crate) fn export(&self, key: &str, path: &str) -> BridgeResult<bool> {
-        let Some(body) = self.body(key)? else {
-            return Ok(false);
-        };
+    pub(crate) fn export(&self, op: u32, size: u64, path: &str) -> BridgeResult<bool> {
         let partial = format!("{path}.partial");
         let failed =
             |error: std::io::Error| BridgeError::Host(format!("file export failed: {error}"));
         let mut file = std::fs::File::create(&partial).map_err(failed)?;
         let mut written = Ok(());
-        let whole = self.chunks(body, &mut |chunk| {
+        let whole = self.chunks(op, size, &mut |chunk| {
             if written.is_ok() {
                 written = std::io::Write::write_all(&mut file, chunk);
             }

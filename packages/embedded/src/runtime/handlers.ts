@@ -103,15 +103,12 @@ export class Handlers implements Runner {
   }
 
   /**
-   * Moves the runtime to partition `entered`: the upload URLs minted in any other partition are
-   * spent, and the object URLs of its files revoked, so nothing the left partition handed out
-   * reaches the one entered.
+   * Moves the runtime to partition `entered`: the object URLs of its files are revoked, so
+   * nothing the left partition handed out reaches the one entered.
    */
   private leave(entered: string): void {
     const { core } = this;
     core.partition = entered;
-    for (const [token, upload] of core.uploads)
-      if (upload.partition !== entered) core.uploads.delete(token);
     core.objects.clear();
   }
 

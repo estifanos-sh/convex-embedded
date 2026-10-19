@@ -6,6 +6,7 @@ import { Loop, type CoreAddon } from "./loop";
 import { Lifecycle } from "./lifecycle";
 import { CoreRemote } from "./remote";
 import { CoreCalls } from "./calls";
+import { CoreFiles } from "./files";
 import { CoreWatches } from "./watches";
 import { CoreSchedule } from "./schedule";
 import { type RowDecoder, ScriptDecoder } from "./decoder";
@@ -113,6 +114,7 @@ export class NativeStore implements StoreBinding {
     watches: CoreWatches,
     calls: CoreCalls,
     schedule: CoreSchedule,
+    files: CoreFiles,
     blob?: BlobSurface,
   ) {
     const identity = native.identity();
@@ -123,8 +125,6 @@ export class NativeStore implements StoreBinding {
     const shapes = new Shapes(decoder, reads);
     const result = native.result();
     const id = native.id();
-    const file = native.file();
-    const upload = native.upload();
     const transfer = native.transfer();
     const remote = client;
     const clock = native.clock();
@@ -326,24 +326,27 @@ export class NativeStore implements StoreBinding {
       },
     };
     this.file = {
-      stage: async () => file.stage(),
-      append: async (stage, piece) => file.append(stage, piece),
-      discard: async (stage) => file.discard(stage),
-      write: async (stage, input) => file.write(stage, input),
-      body: async (sha256) => reads.one({ kind: "body", sha256 }, "body").body,
-      chunk: async (content, index) => maybe(await file.chunk(content, index)),
+      stage: (url) => files.stage(url),
+      write: (op, input) => files.write(op, input),
+      open: async (sha256) => files.open(sha256),
+      release: (op) => files.release(op),
       read: async (storageId) => reads.one({ kind: "file", storageId }, "file").file,
-      delete: async (storageId) => file.delete(storageId),
+      delete: (storageId) => files.delete(storageId),
       page: { read: async (walk) => reads.one({ kind: "files", walk }, "files").files },
       waiting: { read: async () => reads.one({ kind: "waiting" }, "flag").flag },
     };
-    this.blob = blob ?? new WebBlobs(this.file);
-    this.upload = { read: async (after, limit) => upload.list(after ?? undefined, limit) };
+    this.upload = {
+      read: async (after, limit) =>
+        reads.one({ kind: "uploads", ...(after === null ? {} : { after }), limit }, "uploads")
+          .uploads,
+      url: { write: () => files.mint() },
+    };
     this.transfer = {
       chunk: async (op, index) => maybe(await transfer.chunk(op, index)),
       append: async (op, piece) => transfer.append(op, piece),
     };
     this.schedule = schedule;
+    this.blob = blob ?? new WebBlobs(this.file, this.transfer);
     this.remote = {
       start: async (options) => {
         // An open socket and its clock are held from outside the garbage collector, so its
@@ -443,6 +446,7 @@ export class NativeStore implements StoreBinding {
         new CoreWatches(loop.client, host),
         new CoreCalls(loop.client, new StoreReads(binding)),
         new CoreSchedule(loop.client, host, new StoreReads(binding)),
+        new CoreFiles(loop.client),
       );
     } catch (error) {
       throw storageError(error);

@@ -49,6 +49,17 @@ pub(crate) enum Host {
         stage: u64,
     },
     Notify,
+    /// A transfer the host asked for: it holds what the host moves bytes of until it lets go.
+    Lent(Lent),
+}
+
+/// What a transfer the host asked for names in the store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lent {
+    /// A stage the host appends to.
+    Stage(u64),
+    /// A content the host reads.
+    Body(u64),
 }
 
 #[derive(Clone, Copy)]
@@ -110,7 +121,8 @@ impl Operations {
     /// Lets go of every wait of the driver that ended but its POSTs, whose answers settle their
     /// uploads whichever driver, if any, takes them.
     pub(crate) fn retire(&mut self) {
-        self.host.retain(|_, host| matches!(host, Host::Post(_)));
+        self.host
+            .retain(|_, host| matches!(host, Host::Post(_) | Host::Lent(_)));
         self.queries.clear();
         self.mutations.clear();
     }
@@ -121,20 +133,39 @@ impl Operations {
         !self.posts.is_empty()
     }
 
-    /// The content the unanswered POST `op` sends, which the host reads it from.
+    /// The content the unanswered POST `op` sends, or the body the host asked to read, which the
+    /// host reads it from.
     #[must_use]
     pub fn content(&self, op: OpId) -> Option<u64> {
         match self.host.get(&op) {
             Some(Host::Post(posted)) => Some(posted.content),
+            Some(Host::Lent(Lent::Body(content))) => Some(*content),
             _ => None,
         }
     }
 
-    /// The stage the unanswered read `op` appends to.
+    /// The stage the unanswered read `op` appends to, or the stage the host asked for.
     #[must_use]
     pub fn stage(&self, op: OpId) -> Option<u64> {
         match self.host.get(&op) {
-            Some(Host::Fetch { stage }) => Some(*stage),
+            Some(Host::Fetch { stage } | Host::Lent(Lent::Stage(stage))) => Some(*stage),
+            _ => None,
+        }
+    }
+
+    /// Issues the transfer the host asked for, which only [`Operations::release`] ends.
+    pub fn lend(&mut self, lent: Lent) -> RemoteResult<OpId> {
+        self.issue(Host::Lent(lent))
+    }
+
+    /// Ends the transfer `op` the host was lent; one the host no longer holds answers `None`.
+    pub fn release(&mut self, op: OpId) -> Option<Lent> {
+        match self.host.get(&op) {
+            Some(Host::Lent(lent)) => {
+                let lent = *lent;
+                self.host.remove(&op);
+                Some(lent)
+            }
             _ => None,
         }
     }

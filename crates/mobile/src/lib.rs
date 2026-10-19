@@ -18,9 +18,9 @@ mod runner;
 
 pub use ffi::{
     cem_bridge_contract_id, cem_buffer_free, cem_call, cem_clock_read_value, cem_close,
-    cem_delete_path, cem_export_file, cem_file_append, cem_frame, cem_open_path, cem_request,
-    cem_rows_walk, cem_storage_binding_contract_id, cem_transfer_append, cem_transfer_chunk,
-    cem_wire_contract_id, CemBuffer, CemRowSink, CemSettle,
+    cem_delete_path, cem_export_file, cem_frame, cem_open_path, cem_request, cem_rows_walk,
+    cem_storage_binding_contract_id, cem_transfer_append, cem_transfer_chunk, cem_wire_contract_id,
+    CemBuffer, CemRowSink, CemSettle,
 };
 
 use thiserror::Error;
@@ -81,22 +81,18 @@ pub(crate) fn clock_read(handle: u64) -> BridgeResult<f64> {
     host::read(handle)?.clock_read()
 }
 
-pub(crate) fn export_file(handle: u64, key: &str, path: &str) -> BridgeResult<bool> {
-    host::read(handle)?.export(key, path)
-}
-
-#[cfg(any(target_os = "android", feature = "abi"))]
-pub(crate) fn file_body(handle: u64, key: &str) -> BridgeResult<Option<host::Body>> {
-    host::read(handle)?.body(key)
+pub(crate) fn export_file(handle: u64, op: u32, size: u64, path: &str) -> BridgeResult<bool> {
+    host::read(handle)?.export(op, size, path)
 }
 
 #[cfg(any(target_os = "android", feature = "abi"))]
 pub(crate) fn file_chunks(
     handle: u64,
-    body: host::Body,
+    op: u32,
+    size: u64,
     visit: &mut dyn FnMut(&[u8]),
 ) -> BridgeResult<bool> {
-    host::read(handle)?.chunks(body, visit)
+    host::read(handle)?.chunks(op, size, visit)
 }
 
 pub(crate) fn transfer_chunk(
@@ -105,24 +101,15 @@ pub(crate) fn transfer_chunk(
     index: u32,
     out: &mut Vec<u8>,
 ) -> BridgeResult<bool> {
-    host::read(handle)?.chunk(host::Source::Transfer(op), index, out)
+    host::read(handle)?.chunk(op, index, out)
 }
 
 pub(crate) fn frame(handle: u64, socket: u32, message: String) -> BridgeResult<bool> {
     host::read(handle)?.frame(socket, message)
 }
 
-pub(crate) fn file_append(handle: u64, stage: i64, piece: &[u8]) -> BridgeResult<()> {
-    host::read(handle)?.append(content_id(stage)?, piece)
-}
-
 pub(crate) fn transfer_append(handle: u64, op: u32, piece: &[u8]) -> BridgeResult<()> {
     host::read(handle)?.transfer(op, piece)
-}
-
-/// A stage or content id as the bridge carries it, a signed 64-bit integer on both platforms.
-fn content_id(id: i64) -> BridgeResult<u64> {
-    u64::try_from(id).map_err(|_| BridgeError::Protocol(format!("{id} names no file content")))
 }
 
 pub(crate) fn close_handle(handle: u64) -> BridgeResult<()> {

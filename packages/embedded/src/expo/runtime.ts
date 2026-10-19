@@ -26,29 +26,41 @@ export interface NativeStoreObject {
   socketSend(id: number, message: string): void;
   socketClose(id: number, code: number, reason: string): void;
   /**
-   * Writes the bytes of the file `key` names to a file of the store's own cache directory,
-   * answering its `file://` URL, or `null` when the store holds no bytes for it.
+   * Writes the `size` bytes the transfer `op` reads, the file `key` names, to a file of the store's
+   * own cache directory, answering its `file://` URL, or `null` when the store no longer holds
+   * them all.
    */
-  exportFile(key: string, contentType: string | null): Promise<string | null>;
+  exportFile(
+    key: string,
+    op: number,
+    size: number,
+    contentType: string | null,
+  ): Promise<string | null>;
   /** Removes a file `exportFile` wrote. */
   releaseFile(url: string): void;
   /**
-   * Appends the `size` bytes at `offset` of React Native's blob `blobId` to the store's `stage`,
-   * read in place from its blob module in pieces of `chunk` bytes, the last one shorter.
+   * Appends the `size` bytes at `offset` of React Native's blob `blobId` to the stage the
+   * transfer `op` fills, read in place from its blob module in pieces of `chunk` bytes, the last
+   * one shorter.
    */
   importBlob(
     blobId: string,
     offset: number,
     size: number,
-    stage: number,
+    op: number,
     chunk: number,
   ): Promise<void>;
   /**
-   * Hands React Native's blob module the bytes of the file `key` names, answering the blob's id
-   * and size, or `null` when the store holds no bytes for it. Android answers `refused` with the
-   * refusal's text instead when the Java heap cannot hold the file's bytes.
+   * Hands React Native's blob module the `size` bytes the transfer `op` reads, the file `key`
+   * names, answering the blob's id and size, or `null` when the store no longer holds them all.
+   * Android answers `refused` with the refusal's text instead when the Java heap cannot hold the
+   * file's bytes.
    */
-  exportBlob(key: string): Promise<{ blobId: string; size: number } | { refused: string } | null>;
+  exportBlob(
+    key: string,
+    op: number,
+    size: number,
+  ): Promise<{ blobId: string; size: number } | { refused: string } | null>;
   /**
    * POSTs the `size` bytes the POST `op` sends to `uploadUrl`, read a chunk at a time, answering
    * the response's status and body. Nothing but its answer ends it.
@@ -154,7 +166,8 @@ export class ExpoRuntime {
           binding.watches,
           binding.calls,
           binding.schedule,
-          new ExpoBlobs(native),
+          binding.files,
+          new ExpoBlobs(native, binding.files),
         ),
       );
     } catch (error) {

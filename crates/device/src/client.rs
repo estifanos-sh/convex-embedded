@@ -71,6 +71,10 @@ impl Client {
         self.driver.operations()
     }
 
+    pub(crate) const fn operations_mut(&mut self) -> &mut Operations {
+        self.driver.operations_mut()
+    }
+
     pub(crate) fn retire(self) -> Operations {
         self.driver.retire()
     }
@@ -158,7 +162,13 @@ impl Client {
             | CoreInput::Jobs { .. }
             | CoreInput::Scheduled
             | CoreInput::Schedule { .. }
-            | CoreInput::Finished { .. } => return,
+            | CoreInput::Finished { .. }
+            | CoreInput::Url { .. }
+            | CoreInput::Stage { .. }
+            | CoreInput::Write { .. }
+            | CoreInput::Open { .. }
+            | CoreInput::Delete { .. }
+            | CoreInput::Release { .. } => return,
         };
         self.wait(input);
     }

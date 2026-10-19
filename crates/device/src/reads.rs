@@ -150,9 +150,6 @@ impl Reads<'_> {
             Read::File { storage_id } => ReadAnswer::File {
                 file: store.file().read(&storage_id)?.map(Into::into),
             },
-            Read::Body { sha256 } => ReadAnswer::Body {
-                body: store.file().body(&sha256)?.map(Into::into),
-            },
             Read::Files { walk } => ReadAnswer::Files {
                 files: store
                     .file()
@@ -175,6 +172,14 @@ impl Reads<'_> {
                     .into_iter()
                     .map(TryInto::try_into)
                     .collect::<Result<_, Failure>>()?,
+            },
+            Read::Uploads { after, limit } => ReadAnswer::Uploads {
+                uploads: store
+                    .upload()
+                    .page(after.as_deref(), limit as usize)?
+                    .into_iter()
+                    .map(Into::into)
+                    .collect(),
             },
             Read::Waiting => ReadAnswer::Flag {
                 flag: store.file().waiting()?,

@@ -1321,11 +1321,12 @@ pub enum Read<'a> {
     File {
         storage_id: String,
     },
-    Body {
-        sha256: String,
-    },
     Files {
         walk: Walk,
+    },
+    Uploads {
+        after: Option<String>,
+        limit: u32,
     },
     Waiting,
     Counts,
@@ -1483,13 +1484,16 @@ impl<'a> Read<'a> {
                 out.u64(15);
                 out.str(storage_id);
             }
-            Self::Body { sha256 } => {
-                out.u64(16);
-                out.str(sha256);
-            }
             Self::Files { walk } => {
-                out.u64(17);
+                out.u64(16);
                 walk.encode(out);
+            }
+            Self::Uploads { after, limit } => {
+                out.u64(17);
+                out.option(after.as_ref(), &mut |out, v0| {
+                    out.str(v0);
+                });
+                out.u32(*limit);
             }
             Self::Waiting => {
                 out.u64(18);
@@ -1580,11 +1584,12 @@ impl<'a> Read<'a> {
             15 => Self::File {
                 storage_id: input.str()?,
             },
-            16 => Self::Body {
-                sha256: input.str()?,
-            },
-            17 => Self::Files {
+            16 => Self::Files {
                 walk: Walk::decode(input)?,
+            },
+            17 => Self::Uploads {
+                after: input.option(&mut |input| input.str())?,
+                limit: input.u32()?,
             },
             18 => Self::Waiting,
             19 => Self::Counts,
@@ -1648,8 +1653,8 @@ pub enum ReadAnswer {
     Value { value: Option<Value> },
     Flag { flag: bool },
     File { file: Option<FileMetadata> },
-    Body { body: Option<FileBody> },
     Files { files: Vec<FileMetadata> },
+    Uploads { uploads: Vec<PendingUpload> },
     Counts { counts: ReadCounts },
     Standing { serves: bool, moves: u32 },
     Job { job: Option<ScheduledJob> },
@@ -1712,15 +1717,15 @@ impl ReadAnswer {
                     v0.encode(out);
                 });
             }
-            Self::Body { body } => {
+            Self::Files { files } => {
                 out.u64(10);
-                out.option(body.as_ref(), &mut |out, v0| {
+                out.list(files, &mut |out, v0| {
                     v0.encode(out);
                 });
             }
-            Self::Files { files } => {
+            Self::Uploads { uploads } => {
                 out.u64(11);
-                out.list(files, &mut |out, v0| {
+                out.list(uploads, &mut |out, v0| {
                     v0.encode(out);
                 });
             }
@@ -1784,11 +1789,11 @@ impl ReadAnswer {
             9 => Self::File {
                 file: input.option(&mut |input| FileMetadata::decode(input))?,
             },
-            10 => Self::Body {
-                body: input.option(&mut |input| FileBody::decode(input))?,
-            },
-            11 => Self::Files {
+            10 => Self::Files {
                 files: input.list(&mut |input| FileMetadata::decode(input))?,
+            },
+            11 => Self::Uploads {
+                uploads: input.list(&mut |input| PendingUpload::decode(input))?,
             },
             12 => Self::Counts {
                 counts: ReadCounts::decode(input)?,
@@ -2380,19 +2385,6 @@ impl FileMetadata {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct FileStage {
-    pub stage: i64,
-    pub chunk: u32,
-}
-
-impl FileStage {
-    pub fn encode(&self, out: &mut Writer) {
-        out.i64(self.stage);
-        out.u32(self.chunk);
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct FileStoreInput {
     pub storage_id: String,
     pub content_type: Option<String>,
@@ -2403,6 +2395,21 @@ pub struct FileStoreInput {
 }
 
 impl FileStoreInput {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.storage_id);
+        out.option(self.content_type.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.option(self.source.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.option(self.sha256.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.i64(self.created_time);
+        out.i64(self.updated_time);
+    }
+
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             storage_id: input.str()?,
@@ -2416,22 +2423,22 @@ impl FileStoreInput {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct FileBody {
-    pub content: i64,
+pub struct Transfer {
+    pub op: u32,
     pub size: i64,
     pub chunk: u32,
 }
 
-impl FileBody {
+impl Transfer {
     pub fn encode(&self, out: &mut Writer) {
-        out.i64(self.content);
+        out.u32(self.op);
         out.i64(self.size);
         out.u32(self.chunk);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
-            content: input.i64()?,
+            op: input.u32()?,
             size: input.i64()?,
             chunk: input.u32()?,
         })
@@ -2450,6 +2457,13 @@ impl UploadState {
             Self::Pending => 0,
             Self::Claimed => 1,
         });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(2)? {
+            0 => Self::Pending,
+            _ => Self::Claimed,
+        })
     }
 
     /// The value's declared spelling.
@@ -2484,6 +2498,18 @@ impl PendingUpload {
         self.state.encode(out);
         out.i64(self.created_time);
         out.i64(self.updated_time);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            local_storage_id: input.str()?,
+            sha256: input.str()?,
+            size: input.i64()?,
+            content_type: input.option(&mut |input| input.str())?,
+            state: UploadState::decode(input)?,
+            created_time: input.i64()?,
+            updated_time: input.i64()?,
+        })
     }
 }
 
@@ -3469,6 +3495,29 @@ pub enum CoreInput {
         job: String,
         outcome: JobOutcome,
     },
+    Url {
+        call: u32,
+    },
+    Stage {
+        call: u32,
+        url: Option<String>,
+    },
+    Write {
+        call: u32,
+        op: u32,
+        input: FileStoreInput,
+    },
+    Open {
+        call: u32,
+        sha256: String,
+    },
+    Delete {
+        call: u32,
+        storage_id: String,
+    },
+    Release {
+        op: u32,
+    },
     Connected {
         socket: u32,
         failure: Option<String>,
@@ -3634,25 +3683,56 @@ impl CoreInput {
                 out.str(job);
                 outcome.encode(out);
             }
-            Self::Connected { socket, failure } => {
+            Self::Url { call } => {
                 out.u64(22);
+                out.u32(*call);
+            }
+            Self::Stage { call, url } => {
+                out.u64(23);
+                out.u32(*call);
+                out.option(url.as_ref(), &mut |out, v0| {
+                    out.str(v0);
+                });
+            }
+            Self::Write { call, op, input } => {
+                out.u64(24);
+                out.u32(*call);
+                out.u32(*op);
+                input.encode(out);
+            }
+            Self::Open { call, sha256 } => {
+                out.u64(25);
+                out.u32(*call);
+                out.str(sha256);
+            }
+            Self::Delete { call, storage_id } => {
+                out.u64(26);
+                out.u32(*call);
+                out.str(storage_id);
+            }
+            Self::Release { op } => {
+                out.u64(27);
+                out.u32(*op);
+            }
+            Self::Connected { socket, failure } => {
+                out.u64(28);
                 out.u32(*socket);
                 out.option(failure.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
             }
             Self::Frame { socket, text } => {
-                out.u64(23);
+                out.u64(29);
                 out.u32(*socket);
                 out.str(text);
             }
             Self::Closed { socket, reason } => {
-                out.u64(24);
+                out.u64(30);
                 out.u32(*socket);
                 out.str(reason);
             }
             Self::Token { op, token, failure } => {
-                out.u64(25);
+                out.u64(31);
                 out.u32(*op);
                 out.option(token.as_ref(), &mut |out, v0| {
                     out.str(v0);
@@ -3662,7 +3742,7 @@ impl CoreInput {
                 });
             }
             Self::Uploaded { op, reply, failure } => {
-                out.u64(26);
+                out.u64(32);
                 out.u32(*op);
                 out.option(reply.as_ref(), &mut |out, v0| {
                     v0.encode(out);
@@ -3676,7 +3756,7 @@ impl CoreInput {
                 status,
                 failure,
             } => {
-                out.u64(27);
+                out.u64(33);
                 out.u32(*op);
                 out.option(status.as_ref(), &mut |out, v0| {
                     out.u32(*v0);
@@ -3686,21 +3766,21 @@ impl CoreInput {
                 });
             }
             Self::Notified { op } => {
-                out.u64(28);
+                out.u64(34);
                 out.u32(*op);
             }
             Self::Network { online } => {
-                out.u64(29);
+                out.u64(35);
                 out.bool(*online);
             }
             Self::Retry => {
-                out.u64(30);
+                out.u64(36);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(31)? {
+        Ok(match input.tag(37)? {
             0 => Self::Start {
                 call: input.u32()?,
                 options: RemoteOptions::decode(input)?,
@@ -3766,35 +3846,54 @@ impl CoreInput {
                 job: input.str()?,
                 outcome: JobOutcome::decode(input)?,
             },
-            22 => Self::Connected {
+            22 => Self::Url { call: input.u32()? },
+            23 => Self::Stage {
+                call: input.u32()?,
+                url: input.option(&mut |input| input.str())?,
+            },
+            24 => Self::Write {
+                call: input.u32()?,
+                op: input.u32()?,
+                input: FileStoreInput::decode(input)?,
+            },
+            25 => Self::Open {
+                call: input.u32()?,
+                sha256: input.str()?,
+            },
+            26 => Self::Delete {
+                call: input.u32()?,
+                storage_id: input.str()?,
+            },
+            27 => Self::Release { op: input.u32()? },
+            28 => Self::Connected {
                 socket: input.u32()?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            23 => Self::Frame {
+            29 => Self::Frame {
                 socket: input.u32()?,
                 text: input.str()?,
             },
-            24 => Self::Closed {
+            30 => Self::Closed {
                 socket: input.u32()?,
                 reason: input.str()?,
             },
-            25 => Self::Token {
+            31 => Self::Token {
                 op: input.u32()?,
                 token: input.option(&mut |input| input.str())?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            26 => Self::Uploaded {
+            32 => Self::Uploaded {
                 op: input.u32()?,
                 reply: input.option(&mut |input| UploadReply::decode(input))?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            27 => Self::Downloaded {
+            33 => Self::Downloaded {
                 op: input.u32()?,
                 status: input.option(&mut |input| input.u32())?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            28 => Self::Notified { op: input.u32()? },
-            29 => Self::Network {
+            34 => Self::Notified { op: input.u32()? },
+            35 => Self::Network {
                 online: input.bool()?,
             },
             _ => Self::Retry,
@@ -3811,6 +3910,9 @@ pub enum CoreAnswer {
     Committed { at: i64 },
     Granted { moves: u32 },
     Left,
+    Url { url: String },
+    Transfer { transfer: Option<Transfer> },
+    Written { file: FileMetadata },
     Identity { identity: RemoteIdentity },
     Failed { message: String },
 }
@@ -3844,19 +3946,33 @@ impl CoreAnswer {
             Self::Left => {
                 out.u64(6);
             }
-            Self::Identity { identity } => {
+            Self::Url { url } => {
                 out.u64(7);
+                out.str(url);
+            }
+            Self::Transfer { transfer } => {
+                out.u64(8);
+                out.option(transfer.as_ref(), &mut |out, v0| {
+                    v0.encode(out);
+                });
+            }
+            Self::Written { file } => {
+                out.u64(9);
+                file.encode(out);
+            }
+            Self::Identity { identity } => {
+                out.u64(10);
                 identity.encode(out);
             }
             Self::Failed { message } => {
-                out.u64(8);
+                out.u64(11);
                 out.str(message);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(9)? {
+        Ok(match input.tag(12)? {
             0 => Self::Done,
             1 => Self::Tick {
                 tick: Tick::decode(input)?,
@@ -3872,7 +3988,14 @@ impl CoreAnswer {
                 moves: input.u32()?,
             },
             6 => Self::Left,
-            7 => Self::Identity {
+            7 => Self::Url { url: input.str()? },
+            8 => Self::Transfer {
+                transfer: input.option(&mut |input| Transfer::decode(input))?,
+            },
+            9 => Self::Written {
+                file: FileMetadata::decode(input)?,
+            },
+            10 => Self::Identity {
                 identity: RemoteIdentity::decode(input)?,
             },
             _ => Self::Failed {
@@ -4089,9 +4212,9 @@ impl CoreEffect {
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
-        0..=20 | 22..=45 => Mode::Store,
+        0..=20 | 22..=38 => Mode::Store,
         21 => Mode::Read,
-        46..=49 => Mode::Core,
+        39..=42 => Mode::Core,
         _ => return None,
     })
 }
@@ -4169,14 +4292,6 @@ pub trait Handler {
         after: Option<String>,
         limit: u32,
     ) -> Result<Vec<IdMapping>, Failure>;
-    fn file_stage(&self) -> Result<FileStage, Failure>;
-    fn file_append(&self, stage: i64, piece: &[u8]) -> Result<(), Failure>;
-    fn file_discard(&self, stage: i64) -> Result<(), Failure>;
-    fn file_write(&self, stage: i64, input: FileStoreInput) -> Result<FileMetadata, Failure>;
-    fn file_chunk(&self, content: i64, index: u32, reply: &mut Vec<u8>) -> Result<bool, Failure>;
-    fn file_delete(&self, storage_id: String) -> Result<(), Failure>;
-    fn upload_list(&self, after: Option<String>, limit: u32)
-        -> Result<Vec<PendingUpload>, Failure>;
 }
 
 /// The reply `handler` gives the store call `request` encodes.
@@ -4223,13 +4338,6 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Message {
             36 => answer_id_hosted_any(handler, &mut input),
             37 => answer_id_hosted_length(handler, &mut input),
             38 => answer_id_list(handler, &mut input),
-            39 => answer_file_stage(handler, &mut input),
-            40 => answer_file_append(handler, &mut input),
-            41 => answer_file_discard(handler, &mut input),
-            42 => answer_file_write(handler, &mut input),
-            43 => answer_file_chunk(handler, &mut input),
-            44 => answer_file_delete(handler, &mut input),
-            45 => answer_upload_list(handler, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -4923,105 +5031,6 @@ fn answer_id_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Mes
     })
 }
 
-#[inline(never)]
-fn answer_file_stage<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    input.finish()?;
-    Ok(match handler.file_stage() {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_file_append<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let stage = input.i64()?;
-    let piece = input.slice()?;
-    input.finish()?;
-    Ok(Reply::done(handler.file_append(stage, piece)).into())
-}
-
-#[inline(never)]
-fn answer_file_discard<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let stage = input.i64()?;
-    input.finish()?;
-    Ok(Reply::done(handler.file_discard(stage)).into())
-}
-
-#[inline(never)]
-fn answer_file_write<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let stage = input.i64()?;
-    let input_ = FileStoreInput::decode(input)?;
-    input.finish()?;
-    Ok(match handler.file_write(stage, input_) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_file_chunk<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let content = input.i64()?;
-    let index = input.u32()?;
-    input.finish()?;
-    let mut reply = Vec::new();
-    let answered = handler.file_chunk(content, index, &mut reply);
-    Ok(match answered {
-        Ok(true) => reply.into(),
-        Ok(false) => Reply::none().into(),
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_file_delete<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let storage_id = input.str()?;
-    input.finish()?;
-    Ok(Reply::done(handler.file_delete(storage_id)).into())
-}
-
-#[inline(never)]
-fn answer_upload_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let after = input.option(&mut |input| input.str())?;
-    let limit = input.u32()?;
-    input.finish()?;
-    Ok(match handler.upload_list(after, limit) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.list(&value, &mut |out, v1| {
-                    v1.encode(out);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
 /// What answers the core's reads: one method per read, its argument decoded. A read that
 /// fails answers its failure and the others still answer.
 pub trait Readings {
@@ -5095,18 +5104,18 @@ impl CoreCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            46 => Self::TransferChunk {
+            39 => Self::TransferChunk {
                 op: input.u32()?,
                 index: input.u32()?,
             },
-            47 => Self::TransferAppend {
+            40 => Self::TransferAppend {
                 op: input.u32()?,
                 piece: input.bytes()?,
             },
-            48 => Self::CoreGive {
+            41 => Self::CoreGive {
                 inputs: input.bytes()?,
             },
-            49 => Self::CoreNext,
+            42 => Self::CoreNext,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;
@@ -5235,31 +5244,11 @@ pub fn read_store_read(reply: &[u8]) -> Result<Vec<ReadAnswer>, Failure> {
     })
 }
 
-/// The host call `file.append`, encoded.
-#[must_use]
-pub fn store_file_append(stage: i64, piece: &[u8]) -> Vec<u8> {
-    let encode = |out: &mut Writer| {
-        out.u64(40);
-        out.i64(stage);
-        out.bytes(piece);
-    };
-    let mut size = Writer::measure();
-    encode(&mut size);
-    let mut writer = Writer::with_capacity(size.size() + FRAME);
-    encode(&mut writer);
-    writer.finish()
-}
-
-/// What the host answered its call `file.append`.
-pub fn read_store_file_append(reply: &[u8]) -> Result<(), Failure> {
-    Reply::decode(reply, &mut |_| Ok(()))
-}
-
 /// The host call `transfer.chunk`, encoded.
 #[must_use]
 pub fn store_transfer_chunk(op: u32, index: u32) -> Vec<u8> {
     let encode = |out: &mut Writer| {
-        out.u64(46);
+        out.u64(39);
         out.u32(op);
         out.u32(index);
     };
@@ -5279,7 +5268,7 @@ pub fn read_store_transfer_chunk(reply: &[u8]) -> Result<Option<Vec<u8>>, Failur
 #[must_use]
 pub fn store_transfer_append(op: u32, piece: &[u8]) -> Vec<u8> {
     let encode = |out: &mut Writer| {
-        out.u64(47);
+        out.u64(40);
         out.u32(op);
         out.bytes(piece);
     };

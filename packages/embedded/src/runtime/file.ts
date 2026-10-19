@@ -3,19 +3,10 @@ import type { FileMetadata } from "../storage/types";
 import type { Core } from "./core";
 import type { Effects } from "./effects";
 import type { ReadTracker } from "./query";
-import { getTimerTime } from "../lib/time";
 import { UploadToken } from "./upload-token";
-import { randomId } from "../lib/random";
 import { fileMetadata, localStorageId } from "../storage/file";
 import type { StoreBinding } from "../storage/binding";
 import { owner } from "./doc";
-
-export interface UploadUrl {
-  expiresAt: number;
-  /** The identity partition the URL was minted in: it stores only into that partition. */
-  partition: string | undefined;
-  source: string;
-}
 
 export const STORAGE_TABLES = ["_storage", "_pending_uploads", "_id_mappings"];
 
@@ -81,32 +72,33 @@ export class FileReader {
   /**
    * Stores `blob`: its bytes streamed into a stage a chunk at a time by the host's `Blob`, then
    * published with the file's metadata in one commit, which refuses a digest other than
-   * `digest`. A stage the publish did not take is dropped.
+   * `digest`. A stage the publish did not take is dropped. With `url`, the upload URL's token
+   * is spent first.
    */
   protected async write(
     blob: Blob,
     contentType: string,
     source?: string,
     digest?: string,
+    url?: string,
   ): Promise<string> {
     const storageId = localStorageId();
     const now = this.core.now();
-    const opened = await this.service.file.stage();
-    const { stage } = opened;
+    const stage = await this.service.file.stage(url);
     try {
-      await this.service.blob.write(opened, blob);
-      await this.service.file.write(stage, {
-        storageId,
-        ...(contentType ? { contentType } : {}),
-        ...(source === undefined ? {} : { source }),
-        ...(digest === undefined ? {} : { sha256: digest }),
-        createdTime: now,
-        updatedTime: now,
-      });
+      await this.service.blob.write(stage, blob);
     } catch (error) {
-      await this.service.file.discard(stage);
+      this.service.file.release(stage.op);
       throw error;
     }
+    await this.service.file.write(stage.op, {
+      storageId,
+      ...(contentType ? { contentType } : {}),
+      ...(source === undefined ? {} : { source }),
+      ...(digest === undefined ? {} : { sha256: digest }),
+      createdTime: now,
+      updatedTime: now,
+    });
     this.core.trace.change("local", STORAGE_TABLES, { writes: 3 });
     return storageId;
   }
@@ -154,26 +146,15 @@ export class FileWriter extends FileReader {
   }
 
   async generateUploadUrl(): Promise<string> {
-    const token = randomId("upload");
-    const now = getTimerTime();
-    // Every URL lives the same span, so the oldest entries are the expired ones.
-    for (const [held, entry] of this.core.uploads) {
-      if (entry.expiresAt >= now) break;
-      this.core.uploads.delete(held);
-    }
-    this.core.uploads.set(token, {
-      expiresAt: now + 5 * 60_000,
-      partition: this.core.partition,
-      source: "generateUploadUrl",
-    });
-    const url = UploadToken.encode(token);
+    const url = UploadToken.encode(await this.service.upload.url.write());
     this.effects?.upload(url);
     return url;
   }
 
   /**
-   * Stores an upload's bytes behind a URL minted in the partition the store stands in; run in
-   * the store queue, so the check and the write see one partition.
+   * Stores an upload's bytes behind a URL minted in the partition the store stands in; run as an
+   * exclusive call, which the core grants only there, so the token's check and the write see one
+   * partition.
    */
   async _handleUpload(
     url: string,
@@ -183,12 +164,9 @@ export class FileWriter extends FileReader {
     const token = UploadToken.decode(url);
     if (!token)
       throw new EmbeddedInvalidArgumentError("Embedded upload URL is not local to this runtime.");
-    const entry = this.core.uploads.get(token);
-    if (!entry || entry.expiresAt < getTimerTime() || entry.partition !== this.core.partition) {
-      throw new EmbeddedInvalidArgumentError("Embedded upload URL is expired or already used.");
-    }
-    this.core.uploads.delete(token);
-    return { storageId: await this.write(blob, contentType, entry.source) };
+    return {
+      storageId: await this.write(blob, contentType, "generateUploadUrl", undefined, token),
+    };
   }
 }
 

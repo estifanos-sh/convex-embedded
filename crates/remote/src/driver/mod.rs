@@ -41,8 +41,8 @@ pub(crate) mod uploads;
 
 use dispatch::PushLane;
 use downloads::Downloads;
-pub use ops::Operations;
 use ops::{Completion, Host, OpId, Waiter};
+pub use ops::{Lent, Operations};
 use rows::RowsLane;
 pub use session::AcceptedIdentity;
 use session::{Received, Session};
@@ -364,6 +364,11 @@ impl RemoteDriver {
         &self.session.ops
     }
 
+    /// The core's table, for the transfers the host asks for beside the driver's own.
+    pub const fn operations_mut(&mut self) -> &mut Operations {
+        &mut self.session.ops
+    }
+
     #[must_use]
     pub fn holds(&self, socket: u32) -> bool {
         matches!(
@@ -535,7 +540,13 @@ impl RemoteDriver {
                             ))),
                         ),
                     },
-                    Some(Host::Socket | Host::Post(_) | Host::Fetch { .. } | Host::Notify)
+                    Some(
+                        Host::Socket
+                        | Host::Post(_)
+                        | Host::Fetch { .. }
+                        | Host::Notify
+                        | Host::Lent(_),
+                    )
                     | None => {}
                 }
             }

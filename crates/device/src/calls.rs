@@ -136,6 +136,11 @@ impl Calls {
         }
     }
 
+    /// The partition the store stands in, once the host entered one.
+    pub(crate) fn key(&self) -> Option<&str> {
+        self.stands.as_ref().map(|standing| standing.key.as_str())
+    }
+
     pub(crate) const fn moves(&self) -> u32 {
         self.moves
     }

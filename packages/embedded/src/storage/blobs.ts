@@ -1,5 +1,12 @@
 import { owned } from "./file";
-import type { BlobSurface, BlobUrlSurface, FileMetadata, FileStage, FileSurface } from "./types";
+import type { Transfer } from "./call";
+import type {
+  BlobSurface,
+  BlobUrlSurface,
+  FileMetadata,
+  FileSurface,
+  TransferSurface,
+} from "./types";
 import { ObjectUrls } from "./urls";
 
 /**
@@ -22,14 +29,17 @@ export class WebBlobs implements BlobSurface {
     if (this.shared.get(sha256)?.deref() === undefined) this.shared.delete(sha256);
   });
 
-  constructor(private readonly file: FileSurface) {
+  constructor(
+    private readonly file: FileSurface,
+    private readonly transfer: TransferSurface,
+  ) {
     this.url = new ObjectUrls(this);
   }
 
-  async write({ stage, chunk }: FileStage, blob: Blob): Promise<void> {
+  async write({ op, chunk }: Transfer, blob: Blob): Promise<void> {
     for (let at = 0; at < blob.size; at += chunk) {
       const piece = new Uint8Array(await blob.slice(at, at + chunk).arrayBuffer());
-      await this.file.append(stage, piece);
+      await this.transfer.append(op, piece);
     }
   }
 
@@ -58,14 +68,18 @@ export class WebBlobs implements BlobSurface {
 
   /** The bytes `sha256` names, read a chunk a call, or `undefined` once the store holds none. */
   private async body(sha256: string): Promise<Blob | undefined> {
-    const body = await this.file.body(sha256);
+    const body = await this.file.open(sha256);
     if (body === undefined) return undefined;
-    const parts: Blob[] = [];
-    for (let at = 0, index = 0; at < body.size; at += body.chunk, index += 1) {
-      const piece = await this.file.chunk(body.content, index);
-      if (piece === undefined) return undefined;
-      parts.push(new Blob([owned(piece)]));
+    try {
+      const parts: Blob[] = [];
+      for (let at = 0, index = 0; at < body.size; at += body.chunk, index += 1) {
+        const piece = await this.transfer.chunk(body.op, index);
+        if (piece === undefined) return undefined;
+        parts.push(new Blob([owned(piece)]));
+      }
+      return new Blob(parts);
+    } finally {
+      this.file.release(body.op);
     }
-    return new Blob(parts);
   }
 }

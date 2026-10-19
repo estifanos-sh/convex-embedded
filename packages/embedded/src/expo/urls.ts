@@ -1,4 +1,4 @@
-import type { BlobUrlSurface, FileMetadata } from "../storage/types";
+import type { BlobUrlSurface, FileMetadata, FileSurface } from "../storage/types";
 import type { NativeStoreObject } from "./runtime";
 
 /**
@@ -8,10 +8,22 @@ import type { NativeStoreObject } from "./runtime";
  * store removes them all, and a process removes what an earlier one left.
  */
 export class ExpoUrls implements BlobUrlSurface {
-  constructor(private readonly native: NativeStoreObject) {}
+  constructor(
+    private readonly native: NativeStoreObject,
+    private readonly files: Pick<FileSurface, "open" | "release">,
+  ) {}
 
-  async write({ storageId, contentType }: FileMetadata): Promise<string | undefined> {
-    return (await this.native.exportFile(storageId, contentType ?? null)) ?? undefined;
+  async write({ storageId, sha256, contentType }: FileMetadata): Promise<string | undefined> {
+    const body = await this.files.open(sha256);
+    if (body === undefined) return undefined;
+    try {
+      return (
+        (await this.native.exportFile(storageId, body.op, body.size, contentType ?? null)) ??
+        undefined
+      );
+    } finally {
+      this.files.release(body.op);
+    }
   }
 
   delete(url: string): void {

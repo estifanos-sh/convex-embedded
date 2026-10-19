@@ -546,8 +546,8 @@ const C_SYMBOLS = [
   "cem_frame",
   "cem_clock_read_value",
   "cem_export_file",
-  "cem_file_chunk",
-  "cem_file_append",
+  "cem_transfer_chunk",
+  "cem_transfer_append",
   "cem_close",
   "cem_rows_walk",
   "cem_buffer_free",
@@ -561,8 +561,10 @@ const JNI_SYMBOLS = [
   "frame",
   "clockRead",
   "exportFile",
-  "fileChunk",
-  "fileAppend",
+  "transferChunk",
+  "transferAppend",
+  "fileImport",
+  "fileFill",
   "close",
 ].map((name) => `Java_dev_convex_embedded_mobile_Native_${name}`);
 // The C the Android module's row builder (`android/CMakeLists.txt`) links against.

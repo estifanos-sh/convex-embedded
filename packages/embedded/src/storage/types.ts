@@ -18,6 +18,7 @@ import type {
   RunWritten,
   Running,
   Stand,
+  Transfer,
   WatchChange,
 } from "./call";
 
@@ -187,12 +188,6 @@ export interface FileMetadata {
   updatedTime: number;
 }
 
-/** A stage a write streams a file's bytes into, and the bytes one `append` may carry. */
-export interface FileStage {
-  stage: number;
-  chunk: number;
-}
-
 /**
  * What a write names of the file its stage holds; the store computes its size and digest.
  * `sha256` is the digest the caller expects, base64 as `store(blob, { sha256 })` takes it.
@@ -204,13 +199,6 @@ export interface FileStoreInput {
   sha256?: string;
   createdTime: number;
   updatedTime: number;
-}
-
-/** The bytes one digest names: their content, size, and the bytes a chunk holds. */
-export interface FileBody {
-  content: number;
-  size: number;
-  chunk: number;
 }
 
 export interface PendingUpload {
@@ -457,8 +445,11 @@ export interface RunSurface {
  */
 export interface BlobSurface {
   readonly url: BlobUrlSurface;
-  /** Appends the bytes of `blob` to `stage` in pieces of at most a chunk, each read alone. */
-  write(stage: FileStage, blob: Blob): Promise<void>;
+  /**
+   * Appends the bytes of `blob` to the stage the transfer `stage` names, in pieces of at most its
+   * chunk, each read alone.
+   */
+  write(stage: Transfer, blob: Blob): Promise<void>;
   /** The bytes of the stored `file` as a Blob, or `undefined` when the store holds none. */
   read(file: FileMetadata): Promise<Blob | undefined>;
 }
@@ -497,18 +488,17 @@ export interface IdSurface {
 }
 
 export interface FileSurface {
-  /** Opens a stage to stream a file's bytes into. */
-  stage(): Promise<FileStage>;
-  /** Appends a piece of at most a chunk to `stage`. */
-  append(stage: number, piece: Uint8Array): Promise<void>;
-  /** Drops `stage`; one already published or gone is left as it is. */
-  discard(stage: number): Promise<void>;
-  /** Publishes `stage` as the file `input` names, answering its metadata. */
-  write(stage: number, input: FileStoreInput): Promise<FileMetadata>;
-  /** The bytes the hex digest `sha256` names, or `undefined` when the store holds none. */
-  body(sha256: string): Promise<FileBody | undefined>;
-  /** Chunk `index` of `content`, or `undefined` past its end or once it is gone. */
-  chunk(content: number, index: number): Promise<Uint8Array | undefined>;
+  /**
+   * Opens a stage to stream a file's bytes into by the transfer answered, first spending the
+   * upload URL `url` names, which must have been minted in the partition the store stands in.
+   */
+  stage(url?: string): Promise<Transfer>;
+  /** Publishes the stage the transfer `op` names as the file `input` names, answering its metadata. */
+  write(op: number, input: FileStoreInput): Promise<FileMetadata>;
+  /** A transfer to read the bytes the hex digest `sha256` names, or `undefined` when the store holds none. */
+  open(sha256: string): Promise<Transfer | undefined>;
+  /** Lets go of the transfer `op`: a stage not written is dropped. */
+  release(op: number): void;
   read(storageId: string): Promise<FileMetadata | undefined>;
   delete(storageId: string): Promise<void>;
   page: { read(walk: Walk): Promise<FileMetadata[]> };
@@ -517,8 +507,8 @@ export interface FileSurface {
 }
 
 /**
- * The bytes of a transfer the core issued, by its operation: what a POST sends and where a read
- * appends, refused once the operation is no longer outstanding.
+ * The bytes of a transfer, by its operation: what a POST sends or a host reads, and where a
+ * download or a host's write appends, refused once the operation is no longer outstanding.
  */
 export interface TransferSurface {
   /** Chunk `index` of what the POST `op` sends, or `undefined` past its end or once it is gone. */
@@ -530,6 +520,10 @@ export interface TransferSurface {
 export interface UploadSurface {
   /** Up to `limit` uploads past the upload `after`, by local storage id. */
   read(after: string | null, limit: number): Promise<PendingUpload[]>;
+  url: {
+    /** Mints the token of an upload URL good in the partition the store stands in. */
+    write(): Promise<string>;
+  };
 }
 
 /** What the core hands its host to run: a job it leased in `partition`. */

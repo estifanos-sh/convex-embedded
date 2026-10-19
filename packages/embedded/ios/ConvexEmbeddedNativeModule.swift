@@ -124,20 +124,21 @@ public final class ConvexEmbeddedNativeModule: Module {
       Function("clockRead") { (store: ConvexEmbeddedNativeStore) in
         try store.clockRead()
       }
-      AsyncFunction("exportFile") { (store: ConvexEmbeddedNativeStore, key: String, contentType: String?) in
-        try store.exportFile(key, contentType: contentType)
+      AsyncFunction("exportFile") {
+        (store: ConvexEmbeddedNativeStore, key: String, op: Int, size: Int, contentType: String?) in
+        try store.exportFile(key, op: op, size: size, contentType: contentType)
       }.runOnQueue(Self.storeQueue)
       Function("releaseFile") { (store: ConvexEmbeddedNativeStore, url: String) in
         store.files.release(url)
       }
       AsyncFunction("importBlob") {
-        (store: ConvexEmbeddedNativeStore, blobId: String, offset: Int, size: Int, stage: Int, chunk: Int) in
+        (store: ConvexEmbeddedNativeStore, blobId: String, offset: Int, size: Int, op: Int, chunk: Int) in
         try store.importBlob(
-          try self.blobs(), blobId: blobId, offset: offset, size: size, stage: stage, chunk: chunk
+          try self.blobs(), blobId: blobId, offset: offset, size: size, op: op, chunk: chunk
         )
       }.runOnQueue(Self.storeQueue)
-      AsyncFunction("exportBlob") { (store: ConvexEmbeddedNativeStore, key: String) in
-        try store.exportBlob(try self.blobs(), key: key)
+      AsyncFunction("exportBlob") { (store: ConvexEmbeddedNativeStore, key: String, op: Int, size: Int) in
+        try store.exportBlob(try self.blobs(), key: key, op: op, size: size)
       }.runOnQueue(Self.storeQueue)
       AsyncFunction("upload") {
         (store: ConvexEmbeddedNativeStore, uploadUrl: String, contentType: String?, op: Int, size: Int) in
@@ -264,11 +265,14 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     }).status
   }
 
-  /// Appends the `size` bytes at `offset` of React Native's blob `blobId` to the store's stage
-  /// `stage`, each piece of `chunk` bytes (the last one shorter) read in place from the bytes
-  /// `blobs` holds.
-  func importBlob(_ blobs: NSObject, blobId: String, offset: Int, size: Int, stage: Int, chunk: Int) throws {
+  /// Appends the `size` bytes at `offset` of React Native's blob `blobId` to the stage the
+  /// transfer `op` fills, each piece of `chunk` bytes (the last one shorter) read in place from the
+  /// bytes `blobs` holds.
+  func importBlob(_ blobs: NSObject, blobId: String, offset: Int, size: Int, op: Int, chunk: Int) throws {
     let handle = try openHandle()
+    guard let op = UInt32(exactly: op) else {
+      throw NativeStoreException("The transfer is invalid.")
+    }
     let resolve = NSSelectorFromString("resolve:")
     guard blobs.responds(to: resolve) else {
       throw NativeStoreException("React Native's blob module cannot resolve a Blob.")
@@ -296,8 +300,8 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
         var at = offset
         while at < offset + size {
           let length = min(max(chunk, 1), offset + size - at)
-          try Self.append(
-            handle, stage: Int64(stage), piece: UnsafeRawBufferPointer(rebasing: bytes[at..<at + length])
+          try Self.transfer(
+            handle, op: op, piece: UnsafeRawBufferPointer(rebasing: bytes[at..<at + length])
           )
           at += length
         }
@@ -305,19 +309,22 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     }
   }
 
-  /// Hands React Native's blob module the bytes of the file `key` names, answering the blob's
-  /// id and size, or nil when the store holds no bytes for it. The blob module holds them mapped
+  /// Hands React Native's blob module the `size` bytes the transfer `op` reads, the file `key`
+  /// names, answering the blob's id and size, or nil when the store no longer holds them all. The blob module holds them mapped
   /// from the file the store's export of `key` wrote (`Files`), which a URL of the same file
   /// shares: mapped file pages are the kernel's to drop and read again, so a Blob a read hands out
   /// costs the app no memory of its own, where a copy would hold the whole file until Hermes
   /// collects the Blob.
-  func exportBlob(_ blobs: NSObject, key: String) throws -> [String: Any]? {
+  func exportBlob(_ blobs: NSObject, key: String, op: Int, size: Int) throws -> [String: Any]? {
     let store = NSSelectorFromString("store:")
     guard blobs.responds(to: store) else {
       throw NativeStoreException("React Native's blob module cannot store a Blob.")
     }
     let handle = try openHandle()
-    guard let data = try files.map(key, write: { path in try Self.export(handle, key: key, path: path) }) else {
+    guard let op = UInt32(exactly: op), let size = UInt64(exactly: size) else {
+      throw NativeStoreException("The transfer is invalid.")
+    }
+    guard let data = try files.map(key, write: { path in try Self.export(handle, op: op, size: size, path: path) }) else {
       return nil
     }
     guard let blobId = blobs.perform(store, with: data)?.takeUnretainedValue() as? String else {
@@ -347,19 +354,6 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     )
   }
 
-  private static func append(_ handle: UInt64, stage: Int64, piece: UnsafeRawBufferPointer) throws {
-    var failure = cem_file_append(
-      handle, stage, piece.bindMemory(to: UInt8.self).baseAddress, UInt(piece.count)
-    )
-    guard failure.len == 0 else {
-      throw NativeStoreException(ConvexEmbeddedNativeModule.consume(
-        &failure,
-        fallback: "Rust storage could not append the download."
-      ))
-    }
-    cem_buffer_free(failure)
-  }
-
   private static func transfer(_ handle: UInt64, op: UInt32, piece: UnsafeRawBufferPointer) throws {
     var failure = cem_transfer_append(
       handle, op, piece.bindMemory(to: UInt8.self).baseAddress, UInt(piece.count)
@@ -373,21 +367,24 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     cem_buffer_free(failure)
   }
 
-  /// A `file://` URL of the file `key` names, or nil when the store holds no bytes for it.
-  func exportFile(_ key: String, contentType: String?) throws -> String? {
+  /// A `file://` URL of the file `key` names, whose `size` bytes the transfer `op` reads, or nil
+  /// when the store no longer holds them all.
+  func exportFile(_ key: String, op: Int, size: Int, contentType: String?) throws -> String? {
     let handle = try openHandle()
+    guard let op = UInt32(exactly: op), let size = UInt64(exactly: size) else {
+      throw NativeStoreException("The transfer is invalid.")
+    }
     return try files.link(key, contentType: contentType, write: { path in
-      try Self.export(handle, key: key, path: path)
+      try Self.export(handle, op: op, size: size, path: path)
     })?.absoluteString
   }
 
-  /// Writes the bytes of the file `key` names to `path`, answering whether the store holds them.
-  private static func export(_ handle: UInt64, key: String, path: String) throws -> Bool {
+  /// Writes the `size` bytes the transfer `op` reads to `path`, answering whether the store held
+  /// them all.
+  private static func export(_ handle: UInt64, op: UInt32, size: UInt64, path: String) throws -> Bool {
     var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
-    let exported = key.withCString { keyPointer in
-      path.withCString { pathPointer in
-        cem_export_file(handle, keyPointer, pathPointer, &error)
-      }
+    let exported = path.withCString { pathPointer in
+      cem_export_file(handle, op, size, pathPointer, &error)
     }
     guard error.len == 0 else {
       throw NativeStoreException(ConvexEmbeddedNativeModule.consume(

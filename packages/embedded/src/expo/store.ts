@@ -3,6 +3,7 @@ import type { Host } from "../storage/host";
 import { Lifecycle } from "../storage/lifecycle";
 import { CoreRemote } from "../storage/remote";
 import { CoreCalls } from "../storage/calls";
+import { CoreFiles } from "../storage/files";
 import { StoreReads } from "../storage/reads";
 import { CoreSchedule } from "../storage/schedule";
 import { CoreWatches } from "../storage/watches";
@@ -15,6 +16,7 @@ export class ExpoBinding extends CallBinding {
   readonly watches: CoreWatches;
   readonly calls: CoreCalls;
   readonly schedule: CoreSchedule;
+  readonly files: CoreFiles;
   private readonly loop: ExpoLoop;
 
   constructor(
@@ -30,6 +32,7 @@ export class ExpoBinding extends CallBinding {
     this.watches = new CoreWatches(loop.client, host);
     this.calls = new CoreCalls(loop.client, new StoreReads(this));
     this.schedule = new CoreSchedule(loop.client, host, new StoreReads(this));
+    this.files = new CoreFiles(loop.client);
   }
 
   override async close(): Promise<void> {

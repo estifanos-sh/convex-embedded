@@ -289,8 +289,9 @@ export const BINDING_DECLARATION = {
         // Whether any place holds a record of this replica its feed has not brought back.
         ahead: { places: "FieldPlace[]" },
         file: { storageId: "str" },
-        body: { sha256: "str" },
         files: { walk: "Walk" },
+        // Up to \`limit\` of the device's uploads past the upload \`after\`, by local storage id.
+        uploads: { after: "str?", limit: "u32" },
         waiting: {},
         counts: {},
         // Whether the store stands where a call needs it, and how many times it has moved.
@@ -324,8 +325,8 @@ export const BINDING_DECLARATION = {
         value: { value: "value?" },
         flag: { flag: "bool" },
         file: { file: "FileMetadata?" },
-        body: { body: "FileBody?" },
         files: { files: "FileMetadata[]" },
+        uploads: { uploads: "PendingUpload[]" },
         counts: { counts: "ReadCounts" },
         standing: { serves: "bool", moves: "u32" },
         job: { job: "ScheduledJob?" },
@@ -442,8 +443,6 @@ export const BINDING_DECLARATION = {
         updatedTime: "i64",
       },
     },
-    // A stage a write streams a file's bytes into, and the bytes one `file.append` may carry.
-    FileStage: { fields: { stage: "i64", chunk: "u32" } },
     // What a write names of a file; the store computes its size and digest, and `sha256` is the
     // digest the caller expects, in base64.
     FileStoreInput: {
@@ -456,7 +455,9 @@ export const BINDING_DECLARATION = {
         updatedTime: "i64",
       },
     },
-    FileBody: { fields: { content: "i64", size: "i64", chunk: "u32" } },
+    // A transfer the host asked for: the operation its bytes move by (\`transfer.chunk\`,
+    // \`transfer.append\`), their size when it reads, and the bytes one append or chunk carries.
+    Transfer: { fields: { op: "u32", size: "i64", chunk: "u32" } },
     UploadState: { values: ["pending", "claimed"] },
     PendingUpload: {
       fields: {
@@ -688,6 +689,19 @@ export const BINDING_DECLARATION = {
         scheduled: {},
         schedule: { call: "u32", edit: "ScheduleEdit" },
         finished: { job: "str", outcome: "JobOutcome" },
+        // The application's files. \`url\` mints an upload URL's token in the partition the store
+        // stands in; \`stage\` opens a stage the host appends to by the transfer it answers,
+        // first spending the token \`url\` it names, which must have been minted in the partition
+        // the store stands in; \`write\` publishes the stage as the file \`input\` names and ends
+        // its transfer; \`open\` answers a transfer to read the bytes the digest \`sha256\` names,
+        // none when the store holds none; \`delete\` removes a file; \`release\` lets go of a
+        // transfer (a stage not written is dropped).
+        url: { call: "u32" },
+        stage: { call: "u32", url: "str?" },
+        write: { call: "u32", op: "u32", input: "FileStoreInput" },
+        open: { call: "u32", sha256: "str" },
+        delete: { call: "u32", storageId: "str" },
+        release: { op: "u32" },
         connected: { socket: "u32", failure: "str?" },
         frame: { socket: "u32", text: "str" },
         closed: { socket: "u32", reason: "str" },
@@ -710,6 +724,9 @@ export const BINDING_DECLARATION = {
         granted: { moves: "u32" },
         // A call that needs one partition found the store in another.
         left: {},
+        url: { url: "str" },
+        transfer: { transfer: "Transfer?" },
+        written: { file: "FileMetadata" },
         identity: { identity: "RemoteIdentity" },
         failed: { message: "str" },
       },
@@ -810,15 +827,9 @@ export const BINDING_DECLARATION = {
     "id.hostedAny": { mode: "sync", args: { table: "str" }, returns: "str?" },
     "id.hostedLength": { mode: "sync", args: { table: "str" }, returns: "u32" },
     "id.list": { args: { table: "str", after: "str?", limit: "u32" }, returns: "IdMapping[]" },
-    "file.stage": { returns: "FileStage" },
-    "file.append": { args: { stage: "i64", piece: "bytes" } },
-    "file.discard": { args: { stage: "i64" } },
-    "file.write": { args: { stage: "i64", input: "FileStoreInput" }, returns: "FileMetadata" },
-    "file.chunk": { args: { content: "i64", index: "u32" }, returns: "bytes?" },
-    "file.delete": { args: { storageId: "str" } },
-    "upload.list": { args: { after: "str?", limit: "u32" }, returns: "PendingUpload[]" },
-    // A transfer the core issued reads and writes by its operation, which names the content its
-    // POST sends and the stage its read appends to while the operation is outstanding.
+    // A transfer reads and writes by its operation, which names the content a POST sends or a host
+    // reads and the stage a download or a host's write appends to while the operation is
+    // outstanding.
     "transfer.chunk": { mode: "core", args: { op: "u32", index: "u32" }, returns: "bytes?" },
     "transfer.append": { mode: "core", args: { op: "u32", piece: "bytes" } },
     "core.give": { mode: "core", args: { inputs: "bytes" } },

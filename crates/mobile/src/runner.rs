@@ -8,7 +8,6 @@ use device::Core;
 
 use crate::answer::Answer;
 use crate::clock::Clock;
-use crate::host::Source;
 use crate::once::Once;
 
 pub(crate) type Settled<T> = Once<Result<T, Failure>>;
@@ -29,7 +28,7 @@ pub(crate) enum Event {
     },
     Next(Settled<Option<Vec<u8>>>),
     Chunk {
-        source: Source,
+        op: u32,
         index: u32,
         out: Vec<u8>,
         answer: Once<Result<(bool, Vec<u8>), Failure>>,
@@ -224,7 +223,7 @@ impl Runner {
                 },
             },
             Event::Chunk {
-                source,
+                op,
                 index,
                 mut out,
                 answer,
@@ -232,15 +231,10 @@ impl Runner {
                 let read = match &self.state {
                     State::Failed(failure) => Err(failure.clone()),
                     State::Stopped { .. } => Err(closed()),
-                    State::Open | State::Stopping(_) => match source {
-                        Source::Content(content) => {
-                            self.core.chunk(self.clock.last, content, index, &mut out)
-                        }
-                        Source::Transfer(op) => {
-                            self.core.transfer(self.clock.last, op, index, &mut out)
-                        }
-                    }
-                    .map_err(Failure::from),
+                    State::Open | State::Stopping(_) => self
+                        .core
+                        .transfer(self.clock.last, op, index, &mut out)
+                        .map_err(Failure::from),
                 };
                 answer.send(read.map(|read| (read, out)));
             }

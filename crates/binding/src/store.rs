@@ -5,13 +5,12 @@ use storage::{EmbeddedStore, StorageError};
 
 use crate::Value;
 use crate::{
-    Bound, CountSpec, DispositionWrite, Failure, FieldPlace, FileBody, FileMetadata, FileStage,
-    FileStoreInput, FilterExpr, Handler, IdMapping, IdentityState, JobCompletion,
-    MigrationCandidate, MigrationStep, MutationRecord, OriginCursor, OriginPage, Page,
-    PendingUpload, PlanPage, PlanSpec, QueuePolicy, QueuePolicyState, ReadSpec, Reply, ResultEntry,
-    ResultField, ResultMember, ResultRow, ResultSince, Row, RunChange, RunFinish, RunFinished,
-    RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten, Scalar, ScheduledJob, Schema,
-    SearchRanked, SearchSpec, Walk,
+    Bound, CountSpec, DispositionWrite, Failure, FieldPlace, FileMetadata, FileStoreInput,
+    FilterExpr, Handler, IdMapping, IdentityState, JobCompletion, MigrationCandidate,
+    MigrationStep, MutationRecord, OriginCursor, OriginPage, Page, PendingUpload, PlanPage,
+    PlanSpec, QueuePolicy, QueuePolicyState, ReadSpec, ResultEntry, ResultField, ResultMember,
+    ResultRow, ResultSince, Row, RunChange, RunFinish, RunFinished, RunRoom, RunRow, RunStart,
+    RunStarted, RunWrite, RunWritten, Scalar, ScheduledJob, Schema, SearchRanked, SearchSpec, Walk,
 };
 
 /// A count of frames as the call table carries it, saturating past what it holds.
@@ -496,18 +495,6 @@ impl From<FileStoreInput> for storage::FileStoreInput {
     }
 }
 
-/// A stage or content id as the store keys it: the call table carries it as an `i64`, and the
-/// store mints them counting up from one.
-fn content(id: i64) -> Result<u64, StorageError> {
-    u64::try_from(id)
-        .map_err(|_| StorageError::InvalidArgument(format!("{id} names no file content")))
-}
-
-/// A stage or content id as the call table carries it.
-fn content_id(id: u64) -> i64 {
-    i64::try_from(id).unwrap_or(i64::MAX)
-}
-
 /// A chunk's or file's byte count as the call table carries it, saturating past what it holds.
 fn bytes(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
@@ -982,74 +969,21 @@ impl Handler for EmbeddedStore {
             .map(Into::into)
             .collect())
     }
-
-    fn file_stage(&self) -> Result<FileStage, Failure> {
-        let stage = self.stage().open()?;
-        Ok(FileStage {
-            stage: content_id(stage.stage),
-            chunk: bytes(stage.chunk),
-        })
-    }
-
-    fn file_append(&self, stage: i64, piece: &[u8]) -> Result<(), Failure> {
-        Ok(self.stage().append(content(stage)?, piece)?)
-    }
-
-    fn file_discard(&self, stage: i64) -> Result<(), Failure> {
-        self.stage().discard(content(stage)?);
-        Ok(())
-    }
-
-    fn file_write(&self, stage: i64, input: FileStoreInput) -> Result<FileMetadata, Failure> {
-        Ok(self.file().write(content(stage)?, input.into())?.into())
-    }
-
-    fn file_chunk(
-        &self,
-        content_id: i64,
-        index: u32,
-        reply: &mut Vec<u8>,
-    ) -> Result<bool, Failure> {
-        Ok(self
-            .file()
-            .read_chunk(content(content_id)?, index, reply, &mut Reply::head)?)
-    }
-
-    fn file_delete(&self, storage_id: String) -> Result<(), Failure> {
-        Ok(self.file().delete(&storage_id)?)
-    }
-
-    fn upload_list(
-        &self,
-        after: Option<String>,
-        limit: u32,
-    ) -> Result<Vec<PendingUpload>, Failure> {
-        Ok(self
-            .upload()
-            .page(after.as_deref(), limit as usize)?
-            .into_iter()
-            .map(|upload| PendingUpload {
-                state: match upload.lease {
-                    storage::Lease::Held { .. } => crate::UploadState::Claimed,
-                    storage::Lease::Free => crate::UploadState::Pending,
-                },
-                local_storage_id: upload.local_storage_id,
-                sha256: upload.sha256,
-                size: upload.size,
-                content_type: upload.content_type,
-                created_time: upload.created_time,
-                updated_time: upload.updated_time,
-            })
-            .collect())
-    }
 }
 
-impl From<storage::FileBody> for FileBody {
-    fn from(body: storage::FileBody) -> Self {
+impl From<storage::PendingUpload> for PendingUpload {
+    fn from(upload: storage::PendingUpload) -> Self {
         Self {
-            content: content_id(body.content),
-            size: content_id(body.size),
-            chunk: bytes(body.chunk),
+            state: match upload.lease {
+                storage::Lease::Held { .. } => crate::UploadState::Claimed,
+                storage::Lease::Free => crate::UploadState::Pending,
+            },
+            local_storage_id: upload.local_storage_id,
+            sha256: upload.sha256,
+            size: upload.size,
+            content_type: upload.content_type,
+            created_time: upload.created_time,
+            updated_time: upload.updated_time,
         }
     }
 }

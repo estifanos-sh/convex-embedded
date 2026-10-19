@@ -8,7 +8,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use jni::{
     errors::JniError,
     jni_sig, jni_str,
-    objects::{JByteArray, JByteBuffer, JClass, JLongArray, JString, JValue},
+    objects::{JByteArray, JByteBuffer, JClass, JString, JValue},
     refs::Reference as _,
     strings::JNIString,
     sys::{jboolean, jbyte, jdouble, jint, jlong, jobject, jstring},
@@ -16,8 +16,8 @@ use jni::{
 };
 
 use crate::{
-    clock_read, close_handle, delete_path, export_file, file_append, file_body, file_chunks, frame,
-    host::Body, open_path, transfer_append, transfer_chunk, BridgeError,
+    clock_read, close_handle, delete_path, export_file, file_chunks, frame, open_path,
+    transfer_append, transfer_chunk, BridgeError,
 };
 
 #[unsafe(no_mangle)]
@@ -199,16 +199,18 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_exportFile<'local>
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
-    key: JString<'local>,
+    op: jint,
+    size: jlong,
     path: JString<'local>,
 ) -> jboolean {
     bridge(&mut env, "export", &mut |env| {
         let exported = (|| {
-            let key = java_string(env, &key, "key")?
-                .ok_or_else(|| BridgeError::Protocol("key must not be null".to_owned()))?;
+            let op = transfer_op(op)?;
+            let size = u64::try_from(size)
+                .map_err(|_| BridgeError::Protocol(format!("{size} is no file size")))?;
             let path = java_string(env, &path, "path")?
                 .ok_or_else(|| BridgeError::Protocol("path must not be null".to_owned()))?;
-            export_file(store(handle), &key, &path)
+            export_file(store(handle), op, size, &path)
         })();
         exported.map_err(|error| error.marker())
     })
@@ -229,8 +231,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_transferChunk<'loc
     reuse: JByteBuffer<'local>,
 ) -> jobject {
     bridge(&mut env, "transfer chunk", &mut |env| {
-        let op = u32::try_from(op)
-            .map_err(|_| BridgeError::Protocol(format!("{op} is no operation")).marker())?;
+        let op = transfer_op(op).map_err(|error| error.marker())?;
         let index = u32::try_from(index)
             .map_err(|_| BridgeError::Protocol(format!("{index} is no chunk index")).marker())?;
         let mut out = Vec::new();
@@ -241,6 +242,10 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_transferChunk<'loc
             BridgeError::Host(format!("chunk allocation failed: {error}")).marker()
         })
     })
+}
+
+fn transfer_op(op: jint) -> Result<u32, BridgeError> {
+    u32::try_from(op).map_err(|_| BridgeError::Protocol(format!("{op} is no operation")))
 }
 
 /// `bytes` in `reuse` when it holds that many, else in a new direct buffer, ready to read.
@@ -274,39 +279,7 @@ fn refill<'local>(
     Ok(reuse.as_raw())
 }
 
-/// The content id and size of the bytes the file `key` names, or null when the store holds none.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileBody<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    key: JString<'local>,
-) -> jobject {
-    bridge(&mut env, "file body", &mut |env| {
-        let body = (|| {
-            let key = java_string(env, &key, "key")?
-                .ok_or_else(|| BridgeError::Protocol("key must not be null".to_owned()))?;
-            file_body(store(handle), &key)
-        })()
-        .map_err(|error| error.marker())?;
-        let Some(body) = body else {
-            return Ok(std::ptr::null_mut());
-        };
-        let pair = (|| {
-            let pair = JLongArray::new(env, 2)?;
-            let content = jlong::try_from(body.content)
-                .map_err(|_| jni::errors::Error::JniCall(JniError::InvalidArguments))?;
-            let size = jlong::try_from(body.size)
-                .map_err(|_| jni::errors::Error::JniCall(JniError::InvalidArguments))?;
-            pair.set_region(env, 0, &[content, size])?;
-            Ok::<_, jni::errors::Error>(pair)
-        })()
-        .map_err(|error| BridgeError::Host(format!("file body failed: {error}")).marker())?;
-        Ok(pair.into_raw())
-    })
-}
-
-/// Reads the `size` bytes of the content `content` names into `target`, which holds exactly
+/// Reads the `size` bytes the transfer `op` reads into `target`, which holds exactly
 /// that many, a chunk at a time with no copy between: whether they were
 /// all there, a file deleted between two chunks reading as absent.
 #[unsafe(no_mangle)]
@@ -314,14 +287,13 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileFill<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
-    content: jlong,
+    op: jint,
     size: jlong,
     target: JByteArray<'local>,
 ) -> jboolean {
     bridge(&mut env, "file fill", &mut |env| {
-        let body = (|| {
-            let content = u64::try_from(content)
-                .map_err(|_| BridgeError::Protocol(format!("{content} names no file content")))?;
+        let (op, size) = (|| {
+            let op = transfer_op(op)?;
             let size = u64::try_from(size)
                 .map_err(|_| BridgeError::Protocol(format!("{size} is no file size")))?;
             let held = target
@@ -332,12 +304,12 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileFill<'local>(
                     "a {held}-byte array cannot hold {size} bytes"
                 )));
             }
-            Ok(Body { content, size })
+            Ok((op, size))
         })()
         .map_err(|error| error.marker())?;
         let mut at = 0usize;
         let mut written = Ok(());
-        let whole = file_chunks(store(handle), body, &mut |chunk| {
+        let whole = file_chunks(store(handle), op, size, &mut |chunk| {
             if written.is_err() {
                 return;
             }
@@ -365,8 +337,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_transferAppend<'lo
     len: jint,
 ) {
     bridge(&mut env, "transfer append", &mut |env| {
-        let op = u32::try_from(op)
-            .map_err(|_| BridgeError::Protocol(format!("{op} is no operation")).marker())?;
+        let op = transfer_op(op).map_err(|error| error.marker())?;
         let len = usize::try_from(len)
             .map_err(|_| BridgeError::Protocol(format!("{len} is no length")).marker())?;
         let piece = direct_bytes(env, &piece, Some(len)).map_err(|error| error.marker())?;
@@ -375,14 +346,14 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_transferAppend<'lo
 }
 
 /// Appends the `size` bytes at `offset` of `data`, the array React Native's blob module holds a
-/// Blob's bytes in, to the stage `stage` names, in pieces of `chunk` bytes, each read once out of
+/// Blob's bytes in, to the stage the transfer `op` fills, in pieces of `chunk` bytes, each read once out of
 /// the array into one buffer the pieces share.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileImport<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
-    stage: jlong,
+    op: jint,
     data: JByteArray<'local>,
     offset: jint,
     size: jint,
@@ -390,6 +361,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileImport<'local>
 ) {
     bridge(&mut env, "file import", &mut |env| {
         let imported = (|| -> Result<(), BridgeError> {
+            let op = transfer_op(op)?;
             let invalid = |what: &str| BridgeError::Protocol(format!("{what} is out of range"));
             let offset = usize::try_from(offset).map_err(|_| invalid("offset"))?;
             let size = usize::try_from(size).map_err(|_| invalid("size"))?;
@@ -407,7 +379,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileImport<'local>
                     .map_err(|error| {
                         BridgeError::Protocol(format!("the Blob's bytes are not held: {error}"))
                     })?;
-                file_append(store(handle), stage, unsigned(&piece[..len]))?;
+                transfer_append(store(handle), op, unsigned(&piece[..len]))?;
                 at += len;
             }
             Ok(())

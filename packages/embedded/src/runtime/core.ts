@@ -8,7 +8,6 @@ import type { StoreSchema } from "../storage/types";
 import { Entropy } from "../lib/entropy";
 import { getTimerTime } from "../lib/time";
 import type { MergeFieldsByTable } from "./cache";
-import type { UploadUrl } from "./file";
 import {
   Registry,
   type LocalModuleMap,
@@ -43,7 +42,6 @@ export class Core {
   readonly tables: ReadonlySet<InvalidationKey>;
   readonly replicated: readonly string[];
   readonly mergeFields: MergeFieldsByTable;
-  readonly uploads = new Map<string, UploadUrl>();
   /**
    * The identity partition the store stands in, read in the store queue whenever it moves. Work
    * that began in one partition commits only while the store still stands in it.

@@ -1,0 +1,217 @@
+//! The application's files in the core (sans-IO lane P4d): the upload URLs its mutations mint and
+//! the transfers that move a file's bytes. Handlers still run on the host, which asks for each
+//! step as a call and moves the bytes by the transfer the core answers (`transfer.chunk`,
+//! `transfer.append`), as it does for the POSTs and downloads the core issues itself.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write;
+
+use binding::{CoreAnswer, CoreInput, Failure, Transfer};
+use remote::Lent;
+use storage::StorageError;
+use value::Time;
+
+use crate::{done, failed, Core};
+
+/// How long an upload URL lives, as Convex's do.
+const LIFE_MS: u64 = 3_600_000;
+
+struct Minted {
+    seq: u64,
+    partition: String,
+    at: u64,
+}
+
+/// The upload URLs minted and not yet spent, each good in the partition it was minted in.
+#[derive(Default)]
+pub(crate) struct Urls {
+    next: u64,
+    held: HashMap<String, Minted>,
+    /// The URLs by mint order, so the expired ones are the first.
+    order: BTreeMap<u64, String>,
+}
+
+impl Urls {
+    fn mint(&mut self, token: String, partition: &str, now: u64) {
+        while let Some(entry) = self.order.first_entry() {
+            if self
+                .held
+                .get(entry.get())
+                .is_some_and(|minted| now.saturating_sub(minted.at) < LIFE_MS)
+            {
+                break;
+            }
+            self.held.remove(&entry.remove());
+        }
+        self.next += 1;
+        self.order.insert(self.next, token.clone());
+        self.held.insert(
+            token,
+            Minted {
+                seq: self.next,
+                partition: partition.to_owned(),
+                at: now,
+            },
+        );
+    }
+
+    /// Spends `token`: whether it was minted in `partition`, and has neither expired nor been
+    /// spent.
+    fn spend(&mut self, token: &str, partition: Option<&str>, now: u64) -> bool {
+        let Some(minted) = self.held.remove(token) else {
+            return false;
+        };
+        self.order.remove(&minted.seq);
+        partition == Some(minted.partition.as_str()) && now.saturating_sub(minted.at) < LIFE_MS
+    }
+
+    /// The store moved to `partition`: every URL minted elsewhere is spent.
+    pub(crate) fn keep(&mut self, partition: Option<&str>) {
+        self.held
+            .retain(|_, minted| partition == Some(minted.partition.as_str()));
+        let held = &self.held;
+        self.order.retain(|_, token| held.contains_key(token));
+    }
+}
+
+impl Core {
+    /// Takes one of the host's file calls, answering it at once.
+    pub(crate) fn files(&mut self, now: Time, input: CoreInput) {
+        match input {
+            CoreInput::Url { call } => {
+                let answer = self.mint(now);
+                self.outbox
+                    .settle(call, answer.unwrap_or_else(|f| failed(&f)));
+            }
+            CoreInput::Stage { call, url } => {
+                let answer = self.lend_stage(now, url);
+                self.outbox
+                    .settle(call, answer.unwrap_or_else(|f| failed(&f)));
+            }
+            CoreInput::Write { call, op, input } => {
+                let answer = self.publish(op, input);
+                self.outbox
+                    .settle(call, answer.unwrap_or_else(|f| failed(&f)));
+            }
+            CoreInput::Open { call, sha256 } => {
+                let answer = self.lend_body(&sha256);
+                self.outbox
+                    .settle(call, answer.unwrap_or_else(|f| failed(&f)));
+            }
+            CoreInput::Delete { call, storage_id } => {
+                let answer = self
+                    .stored(&mut |store| store.file().delete(&storage_id))
+                    .map(drop)
+                    .map_err(Failure::from);
+                self.outbox.settle(call, done(answer));
+            }
+            CoreInput::Release { op } => self.release(op),
+            _ => {}
+        }
+    }
+
+    fn mint(&mut self, now: Time) -> Result<CoreAnswer, Failure> {
+        let Some(partition) = self.calls.key().map(str::to_owned) else {
+            return Err(Failure::from(StorageError::Invariant(
+                "the store stands in no identity partition".to_owned(),
+            )));
+        };
+        let mut token = String::with_capacity(32);
+        for byte in self.entropy.uuid() {
+            write!(token, "{byte:02x}")
+                .map_err(|_| Failure("an upload token did not form".to_owned()))?;
+        }
+        self.urls
+            .mint(token.clone(), &partition, now.monotonic_ms());
+        Ok(CoreAnswer::Url { url: token })
+    }
+
+    fn lend_stage(&mut self, now: Time, url: Option<String>) -> Result<CoreAnswer, Failure> {
+        if let Some(token) = url {
+            if !self
+                .urls
+                .spend(&token, self.calls.key(), now.monotonic_ms())
+            {
+                return Err(Failure::from(StorageError::InvalidArgument(
+                    "Embedded upload URL is expired or already used.".to_owned(),
+                )));
+            }
+        }
+        let opened = self.stored(&mut |store| store.stage().open())?;
+        let lent = self.operations_mut().lend(Lent::Stage(opened.stage));
+        match lent {
+            Ok(op) => Ok(CoreAnswer::Transfer {
+                transfer: Some(Transfer {
+                    op,
+                    size: 0,
+                    chunk: bytes(opened.chunk),
+                }),
+            }),
+            Err(error) => {
+                self.stored(&mut |store| {
+                    store.stage().discard(opened.stage);
+                    Ok(())
+                })?;
+                Err(error.into())
+            }
+        }
+    }
+
+    fn publish(&mut self, op: u32, input: binding::FileStoreInput) -> Result<CoreAnswer, Failure> {
+        if self.operations().stage(op).is_none() {
+            return Err(unheld());
+        }
+        let Some(Lent::Stage(stage)) = self.operations_mut().release(op) else {
+            return Err(unheld());
+        };
+        let mut input = Some(storage::FileStoreInput::from(input));
+        let file = self.stored(&mut |store| {
+            let Some(input) = input.take() else {
+                return Err(StorageError::Ended);
+            };
+            let written = store.file().write(stage, input);
+            if written.is_err() {
+                store.stage().discard(stage);
+            }
+            written
+        })?;
+        Ok(CoreAnswer::Written { file: file.into() })
+    }
+
+    fn lend_body(&mut self, sha256: &str) -> Result<CoreAnswer, Failure> {
+        let Some(body) = self.stored(&mut |store| store.file().body(sha256))? else {
+            return Ok(CoreAnswer::Transfer { transfer: None });
+        };
+        let op = self.operations_mut().lend(Lent::Body(body.content))?;
+        Ok(CoreAnswer::Transfer {
+            transfer: Some(Transfer {
+                op,
+                size: i64::try_from(body.size).unwrap_or(i64::MAX),
+                chunk: bytes(body.chunk),
+            }),
+        })
+    }
+
+    fn release(&mut self, op: u32) {
+        if let Some(Lent::Stage(stage)) = self.operations_mut().release(op) {
+            self.stored(&mut |store| {
+                store.stage().discard(stage);
+                Ok(())
+            })
+            .ok();
+        }
+    }
+}
+
+/// A chunk's byte count as the call table carries it, saturating past what it holds.
+fn bytes(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+#[cold]
+#[inline(never)]
+fn unheld() -> Failure {
+    Failure::from(StorageError::Invariant(
+        "the transfer is not a stage the host holds".to_owned(),
+    ))
+}

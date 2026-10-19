@@ -67,7 +67,11 @@ double cem_clock_read_value(uint64_t handle, struct CemBuffer *error);
 
 struct CemBuffer cem_delete_path(const char *path);
 
-bool cem_export_file(uint64_t handle, const char *key, const char *path, struct CemBuffer *error);
+bool cem_export_file(uint64_t handle,
+                     uint32_t op,
+                     uint64_t size,
+                     const char *path,
+                     struct CemBuffer *error);
 
 struct CemBuffer cem_transfer_chunk(uint64_t handle,
                                     uint32_t op,
@@ -79,11 +83,6 @@ struct CemBuffer cem_transfer_append(uint64_t handle,
                                      uint32_t op,
                                      const uint8_t *bytes,
                                      uintptr_t len);
-
-struct CemBuffer cem_file_append(uint64_t handle,
-                                 int64_t stage,
-                                 const uint8_t *bytes,
-                                 uintptr_t len);
 
 struct CemBuffer cem_close(uint64_t handle);
 

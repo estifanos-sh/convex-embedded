@@ -273,8 +273,8 @@ export type Read =
   | { kind: "field"; table: string; id: string; field: string; seq: number }
   | { kind: "ahead"; places: FieldPlace[] }
   | { kind: "file"; storageId: string }
-  | { kind: "body"; sha256: string }
   | { kind: "files"; walk: Walk }
+  | { kind: "uploads"; after?: string; limit: number }
   | { kind: "waiting" }
   | { kind: "counts" }
   | { kind: "stand"; stand: Stand }
@@ -300,8 +300,8 @@ export type ReadAnswer =
   | { kind: "value"; value?: ConvexValue }
   | { kind: "flag"; flag: boolean }
   | { kind: "file"; file?: FileMetadata }
-  | { kind: "body"; body?: FileBody }
   | { kind: "files"; files: FileMetadata[] }
+  | { kind: "uploads"; uploads: PendingUpload[] }
   | { kind: "counts"; counts: ReadCounts }
   | { kind: "standing"; serves: boolean; moves: number }
   | { kind: "job"; job?: ScheduledJob }
@@ -447,10 +447,6 @@ export interface FileMetadata {
   createdTime: number;
   updatedTime: number;
 }
-export interface FileStage {
-  stage: number;
-  chunk: number;
-}
 export interface FileStoreInput {
   storageId: string;
   contentType?: string;
@@ -459,8 +455,8 @@ export interface FileStoreInput {
   createdTime: number;
   updatedTime: number;
 }
-export interface FileBody {
-  content: number;
+export interface Transfer {
+  op: number;
   size: number;
   chunk: number;
 }
@@ -662,6 +658,12 @@ export type CoreInput =
   | { kind: "scheduled" }
   | { kind: "schedule"; call: number; edit: ScheduleEdit }
   | { kind: "finished"; job: string; outcome: JobOutcome }
+  | { kind: "url"; call: number }
+  | { kind: "stage"; call: number; url?: string }
+  | { kind: "write"; call: number; op: number; input: FileStoreInput }
+  | { kind: "open"; call: number; sha256: string }
+  | { kind: "delete"; call: number; storageId: string }
+  | { kind: "release"; op: number }
   | { kind: "connected"; socket: number; failure?: string }
   | { kind: "frame"; socket: number; text: string }
   | { kind: "closed"; socket: number; reason: string }
@@ -679,6 +681,9 @@ export type CoreAnswer =
   | { kind: "committed"; at: number }
   | { kind: "granted"; moves: number }
   | { kind: "left" }
+  | { kind: "url"; url: string }
+  | { kind: "transfer"; transfer?: Transfer }
+  | { kind: "written"; file: FileMetadata }
   | { kind: "identity"; identity: RemoteIdentity }
   | { kind: "failed"; message: string };
 export type CoreEffect =
@@ -1590,13 +1595,18 @@ function writeRead(out: Writer, value: Read): void {
       out.u32(15);
       out.str(value.storageId);
       return;
-    case "body":
-      out.u32(16);
-      out.str(value.sha256);
-      return;
     case "files":
-      out.u32(17);
+      out.u32(16);
       writeWalk(out, value.walk);
+      return;
+    case "uploads":
+      out.u32(17);
+      if (value.after === undefined || value.after === null) out.byte(0);
+      else {
+        out.byte(1);
+        out.str(value.after);
+      }
+      out.u32(value.limit);
       return;
     case "waiting":
       out.u32(18);
@@ -1696,14 +1706,16 @@ function readReadAnswer(input: Reader): ReadAnswer {
       return result;
     }
     case 10: {
-      const $body = input.bool() ? readFileBody(input) : undefined;
-      const result: Extract<ReadAnswer, { kind: "body" }> = { kind: "body" };
-      if ($body !== undefined) result.body = $body;
+      const $files = input.list(() => readFileMetadata(input));
+      const result: Extract<ReadAnswer, { kind: "files" }> = { kind: "files", files: $files };
       return result;
     }
     case 11: {
-      const $files = input.list(() => readFileMetadata(input));
-      const result: Extract<ReadAnswer, { kind: "files" }> = { kind: "files", files: $files };
+      const $uploads = input.list(() => readPendingUpload(input));
+      const result: Extract<ReadAnswer, { kind: "uploads" }> = {
+        kind: "uploads",
+        uploads: $uploads,
+      };
       return result;
     }
     case 12: {
@@ -2057,12 +2069,6 @@ function readFileMetadata(input: Reader): FileMetadata {
   if ($source !== undefined) result.source = $source;
   return result;
 }
-function readFileStage(input: Reader): FileStage {
-  const $stage = input.i64();
-  const $chunk = input.u32();
-  const result: FileStage = { stage: $stage, chunk: $chunk };
-  return result;
-}
 function writeFileStoreInput(out: Writer, value: FileStoreInput): void {
   out.str(value.storageId);
   if (value.contentType === undefined || value.contentType === null) out.byte(0);
@@ -2083,11 +2089,11 @@ function writeFileStoreInput(out: Writer, value: FileStoreInput): void {
   out.i64(value.createdTime);
   out.i64(value.updatedTime);
 }
-function readFileBody(input: Reader): FileBody {
-  const $content = input.i64();
+function readTransfer(input: Reader): Transfer {
+  const $op = input.u32();
   const $size = input.i64();
   const $chunk = input.u32();
-  const result: FileBody = { content: $content, size: $size, chunk: $chunk };
+  const result: Transfer = { op: $op, size: $size, chunk: $chunk };
   return result;
 }
 function readUploadState(input: Reader): UploadState {
@@ -2632,8 +2638,41 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.str(value.job);
       writeJobOutcome(out, value.outcome);
       return;
-    case "connected":
+    case "url":
       out.u32(22);
+      out.u32(value.call);
+      return;
+    case "stage":
+      out.u32(23);
+      out.u32(value.call);
+      if (value.url === undefined || value.url === null) out.byte(0);
+      else {
+        out.byte(1);
+        out.str(value.url);
+      }
+      return;
+    case "write":
+      out.u32(24);
+      out.u32(value.call);
+      out.u32(value.op);
+      writeFileStoreInput(out, value.input);
+      return;
+    case "open":
+      out.u32(25);
+      out.u32(value.call);
+      out.str(value.sha256);
+      return;
+    case "delete":
+      out.u32(26);
+      out.u32(value.call);
+      out.str(value.storageId);
+      return;
+    case "release":
+      out.u32(27);
+      out.u32(value.op);
+      return;
+    case "connected":
+      out.u32(28);
       out.u32(value.socket);
       if (value.failure === undefined || value.failure === null) out.byte(0);
       else {
@@ -2642,17 +2681,17 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "frame":
-      out.u32(23);
+      out.u32(29);
       out.u32(value.socket);
       out.str(value.text);
       return;
     case "closed":
-      out.u32(24);
+      out.u32(30);
       out.u32(value.socket);
       out.str(value.reason);
       return;
     case "token":
-      out.u32(25);
+      out.u32(31);
       out.u32(value.op);
       if (value.token === undefined || value.token === null) out.byte(0);
       else {
@@ -2666,7 +2705,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "uploaded":
-      out.u32(26);
+      out.u32(32);
       out.u32(value.op);
       if (value.reply === undefined || value.reply === null) out.byte(0);
       else {
@@ -2680,7 +2719,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "downloaded":
-      out.u32(27);
+      out.u32(33);
       out.u32(value.op);
       if (value.status === undefined || value.status === null) out.byte(0);
       else {
@@ -2694,21 +2733,21 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "notified":
-      out.u32(28);
+      out.u32(34);
       out.u32(value.op);
       return;
     case "network":
-      out.u32(29);
+      out.u32(35);
       out.bool(value.online);
       return;
     case "retry":
-      out.u32(30);
+      out.u32(36);
 
       return;
   }
 }
 function readCoreAnswer(input: Reader): CoreAnswer {
-  switch (input.tag(9)) {
+  switch (input.tag(12)) {
     case 0: {
       const result: Extract<CoreAnswer, { kind: "done" }> = { kind: "done" };
       return result;
@@ -2746,6 +2785,22 @@ function readCoreAnswer(input: Reader): CoreAnswer {
       return result;
     }
     case 7: {
+      const $url = input.str();
+      const result: Extract<CoreAnswer, { kind: "url" }> = { kind: "url", url: $url };
+      return result;
+    }
+    case 8: {
+      const $transfer = input.bool() ? readTransfer(input) : undefined;
+      const result: Extract<CoreAnswer, { kind: "transfer" }> = { kind: "transfer" };
+      if ($transfer !== undefined) result.transfer = $transfer;
+      return result;
+    }
+    case 9: {
+      const $file = readFileMetadata(input);
+      const result: Extract<CoreAnswer, { kind: "written" }> = { kind: "written", file: $file };
+      return result;
+    }
+    case 10: {
       const $identity = readRemoteIdentity(input);
       const result: Extract<CoreAnswer, { kind: "identity" }> = {
         kind: "identity",
@@ -3105,57 +3160,22 @@ function requestIdList(out: Writer, table: string, after: string | undefined, li
   }
   out.u32(limit);
 }
-function requestFileStage(out: Writer): void {
-  out.u32(39);
-}
-function requestFileAppend(out: Writer, stage: number, piece: Uint8Array): void {
-  out.u32(40);
-  out.i64(stage);
-  out.count(piece.length);
-}
-function requestFileDiscard(out: Writer, stage: number): void {
-  out.u32(41);
-  out.i64(stage);
-}
-function requestFileWrite(out: Writer, stage: number, input: FileStoreInput): void {
-  out.u32(42);
-  out.i64(stage);
-  writeFileStoreInput(out, input);
-}
-function requestFileChunk(out: Writer, content: number, index: number): void {
-  out.u32(43);
-  out.i64(content);
-  out.u32(index);
-}
-function requestFileDelete(out: Writer, storageId: string): void {
-  out.u32(44);
-  out.str(storageId);
-}
-function requestUploadList(out: Writer, after: string | undefined, limit: number): void {
-  out.u32(45);
-  if (after === undefined || after === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(after);
-  }
-  out.u32(limit);
-}
 function requestTransferChunk(out: Writer, op: number, index: number): void {
-  out.u32(46);
+  out.u32(39);
   out.u32(op);
   out.u32(index);
 }
 function requestTransferAppend(out: Writer, op: number, piece: Uint8Array): void {
-  out.u32(47);
+  out.u32(40);
   out.u32(op);
   out.count(piece.length);
 }
 function requestCoreGive(out: Writer, inputs: Uint8Array): void {
-  out.u32(48);
+  out.u32(41);
   out.count(inputs.length);
 }
 function requestCoreNext(out: Writer): void {
-  out.u32(49);
+  out.u32(42);
 }
 
 export interface NativeClock {
@@ -3485,68 +3505,6 @@ class IdCalls implements NativeId {
   }
 }
 
-export interface NativeFile {
-  stage(): Promise<FileStage>;
-  append(stage: number, piece: Uint8Array): Promise<void>;
-  discard(stage: number): Promise<void>;
-  write(stage: number, input: FileStoreInput): Promise<FileMetadata>;
-  chunk(content: number, index: number): Promise<Uint8Array | null>;
-  delete(storageId: string): Promise<void>;
-}
-
-class FileCalls implements NativeFile {
-  constructor(private readonly transport: Transport) {}
-  async stage(): Promise<FileStage> {
-    const out = new Writer();
-    requestFileStage(out);
-    return Reader.reply(await this.transport.call(out.finish()), (input) => readFileStage(input));
-  }
-  async append(stage: number, piece: Uint8Array): Promise<void> {
-    const out = new Writer();
-    requestFileAppend(out, stage, piece);
-    return Reader.reply(await this.transport.call(out.finish(), piece), () => undefined);
-  }
-  async discard(stage: number): Promise<void> {
-    const out = new Writer();
-    requestFileDiscard(out, stage);
-    return Reader.reply(await this.transport.call(out.finish()), () => undefined);
-  }
-  async write(stage: number, input: FileStoreInput): Promise<FileMetadata> {
-    const out = new Writer();
-    requestFileWrite(out, stage, input);
-    return Reader.reply(await this.transport.call(out.finish()), (input) =>
-      readFileMetadata(input),
-    );
-  }
-  async chunk(content: number, index: number): Promise<Uint8Array | null> {
-    const out = new Writer();
-    requestFileChunk(out, content, index);
-    return Reader.reply(await this.transport.call(out.finish()), (input) =>
-      input.bool() ? input.bytes() : null,
-    );
-  }
-  async delete(storageId: string): Promise<void> {
-    const out = new Writer();
-    requestFileDelete(out, storageId);
-    return Reader.reply(await this.transport.call(out.finish()), () => undefined);
-  }
-}
-
-export interface NativeUpload {
-  list(after: string | undefined, limit: number): Promise<PendingUpload[]>;
-}
-
-class UploadCalls implements NativeUpload {
-  constructor(private readonly transport: Transport) {}
-  async list(after: string | undefined, limit: number): Promise<PendingUpload[]> {
-    const out = new Writer();
-    requestUploadList(out, after, limit);
-    return Reader.reply(await this.transport.call(out.finish()), (input) =>
-      input.list(() => readPendingUpload(input)),
-    );
-  }
-}
-
 export interface NativeTransfer {
   chunk(op: number, index: number): Promise<Uint8Array | null>;
   append(op: number, piece: Uint8Array): Promise<void>;
@@ -3603,8 +3561,6 @@ export interface NativeBinding {
   run(): NativeRun;
   result(): NativeResult;
   id(): NativeId;
-  file(): NativeFile;
-  upload(): NativeUpload;
   transfer(): NativeTransfer;
   core(): NativeCore;
 }
@@ -3653,12 +3609,6 @@ export class CallBinding implements NativeBinding {
   }
   id(): NativeId {
     return new IdCalls(this.transport);
-  }
-  file(): NativeFile {
-    return new FileCalls(this.transport);
-  }
-  upload(): NativeUpload {
-    return new UploadCalls(this.transport);
   }
   transfer(): NativeTransfer {
     return new TransferCalls(this.transport);

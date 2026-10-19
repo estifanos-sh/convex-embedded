@@ -10,6 +10,7 @@
 mod calls;
 mod client;
 mod direct;
+mod files;
 mod outbox;
 mod reads;
 mod schedule;
@@ -28,6 +29,7 @@ pub use value::Time;
 
 use crate::calls::Calls;
 use crate::client::{Client, NOBODY};
+use crate::files::Urls;
 use crate::outbox::Outbox;
 use crate::reads::{Reads, Tally};
 use crate::schedule::Schedule;
@@ -54,6 +56,7 @@ pub struct Core {
     outbox: Outbox,
     calls: Calls,
     schedule: Schedule,
+    urls: Urls,
     watches: Watches,
     tally: Tally,
     /// The answers of the read call in hand, kept empty between calls so each call reuses their room.
@@ -134,6 +137,7 @@ impl Core {
             outbox: Outbox::default(),
             calls: Calls::default(),
             schedule: Schedule::default(),
+            urls: Urls::default(),
             tally: Tally::default(),
             answers: Vec::new(),
             failure: None,
@@ -244,24 +248,11 @@ impl Core {
         }
     }
 
-    /// Reads a content chunk on the owning thread into the host's reusable buffer, after
-    /// `storage::CHUNK_ROOM` bytes of checksum space. An absent chunk answers `false`.
-    pub fn chunk(
-        &mut self,
-        now: Time,
-        content: u64,
-        index: u32,
-        out: &mut Vec<u8>,
-    ) -> Result<bool, StorageError> {
-        self.store.clock().write(now);
-        let mut read = Ok(false);
-        self.store.job(&mut |store| {
-            read = store.file().read_chunk(content, index, out, &mut |out, _| {
-                out.clear();
-                out.resize(storage::CHUNK_ROOM, 0);
-            });
-        })?;
-        read
+    fn operations_mut(&mut self) -> &mut Operations {
+        match &mut self.client {
+            ClientState::Idle(operations) => operations,
+            ClientState::Active(client) => client.operations_mut(),
+        }
     }
 
     /// Takes the host's `inputs` (each a `CoreInput`, encoded in turn) in order, does at most one
@@ -437,8 +428,7 @@ impl Core {
             | CoreInput::Done { .. }
             | CoreInput::Abandon { .. }
             | CoreInput::Enter { .. }) => {
-                self.calls
-                    .take(input, self.phase == Phase::Open, &mut self.outbox);
+                self.order(input);
             }
             input @ (CoreInput::Jobs { .. }
             | CoreInput::Scheduled
@@ -447,6 +437,12 @@ impl Core {
                 self.schedule
                     .take(input, now, &self.store, &mut self.outbox);
             }
+            input @ (CoreInput::Url { .. }
+            | CoreInput::Stage { .. }
+            | CoreInput::Write { .. }
+            | CoreInput::Open { .. }
+            | CoreInput::Delete { .. }
+            | CoreInput::Release { .. }) => self.files(now, input),
             input @ (CoreInput::Watch { .. }
             | CoreInput::Unwatch { .. }
             | CoreInput::Rerun { .. }
@@ -493,6 +489,17 @@ impl Core {
                     client.give(input);
                 }
             }
+        }
+    }
+
+    /// Takes one of the application's calls; a move to another partition spends the upload URLs
+    /// minted in the one left.
+    fn order(&mut self, input: CoreInput) {
+        let moves = self.calls.moves();
+        self.calls
+            .take(input, self.phase == Phase::Open, &mut self.outbox);
+        if self.calls.moves() != moves {
+            self.urls.keep(self.calls.key());
         }
     }
 

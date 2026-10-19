@@ -3,7 +3,8 @@ import { has } from "react-native/Libraries/Blob/BlobRegistry";
 import { EmbeddedInadmissibleError, EmbeddedInvalidArgumentError } from "../lib/error";
 import { number, record, text } from "../lib/record";
 import { getWallTime } from "../lib/time";
-import type { BlobSurface, FileMetadata, FileStage } from "../storage/types";
+import type { Transfer } from "../storage/call";
+import type { BlobSurface, FileMetadata, FileSurface } from "../storage/types";
 import type { NativeStoreObject } from "./runtime";
 import { ExpoUrls } from "./urls";
 
@@ -38,11 +39,14 @@ export class ExpoBlobs implements BlobSurface {
     Promise<{ blobId: string; size: number } | { refused: string } | null>
   >();
 
-  constructor(private readonly native: NativeStoreObject) {
-    this.url = new ExpoUrls(native);
+  constructor(
+    private readonly native: NativeStoreObject,
+    private readonly files: Pick<FileSurface, "open" | "release">,
+  ) {
+    this.url = new ExpoUrls(native, files);
   }
 
-  async write({ stage, chunk }: FileStage, blob: Blob): Promise<void> {
+  async write({ op, chunk }: Transfer, blob: Blob): Promise<void> {
     const data = record(record(blob)?.data);
     const blobId = text(data?.blobId);
     const offset = number(data?.offset);
@@ -52,19 +56,19 @@ export class ExpoBlobs implements BlobSurface {
       );
     this.reading.add(blob);
     try {
-      await this.native.importBlob(blobId, offset, blob.size, stage, chunk);
+      await this.native.importBlob(blobId, offset, blob.size, op, chunk);
     } finally {
       this.reading.delete(blob);
     }
   }
 
-  async read({ storageId: key, contentType }: FileMetadata): Promise<Blob | undefined> {
+  async read({ storageId: key, sha256, contentType }: FileMetadata): Promise<Blob | undefined> {
     const type = contentType ?? "";
     const shared = this.share(key, type);
     if (shared !== undefined) return shared;
     let exporting = this.exporting.get(key);
     if (exporting === undefined) {
-      exporting = this.native.exportBlob(key).finally(() => this.exporting.delete(key));
+      exporting = this.export(key, sha256).finally(() => this.exporting.delete(key));
       this.exporting.set(key, exporting);
     }
     const exported = await exporting;
@@ -91,6 +95,19 @@ export class ExpoBlobs implements BlobSurface {
         collector: new WeakRef(made),
       });
     return blob;
+  }
+
+  private async export(
+    key: string,
+    sha256: string,
+  ): Promise<{ blobId: string; size: number } | { refused: string } | null> {
+    const body = await this.files.open(sha256);
+    if (body === undefined) return null;
+    try {
+      return await this.native.exportBlob(key, body.op, body.size);
+    } finally {
+      this.files.release(body.op);
+    }
   }
 
   /** A Blob over the bytes `key`'s live Blobs hold (those of `blobId`, when named), else none. */
