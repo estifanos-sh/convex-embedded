@@ -54,7 +54,7 @@ class NativeConvexEmbedded : public NativeConvexEmbeddedCxxSpec<NativeConvexEmbe
   jsi::Value close(jsi::Runtime &rt, double handle);
   jsi::Object memory(jsi::Runtime &rt);
   void hold(jsi::Runtime &rt);
-  void release(jsi::Runtime &rt);
+  void resume(jsi::Runtime &rt);
 
  private:
   std::shared_ptr<convex_embedded::Platform> platform_;

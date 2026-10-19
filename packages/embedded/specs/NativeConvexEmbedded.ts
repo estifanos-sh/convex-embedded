@@ -51,9 +51,9 @@ export interface Spec extends TurboModule {
   close(handle: number): Promise<void>;
   /** The process's memory now and at its peak, for the diagnostics' reports. */
   memory(): UnsafeObject;
-  /** Diagnostics build: stops every socket handing the core a frame until `release`. */
+  /** Diagnostics build: stops every socket handing the core a frame until `resume`. */
   hold(): void;
-  release(): void;
+  resume(): void;
 }
 
 export default TurboModuleRegistry.get<Spec>("NativeConvexEmbedded");

@@ -30,6 +30,8 @@ dist-ssr
 # Gradle builds the Android library in place when an app links the package.
 /packages/embedded/android/build/
 /packages/embedded/android/.cxx/
+/packages/kotlin/.gradle/
+/packages/kotlin/build/
 
 # Editor directories and files
 .vscode/*
@@ -68,3 +70,5 @@ crates/storage/tests/fixtures/**/store.sqlite3.owner
 .fallow/
 packages/embedded/.hegel/
 *.pack
+/demos/notes/native/ios/
+/demos/notes/native/android/

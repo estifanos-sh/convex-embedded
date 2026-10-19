@@ -142,7 +142,7 @@ names. `vp <name>` is a Vite+ built-in; `vp run <name>` a `package.json` script 
 - sccache (`~/.cargo/sccache-rift`) strips the checkout path from cache keys; keep
   `CARGO_TARGET_DIR` unset or inside the checkout.
 - Setup: `cp .env.example .env.local` and set `VITE_CONVEX_URL`; `vp exec playwright install
-  chromium webkit` in `packages/embedded` for the bench.
+  chromium webkit` in `packages/embedded` for the bench. Mobile builds: `brew install --cask android-commandlinetools`, `sdkmanager 'ndk;28.1.13356709' 'platforms;android-37.0' 'build-tools;36.0.0'`, `brew install gradle openjdk@17`, `ANDROID_HOME=/opt/homebrew/share/android-commandlinetools`, `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home` (Gradle rejects JDK 27); `expo prebuild` writes the demo's gitignored `ios/` and `android/`.
 
 ## Lanes
 

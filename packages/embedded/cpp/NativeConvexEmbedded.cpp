@@ -458,6 +458,6 @@ jsi::Object NativeConvexEmbedded::memory(jsi::Runtime &rt) {
 
 void NativeConvexEmbedded::hold(jsi::Runtime &) { platform_->hold(true); }
 
-void NativeConvexEmbedded::release(jsi::Runtime &) { platform_->hold(false); }
+void NativeConvexEmbedded::resume(jsi::Runtime &) { platform_->hold(false); }
 
 }  // namespace facebook::react

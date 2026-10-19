@@ -72,7 +72,7 @@ export class Reconnect {
         this.log("hosted", { writes: HOSTED_WRITES });
         await new Promise((resolve) => setTimeout(resolve, HELD_MS));
       } finally {
-        this.native.release();
+        this.native.resume();
         this.log("released", {});
       }
 
