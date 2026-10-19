@@ -108,9 +108,10 @@ const fn failed(status: Status) -> Error {
     Error::Icu(status)
 }
 
-/// What the glue answers: strings, each a little-endian `u32` length and its UTF-8.
+/// What the glue answers: strings, each a little-endian `u32` length and its UTF-8, in a buffer
+/// the glue allocated and this frees.
 #[repr(C)]
-struct Bytes {
+pub struct Bytes {
     ptr: *mut c_char,
     len: usize,
 }
@@ -128,13 +129,19 @@ impl Bytes {
         }
     }
 
-    fn strings(&self) -> Strings<'_> {
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
         if self.ptr.is_null() {
-            return Strings(&[]);
+            return &[];
         }
         // SAFETY: the glue answered `len` bytes at `ptr`, which it allocated for this answer and
         // which live until this drops.
-        Strings(unsafe { std::slice::from_raw_parts(self.ptr.cast::<u8>(), self.len) })
+        unsafe { std::slice::from_raw_parts(self.ptr.cast::<u8>(), self.len) }
+    }
+
+    #[must_use]
+    pub fn strings(&self) -> Strings<'_> {
+        Strings(self.bytes())
     }
 }
 
@@ -147,20 +154,8 @@ impl Drop for Bytes {
     }
 }
 
-struct Strings<'a>(&'a [u8]);
-
-impl<'a> Strings<'a> {
-    /// The strings in groups of `N`, a short group at the end dropped.
-    fn rows<const N: usize>(mut self) -> impl Iterator<Item = [&'a str; N]> {
-        std::iter::from_fn(move || {
-            let mut row = [""; N];
-            for slot in &mut row {
-                *slot = self.next()?;
-            }
-            Some(row)
-        })
-    }
-}
+/// The strings of an answer's bytes, in order.
+pub struct Strings<'a>(pub &'a [u8]);
 
 impl<'a> Iterator for Strings<'a> {
     type Item = &'a str;
@@ -207,6 +202,29 @@ impl Drop for Object {
     fn drop(&mut self) {
         // SAFETY: the glue made the object for `close`, which deletes it once.
         unsafe { (self.close)(self.ptr.as_ptr()) };
+    }
+}
+
+/// A formatter the glue made, and what its open answered.
+struct Made {
+    object: Object,
+    answer: Bytes,
+}
+
+impl Made {
+    /// The formatter `open` makes, its handle written to the pointer it is handed, and deleted
+    /// by `close`.
+    fn open(
+        reader: &Reader,
+        close: unsafe extern "C" fn(*mut c_void),
+        open: impl FnOnce(*mut *mut c_void, &mut Bytes) -> Status,
+    ) -> Result<Self, Error> {
+        let mut handle = std::ptr::null_mut();
+        let answer = call(reader, |answer| open(&raw mut handle, answer))?;
+        Ok(Self {
+            object: Object::new(handle, close)?,
+            answer,
+        })
     }
 }
 

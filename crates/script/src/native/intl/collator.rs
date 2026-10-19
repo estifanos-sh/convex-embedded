@@ -1,6 +1,6 @@
 //! `Intl.Collator`.
 
-use super::{fault, index, small, text};
+use super::{fault, index, small};
 use crate::native::{Call, Fault};
 use crate::sys::JSValue;
 
@@ -8,12 +8,12 @@ use crate::sys::JSValue;
 /// `kn` and `kf` keywords resolved), then what it resolved to: whether it ignores punctuation,
 /// whether it is numeric, its case first and its sensitivity.
 pub(super) fn collator(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let tag = text(call, 0)?;
-    let sensitivity = text(call, 1)?;
+    let tag = call.text(0)?;
+    let sensitivity = call.text(1)?;
     let punctuation = small(call, 2)?;
     let collators = &mut call.state().natives.intl.collator;
     let at = collators
-        .open(&tag, &sensitivity, punctuation)
+        .open(tag.str(), sensitivity.str(), punctuation)
         .map_err(fault)?;
     let resolved = collators.resolved(at).map_err(fault)?.clone();
     let out = [

@@ -1,4 +1,5 @@
 import type { TemporalNatives } from "../temporal/natives";
+import type { Service } from "./icu";
 
 /**
  * `__native.intl` (`crates/script/src/native/intl`): ICU4C over Convex's ICU data, called with
@@ -10,11 +11,8 @@ export interface IntlNatives extends TemporalNatives {
   canonical(tag: string): string;
   maximize(tag: string): string;
   minimize(tag: string): string;
-  /**
-   * The longest prefix of `tag` every service of the mask resolves to (`1` collator, `2` number,
-   * `4` date, `8` plural, `16` list, `32` segmenter), or `""`.
-   */
-  available(services: number, tag: string): string;
+  /** The longest prefix of `tag` the service resolves to, or `""`. */
+  available(service: Service, tag: string): string;
   /** Whether ICU accepts `value` for the Unicode extension `key` (`nu`, `ca`, `co`) of `base`. */
   valid(key: string, value: string, base: string): boolean;
   /** `Intl.supportedValuesOf(key)`, or `null` for a key it refuses. */

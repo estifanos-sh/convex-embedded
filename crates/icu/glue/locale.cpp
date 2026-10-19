@@ -33,7 +33,13 @@
 
 namespace {
 
-enum Service { COLLATOR = 1, NUMBER = 2, DATE = 4, PLURAL = 8, LIST = 16, SEGMENTER = 32 };
+/** A service whose available locales V8 resolves against, as the shim names it (`intl/icu.ts`). */
+enum Service { COLLATOR, NUMBER, DATE, PLURAL, LIST, SEGMENTER };
+
+const std::pair<const char *, Service> SERVICES[] = {
+    {"collator", COLLATOR}, {"number", NUMBER}, {"date", DATE},
+    {"plural", PLURAL},     {"list", LIST},     {"segmenter", SEGMENTER},
+};
 
 std::string tag(const icu::Locale &locale) {
     UErrorCode status = U_ZERO_ERROR;
@@ -81,7 +87,7 @@ std::string shortened(const std::string &name) {
 }
 
 /** The locales ICU lists for a service, written as V8 writes them before it builds its set. */
-std::vector<std::string> listed(int service) {
+std::vector<std::string> listed(Service service) {
     std::vector<std::string> out;
     UErrorCode status = U_ZERO_ERROR;
     if (service == COLLATOR) {
@@ -114,7 +120,7 @@ std::vector<std::string> listed(int service) {
 }
 
 /** Whether `BuildLocaleSet` keeps a listed locale for a service. */
-bool kept(int service, const std::string &name) {
+bool kept(Service service, const std::string &name) {
     const char *path = nullptr;
     const char *key = nullptr;
     switch (service) {
@@ -206,8 +212,9 @@ UErrorCode icu_canonical(const char *text, IcuBytes *answer) {
     return U_ZERO_ERROR;
 }
 
-/** Whether `candidate` is in the available locales V8 builds for `service`. */
-int32_t icu_available(int32_t service, const char *candidate) {
+/** Whether `candidate` is in the available locales V8 builds for the service named `name`. */
+int32_t icu_available(const char *name, const char *candidate) {
+    Service service = convex::find(name, SERVICES).value_or(SEGMENTER);
     std::string wanted(candidate);
     for (const std::string &name : listed(service)) {
         if ((name == wanted || shortened(name) == wanted) && kept(service, name)) return 1;

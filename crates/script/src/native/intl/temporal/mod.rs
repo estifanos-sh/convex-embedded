@@ -75,11 +75,11 @@ fn ns(text: &str) -> Result<i128, Fault> {
     reason = "one arm per kind of value a record builds"
 )]
 pub(crate) fn make(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let kind = super::text(call, 0)?;
+    let kind = call.text(0)?;
     let value = call.value(1)?;
     let record = Record::of(&value);
     let num = |name: &str| record.number(name).unwrap_or(0.0);
-    let held = match kind.as_str() {
+    let held = match kind.str() {
         "Instant" => Held::Instant(
             Instant::try_new(ns(record.text("ns").unwrap_or_default())?).map_err(fault)?,
         ),
@@ -347,13 +347,14 @@ fn short(value: f64) -> u16 {
 /// `ZonedDateTime` with `null` options only parses (V8 reads its options between parsing and
 /// building), answering `undefined`; `TimeZone`, `Offset` and `Calendar` answer the identifier.
 pub(crate) fn parse(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let kind = super::text(call, 0)?;
-    let text = super::text(call, 1)?;
+    let kind = call.text(0)?;
+    let source = call.text(1)?;
+    let text = source.str();
     let bytes = text.as_bytes();
     let check = !call.arg(2).is_object();
     let value = call.value(2).unwrap_or(value::Value::Null);
     let record = Record::of(&value);
-    let held = match kind.as_str() {
+    let held = match kind.str() {
         "Instant" => Held::Instant(Instant::from_utf8(bytes).map_err(fault)?),
         "Duration" => Held::Duration(Duration::from_utf8(bytes).map_err(fault)?),
         "PlainTime" => Held::Time(PlainTime::from_utf8(bytes).map_err(fault)?),
@@ -402,7 +403,7 @@ pub(crate) fn parse(call: &mut Call<'_>) -> Result<JSValue, Fault> {
             )
         }
         "RelativeTo" => {
-            match RelativeTo::try_from_str_with_provider(&text, provider(call.ctx)?)
+            match RelativeTo::try_from_str_with_provider(text, provider(call.ctx)?)
                 .map_err(fault)?
             {
                 RelativeTo::PlainDate(date) => Held::Date(date),
@@ -411,14 +412,14 @@ pub(crate) fn parse(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         }
         "TimeZone" => {
             let zone =
-                TimeZone::try_from_str_with_provider(&text, provider(call.ctx)?).map_err(fault)?;
+                TimeZone::try_from_str_with_provider(text, provider(call.ctx)?).map_err(fault)?;
             let id = zone
                 .identifier_with_provider(provider(call.ctx)?)
                 .unwrap_or_default();
             return Ok(call.string(&id));
         }
         "TimeZoneIdentifier" => {
-            let zone = TimeZone::try_from_identifier_str_with_provider(&text, provider(call.ctx)?)
+            let zone = TimeZone::try_from_identifier_str_with_provider(text, provider(call.ctx)?)
                 .map_err(fault)?;
             let id = zone
                 .identifier_with_provider(provider(call.ctx)?)
@@ -427,13 +428,13 @@ pub(crate) fn parse(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         }
         "Offset" => {
             temporal_rs::UtcOffset::from_utf8(bytes).map_err(fault)?;
-            return Ok(call.string(&text));
+            return Ok(call.string(text));
         }
         "Calendar" => {
             let found = match temporal_rs::parsers::parse_allowed_calendar_formats(bytes) {
                 Some([]) => Some(temporal_rs::Calendar::ISO),
                 Some(inner) => std::str::from_utf8(inner).ok().and_then(calendar_of),
-                None => calendar_of(&text),
+                None => calendar_of(text),
             };
             let id = found.map_or("", |calendar| calendar.identifier());
             return Ok(call.string(id));
@@ -450,7 +451,7 @@ pub(crate) fn parse(call: &mut Call<'_>) -> Result<JSValue, Fault> {
 
 /// `temporalGet(value, field)`: one of the value's fields as V8's getters answer it.
 pub(crate) fn get(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let field = super::text(call, 1)?;
+    let field = call.text(1)?;
     let value = held(call, 0)?;
-    ops::field(call, value, &field)
+    ops::field(call, value, field.str())
 }

@@ -1,14 +1,14 @@
 import type { IntlNatives } from "./natives";
 import { Options } from "./options";
 
-/** A service's locales, the mask `IntlNatives.available` takes. */
+/** A service whose available locales `IntlNatives.available` resolves against, by its name in the glue (`crates/icu/glue/locale.cpp`). */
 export const enum Service {
-  Collator = 1,
-  Number = 2,
-  Date = 4,
-  Plural = 8,
-  List = 16,
-  Segmenter = 32,
+  Collator = "collator",
+  Number = "number",
+  Date = "date",
+  Plural = "plural",
+  List = "list",
+  Segmenter = "segmenter",
 }
 
 /** A resolved locale: its language id and the Unicode extension keywords a service kept. */

@@ -32,9 +32,10 @@ U_CDECL_BEGIN
 
 /** A relative time formatter for the resolved `locale` (its numbering system among its
  * extensions) in a style: 0 long, 1 short, 2 narrow. */
-UErrorCode icu_relative_open(const char *tag, int32_t style, void **handle) {
+UErrorCode icu_relative_open(const char *tag, size_t length, int32_t style, void **handle) {
     UErrorCode status = U_ZERO_ERROR;
-    icu::Locale locale = icu::Locale::forLanguageTag(tag, status);
+    icu::Locale locale =
+        icu::Locale::forLanguageTag(icu::StringPiece(tag, static_cast<int32_t>(length)), status);
     if (U_FAILURE(status)) return status;
     std::unique_ptr<icu::NumberFormat> number(
         icu::NumberFormat::createInstance(locale, UNUM_DECIMAL, status));

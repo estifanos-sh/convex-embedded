@@ -4,12 +4,17 @@ use std::ffi::{c_char, c_void};
 use std::rc::Rc;
 
 use crate::data::Reader;
-use crate::{c, call, Bytes, Cache, Error, Object, Status};
+use crate::{call, Bytes, Cache, Error, Object, Status};
 
 #[cfg_attr(target_family = "wasm", link(wasm_import_module = "icu"))]
 unsafe extern "C" {
-    fn icu_list_open(tag: *const c_char, kind: i32, style: i32, handle: *mut *mut c_void)
-        -> Status;
+    fn icu_list_open(
+        tag: *const c_char,
+        length: usize,
+        kind: i32,
+        style: i32,
+        handle: *mut *mut c_void,
+    ) -> Status;
     fn icu_list_format(
         handle: *const c_void,
         items: *const *const c_char,
@@ -18,12 +23,6 @@ unsafe extern "C" {
         answer: *mut Bytes,
     ) -> Status;
     fn icu_list_close(handle: *mut c_void);
-}
-
-/// A part of a formatted list.
-pub struct Part {
-    pub kind: String,
-    pub value: String,
 }
 
 /// `Intl.ListFormat`'s formatters.
@@ -45,22 +44,29 @@ impl Lists {
     pub fn open(&mut self, locale: &str, kind: i32, style: i32) -> Result<u32, Error> {
         let reader = &self.reader;
         self.cache.index(&(locale, kind, style), || {
-            let locale = c(locale);
             let mut handle = std::ptr::null_mut();
             call(reader, |_| {
-                // SAFETY: the locale is NUL-terminated; the glue writes the handle.
-                unsafe { icu_list_open(locale.as_ptr().cast(), kind, style, &raw mut handle) }
+                // SAFETY: the locale lives for the call; the glue writes the handle.
+                unsafe {
+                    icu_list_open(
+                        locale.as_ptr().cast(),
+                        locale.len(),
+                        kind,
+                        style,
+                        &raw mut handle,
+                    )
+                }
             })?;
             Object::new(handle, icu_list_close)
         })
     }
 
-    /// `formatToParts` of the strings.
-    pub fn format(&self, list: u32, items: &[&str]) -> Result<Vec<Part>, Error> {
+    /// `formatToParts` of the strings: type and value of each part.
+    pub fn format(&self, list: u32, items: &[&str]) -> Result<Bytes, Error> {
         let handle = self.cache.get(list)?.ptr();
         let pointers: Vec<*const c_char> = items.iter().map(|item| item.as_ptr().cast()).collect();
         let lengths: Vec<usize> = items.iter().map(|item| item.len()).collect();
-        let answer = call(&self.reader, |answer| {
+        call(&self.reader, |answer| {
             // SAFETY: the handle is the glue's live formatter; the pointers and lengths name
             // the strings, which live for the call.
             unsafe {
@@ -72,14 +78,6 @@ impl Lists {
                     answer,
                 )
             }
-        })?;
-        Ok(answer
-            .strings()
-            .rows()
-            .map(|[kind, value]| Part {
-                kind: kind.to_owned(),
-                value: value.to_owned(),
-            })
-            .collect())
+        })
     }
 }

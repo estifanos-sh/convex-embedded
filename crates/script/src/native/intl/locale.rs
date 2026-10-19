@@ -1,69 +1,50 @@
 //! Language tags, available locales, and what ICU lists for a locale.
 
-use icu::locale::{Keywords, Service, Values};
+use icu::locale::{Keywords, Values};
 
-use super::{fault, strings, text};
+use super::{array, fault, first};
 use crate::native::{Call, Fault};
 use crate::sys::JSValue;
 
-const SERVICES: [Service; 6] = [
-    Service::Collator,
-    Service::Number,
-    Service::Date,
-    Service::Plural,
-    Service::List,
-    Service::Segmenter,
-];
-
 /// `canonical(tag)`: the canonical form of a structurally valid tag, or `""` where V8 throws.
 pub(super) fn canonical(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let tag = text(call, 0)?;
-    let canonical = call
+    let tag = call.text(0)?;
+    let answer = call
         .state()
         .natives
         .intl
         .locale
-        .canonical(&tag)
+        .canonical(tag.str())
         .map_err(fault)?;
-    Ok(call.string(canonical.as_deref().unwrap_or_default()))
+    Ok(first(call, &answer))
 }
 
-/// `available(services, tag)`: the longest prefix of `tag` every service of the mask resolves
-/// to, or `""`.
+/// `available(service, tag)`: the longest prefix of `tag` the service resolves to, or `""`.
 pub(super) fn available(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let mask = call.number(0)?;
-    let tag = text(call, 1)?;
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "the shim's mask of services, six bits"
-    )]
-    let mask = mask as i32;
-    let services: Vec<Service> = SERVICES
-        .into_iter()
-        .filter(|service| mask & *service as i32 != 0)
-        .collect();
+    let service = call.text(0)?;
+    let tag = call.text(1)?;
     let found = call
         .state()
         .natives
         .intl
         .locale
-        .available(&services, &tag)
+        .available(service.str(), tag.str())
         .map_err(fault)?;
-    Ok(call.string(found.as_deref().unwrap_or_default()))
+    Ok(call.string(found))
 }
 
 /// `valid(key, value, base)`: whether ICU accepts `value` for the Unicode extension `key` of
 /// the locale `base`.
 pub(super) fn valid(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let key = text(call, 0)?;
-    let value = text(call, 1)?;
-    let base = text(call, 2)?;
+    let key = call.text(0)?;
+    let value = call.text(1)?;
+    let base = call.text(2)?;
     let valid = call
         .state()
         .natives
         .intl
         .locale
-        .valid(&key, &value, &base)
+        .valid(key.str(), value.str(), base.str())
         .map_err(fault)?;
     Ok(Call::boolean_value(valid))
 }
@@ -79,15 +60,15 @@ pub(super) fn minimize(call: &mut Call<'_>) -> Result<JSValue, Fault> {
 }
 
 fn likely(call: &mut Call<'_>, minimize: bool) -> Result<JSValue, Fault> {
-    let tag = text(call, 0)?;
-    let found = call
+    let tag = call.text(0)?;
+    let answer = call
         .state()
         .natives
         .intl
         .locale
-        .likely(&tag, minimize)
+        .likely(tag.str(), minimize)
         .map_err(fault)?;
-    Ok(call.string(&found))
+    Ok(first(call, &answer))
 }
 
 /// `calendars(tag)`: the calendars commonly used where a locale is.
@@ -101,60 +82,66 @@ pub(super) fn collations(call: &mut Call<'_>) -> Result<JSValue, Fault> {
 }
 
 fn keywords(call: &mut Call<'_>, kind: Keywords) -> Result<JSValue, Fault> {
-    let tag = text(call, 0)?;
+    let tag = call.text(0)?;
     let found = call
         .state()
         .natives
         .intl
         .locale
-        .keywords(kind, &tag)
+        .keywords(kind, tag.str())
         .map_err(fault)?;
-    Ok(strings(call, &found))
+    Ok(array(call, &[], found.strings()))
 }
 
 /// `numbering(tag)`: the numbering system a locale writes numbers in.
 pub(super) fn numbering(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let tag = text(call, 0)?;
+    let tag = call.text(0)?;
     let found = call
         .state()
         .natives
         .intl
         .locale
-        .numbering(&tag)
+        .numbering(tag.str())
         .map_err(fault)?;
-    Ok(call.string(&found))
+    Ok(first(call, &found))
 }
 
 /// `zones(region)`: a region's canonical time zones, sorted.
 pub(super) fn zones(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let region = text(call, 0)?;
+    let region = call.text(0)?;
     let found = call
         .state()
         .natives
         .intl
         .locale
-        .zones(&region)
+        .zones(region.str())
         .map_err(fault)?;
-    Ok(strings(call, &found))
+    Ok(array(call, &[], found.strings()))
 }
 
 /// `direction(tag)`: `"rtl"` or `"ltr"`.
 pub(super) fn direction(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let tag = text(call, 0)?;
+    let tag = call.text(0)?;
     let rtl = call
         .state()
         .natives
         .intl
         .locale
-        .right_to_left(&tag)
+        .right_to_left(tag.str())
         .map_err(fault)?;
     Ok(call.string(if rtl { "rtl" } else { "ltr" }))
 }
 
 /// `week(tag)`: the first day of a locale's week, then its weekend's days.
 pub(super) fn week(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let tag = text(call, 0)?;
-    let days = call.state().natives.intl.locale.week(&tag).map_err(fault)?;
+    let tag = call.text(0)?;
+    let days = call
+        .state()
+        .natives
+        .intl
+        .locale
+        .week(tag.str())
+        .map_err(fault)?;
     let values: Vec<JSValue> = days
         .iter()
         .map(|day| JSValue::number(f64::from(*day)))
@@ -164,8 +151,8 @@ pub(super) fn week(call: &mut Call<'_>) -> Result<JSValue, Fault> {
 
 /// `values(key)`: `Intl.supportedValuesOf(key)`, or `null` for a key it refuses.
 pub(super) fn values(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let key = text(call, 0)?;
-    let kind = match key.as_str() {
+    let key = call.text(0)?;
+    let kind = match key.str() {
         "calendar" => Values::Calendar,
         "collation" => Values::Collation,
         "currency" => Values::Currency,
@@ -181,5 +168,5 @@ pub(super) fn values(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .locale
         .values(kind)
         .map_err(fault)?;
-    Ok(strings(call, &found))
+    Ok(array(call, &[], found.strings()))
 }

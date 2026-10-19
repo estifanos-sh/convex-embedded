@@ -22,108 +22,74 @@
 
 namespace number = icu::number;
 
-U_CDECL_BEGIN
-
-typedef struct {
-    int32_t min_integer;
-    int32_t min_fraction;
-    int32_t max_fraction;
-    int32_t min_significant;
-    int32_t max_significant;
-    int32_t increment;
-    uint8_t rounding;
-    uint8_t mode;
-    uint8_t strip;
-} IcuDigits;
-
-typedef struct {
-    IcuDigits digits;
-    uint8_t style;
-    uint8_t currency_display;
-    uint8_t currency_sign;
-    uint8_t unit_display;
-    uint8_t notation;
-    uint8_t compact_display;
-    uint8_t grouping;
-    uint8_t sign;
-    char currency[4];
-    char unit[64];
-} IcuNumberOptions;
-
-U_CDECL_END
-
 namespace {
 
-enum Style { DECIMAL, PERCENT, CURRENCY, UNIT };
-enum Rounding { FRACTION, SIGNIFICANT, MORE, LESS };
-enum Grouping { GROUPING_AUTO, GROUPING_OFF, GROUPING_MIN2, GROUPING_ALWAYS };
+/** Whether V8 sets a notation: any but the standard one. */
+bool notable(const convex::Spec &spec) {
+    std::string_view notation = spec.get("notation");
+    return !notation.empty() && notation != "standard";
+}
 
-const UNumberFormatRoundingMode MODES[] = {
-    UNUM_ROUND_CEILING,      UNUM_ROUND_FLOOR,      UNUM_ROUND_UP,
-    UNUM_ROUND_DOWN,         UNUM_ROUND_HALF_CEILING, UNUM_ROUND_HALF_FLOOR,
-    UNUM_ROUND_HALFUP,       UNUM_ROUND_HALFDOWN,   UNUM_ROUND_HALFEVEN,
-};
-
-number::Notation notation(uint8_t notation, uint8_t compact) {
-    switch (notation) {
-        case 1:
-            return number::Notation::scientific();
-        case 2:
-            return number::Notation::engineering();
-        case 3:
-            return compact == 0 ? number::Notation::compactShort() : number::Notation::compactLong();
-        default:
-            return number::Notation::simple();
+number::Notation notation(const convex::Spec &spec) {
+    std::string_view notation = spec.get("notation");
+    if (notation == "scientific") return number::Notation::scientific();
+    if (notation == "engineering") return number::Notation::engineering();
+    if (notation == "compact") {
+        return spec.get("compactDisplay") == "long" ? number::Notation::compactLong()
+                                                    : number::Notation::compactShort();
     }
+    return number::Notation::simple();
 }
 
 number::UnlocalizedNumberFormatter digits(const number::UnlocalizedNumberFormatter &settings,
-                                          const IcuDigits &digits) {
+                                          const convex::Spec &spec) {
+    static const std::pair<const char *, UNumberFormatRoundingMode> MODES[] = {
+        {"ceil", UNUM_ROUND_CEILING},           {"floor", UNUM_ROUND_FLOOR},
+        {"expand", UNUM_ROUND_UP},              {"trunc", UNUM_ROUND_DOWN},
+        {"halfCeil", UNUM_ROUND_HALF_CEILING},  {"halfFloor", UNUM_ROUND_HALF_FLOOR},
+        {"halfTrunc", UNUM_ROUND_HALFDOWN},     {"halfEven", UNUM_ROUND_HALFEVEN},
+    };
     number::UnlocalizedNumberFormatter result =
-        settings.roundingMode(MODES[digits.mode < 9 ? digits.mode : 6]);
-    if (digits.min_integer > 1) {
-        result = result.integerWidth(number::IntegerWidth::zeroFillTo(digits.min_integer));
+        settings.roundingMode(convex::find(spec.get("roundingMode"), MODES).value_or(UNUM_ROUND_HALFUP));
+    int32_t min_integer = spec.number("minimumIntegerDigits");
+    if (min_integer > 1) {
+        result = result.integerWidth(number::IntegerWidth::zeroFillTo(min_integer));
     }
+    int32_t min_fraction = spec.number("minimumFractionDigits");
+    int32_t max_fraction = spec.number("maximumFractionDigits");
+    int32_t min_significant = spec.number("minimumSignificantDigits");
+    int32_t max_significant = spec.number("maximumSignificantDigits");
+    std::string_view rounding = spec.get("rounding");
     number::Precision precision = number::Precision::unlimited();
-    switch (digits.rounding) {
-        case SIGNIFICANT:
-            precision = number::Precision::minMaxSignificantDigits(digits.min_significant,
-                                                                   digits.max_significant);
-            break;
-        case FRACTION:
-            precision = number::Precision::minMaxFraction(digits.min_fraction, digits.max_fraction);
-            break;
-        default:
-            precision =
-                number::Precision::minMaxFraction(digits.min_fraction, digits.max_fraction)
-                    .withSignificantDigits(digits.min_significant, digits.max_significant,
-                                           digits.rounding == MORE ? UNUM_ROUNDING_PRIORITY_RELAXED
-                                                                   : UNUM_ROUNDING_PRIORITY_STRICT);
-            break;
+    if (rounding == "significant") {
+        precision = number::Precision::minMaxSignificantDigits(min_significant, max_significant);
+    } else if (rounding == "more" || rounding == "less") {
+        precision = number::Precision::minMaxFraction(min_fraction, max_fraction)
+                        .withSignificantDigits(min_significant, max_significant,
+                                               rounding == "more" ? UNUM_ROUNDING_PRIORITY_RELAXED
+                                                                  : UNUM_ROUNDING_PRIORITY_STRICT);
+    } else {
+        precision = number::Precision::minMaxFraction(min_fraction, max_fraction);
     }
-    if (digits.increment != 1) {
-        precision = number::Precision::incrementExact(digits.increment, -digits.max_fraction)
-                        .withMinFraction(digits.min_fraction);
+    int32_t increment = std::max(spec.number("roundingIncrement"), 1);
+    if (increment != 1) {
+        precision = number::Precision::incrementExact(increment, -max_fraction)
+                        .withMinFraction(min_fraction);
     }
-    if (digits.strip != 0) {
+    if (spec.get("trailingZeroDisplay") == "stripIfInteger") {
         precision = precision.trailingZeroDisplay(UNUM_TRAILING_ZERO_HIDE_IF_WHOLE);
     }
     return result.precision(precision);
 }
 
-UNumberSignDisplay sign(uint8_t sign, bool accounting) {
-    switch (sign) {
-        case 1:
-            return UNUM_SIGN_NEVER;
-        case 2:
-            return accounting ? UNUM_SIGN_ACCOUNTING_ALWAYS : UNUM_SIGN_ALWAYS;
-        case 3:
-            return accounting ? UNUM_SIGN_ACCOUNTING_EXCEPT_ZERO : UNUM_SIGN_EXCEPT_ZERO;
-        case 4:
-            return accounting ? UNUM_SIGN_ACCOUNTING_NEGATIVE : UNUM_SIGN_NEGATIVE;
-        default:
-            return accounting ? UNUM_SIGN_ACCOUNTING : UNUM_SIGN_AUTO;
+UNumberSignDisplay sign(std::string_view sign, bool accounting) {
+    if (sign == "never") return UNUM_SIGN_NEVER;
+    if (sign == "always") return accounting ? UNUM_SIGN_ACCOUNTING_ALWAYS : UNUM_SIGN_ALWAYS;
+    if (sign == "exceptZero") {
+        return accounting ? UNUM_SIGN_ACCOUNTING_EXCEPT_ZERO : UNUM_SIGN_EXCEPT_ZERO;
     }
+    if (sign == "negative") return accounting ? UNUM_SIGN_ACCOUNTING_NEGATIVE : UNUM_SIGN_NEGATIVE;
+    return accounting ? UNUM_SIGN_ACCOUNTING : UNUM_SIGN_AUTO;
 }
 
 /** A sanctioned simple unit's `MeasureUnit`, or the empty unit (`IsSanctionedUnitIdentifier`). */
@@ -303,15 +269,18 @@ const char *numberPart(const Span &part, const icu::UnicodeString &text, bool na
 
 U_CDECL_BEGIN
 
-/** A number formatter for the resolved `locale`, its numbering system `system` (or ""), and
- * `options`; answers its numbering system. */
-UErrorCode icu_number_open(const char *locale, const char *system, const IcuNumberOptions *options,
-                           void **handle, IcuBytes *answer) {
+/** A number formatter for the resolved `locale` and the options of `spec` (its numbering system
+ * `numberingSystem`, or ""); answers its numbering system. */
+UErrorCode icu_number_open(const char *locale, size_t locale_length, const char *text,
+                           size_t length, void **handle, IcuBytes *answer) {
     UErrorCode status = U_ZERO_ERROR;
-    icu::Locale resolved = icu::Locale::forLanguageTag(locale, status);
+    convex::Spec spec(text, length);
+    std::string tag(locale, locale_length);
+    icu::Locale resolved = icu::Locale::forLanguageTag(tag, status);
     if (U_FAILURE(status)) return status;
-    if (system[0] != '\0') {
-        resolved.setUnicodeKeywordValue("nu", system, status);
+    std::string_view system = spec.get("numberingSystem");
+    if (!system.empty()) {
+        resolved.setUnicodeKeywordValue("nu", icu::StringPiece(system.data(), system.size()), status);
         if (U_FAILURE(status)) return status;
     }
     std::string nu = numbering(resolved);
@@ -321,19 +290,22 @@ UErrorCode icu_number_open(const char *locale, const char *system, const IcuNumb
         settings = settings.adoptSymbols(icu::NumberingSystem::createInstanceByName(nu.c_str(), status));
         if (U_FAILURE(status)) return status;
     }
-    bool accounting = options->currency_sign == 1;
-    if (options->style == CURRENCY) {
-        icu::UnicodeString code(options->currency, -1, US_INV);
+    bool accounting = spec.get("currencySign") == "accounting";
+    std::string_view style = spec.get("style");
+    if (style == "currency") {
+        std::string_view currency = spec.get("currency");
+        icu::UnicodeString code(currency.data(), static_cast<int32_t>(currency.size()), US_INV);
         settings = settings.unit(icu::CurrencyUnit(code.getTerminatedBuffer(), status));
         if (U_FAILURE(status)) return status;
-        static const UNumberUnitWidth WIDTHS[] = {UNUM_UNIT_WIDTH_SHORT, UNUM_UNIT_WIDTH_ISO_CODE,
-                                                  UNUM_UNIT_WIDTH_FULL_NAME, UNUM_UNIT_WIDTH_NARROW};
-        if (options->currency_display != 0 && options->currency_display < 4) {
-            settings = settings.unitWidth(WIDTHS[options->currency_display]);
-        }
+        static const std::pair<const char *, UNumberUnitWidth> WIDTHS[] = {
+            {"code", UNUM_UNIT_WIDTH_ISO_CODE},
+            {"name", UNUM_UNIT_WIDTH_FULL_NAME},
+            {"narrowSymbol", UNUM_UNIT_WIDTH_NARROW},
+        };
+        if (auto width = convex::find(spec.get("currencyDisplay"), WIDTHS)) settings = settings.unitWidth(*width);
     }
-    if (options->style == UNIT) {
-        std::string unit(options->unit);
+    if (style == "unit") {
+        std::string unit(spec.get("unit"));
         std::string numerator = unit;
         std::string denominator;
         size_t per = unit.find("-per-");
@@ -348,29 +320,30 @@ UErrorCode icu_number_open(const char *locale, const char *system, const IcuNumb
             icu::MeasureUnit second = sanctioned(denominator);
             if (second != none) settings = settings.perUnit(second);
         }
-        static const UNumberUnitWidth WIDTHS[] = {UNUM_UNIT_WIDTH_SHORT, UNUM_UNIT_WIDTH_NARROW,
-                                                  UNUM_UNIT_WIDTH_FULL_NAME};
-        if (options->unit_display != 0 && options->unit_display < 3) {
-            settings = settings.unitWidth(WIDTHS[options->unit_display]);
-        }
+        static const std::pair<const char *, UNumberUnitWidth> WIDTHS[] = {
+            {"narrow", UNUM_UNIT_WIDTH_NARROW},
+            {"long", UNUM_UNIT_WIDTH_FULL_NAME},
+        };
+        if (auto width = convex::find(spec.get("unitDisplay"), WIDTHS)) settings = settings.unitWidth(*width);
     }
-    if (options->style == PERCENT) {
+    if (style == "percent") {
         settings = settings.unit(icu::MeasureUnit::getPercent()).scale(number::Scale::powerOfTen(2));
     }
-    settings = digits(settings, options->digits);
-    if (options->notation != 0) {
-        settings = settings.notation(notation(options->notation, options->compact_display));
+    settings = digits(settings, spec);
+    if (notable(spec)) settings = settings.notation(notation(spec));
+    static const std::pair<const char *, UNumberGroupingStrategy> GROUPINGS[] = {
+        {"false", UNUM_GROUPING_OFF},
+        {"min2", UNUM_GROUPING_MIN2},
+        {"always", UNUM_GROUPING_ON_ALIGNED},
+    };
+    if (auto grouping = convex::find(spec.get("useGrouping"), GROUPINGS)) {
+        settings = settings.grouping(*grouping);
     }
-    static const UNumberGroupingStrategy GROUPINGS[] = {UNUM_GROUPING_AUTO, UNUM_GROUPING_OFF,
-                                                         UNUM_GROUPING_MIN2,
-                                                         UNUM_GROUPING_ON_ALIGNED};
-    if (options->grouping != GROUPING_AUTO && options->grouping < 4) {
-        settings = settings.grouping(GROUPINGS[options->grouping]);
+    std::string_view sign_name = spec.get("signDisplay");
+    if ((!sign_name.empty() && sign_name != "auto") || accounting) {
+        settings = settings.sign(sign(sign_name, accounting));
     }
-    if (options->sign != 0 || accounting) {
-        settings = settings.sign(sign(options->sign, accounting));
-    }
-    Number *made = new Number{settings.locale(resolved), locale, options->style == UNIT, nullptr};
+    Number *made = new Number{settings.locale(resolved), tag, style == "unit", nullptr};
     *handle = made;
     convex::Out out;
     out.text(nu);
@@ -419,12 +392,14 @@ int32_t icu_currency_digits(const char *code) {
     return U_SUCCESS(status) ? digits : 2;
 }
 
-/** Plural rules for `locale`, cardinal or `ordinal`, rounding as `options` says; answers its
- * categories in V8's order. */
-UErrorCode icu_plural_open(const char *locale, uint8_t ordinal, const IcuNumberOptions *options,
-                           void **handle, IcuBytes *answer) {
+/** Plural rules for `locale`, cardinal or `ordinal`, rounding as `spec` says (its notation and
+ * digits); answers its categories in V8's order. */
+UErrorCode icu_plural_open(const char *locale, size_t locale_length, uint8_t ordinal,
+                           const char *text, size_t length, void **handle, IcuBytes *answer) {
     UErrorCode status = U_ZERO_ERROR;
-    icu::Locale resolved = icu::Locale::forLanguageTag(locale, status);
+    convex::Spec spec(text, length);
+    std::string tag(locale, locale_length);
+    icu::Locale resolved = icu::Locale::forLanguageTag(tag, status);
     if (U_FAILURE(status)) return status;
     UPluralType kind = ordinal != 0 ? UPLURAL_TYPE_ORDINAL : UPLURAL_TYPE_CARDINAL;
     std::unique_ptr<icu::PluralRules> rules(icu::PluralRules::forLocale(resolved, kind, status));
@@ -436,10 +411,8 @@ UErrorCode icu_plural_open(const char *locale, uint8_t ordinal, const IcuNumberO
     }
     number::UnlocalizedNumberFormatter settings =
         number::UnlocalizedNumberFormatter().roundingMode(UNUM_ROUND_HALFUP);
-    if (options->notation != 0) {
-        settings = settings.notation(notation(options->notation, options->compact_display));
-    }
-    settings = digits(settings, options->digits);
+    if (notable(spec)) settings = settings.notation(notation(spec));
+    settings = digits(settings, spec);
     std::unique_ptr<icu::StringEnumeration> keywords(rules->getKeywords(status));
     if (U_FAILURE(status)) return status;
     int32_t count = keywords->count(status);
@@ -455,7 +428,7 @@ UErrorCode icu_plural_open(const char *locale, uint8_t ordinal, const IcuNumberO
         }
     }
     if (U_FAILURE(status)) return status;
-    Plural *made = new Plural{settings.locale(resolved), std::move(rules), locale, nullptr};
+    Plural *made = new Plural{settings.locale(resolved), std::move(rules), tag, nullptr};
     *handle = made;
     out.release(answer);
     return U_ZERO_ERROR;

@@ -7,6 +7,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 #include "unicode/uclean.h"
 #include "unicode/utypes.h"
@@ -32,26 +33,60 @@ U_CDECL_END
 
 #ifdef __cplusplus
 
+#include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "unicode/unistr.h"
 
 namespace convex {
 
-/** The strings of an answer, written in order and handed over once. */
+/** The strings of an answer, written in order into the buffer handed over once. */
 class Out {
   public:
+    Out() = default;
+    Out(const Out &) = delete;
+    Out &operator=(const Out &) = delete;
+    ~Out() { free(ptr_); }
+
     void text(const char *text, size_t length);
     void text(const char *text);
-    void text(const std::string &text) { this->text(text.data(), text.size()); }
+    void text(std::string_view text) { this->text(text.data(), text.size()); }
     void text(const icu::UnicodeString &text);
     void number(int64_t value);
     void release(IcuBytes *out);
+    void append(const char *bytes, size_t length);
 
   private:
-    std::string bytes_;
+    char *ptr_ = nullptr;
+    size_t len_ = 0;
+    size_t cap_ = 0;
+    bool failed_ = false;
 };
+
+/** The options string the shim hands an open (`intl/number.ts`, `intl/datetime.ts`): `key=value`
+ * pairs joined by `;`, a key it lacks read as "". */
+class Spec {
+  public:
+    Spec(const char *text, size_t length) : text_(text, length) {}
+    std::string_view get(std::string_view key) const;
+    /** The key's integer, or 0. */
+    int32_t number(std::string_view key) const;
+
+  private:
+    std::string_view text_;
+};
+
+/** The value `table` pairs with `name`. */
+template <typename T, size_t N>
+std::optional<T> find(std::string_view name, const std::pair<const char *, T> (&table)[N]) {
+    for (const auto &[key, value] : table) {
+        if (name == key) return value;
+    }
+    return std::nullopt;
+}
 
 /** A UTF-8 argument as ICU's string. */
 icu::UnicodeString unicode(const char *text, size_t length);

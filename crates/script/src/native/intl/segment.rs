@@ -1,20 +1,20 @@
 //! `Intl.Segmenter`.
 
-use super::{fault, index, small, text};
+use super::{fault, index, small};
 use crate::native::{Call, Fault};
 use crate::sys::JSValue;
 
 /// `segmenter(locale, granularity)`: the index of a break iterator (`0` grapheme, `1` word, `2`
 /// sentence).
 pub(super) fn segmenter(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let locale = text(call, 0)?;
+    let locale = call.text(0)?;
     let granularity = small(call, 1)?;
     let at = call
         .state()
         .natives
         .intl
         .segment
-        .open(&locale, granularity)
+        .open(locale.str(), granularity)
         .map_err(fault)?;
     Ok(JSValue::number(f64::from(at)))
 }

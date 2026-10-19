@@ -20,9 +20,11 @@ U_CDECL_BEGIN
 
 /** A list formatter for the resolved `locale`: type 0 conjunction, 1 disjunction, 2 unit; style
  * 0 long, 1 short, 2 narrow. */
-UErrorCode icu_list_open(const char *tag, int32_t type, int32_t style, void **handle) {
+UErrorCode icu_list_open(const char *tag, size_t length, int32_t type, int32_t style,
+                         void **handle) {
     UErrorCode status = U_ZERO_ERROR;
-    icu::Locale locale = icu::Locale::forLanguageTag(tag, status);
+    icu::Locale locale =
+        icu::Locale::forLanguageTag(icu::StringPiece(tag, static_cast<int32_t>(length)), status);
     if (U_FAILURE(status)) return status;
     if (type < 0 || type > 2 || style < 0 || style > 2) return U_ILLEGAL_ARGUMENT_ERROR;
     static const UListFormatterType TYPES[] = {ULISTFMT_TYPE_AND, ULISTFMT_TYPE_OR,

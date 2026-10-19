@@ -4,11 +4,16 @@ use std::ffi::{c_char, c_void};
 use std::rc::Rc;
 
 use crate::data::Reader;
-use crate::{c, call, Bytes, Cache, Error, Object, Status};
+use crate::{call, Bytes, Cache, Error, Object, Status};
 
 #[cfg_attr(target_family = "wasm", link(wasm_import_module = "icu"))]
 unsafe extern "C" {
-    fn icu_relative_open(tag: *const c_char, style: i32, handle: *mut *mut c_void) -> Status;
+    fn icu_relative_open(
+        tag: *const c_char,
+        length: usize,
+        style: i32,
+        handle: *mut *mut c_void,
+    ) -> Status;
     fn icu_relative_format(
         handle: *const c_void,
         value: f64,
@@ -17,13 +22,6 @@ unsafe extern "C" {
         answer: *mut Bytes,
     ) -> Status;
     fn icu_relative_close(handle: *mut c_void);
-}
-
-/// A part of a formatted relative time.
-pub struct Part {
-    pub kind: String,
-    pub value: String,
-    pub unit: String,
 }
 
 /// `Intl.RelativeTimeFormat`'s formatters.
@@ -45,38 +43,28 @@ impl Relatives {
     pub fn open(&mut self, tag: &str, style: i32) -> Result<u32, Error> {
         let reader = &self.reader;
         self.cache.index(&(tag, style), || {
-            let tag = c(tag);
             let mut handle = std::ptr::null_mut();
             call(reader, |_| {
-                // SAFETY: the tag is NUL-terminated; the glue writes the handle.
-                unsafe { icu_relative_open(tag.as_ptr().cast(), style, &raw mut handle) }
+                // SAFETY: the tag lives for the call; the glue writes the handle.
+                unsafe { icu_relative_open(tag.as_ptr().cast(), tag.len(), style, &raw mut handle) }
             })?;
             Object::new(handle, icu_relative_close)
         })
     }
 
-    /// `formatToParts` of `value` in the unit (`0` second to `7` year); `automatic` names the
-    /// offsets ICU has a word for.
+    /// `formatToParts` of `value` in the unit (`0` second to `7` year): type, value and unit of
+    /// each part, `""` for a literal's unit; `automatic` names the offsets ICU has a word for.
     pub fn format(
         &self,
         formatter: u32,
         value: f64,
         unit: i32,
         automatic: bool,
-    ) -> Result<Vec<Part>, Error> {
+    ) -> Result<Bytes, Error> {
         let handle = self.cache.get(formatter)?.ptr();
-        let answer = call(&self.reader, |answer| {
+        call(&self.reader, |answer| {
             // SAFETY: the handle is the glue's live formatter.
             unsafe { icu_relative_format(handle, value, unit, u8::from(automatic), answer) }
-        })?;
-        Ok(answer
-            .strings()
-            .rows()
-            .map(|[kind, value, unit]| Part {
-                kind: kind.to_owned(),
-                value: value.to_owned(),
-                unit: unit.to_owned(),
-            })
-            .collect())
+        })
     }
 }

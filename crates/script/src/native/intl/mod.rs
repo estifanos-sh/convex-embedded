@@ -13,7 +13,7 @@ mod relative;
 mod segment;
 mod temporal;
 
-use icu::Error;
+use icu::{Bytes, Error, Strings};
 
 pub(crate) use self::temporal::State as TemporalState;
 use crate::native::{entry, Call, Entry, Fault, Text};
@@ -62,11 +62,6 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"temporalIso", 1, temporal::iso),
 ];
 
-/// The string argument at `at`, owned.
-fn text(call: &Call<'_>, at: usize) -> Result<String, Fault> {
-    Ok(call.text(at)?.str().to_owned())
-}
-
 /// A small whole number the shim chose: a style, a unit, a granularity or a kind.
 fn small(call: &Call<'_>, at: usize) -> Result<i32, Fault> {
     let number = call.number(at)?;
@@ -99,14 +94,20 @@ fn fault(error: Error) -> Fault {
     }
 }
 
-/// An array of strings as a JavaScript array.
-fn strings(call: &Call<'_>, values: &[String]) -> JSValue {
-    let items: Vec<JSValue> = values.iter().map(|value| call.string(value)).collect();
+/// `head`, then the strings of an answer, as a JavaScript array.
+fn array(call: &Call<'_>, head: &[JSValue], strings: Strings<'_>) -> JSValue {
+    let mut items = head.to_vec();
+    items.extend(strings.map(|text| call.string(text)));
     call.array(&items)
 }
 
+/// The first string of an answer.
+fn first(call: &Call<'_>, answer: &Bytes) -> JSValue {
+    call.string(answer.strings().next().unwrap_or_default())
+}
+
 /// The strings of the array argument at `at`.
-fn string_array(call: &Call<'_>, at: usize) -> Result<Vec<String>, Fault> {
+fn string_array(call: &Call<'_>, at: usize) -> Result<Vec<Text>, Fault> {
     let ctx = call.ctx;
     let array = call.arg(at);
     // SAFETY: `array` is a live value of the context.
@@ -126,22 +127,9 @@ fn string_array(call: &Call<'_>, at: usize) -> Result<Vec<String>, Fault> {
         if value.is_exception() {
             return Err(Fault::Pending);
         }
-        out.push(Text::of(ctx, value).str().to_owned());
+        out.push(Text::of(ctx, value));
         // SAFETY: `value` is owned here and freed once.
         unsafe { sys::JS_FreeValue(ctx, value) };
     }
     Ok(out)
-}
-
-/// Parts as the flat array the shim reads: type and value, then the source where there is one.
-fn flat(call: &Call<'_>, parts: &[(&str, &str, Option<&str>)]) -> JSValue {
-    let mut out = Vec::with_capacity(parts.len() * 3);
-    for (kind, value, source) in parts {
-        out.push(call.string(kind));
-        out.push(call.string(value));
-        if let Some(source) = source {
-            out.push(call.string(source));
-        }
-    }
-    call.array(&out)
 }

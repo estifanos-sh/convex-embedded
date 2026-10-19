@@ -371,15 +371,23 @@ UErrorCode icu_cycle(const char *tag, IcuBytes *answer) {
 }
 
 /** A date formatter for the locale `tag` (its calendar, numbering system and hour cycle the
- * ones V8 resolved) in `zone_name`, by `skeleton`, or by styles (0 full to 3 short, -1 none);
- * `cycle` is the hour cycle V8 forces on the pattern; `simple` matches a skeleton as
- * `DateFormat::createInstanceForSkeleton` does. Answers its pattern, calendar, numbering system
- * and the skeleton of its pattern. */
-UErrorCode icu_date_open(const char *tag, const char *skeleton, int32_t date_style,
-                         int32_t time_style, const char *cycle, const char *zone_name,
-                         uint8_t simple, void **handle, IcuBytes *answer) {
+ * ones V8 resolved) and the options of `spec`: `zone`; a `skeleton`, or `date` and `time` styles
+ * (`full` to `short`); `cycle`, the hour cycle V8 forces on the pattern; `plain=1` to match a
+ * skeleton as `DateFormat::createInstanceForSkeleton` does. Answers its pattern, calendar,
+ * numbering system and the skeleton of its pattern. */
+UErrorCode icu_date_open(const char *tag, size_t tag_length, const char *text, size_t length,
+                         void **handle, IcuBytes *answer) {
     UErrorCode status = U_ZERO_ERROR;
-    icu::Locale locale = icu::Locale::forLanguageTag(tag, status);
+    convex::Spec spec(text, length);
+    static const std::pair<const char *, int32_t> STYLES[] = {
+        {"full", 0}, {"long", 1}, {"medium", 2}, {"short", 3}};
+    int32_t date_style = convex::find(spec.get("date"), STYLES).value_or(-1);
+    int32_t time_style = convex::find(spec.get("time"), STYLES).value_or(-1);
+    std::string_view skeleton = spec.get("skeleton");
+    std::string zone_name(spec.get("zone"));
+    bool simple = spec.get("plain") == "1";
+    icu::Locale locale =
+        icu::Locale::forLanguageTag(icu::StringPiece(tag, static_cast<int32_t>(tag_length)), status);
     if (U_FAILURE(status)) return status;
     std::string resolved;
     std::unique_ptr<icu::TimeZone> time_zone(zone(zone_name, &resolved));
@@ -392,17 +400,17 @@ UErrorCode icu_date_open(const char *tag, const char *skeleton, int32_t date_sty
     std::unique_ptr<icu::DateTimePatternGenerator> generator(
         icu::DateTimePatternGenerator::createInstance(locale, status));
     if (U_FAILURE(status)) return status;
-    std::string hc(cycle);
+    std::string hc(spec.get("cycle"));
     std::unique_ptr<icu::SimpleDateFormat> format;
     icu::UnicodeString pattern;
-    if (simple != 0) {
+    icu::UnicodeString wanted = convex::unicode(skeleton.data(), skeleton.size());
+    if (simple) {
         std::unique_ptr<icu::DateFormat> made(icu::DateFormat::createInstanceForSkeleton(
-            icu::UnicodeString::fromUTF8(skeleton), locale, status));
+            wanted, locale, status));
         if (U_FAILURE(status)) return status;
         format.reset(simple_format(made.release()));
     } else if (date_style < 0 && time_style < 0) {
-        pattern = generator->getBestPattern(icu::UnicodeString::fromUTF8(skeleton),
-                                            UDATPG_MATCH_HOUR_FIELD_LENGTH, status);
+        pattern = generator->getBestPattern(wanted, UDATPG_MATCH_HOUR_FIELD_LENGTH, status);
         pattern = replaceCycle(pattern, hc);
         format.reset(new icu::SimpleDateFormat(pattern, locale, status));
     } else {

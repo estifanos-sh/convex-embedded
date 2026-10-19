@@ -212,11 +212,11 @@ fn time_zone(record: &Record<'_>, ctx: *mut JSContext) -> Result<TimeZone, Fault
     reason = "one arm per operation of each Temporal class"
 )]
 pub(crate) fn call(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let op = super::super::text(call, 0)?;
+    let op = call.text(0)?;
     let value = held(call, 1)?;
     let record_value = call.value(4).unwrap_or(value::Value::Null);
     let record = Record::of(&record_value);
-    let op = op.as_str();
+    let op = op.str();
     let out = match value {
         Held::Instant(instant) => match op {
             "add" => Held::Instant(instant.add(duration_of(call, 2)?).map_err(fault)?),
