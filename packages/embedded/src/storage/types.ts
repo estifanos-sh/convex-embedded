@@ -4,6 +4,7 @@ import type { JSONValue, ValidatorJSON, Value as ConvexValue } from "convex/valu
 import type { AdmissionCode } from "../lib/refusal";
 import type { EmbeddedMergeMeta } from "../schema/meta";
 import type {
+  JobOutcome,
   ReadCounts,
   ReadSet,
   ResultEntry,
@@ -531,17 +532,33 @@ export interface UploadSurface {
   read(after: string | null, limit: number): Promise<PendingUpload[]>;
 }
 
+/** What the core hands its host to run: a job it leased in `partition`. */
+export interface JobHandler {
+  /** Runs `job`, fenced to `partition`, and ends it with `finish`. */
+  run(job: ScheduledJob, partition: string): void;
+}
+
+/**
+ * The scheduler (`crates/device/src/schedule.rs`): the core leases the next due job in the
+ * partition the store stands in and hands it to the host's `JobHandler`, one at a time; the host
+ * arms the wake of the next job's time from the core's `Idle` step.
+ */
 export interface ScheduleSurface {
+  /** Writes `job` into the partition the store stands in, under an exclusive call that holds it. */
   write(job: ScheduledJob): Promise<void>;
   read(walk: Walk): Promise<ScheduledJob[]>;
   job: { read(jobId: string): Promise<ScheduledJob | undefined> };
-  /** With `local`, of the jobs of device-only functions alone: a replicating device runs no other. */
-  wake: { read(local: boolean): Promise<number | undefined> };
-  lease: { write(nowMs: number, local: boolean): Promise<ScheduledJob | undefined> };
-  complete(jobId: string, nowMs: number): Promise<ScheduledJob | undefined>;
-  fail(jobId: string, nowMs: number, error: string): Promise<ScheduledJob | undefined>;
-  /** With `local`, only a job of a device-only function, refused otherwise. */
-  cancel(jobId: string, nowMs: number, local: boolean): Promise<ScheduledJob | undefined>;
+  /** Whether a job was canceled; with `local`, only a job of a device-only function is. */
+  cancel(jobId: string, local: boolean): Promise<boolean>;
+  /** A commit wrote or canceled jobs. */
+  changed(): void;
+  /**
+   * The host runs jobs through `handler`; with `local`, of device-only functions alone, for a
+   * replicating device runs no other.
+   */
+  run(handler: JobHandler, local: boolean): void;
+  /** The job the core handed out ended. */
+  finish(job: string, outcome: JobOutcome): void;
 }
 
 export interface RemoteSubscription {

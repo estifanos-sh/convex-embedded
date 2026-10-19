@@ -1,7 +1,7 @@
 import { EmbeddedOfflineError } from "../lib/error";
-import type { Tick, Upload, UploadReply } from "./call";
+import type { ScheduledJob, Tick, Upload, UploadReply } from "./call";
 import { decodeTick } from "./shape";
-import type { RemoteStartOptions, RemoteTransportHost, WatchHandler } from "./types";
+import type { JobHandler, RemoteStartOptions, RemoteTransportHost, WatchHandler } from "./types";
 
 /**
  * What a store calls back on its host: the auth, notify and transport of the remote client it was
@@ -13,6 +13,7 @@ export class Host {
   private readonly watched = new Map<number, WatchHandler>();
   private readonly moves = new Set<(tables: ReadonlySet<string>) => void>();
   private watches = 0;
+  private jobs: JobHandler | undefined;
 
   start(options: RemoteStartOptions): void {
     this.options = options;
@@ -41,6 +42,15 @@ export class Host {
 
   publish(watch: number, run: number, at: number): void {
     this.watched.get(watch)?.publish(run, at);
+  }
+
+  /** The handler the core's leased jobs go to. */
+  running(handler: JobHandler): void {
+    this.jobs = handler;
+  }
+
+  job(job: ScheduledJob, partition: string): void {
+    this.jobs?.run(job, partition);
   }
 
   moved(listener: (tables: ReadonlySet<string>) => void): () => void {

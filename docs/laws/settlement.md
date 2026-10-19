@@ -166,7 +166,10 @@ on its coming up. The host keeps exactly three clocks, each Convex's own: the re
 doubled for each failure in a row, capped at 16 s, jittered by up to half either way, whose
 failures start over once the session has synced past its last reconnect, as Convex's client resets
 its backoff on `hasSyncedPastLastReconnect`, and everything that failed since has succeeded), a
-socket's 60 s silence, and a scheduled job's own time.
+socket's 60 s silence, and a scheduled job's own time: the core's idle step names the wall-clock
+instant of the earliest job still to come (`Step::Idle { schedule }`), the host's loop wakes the core
+then, and the core leases and hands out one due job at a time, ending each on the host's
+`finished`.
 
 Inbound frames are bounded by the driver taking them. A host queues each frame its socket
 received under the driver's number for the socket, and the driver takes the next only on the

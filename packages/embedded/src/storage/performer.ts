@@ -33,6 +33,11 @@ export interface Hold {
   readonly granted: Promise<number | undefined>;
 }
 
+export interface Step {
+  readonly busy: boolean;
+  readonly schedule?: number;
+}
+
 interface Ending {
   resolve(): void;
   reject(error: unknown): void;
@@ -130,22 +135,27 @@ export class Performer {
     if (this.state.kind === "open") this.inputs.give(input);
   }
 
-  receive(reply: Uint8Array): boolean {
-    if (this.state.kind === "closed") return false;
+  /**
+   * Performs the effects a turn released and answers what it left owed: more work now, or, once
+   * idle, the wall-clock instant in milliseconds of the next scheduled job.
+   */
+  receive(reply: Uint8Array): Step {
+    if (this.state.kind === "closed") return { busy: false };
     const effects: CoreEffect[] = [];
-    let busy: boolean;
+    let step: Step;
     try {
-      busy = Reader.reply(reply, (input) => {
-        const stepped = input.bool();
+      step = Reader.reply(reply, (input) => {
+        const busy = input.bool();
+        const schedule = input.bool() ? input.f64() : undefined;
         while (!input.done) effects.push(readEffect(input));
-        return stepped;
+        return schedule === undefined ? { busy } : { busy, schedule };
       });
     } catch (error) {
       this.fail(error);
-      return false;
+      return { busy: false };
     }
     for (const effect of effects) this.perform(effect);
-    return busy;
+    return step;
   }
 
   fail(error: unknown): void {
@@ -208,6 +218,9 @@ export class Performer {
       case "notify":
         this.host.tap(effect.tick);
         void this.notify(effect.op, effect.tick);
+        return;
+      case "job":
+        this.host.job(effect.job, effect.partition);
         return;
       case "rerun":
         this.host.rerun(effect.watch, effect.run);

@@ -277,7 +277,9 @@ export type Read =
   | { kind: "files"; walk: Walk }
   | { kind: "waiting" }
   | { kind: "counts" }
-  | { kind: "stand"; stand: Stand };
+  | { kind: "stand"; stand: Stand }
+  | { kind: "job"; jobId: string }
+  | { kind: "jobs"; walk: Walk };
 export interface ReadCounts {
   reads: number;
   pages: number;
@@ -302,6 +304,8 @@ export type ReadAnswer =
   | { kind: "files"; files: FileMetadata[] }
   | { kind: "counts"; counts: ReadCounts }
   | { kind: "standing"; serves: boolean; moves: number }
+  | { kind: "job"; job?: ScheduledJob }
+  | { kind: "jobs"; jobs: ScheduledJob[] }
   | { kind: "failed"; error: string };
 export interface ColumnDef {
   name: string;
@@ -628,6 +632,13 @@ export interface UploadReply {
   status: number;
   body: string;
 }
+export type ScheduleEdit =
+  | { kind: "write"; job: ScheduledJob }
+  | { kind: "cancel"; jobId: string; local: boolean };
+export type JobOutcome =
+  | { kind: "committed" }
+  | { kind: "completed" }
+  | { kind: "failed"; error: string };
 export type CoreInput =
   | { kind: "start"; call: number; options: RemoteOptions }
   | { kind: "stop"; call: number }
@@ -647,6 +658,10 @@ export type CoreInput =
   | { kind: "done"; call: number }
   | { kind: "abandon"; call: number }
   | { kind: "enter"; call: number; key: string; token?: string }
+  | { kind: "jobs"; local: boolean }
+  | { kind: "scheduled" }
+  | { kind: "schedule"; call: number; edit: ScheduleEdit }
+  | { kind: "finished"; job: string; outcome: JobOutcome }
   | { kind: "connected"; socket: number; failure?: string }
   | { kind: "frame"; socket: number; text: string }
   | { kind: "closed"; socket: number; reason: string }
@@ -660,6 +675,7 @@ export type CoreAnswer =
   | { kind: "done" }
   | { kind: "tick"; tick: Tick }
   | { kind: "fenced"; fence: string }
+  | { kind: "canceled"; canceled: boolean }
   | { kind: "committed"; at: number }
   | { kind: "granted"; moves: number }
   | { kind: "left" }
@@ -676,6 +692,7 @@ export type CoreEffect =
   | { kind: "download"; op: number; url: string; chunk: number }
   | { kind: "rerun"; watch: number; run: number }
   | { kind: "publish"; watch: number; run: number; at: number }
+  | { kind: "job"; job: ScheduledJob; partition: string }
   | { kind: "backoff" }
   | { kind: "synced" }
   | { kind: "notify"; op: number; tick: Tick }
@@ -1593,6 +1610,14 @@ function writeRead(out: Writer, value: Read): void {
       out.u32(20);
       writeStand(out, value.stand);
       return;
+    case "job":
+      out.u32(21);
+      out.str(value.jobId);
+      return;
+    case "jobs":
+      out.u32(22);
+      writeWalk(out, value.walk);
+      return;
   }
 }
 function readReadCounts(input: Reader): ReadCounts {
@@ -1615,7 +1640,7 @@ function readReadCounts(input: Reader): ReadCounts {
   return result;
 }
 function readReadAnswer(input: Reader): ReadAnswer {
-  switch (input.tag(15)) {
+  switch (input.tag(17)) {
     case 0: {
       const $page = readPage(input);
       const result: Extract<ReadAnswer, { kind: "page" }> = { kind: "page", page: $page };
@@ -1694,6 +1719,17 @@ function readReadAnswer(input: Reader): ReadAnswer {
         serves: $serves,
         moves: $moves,
       };
+      return result;
+    }
+    case 14: {
+      const $job = input.bool() ? readScheduledJob(input) : undefined;
+      const result: Extract<ReadAnswer, { kind: "job" }> = { kind: "job" };
+      if ($job !== undefined) result.job = $job;
+      return result;
+    }
+    case 15: {
+      const $jobs = input.list(() => readScheduledJob(input));
+      const result: Extract<ReadAnswer, { kind: "jobs" }> = { kind: "jobs", jobs: $jobs };
       return result;
     }
     default: {
@@ -2448,6 +2484,35 @@ function writeUploadReply(out: Writer, value: UploadReply): void {
   out.u32(value.status);
   out.str(value.body);
 }
+function writeScheduleEdit(out: Writer, value: ScheduleEdit): void {
+  switch (value.kind) {
+    case "write":
+      out.u32(0);
+      writeScheduledJob(out, value.job);
+      return;
+    case "cancel":
+      out.u32(1);
+      out.str(value.jobId);
+      out.bool(value.local);
+      return;
+  }
+}
+function writeJobOutcome(out: Writer, value: JobOutcome): void {
+  switch (value.kind) {
+    case "committed":
+      out.u32(0);
+
+      return;
+    case "completed":
+      out.u32(1);
+
+      return;
+    case "failed":
+      out.u32(2);
+      out.str(value.error);
+      return;
+  }
+}
 function writeCoreInput(out: Writer, value: CoreInput): void {
   switch (value.kind) {
     case "start":
@@ -2549,8 +2614,26 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
         out.str(value.token);
       }
       return;
-    case "connected":
+    case "jobs":
       out.u32(18);
+      out.bool(value.local);
+      return;
+    case "scheduled":
+      out.u32(19);
+
+      return;
+    case "schedule":
+      out.u32(20);
+      out.u32(value.call);
+      writeScheduleEdit(out, value.edit);
+      return;
+    case "finished":
+      out.u32(21);
+      out.str(value.job);
+      writeJobOutcome(out, value.outcome);
+      return;
+    case "connected":
+      out.u32(22);
       out.u32(value.socket);
       if (value.failure === undefined || value.failure === null) out.byte(0);
       else {
@@ -2559,17 +2642,17 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "frame":
-      out.u32(19);
+      out.u32(23);
       out.u32(value.socket);
       out.str(value.text);
       return;
     case "closed":
-      out.u32(20);
+      out.u32(24);
       out.u32(value.socket);
       out.str(value.reason);
       return;
     case "token":
-      out.u32(21);
+      out.u32(25);
       out.u32(value.op);
       if (value.token === undefined || value.token === null) out.byte(0);
       else {
@@ -2583,7 +2666,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "uploaded":
-      out.u32(22);
+      out.u32(26);
       out.u32(value.op);
       if (value.reply === undefined || value.reply === null) out.byte(0);
       else {
@@ -2597,7 +2680,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "downloaded":
-      out.u32(23);
+      out.u32(27);
       out.u32(value.op);
       if (value.status === undefined || value.status === null) out.byte(0);
       else {
@@ -2611,21 +2694,21 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "notified":
-      out.u32(24);
+      out.u32(28);
       out.u32(value.op);
       return;
     case "network":
-      out.u32(25);
+      out.u32(29);
       out.bool(value.online);
       return;
     case "retry":
-      out.u32(26);
+      out.u32(30);
 
       return;
   }
 }
 function readCoreAnswer(input: Reader): CoreAnswer {
-  switch (input.tag(8)) {
+  switch (input.tag(9)) {
     case 0: {
       const result: Extract<CoreAnswer, { kind: "done" }> = { kind: "done" };
       return result;
@@ -2641,20 +2724,28 @@ function readCoreAnswer(input: Reader): CoreAnswer {
       return result;
     }
     case 3: {
+      const $canceled = input.bool();
+      const result: Extract<CoreAnswer, { kind: "canceled" }> = {
+        kind: "canceled",
+        canceled: $canceled,
+      };
+      return result;
+    }
+    case 4: {
       const $at = input.i64();
       const result: Extract<CoreAnswer, { kind: "committed" }> = { kind: "committed", at: $at };
       return result;
     }
-    case 4: {
+    case 5: {
       const $moves = input.u32();
       const result: Extract<CoreAnswer, { kind: "granted" }> = { kind: "granted", moves: $moves };
       return result;
     }
-    case 5: {
+    case 6: {
       const result: Extract<CoreAnswer, { kind: "left" }> = { kind: "left" };
       return result;
     }
-    case 6: {
+    case 7: {
       const $identity = readRemoteIdentity(input);
       const result: Extract<CoreAnswer, { kind: "identity" }> = {
         kind: "identity",
@@ -2670,7 +2761,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(14)) {
+  switch (input.tag(15)) {
     case 0: {
       const $call = input.u32();
       const $answer = readCoreAnswer(input);
@@ -2769,14 +2860,24 @@ function readCoreEffect(input: Reader): CoreEffect {
       return result;
     }
     case 10: {
-      const result: Extract<CoreEffect, { kind: "backoff" }> = { kind: "backoff" };
+      const $job = readScheduledJob(input);
+      const $partition = input.str();
+      const result: Extract<CoreEffect, { kind: "job" }> = {
+        kind: "job",
+        job: $job,
+        partition: $partition,
+      };
       return result;
     }
     case 11: {
-      const result: Extract<CoreEffect, { kind: "synced" }> = { kind: "synced" };
+      const result: Extract<CoreEffect, { kind: "backoff" }> = { kind: "backoff" };
       return result;
     }
     case 12: {
+      const result: Extract<CoreEffect, { kind: "synced" }> = { kind: "synced" };
+      return result;
+    }
+    case 13: {
       const $op = input.u32();
       const $tick = readTick(input);
       const result: Extract<CoreEffect, { kind: "notify" }> = {
@@ -3039,60 +3140,22 @@ function requestUploadList(out: Writer, after: string | undefined, limit: number
   }
   out.u32(limit);
 }
-function requestScheduleWrite(out: Writer, job: ScheduledJob): void {
-  out.u32(46);
-  writeScheduledJob(out, job);
-}
-function requestScheduleList(out: Writer, walk: Walk): void {
-  out.u32(47);
-  writeWalk(out, walk);
-}
-function requestScheduleJobRead(out: Writer, jobId: string): void {
-  out.u32(48);
-  out.str(jobId);
-}
-function requestScheduleWakeRead(out: Writer, local: boolean): void {
-  out.u32(49);
-  out.bool(local);
-}
-function requestScheduleLeaseWrite(out: Writer, nowMs: number, local: boolean): void {
-  out.u32(50);
-  out.i64(nowMs);
-  out.bool(local);
-}
-function requestScheduleComplete(out: Writer, jobId: string, nowMs: number): void {
-  out.u32(51);
-  out.str(jobId);
-  out.i64(nowMs);
-}
-function requestScheduleFail(out: Writer, jobId: string, nowMs: number, error: string): void {
-  out.u32(52);
-  out.str(jobId);
-  out.i64(nowMs);
-  out.str(error);
-}
-function requestScheduleCancel(out: Writer, jobId: string, nowMs: number, local: boolean): void {
-  out.u32(53);
-  out.str(jobId);
-  out.i64(nowMs);
-  out.bool(local);
-}
 function requestTransferChunk(out: Writer, op: number, index: number): void {
-  out.u32(54);
+  out.u32(46);
   out.u32(op);
   out.u32(index);
 }
 function requestTransferAppend(out: Writer, op: number, piece: Uint8Array): void {
-  out.u32(55);
+  out.u32(47);
   out.u32(op);
   out.count(piece.length);
 }
 function requestCoreGive(out: Writer, inputs: Uint8Array): void {
-  out.u32(56);
+  out.u32(48);
   out.count(inputs.length);
 }
 function requestCoreNext(out: Writer): void {
-  out.u32(57);
+  out.u32(49);
 }
 
 export interface NativeClock {
@@ -3484,75 +3547,6 @@ class UploadCalls implements NativeUpload {
   }
 }
 
-export interface NativeSchedule {
-  write(job: ScheduledJob): Promise<void>;
-  list(walk: Walk): Promise<ScheduledJob[]>;
-  jobRead(jobId: string): Promise<ScheduledJob | null>;
-  wakeRead(local: boolean): Promise<number | null>;
-  leaseWrite(nowMs: number, local: boolean): Promise<ScheduledJob | null>;
-  complete(jobId: string, nowMs: number): Promise<ScheduledJob | null>;
-  fail(jobId: string, nowMs: number, error: string): Promise<ScheduledJob | null>;
-  cancel(jobId: string, nowMs: number, local: boolean): Promise<ScheduledJob | null>;
-}
-
-class ScheduleCalls implements NativeSchedule {
-  constructor(private readonly transport: Transport) {}
-  async write(job: ScheduledJob): Promise<void> {
-    const out = new Writer();
-    requestScheduleWrite(out, job);
-    return Reader.reply(await this.transport.call(out.finish()), () => undefined);
-  }
-  async list(walk: Walk): Promise<ScheduledJob[]> {
-    const out = new Writer();
-    requestScheduleList(out, walk);
-    return Reader.reply(await this.transport.call(out.finish()), (input) =>
-      input.list(() => readScheduledJob(input)),
-    );
-  }
-  async jobRead(jobId: string): Promise<ScheduledJob | null> {
-    const out = new Writer();
-    requestScheduleJobRead(out, jobId);
-    return Reader.reply(await this.transport.call(out.finish()), (input) =>
-      input.bool() ? readScheduledJob(input) : null,
-    );
-  }
-  async wakeRead(local: boolean): Promise<number | null> {
-    const out = new Writer();
-    requestScheduleWakeRead(out, local);
-    return Reader.reply(await this.transport.call(out.finish()), (input) =>
-      input.bool() ? input.i64() : null,
-    );
-  }
-  async leaseWrite(nowMs: number, local: boolean): Promise<ScheduledJob | null> {
-    const out = new Writer();
-    requestScheduleLeaseWrite(out, nowMs, local);
-    return Reader.reply(await this.transport.call(out.finish()), (input) =>
-      input.bool() ? readScheduledJob(input) : null,
-    );
-  }
-  async complete(jobId: string, nowMs: number): Promise<ScheduledJob | null> {
-    const out = new Writer();
-    requestScheduleComplete(out, jobId, nowMs);
-    return Reader.reply(await this.transport.call(out.finish()), (input) =>
-      input.bool() ? readScheduledJob(input) : null,
-    );
-  }
-  async fail(jobId: string, nowMs: number, error: string): Promise<ScheduledJob | null> {
-    const out = new Writer();
-    requestScheduleFail(out, jobId, nowMs, error);
-    return Reader.reply(await this.transport.call(out.finish()), (input) =>
-      input.bool() ? readScheduledJob(input) : null,
-    );
-  }
-  async cancel(jobId: string, nowMs: number, local: boolean): Promise<ScheduledJob | null> {
-    const out = new Writer();
-    requestScheduleCancel(out, jobId, nowMs, local);
-    return Reader.reply(await this.transport.call(out.finish()), (input) =>
-      input.bool() ? readScheduledJob(input) : null,
-    );
-  }
-}
-
 export interface NativeTransfer {
   chunk(op: number, index: number): Promise<Uint8Array | null>;
   append(op: number, piece: Uint8Array): Promise<void>;
@@ -3611,7 +3605,6 @@ export interface NativeBinding {
   id(): NativeId;
   file(): NativeFile;
   upload(): NativeUpload;
-  schedule(): NativeSchedule;
   transfer(): NativeTransfer;
   core(): NativeCore;
 }
@@ -3666,9 +3659,6 @@ export class CallBinding implements NativeBinding {
   }
   upload(): NativeUpload {
     return new UploadCalls(this.transport);
-  }
-  schedule(): NativeSchedule {
-    return new ScheduleCalls(this.transport);
   }
   transfer(): NativeTransfer {
     return new TransferCalls(this.transport);

@@ -154,7 +154,11 @@ impl Client {
             | CoreInput::Call { .. }
             | CoreInput::Done { .. }
             | CoreInput::Abandon { .. }
-            | CoreInput::Enter { .. } => return,
+            | CoreInput::Enter { .. }
+            | CoreInput::Jobs { .. }
+            | CoreInput::Scheduled
+            | CoreInput::Schedule { .. }
+            | CoreInput::Finished { .. } => return,
         };
         self.wait(input);
     }

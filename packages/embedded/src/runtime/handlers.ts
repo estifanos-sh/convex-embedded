@@ -18,7 +18,7 @@ import { LOCAL_FUNCTION_PREFIX } from "../local/internal";
 import { Registry, ROOT_INSTANCE, type ModuleMap, type RuntimeScope } from "./registry";
 import { RunRequest } from "./request";
 import { Rows } from "./rows";
-import { Pump, Scheduler } from "./scheduler";
+import { Jobs, Scheduler } from "./scheduler";
 import type { Runner, RunnerRoute } from "./runner";
 import type { RuntimeCalls } from "./service";
 import type { Trace } from "./trace";
@@ -50,7 +50,7 @@ export class Handlers implements Runner {
   private readonly queries: Queries;
   private readonly watches: Watch;
   private readonly mutations: Mutations;
-  private readonly pump: Pump;
+  private readonly jobs: Jobs;
   private readonly wakes = new Signal<void>(undefined);
   private readonly partitions = new Signal<string>("");
 
@@ -81,12 +81,11 @@ export class Handlers implements Runner {
       watch: this.watches,
       kind: (ref, caller) => this.kind(ref, caller),
       wake: {
-        scheduler: (delayMs) => this.pump.wake(delayMs),
         remote: () => this.wakes.write(),
       },
     });
     const calls = this.calls(core.scope, { allowInternal: true, auth: null });
-    this.pump = new Pump(core, calls);
+    this.jobs = new Jobs(core, calls);
     this.partitions.subscribe(() => core.ids.renew());
     void core.store.calls.exclusive(ANY, () => this.enter());
   }
@@ -95,8 +94,6 @@ export class Handlers implements Runner {
   private async enter(): Promise<void> {
     const { identity, identityKey } = await this.partition().read();
     if (identityKey !== this.core.partition) this.leave(identityKey);
-    // The schedule the pump's timer was set from is the partition left's.
-    this.pump.rescope();
     await this.core.store.calls.enter(identityKey, identity?.tokenIdentifier);
     this.watches.admit();
     this.invalidate(
@@ -156,7 +153,7 @@ export class Handlers implements Runner {
   }
 
   close(): void {
-    this.pump.stop();
+    this.jobs.stop();
     this.watches.close();
   }
 
@@ -423,7 +420,6 @@ export class Handlers implements Runner {
             { kind: (target) => runner.kind(target, "local") },
             {
               local: true,
-              wake: (delayMs) => runner.pump.wake(delayMs),
               fenced: (work) => runner.fence(child.partition, work),
             },
           ));

@@ -1332,6 +1332,12 @@ pub enum Read<'a> {
     Stand {
         stand: Stand,
     },
+    Job {
+        job_id: String,
+    },
+    Jobs {
+        walk: Walk,
+    },
 }
 
 impl<'a> Read<'a> {
@@ -1495,11 +1501,19 @@ impl<'a> Read<'a> {
                 out.u64(20);
                 stand.encode(out);
             }
+            Self::Job { job_id } => {
+                out.u64(21);
+                out.str(job_id);
+            }
+            Self::Jobs { walk } => {
+                out.u64(22);
+                walk.encode(out);
+            }
         }
     }
 
     pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(match input.tag(21)? {
+        Ok(match input.tag(23)? {
             0 => Self::Doc {
                 table: input.str()?,
                 ids: input.list(&mut |input| input.str())?,
@@ -1574,8 +1588,14 @@ impl<'a> Read<'a> {
             },
             18 => Self::Waiting,
             19 => Self::Counts,
-            _ => Self::Stand {
+            20 => Self::Stand {
                 stand: Stand::decode(input)?,
+            },
+            21 => Self::Job {
+                job_id: input.str()?,
+            },
+            _ => Self::Jobs {
+                walk: Walk::decode(input)?,
             },
         })
     }
@@ -1632,6 +1652,8 @@ pub enum ReadAnswer {
     Files { files: Vec<FileMetadata> },
     Counts { counts: ReadCounts },
     Standing { serves: bool, moves: u32 },
+    Job { job: Option<ScheduledJob> },
+    Jobs { jobs: Vec<ScheduledJob> },
     Failed { error: String },
 }
 
@@ -1711,15 +1733,27 @@ impl ReadAnswer {
                 out.bool(*serves);
                 out.u32(*moves);
             }
-            Self::Failed { error } => {
+            Self::Job { job } => {
                 out.u64(14);
+                out.option(job.as_ref(), &mut |out, v0| {
+                    v0.encode(out);
+                });
+            }
+            Self::Jobs { jobs } => {
+                out.u64(15);
+                out.list(jobs, &mut |out, v0| {
+                    v0.encode(out);
+                });
+            }
+            Self::Failed { error } => {
+                out.u64(16);
                 out.str(error);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(15)? {
+        Ok(match input.tag(17)? {
             0 => Self::Page {
                 page: Page::decode(input)?,
             },
@@ -1762,6 +1796,12 @@ impl ReadAnswer {
             13 => Self::Standing {
                 serves: input.bool()?,
                 moves: input.u32()?,
+            },
+            14 => Self::Job {
+                job: input.option(&mut |input| ScheduledJob::decode(input))?,
+            },
+            15 => Self::Jobs {
+                jobs: input.list(&mut |input| ScheduledJob::decode(input))?,
             },
             _ => Self::Failed {
                 error: input.str()?,
@@ -3281,6 +3321,74 @@ impl UploadReply {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum ScheduleEdit {
+    Write { job: ScheduledJob },
+    Cancel { job_id: String, local: bool },
+}
+
+impl ScheduleEdit {
+    pub fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Write { job } => {
+                out.u64(0);
+                job.encode(out);
+            }
+            Self::Cancel { job_id, local } => {
+                out.u64(1);
+                out.str(job_id);
+                out.bool(*local);
+            }
+        }
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(2)? {
+            0 => Self::Write {
+                job: ScheduledJob::decode(input)?,
+            },
+            _ => Self::Cancel {
+                job_id: input.str()?,
+                local: input.bool()?,
+            },
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum JobOutcome {
+    Committed,
+    Completed,
+    Failed { error: String },
+}
+
+impl JobOutcome {
+    pub fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Committed => {
+                out.u64(0);
+            }
+            Self::Completed => {
+                out.u64(1);
+            }
+            Self::Failed { error } => {
+                out.u64(2);
+                out.str(error);
+            }
+        }
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(3)? {
+            0 => Self::Committed,
+            1 => Self::Completed,
+            _ => Self::Failed {
+                error: input.str()?,
+            },
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum CoreInput {
     Start {
         call: u32,
@@ -3348,6 +3456,18 @@ pub enum CoreInput {
         call: u32,
         key: String,
         token: Option<String>,
+    },
+    Jobs {
+        local: bool,
+    },
+    Scheduled,
+    Schedule {
+        call: u32,
+        edit: ScheduleEdit,
+    },
+    Finished {
+        job: String,
+        outcome: JobOutcome,
     },
     Connected {
         socket: u32,
@@ -3497,25 +3617,42 @@ impl CoreInput {
                     out.str(v0);
                 });
             }
-            Self::Connected { socket, failure } => {
+            Self::Jobs { local } => {
                 out.u64(18);
+                out.bool(*local);
+            }
+            Self::Scheduled => {
+                out.u64(19);
+            }
+            Self::Schedule { call, edit } => {
+                out.u64(20);
+                out.u32(*call);
+                edit.encode(out);
+            }
+            Self::Finished { job, outcome } => {
+                out.u64(21);
+                out.str(job);
+                outcome.encode(out);
+            }
+            Self::Connected { socket, failure } => {
+                out.u64(22);
                 out.u32(*socket);
                 out.option(failure.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
             }
             Self::Frame { socket, text } => {
-                out.u64(19);
+                out.u64(23);
                 out.u32(*socket);
                 out.str(text);
             }
             Self::Closed { socket, reason } => {
-                out.u64(20);
+                out.u64(24);
                 out.u32(*socket);
                 out.str(reason);
             }
             Self::Token { op, token, failure } => {
-                out.u64(21);
+                out.u64(25);
                 out.u32(*op);
                 out.option(token.as_ref(), &mut |out, v0| {
                     out.str(v0);
@@ -3525,7 +3662,7 @@ impl CoreInput {
                 });
             }
             Self::Uploaded { op, reply, failure } => {
-                out.u64(22);
+                out.u64(26);
                 out.u32(*op);
                 out.option(reply.as_ref(), &mut |out, v0| {
                     v0.encode(out);
@@ -3539,7 +3676,7 @@ impl CoreInput {
                 status,
                 failure,
             } => {
-                out.u64(23);
+                out.u64(27);
                 out.u32(*op);
                 out.option(status.as_ref(), &mut |out, v0| {
                     out.u32(*v0);
@@ -3549,21 +3686,21 @@ impl CoreInput {
                 });
             }
             Self::Notified { op } => {
-                out.u64(24);
+                out.u64(28);
                 out.u32(*op);
             }
             Self::Network { online } => {
-                out.u64(25);
+                out.u64(29);
                 out.bool(*online);
             }
             Self::Retry => {
-                out.u64(26);
+                out.u64(30);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(27)? {
+        Ok(match input.tag(31)? {
             0 => Self::Start {
                 call: input.u32()?,
                 options: RemoteOptions::decode(input)?,
@@ -3617,35 +3754,47 @@ impl CoreInput {
                 key: input.str()?,
                 token: input.option(&mut |input| input.str())?,
             },
-            18 => Self::Connected {
+            18 => Self::Jobs {
+                local: input.bool()?,
+            },
+            19 => Self::Scheduled,
+            20 => Self::Schedule {
+                call: input.u32()?,
+                edit: ScheduleEdit::decode(input)?,
+            },
+            21 => Self::Finished {
+                job: input.str()?,
+                outcome: JobOutcome::decode(input)?,
+            },
+            22 => Self::Connected {
                 socket: input.u32()?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            19 => Self::Frame {
+            23 => Self::Frame {
                 socket: input.u32()?,
                 text: input.str()?,
             },
-            20 => Self::Closed {
+            24 => Self::Closed {
                 socket: input.u32()?,
                 reason: input.str()?,
             },
-            21 => Self::Token {
+            25 => Self::Token {
                 op: input.u32()?,
                 token: input.option(&mut |input| input.str())?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            22 => Self::Uploaded {
+            26 => Self::Uploaded {
                 op: input.u32()?,
                 reply: input.option(&mut |input| UploadReply::decode(input))?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            23 => Self::Downloaded {
+            27 => Self::Downloaded {
                 op: input.u32()?,
                 status: input.option(&mut |input| input.u32())?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            24 => Self::Notified { op: input.u32()? },
-            25 => Self::Network {
+            28 => Self::Notified { op: input.u32()? },
+            29 => Self::Network {
                 online: input.bool()?,
             },
             _ => Self::Retry,
@@ -3658,6 +3807,7 @@ pub enum CoreAnswer {
     Done,
     Tick { tick: Tick },
     Fenced { fence: String },
+    Canceled { canceled: bool },
     Committed { at: i64 },
     Granted { moves: u32 },
     Left,
@@ -3679,30 +3829,34 @@ impl CoreAnswer {
                 out.u64(2);
                 out.str(fence);
             }
-            Self::Committed { at } => {
+            Self::Canceled { canceled } => {
                 out.u64(3);
+                out.bool(*canceled);
+            }
+            Self::Committed { at } => {
+                out.u64(4);
                 out.i64(*at);
             }
             Self::Granted { moves } => {
-                out.u64(4);
+                out.u64(5);
                 out.u32(*moves);
             }
             Self::Left => {
-                out.u64(5);
+                out.u64(6);
             }
             Self::Identity { identity } => {
-                out.u64(6);
+                out.u64(7);
                 identity.encode(out);
             }
             Self::Failed { message } => {
-                out.u64(7);
+                out.u64(8);
                 out.str(message);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(8)? {
+        Ok(match input.tag(9)? {
             0 => Self::Done,
             1 => Self::Tick {
                 tick: Tick::decode(input)?,
@@ -3710,12 +3864,15 @@ impl CoreAnswer {
             2 => Self::Fenced {
                 fence: input.str()?,
             },
-            3 => Self::Committed { at: input.i64()? },
-            4 => Self::Granted {
+            3 => Self::Canceled {
+                canceled: input.bool()?,
+            },
+            4 => Self::Committed { at: input.i64()? },
+            5 => Self::Granted {
                 moves: input.u32()?,
             },
-            5 => Self::Left,
-            6 => Self::Identity {
+            6 => Self::Left,
+            7 => Self::Identity {
                 identity: RemoteIdentity::decode(input)?,
             },
             _ => Self::Failed {
@@ -3766,6 +3923,10 @@ pub enum CoreEffect {
         watch: u32,
         run: u32,
         at: i64,
+    },
+    Job {
+        job: ScheduledJob,
+        partition: String,
     },
     Backoff,
     Synced,
@@ -3840,19 +4001,24 @@ impl CoreEffect {
                 out.u32(*run);
                 out.i64(*at);
             }
-            Self::Backoff => {
+            Self::Job { job, partition } => {
                 out.u64(10);
+                job.encode(out);
+                out.str(partition);
             }
-            Self::Synced => {
+            Self::Backoff => {
                 out.u64(11);
             }
-            Self::Notify { op, tick } => {
+            Self::Synced => {
                 out.u64(12);
+            }
+            Self::Notify { op, tick } => {
+                out.u64(13);
                 out.u32(*op);
                 tick.encode(out);
             }
             Self::Ended { failure } => {
-                out.u64(13);
+                out.u64(14);
                 out.option(failure.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
@@ -3861,7 +4027,7 @@ impl CoreEffect {
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(14)? {
+        Ok(match input.tag(15)? {
             0 => Self::Settle {
                 call: input.u32()?,
                 answer: CoreAnswer::decode(input)?,
@@ -3902,9 +4068,13 @@ impl CoreEffect {
                 run: input.u32()?,
                 at: input.i64()?,
             },
-            10 => Self::Backoff,
-            11 => Self::Synced,
-            12 => Self::Notify {
+            10 => Self::Job {
+                job: ScheduledJob::decode(input)?,
+                partition: input.str()?,
+            },
+            11 => Self::Backoff,
+            12 => Self::Synced,
+            13 => Self::Notify {
                 op: input.u32()?,
                 tick: Tick::decode(input)?,
             },
@@ -3919,9 +4089,9 @@ impl CoreEffect {
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
-        0..=20 | 22..=53 => Mode::Store,
+        0..=20 | 22..=45 => Mode::Store,
         21 => Mode::Read,
-        54..=57 => Mode::Core,
+        46..=49 => Mode::Core,
         _ => return None,
     })
 }
@@ -4007,32 +4177,6 @@ pub trait Handler {
     fn file_delete(&self, storage_id: String) -> Result<(), Failure>;
     fn upload_list(&self, after: Option<String>, limit: u32)
         -> Result<Vec<PendingUpload>, Failure>;
-    fn schedule_write(&self, job: ScheduledJob) -> Result<(), Failure>;
-    fn schedule_list(&self, walk: Walk) -> Result<Vec<ScheduledJob>, Failure>;
-    fn schedule_job_read(&self, job_id: String) -> Result<Option<ScheduledJob>, Failure>;
-    fn schedule_wake_read(&self, local: bool) -> Result<Option<i64>, Failure>;
-    fn schedule_lease_write(
-        &self,
-        now_ms: i64,
-        local: bool,
-    ) -> Result<Option<ScheduledJob>, Failure>;
-    fn schedule_complete(
-        &self,
-        job_id: String,
-        now_ms: i64,
-    ) -> Result<Option<ScheduledJob>, Failure>;
-    fn schedule_fail(
-        &self,
-        job_id: String,
-        now_ms: i64,
-        error: String,
-    ) -> Result<Option<ScheduledJob>, Failure>;
-    fn schedule_cancel(
-        &self,
-        job_id: String,
-        now_ms: i64,
-        local: bool,
-    ) -> Result<Option<ScheduledJob>, Failure>;
 }
 
 /// The reply `handler` gives the store call `request` encodes.
@@ -4086,14 +4230,6 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Message {
             43 => answer_file_chunk(handler, &mut input),
             44 => answer_file_delete(handler, &mut input),
             45 => answer_upload_list(handler, &mut input),
-            46 => answer_schedule_write(handler, &mut input),
-            47 => answer_schedule_list(handler, &mut input),
-            48 => answer_schedule_job_read(handler, &mut input),
-            49 => answer_schedule_wake_read(handler, &mut input),
-            50 => answer_schedule_lease_write(handler, &mut input),
-            51 => answer_schedule_complete(handler, &mut input),
-            52 => answer_schedule_fail(handler, &mut input),
-            53 => answer_schedule_cancel(handler, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -4886,190 +5022,6 @@ fn answer_upload_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result
     })
 }
 
-#[inline(never)]
-fn answer_schedule_write<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let job = ScheduledJob::decode(input)?;
-    input.finish()?;
-    Ok(Reply::done(handler.schedule_write(job)).into())
-}
-
-#[inline(never)]
-fn answer_schedule_list<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let walk = Walk::decode(input)?;
-    input.finish()?;
-    Ok(match handler.schedule_list(walk) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.list(&value, &mut |out, v1| {
-                    v1.encode(out);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_schedule_job_read<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let job_id = input.str()?;
-    input.finish()?;
-    Ok(match handler.schedule_job_read(job_id) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    v1.encode(out);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_schedule_wake_read<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let local = input.bool()?;
-    input.finish()?;
-    Ok(match handler.schedule_wake_read(local) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    out.i64(*v1);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_schedule_lease_write<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let now_ms = input.i64()?;
-    let local = input.bool()?;
-    input.finish()?;
-    Ok(match handler.schedule_lease_write(now_ms, local) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    v1.encode(out);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_schedule_complete<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let job_id = input.str()?;
-    let now_ms = input.i64()?;
-    input.finish()?;
-    Ok(match handler.schedule_complete(job_id, now_ms) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    v1.encode(out);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_schedule_fail<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let job_id = input.str()?;
-    let now_ms = input.i64()?;
-    let error = input.str()?;
-    input.finish()?;
-    Ok(match handler.schedule_fail(job_id, now_ms, error) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    v1.encode(out);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_schedule_cancel<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let job_id = input.str()?;
-    let now_ms = input.i64()?;
-    let local = input.bool()?;
-    input.finish()?;
-    Ok(match handler.schedule_cancel(job_id, now_ms, local) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    v1.encode(out);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
 /// What answers the core's reads: one method per read, its argument decoded. A read that
 /// fails answers its failure and the others still answer.
 pub trait Readings {
@@ -5143,18 +5095,18 @@ impl CoreCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            54 => Self::TransferChunk {
+            46 => Self::TransferChunk {
                 op: input.u32()?,
                 index: input.u32()?,
             },
-            55 => Self::TransferAppend {
+            47 => Self::TransferAppend {
                 op: input.u32()?,
                 piece: input.bytes()?,
             },
-            56 => Self::CoreGive {
+            48 => Self::CoreGive {
                 inputs: input.bytes()?,
             },
-            57 => Self::CoreNext,
+            49 => Self::CoreNext,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;
@@ -5307,7 +5259,7 @@ pub fn read_store_file_append(reply: &[u8]) -> Result<(), Failure> {
 #[must_use]
 pub fn store_transfer_chunk(op: u32, index: u32) -> Vec<u8> {
     let encode = |out: &mut Writer| {
-        out.u64(54);
+        out.u64(46);
         out.u32(op);
         out.u32(index);
     };
@@ -5327,7 +5279,7 @@ pub fn read_store_transfer_chunk(reply: &[u8]) -> Result<Option<Vec<u8>>, Failur
 #[must_use]
 pub fn store_transfer_append(op: u32, piece: &[u8]) -> Vec<u8> {
     let encode = |out: &mut Writer| {
-        out.u64(55);
+        out.u64(47);
         out.u32(op);
         out.bytes(piece);
     };

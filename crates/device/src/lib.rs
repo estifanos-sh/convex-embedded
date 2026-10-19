@@ -12,6 +12,7 @@ mod client;
 mod direct;
 mod outbox;
 mod reads;
+mod schedule;
 mod watches;
 
 use std::collections::VecDeque;
@@ -29,13 +30,17 @@ use crate::calls::Calls;
 use crate::client::{Client, NOBODY};
 use crate::outbox::Outbox;
 use crate::reads::{Reads, Tally};
+use crate::schedule::Schedule;
 use crate::watches::Watches;
 
 /// Whether the core owes more work: the host continues a `Busy` core on an event it posts itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// `Idle` owes none until an input arrives, or until `schedule`, the wall-clock instant in
+/// milliseconds since the epoch of the earliest job the application scheduled, which the host
+/// wakes the core at (sans-IO §2.6).
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step {
     Busy,
-    Idle,
+    Idle { schedule: Option<f64> },
 }
 
 pub struct Core {
@@ -48,6 +53,7 @@ pub struct Core {
     posted: VecDeque<CoreInput>,
     outbox: Outbox,
     calls: Calls,
+    schedule: Schedule,
     watches: Watches,
     tally: Tally,
     /// The answers of the read call in hand, kept empty between calls so each call reuses their room.
@@ -127,6 +133,7 @@ impl Core {
             posted: VecDeque::new(),
             outbox: Outbox::default(),
             calls: Calls::default(),
+            schedule: Schedule::default(),
             tally: Tally::default(),
             answers: Vec::new(),
             failure: None,
@@ -283,7 +290,7 @@ impl Core {
         // A run holds the gate from its start to its finish: nothing the client does lands
         // between its reads, and the call that finishes it is the host's cue to exchange again.
         let step = if self.store.gate().held() || self.phase == Phase::Closed {
-            Step::Idle
+            Step::Idle { schedule: None }
         } else {
             let closed = match &mut self.client {
                 ClientState::Idle(operations) => {
@@ -304,6 +311,14 @@ impl Core {
                 }
             }
             self.serve();
+            if self.phase == Phase::Open {
+                if let Err(error) =
+                    self.schedule
+                        .serve(now, &self.store, &self.calls, &mut self.outbox)
+                {
+                    self.failure.get_or_insert_with(|| error.into());
+                }
+            }
             // The store closes only once every POST the client left has kept its receipt: the
             // answer is the event that ends the wait (docs/laws/files.md, Durable).
             if self.phase == Phase::Stopping
@@ -313,6 +328,15 @@ impl Core {
                 self.phase = Phase::Closing;
             }
             match self.advance() {
+                Ok(Step::Idle { .. }) if self.phase == Phase::Open => {
+                    match self.schedule.wake(now, &self.store, &self.calls) {
+                        Ok(schedule) => Step::Idle { schedule },
+                        Err(error) => {
+                            self.failure.get_or_insert_with(|| error.into());
+                            Step::Idle { schedule: None }
+                        }
+                    }
+                }
                 Ok(step) => step,
                 Err(error) => {
                     self.failure.get_or_insert_with(|| error.into());
@@ -326,8 +350,20 @@ impl Core {
                 return Reply::failed(error);
             }
         }
-        let mut out = Reply::ok(1 + effects.len());
-        out.bool(step == Step::Busy);
+        let mut out = Reply::ok(10 + effects.len());
+        match step {
+            Step::Busy => {
+                out.bool(true);
+                out.bool(false);
+            }
+            Step::Idle { schedule } => {
+                out.bool(false);
+                out.bool(schedule.is_some());
+                if let Some(at) = schedule {
+                    out.f64(at);
+                }
+            }
+        }
         out.raw(&effects);
         out.finish()
     }
@@ -351,33 +387,34 @@ impl Core {
         self.store.close()
     }
 
+    /// Starts the replication client the host asked for, answering its call.
+    fn start(&mut self, now: Time, call: u32, options: binding::RemoteOptions) {
+        let answer = match &mut self.client {
+            ClientState::Active(_) => Err(Failure("remote client is already started".to_owned())),
+            ClientState::Idle(operations) => Client::open(
+                options,
+                Arc::clone(&self.store),
+                Entropy::new(self.entropy.read()),
+                now,
+                operations,
+            )
+            .map(|mut client| {
+                for input in self.posted.drain(..) {
+                    client.give(input);
+                }
+                self.client = ClientState::Active(client);
+            }),
+        };
+        self.outbox.settle(call, done(answer));
+    }
+
     fn take(&mut self, now: Time, input: CoreInput) {
         match input {
             CoreInput::Start { call, .. } if self.phase != Phase::Open => {
                 self.outbox
                     .settle(call, failed(&Failure::from(StorageError::Ended)));
             }
-            CoreInput::Start { call, options } => {
-                let answer = match &mut self.client {
-                    ClientState::Active(_) => {
-                        Err(Failure("remote client is already started".to_owned()))
-                    }
-                    ClientState::Idle(operations) => Client::open(
-                        options,
-                        Arc::clone(&self.store),
-                        Entropy::new(self.entropy.read()),
-                        now,
-                        operations,
-                    )
-                    .map(|mut client| {
-                        for input in self.posted.drain(..) {
-                            client.give(input);
-                        }
-                        self.client = ClientState::Active(client);
-                    }),
-                };
-                self.outbox.settle(call, done(answer));
-            }
+            CoreInput::Start { call, options } => self.start(now, call, options),
             CoreInput::Stop { call } => match &mut self.client {
                 ClientState::Active(client) => client.stop(u64::from(call)),
                 ClientState::Idle(_) => {
@@ -402,6 +439,13 @@ impl Core {
             | CoreInput::Enter { .. }) => {
                 self.calls
                     .take(input, self.phase == Phase::Open, &mut self.outbox);
+            }
+            input @ (CoreInput::Jobs { .. }
+            | CoreInput::Scheduled
+            | CoreInput::Schedule { .. }
+            | CoreInput::Finished { .. }) => {
+                self.schedule
+                    .take(input, now, &self.store, &mut self.outbox);
             }
             input @ (CoreInput::Watch { .. }
             | CoreInput::Unwatch { .. }
@@ -474,7 +518,10 @@ impl Core {
                     } else {
                         self.stored(&mut |store| store.identity().clear())
                     }
-                    .map(|()| CoreAnswer::Done),
+                    .map(|()| {
+                        self.schedule.cleared();
+                        CoreAnswer::Done
+                    }),
                 ),
             };
             self.outbox
@@ -521,9 +568,9 @@ impl Core {
                 for call in std::mem::take(&mut self.asked.closes) {
                     self.outbox.settle(call, done(answer.clone()));
                 }
-                Ok(Step::Idle)
+                Ok(Step::Idle { schedule: None })
             }
-            Phase::Closed => Ok(Step::Idle),
+            Phase::Closed => Ok(Step::Idle { schedule: None }),
         }
     }
 
@@ -558,7 +605,11 @@ impl Core {
                 maintenance.idle()
             };
         })?;
-        Ok(if stepped? { Step::Busy } else { Step::Idle })
+        Ok(if stepped? {
+            Step::Busy
+        } else {
+            Step::Idle { schedule: None }
+        })
     }
 }
 

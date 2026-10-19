@@ -7,6 +7,7 @@ import { Lifecycle } from "./lifecycle";
 import { CoreRemote } from "./remote";
 import { CoreCalls } from "./calls";
 import { CoreWatches } from "./watches";
+import { CoreSchedule } from "./schedule";
 import { type RowDecoder, ScriptDecoder } from "./decoder";
 import { Shapes } from "./shapes";
 import { StoreReads } from "./reads";
@@ -111,6 +112,7 @@ export class NativeStore implements StoreBinding {
     private readonly lifecycle: Lifecycle,
     watches: CoreWatches,
     calls: CoreCalls,
+    schedule: CoreSchedule,
     blob?: BlobSurface,
   ) {
     const identity = native.identity();
@@ -124,7 +126,6 @@ export class NativeStore implements StoreBinding {
     const file = native.file();
     const upload = native.upload();
     const transfer = native.transfer();
-    const schedule = native.schedule();
     const remote = client;
     const clock = native.clock();
 
@@ -342,16 +343,7 @@ export class NativeStore implements StoreBinding {
       chunk: async (op, index) => maybe(await transfer.chunk(op, index)),
       append: async (op, piece) => transfer.append(op, piece),
     };
-    this.schedule = {
-      write: async (job) => schedule.write(job),
-      read: async (walk) => schedule.list(walk),
-      job: { read: async (jobId) => maybe(await schedule.jobRead(jobId)) },
-      wake: { read: async (local) => maybe(await schedule.wakeRead(local)) },
-      lease: { write: async (nowMs, local) => maybe(await schedule.leaseWrite(nowMs, local)) },
-      complete: async (jobId, nowMs) => maybe(await schedule.complete(jobId, nowMs)),
-      fail: async (jobId, nowMs, error) => maybe(await schedule.fail(jobId, nowMs, error)),
-      cancel: async (jobId, nowMs, local) => maybe(await schedule.cancel(jobId, nowMs, local)),
-    };
+    this.schedule = schedule;
     this.remote = {
       start: async (options) => {
         // An open socket and its clock are held from outside the garbage collector, so its
@@ -450,6 +442,7 @@ export class NativeStore implements StoreBinding {
         new Lifecycle(loop.client),
         new CoreWatches(loop.client, host),
         new CoreCalls(loop.client, new StoreReads(binding)),
+        new CoreSchedule(loop.client, host, new StoreReads(binding)),
       );
     } catch (error) {
       throw storageError(error);

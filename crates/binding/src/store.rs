@@ -598,10 +598,6 @@ fn completion(completion: JobCompletion) -> storage::JobCompletion {
     }
 }
 
-fn job(job: Option<storage::ScheduledJob>) -> Result<Option<ScheduledJob>, Failure> {
-    job.map(TryInto::try_into).transpose()
-}
-
 impl Handler for EmbeddedStore {
     fn setup(&self, schema: Schema) -> Result<(), Failure> {
         Ok(EmbeddedStore::setup(self, &schema.try_into()?)?)
@@ -1045,60 +1041,6 @@ impl Handler for EmbeddedStore {
                 updated_time: upload.updated_time,
             })
             .collect())
-    }
-
-    fn schedule_write(&self, scheduled: ScheduledJob) -> Result<(), Failure> {
-        Ok(self.schedule().write(&scheduled.try_into()?)?)
-    }
-
-    fn schedule_list(&self, walk: Walk) -> Result<Vec<ScheduledJob>, Failure> {
-        self.schedule()
-            .page(&walk.storage())?
-            .into_iter()
-            .map(TryInto::try_into)
-            .collect()
-    }
-
-    fn schedule_job_read(&self, job_id: String) -> Result<Option<ScheduledJob>, Failure> {
-        job(self.schedule().read(&job_id)?)
-    }
-
-    fn schedule_wake_read(&self, local: bool) -> Result<Option<i64>, Failure> {
-        Ok(self.schedule().wake(local)?)
-    }
-
-    fn schedule_lease_write(
-        &self,
-        now_ms: i64,
-        local: bool,
-    ) -> Result<Option<ScheduledJob>, Failure> {
-        job(self.schedule().lease().write(now_ms, local)?)
-    }
-
-    fn schedule_complete(
-        &self,
-        job_id: String,
-        now_ms: i64,
-    ) -> Result<Option<ScheduledJob>, Failure> {
-        job(self.schedule().complete(&job_id, now_ms)?)
-    }
-
-    fn schedule_fail(
-        &self,
-        job_id: String,
-        now_ms: i64,
-        error: String,
-    ) -> Result<Option<ScheduledJob>, Failure> {
-        job(self.schedule().fail(&job_id, now_ms, &error)?)
-    }
-
-    fn schedule_cancel(
-        &self,
-        job_id: String,
-        now_ms: i64,
-        local: bool,
-    ) -> Result<Option<ScheduledJob>, Failure> {
-        job(self.schedule().cancel(&job_id, now_ms, local)?)
     }
 }
 

@@ -161,6 +161,21 @@ impl Reads<'_> {
                     .map(Into::into)
                     .collect(),
             },
+            Read::Job { job_id } => ReadAnswer::Job {
+                job: store
+                    .schedule()
+                    .read(&job_id)?
+                    .map(TryInto::try_into)
+                    .transpose()?,
+            },
+            Read::Jobs { walk } => ReadAnswer::Jobs {
+                jobs: store
+                    .schedule()
+                    .page(&walk.storage())?
+                    .into_iter()
+                    .map(TryInto::try_into)
+                    .collect::<Result<_, Failure>>()?,
+            },
             Read::Waiting => ReadAnswer::Flag {
                 flag: store.file().waiting()?,
             },

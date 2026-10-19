@@ -12,6 +12,8 @@ export interface CoreAddon {
   close(monoMs: number, wallMs: number): Promise<void> | void;
 }
 
+const MAX_WAKE_MS = 2_147_483_647;
+
 type Phase = { kind: "idle" } | { kind: "queued" } | { kind: "closed" };
 
 /** A queued turn continues only after an input, a store call, or a busy maintenance unit. */
@@ -21,6 +23,7 @@ export class Loop implements Transport {
   private phase: Phase = { kind: "idle" };
   private readonly channel = new MessageChannel();
   private closing: Promise<void> | undefined;
+  private wake: (ReturnType<typeof setTimeout> & { unref?(): void }) | undefined;
 
   constructor(
     private readonly addon: CoreAddon,
@@ -78,15 +81,39 @@ export class Loop implements Transport {
     const inputs = this.inputs.finish();
     this.inputs = new Writer();
     try {
-      if (this.client.receive(this.addon.exchange(getTimerTime(), getWallTime(), inputs)))
-        this.schedule();
+      const step = this.client.receive(this.addon.exchange(getTimerTime(), getWallTime(), inputs));
+      if (step.busy) this.schedule();
+      else this.arm(step.schedule);
     } catch (error) {
       this.client.fail(error);
       this.release();
     }
   }
 
+  /**
+   * The wake at a scheduled job's own time, the host loop's clock (sans-IO §2.6): it posts the
+   * turn that runs the jobs due by then, and each turn answers the next time to wake at.
+   */
+  private arm(at: number | undefined): void {
+    if (this.wake !== undefined) clearTimeout(this.wake);
+    this.wake = undefined;
+    if (at === undefined) return;
+    const weak = new WeakRef(this);
+    this.wake = setTimeout(
+      () => {
+        const loop = weak.deref();
+        if (loop === undefined) return;
+        loop.wake = undefined;
+        loop.schedule();
+      },
+      Math.min(Math.max(0, Math.ceil(at - getWallTime())), MAX_WAKE_MS),
+    );
+    this.wake.unref?.();
+  }
+
   private release(): void {
+    if (this.wake !== undefined) clearTimeout(this.wake);
+    this.wake = undefined;
     this.channel.port1.close();
     this.channel.port2.close();
   }

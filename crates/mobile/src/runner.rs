@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::time::Duration;
 
 use binding::{CoreAnswer, CoreEffect, CoreInput, Failure, Reply};
 use device::Core;
@@ -36,8 +37,16 @@ pub(crate) enum Event {
     Close(Settled<()>),
 }
 
+/// What the core's last turn left owed: more work now (`busy`), or, once idle, the wall-clock
+/// instant in milliseconds at which a scheduled job is due.
+#[derive(Clone, Copy, Default)]
+struct Wake {
+    busy: bool,
+    schedule: Option<f64>,
+}
+
 enum Flow {
-    Continue(bool),
+    Continue(Wake),
     Closed,
     Ended,
 }
@@ -84,15 +93,15 @@ impl Runner {
     }
 
     pub(crate) fn serve(mut self) {
-        let mut busy = false;
+        let mut wake = Wake::default();
         loop {
-            match catch_unwind(AssertUnwindSafe(|| self.iterate(busy))) {
-                Ok(Flow::Continue(next)) => busy = next,
+            match catch_unwind(AssertUnwindSafe(|| self.iterate(wake))) {
+                Ok(Flow::Continue(next)) => wake = next,
                 Ok(Flow::Closed) => return,
                 Ok(Flow::Ended) => break,
                 Err(_) => {
                     self.fail(panicked());
-                    busy = false;
+                    wake = Wake::default();
                     let state = std::mem::replace(&mut self.state, State::Open);
                     match state {
                         State::Stopped { answer, result } => {
@@ -107,15 +116,16 @@ impl Runner {
         catch_unwind(AssertUnwindSafe(|| self.core.close(self.clock.last).ok())).ok();
     }
 
-    fn iterate(&mut self, busy: bool) -> Flow {
+    fn iterate(&mut self, wake: Wake) -> Flow {
         if self.backlog.is_empty() {
             match self.events.try_recv() {
                 Ok(event) => self.backlog.push_back(event),
                 Err(TryRecvError::Disconnected) => return Flow::Ended,
-                Err(TryRecvError::Empty) if busy => {}
-                Err(TryRecvError::Empty) => match self.events.recv() {
-                    Ok(event) => self.backlog.push_back(event),
-                    Err(_) => return Flow::Ended,
+                Err(TryRecvError::Empty) if wake.busy => {}
+                Err(TryRecvError::Empty) => match self.wait(wake.schedule) {
+                    Ok(Some(event)) => self.backlog.push_back(event),
+                    Ok(None) => {}
+                    Err(()) => return Flow::Ended,
                 },
             }
             while let Ok(event) = self.events.try_recv() {
@@ -131,11 +141,35 @@ impl Runner {
             };
             self.receive(event);
         }
-        let busy = self.turn();
+        let wake = self.turn();
         if self.finish() {
             Flow::Closed
         } else {
-            Flow::Continue(busy)
+            Flow::Continue(wake)
+        }
+    }
+
+    /// Waits for the next event, or, when a job is scheduled, until its time, which is the one
+    /// clock this thread keeps (sans-IO §2.6): `None` means the time came.
+    fn wait(&mut self, schedule: Option<f64>) -> Result<Option<Event>, ()> {
+        let delay = match (schedule, self.clock.read()) {
+            (Some(at), Ok(now)) => Some((at - now.wall_ms()).max(0.0)),
+            (_, Err(failure)) => {
+                self.fail(failure);
+                None
+            }
+            (None, Ok(_)) => None,
+        };
+        let Some(delay) = delay else {
+            return self.events.recv().map(Some).map_err(|_| ());
+        };
+        match self
+            .events
+            .recv_timeout(Duration::from_secs_f64(delay / 1_000.0))
+        {
+            Ok(event) => Ok(Some(event)),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err(()),
         }
     }
 
@@ -226,9 +260,9 @@ impl Runner {
         }
     }
 
-    fn turn(&mut self) -> bool {
+    fn turn(&mut self) -> Wake {
         if matches!(self.state, State::Failed(_) | State::Stopped { .. }) {
-            return false;
+            return Wake::default();
         }
         let mut reply = if let Some(input) = self.native.take() {
             self.core.run(self.clock.last, vec![input])
@@ -240,6 +274,11 @@ impl Runner {
         let mut omitted = Vec::new();
         let answered = Reply::decode(&reply, &mut |input| {
             let busy = input.bool()?;
+            let schedule = if input.bool()? {
+                Some(input.f64()?)
+            } else {
+                None
+            };
             while !input.rest().is_empty() {
                 let start = reply.len() - input.rest().len();
                 let effect = CoreEffect::decode(input)?;
@@ -251,10 +290,10 @@ impl Runner {
                 }
                 effects.push(effect);
             }
-            Ok(busy)
+            Ok(Wake { busy, schedule })
         });
         match answered {
-            Ok(busy) => {
+            Ok(wake) => {
                 let publish = effects.len() != omitted.len();
                 for effect in effects {
                     match effect {
@@ -279,11 +318,11 @@ impl Runner {
                 if let Some(giving) = self.giving.take() {
                     giving.send(Ok(()));
                 }
-                busy
+                wake
             }
             Err(failure) => {
                 self.fail(failure);
-                false
+                Wake::default()
             }
         }
     }

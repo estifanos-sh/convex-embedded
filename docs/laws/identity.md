@@ -106,8 +106,10 @@ unplace's target), and applies only where they hold, so no op lands by position 
   under one grant: an upload (its URL keeps the partition it
   was minted in, and a move spends every URL of the partition left and revokes its files' object
   URLs), devtools' rows, a local action's `runMutation`, `runQuery`, `ctx.storage` and
-  `ctx.scheduler` (fenced to the partition the action began in), and a scheduled job, whose run,
-  completion and failure are fenced to the partition it was leased in, a fenced call whose
+  `ctx.scheduler` (fenced to the partition the action began in), and a scheduled job, which the core
+  leases while no exclusive call runs, in the partition the store stands in (`crates/device/src/schedule.rs`),
+  and whose run, completion and failure are fenced to the partition it was leased in (a completion
+  or failure the store has left is dropped, the job left to that partition's next lease), a fenced call whose
   store has left that partition refused before it begins; a query or watch run that spans a move is
   read again. The tabs of one origin share one store and so
   one partition: the session takes its tokens from the page that last installed or cleared a

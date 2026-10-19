@@ -92,7 +92,7 @@ interface MutationDeps {
     ref: FunctionReference,
     caller: "replicated" | "local",
   ): Promise<ScheduledFunctionKind>;
-  wake: { scheduler(this: void, delayMs: number): void; remote(this: void): void };
+  wake: { remote(this: void): void };
 }
 
 /** Runs mutations: each one in its own transaction, nested ones inside the parent's. */
@@ -326,7 +326,6 @@ export class Mutations {
           { kind: (ref) => deps.kind(ref, device ? "local" : "replicated") },
           {
             local: device,
-            wake: wake.scheduler,
             effects,
             meter: root.meter,
           },

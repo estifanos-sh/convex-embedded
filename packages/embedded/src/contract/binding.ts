@@ -295,6 +295,9 @@ export const BINDING_DECLARATION = {
         counts: {},
         // Whether the store stands where a call needs it, and how many times it has moved.
         stand: { stand: "Stand" },
+        // A scheduled job, and a page of them (\`ctx.db.system\`'s \`_scheduled_functions\`).
+        job: { jobId: "str" },
+        jobs: { walk: "Walk" },
       },
     },
     ReadCounts: {
@@ -325,6 +328,8 @@ export const BINDING_DECLARATION = {
         files: { files: "FileMetadata[]" },
         counts: { counts: "ReadCounts" },
         standing: { serves: "bool", moves: "u32" },
+        job: { job: "ScheduledJob?" },
+        jobs: { jobs: "ScheduledJob[]" },
         failed: { error: "str" },
       },
     },
@@ -622,6 +627,19 @@ export const BINDING_DECLARATION = {
     // calls, each answered by a \`settle\` effect under its \`call\`; the completions of the effects
     // it performed, each by the id the effect named, a failure as its message; and the events it
     // observes.
+    ScheduleEdit: {
+      tag: "kind",
+      variants: {
+        write: { job: "ScheduledJob" },
+        cancel: { jobId: "str", local: "bool" },
+      },
+    },
+    // How a job handed out ended: a mutation's commit completed it, an action returned, or it
+    // threw.
+    JobOutcome: {
+      tag: "kind",
+      variants: { committed: {}, completed: {}, failed: { error: "str" } },
+    },
     CoreInput: {
       tag: "kind",
       variants: {
@@ -660,6 +678,16 @@ export const BINDING_DECLARATION = {
         done: { call: "u32" },
         abandon: { call: "u32" },
         enter: { call: "u32", key: "str", token: "str?" },
+        // The scheduler. \`jobs\`: the host runs scheduled jobs, of the device's own functions
+        // alone with \`local\`; the core leases the next due job in the partition it stands in and
+        // hands it out as a \`job\` effect, one at a time. \`scheduled\`: a commit the host made
+        // wrote or canceled jobs. \`schedule\`: a job written or canceled under the exclusive call
+        // that held the partition, answered \`done\` or \`canceled\`. \`finished\`: the job handed
+        // out ran to its end.
+        jobs: { local: "bool" },
+        scheduled: {},
+        schedule: { call: "u32", edit: "ScheduleEdit" },
+        finished: { job: "str", outcome: "JobOutcome" },
         connected: { socket: "u32", failure: "str?" },
         frame: { socket: "u32", text: "str" },
         closed: { socket: "u32", reason: "str" },
@@ -677,6 +705,7 @@ export const BINDING_DECLARATION = {
         done: {},
         tick: { tick: "Tick" },
         fenced: { fence: "str" },
+        canceled: { canceled: "bool" },
         committed: { at: "i64" },
         granted: { moves: "u32" },
         // A call that needs one partition found the store in another.
@@ -706,6 +735,10 @@ export const BINDING_DECLARATION = {
         // released by \`publish\` of that run, at the commit sequence \`at\`.
         rerun: { watch: "u32", run: "u32" },
         publish: { watch: "u32", run: "u32", at: "i64" },
+        // The host runs this leased job, which the core leased in \`partition\`: a mutation's own
+        // commit completes it, an action is completed by \`finished\`. Its calls are fenced to
+        // \`partition\`.
+        job: { job: "ScheduledJob", partition: "str" },
         // A wait on the reconnect clock began: arm it, unless it is armed; it fires as \`retry\`.
         backoff: {},
         // Everything that failed has succeeded since the clock last fired: its failures start over.
@@ -784,20 +817,6 @@ export const BINDING_DECLARATION = {
     "file.chunk": { args: { content: "i64", index: "u32" }, returns: "bytes?" },
     "file.delete": { args: { storageId: "str" } },
     "upload.list": { args: { after: "str?", limit: "u32" }, returns: "PendingUpload[]" },
-    "schedule.write": { args: { job: "ScheduledJob" } },
-    "schedule.list": { args: { walk: "Walk" }, returns: "ScheduledJob[]" },
-    "schedule.jobRead": { args: { jobId: "str" }, returns: "ScheduledJob?" },
-    "schedule.wakeRead": { args: { local: "bool" }, returns: "i64?" },
-    "schedule.leaseWrite": { args: { nowMs: "i64", local: "bool" }, returns: "ScheduledJob?" },
-    "schedule.complete": { args: { jobId: "str", nowMs: "i64" }, returns: "ScheduledJob?" },
-    "schedule.fail": {
-      args: { jobId: "str", nowMs: "i64", error: "str" },
-      returns: "ScheduledJob?",
-    },
-    "schedule.cancel": {
-      args: { jobId: "str", nowMs: "i64", local: "bool" },
-      returns: "ScheduledJob?",
-    },
     // A transfer the core issued reads and writes by its operation, which names the content its
     // POST sends and the stage its read appends to while the operation is outstanding.
     "transfer.chunk": { mode: "core", args: { op: "u32", index: "u32" }, returns: "bytes?" },

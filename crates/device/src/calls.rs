@@ -112,6 +112,16 @@ impl Calls {
         self.exclusive.is_none() && self.queued.is_empty() && self.blocked.is_empty()
     }
 
+    /// Whether no exclusive call runs: work of the core's own may take the store alone.
+    pub(crate) const fn alone(&self) -> bool {
+        self.exclusive.is_none()
+    }
+
+    /// The partition the store stands in, once the host entered one.
+    pub(crate) fn partition(&self) -> Option<&str> {
+        self.stands.as_ref().map(|standing| standing.key.as_str())
+    }
+
     pub(crate) fn serves(&self, stand: &Stand) -> bool {
         match stand {
             Stand::Any => true,

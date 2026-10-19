@@ -1,11 +1,10 @@
-import type { StoreBinding } from "../storage/binding";
 import type { Value as ConvexValue } from "convex/values";
 
 import { Value } from "./value";
-import { EmbeddedInvalidArgumentError, EmbeddedInvariantError, storeReopen } from "../lib/error";
+import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
 import type { Core } from "./core";
-import type { ScheduleSurface, ScheduledJob } from "../storage/types";
-import { getTimerTime } from "../lib/time";
+import type { JobOutcome } from "../storage/call";
+import type { JobHandler, ScheduleSurface, ScheduledJob } from "../storage/types";
 import type { Ids } from "./doc";
 import type { Effects } from "./effects";
 import type { Meter } from "./meter";
@@ -13,9 +12,9 @@ import type { FunctionReference } from "./functions";
 import { functionName, type RuntimeCalls } from "./service";
 import type { Trace } from "./trace";
 
-type SchedulerStore = Pick<StoreBinding, "clock"> & {
-  readonly schedule: Pick<ScheduleSurface, "write" | "cancel">;
-};
+interface SchedulerStore {
+  readonly schedule: Pick<ScheduleSurface, "write" | "cancel" | "changed">;
+}
 
 export interface SchedulerHost {
   readonly ids: Ids;
@@ -27,7 +26,6 @@ export interface SchedulerHost {
 interface SchedulerOptions {
   /** A device-only function's scheduler, which schedules and cancels only device-only jobs. */
   local?: boolean;
-  wake?: (delayMs: number) => void;
   /** A mutation's: its jobs and cancels ride its outermost commit. */
   effects?: Effects;
   /** A mutation's transaction meter, which bounds what it schedules. */
@@ -38,8 +36,6 @@ interface SchedulerOptions {
    */
   fenced?: <T>(work: () => Promise<T>) => Promise<T>;
 }
-
-const MAX_SCHEDULER_TIMER_MS = 2_147_483_647;
 
 function scheduleArgs(args: Record<string, unknown>): Record<string, ConvexValue | undefined> {
   const checked = Value.object(args, 1);
@@ -94,14 +90,13 @@ export class Scheduler {
       effects.cancel({ jobId, nowMs: this.host.now() });
       effects.after(() => {
         jobSpan(this.host.trace);
-        this.options.wake?.(0);
+        schedule.changed();
       });
       return;
     }
-    const cancel = () => schedule.cancel(jobId, this.host.now(), local === true);
-    const job = await (this.options.fenced?.(cancel) ?? cancel());
-    if (job) jobSpan(this.host.trace);
-    this.options.wake?.(0);
+    const cancel = () => schedule.cancel(jobId, local === true);
+    const canceled = await (this.options.fenced?.(cancel) ?? cancel());
+    if (canceled) jobSpan(this.host.trace);
   }
 
   private async insert(
@@ -125,155 +120,68 @@ export class Scheduler {
       createdTime: now,
       updatedTime: now,
     };
-    const armed = () => {
-      jobSpan(host.trace);
-      this.options.wake?.(Math.max(0, job.dueTime - host.now()));
-    };
     if (effects) {
       this.options.meter?.schedule(job.args);
       effects.schedule(job);
-      effects.after(armed);
+      effects.after(() => {
+        jobSpan(host.trace);
+        schedule.changed();
+      });
     } else {
       const write = () => schedule.write(job);
       await (this.options.fenced?.(write) ?? write());
-      armed();
+      jobSpan(host.trace);
     }
     return job.jobId;
   }
 }
 
 /**
- * Runs due jobs from the store's schedule; `idle` waits for the next due time, `run` drains. A
- * replicating device runs only the jobs of its device-only functions: every other job is the
- * deployment's, which runs it from the replay that scheduled it.
+ * Runs the jobs the core leases (`crates/device/src/schedule.rs`), one at a time, each fenced to
+ * the partition it was leased in. A replicating device runs only the jobs of its device-only
+ * functions: every other job is the deployment's, which runs it from the replay that scheduled it.
  */
-export class Pump {
-  state: "idle" | "run" | "stopped" = "idle";
-  private dirty = false;
-  private timer: (ReturnType<typeof setTimeout> & { unref?(): void }) | undefined;
-  private timerAt = Number.POSITIVE_INFINITY;
-  private readonly surface: StoreBinding["schedule"];
-  private readonly local: boolean;
+export class Jobs implements JobHandler {
+  private stopped = false;
 
   constructor(
     private readonly core: Core,
     private readonly calls: RuntimeCalls,
   ) {
-    this.surface = core.store.schedule;
-    this.local = core.remoteEnabled;
+    core.store.schedule.run(this, core.remoteEnabled);
   }
 
-  wake(delayMs = 0): void {
-    if (this.state === "run") {
-      this.dirty = true;
-      return;
-    }
-    this.schedule(delayMs);
-  }
-
-  /**
-   * The store entered a partition: the timer set from the one it left is cancelled, and the next
-   * drain leases from, and sets the timer by, the partition entered.
-   */
-  rescope(): void {
-    if (this.timer !== undefined) clearTimeout(this.timer);
-    this.timer = undefined;
-    this.timerAt = Number.POSITIVE_INFINITY;
-    this.wake(0);
+  run(job: ScheduledJob, partition: string): void {
+    if (!this.stopped) void this.execute(job, partition);
   }
 
   stop(): void {
-    this.state = "stopped";
-    if (this.timer !== undefined) clearTimeout(this.timer);
-    this.timer = undefined;
-    this.timerAt = Number.POSITIVE_INFINITY;
+    this.stopped = true;
   }
 
-  // A job due now runs on the event that made it due (its write, a cancel, a drain that left
-  // work); only a job due later waits for its own time, as Convex's scheduler runs a job at its
-  // `scheduledTime`.
-  private schedule(delayMs: number): void {
-    if (this.state === "stopped") return;
-    const delay = clampSchedulerDelay(delayMs);
-    if (delay === 0) {
-      void this.drain();
-      return;
-    }
-    const target = getTimerTime() + delay;
-    if (this.timer !== undefined && this.timerAt <= target) return;
-    if (this.timer !== undefined) clearTimeout(this.timer);
-    this.timerAt = target;
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      this.timerAt = Number.POSITIVE_INFINITY;
-      void this.drain();
-    }, delay);
-    this.timer.unref?.();
-  }
-
-  private async drain(): Promise<void> {
-    const schedule = this.surface;
-    if (this.state !== "idle") {
-      this.dirty = true;
-      return;
-    }
-    this.state = "run";
-    try {
-      do {
-        this.dirty = false;
-        await this.due(schedule);
-      } while (this.dirty && this.state === "run");
-      if (this.state !== "run") return;
-      const nextAt = await schedule.wake.read(this.local);
-      if (nextAt !== undefined) this.schedule(Math.max(0, nextAt - this.core.now()));
-    } catch (error) {
-      // A failed read of the schedule waits for the next wake, which a written job or the store's
-      // next open brings; an ended store has none.
-      const { trace } = this.core;
-      trace.close(trace.open("scheduler.drain", {}), error);
-      if (storeReopen(error)) this.stop();
-    } finally {
-      if (this.state === "run") this.state = "idle";
-      if (this.dirty) this.schedule(0);
-    }
-  }
-
-  private async due(schedule: StoreBinding["schedule"]): Promise<void> {
+  private async execute(job: ScheduledJob, partition: string): Promise<void> {
     const { core, calls } = this;
-    for (;;) {
-      if (this.state !== "run") return;
-      // A job belongs to the identity partition it is leased in: its run, completion and failure
-      // are fenced to that partition, and a move away ends the drain as a crash would, leaving
-      // the job to its partition's next lease.
-      const { job, partition } = await core.store.calls.exclusive({ kind: "any" }, async () => ({
-        job: await schedule.lease.write(core.now(), this.local),
-        partition: core.partition,
-      }));
-      if (!job) break;
-      const fenced = <T>(work: () => Promise<T>): Promise<{ value: T } | undefined> =>
-        core.store.calls.fenced(partition, work);
-      jobSpan(core.trace);
-      try {
-        const args = Value.plain(job.args);
-        if (args === undefined)
-          throw new EmbeddedInvariantError("scheduled job arguments must be an object");
-        if (job.kind === "mutation") {
-          // The run's own commit completes the job, so a crash leaves it unrun or complete.
-          await calls.mutation(job.name, args, job.jobId, partition);
-        } else {
-          // An action commits nothing of its own; a crash before it completes fails it on the
-          // next lease, so it runs at most once.
-          await calls.action(job.name, args, partition, job.jobId);
-          if ((await fenced(() => schedule.complete(job.jobId, core.now()))) === undefined) return;
-        }
-        jobSpan(core.trace);
-      } catch (error) {
-        if (core.partition !== partition) return;
-        const failed = await fenced(() => schedule.fail(job.jobId, core.now(), uncaught(error)));
-        if (failed === undefined) return;
-        if (failed.value) jobSpan(core.trace);
+    jobSpan(core.trace);
+    let outcome: JobOutcome;
+    try {
+      const args = Value.plain(job.args);
+      if (args === undefined)
+        throw new EmbeddedInvariantError("scheduled job arguments must be an object");
+      if (job.kind === "mutation") {
+        // The run's own commit completes the job, so a crash leaves it unrun or complete.
+        await calls.mutation(job.name, args, job.jobId, partition);
+        outcome = { kind: "committed" };
+      } else {
+        // An action commits nothing of its own; a crash before it completes fails it on the next
+        // lease, so it runs at most once.
+        await calls.action(job.name, args, partition, job.jobId);
+        outcome = { kind: "completed" };
       }
+    } catch (error) {
+      outcome = { kind: "failed", error: uncaught(error) };
     }
+    core.store.schedule.finish(job.jobId, outcome);
+    jobSpan(core.trace);
   }
 }
 
@@ -284,9 +192,4 @@ function uncaught(error: unknown): string {
 
 function jobSpan(trace: Trace): void {
   trace.change("local", ["_scheduled_jobs"], { writes: 1 });
-}
-
-function clampSchedulerDelay(delayMs: number): number {
-  if (!Number.isFinite(delayMs)) return MAX_SCHEDULER_TIMER_MS;
-  return Math.max(0, Math.min(MAX_SCHEDULER_TIMER_MS, Math.ceil(delayMs)));
 }
