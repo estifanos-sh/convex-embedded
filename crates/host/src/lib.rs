@@ -23,12 +23,13 @@ mod runner;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Mutex, PoisonError, RwLock};
 
 use binding::{CoreInput, Failure, Mode, Reply};
 use device::Core;
 
 pub use answer::Answer;
+pub use device::Placed;
 pub use once::Once;
 pub use performer::{Performer, Turn};
 
@@ -262,6 +263,24 @@ pub fn delete(path: String, deleted: Settled<()>) {
         .name("convex-embedded-delete".to_owned())
         .spawn(move || {
             deleted.send(storage::EmbeddedStore::delete(&path).map_err(Failure::from));
+        })
+        .ok();
+}
+
+/// One placing at a time in this process: two stores of one application opening at once would
+/// otherwise write the same section's copy over each other.
+static PLACING: Mutex<()> = Mutex::new(());
+
+/// Places the application's pack `origin` holds in the directory `dir` on a thread of its own,
+/// since copying a section blocks; `placed` settles from it.
+pub fn place(origin: Box<dyn pack::Origin + Send>, dir: String, placed: Settled<device::Placed>) {
+    std::thread::Builder::new()
+        .name("convex-embedded-place".to_owned())
+        .spawn(move || {
+            let held = PLACING.lock().unwrap_or_else(PoisonError::into_inner);
+            let result = device::place(&*origin, &dir);
+            drop(held);
+            placed.send(result);
         })
         .ok();
 }

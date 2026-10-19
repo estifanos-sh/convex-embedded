@@ -11,6 +11,8 @@
 //! section is the name's, which is a packaging bug.
 
 mod dat;
+#[cfg(unix)]
+mod install;
 mod manifest;
 
 use std::fmt;
@@ -19,6 +21,8 @@ use std::ops::Deref;
 #[cfg(unix)]
 pub use dat::Mapped;
 pub use dat::{encode, Dat, Memory, Source};
+#[cfg(unix)]
+pub use install::{Directory, Install, Origin, Verify};
 #[cfg(unix)]
 pub use manifest::Folder;
 pub use manifest::{verify, Installed, Manifest, Place, Section};
@@ -204,14 +208,20 @@ pub enum Error {
     Absent(Name),
     /// A name that is none, or an entry whose bytes are not what its reader's index says.
     Malformed(String),
+    /// The directory a host places the pack in refused a write.
+    Unwritten(String),
 }
 
 impl Error {
     /// The code a caller sees: an incomplete pack is a bug in the build that made it, never a
-    /// state a function can recover from (`docs/laws/errors.md`).
+    /// state a function can recover from, and a device that cannot write its files is a storage
+    /// failure (`docs/laws/errors.md`).
     #[must_use]
     pub const fn code(&self) -> &'static str {
-        "EMBEDDED_INVARIANT"
+        match self {
+            Self::Unwritten(_) => "EMBEDDED_STORAGE",
+            _ => "EMBEDDED_INVARIANT",
+        }
     }
 }
 
@@ -222,6 +232,7 @@ impl fmt::Display for Error {
             Self::Engine => out.write_str("the device's pack was built for another engine"),
             Self::Absent(name) => write!(out, "the device's pack holds no item {name}"),
             Self::Malformed(name) => write!(out, "the device's pack has a malformed entry {name}"),
+            Self::Unwritten(why) => write!(out, "the device's pack could not be placed: {why}"),
         }
     }
 }

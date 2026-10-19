@@ -104,9 +104,14 @@ the whole file.
 Natively `root` is a path, and the core maps each section read-only from the manifest's directory,
 so a lease is a range of the mapping, the operating system pages in what an item touches, and no
 copy is made at open: Node and Bun install the directory the bundler wrote beside the application's
-generated contract (`embedded.generated.pack/`); Android copies the pack its assets carry into the
-application's files once; React Native's module writes the files the bundle carries, and copies the
-ICU data its platform ships, into a directory beside the store once. In a browser's worker `root`
+generated contract (`embedded.generated.pack/`). A native host whose build put the files where
+nothing maps them places them through the core (`pack::Install`, reached as `host::place`, the C
+`cem_place` and Kotlin's `Native.place`): each file is copied once, streamed, into a directory of
+the device's own (Android the pack its assets carry, compressed or not, through the NDK's asset
+manager; React Native the files its JavaScript bundle carries and the ICU data the package ships in
+the application's assets or bundle), each section hashed as it is copied and refused unless it is
+the one the manifest names, the manifest written last, every other file of the directory deleted
+after it, and a section whose digest-named file is there already kept. In a browser's worker `root`
 is the manifest's OPFS name: the worker places each file into OPFS once under its name (the
 manifest under its own digest, ICU's section downloaded) and holds it by a read-only synchronous
 access handle, a lease being one allocation filled from it by range. A browser without OPFS has no

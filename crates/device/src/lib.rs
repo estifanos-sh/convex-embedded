@@ -32,6 +32,9 @@ use value::Entropy;
 
 pub use value::Time;
 
+#[cfg(unix)]
+pub use crate::handlers::{place, Placed};
+
 use crate::calls::{Calls, Standing};
 use crate::client::{Client, NOBODY};
 use crate::files::Urls;

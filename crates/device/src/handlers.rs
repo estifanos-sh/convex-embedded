@@ -211,6 +211,53 @@ fn installed(root: &str) -> Result<pack::Installed, pack::Error> {
     pack::Installed::open(place, &root, &script::ENGINE)
 }
 
+/// The application's pack placed on the device: its manifest's path, which `CoreInput::Install`
+/// names, the hashes the manifest records, and its store's schema as the binding encodes it.
+#[cfg(unix)]
+pub struct Placed {
+    pub root: String,
+    pub graph: String,
+    pub schema: String,
+    pub store: Vec<u8>,
+}
+
+/// Places the application's pack `origin` holds in the directory `dir` (`pack::Install`), each
+/// section verified for this engine as it is copied, once.
+///
+/// # Errors
+/// The pack's own refusal: `EMBEDDED_INVARIANT` for a pack that is incomplete, of another engine
+/// or not what its manifest names, `EMBEDDED_STORAGE` for a directory that refused a write.
+#[cfg(unix)]
+pub fn place(origin: &dyn pack::Origin, dir: &str) -> Result<Placed, Failure> {
+    let install = pack::Install::new(dir);
+    let manifest = install
+        .place(origin, &script::ENGINE)
+        .map_err(|error| refused(&error))?;
+    let root = install.root().to_string_lossy().into_owned();
+    let store = pack::Name::decode(STORE_SCHEMA)
+        .ok_or_else(|| pack::Error::Malformed(STORE_SCHEMA.to_owned()))
+        .and_then(|name| pack::Pack::read(&mut installed(&root)?, &name))
+        .map_err(|error| refused(&error))?
+        .to_vec();
+    Ok(Placed {
+        graph: manifest.graph.hex(),
+        schema: manifest.schema.hex(),
+        root,
+        store,
+    })
+}
+
+/// The `app` section's item the packer writes the store's encoded schema to.
+#[cfg(unix)]
+const STORE_SCHEMA: &str = "app/schema";
+
+#[cfg(unix)]
+#[cold]
+#[inline(never)]
+fn refused(error: &pack::Error) -> Failure {
+    Failure::coded(error.code(), error.to_string())
+}
+
 #[cold]
 #[inline(never)]
 fn definition(message: &str) -> Failure {
