@@ -371,8 +371,8 @@ impl Composite {
     }
 
     /// What the field holds resident: the canonical version's weight, the containers it gained
-    /// or lost since it was weighed at `Field::NODE` each, and its records' bytes; the overlay shares its
-    /// nodes.
+    /// or lost since it was weighed at `Field::NODE` each, and its records' bytes; the overlay
+    /// shares its nodes.
     pub(crate) fn weight(&mut self) -> usize {
         let containers = self.canonical.containers();
         let (weight, counted) = &mut self.weighed;

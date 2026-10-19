@@ -23,7 +23,8 @@ fn corrupt(got: String) -> StorageError {
 /// (`[FieldPending]…[counter]`), so an operation writes the records it changes and no other.
 #[derive(Default)]
 pub(crate) struct Records {
-    held: BTreeMap<u64, Pending>,
+    /// Each with the bytes it encoded to when it was stored.
+    held: BTreeMap<u64, (Pending, usize)>,
     /// How many of them are pending.
     pending: usize,
     /// The pending records' pins, each with how many hold it, so the lowest is read without a
@@ -31,7 +32,7 @@ pub(crate) struct Records {
     pins: BTreeMap<u64, u32>,
     /// The pending records without a kept after-image, which a replay renders.
     unimaged: BTreeSet<u64>,
-    /// The bytes the records encode to: what holding them costs.
+    /// The bytes the records encoded to when they were stored: what holding them costs.
     bytes: usize,
 }
 
@@ -52,8 +53,8 @@ impl Records {
                 match (counter, Pending::decode(bytes)) {
                     (Some(counter), Ok(record)) => {
                         records.hold(counter, &record, true);
-                        records.bytes += record.encode().len();
-                        records.held.insert(counter, record);
+                        records.bytes += bytes.len();
+                        records.held.insert(counter, (record, bytes.len()));
                     }
                     (None, _) => failed = Some(corrupt("a record's key".to_owned())),
                     (_, Err(refusal)) => failed = Some(corrupt(refusal.to_string())),
@@ -65,7 +66,10 @@ impl Records {
 
     /// Record `counter`, when it is pending.
     pub(crate) fn pending(&self, counter: u64) -> Option<&Pending> {
-        self.held.get(&counter).filter(|record| record.pending())
+        self.held
+            .get(&counter)
+            .map(|(record, _)| record)
+            .filter(|record| record.pending())
     }
 
     /// What the records hold, in the bytes they encode to.
@@ -110,14 +114,16 @@ impl Records {
 
     /// Every record held, pending or kept, oldest first.
     pub(crate) fn all(&self) -> impl DoubleEndedIterator<Item = (u64, &Pending)> {
-        self.held.iter().map(|(counter, record)| (*counter, record))
+        self.held
+            .iter()
+            .map(|(counter, (record, _))| (*counter, record))
     }
 
     /// The records held from counter `from` through `through`, oldest first.
     pub(crate) fn range(&self, from: u64, through: u64) -> impl Iterator<Item = (u64, &Pending)> {
         self.held
             .range(from..=through)
-            .map(|(counter, record)| (*counter, record))
+            .map(|(counter, (record, _))| (*counter, record))
     }
 
     /// The newest record's counter.
@@ -145,13 +151,13 @@ impl Records {
     /// with no such record from it through its bound. It stops at the first that stays, so a
     /// prune costs what it drops: a record past one that stays goes once that one has.
     pub(crate) fn prune(&mut self, prefix: &Prefix, staged: &mut Writes) {
-        while let Some((&counter, held)) = self.held.first_key_value() {
+        while let Some((&counter, (held, _))) = self.held.first_key_value() {
             let next = self.unimaged.range(counter + 1..).next().copied();
             let gone = match (held.settled, held.refused) {
                 (_, Some(bound)) => next.is_none_or(|next| next > bound),
                 (Some(settled), None) => next
                     .and_then(|next| self.held.get(&next))
-                    .is_none_or(|next| settled <= next.authored),
+                    .is_none_or(|(next, _)| settled <= next.authored),
                 (None, None) => false,
             };
             if !gone {
@@ -176,7 +182,7 @@ impl Records {
     pub(crate) fn counters(&self) -> Vec<u64> {
         self.held
             .iter()
-            .filter(|(_, record)| record.pending())
+            .filter(|(_, (record, _))| record.pending())
             .map(|(counter, _)| *counter)
             .collect()
     }
@@ -189,14 +195,16 @@ impl Records {
         counter: u64,
         record: Pending,
     ) {
-        staged.put(Prefix::at(&prefix.pending, counter), record.encode());
-        if let Some(old) = self.held.remove(&counter) {
+        let encoded = record.encode();
+        let size = encoded.len();
+        staged.put(Prefix::at(&prefix.pending, counter), encoded);
+        if let Some((old, was)) = self.held.remove(&counter) {
             self.hold(counter, &old, false);
-            self.bytes -= old.encode().len();
+            self.bytes -= was;
         }
         self.hold(counter, &record, true);
-        self.bytes += record.encode().len();
-        self.held.insert(counter, record);
+        self.bytes += size;
+        self.held.insert(counter, (record, size));
     }
 
     /// Changes record `counter` by `change`, staging its write: whether it was held.
@@ -207,16 +215,17 @@ impl Records {
         counter: u64,
         change: &mut dyn FnMut(&mut Pending),
     ) -> bool {
-        let Some(mut record) = self.held.remove(&counter) else {
+        let Some((mut record, was)) = self.held.remove(&counter) else {
             return false;
         };
         self.hold(counter, &record, false);
-        self.bytes -= record.encode().len();
         change(&mut record);
         self.hold(counter, &record, true);
-        self.bytes += record.encode().len();
-        staged.put(Prefix::at(&prefix.pending, counter), record.encode());
-        self.held.insert(counter, record);
+        let encoded = record.encode();
+        let size = encoded.len();
+        self.bytes = self.bytes - was + size;
+        staged.put(Prefix::at(&prefix.pending, counter), encoded);
+        self.held.insert(counter, (record, size));
         true
     }
 
@@ -226,9 +235,9 @@ impl Records {
         staged: &mut Writes,
         counter: u64,
     ) -> Option<Pending> {
-        let record = self.held.remove(&counter)?;
+        let (record, was) = self.held.remove(&counter)?;
         self.hold(counter, &record, false);
-        self.bytes -= record.encode().len();
+        self.bytes -= was;
         staged.delete(Prefix::at(&prefix.pending, counter));
         Some(record)
     }
