@@ -654,8 +654,7 @@ impl Txn<'_> {
         let run = run.as_mut().ok_or_else(no_run)?;
         let hosted = self.run_hosted(run, &runtime.def)?;
         let data = &runtime.layout.data;
-        let mut rows = crate::data::Records::default();
-        let size = if let Some(touched) = run.touched(table, id) {
+        let (row, size) = if let Some(touched) = run.touched(table, id) {
             if touched.deleted {
                 return Ok(None);
             }
@@ -687,7 +686,7 @@ impl Txn<'_> {
                 set
             };
             let doc = data.stored(&encode_without(&write.data, &[]), write.creation_time, &[])?;
-            data.row_with(&mut rows, id, write.creation_time, &doc.bytes[8..], &set)?
+            data.object(id, write.creation_time, &doc.bytes[8..], &set)?
         } else {
             let Some(doc) = self.documents(&runtime, |documents| documents.read(id))? else {
                 return Ok(None);
@@ -701,13 +700,10 @@ impl Txn<'_> {
             if tracked && !runtime.def.merge_fields.is_empty() && run.read.insert(key(table, id)) {
                 run.reads.push((table.to_owned(), id.to_owned()));
             }
-            data.row_with(&mut rows, id, doc.creation_time(), doc.data(), &set)?
+            data.object(id, doc.creation_time(), doc.data(), &set)?
         };
         Ok(Some(RunRow {
-            row: crate::Row {
-                shape: self.store().shape_id(data),
-                row: rows.finish(),
-            },
+            row,
             size: DocumentSize::sized(size, hosted),
         }))
     }

@@ -168,6 +168,43 @@ impl Txn<'_> {
         self.rows_read(&runtime, rows, &fields, super::dirty::Reader::Caller)
     }
 
+    /// The value of the top-level key `root` of each row `rows` names by id and creation time,
+    /// in that order, with the collaborative `fields` under it rendered; `None` where a row holds
+    /// nothing under it. A root that is itself the one field is rendered alone: the row's own
+    /// fields hold nothing of it, so they are not read.
+    pub(super) fn doc_built(
+        &self,
+        table: &str,
+        rows: &[(String, f64)],
+        root: &str,
+        fields: &[String],
+    ) -> Result<Vec<Option<value::Value>>, StorageError> {
+        let runtime = self.store().runtime(table)?;
+        let fields = super::documents::page_merge_fields(&runtime.def, Some(fields));
+        let mut out = Vec::with_capacity(rows.len());
+        if fields.iter().all(|field| field.field == root) {
+            for (id, _) in rows {
+                let set = self.rendered(&runtime.def, &fields, id, super::dirty::Reader::Caller)?;
+                out.push(set.into_iter().next().map(|(_, value)| value));
+            }
+            return Ok(out);
+        }
+        let identity = self.identity_key.read();
+        let data = &runtime.layout.data;
+        self.documents_run(&runtime, &identity, &mut |documents| {
+            documents.found(rows, &mut |found, at, bytes| {
+                let id = found.id(&found.hits[at]);
+                let (mut picked, _) = data.pick(bytes, &[root])?;
+                let set = self.rendered(&runtime.def, &fields, id, super::dirty::Reader::Caller)?;
+                crate::data::Data::set(&mut picked, set);
+                out.push(picked.remove(root));
+                Ok(true)
+            })?;
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
     fn version(&self) -> Result<i64, StorageError> {
         Ok(i64::try_from(self.driver.version()?).unwrap_or(i64::MAX))
     }
@@ -182,7 +219,7 @@ impl Txn<'_> {
         reader: super::dirty::Reader,
     ) -> Result<Page, StorageError> {
         let identity = self.identity_key.read();
-        let (found, records) = self.page_rows(runtime, fields, reader, &mut |visit| {
+        let (_, records) = self.page_rows(runtime, fields, reader, &mut |visit| {
             let mut found = crate::keyspace::documents::Found::default();
             if !rows.is_empty() {
                 self.documents_run(runtime, &identity, &mut |documents| {
@@ -192,7 +229,7 @@ impl Txn<'_> {
             }
             Ok(found)
         })?;
-        self.page_of(runtime, &found, records, None)
+        Ok(self.page_of(runtime, records, None))
     }
 
     /// Every row the query matches, with its score: the index's postings of the terms it chooses

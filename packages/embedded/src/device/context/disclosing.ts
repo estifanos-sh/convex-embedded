@@ -15,8 +15,15 @@ export class Disclosing {
     this.#declared = declared;
     const rows: Rows = {
       read: (table, ids, times, fields) => {
-        const built = port.sync(Op.built, { table, ids, times, fields });
-        return Array.isArray(built) ? built.map((row) => record(row) ?? {}) : [];
+        const built = record(port.sync(Op.built, { table, ids, times, fields }));
+        const read = new Map<string, unknown>();
+        const at = Array.isArray(built?.at) ? built.at : [];
+        const values = Array.isArray(built?.values) ? built.values : [];
+        for (let index = 0; index < at.length; index += 1) {
+          const id = ids[Number(at[index])];
+          if (id !== undefined) read.set(id, values[index]);
+        }
+        return read;
       },
       disclose: (table, field) => {
         port.sync(Op.disclose, { table, field });

@@ -60,6 +60,20 @@ impl Doc<'_> {
         self.store.snapshot(|txn| txn.doc_rows(table, rows, fields))
     }
 
+    /// The value of the top-level key `root` of each row `rows` names by id and creation time,
+    /// in that order, with the merge `fields` under it rendered: what a query's handler builds on
+    /// its first read of the key. `None` where a row holds nothing under it.
+    pub fn built(
+        &self,
+        table: &str,
+        rows: &[(String, f64)],
+        root: &str,
+        fields: &[String],
+    ) -> Result<Vec<Option<value::Value>>, StorageError> {
+        self.store
+            .snapshot(|txn| txn.doc_built(table, rows, root, fields))
+    }
+
     /// The plain fields of the document `id` of `table`, its id and creation time among them;
     /// `None` when the table holds no such row.
     pub fn image(&self, table: &str, id: &str) -> Result<Option<value::Value>, StorageError> {

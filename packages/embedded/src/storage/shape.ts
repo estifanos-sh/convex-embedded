@@ -173,10 +173,7 @@ export function encodeDocData(data: unknown): ConvexValue {
  */
 export async function decodePage(shapes: Shapes, page: Call.Page): Promise<DocPage> {
   const rows = await shapes.decode(page.shape, page.records);
-  const sidecars = {
-    next: page.next?.map((value) => column(value)) ?? null,
-    versions: page.versions,
-  };
+  const sidecars = { next: page.next?.map((value) => column(value)) ?? null };
   const held = RuntimeValue.freeze({ ...sidecars, docs: [] }).bytes;
   return Object.freeze({
     ...sidecars,

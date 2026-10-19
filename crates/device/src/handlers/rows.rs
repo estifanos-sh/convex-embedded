@@ -1,13 +1,12 @@
 //! A page's rows as the store hands them over (`data::Records` in `crates/storage`: the text of
 //! every string first, its length as four little-endian bytes, then each row its id, its creation
 //! time and its fields under the table's shape, `Shape` in `crates/value`, each string its lengths
-//! in that text), read into the documents a handler receives, or written as their value encoding
-//! without building them.
+//! in that text), read into the documents a handler receives.
 
 use std::sync::Arc;
 
 use storage::Page;
-use value::{Minted, Object, Reader, Refusal, Tag, Value, Writer};
+use value::{Object, Reader, Refusal, Tag, Value};
 
 /// Where a page's text starts: behind its length, four bytes.
 const TEXT_AT: usize = 4;
@@ -108,49 +107,6 @@ pub(crate) fn documents(names: &[String], page: &Page) -> Result<Vec<Object>, Re
     Ok(documents)
 }
 
-/// The first document `page` holds, as `Value::encode` writes the one `documents` builds, without
-/// building it; `None` when the page holds no row. The store holds each value canonical, an
-/// object's fields in ascending order; a row's own fields are put in that order here.
-pub(crate) fn encoded(names: &[String], page: &Page) -> Result<Option<Vec<u8>>, Refusal> {
-    let bytes = page.rows.concat();
-    let mut records = Records::new(&bytes)?;
-    let Some(mut record) = records.next()? else {
-        return Ok(None);
-    };
-    let row = &mut record.fields;
-    let bitmap = row.take(names.len().div_ceil(8))?;
-    let mut fields: Vec<(&str, Writer)> = Vec::with_capacity(names.len() + 2);
-    for (index, name) in names.iter().enumerate() {
-        if bitmap[index / 8] & (1 << (index % 8)) != 0 {
-            let mut out = Writer::new();
-            copy(row, &mut records.text, &mut out)?;
-            fields.push((name, out));
-        }
-    }
-    for _ in 0..row.count()? {
-        let name = row.text()?;
-        let mut out = Writer::new();
-        copy(row, &mut records.text, &mut out)?;
-        fields.push((name, out));
-    }
-    row.finish()?;
-    let mut id = Writer::new();
-    string(&mut id, record.id);
-    fields.push(("_id", id));
-    let mut time = Writer::new();
-    float(&mut time, record.creation_time);
-    fields.push(("_creationTime", time));
-    fields.sort_unstable_by(|left, right| left.0.cmp(right.0));
-    let mut out = Writer::new();
-    out.byte(Tag::OBJECT);
-    out.count(fields.len());
-    for (name, value) in fields {
-        out.str(name);
-        out.raw(&value.finish());
-    }
-    Ok(Some(out.finish()))
-}
-
 fn value(input: &mut Reader<'_>, text: &mut Text<'_>) -> Result<Value, Refusal> {
     let at = input.at();
     Ok(match input.byte()? {
@@ -181,53 +137,4 @@ fn value(input: &mut Reader<'_>, text: &mut Text<'_>) -> Result<Value, Refusal> 
         }
         _ => return Err(input.refusal_at(at, "a value tag")),
     })
-}
-
-/// Writes the value `input` holds as `Value::write` writes the one `value` reads.
-fn copy(input: &mut Reader<'_>, text: &mut Text<'_>, out: &mut Writer) -> Result<(), Refusal> {
-    let at = input.at();
-    match input.byte()? {
-        tag @ (Tag::NULL | Tag::FALSE | Tag::TRUE | Tag::COMMIT_TS) => out.byte(tag),
-        Tag::INT64 => {
-            out.byte(Tag::INT64);
-            out.i64(input.i64()?);
-        }
-        Tag::FLOAT64 => float(out, input.f64()?),
-        Tag::STRING => string(out, text.string(input)?),
-        Tag::BYTES => {
-            out.byte(Tag::BYTES);
-            out.bytes(input.slice()?);
-        }
-        tag @ (Tag::ARRAY | Tag::OBJECT) => {
-            out.byte(tag);
-            let count = input.count()?;
-            out.count(count);
-            for _ in 0..count {
-                if tag == Tag::OBJECT {
-                    out.str(input.text()?);
-                }
-                copy(input, text, out)?;
-            }
-        }
-        _ => return Err(input.refusal_at(at, "a value tag")),
-    }
-    Ok(())
-}
-
-fn float(out: &mut Writer, value: f64) {
-    out.byte(Tag::FLOAT64);
-    out.f64(if value.is_nan() {
-        f64::from_bits(Tag::NAN)
-    } else {
-        value
-    });
-}
-
-fn string(out: &mut Writer, text: &str) {
-    if let Some(id) = Minted::decode(text) {
-        id.write(out);
-    } else {
-        out.byte(Tag::STRING);
-        out.str(text);
-    }
 }

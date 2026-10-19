@@ -8633,6 +8633,17 @@ JS_EXTERN JSValue JS_NewObjectClass(JSContext *ctx, JSClassID class_id);
 JS_EXTERN JSValue JS_NewObjectProto(JSContext *ctx, JSValueConst proto);
 JS_EXTERN JSValue JS_NewObject(JSContext *ctx);
 // takes ownership of the values
+/* convex-embedded: the shape of the plain object `obj` when it holds `count` own properties,
+   each a writable, enumerable and configurable data property, a new reference to free with
+   JS_FreeShapeRef; NULL otherwise. */
+JS_EXTERN struct JSShape *JS_GetShapeRef(JSContext *ctx, JSValueConst obj, int count);
+JS_EXTERN void JS_FreeShapeRef(JSContext *ctx, struct JSShape *sh);
+/* convex-embedded: the shape of the object `obj`, unreferenced: an identity that stays the
+   object's while nothing adds, deletes or reconfigures its properties. */
+JS_EXTERN const struct JSShape *JS_GetShapeId(JSValueConst obj);
+/* convex-embedded: a new plain object of shape `sh`, from JS_GetShapeRef, its properties holding
+   `values` in order, which it takes. */
+JS_EXTERN JSValue JS_NewObjectFromShapeRef(JSContext *ctx, struct JSShape *sh, JSValue *values);
 JS_EXTERN JSValue JS_NewObjectFrom(JSContext *ctx, int count,
                                    const JSAtom *props,
                                    const JSValue *values);
@@ -17295,6 +17306,56 @@ fail:
         JS_FreeValue(ctx, values[i]);
     JS_FreeValue(ctx, obj);
     return JS_EXCEPTION;
+}
+
+JSShape *JS_GetShapeRef(JSContext *ctx, JSValueConst obj, int count)
+{
+    JSObject *p;
+    JSShape *sh;
+    JSShapeProperty *prs;
+    int i;
+
+    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT)
+        return NULL;
+    p = JS_VALUE_GET_OBJ(obj);
+    sh = p->shape;
+    if (p->class_id != JS_CLASS_OBJECT || sh->prop_count != count ||
+        sh->deleted_prop_count != 0)
+        return NULL;
+    prs = get_shape_prop(sh);
+    for (i = 0; i < count; i++, prs++) {
+        if ((prs->flags & (JS_PROP_TMASK | JS_PROP_C_W_E)) != JS_PROP_C_W_E)
+            return NULL;
+    }
+    return js_dup_shape(sh);
+}
+
+void JS_FreeShapeRef(JSContext *ctx, JSShape *sh)
+{
+    js_free_shape(ctx->rt, sh);
+}
+
+const JSShape *JS_GetShapeId(JSValueConst obj)
+{
+    return JS_VALUE_GET_OBJ(obj)->shape;
+}
+
+JSValue JS_NewObjectFromShapeRef(JSContext *ctx, JSShape *sh, JSValue *values)
+{
+    JSValue obj;
+    JSObject *p;
+    int i;
+
+    obj = JS_NewObjectFromShape(ctx, js_dup_shape(sh), JS_CLASS_OBJECT, NULL);
+    if (JS_IsException(obj)) {
+        for (i = 0; i < sh->prop_count; i++)
+            JS_FreeValue(ctx, values[i]);
+        return obj;
+    }
+    p = JS_VALUE_GET_OBJ(obj);
+    for (i = 0; i < sh->prop_count; i++)
+        p->prop[i].u.value = values[i];
+    return obj;
 }
 
 JSValue JS_NewObjectFromStr(JSContext *ctx, int count, const char **props,

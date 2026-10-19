@@ -11,15 +11,15 @@ export interface Declared {
 /** The store a run builds fields from on first read, on the calling thread. */
 export interface Rows {
   /**
-   * The rows `ids` name, each created at its time in `times`, with `fields` built, in that order;
-   * a row gone since is left out.
+   * The value of the top-level key holding `fields` in each row `ids` name, each created at its
+   * time in `times`, with them built, by id; a row holding nothing under it is left out.
    */
   read(
     table: string,
     ids: readonly string[],
     times: readonly number[],
     fields: readonly string[],
-  ): readonly Record<string, unknown>[];
+  ): ReadonlyMap<string, unknown>;
   /** Told each collaborative field the handler first reads, as the run's reads. */
   disclose?(table: string, field: string): void;
 }
@@ -277,13 +277,14 @@ export class Disclosure {
       ids.push(handed.ids[index] ?? "");
       times.push(handed.times[index] ?? 0);
     }
-    const read = new Map<unknown, unknown>();
-    if (rows !== undefined && ids.length > 0)
-      for (const row of rows.read(table, ids, times, root.names)) read.set(row._id, row[root.key]);
+    const read =
+      rows !== undefined && ids.length > 0
+        ? rows.read(table, ids, times, root.names)
+        : new Map<string, unknown>();
     for (const index of waiting.rows) {
       const row = handed.rows[index];
       if (row === undefined || waiting.assigned?.has(row)) continue;
-      const id = handed.ids[index];
+      const id = handed.ids[index] ?? "";
       this.#give(row, root.key, read.has(id) ? read.get(id) : waiting.carried.get(index));
     }
     waiting.rows = [];

@@ -928,6 +928,17 @@ JS_EXTERN JSValue JS_NewObjectClass(JSContext *ctx, JSClassID class_id);
 JS_EXTERN JSValue JS_NewObjectProto(JSContext *ctx, JSValueConst proto);
 JS_EXTERN JSValue JS_NewObject(JSContext *ctx);
 // takes ownership of the values
+/* convex-embedded: the shape of the plain object `obj` when it holds `count` own properties,
+   each a writable, enumerable and configurable data property, a new reference to free with
+   JS_FreeShapeRef; NULL otherwise. */
+JS_EXTERN struct JSShape *JS_GetShapeRef(JSContext *ctx, JSValueConst obj, int count);
+JS_EXTERN void JS_FreeShapeRef(JSContext *ctx, struct JSShape *sh);
+/* convex-embedded: the shape of the object `obj`, unreferenced: an identity that stays the
+   object's while nothing adds, deletes or reconfigures its properties. */
+JS_EXTERN const struct JSShape *JS_GetShapeId(JSValueConst obj);
+/* convex-embedded: a new plain object of shape `sh`, from JS_GetShapeRef, its properties holding
+   `values` in order, which it takes. */
+JS_EXTERN JSValue JS_NewObjectFromShapeRef(JSContext *ctx, struct JSShape *sh, JSValue *values);
 JS_EXTERN JSValue JS_NewObjectFrom(JSContext *ctx, int count,
                                    const JSAtom *props,
                                    const JSValue *values);

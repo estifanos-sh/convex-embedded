@@ -658,7 +658,7 @@ export class Rust {
       .join("\n");
     return (
       this.header +
-      "use std::collections::BTreeMap;\n\n" +
+      (shapes.includes("BTreeMap<") ? "use std::collections::BTreeMap;\n\n" : "") +
       "use crate::FRAME;\n" +
       "use crate::{Failure, Message, Mode, Parts, Reader, Refusal, Reply, Value, Writer};\n\n" +
       `${shapes}\n` +

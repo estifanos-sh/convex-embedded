@@ -114,7 +114,6 @@ struct Reading<'r> {
     /// The open run a read of its handler lays over the store's rows, and the buffer its row
     /// lookups key into.
     run: Option<(&'r Run, &'r RefCell<String>)>,
-    replicated: bool,
 }
 
 impl Reading<'_> {
@@ -269,8 +268,6 @@ struct Walk<'p> {
     after_at: Option<usize>,
     /// The row the walk read last.
     last: Option<Place>,
-    /// The store rows handed on, whose versions a replicated table's page carries.
-    ids: Vec<(usize, usize)>,
 }
 
 impl<'p> Walk<'p> {
@@ -290,7 +287,6 @@ impl<'p> Walk<'p> {
             after: plan.after.clone(),
             after_at: None,
             last: None,
-            ids: Vec::new(),
         }
     }
 
@@ -471,7 +467,6 @@ impl Txn<'_> {
             runtime: &runtime,
             rendering: &rendering,
             run: run.map(|(_, run)| (run, &probe)),
-            replicated: runtime.def.placement == crate::types::TablePlacement::Replicated,
         };
         let staging = match run {
             Some((at, run)) => match (
@@ -646,11 +641,7 @@ impl Txn<'_> {
         stored: &[u8],
         body: Body<'_>,
     ) -> Result<bool, StorageError> {
-        let Reading {
-            runtime,
-            replicated,
-            ..
-        } = *reading;
+        let Reading { runtime, .. } = *reading;
         let data = &runtime.layout.data;
         let hit = &found.hits[index];
         let id = found.id(hit);
@@ -706,9 +697,6 @@ impl Txn<'_> {
                 } else {
                     walk.hand(data, id, hit.creation_time, stored)
                 };
-                if replicated {
-                    walk.ids.push((place, index));
-                }
             },
         )?;
         if !handed {
@@ -738,7 +726,6 @@ impl Txn<'_> {
             stopped,
             after,
             last,
-            ids,
             ..
         } = walk;
         // The key of the row at `place`, which the walk read.
@@ -782,18 +769,10 @@ impl Txn<'_> {
             (after, None) => after,
         };
         answer.disclosed = filters.disclosed();
-        let held: Vec<&str> = ids
-            .iter()
-            .filter_map(|&(chunk, at)| {
-                let found = kept.get(chunk)?;
-                Some(found.id(found.hits.get(at)?))
-            })
-            .collect();
         answer.page = Page {
             shape: self.store().shape_id(&runtime.layout.data),
             rows: rows.finish(),
             next: None,
-            versions: self.page_versions(&runtime.def.name, &held)?,
         };
         Ok(answer)
     }

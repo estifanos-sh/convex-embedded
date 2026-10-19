@@ -7,6 +7,7 @@ use std::ffi::{c_char, c_int, c_void};
 pub(crate) enum JSRuntime {}
 pub(crate) enum JSContext {}
 pub(crate) enum JSModuleDef {}
+pub(crate) enum JSShape {}
 pub(crate) type JSAtom = u32;
 
 pub(crate) const JS_TAG_BIG_INT: i64 = -9;
@@ -285,6 +286,14 @@ unsafe extern "C" {
     pub(crate) fn JS_ToFloat64(ctx: *mut JSContext, out: *mut f64, v: JSValue) -> c_int;
     pub(crate) fn JS_ToBool(ctx: *mut JSContext, v: JSValue) -> c_int;
     pub(crate) fn JS_NewObject(ctx: *mut JSContext) -> JSValue;
+    pub(crate) fn JS_GetShapeRef(ctx: *mut JSContext, obj: JSValue, count: c_int) -> *mut JSShape;
+    pub(crate) fn JS_FreeShapeRef(ctx: *mut JSContext, sh: *mut JSShape);
+    pub(crate) fn JS_GetShapeId(obj: JSValue) -> *const JSShape;
+    pub(crate) fn JS_NewObjectFromShapeRef(
+        ctx: *mut JSContext,
+        sh: *mut JSShape,
+        values: *mut JSValue,
+    ) -> JSValue;
     pub(crate) fn JS_GetPrototype(ctx: *mut JSContext, v: JSValue) -> JSValue;
     pub(crate) fn JS_IsStrictEqual(ctx: *mut JSContext, a: JSValue, b: JSValue) -> bool;
     pub(crate) fn JS_NewArrayFrom(

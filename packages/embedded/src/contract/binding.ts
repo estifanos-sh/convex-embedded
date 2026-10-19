@@ -165,7 +165,6 @@ export const BINDING_DECLARATION = {
         shape: "u32",
         records: "records",
         next: "Scalar[]?",
-        versions: "i64{}",
       },
     },
     SearchRanked: {

@@ -1,4 +1,4 @@
-use super::{JobCompletion, MutationRecord, Row, RowChangeOp, ScheduledJob};
+use super::{JobCompletion, MutationRecord, RowChangeOp, ScheduledJob};
 
 /// How a mutation's run starts: the function view it writes through (a device function writes only
 /// device tables and records no mappings), its arguments, the receipt a worker may replay it by,
@@ -38,10 +38,11 @@ pub struct RunStarted {
     pub receipt: Option<MutationRecord>,
 }
 
-/// A row a run reads, as its handler sees it, and its size as Convex counts the document.
+/// A row a run reads, as its handler sees it: its document as the value encoding writes the
+/// object, and its size as Convex counts the document.
 #[derive(Debug)]
 pub struct RunRow {
-    pub row: Row,
+    pub row: Vec<u8>,
     pub size: usize,
 }
 

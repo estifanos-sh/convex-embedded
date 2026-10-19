@@ -3,9 +3,9 @@ use std::collections::hash_map::Entry;
 use super::batch::BatchRows;
 use super::walk::Walk;
 use super::{
-    millis, resolve_pending_commit_ts, Arc, ColValue, CommitOptions, CommitResult, DeleteIn,
-    DocWrite, EmbeddedStore, FxHashMap, Ident, Page, ReadSpec, StorageError, TableDef,
-    TablePlacement, Txn, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
+    resolve_pending_commit_ts, Arc, ColValue, CommitOptions, CommitResult, DeleteIn, DocWrite,
+    EmbeddedStore, FxHashMap, Ident, Page, ReadSpec, StorageError, TableDef, Txn, WriteBatch,
+    DEFAULT_READ_PAGE, READ_CAP,
 };
 use crate::data::Records;
 use crate::keyspace::documents::{Bodies, Doc, Documents, Found, Layout, Path, Scan};
@@ -314,7 +314,7 @@ impl Txn<'_> {
             Some(last) if more => Some(found.columns(last)?),
             _ => None,
         };
-        self.page_of(&runtime, &found, rows, next)
+        Ok(self.page_of(&runtime, rows, next))
     }
 
     /// The rows `read` reads, written as it reads them, each as it is stored or, with the
@@ -355,51 +355,14 @@ impl Txn<'_> {
     pub(super) fn page_of(
         &self,
         runtime: &TableRuntime,
-        found: &Found,
         rows: Records,
         next: Option<Vec<ColValue>>,
-    ) -> Result<Page, StorageError> {
-        let table = &runtime.def;
-        let ids: Vec<&str> = if table.placement == TablePlacement::Replicated {
-            found.hits[..found.read]
-                .iter()
-                .map(|hit| found.id(hit))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        Ok(Page {
+    ) -> Page {
+        Page {
             shape: self.store().shape_id(&runtime.layout.data),
             rows: rows.finish(),
             next,
-            versions: self.page_versions(&table.name, &ids)?,
-        })
-    }
-
-    pub(super) fn page_versions(
-        &self,
-        table: &str,
-        local_ids: &[&str],
-    ) -> Result<std::collections::BTreeMap<String, i64>, StorageError> {
-        let mut versions = std::collections::BTreeMap::new();
-        Ident::decode(table)?;
-        if self.store().def(table)?.placement != TablePlacement::Replicated {
-            return Ok(versions);
         }
-        let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| {
-            keys.projection_clocks(
-                &identity,
-                table,
-                local_ids,
-                &mut |local_id, logical_clock| {
-                    if logical_clock.is_finite() {
-                        versions.insert(local_id.to_owned(), millis(logical_clock));
-                    }
-                },
-            )
-        })?;
-        Ok(versions)
     }
 
     /// Runs `work` on `table`'s documents in this store's identity partition.
@@ -500,7 +463,6 @@ impl Txn<'_> {
             shape,
             rows: rows.finish(),
             next: None,
-            versions: std::collections::BTreeMap::new(),
         })
     }
 

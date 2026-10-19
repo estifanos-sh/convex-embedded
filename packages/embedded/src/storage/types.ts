@@ -146,7 +146,6 @@ export interface DocPage {
   docs: StoredDoc[];
   /** The key past which the next page starts, when more rows follow. */
   next: ColValue[] | null;
-  versions?: Record<string, number>;
   /** What holding the page costs, when its decoder froze it; a page holding binary has none. */
   cost?: number;
 }

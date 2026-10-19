@@ -342,9 +342,6 @@ pub struct Page {
     /// The key past which the next page starts, one value per physical order column (`index
     /// columns…, creation_time_ms, id`), when more rows follow.
     pub next: Option<Vec<ColValue>>,
-    /// Sidecar per-row adoption versions (`localId -> pull seq`) for a document page. It stays
-    /// outside compact app-row JSON and is empty for key pages.
-    pub versions: std::collections::BTreeMap<String, i64>,
 }
 
 impl Page {}

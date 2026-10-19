@@ -830,7 +830,6 @@ impl TryFrom<storage::Page> for Page {
             shape: page.shape,
             records: page.rows,
             next: page.next.map(scalars),
-            versions: page.versions,
         })
     }
 }

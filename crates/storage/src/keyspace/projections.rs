@@ -60,16 +60,6 @@ fn head_decode(
     })
 }
 
-/// A head's logical clock, its last column.
-fn head_clock(bytes: &[u8]) -> Result<f64, StorageError> {
-    let mut values = Values::new(bytes);
-    values.text_ref()?;
-    values.flag()?;
-    values.opt_packed()?;
-    values.int()?;
-    values.real()
-}
-
 impl Keys<'_> {
     pub(crate) fn projection_read(
         &mut self,
@@ -90,36 +80,6 @@ impl Keys<'_> {
                 got: "no mapping".to_owned(),
             })?;
         head_decode(table, local_document_id, server_document_id, &bytes).map(Some)
-    }
-
-    /// Hands the logical clock of each of `local_ids`' projections that exists to `visit`.
-    pub(crate) fn projection_clocks(
-        &mut self,
-        identity: &str,
-        table: &str,
-        local_ids: &[&str],
-        visit: &mut dyn FnMut(&str, f64),
-    ) -> Result<(), StorageError> {
-        let unsorted = local_ids
-            .iter()
-            .map(|local_id| {
-                self.rowed(Table::Projections, identity, table, local_id)
-                    .map(Key::into_bytes)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut order: Vec<usize> = (0..local_ids.len()).collect();
-        order.sort_by(|&left, &right| unsorted[left].cmp(&unsorted[right]));
-        let keys: Vec<&Vec<u8>> = order.iter().map(|&at| &unsorted[at]).collect();
-        let borrowed: Vec<&[u8]> = keys.iter().map(|key| key.as_slice()).collect();
-        let mut failed = None;
-        self.read_many(&borrowed, &mut |at, bytes| {
-            let local_id = local_ids[order[at]];
-            match head_clock(bytes) {
-                Ok(clock) => visit(local_id, clock),
-                Err(error) => failed = Some(error),
-            }
-        })?;
-        failed.map_or(Ok(()), Err)
     }
 
     pub(crate) fn projection_write(

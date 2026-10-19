@@ -568,21 +568,11 @@ impl<'a, 'e> Session<'a, 'e> {
         else {
             return Ok(None);
         };
-        let names = self.env.store.doc().names(read.row.shape).map_err(typed)?;
-        let page = Page {
-            shape: read.row.shape,
-            rows: read.row.row,
-            ..Page::default()
-        };
-        let Some(row) = rows::encoded(&names, &page).map_err(|refusal| page_fault(&refusal))?
-        else {
-            return Ok(None);
-        };
         self.state
             .meter
             .rows(&def.name, 1, read.size)
             .map_err(typed)?;
-        Ok(Some(row))
+        Ok(Some(read.row))
     }
 
     fn normalize(&mut self, argument: &Value) -> Result<Value, String> {
@@ -775,7 +765,8 @@ impl<'a, 'e> Session<'a, 'e> {
         ))
     }
 
-    /// The rows `ids` and `times` name with `fields` built, a row gone since left out.
+    /// The value of the top-level key holding `fields` in each row `ids` and `times` name, with
+    /// them built: `at` the index in `ids` of each row holding one, `values` its value.
     fn built(&self, argument: &Value) -> Result<Value, String> {
         let table = text(argument, "table").unwrap_or("");
         let ids = argument
@@ -786,7 +777,7 @@ impl<'a, 'e> Session<'a, 'e> {
             .get("times")
             .and_then(Value::as_array)
             .unwrap_or_default();
-        let at: Vec<(String, f64)> = ids
+        let rows: Vec<(String, f64)> = ids
             .iter()
             .zip(times)
             .filter_map(|(id, time)| match (id, time) {
@@ -803,18 +794,28 @@ impl<'a, 'e> Session<'a, 'e> {
                     .filter_map(|item| item.as_str().map(str::to_owned))
                     .collect()
             });
-        let page = self
+        let root = fields
+            .first()
+            .and_then(|field| field.split('.').next())
+            .unwrap_or_default();
+        let built = self
             .env
             .store
             .doc()
-            .rows(table, &at, &fields)
+            .built(table, &rows, root, &fields)
             .map_err(typed)?;
-        Ok(Value::Array(
-            self.documents(&page)?
-                .into_iter()
-                .map(Value::Object)
-                .collect(),
-        ))
+        let mut at = Vec::with_capacity(built.len());
+        let mut values = Vec::with_capacity(built.len());
+        for (index, value) in built.into_iter().enumerate() {
+            if let Some(value) = value {
+                at.push(Value::Float64(index as f64));
+                values.push(value);
+            }
+        }
+        let mut out = Object::new();
+        out.insert("at", Value::Array(at));
+        out.insert("values", Value::Array(values));
+        Ok(Value::Object(out))
     }
 
     /// Records that the handler read collaborative `field` of `table`.

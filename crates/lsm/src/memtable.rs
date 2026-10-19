@@ -264,7 +264,12 @@ impl Memtable {
 
     /// Node `node`'s key against `key`.
     fn compare(&self, node: u64, key: &[u8]) -> Order {
-        let record = self.record(node);
+        Self::against(self.record(node), key)
+    }
+
+    /// The key of the node whose record is `record` against `key`: whole words read straight from
+    /// the key, only its last partial word assembled.
+    fn against(record: &[AtomicU64], key: &[u8]) -> Order {
         let shape = record
             .get(NODE_SHAPE)
             .map_or(0, |word| word.load(Ordering::Relaxed));
@@ -273,8 +278,18 @@ impl Memtable {
         let words = record
             .get(NODE_LINKS + height..NODE_LINKS + height + len.div_ceil(8))
             .unwrap_or_default();
-        for (word, piece) in words.iter().zip(key.chunks(8)) {
-            match word.load(Ordering::Relaxed).cmp(&Self::piece(piece)) {
+        let (whole, rest) = key.as_chunks::<8>();
+        for (word, piece) in words.iter().zip(whole) {
+            match word
+                .load(Ordering::Relaxed)
+                .cmp(&u64::from_be_bytes(*piece))
+            {
+                Order::Equal => {}
+                other => return other,
+            }
+        }
+        if let (false, Some(word)) = (rest.is_empty(), words.get(whole.len())) {
+            match word.load(Ordering::Relaxed).cmp(&Self::piece(rest)) {
                 Order::Equal => {}
                 other => return other,
             }
@@ -287,20 +302,27 @@ impl Memtable {
     /// for one the writer links between them afterwards.
     fn search(&self, key: &[u8], inclusive: bool) -> (u64, u64) {
         let mut node = HEAD;
+        let mut links = self.record(HEAD);
         let mut after = NIL;
         for level in (0..self.top.load(Ordering::Relaxed)).rev() {
             loop {
-                after = self.next(node, level);
-                let past = after == NIL
-                    || match self.compare(after, key) {
-                        Order::Less => false,
-                        Order::Equal => !inclusive,
-                        Order::Greater => true,
-                    };
+                after = links
+                    .get(NODE_LINKS + level)
+                    .map_or(NIL, |link| link.load(Ordering::Acquire));
+                if after == NIL {
+                    break;
+                }
+                let record = self.record(after);
+                let past = match Self::against(record, key) {
+                    Order::Less => false,
+                    Order::Equal => !inclusive,
+                    Order::Greater => true,
+                };
                 if past {
                     break;
                 }
                 node = after;
+                links = record;
             }
         }
         (node, after)

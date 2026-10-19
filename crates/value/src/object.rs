@@ -35,7 +35,7 @@ impl Object {
     /// The object's size as Convex measures a document holding its fields (`Value::size`).
     #[must_use]
     pub fn size(&self) -> usize {
-        self.node() + Value::sum(self.values().collect())
+        self.node() + Value::sum(None, self.values().collect())
     }
 
     /// What the object adds to its size beside its fields' values: its marker and terminator,

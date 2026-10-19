@@ -149,7 +149,6 @@ export interface Page {
   shape: number;
   records: Uint8Array;
   next?: Scalar[];
-  versions: Record<string, number>;
 }
 export interface SearchRanked {
   ids: string[];
@@ -1150,8 +1149,7 @@ function readPage(input: Reader): Page {
   const $shape = input.u32();
   const $records = input.bytes();
   const $next = input.bool() ? input.list(() => readScalar(input)) : undefined;
-  const $versions = input.map(() => input.i64());
-  const result: Page = { shape: $shape, records: $records, versions: $versions };
+  const result: Page = { shape: $shape, records: $records };
   if ($next !== undefined) result.next = $next;
   return result;
 }

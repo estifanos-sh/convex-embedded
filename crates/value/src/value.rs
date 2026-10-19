@@ -424,13 +424,13 @@ impl Value {
     /// terminator, and each object field its name and a separator. Walked without recursion.
     #[must_use]
     pub fn size(&self) -> usize {
-        Self::sum(vec![self])
+        Self::sum(Some(self), Vec::new())
     }
 
-    /// The sizes of the values on `stack` and of everything they hold, summed.
-    pub(crate) fn sum(mut stack: Vec<&Self>) -> usize {
+    /// The sizes of `first`, of the values on `stack` and of everything they hold, summed.
+    pub(crate) fn sum<'a>(mut first: Option<&'a Self>, mut stack: Vec<&'a Self>) -> usize {
         let mut bytes = 0;
-        while let Some(next) = stack.pop() {
+        while let Some(next) = first.take().or_else(|| stack.pop()) {
             bytes += match next {
                 Self::Null | Self::Boolean(_) => 1,
                 Self::Int64(_) | Self::Float64(_) | Self::CommitTs => 9,
@@ -454,6 +454,9 @@ impl Value {
     /// recursion.
     #[must_use]
     pub fn nesting(&self) -> usize {
+        if !matches!(self, Self::Array(_) | Self::Object(_)) {
+            return 0;
+        }
         let mut deepest = 0;
         let mut stack = vec![(self, 0)];
         while let Some((next, depth)) = stack.pop() {
