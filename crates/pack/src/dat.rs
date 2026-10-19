@@ -51,7 +51,9 @@ impl<S: Source> Dat<S> {
         ));
         let counted = source.lease(table as u64, 12)?;
         let count = word(&counted, 0)?;
-        let first = table + word(&counted, 8)?;
+        let first = table
+            .checked_add(word(&counted, 8)?)
+            .ok_or_else(malformed)?;
         let entries = count
             .checked_mul(8)
             .and_then(|length| length.checked_add(table + 4))
@@ -78,14 +80,17 @@ impl<S: Source> Dat<S> {
     }
 
     fn offset_in(bytes: &[u8], at: usize) -> Option<usize> {
-        let word = bytes.get(at..at + 4)?;
+        let word = bytes.get(at..at.checked_add(4)?)?;
         usize::try_from(u32::from_le_bytes(word.try_into().ok()?)).ok()
     }
 
-    /// The `at`th item's name.
+    /// The `at`th item's name. Every offset the file holds is checked: a section may arrive from
+    /// elsewhere than this build, and an offset past the head answers no name rather than a fault.
     fn name(&self, at: usize) -> Option<&[u8]> {
         let entry = self.table + 4 + 8 * at;
-        let start = self.table + Self::offset_in(&self.head, entry)?;
+        let start = self
+            .table
+            .checked_add(Self::offset_in(&self.head, entry)?)?;
         let rest = self.head.get(start..)?;
         Some(rest.split(|&byte| byte == 0).next().unwrap_or_default())
     }
@@ -96,7 +101,10 @@ impl<S: Source> Dat<S> {
             return Some(self.size);
         }
         let entry = self.table + 4 + 8 * at + 4;
-        Some((self.table + Self::offset_in(&self.head, entry)?) as u64)
+        Some(
+            self.table
+                .checked_add(Self::offset_in(&self.head, entry)?)? as u64,
+        )
     }
 
     /// The index of the item `wanted` names, by the table's order (`strcmp`'s).
@@ -243,7 +251,7 @@ impl Source for Mapped {
         let range = usize::try_from(at)
             .ok()
             .filter(|at| at.checked_add(length).is_some_and(|end| end <= self.length))
-            .ok_or_else(|| Error::Malformed("a range past the ICU data file".to_owned()))?;
+            .ok_or_else(|| Error::Malformed("a range past the mapped data file".to_owned()))?;
         Ok(Lease::new(Range {
             map: Arc::clone(&self.map),
             at: self.skew + range,

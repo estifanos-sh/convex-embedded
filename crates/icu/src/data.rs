@@ -35,6 +35,20 @@ thread_local! {
     static CURRENT: Cell<*const Reader> = const { Cell::new(ptr::null()) };
 }
 
+/// The bytes ICU's loader reads of an item before it checks it (`DataHeader`: its size, the magic,
+/// then a `UDataInfo`): an item shorter is malformed, never handed to ICU.
+const HEADER: i32 = 24;
+
+/// The reader [`CURRENT`] named before [`Reader::with`] named its own, put back when this drops,
+/// so a call that unwinds leaves no pointer to a reader behind.
+struct Current(*const Reader);
+
+impl Drop for Current {
+    fn drop(&mut self) {
+        CURRENT.set(self.0);
+    }
+}
+
 /// One [`crate::Icu`]'s pack, and the first read that failed during the call in flight.
 pub(crate) struct Reader {
     pack: RefCell<Box<dyn Pack>>,
@@ -54,9 +68,9 @@ impl Reader {
     /// fails fails the call whatever ICU made of it, since ICU would otherwise fall back to a
     /// parent locale's data and answer something Convex's runtime does not.
     pub(crate) fn with<T>(&self, call: impl FnOnce() -> T) -> Result<T, Error> {
-        let outer = CURRENT.replace(ptr::from_ref(self));
+        let current = Current(CURRENT.replace(ptr::from_ref(self)));
         let answer = call();
-        CURRENT.set(outer);
+        drop(current);
         match self.failed.borrow_mut().take() {
             Some(failed) => Err(Error::Pack(failed)),
             None => Ok(answer),
@@ -88,7 +102,7 @@ impl Reader {
             Err(pack::Error::Absent(_)) => return ptr::null(),
             Err(failed) => return self.fail(failed, length),
         };
-        let Ok(size) = i32::try_from(size) else {
+        let Some(size) = i32::try_from(size).ok().filter(|size| *size >= HEADER) else {
             return self.fail(pack::Error::Malformed(entry.to_string()), length);
         };
         *length = size;
@@ -96,13 +110,14 @@ impl Reader {
     }
 
     /// The bytes of `entry`, resident from its first open: ICU opens an item again for each
-    /// service that needs it, and a lease is read once.
+    /// service that needs it, and an item is read once. The lock is held across the read, so two
+    /// threads opening one item never both lease it.
     fn item(&self, entry: &Name) -> Result<(*const u8, usize), pack::Error> {
-        if let Some(lease) = resident().leases.get(entry.as_str()) {
+        let mut held = resident();
+        if let Some(lease) = held.leases.get(entry.as_str()) {
             return Ok((lease.as_ptr(), lease.len()));
         }
         let lease = self.pack.borrow_mut().read(entry)?;
-        let mut held = resident();
         let lease = held.leases.entry(entry.to_string()).or_insert(lease);
         Ok((lease.as_ptr(), lease.len()))
     }

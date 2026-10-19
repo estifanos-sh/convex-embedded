@@ -48,44 +48,53 @@ export const core = async (
   const path = join(directory, "store");
   const host = new NativeHost(NativeHost.artifact(), { application: "", path });
   const store = await host.open(path);
-  const schema = { hash: "0".repeat(64), tables: [] };
-  const runner = await new Setup(store, {
-    remote: false,
-    schema,
-    runner: async ({ schema: target, remote }) =>
-      await CoreRunner.open(store, target, {
-        pack: packed,
-        data: { file: data, offset: 0, length: statSync(data).size },
-        moduleGraphHash: "gate",
-        remote,
-      }),
-  }).open();
-  const answers = new Map<string, Answer>();
-  for (const row of rows) {
-    const ref = makeFunctionReference<"query">(row.name);
-    try {
-      const value =
-        row.kind === "query"
-          ? await runner.query(ref, {})
-          : row.kind === "mutation"
-            ? await runner.mutation(ref, {})
-            : await runner.action(ref, {});
-      answers.set(row.name, {
-        value: JSON.parse(JSON.stringify(convexToJson(value as never) ?? null)),
-        logs: [],
-      });
-    } catch (error) {
-      const fields = error as { name?: string; message?: string; data?: unknown };
-      const data =
-        fields.data === undefined ? "" : ` ${canonical(convexToJson(fields.data as never))}`;
-      answers.set(row.name, {
-        error: `${fields.name === undefined || fields.name === "" || fields.name === "Error" ? "" : `${fields.name}: `}${fields.message ?? String(error)}${data}`,
-        logs: [],
-      });
-    }
+  try {
+    const schema = { hash: "0".repeat(64), tables: [] };
+    const runner = await new Setup(store, {
+      remote: false,
+      schema,
+      runner: async ({ schema: target, remote }) =>
+        await CoreRunner.open(store, target, {
+          pack: packed,
+          data: { file: data, offset: 0, length: statSync(data).size },
+          moduleGraphHash: "gate",
+          remote,
+        }),
+    }).open();
+    const answers = new Map<string, Answer>();
+    for (const row of rows) answers.set(row.name, await answer(runner, row, canonical));
+    runner.close?.();
+    return answers;
+  } finally {
+    await store.close();
+    rmSync(directory, { recursive: true, force: true });
   }
-  await runner.close?.();
-  await store.close();
-  rmSync(directory, { recursive: true, force: true });
-  return answers;
+};
+
+/** The answer the core gives `row`: its value, or the failure it threw. */
+const answer = async (
+  runner: Awaited<
+    ReturnType<typeof import("../../packages/embedded/src/runtime/core-runner.ts").CoreRunner.open>
+  >,
+  row: Row,
+  canonical: (value: unknown) => string,
+): Promise<Answer> => {
+  const ref = makeFunctionReference<"query">(row.name);
+  try {
+    const value =
+      row.kind === "query"
+        ? await runner.query(ref, {})
+        : row.kind === "mutation"
+          ? await runner.mutation(ref, {})
+          : await runner.action(ref, {});
+    return { value: JSON.parse(JSON.stringify(convexToJson(value as never) ?? null)), logs: [] };
+  } catch (error) {
+    const fields = error as { name?: string; message?: string; data?: unknown };
+    const data =
+      fields.data === undefined ? "" : ` ${canonical(convexToJson(fields.data as never))}`;
+    return {
+      error: `${fields.name === undefined || fields.name === "" || fields.name === "Error" ? "" : `${fields.name}: `}${fields.message ?? String(error)}${data}`,
+      logs: [],
+    };
+  }
 };

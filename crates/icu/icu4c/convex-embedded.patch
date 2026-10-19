@@ -20,10 +20,10 @@
      dataPath = u_getDataDirectory();
  
 +#if U_CONVEX_EMBEDDED
-+    /* Convex Embedded: ICU's own data is read only through the engine's index of Convex's
-+     * dataset, an item at a time, from the files the device installed (crates/icu,
-+     * glue/data.cpp). An item the dataset lacks is missing as ICU expects; one the dataset holds
-+     * but the device did not install fails the open, never a silent fallback. */
++    /* Convex Embedded: ICU's own data is read only through the device's pack, an item at a
++     * time, from the section the device installed (crates/icu, glue/data.cpp). An item the
++     * section's table lacks is missing as ICU expects; one the pack cannot answer fails the
++     * open, never a silent fallback. */
 +    if (isICUData) {
 +        int32_t length = 0;
 +        const DataHeader *pHeader = convex_icu_item(tocEntryName.data(), &length, pErrorCode);
