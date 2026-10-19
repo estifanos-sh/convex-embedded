@@ -42,7 +42,7 @@ UErrorCode icu_names_open(const char *tag, size_t tag_length, const char *text, 
     std::unique_ptr<icu::LocaleDisplayNames> names(
         icu::LocaleDisplayNames::createInstance(locale, contexts, 4));
     if (names == nullptr) return U_MEMORY_ALLOCATION_ERROR;
-    *handle = new Names{std::move(names), nullptr, locale};
+    *handle = std::make_unique<Names>(Names{std::move(names), nullptr, locale}).release();
     return U_ZERO_ERROR;
 }
 

@@ -1,6 +1,10 @@
 #import <Foundation/Foundation.h>
 
+#include <functional>
+#include <memory>
+#include <optional>
 #include <stdexcept>
+#include <string>
 
 #include "ConvexEmbeddedPlatform.h"
 
@@ -14,9 +18,16 @@ namespace convex_embedded {
 
 namespace {
 
-NSString *ns(const std::string &text) { return [NSString stringWithUTF8String:text.c_str()] ?: @""; }
+NSString *ns(const std::string &text) {
+  return [[NSString alloc] initWithBytes:text.data()
+                                  length:text.size()
+                                encoding:NSUTF8StringEncoding] ?: @"";
+}
 
-std::string text(NSString *value) { return value == nil ? std::string() : std::string(value.UTF8String); }
+std::string text(NSString *value) {
+  const char *utf8 = value.UTF8String;
+  return utf8 == nullptr ? std::string() : std::string(utf8);
+}
 
 /// The platform of iOS: URLSession's sockets and transfers, written in Swift
 /// (`ConvexEmbeddedApple.swift`), which this wraps for the C++ module.

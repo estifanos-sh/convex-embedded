@@ -20,7 +20,7 @@ RCT_EXPORT_MODULE(NativeConvexEmbedded)
 {
   return std::make_shared<facebook::react::NativeConvexEmbedded>(
       params.jsInvoker, convex_embedded::applePlatform(^NSObject * {
-        return (NSObject *)[self.moduleRegistry moduleForName:"BlobModule"];
+        return [self.moduleRegistry moduleForName:"BlobModule"];
       }));
 }
 

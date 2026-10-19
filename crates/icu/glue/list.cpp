@@ -36,7 +36,7 @@ UErrorCode icu_list_open(const char *tag, size_t length, int32_t type, int32_t s
     if (U_FAILURE(status) || formatter == nullptr) {
         return U_FAILURE(status) ? status : U_INTERNAL_PROGRAM_ERROR;
     }
-    *handle = new List{std::move(formatter)};
+    *handle = std::make_unique<List>(List{std::move(formatter)}).release();
     return U_ZERO_ERROR;
 }
 

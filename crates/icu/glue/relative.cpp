@@ -4,6 +4,7 @@
 #include <math.h>
 
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "glue.h"
@@ -53,11 +54,10 @@ UErrorCode icu_relative_open(const char *tag, size_t length, int32_t style, void
     if (style < 0 || style > 2) return U_ILLEGAL_ARGUMENT_ERROR;
     static const UDateRelativeDateTimeFormatterStyle STYLES[] = {
         UDAT_STYLE_LONG, UDAT_STYLE_SHORT, UDAT_STYLE_NARROW};
-    std::unique_ptr<icu::RelativeDateTimeFormatter> formatter(new icu::RelativeDateTimeFormatter(
-        locale, number.release(), STYLES[style], UDISPCTX_CAPITALIZATION_NONE,
-        status));
+    auto formatter = std::make_unique<icu::RelativeDateTimeFormatter>(
+        locale, number.release(), STYLES[style], UDISPCTX_CAPITALIZATION_NONE, status);
     if (U_FAILURE(status)) return status;
-    *handle = new Relative{std::move(formatter)};
+    *handle = std::make_unique<Relative>(Relative{std::move(formatter)}).release();
     return U_ZERO_ERROR;
 }
 

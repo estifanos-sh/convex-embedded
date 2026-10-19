@@ -5,11 +5,15 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <random>
+#include <set>
 #include <sstream>
 #include <stdexcept>
-#include <mutex>
-#include <set>
+#include <utility>
 #include <vector>
 
 #include "ConvexEmbeddedRows.h"
@@ -147,7 +151,7 @@ std::string consume(CemBuffer &buffer, const char *fallback) {
   return text;
 }
 
-void answered(void *context, CemBuffer buffer) {
+void answered(void *context, CemBuffer buffer) noexcept {
   std::unique_ptr<Settle> settle(static_cast<Settle *>(context));
   auto reply = std::make_shared<Reply>(buffer);
   settle->resolve([reply](jsi::Runtime &rt) -> jsi::Value { return jsi::ArrayBuffer(rt, reply); });
@@ -160,7 +164,7 @@ struct Opening {
   std::shared_ptr<Stores> stores;
 };
 
-void discarded(void *, CemBuffer buffer) { cem_buffer_free(buffer); }
+void discarded(void *, CemBuffer buffer) noexcept { cem_buffer_free(buffer); }
 
 /// Ends the platform's hold on `handle`; the platform's refusal, when it gives one, is returned.
 std::string withdraw(Platform &platform, uint64_t handle) {
@@ -172,7 +176,7 @@ std::string withdraw(Platform &platform, uint64_t handle) {
   return std::string();
 }
 
-void opened(void *context, uint64_t handle, CemBuffer error) {
+void opened(void *context, uint64_t handle, CemBuffer error) noexcept {
   std::unique_ptr<Opening> opening(static_cast<Opening *>(context));
   if (handle == 0) {
     opening->settle.reject(consume(error, "Rust storage rejected the database path or could not open it."));
@@ -206,7 +210,7 @@ void opened(void *context, uint64_t handle, CemBuffer error) {
 }
 
 /// An operation the library ended: an empty buffer is success, else its text is the failure.
-void ended(void *context, CemBuffer buffer) {
+void ended(void *context, CemBuffer buffer) noexcept {
   std::unique_ptr<Settle> settle(static_cast<Settle *>(context));
   settle->end(consume(buffer, ""));
 }
@@ -217,10 +221,16 @@ struct Closing {
   std::string failed;
 };
 
-void closed(void *context, CemBuffer buffer) {
+void closed(void *context, CemBuffer buffer) noexcept {
   std::unique_ptr<Closing> closing(static_cast<Closing *>(context));
   std::string error = consume(buffer, "");
   closing->settle.end(error.empty() ? closing->failed : error);
+}
+
+/// The context a library callback is handed back and frees, as the `void *` the C ABI carries.
+template <typename T>
+void *handOver(T context) {
+  return std::make_unique<T>(std::move(context)).release();
 }
 
 uint64_t whole(double value) { return static_cast<uint64_t>(value); }
@@ -291,7 +301,7 @@ jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::s
     try {
       std::string resolved = platform_->resolve(path);
       cem_open_path(resolved.c_str(), selectorKey.c_str(), defaultIdentityKey.c_str(),
-                    new Opening{settle, platform_, stores_}, opened);
+                    handOver(Opening{settle, platform_, stores_}), opened);
     } catch (const std::exception &error) {
       settle.reject(error.what());
     }
@@ -302,7 +312,7 @@ jsi::Value NativeConvexEmbedded::remove(jsi::Runtime &rt, std::string path) {
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
     try {
       std::string resolved = platform_->resolve(path);
-      cem_delete_path(resolved.c_str(), new Settle(settle), ended);
+      cem_delete_path(resolved.c_str(), handOver(Settle(settle)), ended);
     } catch (const std::exception &error) {
       settle.reject(error.what());
     }
@@ -312,7 +322,7 @@ jsi::Value NativeConvexEmbedded::remove(jsi::Runtime &rt, std::string path) {
 jsi::Value NativeConvexEmbedded::call(jsi::Runtime &rt, double handle, jsi::Object request) {
   auto [bytes, length] = convex_embedded::viewed(rt, request);
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
-    cem_call(whole(handle), bytes, length, new Settle(settle), answered);
+    cem_call(whole(handle), bytes, length, handOver(Settle(settle)), answered);
   });
 }
 
@@ -501,7 +511,7 @@ jsi::Value NativeConvexEmbedded::close(jsi::Runtime &rt, double handle) {
       stores_->open.erase(store);
     }
     std::string failed = withdraw(*platform_, store);
-    cem_close(store, new Closing{settle, std::move(failed)}, closed);
+    cem_close(store, handOver(Closing{settle, std::move(failed)}), closed);
   });
 }
 

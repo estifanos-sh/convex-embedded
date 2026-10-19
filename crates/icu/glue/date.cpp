@@ -2,11 +2,13 @@
 // time zone and calendar, the pattern chosen from a skeleton or styles with the hour cycle V8
 // forces, the instant written in parts, and the interval format of a range.
 
+#include <stdio.h>
 #include <string.h>
 
 #include <algorithm>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "glue.h"
@@ -405,11 +407,15 @@ UErrorCode icu_date_open(const char *tag, size_t tag_length, const char *text, s
         std::unique_ptr<icu::DateFormat> made(icu::DateFormat::createInstanceForSkeleton(
             wanted, locale, status));
         if (U_FAILURE(status)) return status;
-        format.reset(simple_format(made.release()));
+        icu::SimpleDateFormat *simple = simple_format(made.get());
+        if (simple != nullptr) {
+            made.release();
+            format.reset(simple);
+        }
     } else if (date_style < 0 && time_style < 0) {
         pattern = generator->getBestPattern(wanted, UDATPG_MATCH_HOUR_FIELD_LENGTH, status);
         pattern = replaceCycle(pattern, hc);
-        format.reset(new icu::SimpleDateFormat(pattern, locale, status));
+        format = std::make_unique<icu::SimpleDateFormat>(pattern, locale, status);
     } else {
         if (date_style > 3 || time_style > 3) return U_ILLEGAL_ARGUMENT_ERROR;
         icu::DateFormat::EStyle date = static_cast<icu::DateFormat::EStyle>(date_style);
@@ -431,7 +437,7 @@ UErrorCode icu_date_open(const char *tag, size_t tag_length, const char *text, s
             pattern = generator->getBestPattern(replaceSkeleton(shape, hc),
                                                 UDATPG_MATCH_HOUR_FIELD_LENGTH, status);
             pattern = replaceCycle(pattern, hc);
-            format.reset(new icu::SimpleDateFormat(pattern, locale, status));
+            format = std::make_unique<icu::SimpleDateFormat>(pattern, locale, status);
         } else {
             made.release();
             format.reset(styled);
@@ -455,7 +461,7 @@ UErrorCode icu_date_open(const char *tag, size_t tag_length, const char *text, s
     out.text(shape);
     status = out.release(answer);
     if (U_FAILURE(status)) return status;
-    *handle = new Date{std::move(format), nullptr, locale, utf8(shape)};
+    *handle = std::make_unique<Date>(Date{std::move(format), nullptr, locale, utf8(shape)}).release();
     return U_ZERO_ERROR;
 }
 

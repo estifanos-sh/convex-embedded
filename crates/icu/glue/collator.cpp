@@ -74,7 +74,7 @@ UErrorCode icu_collator_open(const char *tag, size_t tag_length, const char *tex
     out.text(resolved);
     status = out.release(answer);
     if (U_FAILURE(status)) return status;
-    *handle = new Collation{std::move(collator)};
+    *handle = std::make_unique<Collation>(Collation{std::move(collator)}).release();
     return U_ZERO_ERROR;
 }
 

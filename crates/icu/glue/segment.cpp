@@ -41,7 +41,7 @@ UErrorCode icu_segmenter_open(const char *tag, size_t tag_length, int32_t granul
     if (U_FAILURE(status) || iterator == nullptr) {
         return U_FAILURE(status) ? status : U_INTERNAL_PROGRAM_ERROR;
     }
-    *handle = new Segmenter{std::move(iterator), granularity};
+    *handle = std::make_unique<Segmenter>(Segmenter{std::move(iterator), granularity}).release();
     return U_ZERO_ERROR;
 }
 

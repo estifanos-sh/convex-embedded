@@ -2,11 +2,16 @@
 
 #include <jsi/jsi.h>
 
+#include <cstdint>
 #include <cstring>
+#include <exception>
+#include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "ConvexEmbeddedBuffer.hpp"
 #include "ConvexEmbeddedViewed.hpp"
 #include "convex_embedded_mobile.h"
 
@@ -61,63 +66,95 @@ class Builder {
   CemRowSink sink() {
     return CemRowSink{
         .context = this,
-        .row = [](void *self) { at(self).object(); },
+        .row = [](void *self) noexcept { guard(self, [](Builder &builder) { builder.object(); }); },
         .field =
-            [](void *self, uintptr_t index) {
-              Builder &builder = at(self);
-              Frame &top = builder.frames_.back();
-              top.key = index;
-              top.proto = builder.protos_[index];
+            [](void *self, uintptr_t index) noexcept {
+              guard(self, [index](Builder &builder) {
+                Frame &top = builder.frames_.back();
+                top.key = index;
+                top.proto = builder.protos_.at(index);
+              });
             },
         .key =
-            [](void *self, const uint8_t *name, uintptr_t len) {
-              Builder &builder = at(self);
-              Frame &top = builder.frames_.back();
-              top.owned.emplace(jsi::PropNameID::forUtf8(builder.runtime_, name, len));
-              top.key = OWNED;
-              top.proto = len == std::strlen(PROTO) && std::memcmp(name, PROTO, len) == 0;
+            [](void *self, const uint8_t *name, uintptr_t len) noexcept {
+              guard(self, [name, len](Builder &builder) {
+                Frame &top = builder.frames_.back();
+                top.owned.emplace(jsi::PropNameID::forUtf8(builder.runtime_, name, len));
+                top.key = OWNED;
+                top.proto = len == std::strlen(PROTO) && std::memcmp(name, PROTO, len) == 0;
+              });
             },
-        .null = [](void *self) { at(self).place(jsi::Value::null()); },
-        .boolean = [](void *self, bool value) { at(self).place(jsi::Value(value)); },
-        .number = [](void *self, double value) { at(self).place(jsi::Value(value)); },
+        .null =
+            [](void *self) noexcept {
+              guard(self, [](Builder &builder) { builder.place(jsi::Value::null()); });
+            },
+        .boolean =
+            [](void *self, bool value) noexcept {
+              guard(self, [value](Builder &builder) { builder.place(jsi::Value(value)); });
+            },
+        .number =
+            [](void *self, double value) noexcept {
+              guard(self, [value](Builder &builder) { builder.place(jsi::Value(value)); });
+            },
         .bigint =
-            [](void *self, int64_t value) {
-              Builder &builder = at(self);
-              builder.place(
-                  jsi::Value(builder.runtime_, jsi::BigInt::fromInt64(builder.runtime_, value)));
+            [](void *self, int64_t value) noexcept {
+              guard(self, [value](Builder &builder) {
+                builder.place(
+                    jsi::Value(builder.runtime_, jsi::BigInt::fromInt64(builder.runtime_, value)));
+              });
             },
         .string =
-            [](void *self, const uint8_t *text, uintptr_t len) {
-              Builder &builder = at(self);
-              builder.place(jsi::String::createFromUtf8(builder.runtime_, text, len));
+            [](void *self, const uint8_t *text, uintptr_t len) noexcept {
+              guard(self, [text, len](Builder &builder) {
+                builder.place(jsi::String::createFromUtf8(builder.runtime_, text, len));
+              });
             },
         .bytes =
-            [](void *self, const uint8_t *data, uintptr_t len) {
-              Builder &builder = at(self);
-              builder.place(jsi::ArrayBuffer(builder.runtime_, std::make_shared<Bytes>(data, len)));
+            [](void *self, const uint8_t *data, uintptr_t len) noexcept {
+              guard(self, [data, len](Builder &builder) {
+                builder.place(
+                    jsi::ArrayBuffer(builder.runtime_, std::make_shared<Bytes>(data, len)));
+              });
             },
         .commit_ts =
-            [](void *self) {
-              Builder &builder = at(self);
-              builder.place(jsi::Value(builder.runtime_, builder.commitTs_));
+            [](void *self) noexcept {
+              guard(self, [](Builder &builder) {
+                builder.place(jsi::Value(builder.runtime_, builder.commitTs_));
+              });
             },
-        .array = [](void *self, uintptr_t items) { at(self).array(items); },
-        .object = [](void *self, uintptr_t) { at(self).object(); },
+        .array =
+            [](void *self, uintptr_t items) noexcept {
+              guard(self, [items](Builder &builder) { builder.array(items); });
+            },
+        .object =
+            [](void *self, uintptr_t) noexcept {
+              guard(self, [](Builder &builder) { builder.object(); });
+            },
         .close =
             [](void *self, uint32_t depth, double bytes, bool binary, double size,
-               const double *records) { at(self).close(depth, bytes, binary, size, records); },
+               const double *records) noexcept {
+              guard(self, [=](Builder &builder) {
+                builder.close(depth, bytes, binary, size, records);
+              });
+            },
         .end =
-            [](void *self, uint32_t depth, double bytes, bool binary, double size) {
-              Builder &builder = at(self);
-              Frame frame = std::move(builder.frames_.back());
-              builder.frames_.pop_back();
-              builder.docs_.push_back(jsi::Value(builder.runtime_, std::move(*frame.object)));
-              builder.marks_.push_back(depth);
-              builder.marks_.push_back(bytes);
-              builder.marks_.push_back(binary ? 1 : 0);
-              builder.marks_.push_back(size);
+            [](void *self, uint32_t depth, double bytes, bool binary, double size) noexcept {
+              guard(self, [=](Builder &builder) {
+                Frame frame = std::move(builder.frames_.back());
+                builder.frames_.pop_back();
+                builder.docs_.push_back(jsi::Value(builder.runtime_, std::move(*frame.object)));
+                builder.marks_.push_back(depth);
+                builder.marks_.push_back(bytes);
+                builder.marks_.push_back(binary ? 1 : 0);
+                builder.marks_.push_back(size);
+              });
             },
     };
+  }
+
+  /// Rethrows what a callback raised, which cannot unwind through the library that called it.
+  void rethrow() const {
+    if (failure_) std::rethrow_exception(failure_);
   }
 
   /// `[docs, marks, nested, nestedMarks]`: the documents and each one's mark as four numbers,
@@ -154,7 +191,16 @@ class Builder {
     std::optional<jsi::PropNameID> owned;
   };
 
-  static Builder &at(void *self) { return *static_cast<Builder *>(self); }
+  template <typename Step>
+  static void guard(void *self, Step step) noexcept {
+    Builder &builder = *static_cast<Builder *>(self);
+    if (builder.failure_) return;
+    try {
+      step(builder);
+    } catch (...) {
+      builder.failure_ = std::current_exception();
+    }
+  }
 
   void name(const char *text, size_t len) {
     names_.push_back(
@@ -224,14 +270,8 @@ class Builder {
   std::vector<double> marks_;
   std::vector<jsi::Value> nested_;
   std::vector<double> nestedMarks_;
+  std::exception_ptr failure_;
 };
-
-/// The walk's refusal, as the error JavaScript raises its typed error from.
-[[noreturn]] void refuse(jsi::Runtime &runtime, CemBuffer error) {
-  std::string message(reinterpret_cast<const char *>(error.ptr), error.len);
-  cem_buffer_free(error);
-  throw jsi::JSError(runtime, message);
-}
 
 }  // namespace
 
@@ -243,12 +283,11 @@ jsi::Object docs(jsi::Runtime &runtime, const std::string &names, const jsi::Obj
   jsi::Value placeholder(runtime, commitTs);
   Builder builder(runtime, names, placeholder);
   CemRowSink sink = builder.sink();
-  CemBuffer error{nullptr, 0, 0};
-  if (!cem_rows_walk(reinterpret_cast<const uint8_t *>(names.data()), names.size(), bytes, length,
-                     &sink, &error)) {
-    refuse(runtime, error);
-  }
-  cem_buffer_free(error);
+  Buffer error;
+  bool walked = cem_rows_walk(reinterpret_cast<const uint8_t *>(names.data()), names.size(), bytes,
+                              length, &sink, error.out());
+  builder.rethrow();
+  if (!walked) throw jsi::JSError(runtime, error.text());
   return builder.finish().asObject(runtime);
 }
 

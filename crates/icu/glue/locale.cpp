@@ -19,7 +19,6 @@
 #include "unicode/measunit.h"
 #include "unicode/timezone.h"
 #include "unicode/ucurr.h"
-#include "unicode/coll.h"
 #include "unicode/localebuilder.h"
 #include "unicode/locid.h"
 #include "unicode/numsys.h"
@@ -40,6 +39,8 @@ const std::pair<const char *, Service> SERVICES[] = {
     {"collator", COLLATOR}, {"number", NUMBER}, {"date", DATE},
     {"plural", PLURAL},     {"list", LIST},     {"segmenter", SEGMENTER},
 };
+
+using Enumeration = std::unique_ptr<UEnumeration, decltype(&uenum_close)>;
 
 std::string tag(const icu::Locale &locale) {
     UErrorCode status = U_ZERO_ERROR;
@@ -107,15 +108,15 @@ std::vector<std::string> listed(Service service) {
         }
         return out;
     }
-    UEnumeration *locales = uloc_openAvailableByType(ULOC_AVAILABLE_WITH_LEGACY_ALIASES, &status);
+    Enumeration locales(uloc_openAvailableByType(ULOC_AVAILABLE_WITH_LEGACY_ALIASES, &status),
+                        uenum_close);
     const char *locale = nullptr;
-    while (U_SUCCESS(status) && (locale = uenum_next(locales, nullptr, &status)) != nullptr) {
+    while (U_SUCCESS(status) && (locale = uenum_next(locales.get(), nullptr, &status)) != nullptr) {
         std::string name(locale);
         std::replace(name.begin(), name.end(), '_', '-');
         if (name == "en-US-POSIX") name = "en-US-u-va-posix";
         out.push_back(name);
     }
-    uenum_close(locales);
     return out;
 }
 
@@ -217,8 +218,10 @@ int32_t icu_available(const char *name, const char *candidate) {
     if (!found) return 0;
     Service service = *found;
     std::string wanted(candidate);
-    for (const std::string &name : listed(service)) {
-        if ((name == wanted || shortened(name) == wanted) && kept(service, name)) return 1;
+    for (const std::string &listedName : listed(service)) {
+        if ((listedName == wanted || shortened(listedName) == wanted) && kept(service, listedName)) {
+            return 1;
+        }
     }
     return 0;
 }
@@ -372,12 +375,12 @@ UErrorCode icu_values(int32_t kind, IcuBytes *answer) {
             break;
         }
         case 2: {
-            UEnumeration *found = ucurr_openISOCurrencies(UCURR_COMMON | UCURR_NON_DEPRECATED, &status);
+            Enumeration found(ucurr_openISOCurrencies(UCURR_COMMON | UCURR_NON_DEPRECATED, &status),
+                              uenum_close);
             const char *code = nullptr;
-            while (U_SUCCESS(status) && (code = uenum_next(found, nullptr, &status)) != nullptr) {
+            while (U_SUCCESS(status) && (code = uenum_next(found.get(), nullptr, &status)) != nullptr) {
                 if (strcmp(code, "VEF") != 0 && named(code)) values.push_back(code);
             }
-            uenum_close(found);
             for (const char *code : {"SVC", "XDR", "XSU", "ZWL"}) {
                 if (named(code)) values.push_back(code);
             }

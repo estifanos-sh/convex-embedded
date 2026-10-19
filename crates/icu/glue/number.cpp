@@ -114,6 +114,7 @@ icu::MeasureUnit sanctioned(const std::string &unit) {
     UErrorCode status = U_ZERO_ERROR;
     int32_t total = icu::MeasureUnit::getAvailable(nullptr, 0, status);
     status = U_ZERO_ERROR;
+    if (total <= 0) return icu::MeasureUnit();
     std::vector<icu::MeasureUnit> units(total);
     total = icu::MeasureUnit::getAvailable(units.data(), total, status);
     for (int32_t at = 0; U_SUCCESS(status) && at < total; at++) {
@@ -347,7 +348,8 @@ UErrorCode icu_number_open(const char *locale, size_t locale_length, const char 
     out.text(nu);
     status = out.release(answer);
     if (U_FAILURE(status)) return status;
-    *handle = new Number{settings.locale(resolved), tag, style == "unit", nullptr};
+    *handle = std::make_unique<Number>(Number{settings.locale(resolved), tag, style == "unit", nullptr})
+                  .release();
     return U_ZERO_ERROR;
 }
 
@@ -428,7 +430,9 @@ UErrorCode icu_plural_open(const char *locale, size_t locale_length, uint8_t ord
     if (U_FAILURE(status)) return status;
     status = out.release(answer);
     if (U_FAILURE(status)) return status;
-    *handle = new Plural{settings.locale(resolved), std::move(rules), tag, nullptr};
+    *handle = std::make_unique<Plural>(
+                  Plural{settings.locale(resolved), std::move(rules), tag, nullptr})
+                  .release();
     return U_ZERO_ERROR;
 }
 
