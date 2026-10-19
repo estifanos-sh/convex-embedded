@@ -1,5 +1,5 @@
-import { Builtins } from "../intl/builtins";
 import { Options } from "../intl/options";
+import { Brand } from "./brand";
 import { Core, Made } from "./core";
 import type { TemporalRecord } from "./natives";
 
@@ -23,6 +23,12 @@ export class Duration {
   readonly #core: Core;
   readonly #value: object;
 
+  static readonly brand = new Brand<Duration>("Duration", undefined, (value) =>
+    typeof value === "object" && value !== null && #value in value
+      ? { self: value, core: value.#core, value: value.#value }
+      : undefined,
+  );
+
   constructor(context: Core | Made, ...fields: unknown[]) {
     if (context instanceof Made) {
       this.#core = context.core;
@@ -42,25 +48,8 @@ export class Duration {
     this.#value = context.natives.temporalMake("Duration", record);
   }
 
-  /** The value of a `Temporal.Duration`. */
-  static value(value: unknown): object | undefined {
-    return typeof value === "object" && value !== null && #value in value
-      ? value.#value
-      : undefined;
-  }
-
   static made(core: Core, value: object): Duration {
     return new Duration(new Made(core, value));
-  }
-
-  static receive(value: unknown, method: string): Duration {
-    if (typeof value === "object" && value !== null && #value in value) return value;
-    throw Builtins.incompatible(`${NAME}.prototype.${method}`, value);
-  }
-
-  static read(self: unknown, check: string, name: string): unknown {
-    const duration = Duration.receive(self, check);
-    return duration.#core.natives.temporalGet(duration.#value, name);
   }
 
   static from(core: Core, item: unknown): Duration {
@@ -90,7 +79,7 @@ export class Duration {
   }
 
   with(fields: unknown): Duration {
-    const self = Duration.receive(this, "with");
+    const self = Duration.brand.receive(this, "with");
     const record = Core.durationFields(fields);
     for (const name of FIELDS) {
       if (record[name] === undefined)
@@ -100,27 +89,27 @@ export class Duration {
   }
 
   negated(): Duration {
-    const self = Duration.receive(this, "negated");
+    const self = Duration.brand.receive(this, "negated");
     return Duration.made(self.#core, self.#call("negated"));
   }
 
   abs(): Duration {
-    const self = Duration.receive(this, "abs");
+    const self = Duration.brand.receive(this, "abs");
     return Duration.made(self.#core, self.#call("abs"));
   }
 
   add(other: unknown): Duration {
-    const self = Duration.receive(this, "add");
+    const self = Duration.brand.receive(this, "add");
     return Duration.made(self.#core, self.#call("add", self.#core.duration(other)));
   }
 
   subtract(other: unknown): Duration {
-    const self = Duration.receive(this, "subtract");
+    const self = Duration.brand.receive(this, "subtract");
     return Duration.made(self.#core, self.#call("subtract", self.#core.duration(other)));
   }
 
   round(roundTo: unknown): Duration {
-    const self = Duration.receive(this, "round");
+    const self = Duration.brand.receive(this, "round");
     const options = Core.roundTo(
       roundTo,
       `${NAME}.prototype.round`,
@@ -140,7 +129,7 @@ export class Duration {
   }
 
   total(totalOf: unknown): unknown {
-    const self = Duration.receive(this, "total");
+    const self = Duration.brand.receive(this, "total");
     const options = Core.roundTo(
       totalOf,
       `${NAME}.prototype.total`,
@@ -155,7 +144,7 @@ export class Duration {
   }
 
   toLocaleString(locales?: unknown, options?: unknown): unknown {
-    const self = Duration.receive(this, "toLocaleString");
+    const self = Duration.brand.receive(this, "toLocaleString");
     return self.#core.localized(
       self,
       locales,
@@ -166,7 +155,7 @@ export class Duration {
   }
 
   toString(options?: unknown): unknown {
-    const self = Duration.receive(this, "toString");
+    const self = Duration.brand.receive(this, "toString");
     const read = Options.object(options, `${NAME}.prototype.toString`);
     return self.#core.natives.temporalCall(
       "toString",
@@ -178,7 +167,7 @@ export class Duration {
   }
 
   toJSON(): unknown {
-    const self = Duration.receive(this, "toJSON");
+    const self = Duration.brand.receive(this, "toJSON");
     return self.#core.natives.temporalCall("toString", self.#value, undefined, undefined, {});
   }
 

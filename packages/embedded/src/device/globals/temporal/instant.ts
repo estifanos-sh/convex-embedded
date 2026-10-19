@@ -1,7 +1,6 @@
-import { Builtins } from "../intl/builtins";
 import { Options } from "../intl/options";
+import { Brand } from "./brand";
 import { Core, Made } from "./core";
-import type { TemporalSlots } from "./fields";
 import { Duration } from "./duration";
 import type { TemporalRecord } from "./natives";
 import { ZonedDateTime } from "./zoned-date-time";
@@ -15,6 +14,12 @@ const LIMIT = 8_640_000_000_000_000_000_000n;
 export class Instant {
   readonly #core: Core;
   readonly #value: object;
+
+  static readonly brand = new Brand<Instant>("Instant", "Instant", (value) =>
+    typeof value === "object" && value !== null && #value in value
+      ? { self: value, core: value.#core, value: value.#value }
+      : undefined,
+  );
 
   constructor(context: Core | Made, epochNanoseconds?: unknown) {
     if (context instanceof Made) {
@@ -58,32 +63,12 @@ export class Instant {
     return core.natives.temporalMake("Instant", { ns: Instant.checked(ns).toString() });
   }
 
-  /** The value of a `Temporal.Instant`. */
-  static value(value: unknown): object | undefined {
-    return typeof value === "object" && value !== null && #value in value
-      ? value.#value
-      : undefined;
-  }
-
-  /** The ISO fields of a `Temporal.Instant`, for `Intl.DateTimeFormat`. */
-  static slots(value: unknown): TemporalSlots | undefined {
-    return typeof value === "object" && value !== null && #value in value
-      ? value.#core.slots("Instant", value.#value)
-      : undefined;
-  }
-
   static made(core: Core, value: object): Instant {
     return new Instant(new Made(core, value));
   }
 
-  static receive(value: unknown, method: string): Instant {
-    if (typeof value === "object" && value !== null && #value in value) return value;
-    throw Builtins.incompatible(`${NAME}.prototype.${method}`, value);
-  }
-
   static read(self: unknown, check: string, name: string): unknown {
-    const instant = Instant.receive(self, check);
-    const value = instant.#core.natives.temporalGet(instant.#value, name);
+    const value = Instant.brand.read(self, check, name);
     return name === "epochNanoseconds" ? BigInt(Core.text(value)) : value;
   }
 
@@ -116,21 +101,21 @@ export class Instant {
   }
 
   add(duration: unknown): Instant {
-    const self = Instant.receive(this, "add");
+    const self = Instant.brand.receive(this, "add");
     return Instant.made(self.#core, self.#call("add", self.#core.duration(duration)));
   }
 
   subtract(duration: unknown): Instant {
-    const self = Instant.receive(this, "subtract");
+    const self = Instant.brand.receive(this, "subtract");
     return Instant.made(self.#core, self.#call("subtract", self.#core.duration(duration)));
   }
 
   until(other: unknown, options?: unknown): Duration {
-    return Instant.receive(this, "until").#difference("until", other, options);
+    return Instant.brand.receive(this, "until").#difference("until", other, options);
   }
 
   since(other: unknown, options?: unknown): Duration {
-    return Instant.receive(this, "since").#difference("since", other, options);
+    return Instant.brand.receive(this, "since").#difference("since", other, options);
   }
 
   #difference(op: string, other: unknown, options: unknown): Duration {
@@ -140,7 +125,7 @@ export class Instant {
   }
 
   round(roundTo: unknown): Instant {
-    const self = Instant.receive(this, "round");
+    const self = Instant.brand.receive(this, "round");
     const method = `${NAME}.prototype.round`;
     if (roundTo === undefined) throw Core.type("Must specify a roundTo parameter.");
     const options =
@@ -158,13 +143,13 @@ export class Instant {
   }
 
   equals(other: unknown): unknown {
-    const self = Instant.receive(this, "equals");
+    const self = Instant.brand.receive(this, "equals");
     const target = self.#core.instant(other);
     return self.#core.natives.temporalCall("equals", self.#value, target, undefined, {});
   }
 
   toLocaleString(locales?: unknown, options?: unknown): unknown {
-    const self = Instant.receive(this, "toLocaleString");
+    const self = Instant.brand.receive(this, "toLocaleString");
     return self.#core.localized(
       self,
       locales,
@@ -175,7 +160,7 @@ export class Instant {
   }
 
   toString(options?: unknown): unknown {
-    const self = Instant.receive(this, "toString");
+    const self = Instant.brand.receive(this, "toString");
     const read = Options.object(options, `${NAME}.prototype.toString`);
     const record: TemporalRecord = {};
     const digits = Core.digits(read);
@@ -191,7 +176,7 @@ export class Instant {
   }
 
   toJSON(): unknown {
-    const self = Instant.receive(this, "toJSON");
+    const self = Instant.brand.receive(this, "toJSON");
     return self.#core.natives.temporalCall("toString", self.#value, undefined, undefined, {});
   }
 
@@ -202,7 +187,7 @@ export class Instant {
   }
 
   toZonedDateTimeISO(timeZone: unknown): ZonedDateTime {
-    const self = Instant.receive(this, "toZonedDateTimeISO");
+    const self = Instant.brand.receive(this, "toZonedDateTimeISO");
     const zone = self.#core.timeZone(timeZone);
     return ZonedDateTime.made(
       self.#core,

@@ -1,3 +1,5 @@
+import { opString, typeName } from "../text/serde";
+
 /**
  * How Convex's Web Crypto ops read their arguments: through serde_v8 (`serde_v8/de.rs` 0.311), with
  * its words for a value of the wrong type (`serde_v8/error.rs`), V8's `Value::type_repr` names,
@@ -10,86 +12,13 @@ export class Serde {
     throw new Error(message);
   }
 
-  /** The name V8's `Value::type_repr` gives `value`. */
-  static kind(this: void, value: unknown): string {
-    if (value === null) return "null";
-    switch (typeof value) {
-      case "undefined":
-        return "undefined";
-      case "number":
-        return "Number";
-      case "boolean":
-        return "Boolean";
-      case "bigint":
-        return "bigint";
-      case "symbol":
-        return "symbol";
-      case "string":
-        return "string";
-      case "function":
-        return Serde.callable(value);
-      default:
-        return Serde.thing(value);
-    }
-  }
-
-  private static callable(value: object): string {
-    const prototype = Object.getPrototypeOf(value);
-    if (
-      prototype === Object.getPrototypeOf(function* generator() {}) ||
-      prototype === Object.getPrototypeOf(async function* generator() {})
-    ) {
-      return "Generator function";
-    }
-    if (prototype === Object.getPrototypeOf(async () => {})) return "Async function";
-    return "function";
-  }
-
-  private static thing(value: object): string {
-    if (typeof SharedArrayBuffer === "function" && value instanceof SharedArrayBuffer) {
-      return "SharedArrayBuffer";
-    }
-    if (value instanceof DataView) return "DataView";
-    for (const type of [
-      BigUint64Array,
-      BigInt64Array,
-      Float64Array,
-      Float32Array,
-      Int32Array,
-      Uint32Array,
-      Int16Array,
-      Uint16Array,
-      Int8Array,
-      Uint8ClampedArray,
-      Uint8Array,
-    ]) {
-      if (value instanceof type) return type.name;
-    }
-    if (ArrayBuffer.isView(value)) return "TypedArray";
-    if (value instanceof ArrayBuffer) return "ArrayBuffer";
-    if (value instanceof WeakSet) return "WeakSet";
-    if (value instanceof WeakMap) return "WeakMap";
-    const tag = Object.prototype.toString.call(value);
-    if (tag === "[object Set Iterator]") return "Set Iterator";
-    if (tag === "[object Map Iterator]") return "Map Iterator";
-    if (value instanceof Set) return "Set";
-    if (value instanceof Map) return "Map";
-    if (value instanceof Promise) return "Promise";
-    if (value instanceof RegExp) return "RegExp";
-    if (value instanceof Date) return "Date";
-    if (Array.isArray(value)) return "array";
-    return "unknown";
-  }
-
   static expected(type: string, value: unknown): never {
-    return Serde.fail(`serde_v8 error: invalid type; expected: ${type}, got: ${Serde.kind(value)}`);
+    return Serde.fail(`serde_v8 error: invalid type; expected: ${type}, got: ${typeName(value)}`);
   }
 
   /** A string, or a `String` object's text. */
   static text(this: void, value: unknown): string {
-    if (typeof value === "string") return value;
-    if (value instanceof String) return value.toString();
-    return Serde.expected("string", value);
+    return opString(value);
   }
 
   /** An unsigned integer of `bits`: a number saturates, a bigint wraps, as Rust's `as` casts. */

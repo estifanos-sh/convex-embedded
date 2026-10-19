@@ -70,7 +70,7 @@ export class Temporals {
       PlainDate.prototype,
       "Temporal.PlainDate",
       [...named(["era", "eraYear", "calendarId", "year", "month", "monthCode"]), ...DAY, ...SIZES],
-      (self, check, name) => PlainDate.read(self, check, name),
+      (self, check, name) => PlainDate.brand.read(self, check, name),
       [
         ["toPlainYearMonth", 0],
         ["toPlainMonthDay", 0],
@@ -100,7 +100,7 @@ export class Temporals {
       PlainTime.prototype,
       "Temporal.PlainTime",
       TIME,
-      (self, check, name) => PlainTime.read(self, check, name),
+      (self, check, name) => PlainTime.brand.read(self, check, name),
       [
         ["add", 1],
         ["subtract", 1],
@@ -131,7 +131,7 @@ export class Temporals {
         ...DAY.slice(1),
         ...SIZES,
       ],
-      (self, check, name) => PlainDateTime.read(self, check, name),
+      (self, check, name) => PlainDateTime.brand.read(self, check, name),
       [
         ["with", 1],
         ["withCalendar", 1],
@@ -221,7 +221,7 @@ export class Temporals {
         "sign",
         "blank",
       ]),
-      (self, check, name) => Duration.read(self, check, name),
+      (self, check, name) => Duration.brand.read(self, check, name),
       [
         ["with", 1],
         ["negated", 0],
@@ -286,7 +286,7 @@ export class Temporals {
         "monthsInYear",
         "inLeapYear",
       ]),
-      (self, check, name) => PlainYearMonth.read(self, check, name),
+      (self, check, name) => PlainYearMonth.brand.read(self, check, name),
       [
         ["with", 1],
         ["add", 1],
@@ -311,7 +311,7 @@ export class Temporals {
       PlainMonthDay.prototype,
       "Temporal.PlainMonthDay",
       named(["calendarId", "monthCode", "day"]),
-      (self, check, name) => PlainMonthDay.read(self, check, name),
+      (self, check, name) => PlainMonthDay.brand.read(self, check, name),
       [
         ["with", 1],
         ["equals", 1],

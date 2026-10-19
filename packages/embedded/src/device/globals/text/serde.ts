@@ -37,7 +37,7 @@ const branded = (method: unknown, value: unknown): boolean => {
   }
 };
 
-const typeName = (value: unknown): string => {
+export const typeName = (value: unknown): string => {
   if (value === null) return "null";
   switch (typeof value) {
     case "undefined":
@@ -74,6 +74,8 @@ const typeName = (value: unknown): string => {
   if (has(Set.prototype)) return "Set";
   if (has(Map.prototype)) return "Map";
   const tag = Object.prototype.toString.call(value);
+  if (tag === "[object Set Iterator]") return "Set Iterator";
+  if (tag === "[object Map Iterator]") return "Map Iterator";
   if (tag === "[object Promise]") return "Promise";
   if (tag === "[object GeneratorFunction]" || tag === "[object AsyncGeneratorFunction]") {
     return "Generator function";

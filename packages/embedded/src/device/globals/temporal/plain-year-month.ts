@@ -1,7 +1,6 @@
-import { Builtins } from "../intl/builtins";
 import { Options } from "../intl/options";
+import { Brand } from "./brand";
 import { Core, Made } from "./core";
-import type { TemporalSlots } from "./fields";
 import { Duration } from "./duration";
 import type { TemporalRecord } from "./natives";
 import { PlainDate } from "./plain-date";
@@ -12,6 +11,12 @@ const NAME = "Temporal.PlainYearMonth";
 export class PlainYearMonth {
   readonly #core: Core;
   readonly #value: object;
+
+  static readonly brand = new Brand<PlainYearMonth>("PlainYearMonth", "PlainYearMonth", (value) =>
+    typeof value === "object" && value !== null && #value in value
+      ? { self: value, core: value.#core, value: value.#value }
+      : undefined,
+  );
 
   constructor(
     context: Core | Made,
@@ -39,32 +44,8 @@ export class PlainYearMonth {
     });
   }
 
-  /** The value of a `Temporal.PlainYearMonth`. */
-  static value(value: unknown): object | undefined {
-    return typeof value === "object" && value !== null && #value in value
-      ? value.#value
-      : undefined;
-  }
-
-  /** The ISO fields of a `Temporal.PlainYearMonth`, for `Intl.DateTimeFormat`. */
-  static slots(value: unknown): TemporalSlots | undefined {
-    return typeof value === "object" && value !== null && #value in value
-      ? value.#core.slots("PlainYearMonth", value.#value)
-      : undefined;
-  }
-
   static made(core: Core, value: object): PlainYearMonth {
     return new PlainYearMonth(new Made(core, value));
-  }
-
-  static receive(value: unknown, method: string): PlainYearMonth {
-    if (typeof value === "object" && value !== null && #value in value) return value;
-    throw Builtins.incompatible(`${NAME}.prototype.${method}`, value);
-  }
-
-  static read(self: unknown, check: string, name: string): unknown {
-    const month = PlainYearMonth.receive(self, check);
-    return month.#core.natives.temporalGet(month.#value, name);
   }
 
   static from(core: Core, item: unknown, options: unknown): PlainYearMonth {
@@ -85,7 +66,7 @@ export class PlainYearMonth {
   }
 
   with(fields: unknown, options?: unknown): PlainYearMonth {
-    const self = PlainYearMonth.receive(this, "with");
+    const self = PlainYearMonth.brand.receive(this, "with");
     const partial = Core.partial(fields);
     if (partial === undefined)
       throw Core.type("Argument to with() must contain some date/time fields.");
@@ -96,11 +77,11 @@ export class PlainYearMonth {
   }
 
   add(duration: unknown, options?: unknown): PlainYearMonth {
-    return PlainYearMonth.receive(this, "add").#add("add", duration, options);
+    return PlainYearMonth.brand.receive(this, "add").#add("add", duration, options);
   }
 
   subtract(duration: unknown, options?: unknown): PlainYearMonth {
-    return PlainYearMonth.receive(this, "subtract").#add("subtract", duration, options);
+    return PlainYearMonth.brand.receive(this, "subtract").#add("subtract", duration, options);
   }
 
   #add(op: string, duration: unknown, options: unknown): PlainYearMonth {
@@ -110,11 +91,11 @@ export class PlainYearMonth {
   }
 
   until(other: unknown, options?: unknown): Duration {
-    return PlainYearMonth.receive(this, "until").#difference("until", other, options);
+    return PlainYearMonth.brand.receive(this, "until").#difference("until", other, options);
   }
 
   since(other: unknown, options?: unknown): Duration {
-    return PlainYearMonth.receive(this, "since").#difference("since", other, options);
+    return PlainYearMonth.brand.receive(this, "since").#difference("since", other, options);
   }
 
   #difference(op: string, other: unknown, options: unknown): Duration {
@@ -129,13 +110,13 @@ export class PlainYearMonth {
   }
 
   equals(other: unknown): unknown {
-    const self = PlainYearMonth.receive(this, "equals");
+    const self = PlainYearMonth.brand.receive(this, "equals");
     const target = self.#core.yearMonth(other, undefined, `${NAME}.prototype.equals`);
     return self.#core.natives.temporalCall("equals", self.#value, target, undefined, {});
   }
 
   toLocaleString(locales?: unknown, options?: unknown): unknown {
-    const self = PlainYearMonth.receive(this, "toLocaleString");
+    const self = PlainYearMonth.brand.receive(this, "toLocaleString");
     return self.#core.localized(
       self,
       locales,
@@ -146,7 +127,7 @@ export class PlainYearMonth {
   }
 
   toString(options?: unknown): unknown {
-    const self = PlainYearMonth.receive(this, "toString");
+    const self = PlainYearMonth.brand.receive(this, "toString");
     const read = Options.object(options, `${NAME}.prototype.toString`);
     const calendarName = Core.calendarName(read);
     return self.#core.natives.temporalCall("toString", self.#value, undefined, undefined, {
@@ -155,7 +136,7 @@ export class PlainYearMonth {
   }
 
   toJSON(): unknown {
-    const self = PlainYearMonth.receive(this, "toJSON");
+    const self = PlainYearMonth.brand.receive(this, "toJSON");
     return self.#core.natives.temporalCall("toString", self.#value, undefined, undefined, {});
   }
 
@@ -166,7 +147,7 @@ export class PlainYearMonth {
   }
 
   toPlainDate(item: unknown): PlainDate {
-    const self = PlainYearMonth.receive(this, "toPlainDate");
+    const self = PlainYearMonth.brand.receive(this, "toPlainDate");
     const object = Core.receiver(item);
     if (object === undefined) throw Core.type("year argument must be an object.");
     const calendar = self.#core.calendarId(self.#value);

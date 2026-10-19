@@ -42,13 +42,13 @@ export class TemporalFields {
   /** `value`'s fields when it is a Temporal value `Intl.DateTimeFormat` formats. */
   static decode(value: unknown): TemporalSlots | undefined {
     return (
-      Instant.slots(value) ??
-      ZonedDateTime.slots(value) ??
-      PlainDate.slots(value) ??
-      PlainTime.slots(value) ??
-      PlainDateTime.slots(value) ??
-      PlainYearMonth.slots(value) ??
-      PlainMonthDay.slots(value)
+      Instant.brand.slots(value) ??
+      ZonedDateTime.brand.slots(value) ??
+      PlainDate.brand.slots(value) ??
+      PlainTime.brand.slots(value) ??
+      PlainDateTime.brand.slots(value) ??
+      PlainYearMonth.brand.slots(value) ??
+      PlainMonthDay.brand.slots(value)
     );
   }
 }

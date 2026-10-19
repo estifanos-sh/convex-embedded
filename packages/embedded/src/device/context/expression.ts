@@ -17,77 +17,32 @@ export class Expression {
   }
 }
 
-/** The `q` a `.filter(q => ...)` predicate receives. */
+/** The `q` a `.filter(q => ...)` predicate receives; `encode` serializes one operand. */
 export class FilterBuilder {
-  eq(left: unknown, right: unknown): Expression {
-    return binary("$eq", left, right);
-  }
+  constructor(private readonly encode: (operand: unknown) => unknown = Expression.serialize) {}
 
-  neq(left: unknown, right: unknown): Expression {
-    return binary("$neq", left, right);
-  }
+  eq = (left: unknown, right: unknown): Expression => this.binary("$eq", left, right);
+  neq = (left: unknown, right: unknown): Expression => this.binary("$neq", left, right);
+  lt = (left: unknown, right: unknown): Expression => this.binary("$lt", left, right);
+  lte = (left: unknown, right: unknown): Expression => this.binary("$lte", left, right);
+  gt = (left: unknown, right: unknown): Expression => this.binary("$gt", left, right);
+  gte = (left: unknown, right: unknown): Expression => this.binary("$gte", left, right);
+  add = (left: unknown, right: unknown): Expression => this.binary("$add", left, right);
+  sub = (left: unknown, right: unknown): Expression => this.binary("$sub", left, right);
+  mul = (left: unknown, right: unknown): Expression => this.binary("$mul", left, right);
+  div = (left: unknown, right: unknown): Expression => this.binary("$div", left, right);
+  mod = (left: unknown, right: unknown): Expression => this.binary("$mod", left, right);
+  neg = (operand: unknown): Expression => new Expression({ $neg: this.encode(operand) });
+  and = (...operands: unknown[]): Expression =>
+    new Expression({ $and: operands.map((operand) => this.encode(operand)) });
+  or = (...operands: unknown[]): Expression =>
+    new Expression({ $or: operands.map((operand) => this.encode(operand)) });
+  not = (operand: unknown): Expression => new Expression({ $not: this.encode(operand) });
+  field = (fieldPath: string): Expression => new Expression({ $field: fieldPath });
 
-  lt(left: unknown, right: unknown): Expression {
-    return binary("$lt", left, right);
+  private binary(operator: string, left: unknown, right: unknown): Expression {
+    return new Expression({ [operator]: [this.encode(left), this.encode(right)] });
   }
-
-  lte(left: unknown, right: unknown): Expression {
-    return binary("$lte", left, right);
-  }
-
-  gt(left: unknown, right: unknown): Expression {
-    return binary("$gt", left, right);
-  }
-
-  gte(left: unknown, right: unknown): Expression {
-    return binary("$gte", left, right);
-  }
-
-  add(left: unknown, right: unknown): Expression {
-    return binary("$add", left, right);
-  }
-
-  sub(left: unknown, right: unknown): Expression {
-    return binary("$sub", left, right);
-  }
-
-  mul(left: unknown, right: unknown): Expression {
-    return binary("$mul", left, right);
-  }
-
-  div(left: unknown, right: unknown): Expression {
-    return binary("$div", left, right);
-  }
-
-  mod(left: unknown, right: unknown): Expression {
-    return binary("$mod", left, right);
-  }
-
-  neg(operand: unknown): Expression {
-    return new Expression({ $neg: Expression.serialize(operand) });
-  }
-
-  and(...operands: unknown[]): Expression {
-    return new Expression({ $and: operands.map(Expression.serialize) });
-  }
-
-  or(...operands: unknown[]): Expression {
-    return new Expression({ $or: operands.map(Expression.serialize) });
-  }
-
-  not(operand: unknown): Expression {
-    return new Expression({ $not: Expression.serialize(operand) });
-  }
-
-  field(fieldPath: string): Expression {
-    return new Expression({ $field: fieldPath });
-  }
-}
-
-function binary(operator: string, left: unknown, right: unknown): Expression {
-  return new Expression({
-    [operator]: [Expression.serialize(left), Expression.serialize(right)],
-  });
 }
 
 /** One bound of an index range: `{ type, fieldPath, value }`. */

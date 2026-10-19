@@ -1,7 +1,6 @@
-import { Builtins } from "../intl/builtins";
 import { Options } from "../intl/options";
+import { Brand } from "./brand";
 import { Core, Made } from "./core";
-import type { TemporalSlots } from "./fields";
 import { Duration } from "./duration";
 import { Instant } from "./instant";
 import type { TemporalRecord } from "./natives";
@@ -15,6 +14,12 @@ const NAME = "Temporal.ZonedDateTime";
 export class ZonedDateTime {
   readonly #core: Core;
   readonly #value: object;
+
+  static readonly brand = new Brand<ZonedDateTime>("ZonedDateTime", "ZonedDateTime", (value) =>
+    typeof value === "object" && value !== null && #value in value
+      ? { self: value, core: value.#core, value: value.#value }
+      : undefined,
+  );
 
   constructor(
     context: Core | Made,
@@ -39,32 +44,12 @@ export class ZonedDateTime {
     });
   }
 
-  /** The value of a `Temporal.ZonedDateTime`. */
-  static value(value: unknown): object | undefined {
-    return typeof value === "object" && value !== null && #value in value
-      ? value.#value
-      : undefined;
-  }
-
-  /** The ISO fields of a `Temporal.ZonedDateTime`, for `Intl.DateTimeFormat`. */
-  static slots(value: unknown): TemporalSlots | undefined {
-    return typeof value === "object" && value !== null && #value in value
-      ? value.#core.slots("ZonedDateTime", value.#value)
-      : undefined;
-  }
-
   static made(core: Core, value: object): ZonedDateTime {
     return new ZonedDateTime(new Made(core, value));
   }
 
-  static receive(value: unknown, method: string): ZonedDateTime {
-    if (typeof value === "object" && value !== null && #value in value) return value;
-    throw Builtins.incompatible(`${NAME}.prototype.${method}`, value);
-  }
-
   static read(self: unknown, check: string, name: string): unknown {
-    const zoned = ZonedDateTime.receive(self, check);
-    const value = zoned.#core.natives.temporalGet(zoned.#value, name);
+    const value = ZonedDateTime.brand.read(self, check, name);
     return name === "epochNanoseconds" ? BigInt(Core.text(value)) : value;
   }
 
@@ -86,7 +71,7 @@ export class ZonedDateTime {
   }
 
   with(fields: unknown, options?: unknown): ZonedDateTime {
-    const self = ZonedDateTime.receive(this, "with");
+    const self = ZonedDateTime.brand.receive(this, "with");
     const method = `${NAME}.prototype.with`;
     const partial = Core.partial(fields);
     if (partial === undefined)
@@ -105,13 +90,13 @@ export class ZonedDateTime {
   }
 
   withCalendar(calendar: unknown): ZonedDateTime {
-    const self = ZonedDateTime.receive(this, "withCalendar");
+    const self = ZonedDateTime.brand.receive(this, "withCalendar");
     const id = self.#core.calendar(calendar);
     return ZonedDateTime.made(self.#core, self.#call("withCalendar", undefined, { calendar: id }));
   }
 
   withPlainTime(time?: unknown): ZonedDateTime {
-    const self = ZonedDateTime.receive(this, "withPlainTime");
+    const self = ZonedDateTime.brand.receive(this, "withPlainTime");
     const held =
       time === undefined
         ? undefined
@@ -120,7 +105,7 @@ export class ZonedDateTime {
   }
 
   withTimeZone(timeZone: unknown): ZonedDateTime {
-    const self = ZonedDateTime.receive(this, "withTimeZone");
+    const self = ZonedDateTime.brand.receive(this, "withTimeZone");
     const zone = self.#core.timeZone(timeZone);
     return ZonedDateTime.made(
       self.#core,
@@ -129,11 +114,11 @@ export class ZonedDateTime {
   }
 
   add(duration: unknown, options?: unknown): ZonedDateTime {
-    return ZonedDateTime.receive(this, "add").#add("add", duration, options);
+    return ZonedDateTime.brand.receive(this, "add").#add("add", duration, options);
   }
 
   subtract(duration: unknown, options?: unknown): ZonedDateTime {
-    return ZonedDateTime.receive(this, "subtract").#add("subtract", duration, options);
+    return ZonedDateTime.brand.receive(this, "subtract").#add("subtract", duration, options);
   }
 
   #add(op: string, duration: unknown, options: unknown): ZonedDateTime {
@@ -143,11 +128,11 @@ export class ZonedDateTime {
   }
 
   until(other: unknown, options?: unknown): Duration {
-    return ZonedDateTime.receive(this, "until").#difference("until", other, options);
+    return ZonedDateTime.brand.receive(this, "until").#difference("until", other, options);
   }
 
   since(other: unknown, options?: unknown): Duration {
-    return ZonedDateTime.receive(this, "since").#difference("since", other, options);
+    return ZonedDateTime.brand.receive(this, "since").#difference("since", other, options);
   }
 
   #difference(op: string, other: unknown, options: unknown): Duration {
@@ -162,7 +147,7 @@ export class ZonedDateTime {
   }
 
   round(roundTo: unknown): ZonedDateTime {
-    const self = ZonedDateTime.receive(this, "round");
+    const self = ZonedDateTime.brand.receive(this, "round");
     const options = Core.roundTo(
       roundTo,
       "Temporal.PlainDateTime.prototype.round",
@@ -180,13 +165,13 @@ export class ZonedDateTime {
   }
 
   equals(other: unknown): unknown {
-    const self = ZonedDateTime.receive(this, "equals");
+    const self = ZonedDateTime.brand.receive(this, "equals");
     const target = self.#core.zonedDateTime(other, undefined, `${NAME}.prototype.equals`);
     return self.#core.natives.temporalCall("equals", self.#value, target, undefined, {});
   }
 
   toLocaleString(locales?: unknown, options?: unknown): unknown {
-    const self = ZonedDateTime.receive(this, "toLocaleString");
+    const self = ZonedDateTime.brand.receive(this, "toLocaleString");
     return self.#core.localized(
       self,
       locales,
@@ -197,7 +182,7 @@ export class ZonedDateTime {
   }
 
   toString(options?: unknown): unknown {
-    const self = ZonedDateTime.receive(this, "toString");
+    const self = ZonedDateTime.brand.receive(this, "toString");
     const read = Options.object(options, `${NAME}.prototype.toString`);
     const record: TemporalRecord = { calendarName: Core.calendarName(read) };
     const digits = Core.digits(read);
@@ -213,7 +198,7 @@ export class ZonedDateTime {
   }
 
   toJSON(): unknown {
-    const self = ZonedDateTime.receive(this, "toJSON");
+    const self = ZonedDateTime.brand.receive(this, "toJSON");
     return self.#core.natives.temporalCall("toString", self.#value, undefined, undefined, {});
   }
 
@@ -224,12 +209,12 @@ export class ZonedDateTime {
   }
 
   startOfDay(): ZonedDateTime {
-    const self = ZonedDateTime.receive(this, "startOfDay");
+    const self = ZonedDateTime.brand.receive(this, "startOfDay");
     return ZonedDateTime.made(self.#core, self.#call("startOfDay"));
   }
 
   getTimeZoneTransition(direction: unknown): ZonedDateTime | null {
-    const self = ZonedDateTime.receive(this, "getTimeZoneTransition");
+    const self = ZonedDateTime.brand.receive(this, "getTimeZoneTransition");
     const method = `${NAME}.prototype.getTimeZoneTransition`;
     if (direction === undefined) throw Core.type("Must specify a direction parameter.");
     let options: Options;
@@ -252,22 +237,22 @@ export class ZonedDateTime {
   }
 
   toInstant(): Instant {
-    const self = ZonedDateTime.receive(this, "toInstant");
+    const self = ZonedDateTime.brand.receive(this, "toInstant");
     return Instant.made(self.#core, self.#call("toInstant"));
   }
 
   toPlainDate(): PlainDate {
-    const self = ZonedDateTime.receive(this, "toPlainDate");
+    const self = ZonedDateTime.brand.receive(this, "toPlainDate");
     return PlainDate.made(self.#core, self.#call("toPlainDate"));
   }
 
   toPlainTime(): PlainTime {
-    const self = ZonedDateTime.receive(this, "toPlainTime");
+    const self = ZonedDateTime.brand.receive(this, "toPlainTime");
     return PlainTime.made(self.#core, self.#call("toPlainTime"));
   }
 
   toPlainDateTime(): PlainDateTime {
-    const self = ZonedDateTime.receive(this, "toPlainDateTime");
+    const self = ZonedDateTime.brand.receive(this, "toPlainDateTime");
     return PlainDateTime.made(self.#core, self.#call("toPlainDateTime"));
   }
 }

@@ -243,7 +243,7 @@ export class Core {
 
   /** V8's `ToTemporalTimeZoneIdentifier`: the identifier of a time zone or of a zoned value's. */
   timeZone(value: unknown): string {
-    const zoned = ZonedDateTime.value(value);
+    const zoned = ZonedDateTime.brand.value(value);
     if (zoned !== undefined) return Core.text(this.natives.temporalGet(zoned, "timeZoneId"));
     if (typeof value !== "string")
       throw Core.type("Time zone must be string or ZonedDateTime object.");
@@ -253,11 +253,11 @@ export class Core {
   /** The calendar of a Temporal value that has one. */
   calendarOf(value: unknown): string | undefined {
     const held =
-      PlainDate.value(value) ??
-      PlainDateTime.value(value) ??
-      PlainMonthDay.value(value) ??
-      PlainYearMonth.value(value) ??
-      ZonedDateTime.value(value);
+      PlainDate.brand.value(value) ??
+      PlainDateTime.brand.value(value) ??
+      PlainMonthDay.brand.value(value) ??
+      PlainYearMonth.brand.value(value) ??
+      ZonedDateTime.brand.value(value);
     return held === undefined ? undefined : this.calendarId(held);
   }
 
@@ -354,12 +354,12 @@ export class Core {
     const object = Core.receiver(value);
     if (object === undefined) return undefined;
     if (
-      PlainDate.value(object) !== undefined ||
-      PlainDateTime.value(object) !== undefined ||
-      PlainMonthDay.value(object) !== undefined ||
-      PlainTime.value(object) !== undefined ||
-      PlainYearMonth.value(object) !== undefined ||
-      ZonedDateTime.value(object) !== undefined
+      PlainDate.brand.value(object) !== undefined ||
+      PlainDateTime.brand.value(object) !== undefined ||
+      PlainMonthDay.brand.value(object) !== undefined ||
+      PlainTime.brand.value(object) !== undefined ||
+      PlainYearMonth.brand.value(object) !== undefined ||
+      ZonedDateTime.brand.value(object) !== undefined
     ) {
       return undefined;
     }
@@ -509,7 +509,7 @@ export class Core {
 
   /** V8's `ToTemporalDuration`. */
   duration(item: unknown): object {
-    const own = Duration.value(item);
+    const own = Duration.brand.value(item);
     if (own !== undefined) return own;
     if (Core.receiver(item) === undefined) {
       if (typeof item !== "string")
@@ -555,9 +555,9 @@ export class Core {
 
   /** V8's `ToTemporalInstant`. */
   instant(item: unknown): object {
-    const own = Instant.value(item);
+    const own = Instant.brand.value(item);
     if (own !== undefined) return own;
-    const zoned = ZonedDateTime.value(item);
+    const zoned = ZonedDateTime.brand.value(item);
     if (zoned !== undefined)
       return this.object(this.natives.temporalCall("toInstant", zoned, undefined, undefined, {}));
     const text = Core.primitive(item);
@@ -581,12 +581,12 @@ export class Core {
     }
     const object = Core.receiver(item);
     if (object === undefined) throw Core.type("Time-like argument must be object or string");
-    const own = PlainTime.value(item);
+    const own = PlainTime.brand.value(item);
     if (own !== undefined) {
       Core.overflow(options, method);
       return own;
     }
-    const from = PlainDateTime.value(item) ?? ZonedDateTime.value(item);
+    const from = PlainDateTime.brand.value(item) ?? ZonedDateTime.brand.value(item);
     if (from !== undefined) {
       Core.overflow(options, method);
       return this.object(this.natives.temporalCall("toPlainTime", from, undefined, undefined, {}));
@@ -605,12 +605,12 @@ export class Core {
     }
     const object = Core.receiver(item);
     if (object === undefined) throw Core.type("Date argument must be object or string.");
-    const own = PlainDate.value(item);
+    const own = PlainDate.brand.value(item);
     if (own !== undefined) {
       Core.overflow(options, method);
       return own;
     }
-    const from = ZonedDateTime.value(item) ?? PlainDateTime.value(item);
+    const from = ZonedDateTime.brand.value(item) ?? PlainDateTime.brand.value(item);
     if (from !== undefined) {
       Core.overflow(options, method);
       return this.object(this.natives.temporalCall("toPlainDate", from, undefined, undefined, {}));
@@ -630,19 +630,19 @@ export class Core {
     }
     const object = Core.receiver(item);
     if (object === undefined) throw Core.type("DateTime argument must be object or string.");
-    const own = PlainDateTime.value(item);
+    const own = PlainDateTime.brand.value(item);
     if (own !== undefined) {
       Core.overflow(options, method);
       return own;
     }
-    const from = ZonedDateTime.value(item);
+    const from = ZonedDateTime.brand.value(item);
     if (from !== undefined) {
       Core.overflow(options, method);
       return this.object(
         this.natives.temporalCall("toPlainDateTime", from, undefined, undefined, {}),
       );
     }
-    const date = PlainDate.value(item);
+    const date = PlainDate.brand.value(item);
     if (date !== undefined) {
       Core.overflow(options, method);
       return this.object(
@@ -669,7 +669,7 @@ export class Core {
     }
     const object = Core.receiver(item);
     if (object === undefined) throw Core.type("YearMonth argument must be object or string.");
-    const own = PlainYearMonth.value(item);
+    const own = PlainYearMonth.brand.value(item);
     if (own !== undefined) {
       Core.overflow(options, method);
       return own;
@@ -689,7 +689,7 @@ export class Core {
     }
     const object = Core.receiver(item);
     if (object === undefined) throw Core.type("MonthDay argument must be object or string.");
-    const own = PlainMonthDay.value(item);
+    const own = PlainMonthDay.brand.value(item);
     if (own !== undefined) {
       Core.overflow(options, method);
       return own;
@@ -709,7 +709,7 @@ export class Core {
     }
     const object = Core.receiver(item);
     if (object === undefined) throw Core.type("ZonedDateTime argument must be object or string.");
-    const own = ZonedDateTime.value(item);
+    const own = ZonedDateTime.brand.value(item);
     if (own !== undefined) {
       Core.zoned(options, method);
       return own;
@@ -733,11 +733,11 @@ export class Core {
       return this.object(this.natives.temporalParse("RelativeTo", value, null));
     const object = Core.receiver(value);
     if (object === undefined) throw Core.type("relativeTo must be object or string.");
-    const zoned = ZonedDateTime.value(value);
+    const zoned = ZonedDateTime.brand.value(value);
     if (zoned !== undefined) return zoned;
-    const date = PlainDate.value(value);
+    const date = PlainDate.brand.value(value);
     if (date !== undefined) return date;
-    const dateTime = PlainDateTime.value(value);
+    const dateTime = PlainDateTime.brand.value(value);
     if (dateTime !== undefined) {
       return this.object(
         this.natives.temporalCall("toPlainDate", dateTime, undefined, undefined, {}),

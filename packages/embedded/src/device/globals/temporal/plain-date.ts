@@ -1,7 +1,6 @@
-import { Builtins } from "../intl/builtins";
 import { Options } from "../intl/options";
+import { Brand } from "./brand";
 import { Core, Made } from "./core";
-import type { TemporalSlots } from "./fields";
 import { Duration } from "./duration";
 import { PlainDateTime } from "./plain-date-time";
 import { PlainMonthDay } from "./plain-month-day";
@@ -14,6 +13,12 @@ const NAME = "Temporal.PlainDate";
 export class PlainDate {
   readonly #core: Core;
   readonly #value: object;
+
+  static readonly brand = new Brand<PlainDate>("PlainDate", "PlainDate", (value) =>
+    typeof value === "object" && value !== null && #value in value
+      ? { self: value, core: value.#core, value: value.#value }
+      : undefined,
+  );
 
   constructor(
     context: Core | Made,
@@ -44,32 +49,8 @@ export class PlainDate {
     return day >= 1 && day <= days;
   }
 
-  /** The value of a `Temporal.PlainDate`. */
-  static value(value: unknown): object | undefined {
-    return typeof value === "object" && value !== null && #value in value
-      ? value.#value
-      : undefined;
-  }
-
-  /** The ISO fields of a `Temporal.PlainDate`, for `Intl.DateTimeFormat`. */
-  static slots(value: unknown): TemporalSlots | undefined {
-    return typeof value === "object" && value !== null && #value in value
-      ? value.#core.slots("PlainDate", value.#value)
-      : undefined;
-  }
-
   static made(core: Core, value: object): PlainDate {
     return new PlainDate(new Made(core, value));
-  }
-
-  static receive(value: unknown, method: string): PlainDate {
-    if (typeof value === "object" && value !== null && #value in value) return value;
-    throw Builtins.incompatible(`${NAME}.prototype.${method}`, value);
-  }
-
-  static read(self: unknown, check: string, name: string): unknown {
-    const date = PlainDate.receive(self, check);
-    return date.#core.natives.temporalGet(date.#value, name);
   }
 
   static from(core: Core, item: unknown, options: unknown): PlainDate {
@@ -94,21 +75,21 @@ export class PlainDate {
   }
 
   toPlainYearMonth(): PlainYearMonth {
-    const self = PlainDate.receive(this, "toPlainYearMonth");
+    const self = PlainDate.brand.receive(this, "toPlainYearMonth");
     return PlainYearMonth.made(self.#core, self.#call("toPlainYearMonth"));
   }
 
   toPlainMonthDay(): PlainMonthDay {
-    const self = PlainDate.receive(this, "toPlainMonthDay");
+    const self = PlainDate.brand.receive(this, "toPlainMonthDay");
     return PlainMonthDay.made(self.#core, self.#call("toPlainMonthDay"));
   }
 
   add(duration: unknown, options?: unknown): PlainDate {
-    return PlainDate.receive(this, "add").#add("add", duration, options);
+    return PlainDate.brand.receive(this, "add").#add("add", duration, options);
   }
 
   subtract(duration: unknown, options?: unknown): PlainDate {
-    return PlainDate.receive(this, "subtract").#add("subtract", duration, options);
+    return PlainDate.brand.receive(this, "subtract").#add("subtract", duration, options);
   }
 
   #add(op: string, duration: unknown, options: unknown): PlainDate {
@@ -119,7 +100,7 @@ export class PlainDate {
   }
 
   with(fields: unknown, options?: unknown): PlainDate {
-    const self = PlainDate.receive(this, "with");
+    const self = PlainDate.brand.receive(this, "with");
     const method = `${NAME}.prototype.with`;
     const partial = Core.partial(fields);
     if (partial === undefined)
@@ -136,17 +117,17 @@ export class PlainDate {
   }
 
   withCalendar(calendar: unknown): PlainDate {
-    const self = PlainDate.receive(this, "withCalendar");
+    const self = PlainDate.brand.receive(this, "withCalendar");
     const id = self.#core.calendar(calendar);
     return PlainDate.made(self.#core, self.#call("withCalendar", undefined, { calendar: id }));
   }
 
   until(other: unknown, options?: unknown): Duration {
-    return PlainDate.receive(this, "until").#difference("until", other, options);
+    return PlainDate.brand.receive(this, "until").#difference("until", other, options);
   }
 
   since(other: unknown, options?: unknown): Duration {
-    return PlainDate.receive(this, "since").#difference("since", other, options);
+    return PlainDate.brand.receive(this, "since").#difference("since", other, options);
   }
 
   #difference(op: string, other: unknown, options: unknown): Duration {
@@ -161,13 +142,13 @@ export class PlainDate {
   }
 
   equals(other: unknown): unknown {
-    const self = PlainDate.receive(this, "equals");
+    const self = PlainDate.brand.receive(this, "equals");
     const target = self.#core.date(other, undefined, `${NAME}.prototype.equals`);
     return self.#core.natives.temporalCall("equals", self.#value, target, undefined, {});
   }
 
   toPlainDateTime(time?: unknown): PlainDateTime {
-    const self = PlainDate.receive(this, "toPlainDateTime");
+    const self = PlainDate.brand.receive(this, "toPlainDateTime");
     const held =
       time === undefined
         ? undefined
@@ -176,7 +157,7 @@ export class PlainDate {
   }
 
   toZonedDateTime(item: unknown): ZonedDateTime {
-    const self = PlainDate.receive(this, "toZonedDateTime");
+    const self = PlainDate.brand.receive(this, "toZonedDateTime");
     const core = self.#core;
     let timeZone: string;
     let time: unknown;
@@ -200,7 +181,7 @@ export class PlainDate {
   }
 
   toString(options?: unknown): unknown {
-    const self = PlainDate.receive(this, "toString");
+    const self = PlainDate.brand.receive(this, "toString");
     const read = Options.object(options, `${NAME}.prototype.toString`);
     const calendarName = Core.calendarName(read);
     return self.#core.natives.temporalCall("toString", self.#value, undefined, undefined, {
@@ -209,7 +190,7 @@ export class PlainDate {
   }
 
   toLocaleString(locales?: unknown, options?: unknown): unknown {
-    const self = PlainDate.receive(this, "toLocaleString");
+    const self = PlainDate.brand.receive(this, "toLocaleString");
     return self.#core.localized(
       self,
       locales,
@@ -220,7 +201,7 @@ export class PlainDate {
   }
 
   toJSON(): unknown {
-    const self = PlainDate.receive(this, "toJSON");
+    const self = PlainDate.brand.receive(this, "toJSON");
     return self.#core.natives.temporalCall("toString", self.#value, undefined, undefined, {});
   }
 

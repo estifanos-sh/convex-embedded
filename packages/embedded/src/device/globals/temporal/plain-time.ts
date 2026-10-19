@@ -1,7 +1,6 @@
-import { Builtins } from "../intl/builtins";
 import { Options } from "../intl/options";
+import { Brand } from "./brand";
 import { Core, Made } from "./core";
-import type { TemporalSlots } from "./fields";
 import { Duration } from "./duration";
 
 const NAME = "Temporal.PlainTime";
@@ -10,6 +9,12 @@ const NAME = "Temporal.PlainTime";
 export class PlainTime {
   readonly #core: Core;
   readonly #value: object;
+
+  static readonly brand = new Brand<PlainTime>("PlainTime", "PlainTime", (value) =>
+    typeof value === "object" && value !== null && #value in value
+      ? { self: value, core: value.#core, value: value.#value }
+      : undefined,
+  );
 
   constructor(
     context: Core | Made,
@@ -47,32 +52,8 @@ export class PlainTime {
     return fields.every((field, at) => field >= 0 && field <= (maxima[at] ?? 0));
   }
 
-  /** The value of a `Temporal.PlainTime`. */
-  static value(value: unknown): object | undefined {
-    return typeof value === "object" && value !== null && #value in value
-      ? value.#value
-      : undefined;
-  }
-
-  /** The ISO fields of a `Temporal.PlainTime`, for `Intl.DateTimeFormat`. */
-  static slots(value: unknown): TemporalSlots | undefined {
-    return typeof value === "object" && value !== null && #value in value
-      ? value.#core.slots("PlainTime", value.#value)
-      : undefined;
-  }
-
   static made(core: Core, value: object): PlainTime {
     return new PlainTime(new Made(core, value));
-  }
-
-  static receive(value: unknown, method: string): PlainTime {
-    if (typeof value === "object" && value !== null && #value in value) return value;
-    throw Builtins.incompatible(`${NAME}.prototype.${method}`, value);
-  }
-
-  static read(self: unknown, check: string, name: string): unknown {
-    const time = PlainTime.receive(self, check);
-    return time.#core.natives.temporalGet(time.#value, name);
   }
 
   static from(core: Core, item: unknown, options: unknown): PlainTime {
@@ -97,17 +78,17 @@ export class PlainTime {
   }
 
   add(duration: unknown): PlainTime {
-    const self = PlainTime.receive(this, "add");
+    const self = PlainTime.brand.receive(this, "add");
     return PlainTime.made(self.#core, self.#call("add", self.#core.duration(duration)));
   }
 
   subtract(duration: unknown): PlainTime {
-    const self = PlainTime.receive(this, "subtract");
+    const self = PlainTime.brand.receive(this, "subtract");
     return PlainTime.made(self.#core, self.#call("subtract", self.#core.duration(duration)));
   }
 
   with(fields: unknown, options?: unknown): PlainTime {
-    const self = PlainTime.receive(this, "with");
+    const self = PlainTime.brand.receive(this, "with");
     const partial = Core.partial(fields);
     if (partial === undefined)
       throw Core.type("Argument to with() must contain some date/time fields.");
@@ -117,11 +98,11 @@ export class PlainTime {
   }
 
   until(other: unknown, options?: unknown): Duration {
-    return PlainTime.receive(this, "until").#difference("until", other, options);
+    return PlainTime.brand.receive(this, "until").#difference("until", other, options);
   }
 
   since(other: unknown, options?: unknown): Duration {
-    return PlainTime.receive(this, "since").#difference("since", other, options);
+    return PlainTime.brand.receive(this, "since").#difference("since", other, options);
   }
 
   #difference(op: string, other: unknown, options: unknown): Duration {
@@ -132,7 +113,7 @@ export class PlainTime {
   }
 
   round(roundTo: unknown): PlainTime {
-    const self = PlainTime.receive(this, "round");
+    const self = PlainTime.brand.receive(this, "round");
     const options = Core.roundTo(
       roundTo,
       "Temporal.PlainDateTime.prototype.round",
@@ -150,13 +131,13 @@ export class PlainTime {
   }
 
   equals(other: unknown): unknown {
-    const self = PlainTime.receive(this, "equals");
+    const self = PlainTime.brand.receive(this, "equals");
     const target = self.#core.time(other, undefined, `${NAME}.prototype.equals`);
     return self.#core.natives.temporalCall("equals", self.#value, target, undefined, {});
   }
 
   toLocaleString(locales?: unknown, options?: unknown): unknown {
-    const self = PlainTime.receive(this, "toLocaleString");
+    const self = PlainTime.brand.receive(this, "toLocaleString");
     return self.#core.localized(
       self,
       locales,
@@ -167,7 +148,7 @@ export class PlainTime {
   }
 
   toString(options?: unknown): unknown {
-    const self = PlainTime.receive(this, "toString");
+    const self = PlainTime.brand.receive(this, "toString");
     const read = Options.object(options, `${NAME}.prototype.toString`);
     return self.#core.natives.temporalCall(
       "toString",
@@ -179,7 +160,7 @@ export class PlainTime {
   }
 
   toJSON(): unknown {
-    const self = PlainTime.receive(this, "toJSON");
+    const self = PlainTime.brand.receive(this, "toJSON");
     return self.#core.natives.temporalCall("toString", self.#value, undefined, undefined, {});
   }
 
