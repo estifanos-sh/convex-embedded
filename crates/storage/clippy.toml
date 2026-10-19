@@ -1,0 +1,17 @@
+# The root's configuration (`clippy.toml`), which this file replaces for `storage`, and the time
+# rule of the core: absolute time arrives as the `value::Time` each call supplies, never sampled.
+# Names doc comments spell as prose, beside clippy's own list.
+doc-valid-idents = ["QuickJS", "QuickJS-ng", ".."]
+disallowed-methods = [
+  { path = "std::time::SystemTime::now", reason = "only host adapters sample time; the core reads its supplied value::Time" },
+  { path = "std::time::Instant::now", reason = "only host adapters sample time; the core reads its supplied value::Time" },
+  { path = "std::time::Instant::elapsed", reason = "only host adapters sample time; the core reads its supplied value::Time" },
+]
+disallowed-types = [
+  { path = "anyhow::Error", reason = "one concrete error type per crate (AGENTS.md \"Size\"); no anyhow in shipped code" },
+]
+disallowed-macros = [
+  { path = "anyhow::anyhow", reason = "one concrete error type per crate (AGENTS.md \"Size\"); no anyhow in shipped code" },
+  { path = "anyhow::bail", reason = "one concrete error type per crate (AGENTS.md \"Size\"); no anyhow in shipped code" },
+  { path = "anyhow::ensure", reason = "one concrete error type per crate (AGENTS.md \"Size\"); no anyhow in shipped code" },
+]

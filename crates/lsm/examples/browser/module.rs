@@ -286,18 +286,32 @@ pub(crate) unsafe extern "C" fn lsm_scan(
         } else {
             Order::Desc
         };
+        let mut oversized = false;
         engine.snapshot()?.visit(
             Bound::Included(lower),
             upper,
             order,
             limit as usize,
             &mut |key, value| {
-                result.extend_from_slice(&length(key.len()).to_le_bytes());
+                let (Ok(key_length), Ok(value_length)) =
+                    (u32::try_from(key.len()), u32::try_from(value.len()))
+                else {
+                    oversized = true;
+                    return;
+                };
+                result.extend_from_slice(&key_length.to_le_bytes());
                 result.extend_from_slice(key);
-                result.extend_from_slice(&length(value.len()).to_le_bytes());
+                result.extend_from_slice(&value_length.to_le_bytes());
                 result.extend_from_slice(value);
             },
-        )
+        )?;
+        if oversized {
+            return Err(Error::Corrupt {
+                what: "benchmark result",
+                detail: "field longer than u32".to_owned(),
+            });
+        }
+        Ok(())
     })
 }
 
@@ -344,10 +358,6 @@ fn take(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
     let end = 4usize.checked_add(size).ok_or_else(truncated)?;
     let field = bytes.get(4..end).ok_or_else(truncated)?;
     Ok((field, &bytes[end..]))
-}
-
-fn length(size: usize) -> u32 {
-    u32::try_from(size).unwrap_or(u32::MAX)
 }
 
 #[cold]

@@ -348,6 +348,12 @@ impl RemoteDriver {
         operations
     }
 
+    /// Whether the driver has granted `socket` a frame that no frame has taken yet.
+    #[must_use]
+    pub fn credit(&self, socket: u32) -> bool {
+        self.outbox.credit == Some(socket)
+    }
+
     #[must_use]
     pub fn holds(&self, socket: u32) -> bool {
         matches!(

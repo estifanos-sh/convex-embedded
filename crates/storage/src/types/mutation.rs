@@ -196,7 +196,7 @@ pub struct CommitResult {
     pub rows: Vec<super::doc::RowKey>,
     pub changes: Vec<RowChange>,
     /// The engine's maintenance machine's answer to this commit: the budget in frames of one
-    /// step the host queues behind the jobs already queued, or 0 for none. The commit already paid
+    /// step the host runs next, or 0 for none. The commit already paid
     /// its own share of fold and merge work.
     pub maintenance: u64,
 }

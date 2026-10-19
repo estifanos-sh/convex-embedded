@@ -63,6 +63,9 @@ impl Core {
         entropy: [u8; 32],
         now: Time,
     ) -> Result<Self, StorageError> {
+        if entropy == [0; 32] {
+            return Err(unseeded());
+        }
         let mut entropy = Entropy::new(entropy);
         Ok(Self {
             owner: PhantomData,
@@ -124,6 +127,7 @@ impl Core {
         }
         // A run holds the gate from its start to its finish: nothing the client does lands
         // between its reads, and the call that finishes it is the host's cue to exchange again.
+        let mut failure = None;
         let step = if self.store.gate().held() {
             Step::Idle
         } else {
@@ -141,10 +145,18 @@ impl Core {
             }
             match self.maintain() {
                 Ok(step) => step,
-                Err(error) => return Reply::failed(error.into()),
+                Err(error) => {
+                    failure = Some(error);
+                    Step::Busy
+                }
             }
         };
         let effects = self.outbox.release();
+        // A step that failed beside answers the turn already owes is reported once those are out;
+        // the host's next exchange reaches the step again.
+        if let (Some(error), true) = (failure, effects.is_empty()) {
+            return Reply::failed(error.into());
+        }
         let mut out = Reply::ok(1 + effects.len());
         out.bool(step == Step::Busy);
         out.raw(&effects);
@@ -245,6 +257,12 @@ fn failed(Failure(message): &Failure) -> CoreAnswer {
     CoreAnswer::Failed {
         message: message.clone(),
     }
+}
+
+#[cold]
+#[inline(never)]
+fn unseeded() -> StorageError {
+    StorageError::Invariant("the host's entropy seed is all zero".to_owned())
 }
 
 #[cold]

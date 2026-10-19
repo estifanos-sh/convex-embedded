@@ -3,31 +3,21 @@ use crate::{Digest, Hasher, Keyed};
 /// A private stream derived from the host's seed. Publishing a draw reveals no later draw.
 pub struct Entropy {
     secret: Digest,
-    counter: Vec<u8>,
+    counter: u64,
 }
 
 impl Entropy {
     #[must_use]
     pub fn new(secret: Digest) -> Self {
-        Self {
-            secret,
-            counter: vec![0],
-        }
+        Self { secret, counter: 0 }
     }
 
     #[must_use]
     pub fn read(&mut self) -> Digest {
         let mut hash = Hasher::keyed(Keyed::DEVICE_ENTROPY, &self.secret);
-        hash.fixed(&self.counter);
+        hash.fixed(&self.counter.to_le_bytes());
         let draw = hash.finish();
-        for byte in &mut self.counter {
-            let (next, carry) = byte.overflowing_add(1);
-            *byte = next;
-            if !carry {
-                return draw;
-            }
-        }
-        self.counter.push(1);
+        self.counter = self.counter.wrapping_add(1);
         draw
     }
 

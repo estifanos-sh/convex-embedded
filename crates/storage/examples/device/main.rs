@@ -38,6 +38,10 @@
     clippy::print_stderr,
     reason = "a harness: its output is its report"
 )]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a harness times its own gates on the host clock"
+)]
 
 #[path = "../../../sequence/examples/kinds/apps.rs"]
 mod apps;

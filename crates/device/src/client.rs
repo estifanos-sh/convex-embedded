@@ -19,10 +19,9 @@ use crate::outbox::Outbox;
 
 pub(crate) struct Client {
     driver: RemoteDriver,
-    waiting: VecDeque<Input>,
-    frames: VecDeque<(u32, String)>,
-    /// The socket the driver's last `Receive` granted a frame to, until a frame takes it.
-    credit: Option<u32>,
+    arrived: u64,
+    waiting: VecDeque<(u64, Input)>,
+    frames: VecDeque<(u64, u32, String)>,
     state: State,
 }
 
@@ -53,9 +52,9 @@ impl Client {
                 now,
                 std::mem::take(operations),
             ),
+            arrived: 0,
             waiting: VecDeque::new(),
             frames: VecDeque::new(),
-            credit: None,
             state: State::Running,
         })
     }
@@ -77,7 +76,7 @@ impl Client {
         if !self.ended() {
             self.state = State::Stopping;
         }
-        self.waiting.push_back(Input::Call {
+        self.wait(Input::Call {
             call: u64::from(call),
             command: Command::Close,
         });
@@ -87,7 +86,8 @@ impl Client {
     pub(crate) fn give(&mut self, input: CoreInput) {
         let input = match input {
             CoreInput::Frame { socket, text } => {
-                self.frames.push_back((socket, text));
+                self.arrived += 1;
+                self.frames.push_back((self.arrived, socket, text));
                 return;
             }
             CoreInput::Pull {
@@ -140,26 +140,36 @@ impl Client {
             CoreInput::Retry => Input::Retry,
             CoreInput::Start { .. } | CoreInput::Stop { .. } => return,
         };
-        self.waiting.push_back(input);
+        self.wait(input);
     }
 
-    /// Feeds the driver every input waiting, then the frames its credit admits.
+    fn wait(&mut self, input: Input) {
+        self.arrived += 1;
+        self.waiting.push_back((self.arrived, input));
+    }
+
+    /// Feeds the driver what is waiting in arrival order. A frame the driver has granted no credit
+    /// for waits, and what arrived after it goes first.
     pub(crate) fn run(&mut self, now: Time, outbox: &mut Outbox) {
-        while let Some(input) = self.waiting.pop_front() {
-            self.input(now, input, outbox);
-        }
-        while let Some((socket, _)) = self.frames.front() {
-            if self.driver.holds(*socket) && self.credit != Some(*socket) {
-                break;
-            }
-            let Some((socket, text)) = self.frames.pop_front() else {
-                break;
+        loop {
+            let frame_first = match (self.frames.front(), self.waiting.front()) {
+                (Some((at, socket, _)), waiting) => {
+                    (!self.driver.holds(*socket) || self.driver.credit(*socket))
+                        && waiting.is_none_or(|(next, _)| at < next)
+                }
+                (None, _) => false,
             };
-            if self.credit == Some(socket) {
-                self.credit = None;
+            if frame_first {
+                let Some((_, socket, text)) = self.frames.pop_front() else {
+                    break;
+                };
+                outbox.effect(&CoreEffect::Taken);
+                self.input(now, Input::Frame { socket, text }, outbox);
+            } else if let Some((_, input)) = self.waiting.pop_front() {
+                self.input(now, input, outbox);
+            } else {
+                break;
             }
-            outbox.effect(&CoreEffect::Taken);
-            self.input(now, Input::Frame { socket, text }, outbox);
         }
     }
 
@@ -208,10 +218,7 @@ impl Client {
                 socket,
                 message: frame,
             },
-            Effect::Receive { socket } => {
-                self.credit = Some(socket);
-                return;
-            }
+            Effect::Receive { .. } => return,
             Effect::Close { socket } => CoreEffect::Close { socket },
             Effect::Auth {
                 op,
@@ -225,7 +232,10 @@ impl Client {
             Effect::Upload { op, request } => CoreEffect::Upload {
                 op,
                 upload: Upload {
-                    content: i64::try_from(request.content).unwrap_or(i64::MAX),
+                    content: match i64::try_from(request.content) {
+                        Ok(content) => content,
+                        Err(_) => return self.unaddressable(outbox),
+                    },
                     size: request.size,
                     content_type: request.content_type,
                     upload_url: request.upload_url,
@@ -239,7 +249,10 @@ impl Client {
             } => CoreEffect::Download {
                 op,
                 url,
-                stage: i64::try_from(stage).unwrap_or(i64::MAX),
+                stage: match i64::try_from(stage) {
+                    Ok(stage) => stage,
+                    Err(_) => return self.unaddressable(outbox),
+                },
                 chunk,
             },
             Effect::Backoff => CoreEffect::Backoff,
@@ -249,9 +262,10 @@ impl Client {
                 tick: tick.into(),
             },
             Effect::Answer { call, answer } => {
-                if let Ok(call) = u32::try_from(call) {
-                    outbox.settle(call, answered(answer));
-                }
+                let Ok(call) = u32::try_from(call) else {
+                    return self.unaddressable(outbox);
+                };
+                outbox.settle(call, answered(answer));
                 return;
             }
             Effect::Ended(ended) => {
@@ -261,13 +275,25 @@ impl Client {
                     State::Ended
                 };
                 self.frames.clear();
-                self.credit = None;
                 CoreEffect::Ended {
                     failure: ended.err().map(|exit| exited(&exit)),
                 }
             }
         };
         outbox.effect(&effect);
+    }
+
+    /// An id the host's wire cannot carry ends the driver with a typed failure.
+    #[cold]
+    #[inline(never)]
+    fn unaddressable(&mut self, outbox: &mut Outbox) {
+        self.driver.panicked(RemoteExit {
+            code: "EMBEDDED_INVARIANT",
+            message: "an id exceeds the host wire's range".to_owned(),
+        });
+        for effect in self.driver.effects() {
+            self.release(effect, outbox);
+        }
     }
 }
 

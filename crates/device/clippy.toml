@@ -4,7 +4,9 @@
 # gives it, and answers the driver's store work there, inline.
 doc-valid-idents = ["QuickJS", "QuickJS-ng", ".."]
 disallowed-methods = [
-  { path = "std::time::SystemTime::now", reason = "read absolute time through the storage clock (crates/storage/src/clock.rs)" },
+  { path = "std::time::SystemTime::now", reason = "time is supplied by the host to every core call" },
+  { path = "std::time::Instant::now", reason = "time is supplied by the host to every core call" },
+  { path = "std::time::Instant::elapsed", reason = "time is supplied by the host to every core call" },
   { path = "std::thread::spawn", reason = "the driver owns no thread (sans-IO §2.7)" },
   { path = "std::thread::scope", reason = "the driver owns no thread (sans-IO §2.7)" },
   { path = "std::thread::Builder::spawn", reason = "the driver owns no thread (sans-IO §2.7)" },

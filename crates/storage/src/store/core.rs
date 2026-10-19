@@ -794,7 +794,7 @@ impl Txn<'_> {
     }
 
     /// The step the engine's maintenance handed out for the commits so far: its budget in frames
-    /// the host queues behind its other jobs, or 0. Left for a host that takes it with `due`.
+    /// the host runs next, or 0. Left for a host that takes it with `due`.
     pub(super) fn maintenance_owed(&self) -> u64 {
         self.driver.owed()
     }

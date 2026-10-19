@@ -78,8 +78,8 @@ impl Maintenance<'_> {
         })
     }
 
-    /// What a host whose queue of store jobs just drained runs: one step when the machine asks
-    /// for one. Answers whether it ran, so the host checks its queue again before the next.
+    /// What a host runs when it has no other work: one step when the machine asks for one.
+    /// Answers whether it ran, so the host asks again before the next.
     pub fn idle(&self) -> Result<bool, StorageError> {
         let frames = self.wake(MaintenanceWake::Idle)?;
         if frames == 0 {
@@ -91,8 +91,8 @@ impl Maintenance<'_> {
 
     /// The step the last commits' wakes handed out, taken once and lock-free: its budget in
     /// frames, or 0. Every commit wakes the machine, whatever made it (an open, a pulled page, the
-    /// store's own bookkeeping), so a host that queues what it takes pays each commit's debt in a
-    /// step behind it.
+    /// store's own bookkeeping), so a host that takes it pays each commit's debt in a step
+    /// behind it.
     #[must_use]
     pub fn due(&self) -> u64 {
         self.store.driver.due()

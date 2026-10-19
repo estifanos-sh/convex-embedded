@@ -1,7 +1,7 @@
-//! The core's operation state, lent to its driver: every effect a completion answers and every round trip a
-//! frame answers, each by the id its answer carries and naming what that answer continues. A
-//! completion whose context is gone, or that answers nothing issued, is dropped and counted
-//! (`stale`): one table decides it for every kind.
+//! The core's operation state, lent to its driver: every effect a completion answers and every
+//! round trip a frame answers, each by the id its answer carries and naming what that answer
+//! continues. A completion whose context is gone, or that answers nothing issued, is dropped and
+//! counted (`stale`): one table decides it for every kind.
 
 use std::collections::BTreeMap;
 
@@ -80,8 +80,8 @@ impl Retry {
     }
 }
 
-#[derive(Default)]
 /// Identity and waits move together when the core replaces its replication client.
+#[derive(Default)]
 pub struct Operations {
     minted: OpId,
     host: BTreeMap<OpId, Host>,
@@ -105,9 +105,17 @@ impl Operations {
 
     /// A fresh id, for a socket or a host operation.
     fn mint(&mut self) -> RemoteResult<OpId> {
-        let next = self.minted.checked_add(1).ok_or_else(exhausted)?;
-        self.minted = next;
-        Ok(next)
+        if u32::try_from(self.host.len()).map_or(true, |live| live == u32::MAX) {
+            return Err(exhausted());
+        }
+        let mut next = self.minted;
+        loop {
+            next = next.wrapping_add(1);
+            if !self.host.contains_key(&next) {
+                self.minted = next;
+                return Ok(next);
+            }
+        }
     }
 
     /// Issues a host operation whose completion continues `host`.

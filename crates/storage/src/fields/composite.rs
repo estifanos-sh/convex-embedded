@@ -214,7 +214,6 @@ impl Composite {
                     placed.push(counter);
                 }
                 Err(sequence::Error::Mismatch(_)) => {
-                    self.tip = None;
                     if !careful {
                         careful = true;
                         self.overlay = self.canonical.clone();
