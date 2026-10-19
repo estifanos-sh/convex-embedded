@@ -94,7 +94,7 @@ unplace's target), and applies only where they hold, so no op lands by position 
   last token and asks the provider for no refresh, as Convex's client does; a provider waiting for the deployment reports nothing.
   A replication session is bound to the partition it found on its first store job, or the one its
   own identity negotiation moved the store to, and none of its store jobs runs once anything else
-  moved the store (the core's store port, `crates/device/src/direct.rs`), so it never pushes,
+  moved the store (the session's store, `crates/remote/src/store.rs`), so it never pushes,
   uploads or pulls one partition's data under another identity's token. A POST's answer is the
   one store write that crosses a move: it keeps its receipt only on its own upload, in the
   partition that upload was claimed in and under that claim, and lets the claim go there

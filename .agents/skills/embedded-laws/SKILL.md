@@ -114,7 +114,7 @@ Rules:
   `admission.md`, `retention.md` (reclaim). `rows.rs`, `scope.rs`, `subscription.rs`, `page.rs`:
   `pages.md`. `feeds.rs`, `feed.rs`, `snapshot.rs`: `pages.md` (feeds, snapshots),
   `disclosure.md` (capabilities). `uploads.rs`, `downloads.rs`, `upload.rs`, `download.rs`:
-  `files.md`. `session.rs`, `store.rs`, `transport.rs`: `identity.md` (sessions, the partition fence in `device/src/direct.rs`),
+  `files.md`. `session.rs`, `store.rs`, `transport.rs`: `identity.md` (sessions, the partition fence in `remote/src/store.rs`),
   `settlement.md` (inbound frames).
 - `crates/lsm/`: `settlement.md` (maintenance, Fence, Atomicity, Order, the file pool).
 - `crates/device/src/handlers.rs`, `dispatch.rs` and `handlers/`: `engine.md` ("Handlers"). In

@@ -67,14 +67,15 @@ erases its arguments and calls one `#[inline(never)]` body.
 **Canonical: `crates/remote/src/store.rs`:**
 
 ```rust
-impl dyn RemoteStore + Send {
+impl Store {
     #[inline(never)]
-    fn run_erased(&self, write: bool, work: Work) -> Result<Erased, StorageError> { ... }
+    fn run(&self, write: bool, unfenced: bool, work: &mut dyn FnMut(&EmbeddedStore) -> bool)
+        -> Result<(), StorageError> { ... }
 
-    pub(crate) fn read<T, F>(&self, work: F) -> RemoteResult<T>
-    where T: Send + 'static, F: FnOnce(&EmbeddedStore) -> RemoteResult<T> + Send + 'static,
+    pub(crate) fn read<T>(&self, work: impl FnOnce(&EmbeddedStore) -> RemoteResult<T>)
+        -> RemoteResult<T>
     {
-        result(self.run_erased(false, erase(work)))
+        self.exec(false, false, work)
     }
 }
 ```
@@ -97,8 +98,8 @@ names its continuation (`rows.rs`'s `Then`, `feeds.rs`'s `Step`) and its answer 
 
 **Enforced**: `no-core-async` (ast-grep: `async`, `.await`), `crates/remote/clippy.toml` (locks,
 channels, `park`, `sleep`, thread spawning and `join`) and `deny.toml` (`cargo deny check bans`:
-executor and channel crates). `RemoteStore::run` reaches the store directly on the core's owning
-thread (`crates/device/src/direct.rs`); no adapter posts it to another thread or waits for it.
+executor and channel crates). `Store::run` (`crates/remote/src/store.rs`) reaches the store directly on the core's owning
+thread; no adapter posts it to another thread or waits for it.
 
 ## 4. Errors: one type per crate, built cold
 
