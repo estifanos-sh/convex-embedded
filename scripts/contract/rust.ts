@@ -1,8 +1,6 @@
 // The Rust side of the binding, `crates/binding/src/call.rs`, and of each declared record codec:
 // every declared type with the encoder and decoder the artifact uses; `answer`, which reads a store
 // call and answers it through the `Handler` trait; and `CoreCall`, answered through `CorePort`.
-// A `document` is a slice of the call
-// it arrived in, so a type that holds one, directly or through others, takes the lifetime `'a`.
 import type { Binding, Expression, Fields, Operation, Shape } from "./binding.ts";
 
 const KEYWORDS = new Set([
@@ -27,7 +25,6 @@ const TYPES: Record<string, string> = {
   f64: "f64",
   str: "String",
   value: "Value",
-  document: "&'a [u8]",
   bytes: "Vec<u8>",
   records: "Parts",
 };
@@ -40,7 +37,6 @@ const WRITE: Record<string, string> = {
   f64: "out.f64(*{0})",
   str: "out.str({0})",
   value: "Value::write({0}, out)",
-  document: "out.raw(*{0})",
   bytes: "out.bytes({0})",
   records: "Parts::encode({0}, out)",
 };
@@ -53,7 +49,6 @@ const READ: Record<string, string> = {
   f64: "input.f64()",
   str: "input.str()",
   value: "Value::read(input)",
-  document: "Value::span(input)",
   bytes: "input.bytes()",
   records: "Parts::decode(input)",
 };
@@ -73,27 +68,12 @@ export const pascal = (name: string): string =>
 export class Rust {
   readonly binding: Binding;
   readonly header: string;
-  readonly #borrowing: Set<string>;
   readonly #recursive: Set<string>;
 
   constructor(binding: Binding, header: string) {
     this.binding = binding;
     this.header = header;
     this.#recursive = binding.recursive;
-    const direct = new Set(
-      binding.shapes
-        .filter((shape) => shape.expressions.some((e) => e.scalars.has("document")))
-        .map((shape) => shape.name),
-    );
-    this.#borrowing = new Set(
-      binding.shapes
-        .filter(
-          (shape) =>
-            direct.has(shape.name) ||
-            [...binding.reached(shape.expressions)].some((name) => direct.has(name)),
-        )
-        .map((shape) => shape.name),
-    );
   }
 
   /** An argument's local name, clear of the names the generated bodies bind. */
@@ -107,22 +87,18 @@ export class Rust {
     return KEYWORDS.has(lower) ? `r#${lower}` : lower;
   }
 
-  generics(name: string, life = "'a"): string {
-    return this.#borrowing.has(name) ? `<${life}>` : "";
-  }
-
-  type(expression: Expression, life = "'a"): string {
+  type(expression: Expression): string {
     switch (expression.kind) {
       case "scalar":
-        return TYPES[expression.name].replace("'a", life);
+        return TYPES[expression.name];
       case "named":
-        return `${expression.name}${this.generics(expression.name, life)}`;
+        return expression.name;
       case "list":
-        return `Vec<${this.type(expression.wrapped, life)}>`;
+        return `Vec<${this.type(expression.wrapped)}>`;
       case "map":
-        return `BTreeMap<String, ${this.type(expression.wrapped, life)}>`;
+        return `BTreeMap<String, ${this.type(expression.wrapped)}>`;
       default:
-        return `Option<${this.type(expression.wrapped, life)}>`;
+        return `Option<${this.type(expression.wrapped)}>`;
     }
   }
 
@@ -152,7 +128,7 @@ export class Rust {
     if (expression.kind === "scalar" && expression.name in BORROWED) {
       return BORROWED[expression.name];
     }
-    return [this.type(expression, "'_"), this.read(expression)];
+    return [this.type(expression), this.read(expression)];
   }
 
   read(expression: Expression): string {
@@ -228,15 +204,14 @@ export class Rust {
       .map(([name, e]) => `        ${this.write(e, `&self.${this.field(name)}`)};\n`)
       .join("");
     const flags = shape.fields.filter(([, e]) => e.name === "bool" || e.name === "flag").length;
-    const generics = this.generics(shape.name);
     const waiver =
       flags > 3
         ? '#[expect(clippy::struct_excessive_bools, reason = "a declared record\'s flags")]\n'
         : "";
     return (
-      `#[derive(Clone, Debug, PartialEq)]\n${waiver}pub struct ${shape.name}${generics} {\n` +
+      `#[derive(Clone, Debug, PartialEq)]\n${waiver}pub struct ${shape.name} {\n` +
       `${this.members(shape.fields)}}\n\n` +
-      `impl${generics} ${shape.name}${generics} {\n` +
+      `impl ${shape.name} {\n` +
       Rust.codec(
         `    pub fn encode(&self, out: &mut Writer) {\n${encodes}    }\n`,
         this.decoder(shape, `Self${this.literal(shape.fields, this.render(shape))}`),
@@ -253,12 +228,11 @@ export class Rust {
    * `value::Limits::VALUE_NESTING`, as `Value::nested` does.
    */
   decoder(shape: Shape, body: string): string {
-    const life = this.#borrowing.has(shape.name) ? "'a" : "'_";
-    const signature = `    pub fn decode(input: &mut Reader<${life}>) -> Result<Self, Refusal> {\n`;
+    const signature = `    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {\n`;
     if (!this.#recursive.has(shape.name)) return `${signature}        Ok(${body})\n    }\n`;
     return (
       `${signature}        Self::nested(input, 0)\n    }\n\n` +
-      `    fn nested(input: &mut Reader<${life}>, depth: usize) -> Result<Self, Refusal> {\n` +
+      `    fn nested(input: &mut Reader<'_>, depth: usize) -> Result<Self, Refusal> {\n` +
       `        Ok(${body})\n    }\n`
     );
   }
@@ -293,10 +267,9 @@ export class Rust {
     const decodes = Rust.arms(
       variants.map(([name, fields]) => [name, this.literal(fields, render)]),
     );
-    const generics = this.generics(shape.name);
     return (
-      `#[derive(Clone, Debug, PartialEq)]\npub enum ${shape.name}${generics} {\n${declared}}\n\n` +
-      `impl${generics} ${shape.name}${generics} {\n` +
+      `#[derive(Clone, Debug, PartialEq)]\npub enum ${shape.name} {\n${declared}}\n\n` +
+      `impl ${shape.name} {\n` +
       Rust.codec(
         `    pub fn encode(&self, out: &mut Writer) {\n        match self {\n${encodes}` +
           "        }\n    }\n",
@@ -358,7 +331,7 @@ export class Rust {
     const names = [
       "Reader",
       "Refusal",
-      ...(scalars.has("value") || scalars.has("document") ? ["Value"] : []),
+      ...(scalars.has("value") ? ["Value"] : []),
       ...(writes ? ["Writer"] : []),
     ].join(", ");
     return (
@@ -385,7 +358,7 @@ export class Rust {
 
   signature(operation: Operation, settled = false): string {
     const args = operation.args
-      .map(([n, e]) => `, ${this.field(n)}: ${settled ? this.type(e, "'_") : this.parameter(e)[0]}`)
+      .map(([n, e]) => `, ${this.field(n)}: ${settled ? this.type(e) : this.parameter(e)[0]}`)
       .join("");
     if (!settled && Rust.streamed(operation)) {
       return (
@@ -512,7 +485,7 @@ export class Rust {
     const returns = operation.returns;
     if (returns === undefined || returns.kind !== "list")
       throw new Error("the core's reads answer a list");
-    const read = this.type(argument.wrapped, "'_");
+    const read = this.type(argument.wrapped);
     const answer = this.type(returns.wrapped);
     const number = this.binding.operations.indexOf(operation);
     const name = snake(operation.path);
@@ -599,10 +572,10 @@ export class Rust {
 
   /** A host argument's type: a scalar by value, anything else borrowed. */
   argument(expression: Expression): string {
-    if (Rust.copied(expression)) return this.type(expression, "'_");
+    if (Rust.copied(expression)) return this.type(expression);
     if (expression.kind === "scalar") return expression.name === "bytes" ? "&[u8]" : "&str";
-    if (expression.kind === "list") return `&[${this.type(expression.wrapped, "'_")}]`;
-    return `&${this.type(expression, "'_")}`;
+    if (expression.kind === "list") return `&[${this.type(expression.wrapped)}]`;
+    return `&${this.type(expression)}`;
   }
 
   helpers(operations: Operation[]): string {

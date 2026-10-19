@@ -10,7 +10,7 @@ use remote::Lent;
 use storage::StorageError;
 use value::Time;
 
-use crate::{done, failed, Core};
+use crate::{failed, Core};
 
 /// How long an upload URL lives, as Convex's do.
 const LIFE_MS: u64 = 3_600_000;
@@ -96,10 +96,6 @@ impl Core {
     /// Takes one of the host's file calls, answering it at once.
     pub(crate) fn files(&mut self, now: Time, input: CoreInput) {
         match input {
-            CoreInput::Url { call } => {
-                let answer = self.mint(now);
-                self.outbox.settle(call, answer);
-            }
             CoreInput::Stage { call, url } => {
                 let answer = self.lend_stage(now, url);
                 self.outbox
@@ -115,22 +111,9 @@ impl Core {
                 self.outbox
                     .settle(call, answer.unwrap_or_else(|f| failed(&f)));
             }
-            CoreInput::Delete { call, storage_id } => {
-                let answer = self
-                    .stored(&mut |store| store.file().delete(&storage_id))
-                    .map(drop)
-                    .map_err(Failure::from);
-                self.outbox.settle(call, done(answer));
-            }
             CoreInput::Release { op } => self.release(op),
             _ => {}
         }
-    }
-
-    fn mint(&mut self, now: Time) -> CoreAnswer {
-        let partition = self.calls.partition().to_owned();
-        let url = self.urls.token(&mut self.entropy, &partition, now);
-        CoreAnswer::Url { url }
     }
 
     fn lend_stage(&mut self, now: Time, url: Option<String>) -> Result<CoreAnswer, Failure> {

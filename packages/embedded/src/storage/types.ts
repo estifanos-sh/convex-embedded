@@ -1,5 +1,5 @@
-import type { DeploymentMetadata, UserIdentity } from "convex/server";
-import type { JSONValue, ValidatorJSON, Value as ConvexValue } from "convex/values";
+import type { UserIdentity } from "convex/server";
+import type { ValidatorJSON, Value as ConvexValue } from "convex/values";
 
 import type { DataFile } from "./call";
 import type { AdmissionCode } from "../lib/refusal";
@@ -81,53 +81,6 @@ export interface ReadSpec {
    * (`EMBEDDED_FIELD_PENDING`).
    */
   merge?: readonly string[];
-}
-
-/**
- * One execution of a query plan (`crates/storage/src/store/plan.rs`): the index range walked in
- * `order` past `after`, the mutation's `staged` rows laid over the store's, each row counted as
- * the index yields it and handed on only when every filter passes.
- */
-export interface PlanSpec {
-  table: string;
-  index?: string;
-  bounds?: Bound[];
-  order: "asc" | "desc";
-  after?: readonly ColValue[];
-  merge?: readonly string[];
-  /** Each `.filter`'s expression, as convex-js serializes it. */
-  filters: readonly JSONValue[];
-  /** The table's collaborative field paths, which a filter reading one discloses. */
-  declared: readonly string[];
-  /** The staged rows inside the range and past `after`, in its order, each with its key. */
-  staged: readonly { doc: StoredDoc; key: readonly ColValue[] }[];
-  /** The ids of the store's rows a staged row or delete stands in for. */
-  shadowed: readonly string[];
-  take: number;
-  page?: { rows?: number; bytes?: number; pinned: boolean };
-  end?: readonly ColValue[];
-  budget: { rows: number; bytes: number };
-  hosted: number;
-}
-
-/** What one execution read and hands on. */
-export interface PlanRead {
-  /** The store's rows every filter passed, in order. */
-  docs: StoredDoc[];
-  /** The order rows are handed on in: `0` the next store row, `k + 1` the `k`th staged row. */
-  order: readonly number[];
-  /** The staged rows read, kept or not. */
-  staged: number;
-  read: number;
-  bytes: number;
-  /** The bytes of the rows read as the device holds them, which a page's limits count. */
-  scanned: number;
-  after?: ColValue[];
-  exhausted: boolean;
-  cut: boolean;
-  last?: ColValue[];
-  middle?: ColValue[];
-  disclosed: readonly string[];
 }
 
 export interface DocPage {
@@ -215,63 +168,6 @@ export interface Walk {
   limit: number;
 }
 
-export interface CountSpec {
-  table: string;
-  index?: string;
-  bounds?: Bound[];
-}
-
-/** A result's place in relevance order: its score, then its creation time, then its id. */
-export interface SearchKey {
-  score: number;
-  creationTime: number;
-  id: string;
-}
-
-/**
- * A search read: `index`'s rows matching `query` and every equality filter, in relevance order,
- * strictly past `after`, with a mutation's staged rows laid over the store's.
- */
-export interface SearchSpec {
-  table: string;
-  index: string;
-  query: string;
-  filters: ReadonlyArray<{ field: string; value: ColValue }>;
-  after?: SearchKey;
-  /** The mutation's staged rows of the table, and the ids it staged deletes of. */
-  staged: readonly StoredDoc[];
-  deleted: readonly string[];
-}
-
-/**
- * A search read's ranked ids past its cursor, each with its score and creation time, whether a
- * read from the start reached the cap, and the stored rows of the leading ids, read in the
- * transaction that ranked them.
- */
-export interface SearchRanked {
-  ids: readonly string[];
-  scores: readonly number[];
-  times: readonly number[];
-  capped: boolean;
-  /** The store's version the ranking read; a later read of its rows names it. */
-  version: number;
-  /** The stored rows of the first `rows` ranked ids in rank order, leaving out staged ones. */
-  page: DocPage;
-}
-
-/** One read of a document batch. */
-export type DocRead =
-  | { kind: "doc"; table: string; id: string; merge?: readonly string[] }
-  | { kind: "page"; spec: ReadSpec }
-  | { kind: "version"; table: string; id: string };
-
-/** What one read of a document batch answers; a failed read fails alone. */
-export type DocAnswer =
-  | { kind: "doc"; doc: StoredDoc | undefined }
-  | { kind: "page"; page: DocPage }
-  | { kind: "version"; version: number | undefined }
-  | { kind: "error"; error: Error };
-
 export interface DocSurface {
   /**
    * The rows of `table` that `ids` names, one answer for each id in its order (`undefined` where
@@ -286,52 +182,13 @@ export interface DocSurface {
     merge?: readonly string[],
     early?: boolean,
   ): Promise<readonly (StoredDoc | undefined)[]>;
-  /** Every read answered in order, from one snapshot, in one call. */
-  batch: { read(requests: readonly DocRead[]): Promise<DocAnswer[]> };
-  point: {
-    /**
-     * The row of `table` that `id` names, built as `read` builds it, asked with the turn's other
-     * point reads in one call.
-     */
-    read(
-      table: string,
-      id: string,
-      merge?: readonly string[],
-      early?: boolean,
-    ): Promise<StoredDoc | undefined>;
-  };
   /** What the core's reads have cost so far: plain integers (`crates/device/src/reads.rs`). */
   counts(): Promise<ReadCounts>;
-  version: { read(table: string, id: string): Promise<number | undefined> };
   page: { read(spec: ReadSpec): Promise<DocPage> };
-  plan: { read(spec: PlanSpec): Promise<PlanRead> };
-  count: { read(spec: CountSpec): Promise<number | null> };
-  search: {
-    read(spec: SearchSpec, rows: number, merge?: readonly string[]): Promise<SearchRanked>;
-    /**
-     * The stored rows of `table` that `ids` names with their creation `times`, in that order,
-     * read at the state the ranking under `version` read; `undefined` once a commit moved it.
-     */
-    rows: {
-      read(
-        table: string,
-        ids: readonly string[],
-        times: readonly number[],
-        version: number,
-        merge?: readonly string[],
-      ): Promise<DocPage | undefined>;
-    };
-  };
-  base: { read(table: string, id: string): Promise<StoredDoc | undefined> };
 }
 
 /** Collaborative fields as a retained result names them. */
 export interface FieldSurface {
-  /**
-   * The field of row `id` named `field` as the deployment renders it at exactly `seq`, without
-   * the device's pending records: `undefined` while the device holds it at another seq.
-   */
-  read(table: string, id: string, field: string, seq: number): Promise<ConvexValue | undefined>;
   /** Whether any of `places` holds a record of this replica its feed has not brought back. */
   ahead(places: readonly { table: string; id: string; field: string }[]): Promise<boolean>;
 }
@@ -377,7 +234,6 @@ export interface BlobUrlSurface {
 }
 
 export interface IdSurface {
-  write(mapping: IdMapping): Promise<void>;
   read(table: string, localId: string): Promise<IdMapping | undefined>;
   /** Whether a held upload or an unsettled local write may still map `localId`. */
   pending(table: string, localId: string): Promise<boolean>;
@@ -398,10 +254,6 @@ export interface FileSurface {
   /** Lets go of the transfer `op`: a stage not written is dropped. */
   release(op: number): void;
   read(storageId: string): Promise<FileMetadata | undefined>;
-  delete(storageId: string): Promise<void>;
-  page: { read(walk: Walk): Promise<FileMetadata[]> };
-  /** Whether any hosted file a held page names still waits for its bytes. */
-  waiting: { read(): Promise<boolean> };
 }
 
 /**
@@ -418,10 +270,6 @@ export interface TransferSurface {
 export interface UploadSurface {
   /** Up to `limit` uploads past the upload `after`, by local storage id. */
   read(after: string | null, limit: number): Promise<PendingUpload[]>;
-  url: {
-    /** Mints the token of an upload URL good in the partition the store stands in. */
-    write(): Promise<string>;
-  };
 }
 
 /**
@@ -531,11 +379,6 @@ export interface Grant {
 export interface AuthSource {
   token(forceRefreshToken: boolean): Promise<string | null>;
   change(authenticated: boolean): void;
-}
-
-export interface DeploymentSurface {
-  /** What the deployment answered `getDeploymentMetadata()` with when the store last connected. */
-  read(): Promise<DeploymentMetadata | undefined>;
 }
 
 export interface RemoteTransportIngress {

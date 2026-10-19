@@ -9,12 +9,6 @@ import type { Performer } from "./performer";
 export class CoreFiles {
   constructor(private readonly loop: Performer) {}
 
-  async mint(): Promise<string> {
-    const answer = await this.loop.ask({ kind: "url" });
-    if (answer.kind !== "url") throw CoreFiles.other();
-    return answer.url;
-  }
-
   async stage(url: string | undefined): Promise<Transfer> {
     const answer = await this.loop.ask(
       url === undefined ? { kind: "stage" } : { kind: "stage", url },
@@ -32,10 +26,6 @@ export class CoreFiles {
 
   async open(sha256: string): Promise<Transfer | undefined> {
     return CoreFiles.transfer(await this.loop.ask({ kind: "open", sha256 }));
-  }
-
-  async delete(storageId: string): Promise<void> {
-    await this.loop.ask({ kind: "delete", storageId });
   }
 
   release(op: number): void {

@@ -26,7 +26,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
       network: (online) => binding.remote.network(online),
       token: binding.remote.token,
     };
-    this.deployment = binding.deployment;
     this.migration = binding.migration;
     this.origin = binding.origin;
     this.mutation = binding.mutation;
@@ -43,7 +42,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
     this.leader = binding.leader;
   }
 
-  readonly deployment: StoreBinding["deployment"];
   readonly migration: StoreBinding["migration"];
   readonly origin: StoreBinding["origin"];
   readonly mutation: StoreBinding["mutation"];

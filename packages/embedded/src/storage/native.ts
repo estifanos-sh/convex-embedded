@@ -19,21 +19,12 @@ import { type Dialer, SocketTransport } from "./socket";
 import type { Transfer } from "./transfer";
 import {
   decodeCandidate,
-  decodeDoc,
-  decodeDocAnswers,
   decodeRows,
-  decodeDeployment,
   decodeIdentity,
   decodeMapping,
   decodePage,
-  decodePlan,
   decodeTick,
-  encodeCountSpec,
-  encodeDocRead,
-  encodeMapping,
   encodeSchema,
-  encodeSearchSpec,
-  encodePlanSpec,
   encodeSpec,
 } from "./shape";
 import { WebBlobs } from "./blobs";
@@ -58,7 +49,6 @@ const maybe = <T>(value: T | null): T | undefined => value ?? undefined;
 
 /** The port over any artifact: the nested receiver tree composed once over the call table. */
 export class NativeStore implements StoreBinding {
-  readonly deployment: StoreBinding["deployment"];
   readonly identity: StoreBinding["identity"];
   readonly migration: StoreBinding["migration"];
   readonly origin: StoreBinding["origin"];
@@ -126,8 +116,6 @@ export class NativeStore implements StoreBinding {
     const transfer = native.transfer();
     const remote = client;
 
-    const deployment = native.deployment();
-    this.deployment = { read: async () => decodeDeployment(await deployment.read()) };
     this.identity = {
       read: async () => {
         const state = await identity.read();
@@ -185,34 +173,7 @@ export class NativeStore implements StoreBinding {
           ).page,
           ids,
         ),
-      point: {
-        read: async (table, id, merge, early) =>
-          (
-            await decodeRows(
-              shapes,
-              StoreReads.kind(
-                await reads.turn({
-                  kind: "doc",
-                  table,
-                  ids: [id],
-                  ...(merge === undefined ? {} : { merge: [...merge] }),
-                  ...(early === undefined ? {} : { early }),
-                }),
-                "page",
-              ).page,
-              [id],
-            )
-          )[0],
-      },
       counts: async () => (await reads.one({ kind: "counts" }, "counts")).counts,
-      batch: {
-        read: async (requests) =>
-          decodeDocAnswers(shapes, await reads.many(requests.map(encodeDocRead)), requests),
-      },
-      version: {
-        read: async (table, id) =>
-          (await reads.one({ kind: "version", table, id }, "number")).value,
-      },
       page: {
         read: async (spec) =>
           decodePage(
@@ -220,61 +181,13 @@ export class NativeStore implements StoreBinding {
             (await reads.one({ kind: "page", spec: encodeSpec(spec) }, "page")).page,
           ),
       },
-      plan: {
-        read: async (spec) =>
-          decodePlan(
-            shapes,
-            (await reads.one({ kind: "plan", spec: encodePlanSpec(spec) }, "plan")).plan,
-          ),
-      },
-      count: {
-        read: async (spec) =>
-          (await reads.one({ kind: "count", spec: encodeCountSpec(spec) }, "number")).value ?? null,
-      },
-      search: {
-        read: async (spec, rows, merge) => {
-          const { ranked } = await reads.one(
-            {
-              kind: "search",
-              spec: encodeSearchSpec(spec),
-              rows,
-              ...(merge === undefined ? {} : { merge: [...merge] }),
-            },
-            "ranked",
-          );
-          return { ...ranked, page: await decodePage(shapes, ranked.page) };
-        },
-        rows: {
-          read: async (table, ids, times, version, merge) => {
-            const { page } = await reads.one(
-              {
-                kind: "searchRows",
-                table,
-                ids: [...ids],
-                times: [...times],
-                version,
-                ...(merge === undefined ? {} : { merge: [...merge] }),
-              },
-              "rows",
-            );
-            return page === undefined ? undefined : decodePage(shapes, page);
-          },
-        },
-      },
-      base: {
-        read: async (table, id) =>
-          decodeDoc((await reads.one({ kind: "base", table, id }, "value")).value),
-      },
     };
     this.field = {
-      read: async (table, id, name, seq) =>
-        (await reads.one({ kind: "field", table, id, field: name, seq }, "value")).value,
       ahead: async (places) =>
         (await reads.one({ kind: "ahead", places: places.map((place) => ({ ...place })) }, "flag"))
           .flag,
     };
     this.id = {
-      write: async (mapping) => id.write(encodeMapping(mapping)),
       read: async (table, localId) => {
         const mapping = await id.read(table, localId);
         return mapping === null ? undefined : decodeMapping(mapping);
@@ -291,9 +204,6 @@ export class NativeStore implements StoreBinding {
       open: async (sha256) => files.open(sha256),
       release: (op) => files.release(op),
       read: async (storageId) => (await reads.one({ kind: "file", storageId }, "file")).file,
-      delete: (storageId) => files.delete(storageId),
-      page: { read: async (walk) => (await reads.one({ kind: "files", walk }, "files")).files },
-      waiting: { read: async () => (await reads.one({ kind: "waiting" }, "flag")).flag },
     };
     this.upload = {
       read: async (after, limit) =>
@@ -303,7 +213,6 @@ export class NativeStore implements StoreBinding {
             "uploads",
           )
         ).uploads,
-      url: { write: () => files.mint() },
     };
     this.transfer = {
       chunk: async (op, index) => maybe(await transfer.chunk(op, index)),

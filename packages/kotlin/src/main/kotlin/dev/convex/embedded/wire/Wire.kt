@@ -29,46 +29,6 @@ enum class Order(val text: String) {
 
 data class ReadSpec(val table: String, val order: dev.convex.embedded.wire.Order, val index: String? = null, val bounds: List<dev.convex.embedded.wire.Bound>? = null, val pageSize: Long? = null, val resumeAfterKey: List<dev.convex.embedded.wire.Scalar>? = null, val merge: List<String>? = null)
 
-data class CountSpec(val table: String, val index: String? = null, val bounds: List<dev.convex.embedded.wire.Bound>? = null)
-
-enum class FilterOp(val text: String) {
-  Eq("eq"),
-  Neq("neq"),
-  Lt("lt"),
-  Lte("lte"),
-  Gt("gt"),
-  Gte("gte"),
-  Add("add"),
-  Sub("sub"),
-  Mul("mul"),
-  Div("div"),
-  Mod("mod"),
-  Neg("neg"),
-  Not("not"),
-  And("and"),
-  Or("or");
-
-  companion object {
-    fun decode(text: String): FilterOp? = entries.firstOrNull { it.text == text }
-  }
-}
-
-sealed interface FilterExpr {
-  data class Apply(val op: dev.convex.embedded.wire.FilterOp, val args: List<dev.convex.embedded.wire.FilterExpr>) : FilterExpr
-  data class Field(val path: String) : FilterExpr
-  data class Literal(val value: dev.convex.embedded.wire.Value? = null) : FilterExpr
-}
-
-data class PlanLimits(val rows: Long? = null, val bytes: Long? = null, val pinned: Boolean = false)
-
-data class StagedRow(val id: String, val creationTime: Double, val fields: dev.convex.embedded.wire.Value, val key: List<dev.convex.embedded.wire.Scalar>)
-
-data class PlanSpec(val table: String, val order: dev.convex.embedded.wire.Order, val filters: List<dev.convex.embedded.wire.FilterExpr>, val declared: List<String>, val staged: List<dev.convex.embedded.wire.StagedRow>, val shadowed: List<String>, val take: Long, val budgetRows: Long, val budgetBytes: Long, val hosted: Long, val index: String? = null, val bounds: List<dev.convex.embedded.wire.Bound>? = null, val after: List<dev.convex.embedded.wire.Scalar>? = null, val merge: List<String>? = null, val page: dev.convex.embedded.wire.PlanLimits? = null, val end: List<dev.convex.embedded.wire.Scalar>? = null)
-
-data class PlanPage(val page: dev.convex.embedded.wire.Page, val order: List<Long>, val staged: Long, val read: Long, val bytes: Long, val scanned: Long, val exhausted: Boolean, val cut: Boolean, val disclosed: List<String>, val after: List<dev.convex.embedded.wire.Scalar>? = null, val last: List<dev.convex.embedded.wire.Scalar>? = null, val middle: List<dev.convex.embedded.wire.Scalar>? = null)
-
-data class SearchSpec(val table: String, val index: String, val query: String, val overlay: dev.convex.embedded.wire.Value)
-
 data class DataFile(val file: String, val offset: Long, val length: Long)
 
 enum class IdState(val text: String) {
@@ -110,31 +70,15 @@ data class Walk(val created: Boolean, val order: dev.convex.embedded.wire.Order,
 
 data class Page(val shape: Long, val records: ByteArray, val next: List<dev.convex.embedded.wire.Scalar>? = null)
 
-data class SearchRanked(val ids: List<String>, val scores: List<Double>, val times: List<Double>, val capped: Boolean, val version: Long, val page: dev.convex.embedded.wire.Page)
-
 sealed interface Read {
   data class Doc(val table: String, val ids: List<String>, val merge: List<String>? = null, val early: Boolean? = null) : Read
-  data class Rows(val table: String, val ids: List<String>, val times: List<Double>, val merge: List<String>) : Read
   data class Names(val shape: Long) : Read
-  data class Held(val table: String, val ids: List<String>, val fields: List<String>) : Read
-  data class Version(val table: String, val id: String) : Read
   data class Page(val spec: dev.convex.embedded.wire.ReadSpec) : Read
-  data class Plan(val spec: dev.convex.embedded.wire.PlanSpec) : Read
-  data class Filter(val filters: List<dev.convex.embedded.wire.FilterExpr>, val rows: List<dev.convex.embedded.wire.Value>) : Read
-  data class Count(val spec: dev.convex.embedded.wire.CountSpec) : Read
-  data class Search(val spec: dev.convex.embedded.wire.SearchSpec, val rows: Long, val merge: List<String>? = null) : Read
-  data class SearchRows(val table: String, val ids: List<String>, val times: List<Double>, val version: Long, val merge: List<String>? = null) : Read
-  data class Base(val table: String, val id: String) : Read
-  data object Step : Read
-  data class Field(val table: String, val id: String, val field: String, val seq: Long) : Read
   data class Ahead(val places: List<dev.convex.embedded.wire.FieldPlace>) : Read
   data class File(val storageId: String) : Read
-  data class Files(val walk: dev.convex.embedded.wire.Walk) : Read
   data class Uploads(val limit: Long, val after: String? = null) : Read
-  data object Waiting : Read
   data object Counts : Read
   data class Stand(val stand: dev.convex.embedded.wire.Stand) : Read
-  data class Job(val jobId: String) : Read
   data class Jobs(val walk: dev.convex.embedded.wire.Walk) : Read
   data object Functions : Read
 }
@@ -144,19 +88,12 @@ data class ReadCounts(val reads: Long, val pages: Long, val decoded: Long, val o
 sealed interface ReadAnswer {
   data class Page(val page: dev.convex.embedded.wire.Page) : ReadAnswer
   data class Names(val names: List<String>) : ReadAnswer
-  data class Flags(val flags: List<Boolean>) : ReadAnswer
-  data class Number(val value: Long? = null) : ReadAnswer
-  data class Plan(val plan: dev.convex.embedded.wire.PlanPage) : ReadAnswer
-  data class Ranked(val ranked: dev.convex.embedded.wire.SearchRanked) : ReadAnswer
-  data class Rows(val page: dev.convex.embedded.wire.Page? = null) : ReadAnswer
   data class Value(val value: dev.convex.embedded.wire.Value? = null) : ReadAnswer
   data class Flag(val flag: Boolean) : ReadAnswer
   data class File(val file: dev.convex.embedded.wire.FileMetadata? = null) : ReadAnswer
-  data class Files(val files: List<dev.convex.embedded.wire.FileMetadata>) : ReadAnswer
   data class Uploads(val uploads: List<dev.convex.embedded.wire.PendingUpload>) : ReadAnswer
   data class Counts(val counts: dev.convex.embedded.wire.ReadCounts) : ReadAnswer
   data class Standing(val serves: Boolean, val moves: Long, val identity: dev.convex.embedded.wire.Value? = null) : ReadAnswer
-  data class Job(val job: dev.convex.embedded.wire.ScheduledJob? = null) : ReadAnswer
   data class Jobs(val jobs: List<dev.convex.embedded.wire.ScheduledJob>) : ReadAnswer
   data class Failed(val error: String) : ReadAnswer
 }
@@ -317,11 +254,9 @@ sealed interface CoreInput {
   data class Auth(val provider: Long, val source: Boolean, val hosted: Boolean, val replaces: Long? = null) : CoreInput
   data class Retire(val provider: Long) : CoreInput
   data class Jobs(val local: Boolean) : CoreInput
-  data class Url(val call: Long) : CoreInput
   data class Stage(val call: Long, val url: String? = null) : CoreInput
   data class Write(val call: Long, val op: Long, val input: dev.convex.embedded.wire.FileStoreInput) : CoreInput
   data class Open(val call: Long, val sha256: String) : CoreInput
-  data class Delete(val call: Long, val storageId: String) : CoreInput
   data class Release(val op: Long) : CoreInput
   data class Connected(val socket: Long, val failure: String? = null) : CoreInput
   data class Frame(val socket: Long, val text: String) : CoreInput
@@ -343,7 +278,6 @@ sealed interface CoreAnswer {
   data class Threw(val failure: String) : CoreAnswer
   data class Rejected(val mutationId: String, val error: String? = null, val data: dev.convex.embedded.wire.Value? = null) : CoreAnswer
   data object Left : CoreAnswer
-  data class Url(val url: String) : CoreAnswer
   data class Transfer(val transfer: dev.convex.embedded.wire.Transfer? = null) : CoreAnswer
   data class Written(val file: dev.convex.embedded.wire.FileMetadata) : CoreAnswer
   data class Identity(val identity: dev.convex.embedded.wire.RemoteIdentity) : CoreAnswer
@@ -492,192 +426,6 @@ internal fun readReadSpec(input: Reader): ReadSpec {
   return ReadSpec(table = f_table, index = f_index, bounds = f_bounds, order = f_order, pageSize = f_pageSize, resumeAfterKey = f_resumeAfterKey, merge = f_merge)
 }
 
-internal fun writeCountSpec(out: Writer, value: CountSpec) {
-  out.str(value.table)
-  out.option(value.index) { o0 -> out.str(o0) }
-  out.option(value.bounds) { o0 -> out.list(o0) { v1 -> writeBound(out, v1) } }
-}
-
-internal fun readCountSpec(input: Reader): CountSpec {
-  val f_table = input.str()
-  val f_index = input.option { input.str() }
-  val f_bounds = input.option { input.list { readBound(input) } }
-  return CountSpec(table = f_table, index = f_index, bounds = f_bounds)
-}
-
-internal fun writeFilterOp(out: Writer, value: FilterOp) {
-  out.u32(value.ordinal.toLong())
-}
-
-internal fun readFilterOp(input: Reader): FilterOp {
-  return when (input.tag(15)) {
-    0 -> FilterOp.Eq
-    1 -> FilterOp.Neq
-    2 -> FilterOp.Lt
-    3 -> FilterOp.Lte
-    4 -> FilterOp.Gt
-    5 -> FilterOp.Gte
-    6 -> FilterOp.Add
-    7 -> FilterOp.Sub
-    8 -> FilterOp.Mul
-    9 -> FilterOp.Div
-    10 -> FilterOp.Mod
-    11 -> FilterOp.Neg
-    12 -> FilterOp.Not
-    13 -> FilterOp.And
-    else -> FilterOp.Or
-  }
-}
-
-internal fun writeFilterExpr(out: Writer, value: FilterExpr) {
-  when (value) {
-    is FilterExpr.Apply -> {
-      out.u32(0L)
-      writeFilterOp(out, value.op)
-      out.list(value.args) { v0 -> writeFilterExpr(out, v0) }
-    }
-    is FilterExpr.Field -> {
-      out.u32(1L)
-      out.str(value.path)
-    }
-    is FilterExpr.Literal -> {
-      out.u32(2L)
-      out.option(value.value) { o0 -> out.value(o0) }
-    }
-  }
-}
-
-internal fun readFilterExpr(input: Reader): FilterExpr {
-  return when (input.tag(3)) {
-    0 -> {
-      val f_op = readFilterOp(input)
-      val f_args = input.list { readFilterExpr(input) }
-      FilterExpr.Apply(op = f_op, args = f_args)
-    }
-    1 -> {
-      val f_path = input.str()
-      FilterExpr.Field(path = f_path)
-    }
-    else -> {
-      val f_value = input.option { input.value() }
-      FilterExpr.Literal(value = f_value)
-    }
-  }
-}
-
-internal fun writePlanLimits(out: Writer, value: PlanLimits) {
-  out.option(value.rows) { o0 -> out.u32(o0) }
-  out.option(value.bytes) { o0 -> out.u32(o0) }
-  out.bool(value.pinned)
-}
-
-internal fun readPlanLimits(input: Reader): PlanLimits {
-  val f_rows = input.option { input.u32() }
-  val f_bytes = input.option { input.u32() }
-  val f_pinned = input.bool()
-  return PlanLimits(rows = f_rows, bytes = f_bytes, pinned = f_pinned)
-}
-
-internal fun writeStagedRow(out: Writer, value: StagedRow) {
-  out.str(value.id)
-  out.f64(value.creationTime)
-  out.value(value.fields)
-  out.list(value.key) { v0 -> writeScalar(out, v0) }
-}
-
-internal fun readStagedRow(input: Reader): StagedRow {
-  val f_id = input.str()
-  val f_creationTime = input.f64()
-  val f_fields = input.value()
-  val f_key = input.list { readScalar(input) }
-  return StagedRow(id = f_id, creationTime = f_creationTime, fields = f_fields, key = f_key)
-}
-
-internal fun writePlanSpec(out: Writer, value: PlanSpec) {
-  out.str(value.table)
-  out.option(value.index) { o0 -> out.str(o0) }
-  out.option(value.bounds) { o0 -> out.list(o0) { v1 -> writeBound(out, v1) } }
-  writeOrder(out, value.order)
-  out.option(value.after) { o0 -> out.list(o0) { v1 -> writeScalar(out, v1) } }
-  out.option(value.merge) { o0 -> out.list(o0) { v1 -> out.str(v1) } }
-  out.list(value.filters) { v0 -> writeFilterExpr(out, v0) }
-  out.list(value.declared) { v0 -> out.str(v0) }
-  out.list(value.staged) { v0 -> writeStagedRow(out, v0) }
-  out.list(value.shadowed) { v0 -> out.str(v0) }
-  out.u32(value.take)
-  out.option(value.page) { o0 -> writePlanLimits(out, o0) }
-  out.option(value.end) { o0 -> out.list(o0) { v1 -> writeScalar(out, v1) } }
-  out.u32(value.budgetRows)
-  out.u32(value.budgetBytes)
-  out.u32(value.hosted)
-}
-
-internal fun readPlanSpec(input: Reader): PlanSpec {
-  val f_table = input.str()
-  val f_index = input.option { input.str() }
-  val f_bounds = input.option { input.list { readBound(input) } }
-  val f_order = readOrder(input)
-  val f_after = input.option { input.list { readScalar(input) } }
-  val f_merge = input.option { input.list { input.str() } }
-  val f_filters = input.list { readFilterExpr(input) }
-  val f_declared = input.list { input.str() }
-  val f_staged = input.list { readStagedRow(input) }
-  val f_shadowed = input.list { input.str() }
-  val f_take = input.u32()
-  val f_page = input.option { readPlanLimits(input) }
-  val f_end = input.option { input.list { readScalar(input) } }
-  val f_budgetRows = input.u32()
-  val f_budgetBytes = input.u32()
-  val f_hosted = input.u32()
-  return PlanSpec(table = f_table, index = f_index, bounds = f_bounds, order = f_order, after = f_after, merge = f_merge, filters = f_filters, declared = f_declared, staged = f_staged, shadowed = f_shadowed, take = f_take, page = f_page, end = f_end, budgetRows = f_budgetRows, budgetBytes = f_budgetBytes, hosted = f_hosted)
-}
-
-internal fun writePlanPage(out: Writer, value: PlanPage) {
-  writePage(out, value.page)
-  out.list(value.order) { v0 -> out.u32(v0) }
-  out.u32(value.staged)
-  out.u32(value.read)
-  out.u32(value.bytes)
-  out.u32(value.scanned)
-  out.option(value.after) { o0 -> out.list(o0) { v1 -> writeScalar(out, v1) } }
-  out.bool(value.exhausted)
-  out.bool(value.cut)
-  out.option(value.last) { o0 -> out.list(o0) { v1 -> writeScalar(out, v1) } }
-  out.option(value.middle) { o0 -> out.list(o0) { v1 -> writeScalar(out, v1) } }
-  out.list(value.disclosed) { v0 -> out.str(v0) }
-}
-
-internal fun readPlanPage(input: Reader): PlanPage {
-  val f_page = readPage(input)
-  val f_order = input.list { input.u32() }
-  val f_staged = input.u32()
-  val f_read = input.u32()
-  val f_bytes = input.u32()
-  val f_scanned = input.u32()
-  val f_after = input.option { input.list { readScalar(input) } }
-  val f_exhausted = input.bool()
-  val f_cut = input.bool()
-  val f_last = input.option { input.list { readScalar(input) } }
-  val f_middle = input.option { input.list { readScalar(input) } }
-  val f_disclosed = input.list { input.str() }
-  return PlanPage(page = f_page, order = f_order, staged = f_staged, read = f_read, bytes = f_bytes, scanned = f_scanned, after = f_after, exhausted = f_exhausted, cut = f_cut, last = f_last, middle = f_middle, disclosed = f_disclosed)
-}
-
-internal fun writeSearchSpec(out: Writer, value: SearchSpec) {
-  out.str(value.table)
-  out.str(value.index)
-  out.str(value.query)
-  out.value(value.overlay)
-}
-
-internal fun readSearchSpec(input: Reader): SearchSpec {
-  val f_table = input.str()
-  val f_index = input.str()
-  val f_query = input.str()
-  val f_overlay = input.value()
-  return SearchSpec(table = f_table, index = f_index, query = f_query, overlay = f_overlay)
-}
-
 internal fun writeDataFile(out: Writer, value: DataFile) {
   out.str(value.file)
   out.i64(value.offset)
@@ -802,25 +550,6 @@ internal fun readPage(input: Reader): Page {
   return Page(shape = f_shape, records = f_records, next = f_next)
 }
 
-internal fun writeSearchRanked(out: Writer, value: SearchRanked) {
-  out.list(value.ids) { v0 -> out.str(v0) }
-  out.list(value.scores) { v0 -> out.f64(v0) }
-  out.list(value.times) { v0 -> out.f64(v0) }
-  out.bool(value.capped)
-  out.i64(value.version)
-  writePage(out, value.page)
-}
-
-internal fun readSearchRanked(input: Reader): SearchRanked {
-  val f_ids = input.list { input.str() }
-  val f_scores = input.list { input.f64() }
-  val f_times = input.list { input.f64() }
-  val f_capped = input.bool()
-  val f_version = input.i64()
-  val f_page = readPage(input)
-  return SearchRanked(ids = f_ids, scores = f_scores, times = f_times, capped = f_capped, version = f_version, page = f_page)
-}
-
 internal fun writeRead(out: Writer, value: Read) {
   when (value) {
     is Read.Doc -> {
@@ -830,117 +559,46 @@ internal fun writeRead(out: Writer, value: Read) {
       out.option(value.merge) { o0 -> out.list(o0) { v1 -> out.str(v1) } }
       out.option(value.early) { o0 -> out.bool(o0) }
     }
-    is Read.Rows -> {
-      out.u32(1L)
-      out.str(value.table)
-      out.list(value.ids) { v0 -> out.str(v0) }
-      out.list(value.times) { v0 -> out.f64(v0) }
-      out.list(value.merge) { v0 -> out.str(v0) }
-    }
     is Read.Names -> {
-      out.u32(2L)
+      out.u32(1L)
       out.u32(value.shape)
     }
-    is Read.Held -> {
-      out.u32(3L)
-      out.str(value.table)
-      out.list(value.ids) { v0 -> out.str(v0) }
-      out.list(value.fields) { v0 -> out.str(v0) }
-    }
-    is Read.Version -> {
-      out.u32(4L)
-      out.str(value.table)
-      out.str(value.id)
-    }
     is Read.Page -> {
-      out.u32(5L)
+      out.u32(2L)
       writeReadSpec(out, value.spec)
     }
-    is Read.Plan -> {
-      out.u32(6L)
-      writePlanSpec(out, value.spec)
-    }
-    is Read.Filter -> {
-      out.u32(7L)
-      out.list(value.filters) { v0 -> writeFilterExpr(out, v0) }
-      out.list(value.rows) { v0 -> out.value(v0) }
-    }
-    is Read.Count -> {
-      out.u32(8L)
-      writeCountSpec(out, value.spec)
-    }
-    is Read.Search -> {
-      out.u32(9L)
-      writeSearchSpec(out, value.spec)
-      out.u32(value.rows)
-      out.option(value.merge) { o0 -> out.list(o0) { v1 -> out.str(v1) } }
-    }
-    is Read.SearchRows -> {
-      out.u32(10L)
-      out.str(value.table)
-      out.list(value.ids) { v0 -> out.str(v0) }
-      out.list(value.times) { v0 -> out.f64(v0) }
-      out.i64(value.version)
-      out.option(value.merge) { o0 -> out.list(o0) { v1 -> out.str(v1) } }
-    }
-    is Read.Base -> {
-      out.u32(11L)
-      out.str(value.table)
-      out.str(value.id)
-    }
-    is Read.Step -> {
-      out.u32(12L)
-    }
-    is Read.Field -> {
-      out.u32(13L)
-      out.str(value.table)
-      out.str(value.id)
-      out.str(value.field)
-      out.i64(value.seq)
-    }
     is Read.Ahead -> {
-      out.u32(14L)
+      out.u32(3L)
       out.list(value.places) { v0 -> writeFieldPlace(out, v0) }
     }
     is Read.File -> {
-      out.u32(15L)
+      out.u32(4L)
       out.str(value.storageId)
     }
-    is Read.Files -> {
-      out.u32(16L)
-      writeWalk(out, value.walk)
-    }
     is Read.Uploads -> {
-      out.u32(17L)
+      out.u32(5L)
       out.option(value.after) { o0 -> out.str(o0) }
       out.u32(value.limit)
     }
-    is Read.Waiting -> {
-      out.u32(18L)
-    }
     is Read.Counts -> {
-      out.u32(19L)
+      out.u32(6L)
     }
     is Read.Stand -> {
-      out.u32(20L)
+      out.u32(7L)
       writeStand(out, value.stand)
     }
-    is Read.Job -> {
-      out.u32(21L)
-      out.str(value.jobId)
-    }
     is Read.Jobs -> {
-      out.u32(22L)
+      out.u32(8L)
       writeWalk(out, value.walk)
     }
     is Read.Functions -> {
-      out.u32(23L)
+      out.u32(9L)
     }
   }
 }
 
 internal fun readRead(input: Reader): Read {
-  return when (input.tag(24)) {
+  return when (input.tag(10)) {
     0 -> {
       val f_table = input.str()
       val f_ids = input.list { input.str() }
@@ -949,105 +607,34 @@ internal fun readRead(input: Reader): Read {
       Read.Doc(table = f_table, ids = f_ids, merge = f_merge, early = f_early)
     }
     1 -> {
-      val f_table = input.str()
-      val f_ids = input.list { input.str() }
-      val f_times = input.list { input.f64() }
-      val f_merge = input.list { input.str() }
-      Read.Rows(table = f_table, ids = f_ids, times = f_times, merge = f_merge)
-    }
-    2 -> {
       val f_shape = input.u32()
       Read.Names(shape = f_shape)
     }
-    3 -> {
-      val f_table = input.str()
-      val f_ids = input.list { input.str() }
-      val f_fields = input.list { input.str() }
-      Read.Held(table = f_table, ids = f_ids, fields = f_fields)
-    }
-    4 -> {
-      val f_table = input.str()
-      val f_id = input.str()
-      Read.Version(table = f_table, id = f_id)
-    }
-    5 -> {
+    2 -> {
       val f_spec = readReadSpec(input)
       Read.Page(spec = f_spec)
     }
-    6 -> {
-      val f_spec = readPlanSpec(input)
-      Read.Plan(spec = f_spec)
-    }
-    7 -> {
-      val f_filters = input.list { readFilterExpr(input) }
-      val f_rows = input.list { input.value() }
-      Read.Filter(filters = f_filters, rows = f_rows)
-    }
-    8 -> {
-      val f_spec = readCountSpec(input)
-      Read.Count(spec = f_spec)
-    }
-    9 -> {
-      val f_spec = readSearchSpec(input)
-      val f_rows = input.u32()
-      val f_merge = input.option { input.list { input.str() } }
-      Read.Search(spec = f_spec, rows = f_rows, merge = f_merge)
-    }
-    10 -> {
-      val f_table = input.str()
-      val f_ids = input.list { input.str() }
-      val f_times = input.list { input.f64() }
-      val f_version = input.i64()
-      val f_merge = input.option { input.list { input.str() } }
-      Read.SearchRows(table = f_table, ids = f_ids, times = f_times, version = f_version, merge = f_merge)
-    }
-    11 -> {
-      val f_table = input.str()
-      val f_id = input.str()
-      Read.Base(table = f_table, id = f_id)
-    }
-    12 -> {
-      Read.Step
-    }
-    13 -> {
-      val f_table = input.str()
-      val f_id = input.str()
-      val f_field = input.str()
-      val f_seq = input.i64()
-      Read.Field(table = f_table, id = f_id, field = f_field, seq = f_seq)
-    }
-    14 -> {
+    3 -> {
       val f_places = input.list { readFieldPlace(input) }
       Read.Ahead(places = f_places)
     }
-    15 -> {
+    4 -> {
       val f_storageId = input.str()
       Read.File(storageId = f_storageId)
     }
-    16 -> {
-      val f_walk = readWalk(input)
-      Read.Files(walk = f_walk)
-    }
-    17 -> {
+    5 -> {
       val f_after = input.option { input.str() }
       val f_limit = input.u32()
       Read.Uploads(after = f_after, limit = f_limit)
     }
-    18 -> {
-      Read.Waiting
-    }
-    19 -> {
+    6 -> {
       Read.Counts
     }
-    20 -> {
+    7 -> {
       val f_stand = readStand(input)
       Read.Stand(stand = f_stand)
     }
-    21 -> {
-      val f_jobId = input.str()
-      Read.Job(jobId = f_jobId)
-    }
-    22 -> {
+    8 -> {
       val f_walk = readWalk(input)
       Read.Jobs(walk = f_walk)
     }
@@ -1090,73 +677,45 @@ internal fun writeReadAnswer(out: Writer, value: ReadAnswer) {
       out.u32(1L)
       out.list(value.names) { v0 -> out.str(v0) }
     }
-    is ReadAnswer.Flags -> {
-      out.u32(2L)
-      out.list(value.flags) { v0 -> out.bool(v0) }
-    }
-    is ReadAnswer.Number -> {
-      out.u32(3L)
-      out.option(value.value) { o0 -> out.i64(o0) }
-    }
-    is ReadAnswer.Plan -> {
-      out.u32(4L)
-      writePlanPage(out, value.plan)
-    }
-    is ReadAnswer.Ranked -> {
-      out.u32(5L)
-      writeSearchRanked(out, value.ranked)
-    }
-    is ReadAnswer.Rows -> {
-      out.u32(6L)
-      out.option(value.page) { o0 -> writePage(out, o0) }
-    }
     is ReadAnswer.Value -> {
-      out.u32(7L)
+      out.u32(2L)
       out.option(value.value) { o0 -> out.value(o0) }
     }
     is ReadAnswer.Flag -> {
-      out.u32(8L)
+      out.u32(3L)
       out.bool(value.flag)
     }
     is ReadAnswer.File -> {
-      out.u32(9L)
+      out.u32(4L)
       out.option(value.file) { o0 -> writeFileMetadata(out, o0) }
     }
-    is ReadAnswer.Files -> {
-      out.u32(10L)
-      out.list(value.files) { v0 -> writeFileMetadata(out, v0) }
-    }
     is ReadAnswer.Uploads -> {
-      out.u32(11L)
+      out.u32(5L)
       out.list(value.uploads) { v0 -> writePendingUpload(out, v0) }
     }
     is ReadAnswer.Counts -> {
-      out.u32(12L)
+      out.u32(6L)
       writeReadCounts(out, value.counts)
     }
     is ReadAnswer.Standing -> {
-      out.u32(13L)
+      out.u32(7L)
       out.bool(value.serves)
       out.u32(value.moves)
       out.option(value.identity) { o0 -> out.value(o0) }
     }
-    is ReadAnswer.Job -> {
-      out.u32(14L)
-      out.option(value.job) { o0 -> writeScheduledJob(out, o0) }
-    }
     is ReadAnswer.Jobs -> {
-      out.u32(15L)
+      out.u32(8L)
       out.list(value.jobs) { v0 -> writeScheduledJob(out, v0) }
     }
     is ReadAnswer.Failed -> {
-      out.u32(16L)
+      out.u32(9L)
       out.str(value.error)
     }
   }
 }
 
 internal fun readReadAnswer(input: Reader): ReadAnswer {
-  return when (input.tag(17)) {
+  return when (input.tag(10)) {
     0 -> {
       val f_page = readPage(input)
       ReadAnswer.Page(page = f_page)
@@ -1166,60 +725,32 @@ internal fun readReadAnswer(input: Reader): ReadAnswer {
       ReadAnswer.Names(names = f_names)
     }
     2 -> {
-      val f_flags = input.list { input.bool() }
-      ReadAnswer.Flags(flags = f_flags)
-    }
-    3 -> {
-      val f_value = input.option { input.i64() }
-      ReadAnswer.Number(value = f_value)
-    }
-    4 -> {
-      val f_plan = readPlanPage(input)
-      ReadAnswer.Plan(plan = f_plan)
-    }
-    5 -> {
-      val f_ranked = readSearchRanked(input)
-      ReadAnswer.Ranked(ranked = f_ranked)
-    }
-    6 -> {
-      val f_page = input.option { readPage(input) }
-      ReadAnswer.Rows(page = f_page)
-    }
-    7 -> {
       val f_value = input.option { input.value() }
       ReadAnswer.Value(value = f_value)
     }
-    8 -> {
+    3 -> {
       val f_flag = input.bool()
       ReadAnswer.Flag(flag = f_flag)
     }
-    9 -> {
+    4 -> {
       val f_file = input.option { readFileMetadata(input) }
       ReadAnswer.File(file = f_file)
     }
-    10 -> {
-      val f_files = input.list { readFileMetadata(input) }
-      ReadAnswer.Files(files = f_files)
-    }
-    11 -> {
+    5 -> {
       val f_uploads = input.list { readPendingUpload(input) }
       ReadAnswer.Uploads(uploads = f_uploads)
     }
-    12 -> {
+    6 -> {
       val f_counts = readReadCounts(input)
       ReadAnswer.Counts(counts = f_counts)
     }
-    13 -> {
+    7 -> {
       val f_serves = input.bool()
       val f_moves = input.u32()
       val f_identity = input.option { input.value() }
       ReadAnswer.Standing(serves = f_serves, moves = f_moves, identity = f_identity)
     }
-    14 -> {
-      val f_job = input.option { readScheduledJob(input) }
-      ReadAnswer.Job(job = f_job)
-    }
-    15 -> {
+    8 -> {
       val f_jobs = input.list { readScheduledJob(input) }
       ReadAnswer.Jobs(jobs = f_jobs)
     }
@@ -2129,81 +1660,72 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
       out.u32(18L)
       out.bool(value.local)
     }
-    is CoreInput.Url -> {
-      out.u32(19L)
-      out.u32(value.call)
-    }
     is CoreInput.Stage -> {
-      out.u32(20L)
+      out.u32(19L)
       out.u32(value.call)
       out.option(value.url) { o0 -> out.str(o0) }
     }
     is CoreInput.Write -> {
-      out.u32(21L)
+      out.u32(20L)
       out.u32(value.call)
       out.u32(value.op)
       writeFileStoreInput(out, value.input)
     }
     is CoreInput.Open -> {
-      out.u32(22L)
+      out.u32(21L)
       out.u32(value.call)
       out.str(value.sha256)
     }
-    is CoreInput.Delete -> {
-      out.u32(23L)
-      out.u32(value.call)
-      out.str(value.storageId)
-    }
     is CoreInput.Release -> {
-      out.u32(24L)
+      out.u32(22L)
       out.u32(value.op)
     }
     is CoreInput.Connected -> {
-      out.u32(25L)
+      out.u32(23L)
       out.u32(value.socket)
       out.option(value.failure) { o0 -> out.str(o0) }
     }
     is CoreInput.Frame -> {
-      out.u32(26L)
+      out.u32(24L)
       out.u32(value.socket)
       out.str(value.text)
     }
     is CoreInput.Closed -> {
-      out.u32(27L)
+      out.u32(25L)
       out.u32(value.socket)
       out.str(value.reason)
     }
     is CoreInput.Token -> {
-      out.u32(28L)
+      out.u32(26L)
       out.u32(value.op)
       out.option(value.token) { o0 -> out.str(o0) }
       out.option(value.failure) { o0 -> out.str(o0) }
     }
     is CoreInput.Uploaded -> {
-      out.u32(29L)
+      out.u32(27L)
       out.u32(value.op)
       out.option(value.reply) { o0 -> writeUploadReply(out, o0) }
       out.option(value.failure) { o0 -> out.str(o0) }
     }
     is CoreInput.Downloaded -> {
-      out.u32(30L)
+      out.u32(28L)
       out.u32(value.op)
       out.option(value.status) { o0 -> out.u32(o0) }
       out.option(value.failure) { o0 -> out.str(o0) }
     }
     is CoreInput.Notified -> {
-      out.u32(31L)
+      out.u32(29L)
       out.u32(value.op)
     }
     is CoreInput.Network -> {
-      out.u32(32L)
+      out.u32(30L)
       out.bool(value.online)
     }
   }
 }
 
 internal fun readCoreInput(input: Reader): CoreInput {
-  return when (input.tag(33)) {
+  return when (input.tag(31)) {
     0 -> {
       val f_call = input.u32()
       val f_options = readRemoteOptions(input)
@@ -2300,67 +1822,58 @@ internal fun readCoreInput(input: Reader): CoreInput {
     }
     19 -> {
       val f_call = input.u32()
-      CoreInput.Url(call = f_call)
-    }
-    20 -> {
-      val f_call = input.u32()
       val f_url = input.option { input.str() }
       CoreInput.Stage(call = f_call, url = f_url)
     }
-    21 -> {
+    20 -> {
       val f_call = input.u32()
       val f_op = input.u32()
       val f_input = readFileStoreInput(input)
       CoreInput.Write(call = f_call, op = f_op, input = f_input)
     }
-    22 -> {
+    21 -> {
       val f_call = input.u32()
       val f_sha256 = input.str()
       CoreInput.Open(call = f_call, sha256 = f_sha256)
     }
-    23 -> {
-      val f_call = input.u32()
-      val f_storageId = input.str()
-      CoreInput.Delete(call = f_call, storageId = f_storageId)
-    }
-    24 -> {
+    22 -> {
       val f_op = input.u32()
       CoreInput.Release(op = f_op)
     }
-    25 -> {
+    23 -> {
       val f_socket = input.u32()
       val f_failure = input.option { input.str() }
       CoreInput.Connected(socket = f_socket, failure = f_failure)
     }
-    26 -> {
+    24 -> {
       val f_socket = input.u32()
       val f_text = input.str()
       CoreInput.Frame(socket = f_socket, text = f_text)
     }
-    27 -> {
+    25 -> {
       val f_socket = input.u32()
       val f_reason = input.str()
       CoreInput.Closed(socket = f_socket, reason = f_reason)
     }
-    28 -> {
+    26 -> {
       val f_op = input.u32()
       val f_token = input.option { input.str() }
       val f_failure = input.option { input.str() }
       CoreInput.Token(op = f_op, token = f_token, failure = f_failure)
     }
-    29 -> {
+    27 -> {
       val f_op = input.u32()
       val f_reply = input.option { readUploadReply(input) }
       val f_failure = input.option { input.str() }
       CoreInput.Uploaded(op = f_op, reply = f_reply, failure = f_failure)
     }
-    30 -> {
+    28 -> {
       val f_op = input.u32()
       val f_status = input.option { input.u32() }
       val f_failure = input.option { input.str() }
       CoreInput.Downloaded(op = f_op, status = f_status, failure = f_failure)
     }
-    31 -> {
+    29 -> {
       val f_op = input.u32()
       CoreInput.Notified(op = f_op)
     }
@@ -2409,31 +1922,27 @@ internal fun writeCoreAnswer(out: Writer, value: CoreAnswer) {
     is CoreAnswer.Left -> {
       out.u32(8L)
     }
-    is CoreAnswer.Url -> {
-      out.u32(9L)
-      out.str(value.url)
-    }
     is CoreAnswer.Transfer -> {
-      out.u32(10L)
+      out.u32(9L)
       out.option(value.transfer) { o0 -> writeTransfer(out, o0) }
     }
     is CoreAnswer.Written -> {
-      out.u32(11L)
+      out.u32(10L)
       writeFileMetadata(out, value.file)
     }
     is CoreAnswer.Identity -> {
-      out.u32(12L)
+      out.u32(11L)
       writeRemoteIdentity(out, value.identity)
     }
     is CoreAnswer.Failed -> {
-      out.u32(13L)
+      out.u32(12L)
       out.str(value.message)
     }
   }
 }
 
 internal fun readCoreAnswer(input: Reader): CoreAnswer {
-  return when (input.tag(14)) {
+  return when (input.tag(13)) {
     0 -> {
       CoreAnswer.Done
     }
@@ -2471,18 +1980,14 @@ internal fun readCoreAnswer(input: Reader): CoreAnswer {
       CoreAnswer.Left
     }
     9 -> {
-      val f_url = input.str()
-      CoreAnswer.Url(url = f_url)
-    }
-    10 -> {
       val f_transfer = input.option { readTransfer(input) }
       CoreAnswer.Transfer(transfer = f_transfer)
     }
-    11 -> {
+    10 -> {
       val f_file = readFileMetadata(input)
       CoreAnswer.Written(file = f_file)
     }
-    12 -> {
+    11 -> {
       val f_identity = readRemoteIdentity(input)
       CoreAnswer.Identity(identity = f_identity)
     }
@@ -2670,138 +2175,129 @@ internal fun requestIdentityRead(out: Writer) {
   out.u32(1L)
 }
 
-internal fun requestDeploymentRead(out: Writer) {
-  out.u32(2L)
-}
-
 internal fun requestMigrationPrepare(out: Writer, schema: dev.convex.embedded.wire.Schema) {
-  out.u32(3L)
+  out.u32(2L)
   writeSchema(out, schema)
 }
 
 internal fun requestMigrationCopy(out: Writer, generation: Long) {
-  out.u32(4L)
+  out.u32(3L)
   out.i64(generation)
 }
 
 internal fun requestMigrationBind(out: Writer, schema: dev.convex.embedded.wire.Schema, generation: Long) {
-  out.u32(5L)
+  out.u32(4L)
   writeSchema(out, schema)
   out.i64(generation)
 }
 
 internal fun requestMigrationMaterialize(out: Writer, generation: Long) {
-  out.u32(6L)
+  out.u32(5L)
   out.i64(generation)
 }
 
 internal fun requestMigrationUnbind(out: Writer) {
-  out.u32(7L)
+  out.u32(6L)
 }
 
 internal fun requestMigrationFinalize(out: Writer, schema: dev.convex.embedded.wire.Schema, generation: Long) {
-  out.u32(8L)
+  out.u32(7L)
   writeSchema(out, schema)
   out.i64(generation)
 }
 
 internal fun requestMigrationCutover(out: Writer, schema: dev.convex.embedded.wire.Schema, generation: Long) {
-  out.u32(9L)
+  out.u32(8L)
   writeSchema(out, schema)
   out.i64(generation)
 }
 
 internal fun requestMigrationDelete(out: Writer, generation: Long) {
-  out.u32(10L)
+  out.u32(9L)
   out.i64(generation)
 }
 
 internal fun requestMigrationPolicyRead(out: Writer, generation: Long) {
-  out.u32(11L)
+  out.u32(10L)
   out.i64(generation)
 }
 
 internal fun requestMigrationPolicyWrite(out: Writer, generation: Long, policy: dev.convex.embedded.wire.QueuePolicy) {
-  out.u32(12L)
+  out.u32(11L)
   out.i64(generation)
   writeQueuePolicy(out, policy)
 }
 
 internal fun requestMigrationDispositionWrite(out: Writer, write: dev.convex.embedded.wire.DispositionWrite) {
-  out.u32(13L)
+  out.u32(12L)
   writeDispositionWrite(out, write)
 }
 
 internal fun requestOriginPageRead(out: Writer, generation: Long, cursor: dev.convex.embedded.wire.OriginCursor?, pageSize: Long) {
-  out.u32(14L)
+  out.u32(13L)
   out.i64(generation)
   out.option(cursor) { o0 -> writeOriginCursor(out, o0) }
   out.u32(pageSize)
 }
 
 internal fun requestMutationReceiptDelete(out: Writer, owner: String, mutationIds: List<String>) {
-  out.u32(15L)
+  out.u32(14L)
   out.str(owner)
   out.list(mutationIds) { v0 -> out.str(v0) }
 }
 
 internal fun requestMutationReceiptClear(out: Writer, owner: String) {
-  out.u32(16L)
+  out.u32(15L)
   out.str(owner)
 }
 
 internal fun requestMutationOwnersRead(out: Writer) {
-  out.u32(17L)
+  out.u32(16L)
 }
 
 internal fun requestRead(out: Writer, reads: List<dev.convex.embedded.wire.Read>) {
-  out.u32(18L)
+  out.u32(17L)
   out.list(reads) { v0 -> writeRead(out, v0) }
 }
 
-internal fun requestIdWrite(out: Writer, mapping: dev.convex.embedded.wire.IdMapping) {
-  out.u32(19L)
-  writeIdMapping(out, mapping)
-}
-
 internal fun requestIdRead(out: Writer, table: String, localId: String) {
-  out.u32(20L)
+  out.u32(18L)
   out.str(table)
   out.str(localId)
 }
 
 internal fun requestIdPending(out: Writer, table: String, localId: String) {
-  out.u32(21L)
+  out.u32(19L)
   out.str(table)
   out.str(localId)
 }
 
 internal fun requestIdList(out: Writer, table: String, after: String?, limit: Long) {
-  out.u32(22L)
+  out.u32(20L)
   out.str(table)
   out.option(after) { o0 -> out.str(o0) }
   out.u32(limit)
 }
 
 internal fun requestTransferChunk(out: Writer, op: Long, index: Long) {
-  out.u32(23L)
+  out.u32(21L)
   out.u32(op)
   out.u32(index)
 }
 
 internal fun requestTransferAppend(out: Writer, op: Long, piece: ByteArray) {
-  out.u32(24L)
+  out.u32(22L)
   out.u32(op)
   out.bytes(piece)
 }
 
 internal fun requestCoreGive(out: Writer, inputs: ByteArray) {
-  out.u32(25L)
+  out.u32(23L)
   out.bytes(inputs)
 }
 
 internal fun requestCoreNext(out: Writer) {
-  out.u32(26L)
+  out.u32(24L)
 }
 
 class IdentityCalls internal constructor(private val transport: Transport) {
@@ -2809,14 +2305,6 @@ class IdentityCalls internal constructor(private val transport: Transport) {
     val out = Writer()
     requestIdentityRead(out)
     return Reply.read(transport.call(out.finish()), { input -> readIdentityState(input) })
-  }
-}
-
-class DeploymentCalls internal constructor(private val transport: Transport) {
-  suspend fun read(): dev.convex.embedded.wire.Value? {
-    val out = Writer()
-    requestDeploymentRead(out)
-    return Reply.read(transport.call(out.finish()), { input -> input.option { input.value() } })
   }
 }
 
@@ -2917,12 +2405,6 @@ class MutationCalls internal constructor(private val transport: Transport) {
 }
 
 class IdCalls internal constructor(private val transport: Transport) {
-  suspend fun write(mapping: dev.convex.embedded.wire.IdMapping) {
-    val out = Writer()
-    requestIdWrite(out, mapping)
-    return Reply.read(transport.call(out.finish()), { })
-  }
-
   suspend fun read(table: String, localId: String): dev.convex.embedded.wire.IdMapping? {
     val out = Writer()
     requestIdRead(out, table, localId)
@@ -2973,7 +2455,6 @@ class CoreCalls internal constructor(private val transport: Transport) {
 /** The receiver table over any transport: each call encoded, sent, answered. */
 class Calls(private val transport: Transport) {
   val identity = IdentityCalls(transport)
-  val deployment = DeploymentCalls(transport)
   val migration = MigrationCalls(transport)
   val origin = OriginCalls(transport)
   val mutation = MutationCalls(transport)

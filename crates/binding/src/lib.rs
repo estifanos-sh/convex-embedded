@@ -18,7 +18,7 @@ mod remote;
 mod store;
 
 pub use call::*;
-pub use store::{admits, places, store_step};
+pub use store::places;
 pub use value::{Limits, Message, Parts, Reader, Refusal, Shape, Value, Writer};
 
 /// A call's failure, as the message the caller's error carries.

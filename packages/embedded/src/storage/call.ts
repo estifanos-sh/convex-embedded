@@ -42,80 +42,6 @@ export interface ReadSpec {
   resumeAfterKey?: Scalar[];
   merge?: string[];
 }
-export interface CountSpec {
-  table: string;
-  index?: string;
-  bounds?: Bound[];
-}
-export type FilterOp =
-  | "eq"
-  | "neq"
-  | "lt"
-  | "lte"
-  | "gt"
-  | "gte"
-  | "add"
-  | "sub"
-  | "mul"
-  | "div"
-  | "mod"
-  | "neg"
-  | "not"
-  | "and"
-  | "or";
-export type FilterExpr =
-  | { kind: "apply"; op: FilterOp; args: FilterExpr[] }
-  | { kind: "field"; path: string }
-  | { kind: "literal"; value?: ConvexValue };
-export interface PlanLimits {
-  rows?: number;
-  bytes?: number;
-  pinned?: boolean;
-}
-export interface StagedRow {
-  id: string;
-  creationTime: number;
-  fields: ConvexValue;
-  key: Scalar[];
-}
-export interface PlanSpec {
-  table: string;
-  index?: string;
-  bounds?: Bound[];
-  order: Order;
-  after?: Scalar[];
-  merge?: string[];
-  filters: FilterExpr[];
-  declared: string[];
-  staged: StagedRow[];
-  shadowed: string[];
-  take: number;
-  page?: PlanLimits;
-  end?: Scalar[];
-  budgetRows: number;
-  budgetBytes: number;
-  hosted: number;
-}
-export interface PlanPage {
-  page: Page;
-  order: number[];
-  staged: number;
-  read: number;
-  bytes: number;
-  scanned: number;
-  after?: Scalar[];
-  exhausted: boolean;
-  cut: boolean;
-  last?: Scalar[];
-  middle?: Scalar[];
-  disclosed: string[];
-}
-export interface SearchSpec {
-  table: string;
-  index: string;
-  query: string;
-  overlay: ConvexValue;
-}
 export interface DataFile {
   file: string;
   offset: number;
@@ -155,44 +81,15 @@ export interface Page {
   records: Uint8Array;
   next?: Scalar[];
 }
-export interface SearchRanked {
-  ids: string[];
-  scores: number[];
-  times: number[];
-  capped: boolean;
-  version: number;
-  page: Page;
-}
 export type Read =
   | { kind: "doc"; table: string; ids: string[]; merge?: string[]; early?: boolean }
-  | { kind: "rows"; table: string; ids: string[]; times: number[]; merge: string[] }
   | { kind: "names"; shape: number }
-  | { kind: "held"; table: string; ids: string[]; fields: string[] }
-  | { kind: "version"; table: string; id: string }
   | { kind: "page"; spec: ReadSpec }
-  | { kind: "plan"; spec: PlanSpec }
-  | { kind: "filter"; filters: FilterExpr[]; rows: ConvexValue[] }
-  | { kind: "count"; spec: CountSpec }
-  | { kind: "search"; spec: SearchSpec; rows: number; merge?: string[] }
-  | {
-      kind: "searchRows";
-      table: string;
-      ids: string[];
-      times: number[];
-      version: number;
-      merge?: string[];
-    }
-  | { kind: "base"; table: string; id: string }
-  | { kind: "step" }
-  | { kind: "field"; table: string; id: string; field: string; seq: number }
   | { kind: "ahead"; places: FieldPlace[] }
   | { kind: "file"; storageId: string }
-  | { kind: "files"; walk: Walk }
   | { kind: "uploads"; after?: string; limit: number }
-  | { kind: "waiting" }
   | { kind: "counts" }
   | { kind: "stand"; stand: Stand }
-  | { kind: "job"; jobId: string }
   | { kind: "jobs"; walk: Walk }
   | { kind: "functions" };
 export interface ReadCounts {
@@ -208,19 +105,12 @@ export interface ReadCounts {
 export type ReadAnswer =
   | { kind: "page"; page: Page }
   | { kind: "names"; names: string[] }
-  | { kind: "flags"; flags: boolean[] }
-  | { kind: "number"; value?: number }
-  | { kind: "plan"; plan: PlanPage }
-  | { kind: "ranked"; ranked: SearchRanked }
-  | { kind: "rows"; page?: Page }
   | { kind: "value"; value?: ConvexValue }
   | { kind: "flag"; flag: boolean }
   | { kind: "file"; file?: FileMetadata }
-  | { kind: "files"; files: FileMetadata[] }
   | { kind: "uploads"; uploads: PendingUpload[] }
   | { kind: "counts"; counts: ReadCounts }
   | { kind: "standing"; serves: boolean; moves: number; identity?: ConvexValue }
-  | { kind: "job"; job?: ScheduledJob }
   | { kind: "jobs"; jobs: ScheduledJob[] }
   | { kind: "failed"; error: string };
 export interface ColumnDef {
@@ -515,11 +405,9 @@ export type CoreInput =
   | { kind: "auth"; provider: number; source: boolean; replaces?: number; hosted: boolean }
   | { kind: "retire"; provider: number }
   | { kind: "jobs"; local: boolean }
-  | { kind: "url"; call: number }
   | { kind: "stage"; call: number; url?: string }
   | { kind: "write"; call: number; op: number; input: FileStoreInput }
   | { kind: "open"; call: number; sha256: string }
-  | { kind: "delete"; call: number; storageId: string }
   | { kind: "release"; op: number }
   | { kind: "connected"; socket: number; failure?: string }
   | { kind: "frame"; socket: number; text: string }
@@ -539,7 +427,6 @@ export type CoreAnswer =
   | { kind: "threw"; failure: string }
   | { kind: "rejected"; mutationId: string; error?: string; data?: ConvexValue }
   | { kind: "left" }
-  | { kind: "url"; url: string }
   | { kind: "transfer"; transfer?: Transfer }
   | { kind: "written"; file: FileMetadata }
   | { kind: "identity"; identity: RemoteIdentity }
@@ -700,235 +587,10 @@ function writeReadSpec(out: Writer, value: ReadSpec): void {
     }
   }
 }
-function writeCountSpec(out: Writer, value: CountSpec): void {
-  out.str(value.table);
-  if (value.index === undefined || value.index === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.index);
-  }
-  if (value.bounds === undefined || value.bounds === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.count(value.bounds.length);
-    for (const v0 of value.bounds) {
-      writeBound(out, v0);
-    }
-  }
-}
-function writeFilterOp(out: Writer, value: FilterOp): void {
-  switch (value) {
-    case "eq":
-      out.u32(0);
-      return;
-    case "neq":
-      out.u32(1);
-      return;
-    case "lt":
-      out.u32(2);
-      return;
-    case "lte":
-      out.u32(3);
-      return;
-    case "gt":
-      out.u32(4);
-      return;
-    case "gte":
-      out.u32(5);
-      return;
-    case "add":
-      out.u32(6);
-      return;
-    case "sub":
-      out.u32(7);
-      return;
-    case "mul":
-      out.u32(8);
-      return;
-    case "div":
-      out.u32(9);
-      return;
-    case "mod":
-      out.u32(10);
-      return;
-    case "neg":
-      out.u32(11);
-      return;
-    case "not":
-      out.u32(12);
-      return;
-    case "and":
-      out.u32(13);
-      return;
-    case "or":
-      out.u32(14);
-      return;
-  }
-}
-function writeFilterExpr(out: Writer, value: FilterExpr): void {
-  switch (value.kind) {
-    case "apply":
-      out.u32(0);
-      writeFilterOp(out, value.op);
-      out.count(value.args.length);
-      for (const v0 of value.args) {
-        writeFilterExpr(out, v0);
-      }
-      return;
-    case "field":
-      out.u32(1);
-      out.str(value.path);
-      return;
-    case "literal":
-      out.u32(2);
-      if (value.value === undefined) out.byte(0);
-      else {
-        out.byte(1);
-        out.value(value.value);
-      }
-      return;
-  }
-}
-function writePlanLimits(out: Writer, value: PlanLimits): void {
-  if (value.rows === undefined || value.rows === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.u32(value.rows);
-  }
-  if (value.bytes === undefined || value.bytes === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.u32(value.bytes);
-  }
-  out.bool(value.pinned === true);
-}
-function writeStagedRow(out: Writer, value: StagedRow): void {
-  out.str(value.id);
-  out.f64(value.creationTime);
-  out.value(value.fields);
-  out.count(value.key.length);
-  for (const v0 of value.key) {
-    writeScalar(out, v0);
-  }
-}
-function writePlanSpec(out: Writer, value: PlanSpec): void {
-  out.str(value.table);
-  if (value.index === undefined || value.index === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.index);
-  }
-  if (value.bounds === undefined || value.bounds === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.count(value.bounds.length);
-    for (const v0 of value.bounds) {
-      writeBound(out, v0);
-    }
-  }
-  writeOrder(out, value.order);
-  if (value.after === undefined || value.after === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.count(value.after.length);
-    for (const v0 of value.after) {
-      writeScalar(out, v0);
-    }
-  }
-  if (value.merge === undefined || value.merge === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.count(value.merge.length);
-    for (const v0 of value.merge) {
-      out.str(v0);
-    }
-  }
-  out.count(value.filters.length);
-  for (const v0 of value.filters) {
-    writeFilterExpr(out, v0);
-  }
-  out.count(value.declared.length);
-  for (const v0 of value.declared) {
-    out.str(v0);
-  }
-  out.count(value.staged.length);
-  for (const v0 of value.staged) {
-    writeStagedRow(out, v0);
-  }
-  out.count(value.shadowed.length);
-  for (const v0 of value.shadowed) {
-    out.str(v0);
-  }
-  out.u32(value.take);
-  if (value.page === undefined || value.page === null) out.byte(0);
-  else {
-    out.byte(1);
-    writePlanLimits(out, value.page);
-  }
-  if (value.end === undefined || value.end === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.count(value.end.length);
-    for (const v0 of value.end) {
-      writeScalar(out, v0);
-    }
-  }
-  out.u32(value.budgetRows);
-  out.u32(value.budgetBytes);
-  out.u32(value.hosted);
-}
-function readPlanPage(input: Reader): PlanPage {
-  const $page = readPage(input);
-  const $order = input.list(() => input.u32());
-  const $staged = input.u32();
-  const $read = input.u32();
-  const $bytes = input.u32();
-  const $scanned = input.u32();
-  const $after = input.bool() ? input.list(() => readScalar(input)) : undefined;
-  const $exhausted = input.bool();
-  const $cut = input.bool();
-  const $last = input.bool() ? input.list(() => readScalar(input)) : undefined;
-  const $middle = input.bool() ? input.list(() => readScalar(input)) : undefined;
-  const $disclosed = input.list(() => input.str());
-  const result: PlanPage = {
-    page: $page,
-    order: $order,
-    staged: $staged,
-    read: $read,
-    bytes: $bytes,
-    scanned: $scanned,
-    exhausted: $exhausted,
-    cut: $cut,
-    disclosed: $disclosed,
-  };
-  if ($after !== undefined) result.after = $after;
-  if ($last !== undefined) result.last = $last;
-  if ($middle !== undefined) result.middle = $middle;
-  return result;
-}
-function writeSearchSpec(out: Writer, value: SearchSpec): void {
-  out.str(value.table);
-  out.str(value.index);
-  out.str(value.query);
-  out.value(value.overlay);
-}
 function writeDataFile(out: Writer, value: DataFile): void {
   out.str(value.file);
   out.i64(value.offset);
   out.i64(value.length);
-}
-function writeIdState(out: Writer, value: IdState): void {
-  switch (value) {
-    case "local":
-      out.u32(0);
-      return;
-    case "mapped":
-      out.u32(1);
-      return;
-    case "deleted":
-      out.u32(2);
-      return;
-  }
 }
 function readIdState(input: Reader): IdState {
   switch (input.tag(3)) {
@@ -939,18 +601,6 @@ function readIdState(input: Reader): IdState {
     default:
       return "deleted";
   }
-}
-function writeIdMapping(out: Writer, value: IdMapping): void {
-  out.str(value.table);
-  out.str(value.localId);
-  if (value.convexId === undefined || value.convexId === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.convexId);
-  }
-  writeIdState(out, value.state);
-  out.i64(value.createdTime);
-  out.i64(value.updatedTime);
 }
 function readIdMapping(input: Reader): IdMapping {
   const $table = input.str();
@@ -1037,23 +687,6 @@ function readPage(input: Reader): Page {
   if ($next !== undefined) result.next = $next;
   return result;
 }
-function readSearchRanked(input: Reader): SearchRanked {
-  const $ids = input.list(() => input.str());
-  const $scores = input.list(() => input.f64());
-  const $times = input.list(() => input.f64());
-  const $capped = input.bool();
-  const $version = input.i64();
-  const $page = readPage(input);
-  const result: SearchRanked = {
-    ids: $ids,
-    scores: $scores,
-    times: $times,
-    capped: $capped,
-    version: $version,
-    page: $page,
-  };
-  return result;
-}
 function writeRead(out: Writer, value: Read): void {
   switch (value.kind) {
     case "doc":
@@ -1077,133 +710,27 @@ function writeRead(out: Writer, value: Read): void {
         out.bool(value.early);
       }
       return;
-    case "rows":
-      out.u32(1);
-      out.str(value.table);
-      out.count(value.ids.length);
-      for (const v0 of value.ids) {
-        out.str(v0);
-      }
-      out.count(value.times.length);
-      for (const v0 of value.times) {
-        out.f64(v0);
-      }
-      out.count(value.merge.length);
-      for (const v0 of value.merge) {
-        out.str(v0);
-      }
-      return;
     case "names":
-      out.u32(2);
+      out.u32(1);
       out.u32(value.shape);
       return;
-    case "held":
-      out.u32(3);
-      out.str(value.table);
-      out.count(value.ids.length);
-      for (const v0 of value.ids) {
-        out.str(v0);
-      }
-      out.count(value.fields.length);
-      for (const v0 of value.fields) {
-        out.str(v0);
-      }
-      return;
-    case "version":
-      out.u32(4);
-      out.str(value.table);
-      out.str(value.id);
-      return;
     case "page":
-      out.u32(5);
+      out.u32(2);
       writeReadSpec(out, value.spec);
       return;
-    case "plan":
-      out.u32(6);
-      writePlanSpec(out, value.spec);
-      return;
-    case "filter":
-      out.u32(7);
-      out.count(value.filters.length);
-      for (const v0 of value.filters) {
-        writeFilterExpr(out, v0);
-      }
-      out.count(value.rows.length);
-      for (const v0 of value.rows) {
-        out.value(v0);
-      }
-      return;
-    case "count":
-      out.u32(8);
-      writeCountSpec(out, value.spec);
-      return;
-    case "search":
-      out.u32(9);
-      writeSearchSpec(out, value.spec);
-      out.u32(value.rows);
-      if (value.merge === undefined || value.merge === null) out.byte(0);
-      else {
-        out.byte(1);
-        out.count(value.merge.length);
-        for (const v0 of value.merge) {
-          out.str(v0);
-        }
-      }
-      return;
-    case "searchRows":
-      out.u32(10);
-      out.str(value.table);
-      out.count(value.ids.length);
-      for (const v0 of value.ids) {
-        out.str(v0);
-      }
-      out.count(value.times.length);
-      for (const v0 of value.times) {
-        out.f64(v0);
-      }
-      out.i64(value.version);
-      if (value.merge === undefined || value.merge === null) out.byte(0);
-      else {
-        out.byte(1);
-        out.count(value.merge.length);
-        for (const v0 of value.merge) {
-          out.str(v0);
-        }
-      }
-      return;
-    case "base":
-      out.u32(11);
-      out.str(value.table);
-      out.str(value.id);
-      return;
-    case "step":
-      out.u32(12);
-
-      return;
-    case "field":
-      out.u32(13);
-      out.str(value.table);
-      out.str(value.id);
-      out.str(value.field);
-      out.i64(value.seq);
-      return;
     case "ahead":
-      out.u32(14);
+      out.u32(3);
       out.count(value.places.length);
       for (const v0 of value.places) {
         writeFieldPlace(out, v0);
       }
       return;
     case "file":
-      out.u32(15);
+      out.u32(4);
       out.str(value.storageId);
       return;
-    case "files":
-      out.u32(16);
-      writeWalk(out, value.walk);
-      return;
     case "uploads":
-      out.u32(17);
+      out.u32(5);
       if (value.after === undefined || value.after === null) out.byte(0);
       else {
         out.byte(1);
@@ -1211,28 +738,20 @@ function writeRead(out: Writer, value: Read): void {
       }
       out.u32(value.limit);
       return;
-    case "waiting":
-      out.u32(18);
-
-      return;
     case "counts":
-      out.u32(19);
+      out.u32(6);
 
       return;
     case "stand":
-      out.u32(20);
+      out.u32(7);
       writeStand(out, value.stand);
       return;
-    case "job":
-      out.u32(21);
-      out.str(value.jobId);
-      return;
     case "jobs":
-      out.u32(22);
+      out.u32(8);
       writeWalk(out, value.walk);
       return;
     case "functions":
-      out.u32(23);
+      out.u32(9);
 
       return;
   }
@@ -1259,7 +778,7 @@ function readReadCounts(input: Reader): ReadCounts {
   return result;
 }
 function readReadAnswer(input: Reader): ReadAnswer {
-  switch (input.tag(17)) {
+  switch (input.tag(10)) {
     case 0: {
       const $page = readPage(input);
       const result: Extract<ReadAnswer, { kind: "page" }> = { kind: "page", page: $page };
@@ -1271,55 +790,23 @@ function readReadAnswer(input: Reader): ReadAnswer {
       return result;
     }
     case 2: {
-      const $flags = input.list(() => input.bool());
-      const result: Extract<ReadAnswer, { kind: "flags" }> = { kind: "flags", flags: $flags };
-      return result;
-    }
-    case 3: {
-      const $value = input.bool() ? input.i64() : undefined;
-      const result: Extract<ReadAnswer, { kind: "number" }> = { kind: "number" };
-      if ($value !== undefined) result.value = $value;
-      return result;
-    }
-    case 4: {
-      const $plan = readPlanPage(input);
-      const result: Extract<ReadAnswer, { kind: "plan" }> = { kind: "plan", plan: $plan };
-      return result;
-    }
-    case 5: {
-      const $ranked = readSearchRanked(input);
-      const result: Extract<ReadAnswer, { kind: "ranked" }> = { kind: "ranked", ranked: $ranked };
-      return result;
-    }
-    case 6: {
-      const $page = input.bool() ? readPage(input) : undefined;
-      const result: Extract<ReadAnswer, { kind: "rows" }> = { kind: "rows" };
-      if ($page !== undefined) result.page = $page;
-      return result;
-    }
-    case 7: {
       const $value = input.bool() ? input.value() : undefined;
       const result: Extract<ReadAnswer, { kind: "value" }> = { kind: "value" };
       if ($value !== undefined) result.value = $value;
       return result;
     }
-    case 8: {
+    case 3: {
       const $flag = input.bool();
       const result: Extract<ReadAnswer, { kind: "flag" }> = { kind: "flag", flag: $flag };
       return result;
     }
-    case 9: {
+    case 4: {
       const $file = input.bool() ? readFileMetadata(input) : undefined;
       const result: Extract<ReadAnswer, { kind: "file" }> = { kind: "file" };
       if ($file !== undefined) result.file = $file;
       return result;
     }
-    case 10: {
-      const $files = input.list(() => readFileMetadata(input));
-      const result: Extract<ReadAnswer, { kind: "files" }> = { kind: "files", files: $files };
-      return result;
-    }
-    case 11: {
+    case 5: {
       const $uploads = input.list(() => readPendingUpload(input));
       const result: Extract<ReadAnswer, { kind: "uploads" }> = {
         kind: "uploads",
@@ -1327,12 +814,12 @@ function readReadAnswer(input: Reader): ReadAnswer {
       };
       return result;
     }
-    case 12: {
+    case 6: {
       const $counts = readReadCounts(input);
       const result: Extract<ReadAnswer, { kind: "counts" }> = { kind: "counts", counts: $counts };
       return result;
     }
-    case 13: {
+    case 7: {
       const $serves = input.bool();
       const $moves = input.u32();
       const $identity = input.bool() ? input.value() : undefined;
@@ -1344,13 +831,7 @@ function readReadAnswer(input: Reader): ReadAnswer {
       if ($identity !== undefined) result.identity = $identity;
       return result;
     }
-    case 14: {
-      const $job = input.bool() ? readScheduledJob(input) : undefined;
-      const result: Extract<ReadAnswer, { kind: "job" }> = { kind: "job" };
-      if ($job !== undefined) result.job = $job;
-      return result;
-    }
-    case 15: {
+    case 8: {
       const $jobs = input.list(() => readScheduledJob(input));
       const result: Extract<ReadAnswer, { kind: "jobs" }> = { kind: "jobs", jobs: $jobs };
       return result;
@@ -2093,12 +1574,8 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(18);
       out.bool(value.local);
       return;
-    case "url":
-      out.u32(19);
-      out.u32(value.call);
-      return;
     case "stage":
-      out.u32(20);
+      out.u32(19);
       out.u32(value.call);
       if (value.url === undefined || value.url === null) out.byte(0);
       else {
@@ -2107,27 +1584,22 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "write":
-      out.u32(21);
+      out.u32(20);
       out.u32(value.call);
       out.u32(value.op);
       writeFileStoreInput(out, value.input);
       return;
     case "open":
-      out.u32(22);
+      out.u32(21);
       out.u32(value.call);
       out.str(value.sha256);
       return;
-    case "delete":
-      out.u32(23);
-      out.u32(value.call);
-      out.str(value.storageId);
-      return;
     case "release":
-      out.u32(24);
+      out.u32(22);
       out.u32(value.op);
       return;
     case "connected":
-      out.u32(25);
+      out.u32(23);
       out.u32(value.socket);
       if (value.failure === undefined || value.failure === null) out.byte(0);
       else {
@@ -2136,17 +1608,17 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "frame":
-      out.u32(26);
+      out.u32(24);
       out.u32(value.socket);
       out.str(value.text);
       return;
     case "closed":
-      out.u32(27);
+      out.u32(25);
       out.u32(value.socket);
       out.str(value.reason);
       return;
     case "token":
-      out.u32(28);
+      out.u32(26);
       out.u32(value.op);
       if (value.token === undefined || value.token === null) out.byte(0);
       else {
@@ -2160,7 +1632,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "uploaded":
-      out.u32(29);
+      out.u32(27);
       out.u32(value.op);
       if (value.reply === undefined || value.reply === null) out.byte(0);
       else {
@@ -2174,7 +1646,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "downloaded":
-      out.u32(30);
+      out.u32(28);
       out.u32(value.op);
       if (value.status === undefined || value.status === null) out.byte(0);
       else {
@@ -2188,17 +1660,17 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "notified":
-      out.u32(31);
+      out.u32(29);
       out.u32(value.op);
       return;
     case "network":
-      out.u32(32);
+      out.u32(30);
       out.bool(value.online);
       return;
   }
 }
 function readCoreAnswer(input: Reader): CoreAnswer {
-  switch (input.tag(14)) {
+  switch (input.tag(13)) {
     case 0: {
       const result: Extract<CoreAnswer, { kind: "done" }> = { kind: "done" };
       return result;
@@ -2253,22 +1725,17 @@ function readCoreAnswer(input: Reader): CoreAnswer {
       return result;
     }
     case 9: {
-      const $url = input.str();
-      const result: Extract<CoreAnswer, { kind: "url" }> = { kind: "url", url: $url };
-      return result;
-    }
-    case 10: {
       const $transfer = input.bool() ? readTransfer(input) : undefined;
       const result: Extract<CoreAnswer, { kind: "transfer" }> = { kind: "transfer" };
       if ($transfer !== undefined) result.transfer = $transfer;
       return result;
     }
-    case 11: {
+    case 10: {
       const $file = readFileMetadata(input);
       const result: Extract<CoreAnswer, { kind: "written" }> = { kind: "written", file: $file };
       return result;
     }
-    case 12: {
+    case 11: {
       const $identity = readRemoteIdentity(input);
       const result: Extract<CoreAnswer, { kind: "identity" }> = {
         kind: "identity",
@@ -2443,54 +1910,51 @@ function requestSetup(out: Writer, schema: Schema): void {
 function requestIdentityRead(out: Writer): void {
   out.u32(1);
 }
-function requestDeploymentRead(out: Writer): void {
-  out.u32(2);
-}
 function requestMigrationPrepare(out: Writer, schema: Schema): void {
-  out.u32(3);
+  out.u32(2);
   writeSchema(out, schema);
 }
 function requestMigrationCopy(out: Writer, generation: number): void {
-  out.u32(4);
+  out.u32(3);
   out.i64(generation);
 }
 function requestMigrationBind(out: Writer, schema: Schema, generation: number): void {
-  out.u32(5);
+  out.u32(4);
   writeSchema(out, schema);
   out.i64(generation);
 }
 function requestMigrationMaterialize(out: Writer, generation: number): void {
-  out.u32(6);
+  out.u32(5);
   out.i64(generation);
 }
 function requestMigrationUnbind(out: Writer): void {
-  out.u32(7);
+  out.u32(6);
 }
 function requestMigrationFinalize(out: Writer, schema: Schema, generation: number): void {
-  out.u32(8);
+  out.u32(7);
   writeSchema(out, schema);
   out.i64(generation);
 }
 function requestMigrationCutover(out: Writer, schema: Schema, generation: number): void {
-  out.u32(9);
+  out.u32(8);
   writeSchema(out, schema);
   out.i64(generation);
 }
 function requestMigrationDelete(out: Writer, generation: number): void {
-  out.u32(10);
+  out.u32(9);
   out.i64(generation);
 }
 function requestMigrationPolicyRead(out: Writer, generation: number): void {
-  out.u32(11);
+  out.u32(10);
   out.i64(generation);
 }
 function requestMigrationPolicyWrite(out: Writer, generation: number, policy: QueuePolicy): void {
-  out.u32(12);
+  out.u32(11);
   out.i64(generation);
   writeQueuePolicy(out, policy);
 }
 function requestMigrationDispositionWrite(out: Writer, write: DispositionWrite): void {
-  out.u32(13);
+  out.u32(12);
   writeDispositionWrite(out, write);
 }
 function requestOriginPageRead(
@@ -2499,7 +1963,7 @@ function requestOriginPageRead(
   cursor: OriginCursor | undefined,
   pageSize: number,
 ): void {
-  out.u32(14);
+  out.u32(13);
   out.i64(generation);
   if (cursor === undefined || cursor === null) out.byte(0);
   else {
@@ -2513,7 +1977,7 @@ function requestMutationReceiptDelete(
   owner: string,
   mutationIds: readonly string[],
 ): void {
-  out.u32(15);
+  out.u32(14);
   out.str(owner);
   out.count(mutationIds.length);
   for (const v0 of mutationIds) {
@@ -2521,35 +1985,31 @@ function requestMutationReceiptDelete(
   }
 }
 function requestMutationReceiptClear(out: Writer, owner: string): void {
-  out.u32(16);
+  out.u32(15);
   out.str(owner);
 }
 function requestMutationOwnersRead(out: Writer): void {
-  out.u32(17);
+  out.u32(16);
 }
 function requestRead(out: Writer, reads: readonly Read[]): void {
-  out.u32(18);
+  out.u32(17);
   out.count(reads.length);
   for (const v0 of reads) {
     writeRead(out, v0);
   }
 }
-function requestIdWrite(out: Writer, mapping: IdMapping): void {
-  out.u32(19);
-  writeIdMapping(out, mapping);
-}
 function requestIdRead(out: Writer, table: string, localId: string): void {
-  out.u32(20);
+  out.u32(18);
   out.str(table);
   out.str(localId);
 }
 function requestIdPending(out: Writer, table: string, localId: string): void {
-  out.u32(21);
+  out.u32(19);
   out.str(table);
   out.str(localId);
 }
 function requestIdList(out: Writer, table: string, after: string | undefined, limit: number): void {
-  out.u32(22);
+  out.u32(20);
   out.str(table);
   if (after === undefined || after === null) out.byte(0);
   else {
@@ -2559,21 +2019,21 @@ function requestIdList(out: Writer, table: string, after: string | undefined, li
   out.u32(limit);
 }
 function requestTransferChunk(out: Writer, op: number, index: number): void {
-  out.u32(23);
+  out.u32(21);
   out.u32(op);
   out.u32(index);
 }
 function requestTransferAppend(out: Writer, op: number, piece: Uint8Array): void {
-  out.u32(24);
+  out.u32(22);
   out.u32(op);
   out.count(piece.length);
 }
 function requestCoreGive(out: Writer, inputs: Uint8Array): void {
-  out.u32(25);
+  out.u32(23);
   out.count(inputs.length);
 }
 function requestCoreNext(out: Writer): void {
-  out.u32(26);
+  out.u32(24);
 }
 
 export interface NativeIdentity {
@@ -2587,21 +2047,6 @@ class IdentityCalls implements NativeIdentity {
     requestIdentityRead(out);
     return Reader.reply(await this.transport.call(out.finish()), (input) =>
       readIdentityState(input),
-    );
-  }
-}
-
-export interface NativeDeployment {
-  read(): Promise<ConvexValue | undefined>;
-}
-
-class DeploymentCalls implements NativeDeployment {
-  constructor(private readonly transport: Transport) {}
-  async read(): Promise<ConvexValue | undefined> {
-    const out = new Writer();
-    requestDeploymentRead(out);
-    return Reader.reply(await this.transport.call(out.finish()), (input) =>
-      input.bool() ? input.value() : undefined,
     );
   }
 }
@@ -2738,7 +2183,6 @@ class MutationCalls implements NativeMutation {
 }
 
 export interface NativeId {
-  write(mapping: IdMapping): Promise<void>;
   read(table: string, localId: string): Promise<IdMapping | null>;
   pending(table: string, localId: string): Promise<boolean>;
   list(table: string, after: string | undefined, limit: number): Promise<IdMapping[]>;
@@ -2746,11 +2190,6 @@ export interface NativeId {
 
 class IdCalls implements NativeId {
   constructor(private readonly transport: Transport) {}
-  async write(mapping: IdMapping): Promise<void> {
-    const out = new Writer();
-    requestIdWrite(out, mapping);
-    return Reader.reply(await this.transport.call(out.finish()), () => undefined);
-  }
   async read(table: string, localId: string): Promise<IdMapping | null> {
     const out = new Writer();
     requestIdRead(out, table, localId);
@@ -2820,7 +2259,6 @@ export interface NativeBinding {
   read(reads: readonly Read[]): Promise<ReadAnswer[]>;
   close(): Promise<void>;
   identity(): NativeIdentity;
-  deployment(): NativeDeployment;
   migration(): NativeMigration;
   origin(): NativeOrigin;
   mutation(): NativeMutation;
@@ -2849,9 +2287,6 @@ export class CallBinding implements NativeBinding {
   }
   identity(): NativeIdentity {
     return new IdentityCalls(this.transport);
-  }
-  deployment(): NativeDeployment {
-    return new DeploymentCalls(this.transport);
   }
   migration(): NativeMigration {
     return new MigrationCalls(this.transport);

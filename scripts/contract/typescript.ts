@@ -13,7 +13,6 @@ const TYPES: Record<string, string> = {
   f64: "number",
   str: "string",
   value: "ConvexValue",
-  document: "ConvexValue",
   bytes: "Uint8Array",
   records: "Uint8Array",
 };
@@ -26,7 +25,6 @@ const WRITE: Record<string, string> = {
   f64: "out.f64({0});",
   str: "out.str({0});",
   value: "out.value({0});",
-  document: "out.value({0});",
   bytes: "out.bytes({0});",
   records: "out.bytes({0});",
 };
@@ -39,7 +37,6 @@ const READ: Record<string, string> = {
   f64: "input.f64()",
   str: "input.str()",
   value: "input.value()",
-  document: "input.value()",
   bytes: "input.bytes()",
   records: "input.bytes()",
 };

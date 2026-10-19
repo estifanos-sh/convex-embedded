@@ -14,7 +14,6 @@ const SCALARS = new Set([
   "bytes",
   "records",
   "value",
-  "document",
 ]);
 const SUFFIXES: Array<[string, "list" | "map" | "option"]> = [
   ["[]", "list"],
@@ -23,9 +22,8 @@ const SUFFIXES: Array<[string, "list" | "map" | "option"]> = [
 ];
 
 /**
- * A scalar or a declared name, wrapped: `Scalar[]?` is an option of a list of `Scalar`. A
- * `document` is a value the artifact keeps as the bytes it arrived in, and `records` is bytes an
- * answer writes from the buffers a page's rows were built in.
+ * A scalar or a declared name, wrapped: `Scalar[]?` is an option of a list of `Scalar`.
+ * `records` is bytes an answer writes from the buffers a page's rows were built in.
  */
 export class Expression {
   readonly kind: "scalar" | "named" | "list" | "map" | "option";

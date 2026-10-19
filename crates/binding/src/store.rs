@@ -3,12 +3,10 @@
 
 use storage::{EmbeddedStore, StorageError};
 
-use crate::Value;
 use crate::{
-    Bound, CountSpec, DispositionWrite, Failure, FieldPlace, FileMetadata, FileStoreInput,
-    FilterExpr, Handler, IdMapping, IdentityState, MigrationCandidate, MigrationStep, OriginCursor,
-    OriginPage, Page, PendingUpload, PlanPage, PlanSpec, QueuePolicy, QueuePolicyState, ReadSpec,
-    Scalar, ScheduledJob, Schema, SearchRanked, SearchSpec, Walk,
+    Bound, DispositionWrite, Failure, FieldPlace, FileMetadata, FileStoreInput, Handler, IdMapping,
+    IdentityState, MigrationCandidate, MigrationStep, OriginCursor, OriginPage, Page,
+    PendingUpload, QueuePolicy, QueuePolicyState, ReadSpec, Scalar, ScheduledJob, Schema, Walk,
 };
 
 impl From<StorageError> for Failure {
@@ -80,107 +78,8 @@ impl From<storage::ColValue> for Scalar {
     }
 }
 
-fn key(key: Vec<Scalar>) -> Vec<storage::ColValue> {
-    key.into_iter().map(Into::into).collect()
-}
-
 fn scalars(key: Vec<storage::ColValue>) -> Vec<Scalar> {
     key.into_iter().map(Into::into).collect()
-}
-
-/// A filter expression as the store evaluates it: each operation with its arity, each field path
-/// parsed as Convex parses it.
-fn expression(expr: FilterExpr) -> Result<storage::query::Expression, Failure> {
-    use crate::FilterOp;
-    use storage::query::{Arithmetic, Comparison, Expression};
-    let (op, args) = match expr {
-        FilterExpr::Field { path } => {
-            return storage::query::FieldPath::decode(&path)
-                .map(Expression::Field)
-                .map_err(|refused| StorageError::Convex(refused.0).into());
-        }
-        FilterExpr::Literal { value } => return Ok(Expression::Literal(value)),
-        FilterExpr::Apply { op, args } => (op, args),
-    };
-    let args = args
-        .into_iter()
-        .map(expression)
-        .collect::<Result<Vec<_>, _>>()?;
-    let arity = |_| invalid("filter expression arity");
-    match op {
-        FilterOp::And => return Ok(Expression::And(args)),
-        FilterOp::Or => return Ok(Expression::Or(args)),
-        FilterOp::Neg | FilterOp::Not => {
-            let [inner] = <[Expression; 1]>::try_from(args).map_err(arity)?;
-            let inner = Box::new(inner);
-            return Ok(if op == FilterOp::Neg {
-                Expression::Neg(inner)
-            } else {
-                Expression::Not(inner)
-            });
-        }
-        _ => {}
-    }
-    let [left, right] = <[Expression; 2]>::try_from(args).map_err(arity)?;
-    let (left, right) = (Box::new(left), Box::new(right));
-    Ok(match op {
-        FilterOp::Eq => Expression::Compare(Comparison::Eq, left, right),
-        FilterOp::Neq => Expression::Compare(Comparison::Neq, left, right),
-        FilterOp::Lt => Expression::Compare(Comparison::Lt, left, right),
-        FilterOp::Lte => Expression::Compare(Comparison::Lte, left, right),
-        FilterOp::Gt => Expression::Compare(Comparison::Gt, left, right),
-        FilterOp::Gte => Expression::Compare(Comparison::Gte, left, right),
-        FilterOp::Add => Expression::Arithmetic(Arithmetic::Add, left, right),
-        FilterOp::Sub => Expression::Arithmetic(Arithmetic::Sub, left, right),
-        FilterOp::Mul => Expression::Arithmetic(Arithmetic::Mul, left, right),
-        FilterOp::Div => Expression::Arithmetic(Arithmetic::Div, left, right),
-        FilterOp::Mod => Expression::Arithmetic(Arithmetic::Mod, left, right),
-        FilterOp::And | FilterOp::Or | FilterOp::Neg | FilterOp::Not => {
-            return Err(invalid("filter expression arity"))
-        }
-    })
-}
-
-impl TryFrom<PlanSpec> for storage::Plan {
-    type Error = Failure;
-
-    fn try_from(spec: PlanSpec) -> Result<Self, Failure> {
-        let count = |value: u32| usize::try_from(value).unwrap_or(usize::MAX);
-        // Only the core's own runs stage rows, and its reads take them from the run.
-        if !spec.staged.is_empty() || !spec.shadowed.is_empty() {
-            return Err(invalid("staged row"));
-        }
-        Ok(Self {
-            table: spec.table,
-            index: spec.index,
-            bounds: bounds(spec.bounds),
-            order: match spec.order {
-                crate::Order::Asc => storage::Order::Asc,
-                crate::Order::Desc => storage::Order::Desc,
-            },
-            after: spec.after.map(key),
-            merge: spec.merge,
-            filters: spec
-                .filters
-                .into_iter()
-                .map(expression)
-                .collect::<Result<_, _>>()?,
-            declared: spec.declared,
-            run: None,
-            take: count(spec.take),
-            page: spec.page.map(|limits| storage::PageLimits {
-                rows: limits.rows.map(count),
-                bytes: limits.bytes.map(count),
-                pinned: limits.pinned,
-            }),
-            end: spec.end.map(key),
-            budget: storage::Budget {
-                rows: count(spec.budget_rows),
-                bytes: count(spec.budget_bytes),
-            },
-            hosted: count(spec.hosted),
-        })
-    }
 }
 
 fn bounds(bounds: Option<Vec<Bound>>) -> Option<Vec<storage::Bound>> {
@@ -208,31 +107,6 @@ impl TryFrom<ReadSpec> for storage::ReadSpec {
                 .map(|key| key.into_iter().map(Into::into).collect()),
             merge: spec.merge,
         })
-    }
-}
-
-impl From<CountSpec> for storage::CountSpec {
-    fn from(spec: CountSpec) -> Self {
-        Self {
-            table: spec.table,
-            index: spec.index,
-            bounds: bounds(spec.bounds),
-        }
-    }
-}
-
-impl<'a> TryFrom<SearchSpec<'a>> for storage::SearchSpec<'a> {
-    type Error = Failure;
-
-    fn try_from(spec: SearchSpec<'a>) -> Result<Self, Failure> {
-        Self {
-            table: spec.table,
-            index: spec.index,
-            query: spec.query,
-            ..Self::default()
-        }
-        .overlaid(spec.overlay)
-        .ok_or_else(|| invalid("search overlay"))
     }
 }
 
@@ -504,10 +378,6 @@ impl Handler for EmbeddedStore {
         Ok(EmbeddedStore::setup(self, &schema.try_into()?)?)
     }
 
-    fn deployment_read(&self) -> Result<Option<Value>, Failure> {
-        Ok(self.deployment().read()?)
-    }
-
     fn identity_read(&self) -> Result<IdentityState, Failure> {
         let (identity_key, identity) = self.identity().read()?;
         Ok(IdentityState {
@@ -639,10 +509,6 @@ impl Handler for EmbeddedStore {
         Ok(self.mutation().receipt().owners()?)
     }
 
-    fn id_write(&self, mapping: IdMapping) -> Result<(), Failure> {
-        Ok(self.id().write(&mapping.try_into()?)?)
-    }
-
     fn id_read(&self, table: String, local_id: String) -> Result<Option<IdMapping>, Failure> {
         Ok(self.id().read(&table, &local_id)?.map(Into::into))
     }
@@ -683,60 +549,6 @@ impl From<storage::PendingUpload> for PendingUpload {
     }
 }
 
-impl TryFrom<storage::PlanAnswer> for PlanPage {
-    type Error = Failure;
-
-    fn try_from(answer: storage::PlanAnswer) -> Result<Self, Failure> {
-        let count = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
-        Ok(Self {
-            page: answer.page.try_into()?,
-            order: answer.order,
-            staged: count(answer.staged.len()),
-            read: count(answer.read),
-            bytes: count(answer.bytes),
-            scanned: count(answer.scanned),
-            after: answer.after.map(scalars),
-            exhausted: answer.exhausted,
-            cut: answer.cut,
-            last: answer.last.map(scalars),
-            middle: answer.middle.map(scalars),
-            disclosed: answer.disclosed,
-        })
-    }
-}
-
-impl TryFrom<storage::SearchRanked> for SearchRanked {
-    type Error = Failure;
-
-    fn try_from(read: storage::SearchRanked) -> Result<Self, Failure> {
-        Ok(Self {
-            ids: read.ids,
-            scores: read.scores,
-            times: read.times,
-            capped: read.capped,
-            version: read.version,
-            page: read.page.try_into()?,
-        })
-    }
-}
-
-/// Which of `rows`, documents, pass every filter, as Convex's evaluator answers.
-pub fn admits(filters: Vec<FilterExpr>, rows: &[Value]) -> Result<Vec<bool>, Failure> {
-    let expressions = filters
-        .into_iter()
-        .map(expression)
-        .collect::<Result<Vec<_>, _>>()?;
-    let filters = storage::query::Filters::new(&expressions, &[]);
-    rows.iter()
-        .map(|row| match row {
-            Value::Object(document) => filters
-                .admits(document)
-                .map_err(|refused| StorageError::Convex(refused.0).into()),
-            _ => Err(invalid("filtered row")),
-        })
-        .collect()
-}
-
 /// The collaborative fields `places` name, as the store looks them up.
 #[must_use]
 pub fn places(places: Vec<FieldPlace>) -> Vec<(String, String, String)> {
@@ -744,12 +556,6 @@ pub fn places(places: Vec<FieldPlace>) -> Vec<(String, String, String)> {
         .into_iter()
         .map(|place| (place.table, place.id, place.field))
         .collect()
-}
-
-/// The bytes one bounded step of store work moves, as the call table carries them.
-#[must_use]
-pub fn store_step() -> i64 {
-    i64::try_from(storage::STEP).unwrap_or(i64::MAX)
 }
 
 impl TryFrom<storage::Page> for Page {

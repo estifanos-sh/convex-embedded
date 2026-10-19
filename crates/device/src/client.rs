@@ -176,11 +176,9 @@ impl Client {
             | CoreInput::Fetched { .. }
             | CoreInput::Abandon { .. }
             | CoreInput::Jobs { .. }
-            | CoreInput::Url { .. }
             | CoreInput::Stage { .. }
             | CoreInput::Write { .. }
             | CoreInput::Open { .. }
-            | CoreInput::Delete { .. }
             | CoreInput::Release { .. }
             | CoreInput::Retire { .. } => return,
         };

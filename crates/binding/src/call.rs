@@ -203,407 +203,6 @@ impl ReadSpec {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct CountSpec {
-    pub table: String,
-    pub index: Option<String>,
-    pub bounds: Option<Vec<Bound>>,
-}
-
-impl CountSpec {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.table);
-        out.option(self.index.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
-        out.option(self.bounds.as_ref(), &mut |out, v0| {
-            out.list(v0, &mut |out, v1| {
-                v1.encode(out);
-            });
-        });
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            table: input.str()?,
-            index: input.option(&mut |input| input.str())?,
-            bounds: input.option(&mut |input| input.list(&mut |input| Bound::decode(input)))?,
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FilterOp {
-    Eq,
-    Neq,
-    Lt,
-    Lte,
-    Gt,
-    Gte,
-    Add,
-    Sub,
-    Mul,
-    Div,
-    Mod,
-    Neg,
-    Not,
-    And,
-    Or,
-}
-
-impl FilterOp {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u64(match self {
-            Self::Eq => 0,
-            Self::Neq => 1,
-            Self::Lt => 2,
-            Self::Lte => 3,
-            Self::Gt => 4,
-            Self::Gte => 5,
-            Self::Add => 6,
-            Self::Sub => 7,
-            Self::Mul => 8,
-            Self::Div => 9,
-            Self::Mod => 10,
-            Self::Neg => 11,
-            Self::Not => 12,
-            Self::And => 13,
-            Self::Or => 14,
-        });
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(15)? {
-            0 => Self::Eq,
-            1 => Self::Neq,
-            2 => Self::Lt,
-            3 => Self::Lte,
-            4 => Self::Gt,
-            5 => Self::Gte,
-            6 => Self::Add,
-            7 => Self::Sub,
-            8 => Self::Mul,
-            9 => Self::Div,
-            10 => Self::Mod,
-            11 => Self::Neg,
-            12 => Self::Not,
-            13 => Self::And,
-            _ => Self::Or,
-        })
-    }
-
-    /// The value's declared spelling.
-    #[must_use]
-    pub fn text(self) -> &'static str {
-        match self {
-            Self::Eq => "eq",
-            Self::Neq => "neq",
-            Self::Lt => "lt",
-            Self::Lte => "lte",
-            Self::Gt => "gt",
-            Self::Gte => "gte",
-            Self::Add => "add",
-            Self::Sub => "sub",
-            Self::Mul => "mul",
-            Self::Div => "div",
-            Self::Mod => "mod",
-            Self::Neg => "neg",
-            Self::Not => "not",
-            Self::And => "and",
-            Self::Or => "or",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum FilterExpr {
-    Apply { op: FilterOp, args: Vec<FilterExpr> },
-    Field { path: String },
-    Literal { value: Option<Value> },
-}
-
-impl FilterExpr {
-    pub fn encode(&self, out: &mut Writer) {
-        match self {
-            Self::Apply { op, args } => {
-                out.u64(0);
-                op.encode(out);
-                out.list(args, &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
-            Self::Field { path } => {
-                out.u64(1);
-                out.str(path);
-            }
-            Self::Literal { value } => {
-                out.u64(2);
-                out.option(value.as_ref(), &mut |out, v0| {
-                    Value::write(v0, out);
-                });
-            }
-        }
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Self::nested(input, 0)
-    }
-
-    fn nested(input: &mut Reader<'_>, depth: usize) -> Result<Self, Refusal> {
-        Ok(match input.tag(3)? {
-            0 => Self::Apply {
-                op: FilterOp::decode(input)?,
-                args: if depth >= value::Limits::VALUE_NESTING {
-                    Err(input.refusal_at(input.at(), "a value nested within the depth limit"))
-                } else {
-                    input.list(&mut |input| FilterExpr::nested(input, depth + 1))
-                }?,
-            },
-            1 => Self::Field { path: input.str()? },
-            _ => Self::Literal {
-                value: input.option(&mut |input| Value::read(input))?,
-            },
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct PlanLimits {
-    pub rows: Option<u32>,
-    pub bytes: Option<u32>,
-    pub pinned: bool,
-}
-
-impl PlanLimits {
-    pub fn encode(&self, out: &mut Writer) {
-        out.option(self.rows.as_ref(), &mut |out, v0| {
-            out.u32(*v0);
-        });
-        out.option(self.bytes.as_ref(), &mut |out, v0| {
-            out.u32(*v0);
-        });
-        out.bool(self.pinned);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            rows: input.option(&mut |input| input.u32())?,
-            bytes: input.option(&mut |input| input.u32())?,
-            pinned: input.bool()?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct StagedRow {
-    pub id: String,
-    pub creation_time: f64,
-    pub fields: Value,
-    pub key: Vec<Scalar>,
-}
-
-impl StagedRow {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.id);
-        out.f64(self.creation_time);
-        Value::write(&self.fields, out);
-        out.list(&self.key, &mut |out, v0| {
-            v0.encode(out);
-        });
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            id: input.str()?,
-            creation_time: input.f64()?,
-            fields: Value::read(input)?,
-            key: input.list(&mut |input| Scalar::decode(input))?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct PlanSpec {
-    pub table: String,
-    pub index: Option<String>,
-    pub bounds: Option<Vec<Bound>>,
-    pub order: Order,
-    pub after: Option<Vec<Scalar>>,
-    pub merge: Option<Vec<String>>,
-    pub filters: Vec<FilterExpr>,
-    pub declared: Vec<String>,
-    pub staged: Vec<StagedRow>,
-    pub shadowed: Vec<String>,
-    pub take: u32,
-    pub page: Option<PlanLimits>,
-    pub end: Option<Vec<Scalar>>,
-    pub budget_rows: u32,
-    pub budget_bytes: u32,
-    pub hosted: u32,
-}
-
-impl PlanSpec {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.table);
-        out.option(self.index.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
-        out.option(self.bounds.as_ref(), &mut |out, v0| {
-            out.list(v0, &mut |out, v1| {
-                v1.encode(out);
-            });
-        });
-        self.order.encode(out);
-        out.option(self.after.as_ref(), &mut |out, v0| {
-            out.list(v0, &mut |out, v1| {
-                v1.encode(out);
-            });
-        });
-        out.option(self.merge.as_ref(), &mut |out, v0| {
-            out.list(v0, &mut |out, v1| {
-                out.str(v1);
-            });
-        });
-        out.list(&self.filters, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.declared, &mut |out, v0| {
-            out.str(v0);
-        });
-        out.list(&self.staged, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.shadowed, &mut |out, v0| {
-            out.str(v0);
-        });
-        out.u32(self.take);
-        out.option(self.page.as_ref(), &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.option(self.end.as_ref(), &mut |out, v0| {
-            out.list(v0, &mut |out, v1| {
-                v1.encode(out);
-            });
-        });
-        out.u32(self.budget_rows);
-        out.u32(self.budget_bytes);
-        out.u32(self.hosted);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            table: input.str()?,
-            index: input.option(&mut |input| input.str())?,
-            bounds: input.option(&mut |input| input.list(&mut |input| Bound::decode(input)))?,
-            order: Order::decode(input)?,
-            after: input.option(&mut |input| input.list(&mut |input| Scalar::decode(input)))?,
-            merge: input.option(&mut |input| input.list(&mut |input| input.str()))?,
-            filters: input.list(&mut |input| FilterExpr::decode(input))?,
-            declared: input.list(&mut |input| input.str())?,
-            staged: input.list(&mut |input| StagedRow::decode(input))?,
-            shadowed: input.list(&mut |input| input.str())?,
-            take: input.u32()?,
-            page: input.option(&mut |input| PlanLimits::decode(input))?,
-            end: input.option(&mut |input| input.list(&mut |input| Scalar::decode(input)))?,
-            budget_rows: input.u32()?,
-            budget_bytes: input.u32()?,
-            hosted: input.u32()?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct PlanPage {
-    pub page: Page,
-    pub order: Vec<u32>,
-    pub staged: u32,
-    pub read: u32,
-    pub bytes: u32,
-    pub scanned: u32,
-    pub after: Option<Vec<Scalar>>,
-    pub exhausted: bool,
-    pub cut: bool,
-    pub last: Option<Vec<Scalar>>,
-    pub middle: Option<Vec<Scalar>>,
-    pub disclosed: Vec<String>,
-}
-
-impl PlanPage {
-    pub fn encode(&self, out: &mut Writer) {
-        self.page.encode(out);
-        out.list(&self.order, &mut |out, v0| {
-            out.u32(*v0);
-        });
-        out.u32(self.staged);
-        out.u32(self.read);
-        out.u32(self.bytes);
-        out.u32(self.scanned);
-        out.option(self.after.as_ref(), &mut |out, v0| {
-            out.list(v0, &mut |out, v1| {
-                v1.encode(out);
-            });
-        });
-        out.bool(self.exhausted);
-        out.bool(self.cut);
-        out.option(self.last.as_ref(), &mut |out, v0| {
-            out.list(v0, &mut |out, v1| {
-                v1.encode(out);
-            });
-        });
-        out.option(self.middle.as_ref(), &mut |out, v0| {
-            out.list(v0, &mut |out, v1| {
-                v1.encode(out);
-            });
-        });
-        out.list(&self.disclosed, &mut |out, v0| {
-            out.str(v0);
-        });
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            page: Page::decode(input)?,
-            order: input.list(&mut |input| input.u32())?,
-            staged: input.u32()?,
-            read: input.u32()?,
-            bytes: input.u32()?,
-            scanned: input.u32()?,
-            after: input.option(&mut |input| input.list(&mut |input| Scalar::decode(input)))?,
-            exhausted: input.bool()?,
-            cut: input.bool()?,
-            last: input.option(&mut |input| input.list(&mut |input| Scalar::decode(input)))?,
-            middle: input.option(&mut |input| input.list(&mut |input| Scalar::decode(input)))?,
-            disclosed: input.list(&mut |input| input.str())?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct SearchSpec<'a> {
-    pub table: String,
-    pub index: String,
-    pub query: String,
-    pub overlay: &'a [u8],
-}
-
-impl<'a> SearchSpec<'a> {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.table);
-        out.str(&self.index);
-        out.str(&self.query);
-        out.raw(self.overlay);
-    }
-
-    pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(Self {
-            table: input.str()?,
-            index: input.str()?,
-            query: input.str()?,
-            overlay: Value::span(input)?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct DataFile {
     pub file: String,
     pub offset: i64,
@@ -642,14 +241,6 @@ impl IdState {
         });
     }
 
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(3)? {
-            0 => Self::Local,
-            1 => Self::Mapped,
-            _ => Self::Deleted,
-        })
-    }
-
     /// The value's declared spelling.
     #[must_use]
     pub fn text(self) -> &'static str {
@@ -681,17 +272,6 @@ impl IdMapping {
         self.state.encode(out);
         out.i64(self.created_time);
         out.i64(self.updated_time);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            table: input.str()?,
-            local_id: input.str()?,
-            convex_id: input.option(&mut |input| input.str())?,
-            state: IdState::decode(input)?,
-            created_time: input.i64()?,
-            updated_time: input.i64()?,
-        })
     }
 }
 
@@ -873,104 +453,18 @@ impl Page {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct SearchRanked {
-    pub ids: Vec<String>,
-    pub scores: Vec<f64>,
-    pub times: Vec<f64>,
-    pub capped: bool,
-    pub version: i64,
-    pub page: Page,
-}
-
-impl SearchRanked {
-    pub fn encode(&self, out: &mut Writer) {
-        out.list(&self.ids, &mut |out, v0| {
-            out.str(v0);
-        });
-        out.list(&self.scores, &mut |out, v0| {
-            out.f64(*v0);
-        });
-        out.list(&self.times, &mut |out, v0| {
-            out.f64(*v0);
-        });
-        out.bool(self.capped);
-        out.i64(self.version);
-        self.page.encode(out);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            ids: input.list(&mut |input| input.str())?,
-            scores: input.list(&mut |input| input.f64())?,
-            times: input.list(&mut |input| input.f64())?,
-            capped: input.bool()?,
-            version: input.i64()?,
-            page: Page::decode(input)?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Read<'a> {
+pub enum Read {
     Doc {
         table: String,
         ids: Vec<String>,
         merge: Option<Vec<String>>,
         early: Option<bool>,
     },
-    Rows {
-        table: String,
-        ids: Vec<String>,
-        times: Vec<f64>,
-        merge: Vec<String>,
-    },
     Names {
         shape: u32,
     },
-    Held {
-        table: String,
-        ids: Vec<String>,
-        fields: Vec<String>,
-    },
-    Version {
-        table: String,
-        id: String,
-    },
     Page {
         spec: ReadSpec,
-    },
-    Plan {
-        spec: PlanSpec,
-    },
-    Filter {
-        filters: Vec<FilterExpr>,
-        rows: Vec<Value>,
-    },
-    Count {
-        spec: CountSpec,
-    },
-    Search {
-        spec: SearchSpec<'a>,
-        rows: u32,
-        merge: Option<Vec<String>>,
-    },
-    SearchRows {
-        table: String,
-        ids: Vec<String>,
-        times: Vec<f64>,
-        version: i64,
-        merge: Option<Vec<String>>,
-    },
-    Base {
-        table: String,
-        id: String,
-    },
-    Step,
-    Field {
-        table: String,
-        id: String,
-        field: String,
-        seq: i64,
     },
     Ahead {
         places: Vec<FieldPlace>,
@@ -978,20 +472,13 @@ pub enum Read<'a> {
     File {
         storage_id: String,
     },
-    Files {
-        walk: Walk,
-    },
     Uploads {
         after: Option<String>,
         limit: u32,
     },
-    Waiting,
     Counts,
     Stand {
         stand: Stand,
-    },
-    Job {
-        job_id: String,
     },
     Jobs {
         walk: Walk,
@@ -999,7 +486,7 @@ pub enum Read<'a> {
     Functions,
 }
 
-impl<'a> Read<'a> {
+impl Read {
     pub fn encode(&self, out: &mut Writer) {
         match self {
             Self::Doc {
@@ -1022,245 +509,77 @@ impl<'a> Read<'a> {
                     out.bool(*v0);
                 });
             }
-            Self::Rows {
-                table,
-                ids,
-                times,
-                merge,
-            } => {
-                out.u64(1);
-                out.str(table);
-                out.list(ids, &mut |out, v0| {
-                    out.str(v0);
-                });
-                out.list(times, &mut |out, v0| {
-                    out.f64(*v0);
-                });
-                out.list(merge, &mut |out, v0| {
-                    out.str(v0);
-                });
-            }
             Self::Names { shape } => {
-                out.u64(2);
+                out.u64(1);
                 out.u32(*shape);
             }
-            Self::Held { table, ids, fields } => {
-                out.u64(3);
-                out.str(table);
-                out.list(ids, &mut |out, v0| {
-                    out.str(v0);
-                });
-                out.list(fields, &mut |out, v0| {
-                    out.str(v0);
-                });
-            }
-            Self::Version { table, id } => {
-                out.u64(4);
-                out.str(table);
-                out.str(id);
-            }
             Self::Page { spec } => {
-                out.u64(5);
+                out.u64(2);
                 spec.encode(out);
-            }
-            Self::Plan { spec } => {
-                out.u64(6);
-                spec.encode(out);
-            }
-            Self::Filter { filters, rows } => {
-                out.u64(7);
-                out.list(filters, &mut |out, v0| {
-                    v0.encode(out);
-                });
-                out.list(rows, &mut |out, v0| {
-                    Value::write(v0, out);
-                });
-            }
-            Self::Count { spec } => {
-                out.u64(8);
-                spec.encode(out);
-            }
-            Self::Search { spec, rows, merge } => {
-                out.u64(9);
-                spec.encode(out);
-                out.u32(*rows);
-                out.option(merge.as_ref(), &mut |out, v0| {
-                    out.list(v0, &mut |out, v1| {
-                        out.str(v1);
-                    });
-                });
-            }
-            Self::SearchRows {
-                table,
-                ids,
-                times,
-                version,
-                merge,
-            } => {
-                out.u64(10);
-                out.str(table);
-                out.list(ids, &mut |out, v0| {
-                    out.str(v0);
-                });
-                out.list(times, &mut |out, v0| {
-                    out.f64(*v0);
-                });
-                out.i64(*version);
-                out.option(merge.as_ref(), &mut |out, v0| {
-                    out.list(v0, &mut |out, v1| {
-                        out.str(v1);
-                    });
-                });
-            }
-            Self::Base { table, id } => {
-                out.u64(11);
-                out.str(table);
-                out.str(id);
-            }
-            Self::Step => {
-                out.u64(12);
-            }
-            Self::Field {
-                table,
-                id,
-                field,
-                seq,
-            } => {
-                out.u64(13);
-                out.str(table);
-                out.str(id);
-                out.str(field);
-                out.i64(*seq);
             }
             Self::Ahead { places } => {
-                out.u64(14);
+                out.u64(3);
                 out.list(places, &mut |out, v0| {
                     v0.encode(out);
                 });
             }
             Self::File { storage_id } => {
-                out.u64(15);
+                out.u64(4);
                 out.str(storage_id);
             }
-            Self::Files { walk } => {
-                out.u64(16);
-                walk.encode(out);
-            }
             Self::Uploads { after, limit } => {
-                out.u64(17);
+                out.u64(5);
                 out.option(after.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
                 out.u32(*limit);
             }
-            Self::Waiting => {
-                out.u64(18);
-            }
             Self::Counts => {
-                out.u64(19);
+                out.u64(6);
             }
             Self::Stand { stand } => {
-                out.u64(20);
+                out.u64(7);
                 stand.encode(out);
             }
-            Self::Job { job_id } => {
-                out.u64(21);
-                out.str(job_id);
-            }
             Self::Jobs { walk } => {
-                out.u64(22);
+                out.u64(8);
                 walk.encode(out);
             }
             Self::Functions => {
-                out.u64(23);
+                out.u64(9);
             }
         }
     }
 
-    pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(match input.tag(24)? {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(10)? {
             0 => Self::Doc {
                 table: input.str()?,
                 ids: input.list(&mut |input| input.str())?,
                 merge: input.option(&mut |input| input.list(&mut |input| input.str()))?,
                 early: input.option(&mut |input| input.bool())?,
             },
-            1 => Self::Rows {
-                table: input.str()?,
-                ids: input.list(&mut |input| input.str())?,
-                times: input.list(&mut |input| input.f64())?,
-                merge: input.list(&mut |input| input.str())?,
-            },
-            2 => Self::Names {
+            1 => Self::Names {
                 shape: input.u32()?,
             },
-            3 => Self::Held {
-                table: input.str()?,
-                ids: input.list(&mut |input| input.str())?,
-                fields: input.list(&mut |input| input.str())?,
-            },
-            4 => Self::Version {
-                table: input.str()?,
-                id: input.str()?,
-            },
-            5 => Self::Page {
+            2 => Self::Page {
                 spec: ReadSpec::decode(input)?,
             },
-            6 => Self::Plan {
-                spec: PlanSpec::decode(input)?,
-            },
-            7 => Self::Filter {
-                filters: input.list(&mut |input| FilterExpr::decode(input))?,
-                rows: input.list(&mut |input| Value::read(input))?,
-            },
-            8 => Self::Count {
-                spec: CountSpec::decode(input)?,
-            },
-            9 => Self::Search {
-                spec: SearchSpec::decode(input)?,
-                rows: input.u32()?,
-                merge: input.option(&mut |input| input.list(&mut |input| input.str()))?,
-            },
-            10 => Self::SearchRows {
-                table: input.str()?,
-                ids: input.list(&mut |input| input.str())?,
-                times: input.list(&mut |input| input.f64())?,
-                version: input.i64()?,
-                merge: input.option(&mut |input| input.list(&mut |input| input.str()))?,
-            },
-            11 => Self::Base {
-                table: input.str()?,
-                id: input.str()?,
-            },
-            12 => Self::Step,
-            13 => Self::Field {
-                table: input.str()?,
-                id: input.str()?,
-                field: input.str()?,
-                seq: input.i64()?,
-            },
-            14 => Self::Ahead {
+            3 => Self::Ahead {
                 places: input.list(&mut |input| FieldPlace::decode(input))?,
             },
-            15 => Self::File {
+            4 => Self::File {
                 storage_id: input.str()?,
             },
-            16 => Self::Files {
-                walk: Walk::decode(input)?,
-            },
-            17 => Self::Uploads {
+            5 => Self::Uploads {
                 after: input.option(&mut |input| input.str())?,
                 limit: input.u32()?,
             },
-            18 => Self::Waiting,
-            19 => Self::Counts,
-            20 => Self::Stand {
+            6 => Self::Counts,
+            7 => Self::Stand {
                 stand: Stand::decode(input)?,
             },
-            21 => Self::Job {
-                job_id: input.str()?,
-            },
-            22 => Self::Jobs {
+            8 => Self::Jobs {
                 walk: Walk::decode(input)?,
             },
             _ => Self::Functions,
@@ -1314,21 +633,6 @@ pub enum ReadAnswer {
     Names {
         names: Vec<String>,
     },
-    Flags {
-        flags: Vec<bool>,
-    },
-    Number {
-        value: Option<i64>,
-    },
-    Plan {
-        plan: PlanPage,
-    },
-    Ranked {
-        ranked: SearchRanked,
-    },
-    Rows {
-        page: Option<Page>,
-    },
     Value {
         value: Option<Value>,
     },
@@ -1337,9 +641,6 @@ pub enum ReadAnswer {
     },
     File {
         file: Option<FileMetadata>,
-    },
-    Files {
-        files: Vec<FileMetadata>,
     },
     Uploads {
         uploads: Vec<PendingUpload>,
@@ -1351,9 +652,6 @@ pub enum ReadAnswer {
         serves: bool,
         moves: u32,
         identity: Option<Value>,
-    },
-    Job {
-        job: Option<ScheduledJob>,
     },
     Jobs {
         jobs: Vec<ScheduledJob>,
@@ -1376,62 +674,30 @@ impl ReadAnswer {
                     out.str(v0);
                 });
             }
-            Self::Flags { flags } => {
-                out.u64(2);
-                out.list(flags, &mut |out, v0| {
-                    out.bool(*v0);
-                });
-            }
-            Self::Number { value } => {
-                out.u64(3);
-                out.option(value.as_ref(), &mut |out, v0| {
-                    out.i64(*v0);
-                });
-            }
-            Self::Plan { plan } => {
-                out.u64(4);
-                plan.encode(out);
-            }
-            Self::Ranked { ranked } => {
-                out.u64(5);
-                ranked.encode(out);
-            }
-            Self::Rows { page } => {
-                out.u64(6);
-                out.option(page.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
             Self::Value { value } => {
-                out.u64(7);
+                out.u64(2);
                 out.option(value.as_ref(), &mut |out, v0| {
                     Value::write(v0, out);
                 });
             }
             Self::Flag { flag } => {
-                out.u64(8);
+                out.u64(3);
                 out.bool(*flag);
             }
             Self::File { file } => {
-                out.u64(9);
+                out.u64(4);
                 out.option(file.as_ref(), &mut |out, v0| {
                     v0.encode(out);
                 });
             }
-            Self::Files { files } => {
-                out.u64(10);
-                out.list(files, &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
             Self::Uploads { uploads } => {
-                out.u64(11);
+                out.u64(5);
                 out.list(uploads, &mut |out, v0| {
                     v0.encode(out);
                 });
             }
             Self::Counts { counts } => {
-                out.u64(12);
+                out.u64(6);
                 counts.encode(out);
             }
             Self::Standing {
@@ -1439,82 +705,55 @@ impl ReadAnswer {
                 moves,
                 identity,
             } => {
-                out.u64(13);
+                out.u64(7);
                 out.bool(*serves);
                 out.u32(*moves);
                 out.option(identity.as_ref(), &mut |out, v0| {
                     Value::write(v0, out);
                 });
             }
-            Self::Job { job } => {
-                out.u64(14);
-                out.option(job.as_ref(), &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
             Self::Jobs { jobs } => {
-                out.u64(15);
+                out.u64(8);
                 out.list(jobs, &mut |out, v0| {
                     v0.encode(out);
                 });
             }
             Self::Failed { error } => {
-                out.u64(16);
+                out.u64(9);
                 out.str(error);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(17)? {
+        Ok(match input.tag(10)? {
             0 => Self::Page {
                 page: Page::decode(input)?,
             },
             1 => Self::Names {
                 names: input.list(&mut |input| input.str())?,
             },
-            2 => Self::Flags {
-                flags: input.list(&mut |input| input.bool())?,
-            },
-            3 => Self::Number {
-                value: input.option(&mut |input| input.i64())?,
-            },
-            4 => Self::Plan {
-                plan: PlanPage::decode(input)?,
-            },
-            5 => Self::Ranked {
-                ranked: SearchRanked::decode(input)?,
-            },
-            6 => Self::Rows {
-                page: input.option(&mut |input| Page::decode(input))?,
-            },
-            7 => Self::Value {
+            2 => Self::Value {
                 value: input.option(&mut |input| Value::read(input))?,
             },
-            8 => Self::Flag {
+            3 => Self::Flag {
                 flag: input.bool()?,
             },
-            9 => Self::File {
+            4 => Self::File {
                 file: input.option(&mut |input| FileMetadata::decode(input))?,
             },
-            10 => Self::Files {
-                files: input.list(&mut |input| FileMetadata::decode(input))?,
-            },
-            11 => Self::Uploads {
+            5 => Self::Uploads {
                 uploads: input.list(&mut |input| PendingUpload::decode(input))?,
             },
-            12 => Self::Counts {
+            6 => Self::Counts {
                 counts: ReadCounts::decode(input)?,
             },
-            13 => Self::Standing {
+            7 => Self::Standing {
                 serves: input.bool()?,
                 moves: input.u32()?,
                 identity: input.option(&mut |input| Value::read(input))?,
             },
-            14 => Self::Job {
-                job: input.option(&mut |input| ScheduledJob::decode(input))?,
-            },
-            15 => Self::Jobs {
+            8 => Self::Jobs {
                 jobs: input.list(&mut |input| ScheduledJob::decode(input))?,
             },
             _ => Self::Failed {
@@ -2897,9 +2136,6 @@ pub enum CoreInput {
     Jobs {
         local: bool,
     },
-    Url {
-        call: u32,
-    },
     Stage {
         call: u32,
         url: Option<String>,
@@ -2912,10 +2148,6 @@ pub enum CoreInput {
     Open {
         call: u32,
         sha256: String,
-    },
-    Delete {
-        call: u32,
-        storage_id: String,
     },
     Release {
         op: u32,
@@ -3079,56 +2311,47 @@ impl CoreInput {
                 out.u64(18);
                 out.bool(*local);
             }
-            Self::Url { call } => {
-                out.u64(19);
-                out.u32(*call);
-            }
             Self::Stage { call, url } => {
-                out.u64(20);
+                out.u64(19);
                 out.u32(*call);
                 out.option(url.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
             }
             Self::Write { call, op, input } => {
-                out.u64(21);
+                out.u64(20);
                 out.u32(*call);
                 out.u32(*op);
                 input.encode(out);
             }
             Self::Open { call, sha256 } => {
-                out.u64(22);
+                out.u64(21);
                 out.u32(*call);
                 out.str(sha256);
             }
-            Self::Delete { call, storage_id } => {
-                out.u64(23);
-                out.u32(*call);
-                out.str(storage_id);
-            }
             Self::Release { op } => {
-                out.u64(24);
+                out.u64(22);
                 out.u32(*op);
             }
             Self::Connected { socket, failure } => {
-                out.u64(25);
+                out.u64(23);
                 out.u32(*socket);
                 out.option(failure.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
             }
             Self::Frame { socket, text } => {
-                out.u64(26);
+                out.u64(24);
                 out.u32(*socket);
                 out.str(text);
             }
             Self::Closed { socket, reason } => {
-                out.u64(27);
+                out.u64(25);
                 out.u32(*socket);
                 out.str(reason);
             }
             Self::Token { op, token, failure } => {
-                out.u64(28);
+                out.u64(26);
                 out.u32(*op);
                 out.option(token.as_ref(), &mut |out, v0| {
                     out.str(v0);
@@ -3138,7 +2361,7 @@ impl CoreInput {
                 });
             }
             Self::Uploaded { op, reply, failure } => {
-                out.u64(29);
+                out.u64(27);
                 out.u32(*op);
                 out.option(reply.as_ref(), &mut |out, v0| {
                     v0.encode(out);
@@ -3152,7 +2375,7 @@ impl CoreInput {
                 status,
                 failure,
             } => {
-                out.u64(30);
+                out.u64(28);
                 out.u32(*op);
                 out.option(status.as_ref(), &mut |out, v0| {
                     out.u32(*v0);
@@ -3162,18 +2385,18 @@ impl CoreInput {
                 });
             }
             Self::Notified { op } => {
-                out.u64(31);
+                out.u64(29);
                 out.u32(*op);
             }
             Self::Network { online } => {
-                out.u64(32);
+                out.u64(30);
                 out.bool(*online);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(33)? {
+        Ok(match input.tag(31)? {
             0 => Self::Start {
                 call: input.u32()?,
                 options: RemoteOptions::decode(input)?,
@@ -3237,53 +2460,48 @@ impl CoreInput {
             18 => Self::Jobs {
                 local: input.bool()?,
             },
-            19 => Self::Url { call: input.u32()? },
-            20 => Self::Stage {
+            19 => Self::Stage {
                 call: input.u32()?,
                 url: input.option(&mut |input| input.str())?,
             },
-            21 => Self::Write {
+            20 => Self::Write {
                 call: input.u32()?,
                 op: input.u32()?,
                 input: FileStoreInput::decode(input)?,
             },
-            22 => Self::Open {
+            21 => Self::Open {
                 call: input.u32()?,
                 sha256: input.str()?,
             },
-            23 => Self::Delete {
-                call: input.u32()?,
-                storage_id: input.str()?,
-            },
-            24 => Self::Release { op: input.u32()? },
-            25 => Self::Connected {
+            22 => Self::Release { op: input.u32()? },
+            23 => Self::Connected {
                 socket: input.u32()?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            26 => Self::Frame {
+            24 => Self::Frame {
                 socket: input.u32()?,
                 text: input.str()?,
             },
-            27 => Self::Closed {
+            25 => Self::Closed {
                 socket: input.u32()?,
                 reason: input.str()?,
             },
-            28 => Self::Token {
+            26 => Self::Token {
                 op: input.u32()?,
                 token: input.option(&mut |input| input.str())?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            29 => Self::Uploaded {
+            27 => Self::Uploaded {
                 op: input.u32()?,
                 reply: input.option(&mut |input| UploadReply::decode(input))?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            30 => Self::Downloaded {
+            28 => Self::Downloaded {
                 op: input.u32()?,
                 status: input.option(&mut |input| input.u32())?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            31 => Self::Notified { op: input.u32()? },
+            29 => Self::Notified { op: input.u32()? },
             _ => Self::Network {
                 online: input.bool()?,
             },
@@ -3318,9 +2536,6 @@ pub enum CoreAnswer {
         data: Option<Value>,
     },
     Left,
-    Url {
-        url: String,
-    },
     Transfer {
         transfer: Option<Transfer>,
     },
@@ -3382,33 +2597,29 @@ impl CoreAnswer {
             Self::Left => {
                 out.u64(8);
             }
-            Self::Url { url } => {
-                out.u64(9);
-                out.str(url);
-            }
             Self::Transfer { transfer } => {
-                out.u64(10);
+                out.u64(9);
                 out.option(transfer.as_ref(), &mut |out, v0| {
                     v0.encode(out);
                 });
             }
             Self::Written { file } => {
-                out.u64(11);
+                out.u64(10);
                 file.encode(out);
             }
             Self::Identity { identity } => {
-                out.u64(12);
+                out.u64(11);
                 identity.encode(out);
             }
             Self::Failed { message } => {
-                out.u64(13);
+                out.u64(12);
                 out.str(message);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(14)? {
+        Ok(match input.tag(13)? {
             0 => Self::Done,
             1 => Self::Tick {
                 tick: Tick::decode(input)?,
@@ -3432,14 +2643,13 @@ impl CoreAnswer {
                 data: input.option(&mut |input| Value::read(input))?,
             },
             8 => Self::Left,
-            9 => Self::Url { url: input.str()? },
-            10 => Self::Transfer {
+            9 => Self::Transfer {
                 transfer: input.option(&mut |input| Transfer::decode(input))?,
             },
-            11 => Self::Written {
+            10 => Self::Written {
                 file: FileMetadata::decode(input)?,
             },
-            12 => Self::Identity {
+            11 => Self::Identity {
                 identity: RemoteIdentity::decode(input)?,
             },
             _ => Self::Failed {
@@ -3672,9 +2882,9 @@ impl CoreEffect {
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
-        0..=17 | 19..=22 => Mode::Store,
-        18 => Mode::Read,
-        23..=26 => Mode::Core,
+        0..=16 | 18..=20 => Mode::Store,
+        17 => Mode::Read,
+        21..=24 => Mode::Core,
         _ => return None,
     })
 }
@@ -3683,7 +2893,6 @@ pub fn mode(op: u64) -> Option<Mode> {
 pub trait Handler {
     fn setup(&self, schema: Schema) -> Result<(), Failure>;
     fn identity_read(&self) -> Result<IdentityState, Failure>;
-    fn deployment_read(&self) -> Result<Option<Value>, Failure>;
     fn migration_prepare(&self, schema: Schema) -> Result<MigrationCandidate, Failure>;
     fn migration_copy(&self, generation: i64) -> Result<MigrationStep, Failure>;
     fn migration_bind(&self, schema: Schema, generation: i64) -> Result<(), Failure>;
@@ -3709,7 +2918,6 @@ pub trait Handler {
     ) -> Result<(), Failure>;
     fn mutation_receipt_clear(&self, owner: String) -> Result<(), Failure>;
     fn mutation_owners_read(&self) -> Result<Vec<String>, Failure>;
-    fn id_write(&self, mapping: IdMapping) -> Result<(), Failure>;
     fn id_read(&self, table: String, local_id: String) -> Result<Option<IdMapping>, Failure>;
     fn id_pending(&self, table: String, local_id: String) -> Result<bool, Failure>;
     fn id_list(
@@ -3728,26 +2936,24 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Message {
         Ok(op) => match op {
             0 => answer_setup(handler, &mut input),
             1 => answer_identity_read(handler, &mut input),
-            2 => answer_deployment_read(handler, &mut input),
-            3 => answer_migration_prepare(handler, &mut input),
-            4 => answer_migration_copy(handler, &mut input),
-            5 => answer_migration_bind(handler, &mut input),
-            6 => answer_migration_materialize(handler, &mut input),
-            7 => answer_migration_unbind(handler, &mut input),
-            8 => answer_migration_finalize(handler, &mut input),
-            9 => answer_migration_cutover(handler, &mut input),
-            10 => answer_migration_delete(handler, &mut input),
-            11 => answer_migration_policy_read(handler, &mut input),
-            12 => answer_migration_policy_write(handler, &mut input),
-            13 => answer_migration_disposition_write(handler, &mut input),
-            14 => answer_origin_page_read(handler, &mut input),
-            15 => answer_mutation_receipt_delete(handler, &mut input),
-            16 => answer_mutation_receipt_clear(handler, &mut input),
-            17 => answer_mutation_owners_read(handler, &mut input),
-            19 => answer_id_write(handler, &mut input),
-            20 => answer_id_read(handler, &mut input),
-            21 => answer_id_pending(handler, &mut input),
-            22 => answer_id_list(handler, &mut input),
+            2 => answer_migration_prepare(handler, &mut input),
+            3 => answer_migration_copy(handler, &mut input),
+            4 => answer_migration_bind(handler, &mut input),
+            5 => answer_migration_materialize(handler, &mut input),
+            6 => answer_migration_unbind(handler, &mut input),
+            7 => answer_migration_finalize(handler, &mut input),
+            8 => answer_migration_cutover(handler, &mut input),
+            9 => answer_migration_delete(handler, &mut input),
+            10 => answer_migration_policy_read(handler, &mut input),
+            11 => answer_migration_policy_write(handler, &mut input),
+            12 => answer_migration_disposition_write(handler, &mut input),
+            13 => answer_origin_page_read(handler, &mut input),
+            14 => answer_mutation_receipt_delete(handler, &mut input),
+            15 => answer_mutation_receipt_clear(handler, &mut input),
+            16 => answer_mutation_owners_read(handler, &mut input),
+            18 => answer_id_read(handler, &mut input),
+            19 => answer_id_pending(handler, &mut input),
+            20 => answer_id_list(handler, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -3771,29 +2977,6 @@ fn answer_identity_read<H: Handler>(
         Ok(value) => {
             let encode = |out: &mut Writer| {
                 value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_deployment_read<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    input.finish()?;
-    Ok(match handler.deployment_read() {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    Value::write(v1, out);
-                });
             };
             let mut size = Writer::measure();
             encode(&mut size);
@@ -4061,13 +3244,6 @@ fn answer_mutation_owners_read<H: Handler>(
 }
 
 #[inline(never)]
-fn answer_id_write<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let mapping = IdMapping::decode(input)?;
-    input.finish()?;
-    Ok(Reply::done(handler.id_write(mapping)).into())
-}
-
-#[inline(never)]
 fn answer_id_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let table = input.str()?;
     let local_id = input.str()?;
@@ -4135,7 +3311,7 @@ fn answer_id_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Mes
 /// What answers the core's reads: one method per read, its argument decoded. A read that
 /// fails answers its failure and the others still answer.
 pub trait Readings {
-    fn read(&self, read: Read<'_>) -> ReadAnswer;
+    fn read(&self, read: Read) -> ReadAnswer;
 }
 
 /// The reply `handler` gives the core's read call `request` encodes. `answers` holds the
@@ -4149,7 +3325,7 @@ pub fn answer_reads<H: Readings>(
     let answered = match input.u64() {
         Err(refusal) => Err(refusal),
         Ok(op) => match op {
-            18 => answer_read(handler, answers, &mut input),
+            17 => answer_read(handler, answers, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -4205,18 +3381,18 @@ impl CoreCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            23 => Self::TransferChunk {
+            21 => Self::TransferChunk {
                 op: input.u32()?,
                 index: input.u32()?,
             },
-            24 => Self::TransferAppend {
+            22 => Self::TransferAppend {
                 op: input.u32()?,
                 piece: input.bytes()?,
             },
-            25 => Self::CoreGive {
+            23 => Self::CoreGive {
                 inputs: input.bytes()?,
             },
-            26 => Self::CoreNext,
+            24 => Self::CoreNext,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;
@@ -4306,9 +3482,9 @@ fn reply_core_next(result: Result<Option<Vec<u8>>, Failure>) -> Message {
 
 /// The host call `read`, encoded.
 #[must_use]
-pub fn store_read(reads: &[Read<'_>]) -> Vec<u8> {
+pub fn store_read(reads: &[Read]) -> Vec<u8> {
     let encode = |out: &mut Writer| {
-        out.u64(18);
+        out.u64(17);
         out.list(reads, &mut |out, v0| {
             v0.encode(out);
         });
@@ -4331,7 +3507,7 @@ pub fn read_store_read(reply: &[u8]) -> Result<Vec<ReadAnswer>, Failure> {
 #[must_use]
 pub fn store_transfer_chunk(op: u32, index: u32) -> Vec<u8> {
     let encode = |out: &mut Writer| {
-        out.u64(23);
+        out.u64(21);
         out.u32(op);
         out.u32(index);
     };
@@ -4351,7 +3527,7 @@ pub fn read_store_transfer_chunk(reply: &[u8]) -> Result<Option<Vec<u8>>, Failur
 #[must_use]
 pub fn store_transfer_append(op: u32, piece: &[u8]) -> Vec<u8> {
     let encode = |out: &mut Writer| {
-        out.u64(24);
+        out.u64(22);
         out.u32(op);
         out.bytes(piece);
     };

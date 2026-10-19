@@ -12,7 +12,6 @@ import type {
   AuthSource,
   BlobSurface,
   CallSurface,
-  DeploymentSurface,
   DocSurface,
   FileSurface,
   FunctionsSurface,
@@ -38,7 +37,6 @@ export interface StoreBinding {
   /** Answers once every commit before it is synced. */
   flush(): Promise<void>;
   close(): Promise<void>;
-  readonly deployment: DeploymentSurface;
   readonly identity: IdentitySurface;
   readonly migration: MigrationSurface;
   readonly origin: OriginSurface;

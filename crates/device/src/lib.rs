@@ -625,11 +625,9 @@ impl Core {
                 self.schedule.take(&input);
             }
             CoreInput::Fetched { op, reply, failure } => self.fetched(now, op, reply, failure),
-            input @ (CoreInput::Url { .. }
-            | CoreInput::Stage { .. }
+            input @ (CoreInput::Stage { .. }
             | CoreInput::Write { .. }
             | CoreInput::Open { .. }
-            | CoreInput::Delete { .. }
             | CoreInput::Release { .. }) => self.files(now, input),
             input @ (CoreInput::Watch { .. }
             | CoreInput::Unwatch { .. }

@@ -57,80 +57,6 @@ export const BINDING_DECLARATION = {
         merge: "str[]?",
       },
     },
-    CountSpec: { fields: { table: "str", index: "str?", bounds: "Bound[]?" } },
-    FilterOp: {
-      values: [
-        "eq",
-        "neq",
-        "lt",
-        "lte",
-        "gt",
-        "gte",
-        "add",
-        "sub",
-        "mul",
-        "div",
-        "mod",
-        "neg",
-        "not",
-        "and",
-        "or",
-      ],
-    },
-    FilterExpr: {
-      tag: "kind",
-      variants: {
-        apply: { op: "FilterOp", args: "FilterExpr[]" },
-        field: { path: "str" },
-        literal: { value: "value?" },
-      },
-    },
-    PlanLimits: { fields: { rows: "u32?", bytes: "u32?", pinned: "flag" } },
-    StagedRow: { fields: { id: "str", creationTime: "f64", fields: "value", key: "Scalar[]" } },
-    PlanSpec: {
-      fields: {
-        table: "str",
-        index: "str?",
-        bounds: "Bound[]?",
-        order: "Order",
-        after: "Scalar[]?",
-        merge: "str[]?",
-        filters: "FilterExpr[]",
-        declared: "str[]",
-        staged: "StagedRow[]",
-        shadowed: "str[]",
-        take: "u32",
-        page: "PlanLimits?",
-        end: "Scalar[]?",
-        budgetRows: "u32",
-        budgetBytes: "u32",
-        hosted: "u32",
-      },
-    },
-    PlanPage: {
-      fields: {
-        page: "Page",
-        order: "u32[]",
-        staged: "u32",
-        read: "u32",
-        bytes: "u32",
-        scanned: "u32",
-        after: "Scalar[]?",
-        exhausted: "bool",
-        cut: "bool",
-        last: "Scalar[]?",
-        middle: "Scalar[]?",
-        disclosed: "str[]",
-      },
-    },
-    SearchSpec: {
-      fields: {
-        table: "str",
-        index: "str",
-        query: "str",
-        overlay: "document",
-      },
-    },
     // Where the host installed the ICU data file (Convex's \`icudtl.dat\`): the \`length\` bytes at
     // \`offset\` of \`file\`, a path natively and the OPFS file's name in a browser.
     DataFile: { fields: { file: "str", offset: "i64", length: "i64" } },
@@ -170,16 +96,6 @@ export const BINDING_DECLARATION = {
         next: "Scalar[]?",
       },
     },
-    SearchRanked: {
-      fields: {
-        ids: "str[]",
-        scores: "f64[]",
-        times: "f64[]",
-        capped: "bool",
-        version: "i64",
-        page: "Page",
-      },
-    },
     // One read of the core's store. The core answers a call's reads in order, at one state; a
     // read that fails answers \`failed\` and the others still answer.
     Read: {
@@ -189,41 +105,17 @@ export const BINDING_DECLARATION = {
         // the collaborative fields \`merge\` names (all the device holds when absent); \`early\`
         // builds them ahead of a handler's first read of them.
         doc: { table: "str", ids: "str[]", merge: "str[]?", early: "bool?" },
-        // The rows ids name with their creation times, a row gone left out.
-        rows: { table: "str", ids: "str[]", times: "f64[]", merge: "str[]" },
         names: { shape: "u32" },
-        // Whether each row ids name holds each of the collaborative fields.
-        held: { table: "str", ids: "str[]", fields: "str[]" },
-        version: { table: "str", id: "str" },
         page: { spec: "ReadSpec" },
-        plan: { spec: "PlanSpec" },
-        filter: { filters: "FilterExpr[]", rows: "value[]" },
-        count: { spec: "CountSpec" },
-        search: { spec: "SearchSpec", rows: "u32", merge: "str[]?" },
-        searchRows: {
-          table: "str",
-          ids: "str[]",
-          times: "f64[]",
-          version: "i64",
-          merge: "str[]?",
-        },
-        base: { table: "str", id: "str" },
-        // The bytes one bounded step of store work moves.
-        step: {},
-        // A collaborative field as the deployment renders it at exactly \`seq\`.
-        field: { table: "str", id: "str", field: "str", seq: "i64" },
         // Whether any place holds a record of this replica its feed has not brought back.
         ahead: { places: "FieldPlace[]" },
         file: { storageId: "str" },
-        files: { walk: "Walk" },
         // Up to \`limit\` of the device's uploads past the upload \`after\`, by local storage id.
         uploads: { after: "str?", limit: "u32" },
-        waiting: {},
         counts: {},
         // Whether the store stands where a call needs it, and how many times it has moved.
         stand: { stand: "Stand" },
-        // A scheduled job, and a page of them (\`ctx.db.system\`'s \`_scheduled_functions\`).
-        job: { jobId: "str" },
+        // A page of scheduled jobs (\`ctx.db.system\`'s \`_scheduled_functions\`).
         jobs: { walk: "Walk" },
         // The application's functions as its pack describes them: each one's path, kind,
         // visibility, placement and validators.
@@ -247,19 +139,12 @@ export const BINDING_DECLARATION = {
       variants: {
         page: { page: "Page" },
         names: { names: "str[]" },
-        flags: { flags: "bool[]" },
-        number: { value: "i64?" },
-        plan: { plan: "PlanPage" },
-        ranked: { ranked: "SearchRanked" },
-        rows: { page: "Page?" },
         value: { value: "value?" },
         flag: { flag: "bool" },
         file: { file: "FileMetadata?" },
-        files: { files: "FileMetadata[]" },
         uploads: { uploads: "PendingUpload[]" },
         counts: { counts: "ReadCounts" },
         standing: { serves: "bool", moves: "u32", identity: "value?" },
-        job: { job: "ScheduledJob?" },
         jobs: { jobs: "ScheduledJob[]" },
         failed: { error: "str" },
       },
@@ -579,18 +464,15 @@ export const BINDING_DECLARATION = {
         // that held the partition, answered \`done\` or \`canceled\`. \`finished\`: the job handed
         // out ran to its end.
         jobs: { local: "bool" },
-        // The application's files. \`url\` mints an upload URL's token in the partition the store
-        // stands in; \`stage\` opens a stage the host appends to by the transfer it answers,
-        // first spending the token \`url\` it names, which must have been minted in the partition
-        // the store stands in; \`write\` publishes the stage as the file \`input\` names and ends
-        // its transfer; \`open\` answers a transfer to read the bytes the digest \`sha256\` names,
-        // none when the store holds none; \`delete\` removes a file; \`release\` lets go of a
-        // transfer (a stage not written is dropped).
-        url: { call: "u32" },
+        // The application's files. \`stage\` opens a stage the host appends to by the transfer it
+        // answers, first spending the token \`url\` it names, which a handler minted in the
+        // partition the store stands in; \`write\` publishes the stage as the file \`input\` names
+        // and ends its transfer; \`open\` answers a transfer to read the bytes the digest
+        // \`sha256\` names, none when the store holds none; \`release\` lets go of a transfer (a
+        // stage not written is dropped).
         stage: { call: "u32", url: "str?" },
         write: { call: "u32", op: "u32", input: "FileStoreInput" },
         open: { call: "u32", sha256: "str" },
-        delete: { call: "u32", storageId: "str" },
         release: { op: "u32" },
         connected: { socket: "u32", failure: "str?" },
         frame: { socket: "u32", text: "str" },
@@ -617,7 +499,6 @@ export const BINDING_DECLARATION = {
         rejected: { mutationId: "str", error: "str?", data: "value?" },
         // A call that needs one partition found the store in another.
         left: {},
-        url: { url: "str" },
         transfer: { transfer: "Transfer?" },
         written: { file: "FileMetadata" },
         identity: { identity: "RemoteIdentity" },
@@ -665,7 +546,6 @@ export const BINDING_DECLARATION = {
   operations: {
     setup: { args: { schema: "Schema" } },
     "identity.read": { returns: "IdentityState" },
-    "deployment.read": { returns: "value?" },
     "migration.prepare": { args: { schema: "Schema" }, returns: "MigrationCandidate" },
     "migration.copy": { args: { generation: "i64" }, returns: "MigrationStep" },
     "migration.bind": { args: { schema: "Schema", generation: "i64" } },
@@ -688,7 +568,6 @@ export const BINDING_DECLARATION = {
     "mutation.receiptClear": { args: { owner: "str" } },
     "mutation.ownersRead": { returns: "str[]" },
     read: { mode: "read", args: { reads: "Read[]" }, returns: "ReadAnswer[]" },
-    "id.write": { args: { mapping: "IdMapping" } },
     "id.read": { args: { table: "str", localId: "str" }, returns: "IdMapping?" },
     "id.pending": { args: { table: "str", localId: "str" }, returns: "bool" },
     "id.list": { args: { table: "str", after: "str?", limit: "u32" }, returns: "IdMapping[]" },

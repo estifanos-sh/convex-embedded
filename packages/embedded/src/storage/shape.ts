@@ -1,7 +1,7 @@
-import type { DeploymentMetadata, UserIdentity } from "convex/server";
-import { jsonToConvex, type JSONValue, type Value as ConvexValue } from "convex/values";
+import type { UserIdentity } from "convex/server";
+import { type Value as ConvexValue } from "convex/values";
 
-import { EmbeddedInvalidArgumentError, EmbeddedInvariantError, storageError } from "../lib/error";
+import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
 import { ADMISSION_CODES } from "../lib/refusal";
 import { Value as RuntimeValue } from "../runtime/value";
 import type { StoreSetupCandidate } from "./setup";
@@ -9,18 +9,12 @@ import type * as Call from "./call";
 import type {
   Bound,
   ColValue,
-  CountSpec,
-  DocAnswer,
   DocPage,
-  DocRead,
   IdMapping,
   MergeFieldDef,
-  PlanRead,
-  PlanSpec,
   ReadSpec,
   RemoteMutationSettlement,
   RemoteTick,
-  SearchSpec,
   StoreSchema,
   StoredDoc,
 } from "./types";
@@ -75,26 +69,6 @@ function bounds(
   });
 }
 
-/** A document as the artifact holds it: JSON text whose values the runtime codec revives. */
-/**
- * A stored document as the artifact answers it: decoded in one pass, its values already Convex
- * values, and settled, since the artifact refuses to answer a stored placeholder.
- */
-function storedDoc(value: ConvexValue): StoredDoc {
-  const doc = fieldsOf(value, "document");
-  const { _id, _creationTime } = doc;
-  if (typeof _id !== "string" || typeof _creationTime !== "number")
-    throw new EmbeddedInvariantError("storage document has no id or creation time");
-  return { ...doc, _id, _creationTime };
-}
-
-function fieldsOf(value: ConvexValue, what: string): Record<string, unknown> {
-  const fields = RuntimeValue.plain(value);
-  if (fields === undefined) throw new EmbeddedInvariantError(`storage ${what} is not an object`);
-  return fields;
-}
-
-/** JSON the artifact wrote from its own typed value; the binding contract pins its shape. */
 /** The Convex user identity a store or deployment holds, `null` for none. */
 export function decodeIdentity(value: ConvexValue | undefined): UserIdentity | null {
   if (value === undefined || value === null) return null;
@@ -109,33 +83,6 @@ export function decodeIdentity(value: ConvexValue | undefined): UserIdentity | n
   )
     throw new EmbeddedInvariantError("a stored identity names no token, subject or issuer");
   return { ...fields, tokenIdentifier, subject, issuer };
-}
-
-/** The deployment's metadata the store learned, or `undefined` before it has. */
-export function decodeDeployment(value: ConvexValue | undefined): DeploymentMetadata | undefined {
-  if (value === undefined) return undefined;
-  const fields = RuntimeValue.convexJson(value);
-  if (fields === null || typeof fields !== "object" || Array.isArray(fields))
-    throw new EmbeddedInvariantError("a stored deployment's metadata is not an object");
-  const { name, region } = fields;
-  const deploymentClass = fields["class"];
-  if (
-    typeof name !== "string" ||
-    (region !== null && typeof region !== "string") ||
-    (deploymentClass !== "s16" &&
-      deploymentClass !== "s256" &&
-      deploymentClass !== "d1024" &&
-      deploymentClass !== "d2048")
-  )
-    throw new EmbeddedInvariantError(
-      "a stored deployment's metadata names no name, region or class",
-    );
-  return { name, region, class: deploymentClass };
-}
-
-/** A stored document, or `undefined` for none: a document is never `null`, so `null` is none. */
-export function decodeDoc(value: ConvexValue | undefined): StoredDoc | undefined {
-  return value === undefined || value === null ? undefined : storedDoc(value);
 }
 
 /**
@@ -155,14 +102,6 @@ export async function decodeRows(
     at += 1;
     return doc;
   });
-}
-
-/** Document data checked as a Convex object; the artifact bounds its size. */
-export function encodeDocData(data: unknown): ConvexValue {
-  if (RuntimeValue.plain(data) === undefined) {
-    throw new EmbeddedInvariantError("stored document data must be an object");
-  }
-  return RuntimeValue.check(data);
 }
 
 /**
@@ -192,119 +131,6 @@ export function encodeSpec(spec: ReadSpec): Call.ReadSpec {
   return encoded;
 }
 
-/** The largest count the call table carries, which stands for no bound. */
-const U32_MAX = 0xffff_ffff;
-
-function count(value: number): number {
-  return Math.min(Math.max(0, Math.floor(value)), U32_MAX);
-}
-
-/**
- * A plan's bounds: unlike a page read's, an end bounded against `undefined` crosses as one, so the
- * store walks the range exactly.
- */
-function planBounds(value: Bound[] | undefined): Call.Bound[] | undefined {
-  return value?.map((bound): Call.Bound => {
-    if (bound.kind === "eq") return { kind: "eq", value: scalar(bound.value) };
-    const range: Call.Bound = { kind: "range" };
-    if (bound.lowerInclusive !== undefined) {
-      range.lower = scalar(bound.lower);
-      if (bound.lowerInclusive) range.lowerInclusive = true;
-    }
-    if (bound.upperInclusive !== undefined) {
-      range.upper = scalar(bound.upper);
-      if (bound.upperInclusive) range.upperInclusive = true;
-    }
-    return range;
-  });
-}
-
-const OPERATIONS: ReadonlySet<string> = new Set([
-  "eq",
-  "neq",
-  "lt",
-  "lte",
-  "gt",
-  "gte",
-  "add",
-  "sub",
-  "mul",
-  "div",
-  "mod",
-  "neg",
-  "not",
-  "and",
-  "or",
-]);
-
-function malformed(): never {
-  throw new EmbeddedInvalidArgumentError("invalid filter expression");
-}
-
-/** A serialized filter expression as the store evaluates it, each operand list as written. */
-export function encodeFilter(json: JSONValue): Call.FilterExpr {
-  const fields = typeof json === "object" && json !== null && !Array.isArray(json) ? json : {};
-  const [entry, ...rest] = Object.entries(fields);
-  if (entry === undefined || rest.length > 0) malformed();
-  const [key, operand] = entry;
-  const op = key.slice(1);
-  if (key === "$field") {
-    if (typeof operand !== "string") malformed();
-    return { kind: "field", path: operand };
-  }
-  if (key === "$literal") {
-    const undefinedLiteral =
-      typeof operand === "object" &&
-      operand !== null &&
-      !Array.isArray(operand) &&
-      Object.keys(operand).length === 1 &&
-      "$undefined" in operand;
-    return undefinedLiteral
-      ? { kind: "literal" }
-      : { kind: "literal", value: jsonToConvex(operand as JSONValue) };
-  }
-  if (!OPERATIONS.has(op) || operand === undefined) malformed();
-  // `$neg` and `$not` take one operand; the rest a list.
-  const args = op === "neg" || op === "not" ? [operand] : operand;
-  if (!Array.isArray(args)) malformed();
-  return { kind: "apply", op: op as Call.FilterOp, args: args.map(encodeFilter) };
-}
-
-export function encodePlanSpec(spec: PlanSpec): Call.PlanSpec {
-  const encoded: Call.PlanSpec = {
-    table: spec.table,
-    order: spec.order,
-    filters: spec.filters.map(encodeFilter),
-    declared: [...spec.declared],
-    staged: spec.staged.map(({ doc: { _id, _creationTime, ...fields }, key }) => ({
-      id: _id,
-      creationTime: _creationTime,
-      fields: encodeDocData(fields),
-      key: key.map((value) => scalar(value)),
-    })),
-    shadowed: [...spec.shadowed],
-    take: count(spec.take),
-    budgetRows: count(spec.budget.rows),
-    budgetBytes: count(spec.budget.bytes),
-    hosted: count(spec.hosted),
-  };
-  if (spec.index !== undefined) encoded.index = spec.index;
-  const bounds = planBounds(spec.bounds);
-  if (bounds !== undefined) encoded.bounds = bounds;
-  if (spec.after !== undefined) encoded.after = spec.after.map((value) => scalar(value));
-  if (spec.merge !== undefined) encoded.merge = [...spec.merge];
-  if (spec.page !== undefined) {
-    const { rows, bytes, pinned } = spec.page;
-    encoded.page = {
-      ...(rows === undefined ? {} : { rows: count(rows) }),
-      ...(bytes === undefined ? {} : { bytes: count(bytes) }),
-      ...(pinned ? { pinned } : {}),
-    };
-  }
-  if (spec.end !== undefined) encoded.end = spec.end.map((value) => scalar(value));
-  return encoded;
-}
-
 function column(value: Call.Scalar): ColValue {
   switch (value.kind) {
     case "null":
@@ -316,66 +142,6 @@ function column(value: Call.Scalar): ColValue {
     default:
       return value.value;
   }
-}
-
-export async function decodePlan(shapes: Shapes, read: Call.PlanPage): Promise<PlanRead> {
-  const key = (values: Call.Scalar[] | undefined) => values?.map(column);
-  return {
-    docs: (await decodePage(shapes, read.page)).docs,
-    order: read.order,
-    staged: read.staged,
-    read: read.read,
-    bytes: read.bytes,
-    scanned: read.scanned,
-    after: key(read.after),
-    exhausted: read.exhausted,
-    cut: read.cut,
-    last: key(read.last),
-    middle: key(read.middle),
-    disclosed: read.disclosed,
-  };
-}
-
-export function encodeCountSpec(spec: CountSpec): Call.CountSpec {
-  const encoded: Call.CountSpec = { table: spec.table };
-  if (spec.index !== undefined) encoded.index = spec.index;
-  const specBounds = bounds(spec.table, spec.index, spec.bounds);
-  if (specBounds !== undefined) encoded.bounds = specBounds;
-  return encoded;
-}
-
-export function encodeSearchSpec(spec: SearchSpec): Call.SearchSpec {
-  // Keyed by position, so two filters on one field keep both values; an absent key is `undefined`.
-  const values: Record<string, unknown> = {};
-  for (const [at, { value }] of spec.filters.entries()) {
-    if (value !== undefined && !pendingColumn(value)) values[`f${at}`] = value;
-  }
-  // The store looks staged rows up by id, so both lists travel in id order (ids are ASCII, so
-  // code-unit order is byte order).
-  const overlay: Record<string, unknown> = {
-    staged: spec.staged
-      .map(({ _id, _creationTime, ...fields }) => ({
-        id: _id,
-        creationTime: _creationTime,
-        fields,
-      }))
-      .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)),
-    deleted: [...spec.deleted].sort(),
-    filters: spec.filters.map(({ field }) => field),
-    filterValues: values,
-  };
-  if (spec.after !== undefined) overlay.after = { ...spec.after };
-  return {
-    table: spec.table,
-    index: spec.index,
-    query: spec.query,
-    overlay: encodeDocData(overlay),
-  };
-}
-
-export function encodeMapping(mapping: IdMapping): Call.IdMapping {
-  const { mapping: state, ...rest } = mapping;
-  return { ...rest, state };
 }
 
 export function decodeMapping(mapping: Call.IdMapping): IdMapping {
@@ -471,43 +237,4 @@ export function decodeTick(tick: Call.Tick): RemoteTick {
         : event,
     ),
   };
-}
-
-export function encodeDocRead(read: DocRead): Call.Read {
-  switch (read.kind) {
-    case "doc":
-      return read.merge === undefined
-        ? { kind: "doc", table: read.table, ids: [read.id] }
-        : { kind: "doc", table: read.table, ids: [read.id], merge: [...read.merge] };
-    case "page":
-      return { kind: "page", spec: encodeSpec(read.spec) };
-    case "version":
-      return { kind: "version", table: read.table, id: read.id };
-  }
-}
-
-/** What each read of `requests` answered, in order; a read that failed answers its error. */
-export function decodeDocAnswers(
-  rows: Shapes,
-  answers: readonly Call.ReadAnswer[],
-  requests: readonly DocRead[],
-): Promise<DocAnswer[]> {
-  return Promise.all(
-    requests.map(async (request, index): Promise<DocAnswer> => {
-      const answer = answers[index];
-      if (answer?.kind === "failed") return { kind: "error", error: storageError(answer.error) };
-      if (request.kind === "doc" && answer?.kind === "page")
-        return { kind: "doc", doc: (await decodeRows(rows, answer.page, [request.id]))[0] };
-      if (request.kind === "page" && answer?.kind === "page")
-        return { kind: "page", page: await decodePage(rows, answer.page) };
-      if (request.kind === "version" && answer?.kind === "number")
-        return { kind: "version", version: answer.value };
-      return {
-        kind: "error",
-        error: new EmbeddedInvariantError(
-          `the core answered a ${answer?.kind} for a ${request.kind} read`,
-        ),
-      };
-    }),
-  );
 }
