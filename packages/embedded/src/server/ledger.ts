@@ -1,0 +1,246 @@
+import type { JoinHead, JoinRow, JoinValue } from "../component/joins";
+
+/** A row a run wrote, by table and id. */
+interface Touched {
+  readonly table: string;
+  readonly id: string;
+  inserted: boolean;
+  plain: boolean;
+  order: number;
+  insert?: number;
+}
+
+/** A value, and the flush that handed it to the join; none while only the run holds it. */
+interface Entry {
+  value: unknown;
+  order: number;
+  stamp?: number;
+}
+
+/** The values a run holds of one row, by field. */
+interface Written {
+  readonly table: string;
+  readonly id: string;
+  readonly fields: Map<string, Entry>;
+}
+
+/** A join's head of a value, as the run names it back. */
+export type Head = Omit<JoinHead, "id"> & { readonly id: string };
+
+/** What a run's join answers of the values it holds. */
+export interface Held {
+  heads(rows: readonly { table: string; rowId: string }[]): Promise<readonly Head[]>;
+  values(heads: readonly Head[]): Promise<readonly unknown[]>;
+}
+
+const key = (table: string, id: string): string => `${table}\u0000${id}`;
+
+/**
+ * What a replicated mutation's run wrote through its capture (docs/laws/settlement.md): each row
+ * it wrote, whether it inserted it (and in which order) and wrote it plainly, and each
+ * collaborative value it wrote last, a row it inserted taking its values as seeds. A run whose
+ * nested calls joined it holds here the rows it wrote since its last nested call, and the values
+ * it wrote or read: its join holds the rest (`component/joins.ts`). After a nested call a read
+ * takes from the join, by the rows it reaches, the values a flush other than the one that handed
+ * them over wrote, and the run takes back its whole ledger the same way as its handler returns,
+ * so no value crosses again to the run that wrote it. Rows and values keep the order they were
+ * first written in, counted across the run and its nested calls.
+ */
+export class Ledger {
+  readonly #rows = new Map<string, Touched>();
+  readonly #values = new Map<string, Written>();
+  /** The rows whose values a read took from the join since the last nested call. */
+  readonly #checked = new Set<string>();
+  #held: Held | undefined;
+  #order = 0;
+  #inserts = 0;
+  #flushes = 0;
+
+  /** How far the run's rows, values, inserts and flushes have counted. */
+  get counters(): { order: number; inserts: number; flushes: number } {
+    return { order: this.#order, inserts: this.#inserts, flushes: this.#flushes };
+  }
+
+  insert(table: string, id: string): void {
+    this.#rows.set(key(table, id), {
+      table,
+      id,
+      inserted: true,
+      plain: true,
+      order: this.#order++,
+      insert: this.#inserts++,
+    });
+  }
+
+  track(table: string, id: string, plain: boolean): void {
+    const held = this.#rows.get(key(table, id));
+    if (held === undefined)
+      this.#rows.set(key(table, id), { table, id, inserted: false, plain, order: this.#order++ });
+    else if (plain) held.plain = true;
+  }
+
+  write(table: string, id: string, field: string, value: unknown): void {
+    const { fields } = this.#written(table, id);
+    fields.set(field, { value, order: fields.get(field)?.order ?? this.#order++ });
+  }
+
+  #written(table: string, id: string): Written {
+    const held = this.#values.get(key(table, id));
+    if (held !== undefined) return held;
+    const written = { table, id, fields: new Map<string, Entry>() };
+    this.#values.set(key(table, id), written);
+    return written;
+  }
+
+  /** Takes from the join what it holds of `rowIds` that no read since the last call took. */
+  async load(table: string, rowIds: readonly string[]): Promise<void> {
+    const held = this.#held;
+    if (held === undefined) return;
+    const rows = rowIds.flatMap((rowId) =>
+      this.#checked.has(key(table, rowId)) ? [] : [{ table, rowId }],
+    );
+    if (rows.length === 0) return;
+    for (const { rowId } of rows) this.#checked.add(key(table, rowId));
+    await this.#take(held, await held.heads(rows));
+  }
+
+  /**
+   * The values `heads` name that the run does not hold as the join does: a value the run wrote
+   * since its last flush stands, and one it holds from the flush the head names is the same.
+   */
+  async #take(held: Held, heads: readonly Head[]): Promise<void> {
+    const wanted = heads.filter(({ table, rowId, field, order, stamp }) => {
+      const entry = this.#values.get(key(table, rowId))?.fields.get(field);
+      if (entry === undefined) return true;
+      entry.order = Math.min(entry.order, order);
+      return entry.stamp !== undefined && entry.stamp !== stamp;
+    });
+    const values = await held.values(wanted);
+    wanted.forEach(({ table, rowId, field, order, stamp }, at) =>
+      this.#written(table, rowId).fields.set(field, { value: values[at], order, stamp }),
+    );
+  }
+
+  /** Each collaborative value the run and its nested calls wrote last to the row. */
+  *written(table: string, id: string): Generator<[string, unknown]> {
+    for (const [field, { value }] of this.#values.get(key(table, id))?.fields ?? [])
+      yield [field, value];
+  }
+
+  /** Each row the run wrote, in the order it first wrote them. */
+  rows(): IterableIterator<Readonly<Touched>> {
+    return this.#rows.values();
+  }
+
+  inserts(): Array<{ ordinal: number; table: string; id: string }> {
+    return [...this.#rows.values()]
+      .flatMap(({ table, id, insert }) =>
+        insert === undefined ? [] : [{ ordinal: insert, table, id }],
+      )
+      .sort((a, b) => a.ordinal - b.ordinal);
+  }
+
+  /** Each value the run seeded a row it inserted with, by field path. */
+  initializers(): Array<{ table: string; rowId: string; field: string; value: unknown }> {
+    return this.#entries(true).map(({ table, id, field, value }) => ({
+      table,
+      rowId: id,
+      field,
+      value,
+    }));
+  }
+
+  /** Each collaborative field of a row the run did not insert that it wrote, with its last value. */
+  merged(): Array<{ table: string; id: string; field: string; value: unknown }> {
+    return this.#entries(false);
+  }
+
+  #entries(inserted: boolean) {
+    return [...this.#values].flatMap(([row, { table, id, fields }]) =>
+      this.#rows.get(row)?.inserted === inserted
+        ? [...fields].map(([field, { value }]) => ({ table, id, field, value }))
+        : [],
+    );
+  }
+
+  /**
+   * What the run wrote since it last handed its join what it wrote, which its join takes up
+   * before a nested call starts or as one returns, under the flush's stamp.
+   */
+  flush(): { rows: JoinRow[]; values: JoinValue[]; stamp: number } {
+    const rows = [...this.#rows.values()].map(({ table, id, inserted, plain, order, insert }) => ({
+      table,
+      rowId: id,
+      inserted,
+      plain,
+      order,
+      ...(insert === undefined ? {} : { insert }),
+    }));
+    const stamp = this.#flushes;
+    const values = [...this.#values.values()].flatMap(({ table, id, fields }) =>
+      [...fields].flatMap(([field, entry]) => {
+        if (entry.stamp !== undefined) return [];
+        entry.stamp = stamp;
+        return [{ table, rowId: id, field, order: entry.order, value: entry.value }];
+      }),
+    );
+    if (values.length > 0) this.#flushes++;
+    return { rows, values, stamp };
+  }
+
+  /**
+   * From a nested call on: the join holds the rows the run wrote, every value may have moved, and
+   * the run counts from `counters` on.
+   */
+  hold(held: Held, counters: { order: number; inserts: number; flushes: number }): void {
+    this.#held = held;
+    this.#rows.clear();
+    this.#checked.clear();
+    this.#order = counters.order;
+    this.#inserts = counters.inserts;
+    this.#flushes = counters.flushes;
+  }
+
+  /**
+   * The run's whole ledger again, as it takes it back from its join once its handler returns: the
+   * rows the join held, under those the run wrote since its last nested call, and the values the
+   * heads name.
+   */
+  async absorb(rows: readonly JoinRow[], heads: readonly Head[]): Promise<void> {
+    const held = this.#held;
+    if (held === undefined) return;
+    await this.#take(held, heads);
+    this.#held = undefined;
+    const since = new Map(this.#rows);
+    this.#rows.clear();
+    for (const row of rows) {
+      const touched: Touched = {
+        table: row.table,
+        id: row.rowId,
+        inserted: row.inserted,
+        plain: row.plain,
+        order: row.order,
+        ...(row.insert === undefined ? {} : { insert: row.insert }),
+      };
+      const later = since.get(key(row.table, row.rowId));
+      if (later !== undefined) {
+        touched.inserted ||= later.inserted;
+        touched.plain ||= later.plain;
+        touched.order = Math.min(touched.order, later.order);
+        touched.insert ??= later.insert;
+      }
+      since.set(key(row.table, row.rowId), touched);
+    }
+    for (const [row, touched] of [...since].sort(([, a], [, b]) => a.order - b.order))
+      this.#rows.set(row, touched);
+    const values = [...this.#values];
+    this.#values.clear();
+    const first = ({ fields }: Written) =>
+      Math.min(...[...fields.values()].map(({ order }) => order));
+    for (const [row, written] of values.sort(([, a], [, b]) => first(a) - first(b)))
+      this.#values.set(row, {
+        ...written,
+        fields: new Map([...written.fields].sort(([, a], [, b]) => a.order - b.order)),
+      });
+  }
+}

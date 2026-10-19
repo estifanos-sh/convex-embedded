@@ -16,12 +16,12 @@ import { validateJson } from "../runtime/validate";
 import { validatorJson } from "../schema/meta";
 import { Writer } from "../sequence/id";
 import { decodeRecord } from "../sequence/op";
+import { countersValidator } from "../component/joins";
 import { Identities } from "./identities";
 import {
   Envelopes,
   type Join,
   joinValidator,
-  ledgerValidator,
   type RecordAnswer,
   recordAnswerValidator,
   type Replay,
@@ -86,7 +86,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
             returns,
             recordAnswerValidator,
             v.object({
-              embeddedJoined: ledgerValidator,
+              embeddedJoined: countersValidator,
               value: v.any(),
               refused: v.optional(v.string()),
             }),
@@ -136,8 +136,9 @@ export class Mutation {
     const run = new Run(ctx, this.installation, undefined);
     try {
       const result = await run.handle(this.handler, authored);
-      await run.close();
+      await run.drain();
       const writes = await new Writes(run.capture, run.source, this.installation).list();
+      await run.close();
       if (writes.length > 0)
         await ctx.runMutation(component.sequencer.write, { writes: await this.#queued(writes) });
       await this.#fan(ctx, run.capture);
@@ -150,22 +151,23 @@ export class Mutation {
 
   /**
    * A nested call of this mutation by another replicated mutation's run, which it joins: its
-   * handler's writes are the caller's, so it answers what it left of the caller's ledger, and the
-   * caller's run compiles and settles them.
+   * handler's writes are the caller's, so it hands them to the join, answers how far the join
+   * counted, and the caller's run compiles and settles them.
    */
   async joined(ctx: Ctx, authored: Record<string, unknown>, join: Join): Promise<Joined> {
-    await Run.admit(ctx, this.installation, join);
-    const replayed =
-      join.replay === undefined
-        ? undefined
-        : { replay: join.replay, record: decodeRecord(new Uint8Array(join.replay.pushed.record)) };
-    const run = new Run(ctx, this.installation, replayed, join);
+    const run = new Run(
+      ctx,
+      this.installation,
+      undefined,
+      await Run.admit(ctx, this.installation, join),
+    );
     const handled = await run.handle(this.handler, authored);
     const value = handled === undefined ? null : handled;
     // Convex checks a nested call's return value after its subtransaction commits, so a value its
-    // validator refuses keeps the call's writes: the ledger goes back with the refusal.
+    // validator refuses keeps the call's writes: the join keeps them, and the refusal goes back.
     const refused = this.#refusal(value);
-    return { embeddedJoined: run.ledger, value, ...(refused === undefined ? {} : { refused }) };
+    const embeddedJoined = await run.answer();
+    return { embeddedJoined, value, ...(refused === undefined ? {} : { refused }) };
   }
 
   #refusal(value: unknown): string | undefined {
@@ -197,13 +199,14 @@ export class Mutation {
     const record = decodeRecord(new Uint8Array(pushed.record));
     const run = new Run(ctx, this.installation, { replay, record });
     await run.handle(this.handler, authored);
-    await run.close();
+    await run.drain();
     run.schedules.finish();
     run.uploads.finish();
-    run.revisions.finish();
+    run.revisions.finish(pushed.revisionCheckpoints.length);
     const capture = run.capture;
-    const inserts = Inserts.match(pushed.inserts, capture.inserts());
+    const inserts = Inserts.match(pushed.inserts, capture.ledger.inserts());
     const writes = await new Writes(capture, run.source, this.installation).list(inserts.lineages);
+    await run.close();
     const identity = await Identities.of(ctx);
     const answered = await ctx.runMutation(component.sequencer.enqueue, {
       writer,
@@ -227,7 +230,7 @@ export class Mutation {
         inserts: inserts.taken.map(({ ordinal, table, id }) => ({ ordinal, table, id })),
         schedules: run.schedules.list().map((id, ordinal) => ({ ordinal, id })),
         uploads: run.uploads.list().map((url, ordinal) => ({ ordinal, url })),
-        revisions: [...run.revisions.named()],
+        revisions: run.revisions.named(),
       },
       inserted: inserts.taken.flatMap(({ ordinal, table, id, localId }) =>
         localId === undefined ? [] : [{ table, id, ordinal, lineage: localId }],

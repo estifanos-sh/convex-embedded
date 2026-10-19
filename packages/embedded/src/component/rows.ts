@@ -10,6 +10,7 @@ import { Flags } from "./flags";
 import { Grants } from "./grants";
 import { Holders } from "./holders";
 import { Pages, pageInputValidator, pageValidator, scopeValidator } from "./pages";
+import { Joins } from "./joins";
 import { Pass } from "./pass";
 import { internalMutation, mutation, query, type Id, type MutationCtx } from "./server";
 
@@ -148,6 +149,8 @@ export const pass = internalMutation({
           return (await new Collection(ctx).run(work.selection)) ? work : null;
         case "touch":
           return (await new Fan(ctx).touch(work.table)) ? work : null;
+        case "sweep":
+          return (await new Joins(ctx.db).sweep(work.join, new Meter(ctx))) ? work : null;
       }
     });
     return null;

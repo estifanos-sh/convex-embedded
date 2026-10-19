@@ -15,7 +15,11 @@ protocols, and tool configuration keep their native spelling.
   the handler port's `read`, `write`, `sync` and `effect` (`src/device/context/port.ts`), and the
   store run's `start`, `finish`, and a nested call's `mark` and `rewind` (`run.start`,
   `run.rewind`), which the core calls itself; on the deployment, a replicated run's join
-  (`protocol.join`, `protocol.joined`, `protocol.leave`) and the `ledger` a nested call joining it `take`s up
+  (`protocol.join`, `protocol.joined`, `protocol.flush`, `protocol.heads`, `protocol.values`,
+  `protocol.checkpoint`, `protocol.drain`, `protocol.leave`, and the `sweep` pass after it), the
+  `ledger` it holds
+  (`server/ledger.ts`), which a run `flush`es to the join before a nested call, `hold`s from its
+  counters after, and `absorb`s back as its handler returns, and a nested call's `answer`
   (`server/run.ts`); and the core's `read`, which answers many `Read`s to a call, in order,
   at one state, a failing read answering `failed` alone (`crates/device/src/reads.rs`); and the application's file calls (`crates/device/src/files.rs`): `url` mints an upload URL's
   token, `stage` opens a transfer to write a file's bytes, `open` one to read them, `write` publishes

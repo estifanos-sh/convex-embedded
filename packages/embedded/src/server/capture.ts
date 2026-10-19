@@ -26,7 +26,7 @@ import { Lineages } from "./lineage";
 import { Reads } from "./reads";
 import type { Installation } from "./installation";
 import type { Boundary, Measured, QueryRow, Start } from "./query";
-import type { Ledger } from "./batch";
+import { Ledger } from "./ledger";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../runtime/value";
 
@@ -34,7 +34,6 @@ export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
 // Convex does not export its `PatchValue`; this is its definition.
 export type PatchValue<T> = { [P in keyof T]?: undefined extends T[P] ? T[P] | undefined : T[P] };
-type Address = { table: string; rowId: string };
 
 export function memberKey(table: string, rowId: string): string {
   return `${table}\u0000${rowId}`;
@@ -48,19 +47,9 @@ export function memberKey(table: string, rowId: string): string {
 export class Capture implements HostedWriter {
   private readonly real: HostedReader;
   private readonly tables: readonly string[];
-  private readonly touched = new Map<
-    string,
-    { table: string; id: string; inserted: boolean; plain: boolean }
-  >();
-  private readonly insertOrder: Array<{ table: string; id: string }> = [];
-  private readonly initialMerge = new Map<string, Map<string, unknown>>();
+  /** What a mutation wrote through this capture. */
+  readonly ledger = new Ledger();
   private readonly overlays = new Map<string, GenericDocument>();
-  /** Each field this mutation wrote, by row: the value it wrote last. */
-  readonly #previews = new Map<string, Map<string, ConvexValue>>();
-  readonly #merged = new Map<
-    string,
-    { table: string; id: string; field: string; value: ConvexValue }
-  >();
   /** Each row's lineage and collaborative fields as its source answered them, by row. */
   readonly #syncs = new Map<string, Row>();
   /** The rows this query's own handler read, as the deployment materialized them. */
@@ -163,12 +152,8 @@ export class Capture implements HostedWriter {
     const plain = this.plainValue(table, value);
     bounded(plain, await this.idLength(table, plain));
     const id = await this.writer().insert(table, plain);
+    this.ledger.insert(table, id);
     this.recordInitialMerge(table, id, value);
-    const key = memberKey(table, id);
-    if (!this.touched.has(key)) {
-      this.touched.set(key, { table, id, inserted: true, plain: true });
-    }
-    this.insertOrder.push({ table, id });
     return id;
   }
 
@@ -185,10 +170,10 @@ export class Capture implements HostedWriter {
       // records it: the row's plain state is untouched.
       if ((await this.row(table, id)) === null)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Update on nonexistent document ID ${id}`);
-      this.track(table, id, false);
+      this.ledger.track(table, id, false);
       return;
     }
-    this.track(table, id, true);
+    this.ledger.track(table, id, true);
     const plain = this.plainValue(table, value);
     const current = await this.row(table, id);
     bounded({ ...current, ...plain }, id.length);
@@ -203,7 +188,7 @@ export class Capture implements HostedWriter {
   ): Promise<void> {
     const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
     this.collaborative(table, id, value, true);
-    this.track(table, id, true);
+    this.ledger.track(table, id, true);
     const next: GenericDocument = this.plainValue(table, value);
     // A searched text's copy stays until the batch that sequences this replace's write rewrites it.
     const current = await this.row(table, id);
@@ -218,7 +203,7 @@ export class Capture implements HostedWriter {
 
   async delete(tableOrId: string, maybeId?: GenericId<string>): Promise<void> {
     const [table, id] = maybeId === undefined ? this.located(tableOrId) : [tableOrId, maybeId];
-    this.track(table, id, true);
+    this.ledger.track(table, id, true);
     await this.writer().delete(table, id);
     this.rows.delete(memberKey(table, id));
   }
@@ -282,6 +267,7 @@ export class Capture implements HostedWriter {
       missing.length === 0
         ? new Map<string, Row>()
         : await this.source.read(table, missing, this.disclosure?.fields(table) ?? declared);
+    await this.ledger.load(table, missing);
     for (const rowId of missing) {
       const key = memberKey(table, rowId);
       const synced = read.get(rowId);
@@ -295,10 +281,8 @@ export class Capture implements HostedWriter {
       if (typeof row._id !== "string" || typeof row._creationTime !== "number") return row;
       const key = memberKey(table, row._id);
       const materialized: GenericDocument = { ...row, ...this.overlays.get(key) };
-      for (const [field, value] of this.#previews.get(key) ?? []) materialized[field] = value;
-      for (const [field, value] of this.initialMerge.get(key) ?? []) {
+      for (const [field, value] of this.ledger.written(table, row._id))
         assignFieldPath(materialized, field, value);
-      }
       this.reads?.row(table, row._id);
       if (this.writes === undefined) {
         if (!this.captured.has(key) && !this.nested.has(key)) this.#members.push(key);
@@ -378,65 +362,15 @@ export class Capture implements HostedWriter {
     });
   }
 
-  inserts(): Array<{ ordinal: number; table: string; id: string }> {
-    return this.insertOrder.map((insert, ordinal) => ({ ordinal, ...insert }));
-  }
-
-  inserted(table: string, id: string): boolean {
-    return this.touched.get(memberKey(table, id))?.inserted === true;
-  }
-
   /** A nested mutation may have moved a collaborative field; its row and value are read again. */
   clearMaterialized(): void {
     this.overlays.clear();
     this.rows.clear();
   }
 
-  /** What this capture recorded of the mutation's writes, as a nested call joining it takes it. */
-  get ledger(): Pick<Ledger, "touched" | "inserts" | "initial" | "merged"> {
-    return {
-      touched: [...this.touched.values()].map((touched) => ({ ...touched })),
-      inserts: this.insertOrder.map(({ table, id }) => ({ table, id })),
-      initial: this.initializers(),
-      merged: this.merged().map((merged) => ({ ...merged })),
-    };
-  }
-
-  /**
-   * Takes up what a nested call that joined this mutation left, its writes and this capture's
-   * own before it; rows and fields it may have moved are read again.
-   */
-  take({
-    touched,
-    inserts,
-    initial,
-    merged,
-  }: Pick<Ledger, "touched" | "inserts" | "initial" | "merged">): void {
-    this.touched.clear();
-    for (const row of touched) this.touched.set(memberKey(row.table, row.id), { ...row });
-    this.insertOrder.splice(0, this.insertOrder.length, ...inserts);
-    this.initialMerge.clear();
-    for (const { table, rowId, field, value } of initial) {
-      const key = memberKey(table, rowId);
-      const fields = this.initialMerge.get(key) ?? new Map<string, unknown>();
-      fields.set(field, value);
-      this.initialMerge.set(key, fields);
-    }
-    this.#merged.clear();
-    this.#previews.clear();
-    for (const { table, id, field, value } of merged) {
-      const key = memberKey(table, id);
-      this.#merged.set(`${key}\u0000${field}`, { table, id, field, value });
-      const previews = this.#previews.get(key) ?? new Map<string, ConvexValue>();
-      previews.set(field, value);
-      this.#previews.set(key, previews);
-    }
-    this.clearMaterialized();
-  }
-
   async changes(): Promise<Array<Awaited<ReturnType<typeof wireChange>>>> {
     const changes = [];
-    for (const touched of this.touched.values()) {
+    for (const touched of this.ledger.rows()) {
       const current = await this.known(touched.table, touched.id);
       if (current === null && touched.inserted) continue;
       changes.push(await wireChange(this.installation, touched.table, touched.id, current));
@@ -453,7 +387,7 @@ export class Capture implements HostedWriter {
    */
   async changed(): Promise<ChangedRow[]> {
     const rows: ChangedRow[] = [];
-    for (const touched of this.touched.values()) {
+    for (const touched of this.ledger.rows()) {
       if (!touched.plain) continue;
       const current = await this.known(touched.table, touched.id);
       if (current === null && touched.inserted) continue;
@@ -468,20 +402,13 @@ export class Capture implements HostedWriter {
    */
   async deleted(): Promise<{ table: string; rowId: string; fields: string[] }[]> {
     const rows = [];
-    for (const touched of this.touched.values()) {
+    for (const touched of this.ledger.rows()) {
       const fields = this.installation.mergeFields.get(touched.table);
       if (!touched.plain || touched.inserted || fields === undefined) continue;
       if ((await this.known(touched.table, touched.id)) === null)
         rows.push({ table: touched.table, rowId: touched.id, fields: [...fields.keys()] });
     }
     return rows;
-  }
-
-  initializers(): Array<Address & { field: string; value: unknown }> {
-    return [...this.initialMerge].flatMap(([key, fields]) => {
-      const [table = "", rowId = ""] = key.split("\u0000");
-      return [...fields].map(([field, value]) => ({ table, rowId, field, value }));
-    });
   }
 
   private writer(): HostedWriter {
@@ -537,7 +464,6 @@ export class Capture implements HostedWriter {
   ): void {
     const declared = this.installation.mergeFields.get(table);
     if (!declared) return;
-    const key = memberKey(table, id);
     for (const field of declared.keys()) {
       const named = Object.hasOwn(value, field) && value[field] !== undefined;
       if (!named && !whole) continue;
@@ -553,23 +479,8 @@ export class Capture implements HostedWriter {
           "EMBEDDED_INVALID_ARGUMENT",
           `replace names every collaborative field; ${table}.${field} is missing`,
         );
-      const written: ConvexValue = value[field] ?? null;
-      if (this.inserted(table, id)) {
-        const initial = this.initialMerge.get(key) ?? new Map<string, unknown>();
-        initial.set(field, written);
-        this.initialMerge.set(key, initial);
-        continue;
-      }
-      this.#merged.set(`${key}\u0000${field}`, { table, id, field, value: written });
-      const previews = this.#previews.get(key) ?? new Map<string, ConvexValue>();
-      previews.set(field, written);
-      this.#previews.set(key, previews);
+      this.ledger.write(table, id, field, value[field] ?? null);
     }
-  }
-
-  /** Each collaborative field this mutation wrote, with the last value it wrote there. */
-  merged(): readonly { table: string; id: string; field: string; value: ConvexValue }[] {
-    return [...this.#merged.values()];
   }
 
   private plainValue<T extends PatchValue<GenericDocument>>(table: string, value: T): T {
@@ -587,22 +498,10 @@ export class Capture implements HostedWriter {
   private recordInitialMerge(table: string, id: string, value: GenericDocument): void {
     const declared = this.installation.mergeFields.get(table);
     if (!declared) return;
-    const initial = new Map<string, unknown>();
     for (const field of declared.keys()) {
-      const initialValue = fieldValue(value, field);
-      if (initialValue !== undefined) initial.set(field, initialValue);
+      const seeded = fieldValue(value, field);
+      if (seeded !== undefined) this.ledger.write(table, id, field, seeded);
     }
-    if (initial.size > 0) this.initialMerge.set(memberKey(table, id), initial);
-  }
-
-  private track(table: string, id: string, plain: boolean): void {
-    const key = memberKey(table, id);
-    const existing = this.touched.get(key);
-    if (existing) {
-      if (plain) existing.plain = true;
-      return;
-    }
-    this.touched.set(key, { table, id, inserted: false, plain });
   }
 }
 

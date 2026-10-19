@@ -1,10 +1,10 @@
 import { type Infer, v } from "convex/values";
 
+import { checkpointValidator } from "../component/joins";
 import { answerValidator } from "../component/sequenced/answers";
 import type { Envelope } from "../component/sequenced/claim";
 import { pinAnswerValidator, pinValidator } from "../component/sequenced/pins";
 import { basesValidator, readValidator } from "../component/sequenced/reads";
-import { revisionValidator } from "../contract/revision";
 import { changeValidator } from "../component/model";
 
 /**
@@ -39,25 +39,7 @@ export const pushedValidator = v.object({
   /** One ordinal a function it scheduled, and an upload URL it made. */
   schedules: v.array(v.object({ ordinal: v.number() })),
   uploads: v.array(v.object({ ordinal: v.number() })),
-  revisionCheckpoints: v.array(
-    v.union(
-      v.object({
-        ordinal: v.number(),
-        operation: v.union(v.literal("create"), v.literal("retain")),
-        table: v.string(),
-        rowId: v.string(),
-      }),
-      // A restore of a refused write carries the revision its device restored: the deployment
-      // never holds a write it denied.
-      v.object({
-        ordinal: v.number(),
-        operation: v.literal("restore"),
-        table: v.string(),
-        rowId: v.string(),
-        revision: revisionValidator,
-      }),
-    ),
-  ),
+  revisionCheckpoints: v.array(checkpointValidator),
   /** The rows whose collaborative fields its run read or wrote, by hosted id. */
   reads: v.array(v.object({ table: v.string(), rowId: v.string() })),
   /**
@@ -140,40 +122,11 @@ export const replayValidator = v.object({
 export type Replay = Infer<typeof replayValidator>;
 
 /**
- * What a replicated mutation's run has done through its capture so far (`server/run.ts`), which a
- * nested call joining it takes up and answers as it leaves it: the rows it wrote and inserted,
- * each collaborative value it wrote last, the scheduled functions and upload URLs it made, and
- * where its replay's revision checkpoints stand.
- */
-export const ledgerValidator = v.object({
-  touched: v.array(
-    v.object({ table: v.string(), id: v.string(), inserted: v.boolean(), plain: v.boolean() }),
-  ),
-  inserts: v.array(v.object({ table: v.string(), id: v.string() })),
-  initial: v.array(
-    v.object({ table: v.string(), rowId: v.string(), field: v.string(), value: v.any() }),
-  ),
-  merged: v.array(
-    v.object({ table: v.string(), id: v.string(), field: v.string(), value: v.any() }),
-  ),
-  schedules: v.array(v.string()),
-  uploads: v.array(v.string()),
-  checkpoint: v.number(),
-  named: v.array(v.object({ ordinal: v.number(), revId: v.string() })),
-});
-export type Ledger = Infer<typeof ledgerValidator>;
-
-/**
  * What a replicated mutation's nested call of another carries under its reserved argument: the
- * join its caller's transaction holds, the caller's replay, the state the nested call's generator
- * starts from (the caller's next draw), and the caller's ledger.
+ * join its caller's transaction holds (`component/joins.ts`), and the state the nested call's
+ * generator starts from, the caller's next draw.
  */
-export const joinValidator = v.object({
-  id: v.string(),
-  replay: v.optional(replayValidator),
-  entropy: v.optional(v.number()),
-  ledger: ledgerValidator,
-});
+export const joinValidator = v.object({ id: v.string(), entropy: v.optional(v.number()) });
 export type Join = Infer<typeof joinValidator>;
 
 /**

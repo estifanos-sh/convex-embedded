@@ -41,6 +41,110 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         string,
         Name
       >;
+      checkpoint: FunctionReference<
+        "query",
+        "internal",
+        { id: string; ordinal: number },
+        | null
+        | {
+            operation: "create" | "retain";
+            ordinal: number;
+            rowId: string;
+            table: string;
+          }
+        | {
+            operation: "restore";
+            ordinal: number;
+            revision: {
+              createdAt: number;
+              deleted: boolean;
+              mutationId: string;
+              origin: "savepoint" | "rejected" | "displaced" | "delete";
+              parentRevId?: string;
+              revId: string;
+              rowId: string;
+              status: "active" | "retained";
+              table: string;
+              value?: any;
+            };
+            rowId: string;
+            table: string;
+          },
+        Name
+      >;
+      drain: FunctionReference<
+        "query",
+        "internal",
+        { id: string },
+        {
+          effects: Array<{
+            checkpoint?: number;
+            id: string;
+            kind: "schedule" | "upload" | "named";
+            ordinal: number;
+          }>;
+          heads: Array<{
+            bytes: number;
+            field: string;
+            id: string;
+            order: number;
+            rowId: string;
+            stamp: number;
+            table: string;
+          }>;
+          rows: Array<{
+            insert?: number;
+            inserted: boolean;
+            order: number;
+            plain: boolean;
+            rowId: string;
+            table: string;
+          }>;
+        },
+        Name
+      >;
+      flush: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          flush: {
+            counters: {
+              checkpoint: number;
+              flushes: number;
+              inserts: number;
+              named: number;
+              order: number;
+              schedules: number;
+              uploads: number;
+            };
+            effects: Array<{
+              checkpoint?: number;
+              id: string;
+              kind: "schedule" | "upload" | "named";
+              ordinal: number;
+            }>;
+            rows: Array<{
+              insert?: number;
+              inserted: boolean;
+              order: number;
+              plain: boolean;
+              rowId: string;
+              table: string;
+            }>;
+            stamp: number;
+            values: Array<{
+              field: string;
+              order: number;
+              rowId: string;
+              table: string;
+              value: any;
+            }>;
+          };
+          id: string;
+        },
+        null,
+        Name
+      >;
       forget: FunctionReference<
         "mutation",
         "internal",
@@ -48,12 +152,93 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null,
         Name
       >;
-      join: FunctionReference<"mutation", "internal", {}, string, Name>;
+      heads: FunctionReference<
+        "query",
+        "internal",
+        { id: string; rows: Array<{ rowId: string; table: string }> },
+        Array<{
+          bytes: number;
+          field: string;
+          id: string;
+          order: number;
+          rowId: string;
+          stamp: number;
+          table: string;
+        }>,
+        Name
+      >;
+      join: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          counters: {
+            checkpoint: number;
+            flushes: number;
+            inserts: number;
+            named: number;
+            order: number;
+            schedules: number;
+            uploads: number;
+          };
+          replay?: {
+            bases: Array<{ base: number; ref: string }>;
+            checkpoints: Array<
+              | {
+                  operation: "create" | "retain";
+                  ordinal: number;
+                  rowId: string;
+                  table: string;
+                }
+              | {
+                  operation: "restore";
+                  ordinal: number;
+                  revision: {
+                    createdAt: number;
+                    deleted: boolean;
+                    mutationId: string;
+                    origin: "savepoint" | "rejected" | "displaced" | "delete";
+                    parentRevId?: string;
+                    revId: string;
+                    rowId: string;
+                    status: "active" | "retained";
+                    table: string;
+                    value?: any;
+                  };
+                  rowId: string;
+                  table: string;
+                }
+            >;
+            counter: number;
+            mutationTime: number;
+            randomSeed: string;
+            since: number;
+            writer: ArrayBuffer;
+            writes: Array<string>;
+          };
+        },
+        string,
+        Name
+      >;
       joined: FunctionReference<
         "query",
         "internal",
         { id: string },
-        boolean,
+        null | {
+          counters: {
+            checkpoint: number;
+            flushes: number;
+            inserts: number;
+            named: number;
+            order: number;
+            schedules: number;
+            uploads: number;
+          };
+          replay?: {
+            counter: number;
+            mutationTime: number;
+            randomSeed: string;
+          };
+        },
         Name
       >;
       leave: FunctionReference<
@@ -76,6 +261,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           };
         },
         string | null,
+        Name
+      >;
+      values: FunctionReference<
+        "query",
+        "internal",
+        { id: string; ids: Array<string> },
+        Array<any>,
         Name
       >;
     };
@@ -379,16 +571,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
-          bases: Array<{ base: number; ref: string }>;
-          counter: number;
+          from:
+            | {
+                bases: Array<{ base: number; ref: string }>;
+                counter: number;
+                since: number;
+                writer: ArrayBuffer;
+                writes: Array<string>;
+              }
+            | { join: string };
           rows: Array<{
             fields: Array<{ field: string; kind?: any }>;
             rowId: string;
             table: string;
           }>;
-          since: number;
-          writer: ArrayBuffer;
-          writes: Array<string>;
         },
         Array<{
           fields: Array<{

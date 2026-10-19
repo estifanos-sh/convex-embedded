@@ -101,18 +101,30 @@ subtransaction). On the device it stages into the caller's store run (`handlers/
 record the caller's commit authors holds its collaborative writes, its inserts, schedules, upload
 URLs and revision checkpoints follow the caller's in run order, and its writes count toward the
 caller's transaction limits and the record's 256 commands ("Fields"). On the deployment it is
-Convex's own nested `runMutation`, joined to the replay's run (`server/run.ts`): it carries the
-run's ledger (the rows written and inserted, each collaborative value written last, the scheduled
-functions, upload URLs and revision checkpoints) under the reserved argument `embeddedJoin` and
-answers it as it leaves it, so the record compiles and settles its writes as the caller's, and its
-rows are among those the settlement answers. A nested call that throws rolls back what it wrote on
+Convex's own nested `runMutation`, joined to the replay's run (`server/run.ts`) through the
+component's join (`component/joins.ts`): rows only the run's transaction holds, opened at its first
+nested call with what its nested calls read of the replay (its record's writer and clock, the bases
+by `fieldRef` and the checkpoints the run has not taken, a row each), and ended before the run's
+transaction commits, so no call from outside a run joins it; a `sweep` pass deletes the rows it
+held after that commit, so the run never reads back what it handed the join. The run's
+ledger (the rows written and inserted, each collaborative value written last, the scheduled
+functions, upload URLs and revisions named for checkpoints) lives in the join: a run hands it what
+it wrote since its last nested call before each one starts, a nested call reads only the rows it
+reads (a row's values, a field's base, a checkpoint, by point lookup) and hands it what it wrote as
+it returns, and the call carries under the reserved argument `embeddedJoin` only the join's id and
+its generator's state, and answers only how far the join's counters went. A value the join holds
+names the flush that wrote it last, and a run keeps every value it wrote or read with the flush it
+came from, so it reads one again only once another flush wrote it. So a nested call costs what it
+writes and reads, never the record or the ledger before it, and the run takes the whole ledger
+back once, as its handler returns, to compile and settle every write as the caller's; a
+nested call's rows are among those the settlement answers. A nested call that throws rolls back what it wrote on
 both: the device rewinds its run to the call's mark (its staged rows, edits, effects and
-checkpoints) and Convex rolls the subtransaction back while the caller's ledger stays as it was, so
+checkpoints) and Convex rolls the subtransaction back, the rows it handed the join among them, so
 a caller that catches it goes on as if it never wrote. A nested call whose return value its validator
 refuses has returned: its writes stay, as Convex checks the value after the subtransaction commits,
-and the replay's caller takes up its ledger before the refusal reaches it. A join is held by a row of the component's
-`joins` only the caller's transaction holds, made at its first nested call and deleted before it
-commits, so no call from outside a run joins it. A nested call of an application function runs on
+and the join keeps what it handed it before the refusal reaches the caller. The join's reads and
+writes are the deployment's own work, counted in the replay's transaction as the reads of `B` and
+the record's enqueue are, and never by a device's meter ("Bounds"). A nested call of an application function runs on
 a generator its caller's next draw seeds, as Convex seeds a nested function's
 (`start_nested_udf`), on the device (`random.enter`, `crates/script/src/native/random.rs`) and in
 the replay alike, so the caller's draws after it agree whatever the call drew or threw; a call of

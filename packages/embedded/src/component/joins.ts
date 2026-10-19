@@ -1,0 +1,369 @@
+import { convexToJson, type Infer, jsonToConvex, v } from "convex/values";
+
+import { revisionValidator } from "../contract/revision";
+import { LIMITS } from "../lib/limits";
+import type { Meter } from "./meter";
+import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
+
+/** One revision checkpoint a device's run made, in run order (docs/laws/settlement.md). */
+export const checkpointValidator = v.union(
+  v.object({
+    ordinal: v.number(),
+    operation: v.union(v.literal("create"), v.literal("retain")),
+    table: v.string(),
+    rowId: v.string(),
+  }),
+  // A restore of a refused write carries the revision its device restored: the deployment
+  // never holds a write it denied.
+  v.object({
+    ordinal: v.number(),
+    operation: v.literal("restore"),
+    table: v.string(),
+    rowId: v.string(),
+    revision: revisionValidator,
+  }),
+);
+export type Checkpoint = Infer<typeof checkpointValidator>;
+
+/**
+ * How far a joined run has gone: the order its rows and values were first written in, and how many
+ * rows it inserted, functions it scheduled, upload URLs it made, revisions it named, checkpoints
+ * it took and times it handed its join values.
+ */
+export const countersValidator = v.object({
+  order: v.number(),
+  inserts: v.number(),
+  schedules: v.number(),
+  uploads: v.number(),
+  named: v.number(),
+  checkpoint: v.number(),
+  flushes: v.number(),
+});
+export type Counters = Infer<typeof countersValidator>;
+
+/** What a replay's nested calls read of it: its writer, record and clock. */
+export const joinReplayValidator = v.object({
+  writer: v.bytes(),
+  since: v.number(),
+  counter: v.number(),
+  mutationTime: v.number(),
+  randomSeed: v.string(),
+});
+
+/** A row the run wrote: whether it inserted it (and its insert's ordinal), and wrote it plainly. */
+export const joinRowValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  inserted: v.boolean(),
+  plain: v.boolean(),
+  order: v.number(),
+  insert: v.optional(v.number()),
+});
+export type JoinRow = Infer<typeof joinRowValidator>;
+
+/** The value the run wrote last to one collaborative field of a row. */
+export const joinValueValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  field: v.string(),
+  order: v.number(),
+  value: v.any(),
+});
+export type JoinValue = Omit<Infer<typeof joinValueValidator>, "value"> & { value: unknown };
+
+/**
+ * Where a join holds one field's value: the flush that wrote it last (its `stamp`, which no other
+ * flush of the join shares, a rolled-back one leaving none behind) and its bytes as JSON, so a run
+ * reads again only the values it does not hold as that flush wrote them.
+ */
+export const joinHeadValidator = v.object({
+  id: v.id("joinValues"),
+  table: v.string(),
+  rowId: v.string(),
+  field: v.string(),
+  order: v.number(),
+  stamp: v.number(),
+  bytes: v.number(),
+});
+export type JoinHead = Infer<typeof joinHeadValidator>;
+
+/** A scheduled function's id, an upload URL, or a revision named for a checkpoint, by ordinal. */
+export const joinEffectValidator = v.object({
+  kind: v.union(v.literal("schedule"), v.literal("upload"), v.literal("named")),
+  ordinal: v.number(),
+  id: v.string(),
+  checkpoint: v.optional(v.number()),
+});
+
+/** What a run hands its join before a nested call, or a nested call as it returns. */
+export const joinFlushValidator = v.object({
+  rows: v.array(joinRowValidator),
+  values: v.array(joinValueValidator),
+  stamp: v.number(),
+  effects: v.array(joinEffectValidator),
+  counters: countersValidator,
+});
+
+/** A join's ledger as its run takes it back: its values by their heads. */
+export const joinDrainValidator = v.object({
+  rows: v.array(joinRowValidator),
+  heads: v.array(joinHeadValidator),
+  effects: v.array(joinEffectValidator),
+});
+
+/**
+ * A field's value as its join keeps it: its Convex JSON in parts of at most half a document's
+ * bytes, since a value `fits` holds to a document's bytes as JSON, and a document holding it beside
+ * its keys may pass them.
+ */
+const PART = LIMITS.documentBytes / 2;
+
+/** The rows one range of a sweep step reads. */
+const SWEEP = 256;
+
+type Reader = QueryCtx["db"];
+type Writer = MutationCtx["db"];
+
+/**
+ * A replicated mutation run's join (docs/laws/settlement.md, nested calls): what its nested calls
+ * share, in rows only its transaction holds. The run writes its replay's bases and checkpoints
+ * once, at its first nested call; it and each nested call write what they wrote since they last
+ * wrote here before a nested call starts and as one returns, so a call carries and answers only
+ * the join's id and counters, and reads only the rows it reads. A nested call that throws rolls
+ * back what it wrote here with the rest of its writes. The run takes the whole ledger back once,
+ * as its handler returns, and ends the join before its transaction commits; a pass deletes the
+ * rest after it.
+ */
+export class Joins {
+  constructor(private readonly db: Writer) {}
+
+  /** The join `id`, while the calling transaction holds it. */
+  static async held(this: void, db: Reader, id: string) {
+    const join = db.normalizeId("joins", id);
+    return join === null ? null : await db.get(join);
+  }
+
+  /**
+   * What the replay carried of each of `refs`, by `fieldRef`: the seq its device's run read it at,
+   * and whether its record writes it.
+   */
+  static async fields(
+    this: void,
+    db: Reader,
+    join: Id<"joins">,
+    refs: readonly string[],
+  ): Promise<{ bases: Map<string, number>; writes: Set<string> }> {
+    const bases = new Map<string, number>();
+    const writes = new Set<string>();
+    for (const ref of refs) {
+      const row = await db
+        .query("joinFields")
+        .withIndex("by_join_and_ref", (q) => q.eq("join", join).eq("ref", ref))
+        .unique();
+      if (row?.seq !== undefined) bases.set(ref, row.seq);
+      if (row?.written === true) writes.add(ref);
+    }
+    return { bases, writes };
+  }
+
+  static async checkpoint(
+    this: void,
+    db: Reader,
+    join: Id<"joins">,
+    ordinal: number,
+  ): Promise<Checkpoint | null> {
+    const row = await db
+      .query("joinCheckpoints")
+      .withIndex("by_join_and_ordinal", (q) => q.eq("join", join).eq("ordinal", ordinal))
+      .unique();
+    return row?.checkpoint ?? null;
+  }
+
+  /** Where the join holds the values written to `rows`' collaborative fields. */
+  static async heads(
+    this: void,
+    db: Reader,
+    join: Id<"joins">,
+    rows: readonly { table: string; rowId: string }[],
+  ): Promise<JoinHead[]> {
+    const out: JoinHead[] = [];
+    for (const { table, rowId } of rows)
+      for (const head of await db
+        .query("joinValues")
+        .withIndex("by_join_and_field", (q) =>
+          q.eq("join", join).eq("table", table).eq("rowId", rowId),
+        )
+        .collect())
+        out.push(Joins.#head(head));
+    return out;
+  }
+
+  /** The values `ids` head, in their order. */
+  static async values(
+    this: void,
+    db: Reader,
+    join: Id<"joins">,
+    ids: readonly Id<"joinValues">[],
+  ): Promise<unknown[]> {
+    const out = [];
+    for (const id of ids) {
+      let json = "";
+      for await (const { json: part } of db
+        .query("joinParts")
+        .withIndex("by_join_and_value", (q) => q.eq("join", join).eq("value", id)))
+        json += part;
+      out.push(jsonToConvex(JSON.parse(json)));
+    }
+    return out;
+  }
+
+  /** Every row, effect and value head of the join, which its run takes back as it returns. */
+  static async drain(
+    this: void,
+    db: Reader,
+    join: Id<"joins">,
+  ): Promise<Infer<typeof joinDrainValidator>> {
+    const rows = (
+      await db
+        .query("joinRows")
+        .withIndex("by_join_and_row", (q) => q.eq("join", join))
+        .collect()
+    ).map(({ _id, _creationTime, join: _, ...row }) => row);
+    const effects = (
+      await db
+        .query("joinEffects")
+        .withIndex("by_join_and_kind", (q) => q.eq("join", join))
+        .collect()
+    ).map(({ _id, _creationTime, join: _, ...effect }) => effect);
+    const heads = (
+      await db
+        .query("joinValues")
+        .withIndex("by_join_and_field", (q) => q.eq("join", join))
+        .collect()
+    ).map(Joins.#head);
+    return { rows, effects, heads };
+  }
+
+  static #head(this: void, head: Doc<"joinValues">): JoinHead {
+    const { _id, table, rowId, field, order, stamp, bytes } = head;
+    return { id: _id, table, rowId, field, order, stamp, bytes };
+  }
+
+  /** Opens a join, with its replay's bases and checkpoints when it joins a device's record. */
+  async open(
+    counters: Counters,
+    replay?: Infer<typeof joinReplayValidator> & {
+      bases: readonly { ref: string; base: number }[];
+      writes: readonly string[];
+      checkpoints: readonly Checkpoint[];
+    },
+  ): Promise<Id<"joins">> {
+    if (replay === undefined) return await this.db.insert("joins", { counters });
+    const { bases, writes, checkpoints, ...held } = replay;
+    const join = await this.db.insert("joins", { counters, replay: held });
+    const written = new Set(writes);
+    for (const { ref, base } of bases)
+      await this.db.insert("joinFields", { join, ref, seq: base, written: written.has(ref) });
+    const based = new Set(bases.map(({ ref }) => ref));
+    for (const ref of written)
+      if (!based.has(ref)) await this.db.insert("joinFields", { join, ref, written: true });
+    for (const checkpoint of checkpoints)
+      await this.db.insert("joinCheckpoints", { join, ordinal: checkpoint.ordinal, checkpoint });
+    return join;
+  }
+
+  /**
+   * Takes up what a run wrote since it last wrote here: a row keeps the first order and insert
+   * it was written with and is plain once any write was, and a value replaces the one before.
+   */
+  async flush(join: Id<"joins">, flush: Infer<typeof joinFlushValidator>): Promise<void> {
+    const { db } = this;
+    for (const row of flush.rows) {
+      const held = await db
+        .query("joinRows")
+        .withIndex("by_join_and_row", (q) =>
+          q.eq("join", join).eq("table", row.table).eq("rowId", row.rowId),
+        )
+        .unique();
+      if (held === null) await db.insert("joinRows", { join, ...row });
+      else
+        await db.patch(held._id, {
+          inserted: held.inserted || row.inserted,
+          plain: held.plain || row.plain,
+          order: Math.min(held.order, row.order),
+          ...(held.insert === undefined && row.insert !== undefined ? { insert: row.insert } : {}),
+        });
+    }
+    const encoder = new TextEncoder();
+    const { stamp } = flush;
+    for (const { table, rowId, field, order, value } of flush.values) {
+      const json = encoder.encode(JSON.stringify(convexToJson(value)));
+      const head = await db
+        .query("joinValues")
+        .withIndex("by_join_and_field", (q) =>
+          q.eq("join", join).eq("table", table).eq("rowId", rowId).eq("field", field),
+        )
+        .unique();
+      let id: Id<"joinValues">;
+      if (head === null)
+        id = await db.insert("joinValues", {
+          join,
+          table,
+          rowId,
+          field,
+          order,
+          stamp,
+          bytes: json.length,
+        });
+      else {
+        id = head._id;
+        for await (const part of db
+          .query("joinParts")
+          .withIndex("by_join_and_value", (q) => q.eq("join", join).eq("value", id)))
+          await db.delete(part._id);
+        await db.patch(id, { order: Math.min(order, head.order), stamp, bytes: json.length });
+      }
+      // A part may end inside a code point, which the stream carries into the next part.
+      const decoder = new TextDecoder();
+      for (let at = 0, part = 0; at < json.length; at += PART, part++)
+        await db.insert("joinParts", {
+          join,
+          value: id,
+          part,
+          json: decoder.decode(json.subarray(at, at + PART), { stream: true }),
+        });
+    }
+    for (const effect of flush.effects) await db.insert("joinEffects", { join, ...effect });
+    await db.patch(join, { counters: flush.counters });
+  }
+
+  /**
+   * Ends the join: no nested call joins it again, and the pass `sweep` steps deletes what it held
+   * after the run's transaction commits, so the run never reads back what it handed the join.
+   */
+  async leave(join: Id<"joins">): Promise<void> {
+    await this.db.delete(join);
+  }
+
+  /** Deletes what the ended `join` held while `meter` has room; whether any is left. */
+  async sweep(join: Id<"joins">, meter: Meter): Promise<boolean> {
+    const { db } = this;
+    const tables = [
+      db.query("joinParts").withIndex("by_join_and_value", (q) => q.eq("join", join)),
+      db.query("joinValues").withIndex("by_join_and_field", (q) => q.eq("join", join)),
+      db.query("joinRows").withIndex("by_join_and_row", (q) => q.eq("join", join)),
+      db.query("joinEffects").withIndex("by_join_and_kind", (q) => q.eq("join", join)),
+      db.query("joinCheckpoints").withIndex("by_join_and_ordinal", (q) => q.eq("join", join)),
+      db.query("joinFields").withIndex("by_join_and_ref", (q) => q.eq("join", join)),
+    ];
+    for (const query of tables)
+      for (;;) {
+        const room = await meter.room(SWEEP);
+        if (room === 0) return true;
+        const held = await query.take(room);
+        for (const { _id } of held) await db.delete(_id);
+        if (held.length < room) break;
+      }
+    return false;
+  }
+}

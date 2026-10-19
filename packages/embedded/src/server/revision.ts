@@ -7,12 +7,14 @@ import { record } from "../lib/record";
 import type { Capture } from "./capture";
 import type { Installation } from "./installation";
 import { projectRevision } from "./query";
-import type { Ledger, Pushed } from "./batch";
+import type { Checkpoint } from "../component/joins";
 
-type Checkpoint = Pushed["revisionCheckpoints"][number];
-/** What a replay carries of the revisions its device's run made. */
+/**
+ * What a replay carries of the revisions its device's run made: each checkpoint by its ordinal,
+ * from the replay itself or, in a nested call, from the join of the run it joined.
+ */
 type Replayed = {
-  readonly revisionCheckpoints: readonly Checkpoint[];
+  readonly checkpoint: (ordinal: number) => Promise<Checkpoint | undefined>;
   readonly mutationTime: number;
   readonly mutationId: string;
 };
@@ -40,25 +42,34 @@ type RevisionRow = {
  * carried.
  */
 export class RevisionCapture {
-  private readonly checkpoints = new Map<number, Checkpoint>();
   private nextCheckpointOrdinal = 0;
-  readonly #named: Array<{ ordinal: number; revId: string }> = [];
+  /**
+   * The revision named for each checkpoint since the run's last nested call, in the order named
+   * across the run and its nested calls; the run's join holds the rest until the run takes them.
+   */
+  readonly #named = new Map<number, { ordinal: number; revId: string }>();
+  #nextNamed = 0;
 
   constructor(
     private readonly capture: Capture,
     private readonly ctx: Ctx,
     private readonly installation: Installation,
     private readonly replay: Replayed | null,
-  ) {
-    for (const checkpoint of replay?.revisionCheckpoints ?? []) {
-      if (this.checkpoints.has(checkpoint.ordinal)) {
+  ) {}
+
+  /** A replay's checkpoints by ordinal, refusing one carried twice. */
+  static carried(this: void, checkpoints: readonly Checkpoint[]): Map<number, Checkpoint> {
+    const carried = new Map<number, Checkpoint>();
+    for (const checkpoint of checkpoints) {
+      if (carried.has(checkpoint.ordinal)) {
         throw hostedError(
           "EMBEDDED_INVALID_ARGUMENT",
           `Duplicate revision checkpoint ordinal ${checkpoint.ordinal}.`,
         );
       }
-      this.checkpoints.set(checkpoint.ordinal, checkpoint);
+      carried.set(checkpoint.ordinal, checkpoint);
     }
+    return carried;
   }
 
   // The component's typed references narrow their arguments; a revision request forwards the
@@ -88,9 +99,9 @@ export class RevisionCapture {
         );
       }
       const replay = this.replayed();
-      const slot = this.captured(operation, requested);
+      const slot = await this.captured(operation, requested);
       const revId = await this.addressed(requested);
-      if (slot !== undefined) this.#named.push({ ordinal: slot.ordinal, revId });
+      if (slot !== undefined) this.#name(slot.ordinal, revId);
       const { value: _value, ...rest } = args;
       return this.project(
         await this.invoked(
@@ -105,15 +116,15 @@ export class RevisionCapture {
     // then the refused revision it carries.
     const displaced = await this.current(args);
     const replay = this.replayed();
-    const slot = this.captured("retain", displaced);
-    const carried = this.carried(args);
+    const slot = await this.captured("retain", displaced);
+    const carried = await this.carried(args);
     const target =
       carried ??
       record(this.project(await this.inspect(this.installation.component.rev.get, args)));
     if (target === undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Revision not found.");
     if (!same(displaced, this.row(target))) {
       const revId = await this.addressed(displaced);
-      if (slot !== undefined) this.#named.push({ ordinal: slot.ordinal, revId });
+      if (slot !== undefined) this.#name(slot.ordinal, revId);
       await this.invoked(this.installation.component.rev.retain, {
         ...displaced,
         origin: "displaced",
@@ -129,15 +140,17 @@ export class RevisionCapture {
    * The revision a replay carried for this restore, taken as its next checkpoint when that is a
    * restore of this row's revision.
    */
-  private carried(args: Record<string, unknown>): Record<string, unknown> | undefined {
-    const next = this.checkpoints.get(this.nextCheckpointOrdinal);
+  private async carried(
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown> | undefined> {
+    const next = await this.replay?.checkpoint(this.nextCheckpointOrdinal);
     if (next?.operation !== "restore") return undefined;
     if (next.revision.revId !== args.revId)
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         `Revision checkpoint ${next.ordinal} restores another revision.`,
       );
-    this.captured("restore", {
+    await this.captured("restore", {
       table: String(args.table),
       rowId: String(args.rowId),
       deleted: next.revision.deleted,
@@ -145,21 +158,40 @@ export class RevisionCapture {
     return { ...next.revision, table: args.table, rowId: args.rowId };
   }
 
-  /** Where the replay's checkpoints stand, and the revisions named so far. */
-  get ledger(): Pick<Ledger, "checkpoint" | "named"> {
-    return { checkpoint: this.nextCheckpointOrdinal, named: [...this.#named] };
+  #name(ordinal: number, revId: string): void {
+    this.#named.set(this.#nextNamed++, { ordinal, revId });
   }
 
-  /** Takes up where a nested call that joined this run left the checkpoints. */
-  take({ checkpoint, named }: Pick<Ledger, "checkpoint" | "named">): void {
-    for (let ordinal = this.nextCheckpointOrdinal; ordinal < checkpoint; ordinal += 1)
-      this.checkpoints.delete(ordinal);
+  /** How far the run's checkpoints and named revisions have counted. */
+  get counters(): { checkpoint: number; named: number } {
+    return { checkpoint: this.nextCheckpointOrdinal, named: this.#nextNamed };
+  }
+
+  /** The revisions named since the run's last nested call, by the order they were named in. */
+  flush(): Array<{ ordinal: number; id: string; checkpoint: number }> {
+    return [...this.#named].map(([at, { ordinal, revId }]) => ({
+      ordinal: at,
+      id: revId,
+      checkpoint: ordinal,
+    }));
+  }
+
+  /** From a nested call on, the join holds what was named, and the checkpoints stand there. */
+  hold({ checkpoint, named }: { checkpoint: number; named: number }): void {
+    this.#named.clear();
     this.nextCheckpointOrdinal = checkpoint;
-    this.#named.splice(0, this.#named.length, ...named);
+    this.#nextNamed = named;
   }
 
-  finish(): void {
-    if (this.checkpoints.size > 0) {
+  /** Takes back the revisions the join held as named. */
+  absorb(named: ReadonlyArray<{ ordinal: number; id: string; checkpoint: number }>): void {
+    for (const { ordinal, id, checkpoint } of named)
+      this.#named.set(ordinal, { ordinal: checkpoint, revId: id });
+  }
+
+  /** Refuses a replay that carried checkpoints its run never took: `carried` of them. */
+  finish(carried: number): void {
+    if (carried > this.nextCheckpointOrdinal) {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         "Mutation carried unconsumed revision checkpoints.",
@@ -231,24 +263,23 @@ export class RevisionCapture {
    * The revision the run made for each create and retain checkpoint of the replay, which the
    * settlement answers: a device whose own copy the run did not make drops it, as the run wins.
    */
-  named(): ReadonlyArray<{ ordinal: number; revId: string }> {
-    return this.#named;
+  named(): Array<{ ordinal: number; revId: string }> {
+    return [...this.#named].sort(([a], [b]) => a - b).map(([, named]) => named);
   }
 
   /** Takes the replay's next revision checkpoint, which must name this operation on this row. */
-  private captured(
+  private async captured(
     operation: Checkpoint["operation"],
     revision: RevisionRow,
-  ): Checkpoint | undefined {
+  ): Promise<Checkpoint | undefined> {
     if (!this.replay) return undefined;
     const ordinal = this.nextCheckpointOrdinal++;
-    const checkpoint = this.checkpoints.get(ordinal);
+    const checkpoint = await this.replay.checkpoint(ordinal);
     if (!checkpoint)
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         `Missing revision checkpoint ordinal ${ordinal}.`,
       );
-    this.checkpoints.delete(ordinal);
     if (checkpoint.operation !== operation) {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",

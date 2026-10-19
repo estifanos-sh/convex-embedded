@@ -22,6 +22,8 @@ export const workValidator = v.union(
   v.object({ pass: v.literal("release"), selection: collectionValidator }),
   // Every page that read a table, dirtied.
   v.object({ pass: v.literal("touch"), table: v.string() }),
+  // What an ended join held (`Joins`).
+  v.object({ pass: v.literal("sweep"), join: v.id("joins") }),
 );
 
 export type Work = Infer<typeof workValidator>;
@@ -66,7 +68,7 @@ export class Pass {
       .unique();
   }
 
-  /** The one pass a work names: per page, table or selection, and the sweep one. */
+  /** The one pass a work names: per page, table, selection or join. */
   static #key(work: Work): string {
     switch (work.pass) {
       case "prune":
@@ -77,6 +79,8 @@ export class Pass {
           : `release:replica:${JSON.stringify([work.selection.identity ?? null, work.selection.replicaId])}`;
       case "touch":
         return `touch:${work.table}`;
+      case "sweep":
+        return `sweep:${work.join}`;
     }
   }
 }

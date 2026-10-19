@@ -8,6 +8,7 @@ import { encodeHead, recordCommands } from "../sequence/op";
 import { decodeRoots, encodeRoots } from "../sequence/v2/roots";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { Joins } from "./joins";
 import { Meter } from "./meter";
 import {
   type Answered,
@@ -165,32 +166,62 @@ export const prepare = query({
   },
 });
 
-/** The `B` of the collaborative fields of `rows` a record's handler reads. */
+/**
+ * The `B` of the collaborative fields of `rows` a record's handler reads: its writer, record and
+ * bases as its replay carries them, or, from a run that joined its nested calls, as its join holds
+ * them (`joins.ts`), each field's base read by its `fieldRef`.
+ */
 export const ahead = query({
   args: {
-    writer: v.bytes(),
     rows: rowsValidator,
-    bases: basesValidator,
-    /** The record's `since` and own counter. */
-    since: v.number(),
-    counter: v.number(),
-    /** The fields the record writes, by `fieldRef`. */
-    writes: v.array(v.string()),
+    from: v.union(
+      v.object({
+        writer: v.bytes(),
+        bases: basesValidator,
+        /** The record's `since` and own counter. */
+        since: v.number(),
+        counter: v.number(),
+        /** The fields the record writes, by `fieldRef`. */
+        writes: v.array(v.string()),
+      }),
+      v.object({ join: v.id("joins") }),
+    ),
   },
   returns: readValidator,
-  handler: async (ctx, { writer, rows, bases, since, counter, writes }) => {
-    const bound = new Map(bases.map(({ ref, base }) => [ref, base]));
-    const author = new Writer(Bytes.of(writer));
+  handler: async (ctx, { rows, from }) => {
+    const lineages = new Map<string, string>();
+    let replay;
+    let bound: Map<string, number>;
+    let writes: Set<string>;
+    if ("join" in from) {
+      replay = (await ctx.db.get(from.join))?.replay;
+      if (replay === undefined)
+        throw new EmbeddedInvariantError("A join read ahead holds no replay.");
+      const found = await new Lineage(ctx.db).of(
+        rows.map(({ table, rowId }) => ({ table, id: rowId })),
+      );
+      const refs = rows.flatMap(({ table, rowId, fields }, at) => {
+        const lineage = found[at] ?? rowId;
+        lineages.set(`${table}\u0000${rowId}`, lineage);
+        return fields.map(({ field }) => Lineage.ref(table, lineage, field));
+      });
+      ({ bases: bound, writes } = await Joins.fields(ctx.db, from.join, refs));
+    } else {
+      replay = from;
+      bound = new Map(from.bases.map(({ ref, base }) => [ref, base]));
+      writes = new Set(from.writes);
+    }
+    const { writer, since, counter } = replay;
     return await new Reads(
       ctx.db,
       await Base.open(ctx.db),
-      author,
+      new Writer(Bytes.of(writer)),
       bound,
       new Map(),
-      new Map(),
+      lineages,
       new Map(),
       { since, counter },
-      new Set(writes),
+      writes,
     ).read(rows);
   },
 });

@@ -1,5 +1,16 @@
 import { v } from "convex/values";
 
+import {
+  Joins,
+  checkpointValidator,
+  countersValidator,
+  joinDrainValidator,
+  joinFlushValidator,
+  joinReplayValidator,
+  joinHeadValidator,
+} from "./joins";
+import { Pass } from "./pass";
+import { basesValidator } from "./sequenced/reads";
 import { Uploads, bindRequestValidator, reserveRequestValidator } from "./uploads";
 import { mutation, query } from "./server";
 
@@ -29,31 +40,105 @@ export const forget = mutation({
 
 /**
  * Opens a replicated mutation run's join, answering the id its nested calls carry
- * (`server/run.ts`): a row only the run's own transaction holds.
+ * (`server/run.ts`, `joins.ts`): a row only the run's own transaction holds, with, for a device's
+ * record, what its nested calls read of the replay.
  */
 export const join = mutation({
-  args: {},
+  args: {
+    counters: countersValidator,
+    replay: v.optional(
+      v.object({
+        ...joinReplayValidator.fields,
+        bases: basesValidator,
+        writes: v.array(v.string()),
+        checkpoints: v.array(checkpointValidator),
+      }),
+    ),
+  },
   returns: v.string(),
-  handler: async (ctx) => await ctx.db.insert("joins", {}),
+  handler: async (ctx, { counters, replay }) => await new Joins(ctx.db).open(counters, replay),
 });
 
-/** Whether the calling transaction holds the join `id`, which no other transaction ever sees. */
+/**
+ * The join `id` as a nested call joining it starts from: how far its run has gone, and the
+ * record's counter and clock for a device's; `null` when the calling transaction does not hold it,
+ * which no other transaction ever does.
+ */
 export const joined = query({
   args: { id: v.string() },
-  returns: v.boolean(),
+  returns: v.union(
+    v.null(),
+    v.object({
+      counters: countersValidator,
+      replay: v.optional(
+        v.object({ counter: v.number(), mutationTime: v.number(), randomSeed: v.string() }),
+      ),
+    }),
+  ),
   handler: async (ctx, { id }) => {
-    const held = ctx.db.normalizeId("joins", id);
-    return held !== null && (await ctx.db.get(held)) !== null;
+    const held = await Joins.held(ctx.db, id);
+    if (held === null) return null;
+    const { counters, replay } = held;
+    return {
+      counters,
+      ...(replay === undefined
+        ? {}
+        : {
+            replay: {
+              counter: replay.counter,
+              mutationTime: replay.mutationTime,
+              randomSeed: replay.randomSeed,
+            },
+          }),
+    };
   },
 });
 
-/** Closes a run's join before its transaction commits. */
+/** Takes up what a joined run wrote since it last wrote to its join. */
+export const flush = mutation({
+  args: { id: v.id("joins"), flush: joinFlushValidator },
+  returns: v.null(),
+  handler: async (ctx, { id, flush }) => {
+    await new Joins(ctx.db).flush(id, flush);
+    return null;
+  },
+});
+
+/** Where a joined run's join holds the values written to `rows`' collaborative fields. */
+export const heads = query({
+  args: { id: v.id("joins"), rows: v.array(v.object({ table: v.string(), rowId: v.string() })) },
+  returns: v.array(joinHeadValidator),
+  handler: (ctx, { id, rows }) => Joins.heads(ctx.db, id, rows),
+});
+
+/** The values a joined run's join holds under `ids`, in their order. */
+export const values = query({
+  args: { id: v.id("joins"), ids: v.array(v.id("joinValues")) },
+  returns: v.array(v.any()),
+  handler: (ctx, { id, ids }) => Joins.values(ctx.db, id, ids),
+});
+
+/** The replay's revision checkpoint `ordinal`, or `null` past its last. */
+export const checkpoint = query({
+  args: { id: v.id("joins"), ordinal: v.number() },
+  returns: v.union(v.null(), checkpointValidator),
+  handler: (ctx, { id, ordinal }) => Joins.checkpoint(ctx.db, id, ordinal),
+});
+
+/** A join's ledger, which its run takes back as its handler returns. */
+export const drain = query({
+  args: { id: v.id("joins") },
+  returns: joinDrainValidator,
+  handler: (ctx, { id }) => Joins.drain(ctx.db, id),
+});
+
+/** Ends a run's join before its transaction commits; a pass deletes what it held after. */
 export const leave = mutation({
-  args: { id: v.string() },
+  args: { id: v.id("joins") },
   returns: v.null(),
   handler: async (ctx, { id }) => {
-    const held = ctx.db.normalizeId("joins", id);
-    if (held !== null) await ctx.db.delete(held);
+    await new Joins(ctx.db).leave(id);
+    await new Pass(ctx).start({ pass: "sweep", join: id });
     return null;
   },
 });

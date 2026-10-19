@@ -44,7 +44,7 @@ Rules:
 - `server/page.ts`, `pull.ts`, `query.ts`, `seek.ts`, `range.ts`, `position.ts`, `start.ts`:
   `pages.md`, `disclosure.md`.
 - `server/push.ts`, `batch.ts`, `mutation.ts`, `run.ts`, `bases.ts`, `capture.ts`, `inserts.ts`,
-  `component/protocol.ts` (joins): `settlement.md` (pushes, settlement, inserts, nested calls), `admission.md`,
+  `ledger.ts`, `component/protocol.ts` and `component/joins.ts` (joins): `settlement.md` (pushes, settlement, inserts, nested calls), `admission.md`,
   `fields.md`.
 - `server/writes.ts`, `reads.ts`, `kinds.ts`, `heads.ts`: `fields.md`, `disclosure.md`.
 - `server/revision.ts`, `revisions.ts`, `restored.ts`, `component/rev.ts`, `revision.ts`:

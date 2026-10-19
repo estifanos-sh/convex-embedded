@@ -1,6 +1,13 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
+import {
+  checkpointValidator,
+  countersValidator,
+  joinEffectValidator,
+  joinReplayValidator,
+  joinRowValidator,
+} from "./joins";
 import { workValidator } from "./pass";
 import { receiptValidator } from "./sequenced/answers";
 import { headFields } from "./sequenced/head";
@@ -394,11 +401,49 @@ export default defineSchema({
   pages: defineTable(storedPageValidator.fields),
 
   /**
-   * Each replicated mutation run whose nested calls join its capture (`server/run.ts`): a row only
-   * the run's own transaction holds, made at its first nested call and deleted when it ends, so
-   * no call from outside that transaction can join it.
+   * Each replicated mutation run whose nested calls join its capture (`server/run.ts`,
+   * `joins.ts`): a row only the run's own transaction holds, made at its first nested call and
+   * deleted before it ends, so no call from outside that transaction can join it. It holds how far
+   * the run has gone and, for a device's record, what its nested calls read of the replay; the
+   * rows below hold the replay's fields (each one's base and whether the record writes it) and
+   * checkpoints, and what the run and its nested calls wrote (a value's head, and its JSON in
+   * parts), each read by the call that reads it, and a `sweep` pass deletes them once it ended.
    */
-  joins: defineTable({}),
+  joins: defineTable({ counters: countersValidator, replay: v.optional(joinReplayValidator) }),
+  joinFields: defineTable({
+    join: v.id("joins"),
+    ref: v.string(),
+    seq: v.optional(v.number()),
+    written: v.boolean(),
+  }).index("by_join_and_ref", ["join", "ref"]),
+  joinCheckpoints: defineTable({
+    join: v.id("joins"),
+    ordinal: v.number(),
+    checkpoint: checkpointValidator,
+  }).index("by_join_and_ordinal", ["join", "ordinal"]),
+  joinRows: defineTable({ join: v.id("joins"), ...joinRowValidator.fields }).index(
+    "by_join_and_row",
+    ["join", "table", "rowId"],
+  ),
+  joinValues: defineTable({
+    join: v.id("joins"),
+    table: v.string(),
+    rowId: v.string(),
+    field: v.string(),
+    order: v.number(),
+    stamp: v.number(),
+    bytes: v.number(),
+  }).index("by_join_and_field", ["join", "table", "rowId", "field"]),
+  joinParts: defineTable({
+    join: v.id("joins"),
+    value: v.id("joinValues"),
+    part: v.number(),
+    json: v.string(),
+  }).index("by_join_and_value", ["join", "value", "part"]),
+  joinEffects: defineTable({ join: v.id("joins"), ...joinEffectValidator.fields }).index(
+    "by_join_and_kind",
+    ["join", "kind", "ordinal"],
+  ),
 
   /** The deployment's secret, which keys its grants of page registrations (`Grants`). */
   keys: defineTable({ secret: v.bytes() }),

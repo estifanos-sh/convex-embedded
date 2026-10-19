@@ -15,6 +15,7 @@ import type * as fan from "../fan.js";
 import type * as flags from "../flags.js";
 import type * as grants from "../grants.js";
 import type * as holders from "../holders.js";
+import type * as joins from "../joins.js";
 import type * as local from "../local.js";
 import type * as meter from "../meter.js";
 import type * as model from "../model.js";
@@ -94,6 +95,7 @@ const fullApi: ApiFromModules<{
   flags: typeof flags;
   grants: typeof grants;
   holders: typeof holders;
+  joins: typeof joins;
   local: typeof local;
   meter: typeof meter;
   model: typeof model;

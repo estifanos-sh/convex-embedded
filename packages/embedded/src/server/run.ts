@@ -4,17 +4,33 @@ import type { GenericId } from "convex/values";
 
 import { EntropyStream, withEntropy } from "../lib/entropy";
 import { hostedError } from "../lib/error";
+import { LIMITS } from "../lib/limits";
 import { Writer } from "../sequence/id";
 import type { Record as SequencedRecord } from "../sequence/op";
 import { Allocations } from "./allocation";
+import type { Counters } from "../component/joins";
+import type { Rows } from "../component/sequenced/reads";
 import { Bases } from "./bases";
-import type { Join, Ledger, Replay } from "./batch";
+import type { Join, Replay } from "./batch";
 import { Capture } from "./capture";
+import { Heads } from "./heads";
+import type { Head } from "./ledger";
 import { applicationName, componentPath } from "./hosted";
 import type { Installation } from "./installation";
 import { assertReplicated, mutationCall, queryCall, replicatedRunQuery } from "./query";
 import type { MutationCtx } from "./replicated";
 import { type MutationRef, RevisionCapture } from "./revision";
+
+/** Every counter a join holds, which a run hands it again once any moved. */
+const COUNTERS = [
+  "order",
+  "inserts",
+  "schedules",
+  "uploads",
+  "named",
+  "checkpoint",
+  "flushes",
+] as const;
 
 /** The argument a replicated mutation's nested call of another travels under; reserved. */
 export const JOIN_FIELD = "embeddedJoin";
@@ -29,13 +45,19 @@ export interface Replayed {
 }
 
 /**
- * A nested call's answer to the run it joined: what it left, its handler's value, and the
- * refusal of that value by the call's return validator.
+ * A nested call's answer to the run it joined: how far the join counted once it returned, its
+ * handler's value, and the refusal of that value by the call's return validator.
  */
 export interface Joined {
-  readonly embeddedJoined: Ledger;
+  readonly embeddedJoined: Counters;
   readonly value: unknown;
   readonly refused?: string;
+}
+
+/** What a nested call starts from: its caller's join, as the join answered it. */
+export interface Joining extends Join {
+  readonly counters: Counters;
+  readonly replay?: { counter: number; mutationTime: number; randomSeed: string };
 }
 
 /**
@@ -43,11 +65,12 @@ export interface Joined {
  * capture its `ctx.db` writes through, the `B` its collaborative reads stand on, the scheduled
  * functions, upload URLs and revisions it makes, and, for a device's record, the replay's clock
  * and draws. A nested call of another replicated mutation is Convex's own `runMutation`, a
- * subtransaction that commits or rolls back with what it wrote; it joins this run, carrying the
- * run's ledger in and answering it as it leaves it, so the record compiles and settles every
- * write the caller and its nested calls made, and a call that throws leaves the ledger as it was.
- * A join is proven by a row only the run's transaction holds (`component/protocol.ts`), so no call
- * from outside the run can join it.
+ * subtransaction that commits or rolls back with what it wrote; it joins this run through rows
+ * of the component only this run's transaction holds (`component/joins.ts`): the run hands them
+ * what it wrote since its last nested call before each, the nested call reads what it reads of
+ * them and hands them what it wrote as it returns, so a call carries and answers only the join's
+ * id and counters, and the record compiles and settles every write the caller and its nested calls
+ * made. A call that throws rolls back what it handed the join, so the run goes on as it was.
  */
 export class Run {
   readonly capture: Capture;
@@ -56,41 +79,34 @@ export class Run {
   readonly uploads: Allocations;
   readonly revisions: RevisionCapture;
   readonly #stream: EntropyStream | undefined;
+  readonly #time: number | undefined;
   /** Whether this run opened its join, which it then closes; a joined run carries its caller's. */
   readonly #owns: boolean;
   #join: string | undefined;
+  /** The counters as the join last held them. */
+  #held: Counters;
 
   constructor(
     private readonly ctx: Ctx,
     private readonly installation: Installation,
     private readonly replayed: Replayed | undefined,
-    join?: Join,
+    joining?: Joining,
   ) {
     const { component } = installation;
-    if (replayed === undefined) {
-      this.source = new Bases(installation, (rows) =>
-        ctx.runQuery(component.sequencer.hosted, { rows }),
-      );
-    } else {
-      const { replay, record } = replayed;
-      const { pushed } = replay;
-      const writer = Writer.replica(replay.replicaId).bytes.slice().buffer;
-      this.source = new Bases(
-        installation,
-        (rows) =>
-          ctx.runQuery(component.sequencer.ahead, {
-            writer,
-            rows,
-            bases: pushed.bases,
-            since: record.since,
-            counter: record.counter,
-            writes: record.fields.map(({ field }) => new TextDecoder().decode(field)),
-          }),
-        replay.ahead,
-      );
-    }
+    this.#owns = joining === undefined;
+    this.#join = joining?.id;
+    const replay = replayed?.replay;
+    const record = replayed?.record;
+    const fetch = (rows: Rows) =>
+      ctx.runQuery(component.sequencer.ahead, { rows, from: this.#ahead() });
+    this.source =
+      replay !== undefined
+        ? new Bases(installation, fetch, replay.ahead)
+        : joining?.replay !== undefined
+          ? new Bases(installation, fetch)
+          : new Bases(installation, (rows) => ctx.runQuery(component.sequencer.hosted, { rows }));
     this.capture = new Capture(ctx, installation, undefined, this.source, ctx.db);
-    const pushed = replayed?.replay.pushed;
+    const pushed = replay?.pushed;
     this.schedules = new Allocations(
       pushed?.schedules ?? [],
       "Mutation produced missing, reordered, or unexpected scheduled functions.",
@@ -99,44 +115,82 @@ export class Run {
       pushed?.uploads ?? [],
       "Mutation produced missing, reordered, or unexpected upload URLs.",
     );
-    this.revisions = new RevisionCapture(
-      this.capture,
-      ctx,
-      installation,
-      pushed === undefined || replayed === undefined
-        ? null
-        : {
-            revisionCheckpoints: pushed.revisionCheckpoints,
+    const carried = RevisionCapture.carried(pushed?.revisionCheckpoints ?? []);
+    const id = joining?.id;
+    const clock =
+      pushed !== undefined && record !== undefined
+        ? {
+            checkpoint: async (ordinal: number) => carried.get(ordinal),
             mutationTime: pushed.mutationTime,
-            mutationId: String(replayed.record.counter),
-          },
-    );
-    this.#owns = join === undefined;
-    this.#join = join?.id;
+            mutationId: String(record.counter),
+            randomSeed: pushed.randomSeed,
+          }
+        : joining?.replay !== undefined && id !== undefined
+          ? {
+              checkpoint: async (ordinal: number) =>
+                (await ctx.runQuery(component.protocol.checkpoint, { id, ordinal })) ?? undefined,
+              mutationTime: joining.replay.mutationTime,
+              mutationId: String(joining.replay.counter),
+              randomSeed: joining.replay.randomSeed,
+            }
+          : undefined;
+    this.revisions = new RevisionCapture(this.capture, ctx, installation, clock ?? null);
+    this.#time = clock?.mutationTime;
     this.#stream =
-      pushed === undefined
+      clock === undefined
         ? undefined
-        : join?.entropy === undefined
-          ? EntropyStream.seeded(pushed.randomSeed)
-          : new EntropyStream(join.entropy);
-    if (join !== undefined) this.#take(join.ledger);
+        : joining?.entropy === undefined
+          ? EntropyStream.seeded(clock.randomSeed)
+          : new EntropyStream(joining.entropy);
+    this.#held = joining?.counters ?? this.counters;
+    if (joining !== undefined) this.#hold(joining.counters);
   }
 
-  /** What the run has done so far, as a nested call joining it takes it. */
-  get ledger(): Ledger {
+  /** How far the run and its nested calls have counted what they wrote and made. */
+  get counters(): Counters {
     return {
-      ...this.capture.ledger,
-      schedules: this.schedules.list(),
-      uploads: this.uploads.list(),
-      ...this.revisions.ledger,
+      ...this.capture.ledger.counters,
+      schedules: this.schedules.count,
+      uploads: this.uploads.count,
+      ...this.revisions.counters,
     };
   }
 
   /** Runs `handler` on `authored` with the run's `ctx`, a replay's on its device's clock and draws. */
   async handle(handler: MutationHandler, authored: Record<string, unknown>): Promise<unknown> {
     const run = () => handler(this.#context(), authored);
-    if (this.replayed === undefined || this.#stream === undefined) return await run();
-    return await withEntropy(this.replayed.replay.pushed.mutationTime, this.#stream, run);
+    if (this.#time === undefined || this.#stream === undefined) return await run();
+    return await withEntropy(this.#time, this.#stream, run);
+  }
+
+  /**
+   * Hands the join what a nested call wrote as it returns, answering how far the join counted:
+   * all its caller takes up of it.
+   */
+  async answer(): Promise<Counters> {
+    await this.#flush();
+    return this.counters;
+  }
+
+  /**
+   * Takes back from the run's join everything its nested calls and it wrote, once its handler has
+   * returned, so the run holds its whole ledger again; the join stays open until `close`.
+   */
+  async drain(): Promise<void> {
+    const id = this.#join;
+    if (!this.#owns || id === undefined) return;
+    const { rows, heads, effects } = await this.ctx.runQuery(
+      this.installation.component.protocol.drain,
+      { id },
+    );
+    await this.capture.ledger.absorb(rows, heads);
+    this.schedules.absorb(effects.filter(({ kind }) => kind === "schedule"));
+    this.uploads.absorb(effects.filter(({ kind }) => kind === "upload"));
+    this.revisions.absorb(
+      effects.flatMap(({ kind, ordinal, id: revId, checkpoint }) =>
+        kind === "named" && checkpoint !== undefined ? [{ ordinal, id: revId, checkpoint }] : [],
+      ),
+    );
   }
 
   /** Ends the run's join, which no nested call may join once the run's handler has returned. */
@@ -146,11 +200,97 @@ export class Run {
     this.#join = undefined;
   }
 
-  #take(ledger: Ledger): void {
-    this.capture.take(ledger);
-    this.schedules.take(ledger.schedules);
-    this.uploads.take(ledger.uploads);
-    this.revisions.take(ledger);
+  /**
+   * Where a read of `B` finds the record and its bases: the run's join, once it opened one or
+   * joined its caller's, else its replay.
+   */
+  #ahead() {
+    return this.#join === undefined ? this.#record() : { join: this.#join };
+  }
+
+  /** The record's writer, clock and bases, as a read of `B` takes them. */
+  #record() {
+    const { replayed } = this;
+    if (replayed === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "A hosted run reads no record's B.");
+    const { replay, record } = replayed;
+    return {
+      writer: Writer.replica(replay.replicaId).bytes.slice().buffer,
+      bases: replay.pushed.bases,
+      since: record.since,
+      counter: record.counter,
+      writes: record.fields.map(({ field }) => new TextDecoder().decode(field)),
+    };
+  }
+
+  /** What the run wrote and made since the join last took it up, handed to the join. */
+  async #flush(): Promise<void> {
+    const id = this.#join;
+    if (id === undefined) return;
+    const { rows, values, stamp } = this.capture.ledger.flush();
+    const effects = [
+      ...this.schedules.flush().map((effect) => ({ kind: "schedule" as const, ...effect })),
+      ...this.uploads.flush().map((effect) => ({ kind: "upload" as const, ...effect })),
+      ...this.revisions.flush().map((effect) => ({ kind: "named" as const, ...effect })),
+    ];
+    const counters = this.counters;
+    const moved = COUNTERS.some((counter) => counters[counter] !== this.#held[counter]);
+    if (rows.length > 0 || values.length > 0 || effects.length > 0 || moved)
+      await this.ctx.runMutation(this.installation.component.protocol.flush, {
+        id,
+        flush: { rows, values, stamp, effects, counters },
+      });
+    this.#hold(counters);
+  }
+
+  /** From here on the join holds what the run wrote up to `counters`. */
+  #hold(counters: Counters): void {
+    const id = this.#join;
+    if (id === undefined) return;
+    const { component } = this.installation;
+    this.capture.ledger.hold(
+      {
+        heads: async (rows) => {
+          const width = this.installation.kinds.get(rows[0]?.table ?? "")?.size ?? 1;
+          const out = [];
+          for (const batch of Heads.batches(rows, width))
+            out.push(...(await this.ctx.runQuery(component.protocol.heads, { id, rows: batch })));
+          return out;
+        },
+        values: async (heads) => {
+          const out = [];
+          for (const batch of Run.#batches(heads))
+            out.push(
+              ...(await this.ctx.runQuery(component.protocol.values, {
+                id,
+                ids: batch.map((head) => head.id),
+              })),
+            );
+          return out;
+        },
+      },
+      counters,
+    );
+    this.schedules.hold(counters.schedules);
+    this.uploads.hold(counters.uploads);
+    this.revisions.hold(counters);
+    this.#held = counters;
+  }
+
+  /** `heads` in runs whose values fit half a function's result, each run holding at least one. */
+  static *#batches(this: void, heads: readonly Head[]): Generator<Head[]> {
+    let batch: Head[] = [];
+    let bytes = 0;
+    for (const head of heads) {
+      if (batch.length > 0 && bytes + head.bytes > LIMITS.functionResultBytes / 2) {
+        yield batch;
+        batch = [];
+        bytes = 0;
+      }
+      batch.push(head);
+      bytes += head.bytes;
+    }
+    if (batch.length > 0) yield batch;
   }
 
   #context(): MutationCtx {
@@ -203,21 +343,17 @@ export class Run {
   async #nested(reference: MutationRef, args: Record<string, unknown>): Promise<unknown> {
     const entropy = applicationName(reference) === undefined ? undefined : this.#stream?.word();
     assertReplicated(this.installation.manifest, reference, "mutation");
-    this.#join ??= await this.ctx.runMutation(this.installation.component.protocol.join, {});
+    this.#join ??= await this.#open();
+    await this.#flush();
     const joined = makeFunctionReference<"mutation", Record<string, unknown>, Joined>(
       getFunctionName(reference),
     );
     try {
       const { embeddedJoined, value, refused } = await this.ctx.runMutation(joined, {
         ...args,
-        [JOIN_FIELD]: {
-          id: this.#join,
-          ...(this.replayed === undefined ? {} : { replay: this.replayed.replay }),
-          ...(entropy === undefined ? {} : { entropy }),
-          ledger: this.ledger,
-        },
+        [JOIN_FIELD]: { id: this.#join, ...(entropy === undefined ? {} : { entropy }) },
       });
-      this.#take(embeddedJoined);
+      this.#hold(embeddedJoined);
       if (refused !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
       return value;
     } finally {
@@ -225,9 +361,40 @@ export class Run {
     }
   }
 
-  /** Refuses a join its caller's transaction does not hold. */
-  static async admit(this: void, ctx: Ctx, installation: Installation, join: Join): Promise<void> {
-    if (await ctx.runQuery(installation.component.protocol.joined, { id: join.id })) return;
+  /**
+   * Opens the run's join at its first nested call, with what its nested calls read of a device's
+   * replay: its bases, and the checkpoints its run has not taken.
+   */
+  async #open(): Promise<string> {
+    const { replayed } = this;
+    const counters = this.counters;
+    const replay =
+      replayed === undefined
+        ? undefined
+        : {
+            ...this.#record(),
+            mutationTime: replayed.replay.pushed.mutationTime,
+            randomSeed: replayed.replay.pushed.randomSeed,
+            checkpoints: replayed.replay.pushed.revisionCheckpoints.filter(
+              ({ ordinal }) => ordinal >= counters.checkpoint,
+            ),
+          };
+    const id = await this.ctx.runMutation(this.installation.component.protocol.join, {
+      counters: this.#held,
+      ...(replay === undefined ? {} : { replay }),
+    });
+    return id;
+  }
+
+  /** The join a nested call carries, as its caller's transaction holds it; refused otherwise. */
+  static async admit(
+    this: void,
+    ctx: Ctx,
+    installation: Installation,
+    join: Join,
+  ): Promise<Joining> {
+    const held = await ctx.runQuery(installation.component.protocol.joined, { id: join.id });
+    if (held !== null) return { ...join, ...held };
     throw hostedError(
       "EMBEDDED_INVALID_ARGUMENT",
       `${JOIN_FIELD} is reserved for a replicated mutation's nested call.`,

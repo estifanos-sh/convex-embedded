@@ -203,7 +203,14 @@ unplace's target), and applies only where they hold, so no op lands by position 
   read, documents written, data written; https://docs.convex.dev/production/state/limits) is
   refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's own text for the limit, before
   Convex fails it untyped, whether the handler crosses it or the compile and placement after it
-  do (a hosted mutation's limit is its whole transaction's). A replay runs under what its push has
+  do (a hosted mutation's limit is its whole transaction's). The component's own work for a run
+  counts there and only there: the reads of `B`, the record's enqueue and settlement, and the
+  rows of a join its nested calls share ("Settlement and durability"), which a device's run has
+  no counterpart of. A device cannot count what only the deployment reads and writes, so a record
+  the device ran within a limit may cross it on the replay; it is refused `limitExceeded` there
+  and archived, never lost, and what the join costs is what each nested call writes and reads,
+  with the replay's bases and checkpoints written once and its rows deleted by a pass after the
+  commit. A replay runs under what its push has
   left less what settling a refusal spends (`Meter.SETTLE`, `component/meter.ts`, which reads
   Convex's `getTransactionMetrics`), so a first record that crosses one settles refused there, its
   device archives it as a `rejected` revision, and it is never retried; a later one ends the call

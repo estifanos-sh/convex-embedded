@@ -42,7 +42,7 @@ export class Writes {
    */
   async list(lineages: ReadonlyMap<string, string> = new Map()): Promise<Written[]> {
     const out: Written[] = [];
-    for (const { table, rowId, field, value } of this.capture.initializers()) {
+    for (const { table, rowId, field, value } of this.capture.ledger.initializers()) {
       const kind = this.installation.kinds.get(table)?.get(field);
       const lineage = lineages.get(`${table}\u0000${rowId}`) ?? rowId;
       out.push({
@@ -54,7 +54,7 @@ export class Writes {
         written: Writes.#fits(kind, await this.#value(table, field, value)),
       });
     }
-    for (const { table, id, field, value } of this.capture.merged()) {
+    for (const { table, id, field, value } of this.capture.ledger.merged()) {
       const kind = this.installation.kinds.get(table)?.get(field);
       const based = await this.source.based(table, id, field);
       if (based === undefined)
