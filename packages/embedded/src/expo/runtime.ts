@@ -150,6 +150,7 @@ export class ExpoRuntime {
           new NativeDialer(native),
           this.rows,
           binding.client,
+          binding.lifecycle,
           new ExpoBlobs(native),
         ),
       );

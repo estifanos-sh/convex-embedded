@@ -606,10 +606,6 @@ impl Handler for EmbeddedStore {
         Ok(EmbeddedStore::setup(self, &schema.try_into()?)?)
     }
 
-    fn clear(&self) -> Result<(), Failure> {
-        Ok(self.identity().clear()?)
-    }
-
     fn clock_read(&self) -> Result<f64, Failure> {
         Ok(self.clock().read())
     }
@@ -925,10 +921,6 @@ impl Handler for EmbeddedStore {
         fields: Vec<String>,
     ) -> Result<Vec<bool>, Failure> {
         Ok(self.doc().held(&table, &ids, &fields)?)
-    }
-
-    fn wal_fence_write(&self) -> Result<(), Failure> {
-        Ok(self.wal().fence_write()?)
     }
 
     fn run_start(&self, start: RunStart) -> Result<RunStarted, Failure> {
@@ -1344,10 +1336,6 @@ impl Handler for EmbeddedStore {
         local: bool,
     ) -> Result<Option<ScheduledJob>, Failure> {
         job(self.schedule().cancel(&job_id, now_ms, local)?)
-    }
-
-    fn fence_write(&self, floor: Option<String>) -> Result<String, Failure> {
-        Ok(self.fence().write(floor.as_deref())?)
     }
 }
 

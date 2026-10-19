@@ -202,7 +202,7 @@ impl Runner {
             Event::Close(answer) => match &self.state {
                 State::Open => {
                     self.state = State::Stopping(answer);
-                    self.native = Some(CoreInput::Stop { call: 0 });
+                    self.native = Some(CoreInput::Close { call: 0 });
                 }
                 State::Failed(failure) => {
                     self.state = State::Stopped {

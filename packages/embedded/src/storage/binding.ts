@@ -22,7 +22,6 @@ import type {
   ScheduleSurface,
   StoreSchema,
   UploadSurface,
-  WalSurface,
   RunSurface,
 } from "./types";
 
@@ -32,7 +31,10 @@ import type {
  */
 export interface StoreBinding {
   setup(schema: StoreSchema): Promise<void>;
+  /** Deletes the active partition's data. */
   clear(): Promise<void>;
+  /** Answers once every commit before it is synced. */
+  flush(): Promise<void>;
   close(): Promise<void>;
   readonly clock: ClockSurface;
   readonly deployment: DeploymentSurface;
@@ -41,7 +43,6 @@ export interface StoreBinding {
   readonly origin: OriginSurface;
   readonly mutation: MutationSurface;
   readonly doc: DocSurface;
-  readonly wal: WalSurface;
   readonly run: RunSurface;
   readonly blob: BlobSurface;
   readonly result: ResultSurface;

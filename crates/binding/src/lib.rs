@@ -9,6 +9,10 @@
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the generated codec has one arm per declared variant"
+)]
 mod call;
 mod remote;
 mod store;

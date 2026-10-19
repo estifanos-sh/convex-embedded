@@ -117,10 +117,19 @@ A refused write is never lost, and it is recovered through revisions alone:
 
 `flush` fences local durability only: `client.flush()` resolves once every write the client
 committed before it is synced, in the browser by the store's leader for every tab, and at once on a
-store in memory (`durable: false`), with nothing to sync. `close` is idempotent and terminal; a store's close
-captures its target, the log's end when close is called, and refuses every later commit
-`EMBEDDED_STORE_ENDED`. It fences every commit up to the target, folds the log to the target, never
-past it, and finishes the merges under way, in bounded steps (`lsm::Engine::close`), and rejects rather than drops a failure. A failed
+store in memory (`durable: false`), with nothing to sync. The store's own calls (`flush`, the
+leader's fence, `reset` and `close`) are inputs to the core, each answered by a `Settle` under its
+call; a fence's sync runs in a unit of `Core::exchange` on the core's thread, and the `Settle` of
+the `flush` or `close` it serves is released only after the sync returns. One sync answers every
+`flush` of the inputs a call took, since a sync covers each commit before it. On a Durable Object
+the output gate is the fence: nothing the object sends leaves before the writes ahead of it are
+durable. `close` is idempotent and terminal; it stops issuing work (the replication client is
+stopped and the run in flight finishes), then a store's close captures its target, the log's end
+when the close begins, and refuses every later commit `EMBEDDED_STORE_ENDED`. It fences every
+commit up to the target in its first unit, then folds the log to the target, never past it, and
+finishes the merges under way, one bounded step (`lsm::STEP`) per unit of `Core::exchange`, so a
+close holds the core no longer than a maintenance step; its `Settle` answers once the store has
+closed, and rejects rather than drops a failure. The host frees the core only after that `Settle`. A failed
 durable sync ends the store instance: that call answers `EMBEDDED_COMMIT_INDETERMINATE`, every
 later call answers `EMBEDDED_STORE_ENDED`, and the owner reopens the same path. A panic inside a
 store job ends it the same way, on every host: that call answers `EMBEDDED_INVARIANT` naming the

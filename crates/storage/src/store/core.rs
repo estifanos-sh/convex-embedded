@@ -136,31 +136,43 @@ impl EmbeddedStore {
         Ok(store)
     }
 
-    /// Close the store: every deferred commit is fenced and the shutdown checkpoint runs before
-    /// this returns, and a failure of either is the error. Idempotent and terminal for the handle.
-    /// An instance a failed durable sync ended closes without durable work and answers
-    /// [`StorageError::Ended`] on this and every later close; either way the file lease is released,
-    /// so the same path reopens without waiting for this handle to drop. A close that panics ends
-    /// the instance as a panicking [`Self::job`] does, answering [`StorageError::Invariant`].
+    /// Closes the store to its end: [`Self::close_step`] until it answers closed.
     pub fn close(&self) -> Result<(), StorageError> {
+        while !self.close_step()? {}
+        Ok(())
+    }
+
+    /// One unit of the store's close, answering whether the store has closed. The first unit
+    /// captures the log's end as the close target and fences every commit to it, so a later commit
+    /// is refused; each after it folds and merges one bounded step toward the target, and the unit
+    /// that finishes the engine releases the file lease, so the same path reopens without waiting
+    /// for this handle to drop. Terminal for the handle and idempotent after it: an instance a
+    /// failed durable sync ended closes without durable work and answers
+    /// [`StorageError::Ended`] on this and every later close. A unit that panics ends the instance
+    /// as a panicking [`Self::job`] does, answering [`StorageError::Invariant`].
+    pub fn close_step(&self) -> Result<bool, StorageError> {
         let txn = self.lock();
-        if self.closed.swap(true, Ordering::AcqRel) {
+        if self.closed.load(Ordering::Acquire) {
             return if txn.driver.ended() {
                 Err(StorageError::Ended)
             } else {
-                Ok(())
+                Ok(true)
             };
         }
-        let closed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            txn.driver.close(!self.path_key.starts_with(":memory:"))
+        let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            txn.driver
+                .close_step(!self.path_key.starts_with(":memory:"))
         }))
         .unwrap_or_else(|panic| Err(self.panicked(&*panic)));
-        // Released while the lease still holds the path, so no instance opened after this close
-        // has a commit sequence to lose.
-        self.release();
-        #[cfg(not(target_arch = "wasm32"))]
-        drop(self.owner_lease.lock().take());
-        closed
+        if !matches!(step, Ok(false)) {
+            self.closed.store(true, Ordering::Release);
+            // Released while the lease still holds the path, so no instance opened after this
+            // close has a commit sequence to lose.
+            self.release();
+            #[cfg(not(target_arch = "wasm32"))]
+            drop(self.owner_lease.lock().take());
+        }
+        step
     }
 
     /// Lets go of everything a closed store keeps in memory: no call after close reads it, and a

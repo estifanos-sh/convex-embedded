@@ -415,7 +415,7 @@ export class LocalRunner implements Runner {
   };
 
   flush(): Promise<void> {
-    return this.core.store.wal.fence.write();
+    return this.core.store.flush();
   }
 
   close(): void {

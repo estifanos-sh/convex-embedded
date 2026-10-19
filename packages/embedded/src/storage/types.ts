@@ -402,10 +402,6 @@ export interface MutationSurface {
   };
 }
 
-export interface WalSurface {
-  fence: { write(): Promise<void> };
-}
-
 /**
  * The store's write path held for device mutations' runs: each run adds a holder and deletes it
  * once done, and while any holder stands the replication client's store jobs wait, in order,

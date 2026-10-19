@@ -519,6 +519,15 @@ export const BINDING_DECLARATION = {
       variants: {
         start: { call: "u32", options: "RemoteOptions" },
         stop: { call: "u32" },
+        // The store's own calls. \`flush\` is answered once every commit before it is synced, one
+        // sync for every flush and fence of a drained queue; \`fence\` writes the browser leader's
+        // next fence, past \`floor\`; \`reset\` deletes the active partition's data; \`close\` stops the
+        // client, fences the log, folds toward its end in bounded steps and finishes the merges
+        // under way, and is answered once the store has closed.
+        flush: { call: "u32" },
+        fence: { call: "u32", floor: "str?" },
+        reset: { call: "u32" },
+        close: { call: "u32" },
         pull: { call: "u32", localProgress: "bool" },
         identity: { call: "u32" },
         scope: { call: "u32", scope: "Scope" },
@@ -538,6 +547,7 @@ export const BINDING_DECLARATION = {
       variants: {
         done: {},
         tick: { tick: "Tick" },
+        fenced: { fence: "str" },
         identity: { identity: "RemoteIdentity" },
         failed: { message: "str" },
       },
@@ -572,7 +582,6 @@ export const BINDING_DECLARATION = {
   core: { input: "CoreInput", effect: "CoreEffect" },
   operations: {
     setup: { args: { schema: "Schema" } },
-    clear: {},
     "clock.read": { mode: "sync", returns: "f64" },
     "clock.commitRead": { mode: "sync", returns: "bigint" },
     "identity.read": { returns: "IdentityState" },
@@ -635,7 +644,6 @@ export const BINDING_DECLARATION = {
     "doc.readBatch": { args: { requests: "DocReadRequest[]" }, returns: "DocReadAnswer[]" },
     "doc.step": { mode: "sync", returns: "u32" },
     "doc.baseRead": { args: { table: "str", id: "str" }, returns: "value?" },
-    "wal.fenceWrite": {},
     "run.start": { args: { start: "RunStart" }, returns: "RunStarted" },
     "run.read": {
       mode: "sync",
@@ -696,7 +704,6 @@ export const BINDING_DECLARATION = {
       args: { jobId: "str", nowMs: "i64", local: "bool" },
       returns: "ScheduledJob?",
     },
-    "fence.write": { args: { floor: "str?" }, returns: "str" },
     "core.give": { mode: "core", args: { inputs: "bytes" } },
     "core.next": { mode: "core", returns: "bytes?" },
   },

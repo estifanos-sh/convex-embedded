@@ -11,6 +11,7 @@ mod client;
 mod direct;
 mod outbox;
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::{cell::Cell, marker::PhantomData};
 
@@ -40,6 +41,27 @@ pub struct Core {
     /// A maintenance failure that came beside effects the turn owed, reported by the first turn
     /// that releases none.
     failure: Option<StorageError>,
+    asked: Asked,
+    phase: Phase,
+}
+
+/// The host's calls on the store itself, held until the unit that answers them.
+#[derive(Default)]
+struct Asked {
+    flushes: Vec<u32>,
+    fences: VecDeque<(u32, Option<String>)>,
+    resets: VecDeque<u32>,
+    closes: Vec<u32>,
+}
+
+/// Where the store stands in its life: open, waiting for the client and the run in flight to end
+/// before it closes (`Stopping`), closing one bounded unit at a time, or closed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Open,
+    Stopping,
+    Closing,
+    Closed,
 }
 
 #[expect(
@@ -83,12 +105,17 @@ impl Core {
             client: ClientState::default(),
             outbox: Outbox::default(),
             failure: None,
+            asked: Asked::default(),
+            phase: Phase::Open,
         })
     }
 
     /// The reply the store gives one call of the table, answered now.
     #[must_use]
     pub fn call(&mut self, now: Time, request: &[u8]) -> Message {
+        if matches!(self.phase, Phase::Closing | Phase::Closed) {
+            return Reply::failed(Failure::from(StorageError::Ended)).into();
+        }
         self.store.clock().write(now);
         binding::run(&self.store, request)
     }
@@ -136,7 +163,7 @@ impl Core {
         }
         // A run holds the gate from its start to its finish: nothing the client does lands
         // between its reads, and the call that finishes it is the host's cue to exchange again.
-        let step = if self.store.gate().held() {
+        let step = if self.store.gate().held() || self.phase == Phase::Closed {
             Step::Idle
         } else {
             let closed = match &mut self.client {
@@ -151,7 +178,11 @@ impl Core {
                     self.client = ClientState::Idle(client.retire());
                 }
             }
-            match self.maintain() {
+            self.serve();
+            if self.phase == Phase::Stopping && matches!(self.client, ClientState::Idle(_)) {
+                self.phase = Phase::Closing;
+            }
+            match self.advance() {
                 Ok(step) => step,
                 Err(error) => {
                     self.failure.get_or_insert(error);
@@ -176,15 +207,25 @@ impl Core {
         matches!(&self.client, ClientState::Active(client) if !client.ended())
     }
 
-    /// Closes the store; a client still running ends with it, its effects never performed.
+    /// Frees a core whose host asked no `Close`, or never saw it answered: the client ends with
+    /// it, its effects never performed, and the store closes here to its end, in the units a
+    /// `Close` takes. A core whose `Close` was answered is already closed.
     pub fn close(&mut self, now: Time) -> Result<(), StorageError> {
         self.store.clock().write(now);
         self.client = ClientState::default();
+        if self.phase == Phase::Closed {
+            return Ok(());
+        }
+        self.phase = Phase::Closed;
         self.store.close()
     }
 
     fn take(&mut self, now: Time, input: CoreInput) {
         match input {
+            CoreInput::Start { call, .. } if self.phase != Phase::Open => {
+                self.outbox
+                    .settle(call, failed(&Failure::from(StorageError::Ended)));
+            }
             CoreInput::Start { call, options } => {
                 let answer = match &mut self.client {
                     ClientState::Active(_) => {
@@ -202,11 +243,23 @@ impl Core {
                 self.outbox.settle(call, done(answer));
             }
             CoreInput::Stop { call } => match &mut self.client {
-                ClientState::Active(client) => client.stop(call),
+                ClientState::Active(client) => client.stop(u64::from(call)),
                 ClientState::Idle(_) => {
                     self.outbox.settle(call, CoreAnswer::Done);
                 }
             },
+            CoreInput::Flush { call } => self.asked.flushes.push(call),
+            CoreInput::Fence { call, floor } => self.asked.fences.push_back((call, floor)),
+            CoreInput::Reset { call } => self.asked.resets.push_back(call),
+            CoreInput::Close { call } => {
+                self.asked.closes.push(call);
+                if self.phase == Phase::Open {
+                    self.phase = Phase::Stopping;
+                    if let ClientState::Active(client) = &mut self.client {
+                        client.stop(NOBODY);
+                    }
+                }
+            }
             CoreInput::Pull { call, .. }
             | CoreInput::Identity { call }
             | CoreInput::Scope { call, .. }
@@ -235,8 +288,79 @@ impl Core {
         }
     }
 
-    /// One bounded unit of the store's maintenance: the step its commits owe, else the step an
-    /// idle wake asks for. `Busy` when one ran, so the host comes back for the next.
+    /// Answers the store's own calls the unit holds: the leader fences and resets in order, then
+    /// every flush behind one sync, since a sync covers each commit before it.
+    fn serve(&mut self) {
+        let ended = matches!(self.phase, Phase::Closing | Phase::Closed);
+        while let Some((call, floor)) = self.asked.fences.pop_front() {
+            let answer = if ended {
+                Err(StorageError::Ended)
+            } else {
+                self.stored(&mut |store| store.fence().write(floor.as_deref()))
+            };
+            self.outbox.settle(
+                call,
+                match answer {
+                    Ok(fence) => CoreAnswer::Fenced { fence },
+                    Err(error) => failed(&error.into()),
+                },
+            );
+        }
+        while let Some(call) = self.asked.resets.pop_front() {
+            let answer = if ended {
+                Err(StorageError::Ended)
+            } else {
+                self.stored(&mut |store| store.identity().clear())
+            };
+            self.outbox.settle(call, stored(answer));
+        }
+        if !self.asked.flushes.is_empty() {
+            let answer = match self.phase {
+                Phase::Closing => Ok(()),
+                Phase::Closed => Err(StorageError::Ended),
+                Phase::Open | Phase::Stopping => {
+                    self.stored(&mut |store| store.wal().fence_write())
+                }
+            }
+            .map_err(Failure::from);
+            for call in std::mem::take(&mut self.asked.flushes) {
+                self.outbox.settle(call, done(answer.clone()));
+            }
+        }
+    }
+
+    /// Runs `work` as one store job on the owning thread.
+    fn stored<T>(
+        &self,
+        work: &mut dyn FnMut(&EmbeddedStore) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        let mut answer = Err(StorageError::Ended);
+        self.store.job(&mut |store| answer = work(store))?;
+        answer
+    }
+
+    /// One bounded unit: a step of the store's close while it closes, else of its maintenance,
+    /// the step its commits owe or the step an idle wake asks for. `Busy` while more is owed, so
+    /// the host comes back for the next.
+    fn advance(&mut self) -> Result<Step, StorageError> {
+        match self.phase {
+            Phase::Open | Phase::Stopping => self.maintain(),
+            Phase::Closing => {
+                let closed = self.store.close_step();
+                if closed.as_ref().is_ok_and(|closed| !closed) {
+                    return Ok(Step::Busy);
+                }
+                self.phase = Phase::Closed;
+                let answer = closed.map(|_| ()).map_err(Failure::from);
+                for call in std::mem::take(&mut self.asked.closes) {
+                    self.outbox.settle(call, done(answer.clone()));
+                }
+                Ok(Step::Idle)
+            }
+            Phase::Closed => Ok(Step::Idle),
+        }
+    }
+
     fn maintain(&self) -> Result<Step, StorageError> {
         let mut stepped = Ok(false);
         self.store.job(&mut |store| {
@@ -250,6 +374,13 @@ impl Core {
         })?;
         Ok(if stepped? { Step::Busy } else { Step::Idle })
     }
+}
+
+/// The client's call id for a stop no host asked: its answer settles nothing.
+const NOBODY: u64 = u64::MAX;
+
+fn stored(answer: Result<(), StorageError>) -> CoreAnswer {
+    done(answer.map_err(Failure::from))
 }
 
 fn done(answer: Result<(), Failure>) -> CoreAnswer {

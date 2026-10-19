@@ -50,7 +50,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
     this.migration = binding.migration;
     this.origin = binding.origin;
     this.mutation = binding.mutation;
-    this.wal = binding.wal;
     this.run = binding.run;
     this.blob = binding.blob;
     this.result = binding.result;
@@ -67,7 +66,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
   readonly migration: StoreBinding["migration"];
   readonly origin: StoreBinding["origin"];
   readonly mutation: StoreBinding["mutation"];
-  readonly wal: StoreBinding["wal"];
   readonly run: StoreBinding["run"];
   readonly blob: StoreBinding["blob"];
   readonly result: StoreBinding["result"];
@@ -84,6 +82,10 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
 
   clear(): Promise<void> {
     return this.binding.clear();
+  }
+
+  flush(): Promise<void> {
+    return this.binding.flush();
   }
 
   close(): Promise<void> {

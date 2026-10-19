@@ -3,6 +3,7 @@ import { getTimerTime, getWallTime } from "../lib/time";
 import type { StoreBinding } from "./binding";
 import { CallBinding, type NativeBinding } from "./call";
 import { Loop, type CoreAddon } from "./loop";
+import { Lifecycle } from "./lifecycle";
 import { CoreRemote } from "./remote";
 import { type RowDecoder, ScriptDecoder } from "./decoder";
 import { Shapes } from "./shapes";
@@ -61,7 +62,6 @@ export class NativeStore implements StoreBinding {
   readonly origin: StoreBinding["origin"];
   readonly mutation: StoreBinding["mutation"];
   readonly doc: StoreBinding["doc"];
-  readonly wal: StoreBinding["wal"];
   readonly run: StoreBinding["run"];
   readonly blob: StoreBinding["blob"];
   readonly result: StoreBinding["result"];
@@ -102,6 +102,7 @@ export class NativeStore implements StoreBinding {
     private readonly dialer: Dialer,
     decoder: RowDecoder,
     private readonly client: CoreRemote,
+    private readonly lifecycle: Lifecycle,
     blob?: BlobSurface,
   ) {
     const identity = native.identity();
@@ -111,7 +112,6 @@ export class NativeStore implements StoreBinding {
     const doc = native.doc();
     const shapes = new Shapes(decoder, doc);
     const filter = native.filter();
-    const wal = native.wal();
     const result = native.result();
     const field = native.field();
     const id = native.id();
@@ -198,9 +198,6 @@ export class NativeStore implements StoreBinding {
         },
       },
       base: { read: async (table, id) => decodeDoc(await doc.baseRead(table, id)) },
-    };
-    this.wal = {
-      fence: { write: async () => wal.fenceWrite() },
     };
     const run = native.run();
     this.run = {
@@ -328,7 +325,7 @@ export class NativeStore implements StoreBinding {
       network: async (online) => remote.network(online),
       token: { read: () => this.host.token },
     };
-    this.leader = { fence: native.fence() };
+    this.leader = { fence: { write: (floor) => lifecycle.fence(floor) } };
     this.remoteIngress = {
       frame: (socket, message) => remote.frame(socket, message),
       closed: (socket, reason) => remote.closed(socket, reason),
@@ -365,6 +362,7 @@ export class NativeStore implements StoreBinding {
         dialer,
         new ScriptDecoder(),
         new CoreRemote(loop.client),
+        new Lifecycle(loop.client),
       );
     } catch (error) {
       throw storageError(error);
@@ -382,7 +380,11 @@ export class NativeStore implements StoreBinding {
   }
 
   async clear(): Promise<void> {
-    await this.native.clear();
+    await this.lifecycle.reset();
+  }
+
+  async flush(): Promise<void> {
+    await this.lifecycle.flush();
   }
 
   async close(): Promise<void> {

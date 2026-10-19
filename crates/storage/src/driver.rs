@@ -341,19 +341,45 @@ impl Driver {
         engine(error)
     }
 
-    pub(crate) fn close(&self, durable: bool) -> Result<(), StorageError> {
+    /// One unit of the engine's close: the first captures the target and syncs the log to it, each
+    /// after it is one bounded step of the fold and the merges under way. Answers whether the
+    /// engine has closed.
+    pub(crate) fn close_step(&self, durable: bool) -> Result<bool, StorageError> {
         {
             let mut open = self.open.lock();
             open.txn = None;
             self.names.lock().rollback();
         }
         self.live()?;
-        if durable {
-            self.engine.close()
-        } else {
-            self.engine.discard()
+        if !durable {
+            return self
+                .engine
+                .discard()
+                .map(|()| true)
+                .map_err(|error| self.failed(error));
         }
-        .map_err(|error| self.failed(error))
+        let maintenance = self.engine.maintenance();
+        let phase = maintenance
+            .read()
+            .map_err(|error| self.failed(error))?
+            .phase;
+        match phase {
+            lsm::Phase::Open => maintenance
+                .close()
+                .map(|_| false)
+                .map_err(|error| self.failed(error)),
+            lsm::Phase::Closing { .. } => {
+                maintenance
+                    .step(lsm::STEP)
+                    .map_err(|error| self.failed(error))?;
+                Ok(maintenance
+                    .read()
+                    .map_err(|error| self.failed(error))?
+                    .phase
+                    == lsm::Phase::Closed)
+            }
+            lsm::Phase::Closed => Ok(true),
+        }
     }
 
     pub(crate) fn ended(&self) -> bool {

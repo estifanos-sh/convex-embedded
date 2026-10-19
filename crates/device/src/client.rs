@@ -72,12 +72,12 @@ impl Client {
         self.state == State::Stopped
     }
 
-    pub(crate) fn stop(&mut self, call: u32) {
+    pub(crate) fn stop(&mut self, call: u64) {
         if !self.ended() {
             self.state = State::Stopping;
         }
         self.wait(Input::Call {
-            call: u64::from(call),
+            call,
             command: Command::Close,
         });
     }
@@ -138,7 +138,12 @@ impl Client {
             CoreInput::Notified { op } => Input::Notified { op },
             CoreInput::Network { online } => Input::Network(online),
             CoreInput::Retry => Input::Retry,
-            CoreInput::Start { .. } | CoreInput::Stop { .. } => return,
+            CoreInput::Start { .. }
+            | CoreInput::Stop { .. }
+            | CoreInput::Flush { .. }
+            | CoreInput::Fence { .. }
+            | CoreInput::Reset { .. }
+            | CoreInput::Close { .. } => return,
         };
         self.wait(input);
     }

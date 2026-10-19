@@ -12,7 +12,7 @@ export interface CoreAddon {
   close(monoMs: number, wallMs: number): Promise<void> | void;
 }
 
-type Phase = { kind: "idle" } | { kind: "queued" } | { kind: "closed"; done: Promise<void> };
+type Phase = { kind: "idle" } | { kind: "queued" } | { kind: "closed" };
 
 /** A queued turn continues only after an input, a store call, or a busy maintenance unit. */
 export class Loop implements Transport {
@@ -20,6 +20,7 @@ export class Loop implements Transport {
   private inputs = new Writer();
   private phase: Phase = { kind: "idle" };
   private readonly channel = new MessageChannel();
+  private closing: Promise<void> | undefined;
 
   constructor(
     private readonly addon: CoreAddon,
@@ -49,14 +50,13 @@ export class Loop implements Transport {
     return reply;
   }
 
-  async close(): Promise<void> {
-    if (this.phase.kind === "closed") return this.phase.done;
-    this.client.close(new EmbeddedClosedError("the store was closed"));
-    this.release();
-    this.inputs = new Writer();
-    const done = this.dispose();
-    this.phase = { kind: "closed", done };
-    await done;
+  /**
+   * Asks the core to close, which answers once the store has closed, and then frees it. A core
+   * the client already failed is freed without the ask, and closes here to its end.
+   */
+  close(): Promise<void> {
+    this.closing ??= this.shutdown();
+    return this.closing;
   }
 
   give(input: CoreInput): void {
@@ -91,7 +91,20 @@ export class Loop implements Transport {
     this.channel.port2.close();
   }
 
-  private async dispose(): Promise<void> {
+  private async shutdown(): Promise<void> {
+    let failure: unknown;
+    if (this.client.state.kind === "open") {
+      try {
+        await this.client.ask({ kind: "close" });
+      } catch (error) {
+        failure = error;
+      }
+    }
+    this.client.close(new EmbeddedClosedError("the store was closed"));
+    this.phase = { kind: "closed" };
+    this.release();
+    this.inputs = new Writer();
     await this.addon.close(getTimerTime(), getWallTime());
+    if (failure !== undefined) throw failure;
   }
 }
