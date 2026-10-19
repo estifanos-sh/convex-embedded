@@ -37,6 +37,9 @@ pub struct Core {
     store: Arc<EmbeddedStore>,
     client: ClientState,
     outbox: Outbox,
+    /// A maintenance failure that came beside effects the turn owed, reported by the first turn
+    /// that releases none.
+    failure: Option<StorageError>,
 }
 
 #[expect(
@@ -79,6 +82,7 @@ impl Core {
             entropy,
             client: ClientState::default(),
             outbox: Outbox::default(),
+            failure: None,
         })
     }
 
@@ -132,7 +136,6 @@ impl Core {
         }
         // A run holds the gate from its start to its finish: nothing the client does lands
         // between its reads, and the call that finishes it is the host's cue to exchange again.
-        let mut failure = None;
         let step = if self.store.gate().held() {
             Step::Idle
         } else {
@@ -151,16 +154,16 @@ impl Core {
             match self.maintain() {
                 Ok(step) => step,
                 Err(error) => {
-                    failure = Some(error);
+                    self.failure.get_or_insert(error);
                     Step::Busy
                 }
             }
         };
         let effects = self.outbox.release();
-        // A step that failed beside answers the turn already owes is reported once those are out;
-        // the host's next exchange reaches the step again.
-        if let (Some(error), true) = (failure, effects.is_empty()) {
-            return Reply::failed(error.into());
+        if effects.is_empty() {
+            if let Some(error) = self.failure.take() {
+                return Reply::failed(error.into());
+            }
         }
         let mut out = Reply::ok(1 + effects.len());
         out.bool(step == Step::Busy);
