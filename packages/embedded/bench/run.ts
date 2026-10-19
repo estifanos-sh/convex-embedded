@@ -103,6 +103,7 @@ const CHECKS = [
   "unread",
   "reclaim",
   "held",
+  "watch",
   "collect",
   "large",
   "typists-2",

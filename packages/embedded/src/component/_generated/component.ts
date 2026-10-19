@@ -198,6 +198,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     rows: {
+      acknowledge: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          epoch: number;
+          identity?: string;
+          members: Array<{ hash?: string; rowId: string; table: string }>;
+          pageId: string;
+          replicaId: string;
+        },
+        null,
+        Name
+      >;
       changed: FunctionReference<
         "mutation",
         "internal",

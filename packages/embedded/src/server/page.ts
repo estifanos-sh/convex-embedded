@@ -96,6 +96,12 @@ const registrationValidator = v.object({
   ),
 });
 
+const ackMemberValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  hash: v.optional(v.string()),
+});
+
 const pageRequestValidator = v.union(
   openValidator,
   rerunValidator,
@@ -105,6 +111,16 @@ const pageRequestValidator = v.union(
    */
   v.object({ kind: v.literal("hold"), ...scope, registration: registrationValidator }),
   v.object({ kind: v.literal("close"), ...scope, pageId: v.string() }),
+  /**
+   * The rows a watching replica's store holds of a watched page after an answer: each page member
+   * with the hash of the body the answer carried, or none when the replica held the row already.
+   */
+  v.object({
+    kind: v.literal("ack"),
+    ...scope,
+    pageId: v.string(),
+    members: v.array(ackMemberValidator),
+  }),
   /** Releases every page of the replica named, as a cleared store's leftover. */
   v.object({ kind: v.literal("remove"), ...scope }),
 );
@@ -290,6 +306,14 @@ export class Page {
       if (request.kind === "close") {
         await ctx.runMutation(rows.close, { ...scope, pageId: request.pageId });
         return { pages: [{ pageId: request.pageId, closed: true }] };
+      }
+      if (request.kind === "ack") {
+        await ctx.runMutation(rows.acknowledge, {
+          ...scope,
+          pageId: request.pageId,
+          members: request.members,
+        });
+        return { pages: [] };
       }
       if (request.kind === "hold")
         return { held: await this.hold(ctx, scope, request.registration) };

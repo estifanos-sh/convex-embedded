@@ -260,9 +260,26 @@ export const embeddedManifest = {
       visibility: "public",
     },
   },
+  watch: {
+    bump: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    seed: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    window: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+  },
 } as const;
 
-export const moduleGraphHash = "aff6f4339c75a4b02b81bb7a57541fbc771da11181a0a4a39e11165c64c97d55";
+export const moduleGraphHash = "396a47aba48ddf03f162f8129d0a208cf4cc18e7d79df761af47ea41ce053295";
 
 export const modules = {
   attachments: () => import("./attachments.js"),
@@ -272,6 +289,7 @@ export const modules = {
   notes: () => import("./notes.js"),
   parts: () => import("./parts.js"),
   titles: () => import("./titles.js"),
+  watch: () => import("./watch.js"),
 };
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler

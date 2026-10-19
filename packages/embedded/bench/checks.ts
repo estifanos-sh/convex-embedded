@@ -14,6 +14,7 @@ import { Replica, type ReplicaPort } from "./linear/replica";
 import { CollectCheck } from "./collect";
 import { FilesCheck } from "./files";
 import { HeldCheck } from "./held";
+import { WatchCheck } from "./watch";
 import { LargeCheck } from "./large";
 import { linearSizes } from "./linear/sizes";
 import { PartsCheck } from "./parts";
@@ -197,6 +198,7 @@ const SPECS: Record<string, Spec> = {
   unread: { devices: 1, notes: 0, into: one },
   reclaim: { devices: 1, notes: 0, into: one },
   held: { devices: 1, notes: 0, into: one },
+  watch: { devices: 1, notes: 0, into: one },
   collect: { devices: 1, notes: 0, into: one },
   large: { devices: 1, notes: 0, into: one },
 };
@@ -367,6 +369,8 @@ if (workload === "search") {
   await new UnreadCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reclaim") {
   await new ReclaimCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "watch") {
+  await new WatchCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "held") {
   await new HeldCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "large") {

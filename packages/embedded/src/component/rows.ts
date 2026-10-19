@@ -85,6 +85,21 @@ export const redeem = mutation({
   },
 });
 
+export const acknowledge = mutation({
+  args: {
+    ...scopeValidator,
+    pageId: v.id("pages"),
+    members: v.array(
+      v.object({ table: v.string(), rowId: v.string(), hash: v.optional(v.string()) }),
+    ),
+  },
+  returns: v.null(),
+  handler: async (ctx, { pageId, members, ...scope }) => {
+    await new Pages(ctx).acknowledge(scope, pageId, members);
+    return null;
+  },
+});
+
 export const close = mutation({
   args: { ...scopeValidator, pageId: v.id("pages") },
   returns: v.boolean(),

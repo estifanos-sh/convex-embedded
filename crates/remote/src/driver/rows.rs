@@ -14,7 +14,9 @@ use super::{
     RemoteSubscription,
 };
 use crate::{
-    page::{Answered, Inbox, PageAnswer, PageRead, PageRequest, Watch, Watched, PAGE_BATCH},
+    page::{
+        AckMember, Answered, Inbox, PageAnswer, PageRead, PageRequest, Watch, Watched, PAGE_BATCH,
+    },
     protocol, pull,
     push::ReplicaId,
     sync::{FunctionResult, QueryId, SubscriberId, Timestamp, Value},
@@ -261,6 +263,11 @@ enum Then {
     Rerun {
         batch: Vec<String>,
     },
+    /// A watch answer's rows are acknowledged: the page's watch is taken up again once the
+    /// results reach the acknowledgement's commit.
+    Ack {
+        page_id: String,
+    },
 }
 
 /// Where the lane's pass stands; each stage holds what it has yet to do.
@@ -464,6 +471,13 @@ pub(crate) struct RowsLane {
     /// turn has yet to record as taken.
     untaken: BTreeSet<String>,
     seen: u64,
+    /// The rows of each watch answer whose write is staged, by page and the write's generation:
+    /// acknowledged to the deployment only once the store holds them.
+    staged: BTreeMap<(String, u64), Vec<AckMember>>,
+    /// The rows the store holds of each watched page that the deployment has not been told. The
+    /// page's watch is not taken up while it stands here: an answer made before the deployment
+    /// learns of them would leave out a row that changed back.
+    acks: BTreeMap<String, Vec<AckMember>>,
     /// Pages to release on the deployment: listed by the inbox but unknown here, dropped because
     /// the store could not hold what they answered, or whose entry left the scope.
     closing: BTreeSet<String>,
@@ -555,6 +569,7 @@ impl RowsLane {
 
     /// Drops a held page; an entry in the scope left with no page opens one again.
     fn forget(&mut self, page_id: &str) -> bool {
+        self.untold(page_id);
         self.landed.remove(page_id);
         self.fences.remove(page_id);
         self.retried(&Due::Page(page_id.to_owned()));
@@ -1012,6 +1027,7 @@ impl RowsLane {
         let Some(page_id) = Self::page_id(key) else {
             return;
         };
+        self.told(page_id, generation);
         let Some(page) = self.pages.get_mut(page_id) else {
             return;
         };
@@ -1051,6 +1067,7 @@ impl RowsLane {
         let Some(page_id) = Self::page_id(key) else {
             return;
         };
+        self.untold(page_id);
         if self.pages.contains_key(page_id) {
             self.backlog.push_back(page_id.to_owned());
         }
@@ -1085,6 +1102,7 @@ impl RowsLane {
         let current = fence.is_none_or(|fence| session.base.version().ts >= fence);
         let results = session.base.latest_results();
         !self.backlog.is_empty()
+            || !self.acks.is_empty()
             || results
                 .stamp(subscriber_id)
                 .is_some_and(|latest| current && Some(latest) != *observed)
@@ -1115,6 +1133,8 @@ impl RowsLane {
         self.watching.clear();
         self.unheld.clear();
         self.untaken.clear();
+        self.staged.clear();
+        self.acks.clear();
         self.unwatched = self.pages.keys().cloned().collect();
         self.backlog.clear();
         self.fences.clear();
@@ -1535,9 +1555,21 @@ impl RowsLane {
         }
         let (watched, results) = self.watch_answers(session)?;
         if !watched.is_empty() {
+            let taken = Self::taken(&watched);
             tick.merge(self.apply(session, pulls, watched)?);
+            self.stage_acks(taken);
             self.took(session, results);
             return Ok(None);
+        }
+        while let Some((page_id, members)) = self.acks.pop_first() {
+            if self.pages.contains_key(&page_id) {
+                let request = PageRequest::Ack {
+                    page_id: page_id.clone(),
+                    members,
+                };
+                self.request(session, &request, Then::Ack { page_id })?;
+                return Ok(None);
+            }
         }
         if self.backlog.is_empty() {
             let InboxState::Open {
@@ -1703,9 +1735,12 @@ impl RowsLane {
                     }
                 }
                 let snapshot = if read.is_none() { at } else { snapshot };
-                if let InboxState::Open {
-                    observed, fence, ..
-                } = &mut self.inbox
+                if let (
+                    false,
+                    InboxState::Open {
+                        observed, fence, ..
+                    },
+                ) = (matches!(then, Then::Ack { .. }), &mut self.inbox)
                 {
                     *fence = session.base.max_observed_timestamp();
                     *observed = None;
@@ -1773,6 +1808,11 @@ impl RowsLane {
                 self.apply(session, pulls, owned)
             }
             Then::Rerun { batch } => self.rerun(session, pulls, &batch, answers),
+            Then::Ack { page_id } => {
+                self.fences
+                    .insert(page_id, session.base.max_observed_timestamp());
+                Ok(RemoteTick::default())
+            }
         }
     }
 
@@ -2056,6 +2096,10 @@ impl RowsLane {
         let Some(watch) = self.watches.get_mut(page_id) else {
             return Ok(false);
         };
+        let owed = (page_id.to_owned(), 0)..=(page_id.to_owned(), u64::MAX);
+        if self.acks.contains_key(page_id) || self.staged.range(owed).next().is_some() {
+            return Ok(true);
+        }
         if let Some(fence) = self.fences.get(page_id) {
             if fence.is_some_and(|fence| session.base.version().ts < fence) {
                 return Ok(true);
@@ -2097,6 +2141,99 @@ impl RowsLane {
         watch.taken = Some(latest);
         settled.push(watch.subscriber_id);
         Ok(false)
+    }
+
+    /// The rows each watch answer in `watched` brought the store, as the deployment is told of
+    /// them: every member of the page, with the hash of the body the answer carried. An answer
+    /// that changed nothing the deployment holds is not told.
+    fn taken(watched: &[(PageAnswer, HeldPage)]) -> Vec<(String, Vec<AckMember>)> {
+        watched
+            .iter()
+            .filter_map(|(answer, _)| {
+                let PageAnswer::Rows {
+                    page_id,
+                    page,
+                    removed,
+                } = answer
+                else {
+                    return None;
+                };
+                if page.changes.is_empty() && *removed == 0 {
+                    return None;
+                }
+                let hashes: BTreeMap<(&str, &str), &str> = page
+                    .changes
+                    .iter()
+                    .map(|change| {
+                        (
+                            (change.row.table.as_str(), change.row.id.as_str()),
+                            change.plain_hash.as_str(),
+                        )
+                    })
+                    .collect();
+                let members = page
+                    .members
+                    .iter()
+                    .map(|member| AckMember {
+                        table: member.table.clone(),
+                        row_id: member.id.clone(),
+                        hash: hashes
+                            .get(&(member.table.as_str(), member.id.as_str()))
+                            .map(|hash| (*hash).to_owned()),
+                    })
+                    .collect();
+                Some((page_id.clone(), members))
+            })
+            .collect()
+    }
+
+    /// Files each page's rows under the write `apply` staged for it, which sends them once it
+    /// lands.
+    fn stage_acks(&mut self, taken: Vec<(String, Vec<AckMember>)>) {
+        for (page_id, members) in taken {
+            let generation = self
+                .pages
+                .get(&page_id)
+                .and_then(|page| page.fresh.as_ref())
+                .and_then(|fresh| fresh.generation);
+            if let Some(generation) = generation {
+                self.staged.insert((page_id, generation), members);
+            }
+        }
+    }
+
+    /// The write staged as `generation` for `page_id` landed: its rows are owed to the
+    /// deployment, after those of an earlier write it has not been told of yet.
+    fn told(&mut self, page_id: &str, generation: u64) {
+        let Some(members) = self.staged.remove(&(page_id.to_owned(), generation)) else {
+            return;
+        };
+        let earlier: BTreeMap<(String, String), String> = self
+            .acks
+            .remove(page_id)
+            .into_iter()
+            .flatten()
+            .filter_map(|member| Some(((member.table, member.row_id), member.hash?)))
+            .collect();
+        let members = members
+            .into_iter()
+            .map(|mut member| {
+                if member.hash.is_none() {
+                    member.hash = earlier
+                        .get(&(member.table.clone(), member.row_id.clone()))
+                        .cloned();
+                }
+                member
+            })
+            .collect();
+        self.acks.insert(page_id.to_owned(), members);
+    }
+
+    /// Lets go of the rows owed to the deployment for `page_id`: the page was read whole again or
+    /// is gone.
+    fn untold(&mut self, page_id: &str) {
+        self.acks.remove(page_id);
+        self.staged.retain(|(staged, _), _| staged != page_id);
     }
 
     /// Records each watch result as taken up, by its page, and lets go of the value: the store

@@ -73,6 +73,11 @@ export default defineEmbeddedSchema({
   // counts a backspace a returning device's record replays on the deployment's text as removing
   // what it removed there, which its device may never have seen.
   removals: replicatedTable({ run: v.string(), removed: v.string() }).index("by_run", ["run"]),
+  // The `watch` check's rows (`bench/watch.ts`): one page of plain rows, each changed once.
+  watch: replicatedTable({ run: v.string(), n: v.number(), body: v.string() }).index("by_run", [
+    "run",
+    "n",
+  ]),
   // The `parts` check's list, whose value grows past a Convex document's bytes.
   parts: replicatedTable({
     run: v.string(),

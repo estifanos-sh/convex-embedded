@@ -108,6 +108,12 @@ pub enum PageRequest {
     Watch {
         page_id: String,
     },
+    /// The rows a watching replica took up from one page's answer, which the deployment answers
+    /// later reads of the page against.
+    Ack {
+        page_id: String,
+        members: Vec<AckMember>,
+    },
     /// Holds what a watching replica's read answered, under the registration it named.
     Hold {
         registration: Value,
@@ -116,6 +122,14 @@ pub enum PageRequest {
     Remove {
         replica_id: String,
     },
+}
+
+/// A row of a page the replica took up: its hash when the answer carried its body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AckMember {
+    pub table: String,
+    pub row_id: String,
+    pub hash: Option<String>,
 }
 
 impl PageRequest {
@@ -186,6 +200,25 @@ impl PageRequest {
                 } else {
                     "watch"
                 }
+            }
+            Self::Ack { page_id, members } => {
+                let members = members
+                    .iter()
+                    .map(|member| {
+                        let row = Object::default()
+                            .text("table", &member.table)
+                            .text("rowId", &member.row_id);
+                        match &member.hash {
+                            Some(hash) => row.text("hash", hash),
+                            None => row,
+                        }
+                        .finish()
+                    })
+                    .collect();
+                request = request
+                    .text("pageId", page_id)
+                    .value("members", Value::Array(members));
+                "ack"
             }
             Self::Hold { registration } => {
                 request = request.value("registration", registration.clone());
@@ -323,7 +356,12 @@ impl Watch {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PageAnswer {
     /// Its rows: every member named, full documents only for the rows whose hash changed.
-    Rows { page_id: String, page: PullPage },
+    Rows {
+        page_id: String,
+        page: PullPage,
+        /// How many rows the page held that this answer no longer returns.
+        removed: usize,
+    },
     /// A split's remainder, held dirty with nothing registered yet; the inbox lists it.
     Pending { page_id: String },
     /// The replica no longer holds the page.
@@ -390,7 +428,10 @@ impl PageAnswer {
             fields.only(&["closed"])?;
             return Ok(Self::Closed { page_id });
         }
-        fields.present("removed");
+        let removed = match fields.present("removed") {
+            Some(Value::Array(removed)) => removed.len(),
+            _ => 0,
+        };
         if let Some(refused) = fields.optional("refused") {
             let Value::String(refused) = refused else {
                 return Err(RemoteError::protocol("embedded:page refusal must be text"));
@@ -415,6 +456,10 @@ impl PageAnswer {
         }
         fields.present("continueCursor");
         let page = PullPage::fields(fields)?;
-        Ok(Self::Rows { page_id, page })
+        Ok(Self::Rows {
+            page_id,
+            page,
+            removed,
+        })
     }
 }
