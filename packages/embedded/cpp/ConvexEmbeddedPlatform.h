@@ -33,6 +33,14 @@ struct Upload {
   std::string body;
 };
 
+struct Fetched {
+  int status = 0;
+  std::string statusText;
+  Headers headers;
+  std::string body;
+  std::string url;
+};
+
 struct Memory {
   std::string measure;
   double current = 0;
@@ -41,8 +49,9 @@ struct Memory {
 
 /**
  * What the platform performs for the module: the replication client's socket (URLSession's
- * WebSocket task, OkHttp's WebSocket), file transfers, files in the store's cache directory and
- * React Native's blob module. It reaches the library's store by its handle (`cem_frame`,
+ * WebSocket task, OkHttp's WebSocket), file transfers and an action's fetch, which the store's
+ * performer starts on the store's thread, and files in the store's cache directory and React
+ * Native's blob module. It reaches the library's store by its handle (`cem_frame`,
  * `cem_transfer_chunk`, ...) and answers from whichever thread finished, so no byte of a frame or
  * a file passes through JavaScript. Every `Done` and `Answer` is called exactly once.
  */
@@ -83,6 +92,10 @@ class Platform {
   virtual void download(uint64_t handle, const std::string &url, uint32_t op, uint32_t chunk,
                         Answer<int> done) = 0;
   virtual void abortDownloads(uint64_t handle) = 0;
+  /// An action's fetch, redirects not followed: the action's `fetch` follows them itself, as
+  /// Convex's runtime does.
+  virtual void fetch(const std::string &method, const std::string &url, const Headers &headers,
+                     std::optional<std::string> body, Answer<Fetched> done) = 0;
 
   virtual Memory memory() = 0;
   virtual void hold(bool closed) = 0;

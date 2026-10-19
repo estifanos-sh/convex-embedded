@@ -2067,13 +2067,6 @@ function requestTransferAppend(out: Writer, op: number, piece: Uint8Array): void
   out.u32(op);
   out.count(piece.length);
 }
-function requestCoreGive(out: Writer, inputs: Uint8Array): void {
-  out.u32(23);
-  out.count(inputs.length);
-}
-function requestCoreNext(out: Writer): void {
-  out.u32(24);
-}
 
 /** The answer a reply carries, read by `read`, or the failure it reports thrown. */
 export function reply<T>(bytes: Uint8Array, read: (input: Reader) => T): T {
@@ -2266,27 +2259,6 @@ class TransferCalls implements NativeTransfer {
   }
 }
 
-export interface NativeCore {
-  give(inputs: Uint8Array): Promise<void>;
-  next(): Promise<Uint8Array | null>;
-}
-
-class CoreCalls implements NativeCore {
-  constructor(private readonly transport: Transport) {}
-  async give(inputs: Uint8Array): Promise<void> {
-    const out = new Writer();
-    requestCoreGive(out, inputs);
-    return reply(await this.transport.call(out.finish(), inputs), () => undefined);
-  }
-  async next(): Promise<Uint8Array | null> {
-    const out = new Writer();
-    requestCoreNext(out);
-    return reply(await this.transport.call(out.finish()), (input) =>
-      input.bool() ? input.bytes() : null,
-    );
-  }
-}
-
 /** The receiver table an artifact answers: one receiver per port noun. */
 export interface NativeBinding {
   setup(schema: Schema): Promise<void>;
@@ -2298,7 +2270,6 @@ export interface NativeBinding {
   mutation(): NativeMutation;
   id(): NativeId;
   transfer(): NativeTransfer;
-  core(): NativeCore;
 }
 
 /** The receiver table over any transport: each call encoded, sent, answered. */
@@ -2336,8 +2307,5 @@ export class CallBinding implements NativeBinding {
   }
   transfer(): NativeTransfer {
     return new TransferCalls(this.transport);
-  }
-  core(): NativeCore {
-    return new CoreCalls(this.transport);
   }
 }

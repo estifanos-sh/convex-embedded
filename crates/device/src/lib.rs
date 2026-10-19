@@ -24,7 +24,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::{cell::Cell, marker::PhantomData};
 
-use binding::{CoreAnswer, CoreCall, CoreInput, Failure, Message, Mode, Reader, Refusal, Reply};
+use binding::{CoreAnswer, CoreCall, CoreInput, Failure, Message, Mode, Reader, Reply};
 use remote::{Cause, Operations, Wake};
 use std::collections::BTreeMap;
 use storage::{EmbeddedStore, StorageError};
@@ -231,9 +231,6 @@ impl Core {
             }
             Ok(CoreCall::TransferAppend { op, piece }) => {
                 Reply::done(self.append(now, op, &piece).map_err(Failure::from)).into()
-            }
-            Ok(CoreCall::CoreGive { .. } | CoreCall::CoreNext) => {
-                Reply::refused(Refusal::operation()).into()
             }
             Err(refusal) => Reply::refused(refusal).into(),
         }

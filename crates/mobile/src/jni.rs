@@ -8,20 +8,20 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use jni::{
     errors::JniError,
     jni_sig, jni_str,
-    objects::{JByteBuffer, JClass, JObject, JString, JValue},
+    objects::{JByteArray, JByteBuffer, JClass, JObject, JString, JValue},
     refs::Reference as _,
     strings::JNIString,
-    sys::{jboolean, jint, jlong, jobject, jstring},
+    sys::{jboolean, jbyte, jint, jlong, jobject, jstring},
     Env, EnvUnowned, Outcome,
 };
 
-use binding::{Failure, Reply};
+use binding::{CoreInput, Failure, Reply};
 
 use host::{Answer, Once, Performer, Settled, Turn};
 
 use crate::{
-    close_handle_with, delete_path_with, frame, give_encoded, open_path_with, post_bytes,
-    transfer_append, transfer_chunk, BridgeError,
+    close_handle_with, delete_path_with, export_file, frame, give, give_encoded, open_path_with,
+    post_bytes, transfer_append, transfer_chunk, BridgeError,
 };
 
 #[unsafe(no_mangle)]
@@ -183,7 +183,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_open<'local>(
                     path,
                     selector_key,
                     default_identity_key,
-                    Some(Box::new(performer)),
+                    Box::new(performer),
                     settle,
                 );
             }
@@ -301,6 +301,146 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_frame<'local>(
         })?;
         frame(store(handle), socket, message).map_err(|error| error.marker())
     })
+}
+
+/// Hands the replication client the device's reachability. A store already closed ignores it, as
+/// the platform's network callback may outlive it by one call.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_mobile_Native_network<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    online: jboolean,
+) {
+    bridge(&mut env, "network", &mut |_| {
+        give(store(handle), CoreInput::Network { online }).ok();
+        Ok(())
+    });
+}
+
+/// Writes the `size` bytes the transfer `op` reads to `path`; whether the store held them all.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_mobile_Native_exportFile<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    op: jint,
+    size: jlong,
+    path: JString<'local>,
+) -> jboolean {
+    bridge(&mut env, "file export", &mut |env| {
+        let op = transfer_op(op).map_err(|error| error.marker())?;
+        let size = u64::try_from(size)
+            .map_err(|_| BridgeError::Protocol(format!("{size} is no size")).marker())?;
+        let path = java_string(env, &path, "path")
+            .and_then(|path| {
+                path.ok_or_else(|| BridgeError::Protocol("path must not be null".to_owned()))
+            })
+            .map_err(|error| error.marker())?;
+        export_file(store(handle), op, size, &path).map_err(|error| error.marker())
+    })
+}
+
+/// Appends the `size` bytes at `offset` of `data`, the array React Native's blob module holds a
+/// Blob's bytes in, to the stage the transfer `op` fills, in pieces of `chunk` bytes.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileImport<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    op: jint,
+    data: JByteArray<'local>,
+    offset: jint,
+    size: jint,
+    chunk: jint,
+) {
+    bridge(&mut env, "file import", &mut |env| {
+        let op = transfer_op(op).map_err(|error| error.marker())?;
+        let range = |value: jint| usize::try_from(value).ok();
+        let held = data
+            .len(env)
+            .map_err(|error| host_error(error.to_string()).marker())?;
+        let (Some(offset), Some(size), Some(chunk)) = (range(offset), range(size), range(chunk))
+        else {
+            return Err(
+                BridgeError::Protocol("the Blob's range is out of range".to_owned()).marker(),
+            );
+        };
+        if chunk == 0 || offset.checked_add(size).is_none_or(|end| end > held) {
+            return Err(
+                BridgeError::Protocol("the Blob's range is out of range".to_owned()).marker(),
+            );
+        }
+        let mut piece: Vec<jbyte> = vec![0; chunk.min(size)];
+        let mut at = 0;
+        while at < size {
+            let length = chunk.min(size - at);
+            let start = jint::try_from(offset + at).map_err(|_| {
+                BridgeError::Protocol("the Blob is out of range".to_owned()).marker()
+            })?;
+            data.get_region(env, start, &mut piece[..length])
+                .map_err(|error| host_error(error.to_string()).marker())?;
+            transfer_append(store(handle), op, unsigned(&piece[..length]))
+                .map_err(|error| error.marker())?;
+            at += length;
+        }
+        Ok(())
+    });
+}
+
+/// Reads the `size` bytes the transfer `op` reads into `target`, which holds exactly that many, a
+/// chunk at a time; whether they were all there, a file deleted between two chunks reading as
+/// absent.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileFill<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    op: jint,
+    size: jlong,
+    target: JByteArray<'local>,
+) -> jboolean {
+    bridge(&mut env, "file fill", &mut |env| {
+        let op = transfer_op(op).map_err(|error| error.marker())?;
+        let held = target
+            .len(env)
+            .map_err(|error| host_error(error.to_string()).marker())?;
+        if usize::try_from(size).ok() != Some(held) {
+            return Err(
+                BridgeError::Protocol("the array cannot hold the file's bytes".to_owned()).marker(),
+            );
+        }
+        let mut out = Vec::new();
+        let mut at = 0;
+        let mut index = 0;
+        while transfer_chunk(store(handle), op, index, &mut out).map_err(|error| error.marker())? {
+            let chunk = &out[storage::CHUNK_ROOM..];
+            if chunk.len() > held - at {
+                return Err(
+                    BridgeError::Protocol("the file is longer than its array".to_owned()).marker(),
+                );
+            }
+            let start = jint::try_from(at).map_err(|_| {
+                BridgeError::Protocol("the file is out of range".to_owned()).marker()
+            })?;
+            target
+                .set_region(env, start, signed(chunk))
+                .map_err(|error| host_error(error.to_string()).marker())?;
+            at += chunk.len();
+            index += 1;
+        }
+        Ok(at == held)
+    })
+}
+
+const fn unsigned(bytes: &[jbyte]) -> &[u8] {
+    // SAFETY: `i8` and `u8` have one size and alignment, and every bit pattern is valid in both.
+    unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len()) }
+}
+
+const fn signed(bytes: &[u8]) -> &[jbyte] {
+    // SAFETY: as `unsigned`.
+    unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len()) }
 }
 
 /// `bytes` in a direct `ByteBuffer` the JVM owns: the reply's one copy on its way out.

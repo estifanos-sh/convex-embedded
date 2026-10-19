@@ -9,10 +9,8 @@ import type { Spec } from "../../specs/NativeConvexEmbedded";
 import { MobileBlobs } from "./blobs";
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
 import { JsiDecoder } from "./decoder";
-import { NativeDialer } from "./dialer";
 import { StoreHandle } from "./handle";
 import { MobileBinding } from "./store";
-import { MobileTransfer } from "./transfer";
 
 const CONTRACTS = [
   ["bridgeContractId", CURRENT_MOBILE_BRIDGE_CONTRACT_ID, "bridge"],
@@ -80,16 +78,17 @@ export class MobileRuntime {
   async store(path: string): Promise<NativeStore> {
     try {
       const host = new Host();
-      const native = new StoreHandle(
+      const native = await StoreHandle.open(
         this.native,
-        await this.native.open(path, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY),
+        host,
+        path,
+        EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
       );
       const binding = new MobileBinding(native, host);
       return new NativeStore(
         binding,
         host,
-        new MobileTransfer(native),
-        new NativeDialer(native),
+        undefined,
         this.rows,
         binding.client,
         binding.lifecycle,

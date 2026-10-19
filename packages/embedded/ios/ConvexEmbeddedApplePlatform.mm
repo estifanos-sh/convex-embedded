@@ -152,6 +152,37 @@ class ApplePlatform final : public Platform {
 
   void abortDownloads(uint64_t handle) override { [swift_ abortDownloads:handle]; }
 
+  void fetch(const std::string &method, const std::string &url, const Headers &headers,
+             std::optional<std::string> body, Answer<Fetched> done) override {
+    NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:headers.size()];
+    NSMutableArray<NSString *> *values = [NSMutableArray arrayWithCapacity:headers.size()];
+    for (const auto &[name, value] : headers) {
+      [names addObject:ns(name)];
+      [values addObject:ns(value)];
+    }
+    NSData *payload = body ? [NSData dataWithBytes:body->data() length:body->size()] : nil;
+    [swift_ fetch:ns(method)
+              url:ns(url)
+            names:names
+           values:values
+             body:payload
+             done:^(NSString *error, NSInteger status, NSArray<NSString *> *keys,
+                    NSArray<NSString *> *entries, NSData *data, NSString *answered) {
+               Fetched fetched;
+               if (error == nil) {
+                 fetched.status = static_cast<int>(status);
+                 for (NSUInteger at = 0; at < keys.count && at < entries.count; at++) {
+                   fetched.headers.emplace_back(text(keys[at]), text(entries[at]));
+                 }
+                 if (data.length > 0) {
+                   fetched.body.assign(static_cast<const char *>(data.bytes), data.length);
+                 }
+                 fetched.url = text(answered);
+               }
+               done(text(error), std::move(fetched));
+             }];
+  }
+
   Memory memory() override {
     NSArray<NSNumber *> *read = [swift_ memory];
     if (read.count != 2) throw std::runtime_error("task_info(TASK_VM_INFO) failed");

@@ -6,6 +6,7 @@ import android.webkit.MimeTypeMap
 import com.facebook.react.bridge.ReactContext
 import com.facebook.react.modules.blob.BlobModule
 import com.facebook.react.modules.network.OkHttpClientProvider
+import dev.convex.embedded.mobile.Native as Library
 import java.io.File
 import java.net.URI
 import java.nio.ByteBuffer
@@ -19,6 +20,7 @@ import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Request
 import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -29,10 +31,11 @@ private fun ByteArray.text() = String(this, Charsets.UTF_8)
 private fun String.utf8() = toByteArray(Charsets.UTF_8)
 
 /**
- * What the platform performs for the C++ TurboModule (`cpp/ConvexEmbeddedPlatform.h`): sockets and
- * transfers on React Native's own OkHttp client, files in the cache directory and React Native's
- * blob module, over the store the library opened under each handle. Each operation that answers
- * ends once through `Native.settle` with its `token`, from whichever thread finished.
+ * What the platform performs for the C++ TurboModule (`cpp/ConvexEmbeddedPlatform.h`): sockets,
+ * transfers and an action's fetch on React Native's own OkHttp client, files in the cache
+ * directory and React Native's blob module, over the store the library opened under each handle.
+ * Each operation that answers ends once through `Native.settle` (a fetch through `Native.fetched`)
+ * with its `token`, from whichever thread finished.
  */
 class ConvexEmbeddedPlatform(private val context: ReactContext) {
   private val stores = ConcurrentHashMap<Long, Store>()
@@ -147,7 +150,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     } catch (_: OutOfMemoryError) {
       return@perform refuse(token, heapRefusal(size))
     }
-    if (!Native.fileFill(store.handle, op, size, data)) {
+    if (!Library.fileFill(store.handle, op, size, data)) {
       Native.settle(token, true, null, 0.0)
     } else {
       Native.settle(token, true, blobs().store(data).utf8(), data.size.toDouble())
@@ -172,6 +175,50 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
 
   fun abortDownloads(handle: Long) {
     stores[handle]?.abortDownloads()
+  }
+
+  /**
+   * An action's fetch on React Native's client with redirects not followed: the action's `fetch`
+   * follows them itself, as Convex's runtime does.
+   */
+  fun fetch(
+    method: ByteArray,
+    url: ByteArray,
+    names: Array<ByteArray>,
+    values: Array<ByteArray>,
+    body: ByteArray?,
+    token: Long,
+  ) {
+    background.execute {
+      try {
+        val request = Request.Builder().url(url.text())
+        for (index in names.indices) request.addHeader(names[index].text(), values[index].text())
+        val verb = method.text()
+        // OkHttp refuses a POST with no body where fetch sends an empty one.
+        val payload = body ?: if (verb == "GET" || verb == "HEAD") null else ByteArray(0)
+        request.method(verb, payload?.toRequestBody())
+        val client = OkHttpClientProvider.getOkHttpClient().newBuilder()
+          .followRedirects(false)
+          .followSslRedirects(false)
+          .build()
+        client.newCall(request.build()).execute().use { response ->
+          val headers = response.headers
+          Native.fetched(
+            token,
+            null,
+            response.code,
+            response.message.utf8(),
+            Array(headers.size) { headers.name(it).utf8() },
+            Array(headers.size) { headers.value(it).utf8() },
+            response.body?.bytes() ?: ByteArray(0),
+            response.request.url.toString().utf8(),
+          )
+        }
+      } catch (error: Throwable) {
+        val message = (error.message ?: error.javaClass.simpleName).utf8()
+        Native.fetched(token, message, 0, ByteArray(0), emptyArray(), emptyArray(), ByteArray(0), ByteArray(0))
+      }
+    }
   }
 
   /** `VmRSS` and `VmHWM` from `/proc/self/status`, which the kernel reports in kB, in bytes. */
@@ -248,7 +295,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
       @Synchronized
       override fun onAvailable(network: Network) {
         current = network
-        Native.network(handle, true)
+        Library.network(handle, true)
       }
 
       // Switching networks reports the new default available before the old one lost.
@@ -256,7 +303,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
       override fun onLost(network: Network) {
         if (current != network) return
         current = null
-        Native.network(handle, false)
+        Library.network(handle, false)
       }
     }
 
@@ -267,7 +314,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
      * whether it still reads. Only a socket's reader thread calls it.
      */
     fun frame(socket: Int, message: String): Boolean =
-      Native.frame(handle, socket, message.utf8())
+      Library.frame(handle, socket.toLong(), message)
 
     /**
      * A `file://` URL of the file the transfer `op` reads, whose `size` bytes the store holds, or
@@ -275,7 +322,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
      */
     fun exportFile(op: Int, size: Long, contentType: String?): String? {
       val file = files.next(contentType)
-      return if (Native.exportFile(handle, op, size, file.absolutePath.utf8())) file.toURI().toString() else null
+      return if (Library.exportFile(handle, op, size, file.absolutePath)) file.toURI().toString() else null
     }
 
     /**
@@ -288,7 +335,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
       if (data == null || offset < 0 || size < 0 || offset + size > data.size) {
         throw IllegalStateException("The Blob's bytes are no longer held.")
       }
-      Native.fileImport(handle, op, data, offset.toInt(), size.toInt(), chunk)
+      Library.fileImport(handle, op, data, offset.toInt(), size.toInt(), chunk)
     }
 
     /**
@@ -310,7 +357,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
           var index = 0
           var buffer: ByteBuffer? = null
           while (true) {
-            val chunk = Native.transferChunk(handle, op, index, buffer) ?: return
+            val chunk = Library.transferChunk(handle, op, index, buffer) ?: return
             sink.write(chunk)
             buffer = chunk
             index += 1
@@ -338,7 +385,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
             while (true) {
               piece.clear()
               if (source.read(piece) == -1) break
-              Native.transferAppend(handle, op, piece, piece.position())
+              Library.transferAppend(handle, op, piece, piece.position())
             }
           }
           response.code

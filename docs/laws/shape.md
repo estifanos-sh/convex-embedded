@@ -20,7 +20,7 @@ Ports are interfaces; adapters are classes that `implements` them (Rust: `trait`
 receiver table every artifact answers, which one generated `CallBinding` (`src/storage/call.ts`)
 reaches on every host by encoding each call into the request its host's `Transport` carries (the
 Node addon's and the browser module's `call`, `Loop`; the mobile bridge's `call(handle,
-request)`, `MobileLoop`), never as a hand-maintained command table per transport. What the table
+request)`, `StoreHandle`), never as a hand-maintained command table per transport. What the table
 answers typed is consumed typed; the binding contract pins the declarations to the Rust behind them.
 A mutation's writes cross one port, the store's run (`store.run`: `start`, `read`, `write`,
 `finish`, and `mark` and `rewind` for a nested call; `crates/storage/src/store/run.rs`): the
@@ -34,10 +34,13 @@ are inputs of the device core, which supervises the driver on its store's owning
 encoded effects reach the host through `exchange`; one performer (`src/storage/performer.ts`)
 answers them on every JavaScript host. Each completion returns as an input. The native host loop
 (`crates/host/src/runner.rs`) consumes the native socket's `taken` acknowledgements and its own
-shutdown answer; the remaining encoded effects cross its `core.next` pipe unchanged in order.
-`core.give` carries queued inputs back. The wait for effects ends on effects or closure, never a
-poll, and the owner continues maintenance only while the core reports busy. There is no host-call
-codec, second host-operation ID table, separate replication actor or store-job bridge.
+shutdown answer, and hands each turn's other effects, in order, to the platform's performer: the
+mobile library's generated table (`crates/mobile/src/performer.rs`), one function per effect the
+platform performs and `app` for the turn's reply holding the rest, or the Kotlin SDK's, which takes
+the whole reply. A completion returns by its `cem_<input>` (or `cem_give`, `Native.give`). The loop
+waits on its inbox or the core's wake, never a poll, and runs again at once only while the core
+reports busy. There is no host-call codec, second host-operation ID table, separate replication
+actor or store-job bridge.
 
 Time and entropy enter through the host. Every core call takes one validated `value::Time`
 reading; the store's creation-time and commit clocks and the driver's timestamps read that

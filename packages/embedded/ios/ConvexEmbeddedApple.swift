@@ -201,6 +201,41 @@ public final class ConvexEmbeddedApple: NSObject {
     try? find(handle).transfers.abortDownloads()
   }
 
+  /// An action's fetch, redirects not followed: the action's `fetch` follows them itself, as
+  /// Convex's runtime does. Answers the failure, or the status, the headers' names and values, the
+  /// body and the URL that answered.
+  @objc public func fetch(
+    _ method: String, url: String, names: [String], values: [String], body: Data?,
+    done: @escaping (String?, Int, [String], [String], Data, String) -> Void
+  ) {
+    guard let target = URL(string: url) else {
+      return done("The fetch URL is invalid.", 0, [], [], Data(), "")
+    }
+    var request = URLRequest(url: target)
+    request.timeoutInterval = unbounded
+    request.httpMethod = method
+    for (name, value) in zip(names, values) { request.addValue(value, forHTTPHeaderField: name) }
+    request.httpBody = body
+    Self.fetching.dataTask(with: request) { data, response, error in
+      guard let response = response as? HTTPURLResponse else {
+        return done(error?.localizedDescription ?? "The fetch answered no response.", 0, [], [], Data(), "")
+      }
+      var names: [String] = []
+      var values: [String] = []
+      for (name, value) in response.allHeaderFields {
+        names.append(String(describing: name).lowercased())
+        values.append(String(describing: value))
+      }
+      done(nil, response.statusCode, names, values, data ?? Data(), response.url?.absoluteString ?? url)
+    }.resume()
+  }
+
+  private static let fetching = URLSession(
+    configuration: unboundedConfiguration(),
+    delegate: Unredirected(),
+    delegateQueue: nil
+  )
+
   /// `task_info(TASK_VM_INFO)`'s `phys_footprint` and `ledger_phys_footprint_peak`, in bytes, or
   /// nothing when the call fails. They are what the system's memory limit acts on.
   @objc public func memory() -> [Double] {
@@ -234,6 +269,17 @@ public final class ConvexEmbeddedApple: NSObject {
 
   private static func text(_ error: Error) -> String {
     (error as? NativeStoreException)?.reason ?? error.localizedDescription
+  }
+}
+
+/// Answers each redirect with none, so the response that redirects is the one a fetch answers.
+private final class Unredirected: NSObject, URLSessionTaskDelegate {
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+    completionHandler: @escaping (URLRequest?) -> Void
+  ) {
+    completionHandler(nil)
   }
 }
 

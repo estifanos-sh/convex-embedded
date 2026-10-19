@@ -1,6 +1,7 @@
 #include "NativeConvexEmbedded.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <exception>
 #include <filesystem>
@@ -54,6 +55,19 @@ struct Stores {
     auto found = open.find(static_cast<uint32_t>(id));
     return found == open.end() ? 0 : found->second;
   }
+};
+
+/// What JavaScript performs for one store: each turn's application effects, and each read of a
+/// token provider's token. Made, called and destroyed on the JavaScript thread alone.
+struct Listener {
+  jsi::Function effects;
+  jsi::Function token;
+};
+
+/// The listeners of the stores whose performers the library still holds. Only the JavaScript
+/// thread touches it.
+struct Listeners {
+  std::set<std::shared_ptr<Listener>> held;
 };
 
 namespace {
@@ -167,11 +181,231 @@ void answered(void *context, CemBuffer buffer) noexcept {
   settle->resolve([reply](jsi::Runtime &rt) -> jsi::Value { return jsi::ArrayBuffer(rt, reply); });
 }
 
+std::string text(CemSlice slice) {
+  return slice.ptr == nullptr ? std::string()
+                              : std::string(reinterpret_cast<const char *>(slice.ptr), slice.len);
+}
+
+CemSlice slice(const std::string &text) {
+  return CemSlice{reinterpret_cast<const uint8_t *>(text.data()), text.size()};
+}
+
+/// One store's performer, the context of its `CemPerformer`, whose functions the library calls on
+/// the store's thread: the platform performs the store's IO, each completion handed back by its
+/// `cem_<input>` from whichever thread finished, and JavaScript its application's effects. A
+/// completion that outlives the store finds its handle closed.
+struct Performing {
+  std::shared_ptr<CallInvoker> invoker;
+  std::shared_ptr<Platform> platform;
+  std::shared_ptr<Listeners> listeners;
+  /// Reset by `release`, the library's last call, on the store's thread like every other.
+  std::shared_ptr<Listener> listener;
+  std::atomic<uint64_t> handle{0};
+  std::mutex mutex;
+  /// The sockets the core has not closed: the end of one it closed is not reported.
+  std::set<uint32_t> sockets;
+
+  /// Whether `socket` was still the core's, which it no longer is.
+  bool forget(uint32_t socket) {
+    std::lock_guard<std::mutex> guard(mutex);
+    return sockets.erase(socket) > 0;
+  }
+
+  void connected(uint32_t socket, const std::string &error) {
+    CemHostFailure failure{CEM_HOST_FAILURE_KIND_NETWORK, slice(error)};
+    CemConnectedInput input{socket, error.empty() ? nullptr : &failure};
+    cem_connected(handle, &input, nullptr);
+  }
+
+  void closed(uint32_t socket, const std::string &reason) {
+    CemClosedInput input{socket, slice(reason)};
+    cem_closed(handle, &input, nullptr);
+  }
+
+  void uploaded(uint32_t op, const std::string &error, const convex_embedded::Upload &upload) {
+    CemHostFailure failure{CEM_HOST_FAILURE_KIND_NETWORK, slice(error)};
+    CemUploadReply reply{static_cast<uint32_t>(upload.status), slice(upload.body)};
+    CemUploadedInput input{op, error.empty() ? &reply : nullptr, error.empty() ? nullptr : &failure};
+    cem_uploaded(handle, &input, nullptr);
+  }
+
+  void downloaded(uint32_t op, const std::string &error, int status) {
+    CemHostFailure failure{CEM_HOST_FAILURE_KIND_NETWORK, slice(error)};
+    CemDownloadedInput input{op, error.empty(), static_cast<uint32_t>(status),
+                             error.empty() ? nullptr : &failure};
+    cem_downloaded(handle, &input, nullptr);
+  }
+
+  void fetched(uint32_t op, const std::string &error, const convex_embedded::Fetched &fetched) {
+    CemHostFailure failure{CEM_HOST_FAILURE_KIND_NETWORK, slice(error)};
+    std::vector<CemHeader> headers;
+    headers.reserve(fetched.headers.size());
+    for (const auto &[name, value] : fetched.headers) headers.push_back({slice(name), slice(value)});
+    CemFetchReply reply{static_cast<uint32_t>(fetched.status), slice(fetched.statusText),
+                        headers.data(), headers.size(), slice(fetched.body), slice(fetched.url)};
+    CemFetchedInput input{op, error.empty() ? &reply : nullptr, error.empty() ? nullptr : &failure};
+    cem_fetched(handle, &input, nullptr);
+  }
+};
+
+/// The performer a `CemPerformer`'s context holds, kept alive by every completion in flight.
+std::shared_ptr<Performing> performing(void *context) {
+  return *static_cast<std::shared_ptr<Performing> *>(context);
+}
+
+void connectSocket(void *context, const CemConnectEffect *effect) noexcept {
+  std::shared_ptr<Performing> self = performing(context);
+  uint32_t socket = effect->socket;
+  {
+    std::lock_guard<std::mutex> guard(self->mutex);
+    self->sockets.insert(socket);
+  }
+  try {
+    self->platform->socketOpen(
+        self->handle, socket, text(effect->url), {{"Convex-Client", text(effect->convex_client_header)}},
+        [self, socket](std::string error) {
+          if (!error.empty()) {
+            self->forget(socket);
+            self->connected(socket, error);
+            return;
+          }
+          self->connected(socket, std::string());
+          try {
+            self->platform->socketGone(self->handle, socket, [self, socket](std::string reason) {
+              if (self->forget(socket)) self->closed(socket, reason);
+            });
+          } catch (const std::exception &failure) {
+            if (self->forget(socket)) self->closed(socket, failure.what());
+          }
+        });
+  } catch (const std::exception &error) {
+    self->forget(socket);
+    self->connected(socket, error.what());
+  }
+}
+
+void sendSocket(void *context, const CemSendEffect *effect) noexcept {
+  std::shared_ptr<Performing> self = performing(context);
+  try {
+    self->platform->socketSend(self->handle, effect->socket, text(effect->message));
+  } catch (const std::exception &error) {
+    if (self->forget(effect->socket))
+      self->closed(effect->socket, std::string("FailedToSendMessage: ") + error.what());
+  }
+}
+
+void closeSocket(void *context, const CemCloseEffect *effect) noexcept {
+  std::shared_ptr<Performing> self = performing(context);
+  self->forget(effect->socket);
+  try {
+    self->platform->socketClose(self->handle, effect->socket, 1000, std::string());
+  } catch (const std::exception &) {
+  }
+}
+
+void readToken(void *context, const CemAuthEffect *effect) noexcept {
+  std::shared_ptr<Performing> self = performing(context);
+  std::shared_ptr<Listener> listener = self->listener;
+  if (!listener) return;
+  self->invoker->invokeAsync([listener, op = effect->op, provider = effect->provider,
+                              force = effect->force_refresh_token](jsi::Runtime &rt) {
+    try {
+      listener->token.call(rt, static_cast<double>(op), static_cast<double>(provider), force);
+    } catch (const std::exception &) {
+    }
+  });
+}
+
+void startUpload(void *context, const CemUploadEffect *effect) noexcept {
+  std::shared_ptr<Performing> self = performing(context);
+  uint32_t op = effect->op;
+  std::optional<std::string> type;
+  if (effect->upload.content_type.ptr != nullptr) type = text(effect->upload.content_type);
+  try {
+    self->platform->upload(self->handle, text(effect->upload.upload_url), std::move(type), op,
+                           static_cast<uint64_t>(effect->upload.size),
+                           [self, op](std::string error, convex_embedded::Upload upload) {
+                             self->uploaded(op, error, upload);
+                           });
+  } catch (const std::exception &error) {
+    self->uploaded(op, error.what(), {});
+  }
+}
+
+void startDownload(void *context, const CemDownloadEffect *effect) noexcept {
+  std::shared_ptr<Performing> self = performing(context);
+  uint32_t op = effect->op;
+  try {
+    self->platform->download(self->handle, text(effect->url), op, effect->chunk,
+                             [self, op](std::string error, int status) {
+                               self->downloaded(op, error, status);
+                             });
+  } catch (const std::exception &error) {
+    self->downloaded(op, error.what(), 0);
+  }
+}
+
+/// The core abandoned its one download: the platform stops it, and still answers it.
+void cancelDownload(void *context, const CemCancelEffect *) noexcept {
+  std::shared_ptr<Performing> self = performing(context);
+  try {
+    self->platform->abortDownloads(self->handle);
+  } catch (const std::exception &) {
+  }
+}
+
+void startFetch(void *context, const CemFetchEffect *effect) noexcept {
+  std::shared_ptr<Performing> self = performing(context);
+  uint32_t op = effect->op;
+  const CemFetchRequest &request = effect->request;
+  try {
+    convex_embedded::Headers headers;
+    for (size_t at = 0; at < request.headers_len; at++) {
+      headers.emplace_back(text(request.headers[at].name), text(request.headers[at].value));
+    }
+    std::optional<std::string> body;
+    if (request.body.ptr != nullptr) body = text(request.body);
+    self->platform->fetch(text(request.method), text(request.url), headers, std::move(body),
+                          [self, op](std::string error, convex_embedded::Fetched fetched) {
+                            self->fetched(op, error, fetched);
+                          });
+  } catch (const std::exception &error) {
+    self->fetched(op, error.what(), {});
+  }
+}
+
+/// Hands JavaScript the turn's reply, every effect the platform does not perform, in order.
+void deliver(void *context, CemBuffer buffer) noexcept {
+  auto reply = std::make_shared<Reply>(buffer);
+  std::shared_ptr<Performing> self = performing(context);
+  std::shared_ptr<Listener> listener = self->listener;
+  if (!listener) return;
+  self->invoker->invokeAsync([listener, reply](jsi::Runtime &rt) {
+    try {
+      listener->effects.call(rt, jsi::ArrayBuffer(rt, reply));
+    } catch (const std::exception &) {
+    }
+  });
+}
+
+/// The store closed: its listener is let go of on the JavaScript thread, where it was made.
+void release(void *context) noexcept {
+  std::unique_ptr<std::shared_ptr<Performing>> owned(
+      static_cast<std::shared_ptr<Performing> *>(context));
+  Performing &self = **owned;
+  std::shared_ptr<Listener> listener = std::move(self.listener);
+  if (!listener) return;
+  self.invoker->invokeAsync([listeners = self.listeners, listener](jsi::Runtime &) {
+    listeners->held.erase(listener);
+  });
+}
+
 /// A store the library opened, answered from its own thread.
 struct Opening {
   Settle settle;
   std::shared_ptr<Platform> platform;
   std::shared_ptr<Stores> stores;
+  std::shared_ptr<Performing> performing;
 };
 
 void discarded(void *, CemBuffer buffer) noexcept { cem_buffer_free(buffer); }
@@ -193,6 +427,7 @@ void opened(void *context, uint64_t handle, CemBuffer error) noexcept {
     return;
   }
   cem_buffer_free(error);
+  opening->performing->handle = handle;
   bool kept = false;
   uint32_t id = 0;
   {
@@ -248,16 +483,6 @@ void *handOver(T context) {
 uint64_t whole(double value) { return static_cast<uint64_t>(value); }
 uint32_t small(double value) { return static_cast<uint32_t>(value); }
 
-convex_embedded::Headers headersOf(jsi::Runtime &rt, const jsi::Object &object) {
-  convex_embedded::Headers headers;
-  jsi::Array names = object.getPropertyNames(rt);
-  for (size_t index = 0; index < names.size(rt); index++) {
-    jsi::String name = names.getValueAtIndex(rt, index).asString(rt);
-    headers.emplace_back(name.utf8(rt), object.getProperty(rt, name).asString(rt).utf8(rt));
-  }
-  return headers;
-}
-
 }  // namespace
 
 NativeConvexEmbedded::NativeConvexEmbedded(std::shared_ptr<CallInvoker> jsInvoker,
@@ -265,13 +490,16 @@ NativeConvexEmbedded::NativeConvexEmbedded(std::shared_ptr<CallInvoker> jsInvoke
     : NativeConvexEmbeddedCxxSpec(std::move(jsInvoker)),
       platform_(std::move(platform)),
       pending_(std::make_shared<Pending>()),
-      stores_(std::make_shared<Stores>()) {}
+      stores_(std::make_shared<Stores>()),
+      listeners_(std::make_shared<Listeners>()) {}
 
 // The runtime is going, and may be gone: a `jsi::Function` destroyed after it, or on another thread,
 // is undefined behaviour, and React Native gives a C++ module no earlier hook (`invalidate` is
-// Objective-C and Java only). The pending promises' functions are therefore leaked, never
-// destroyed, so a native completion arriving later finds nothing to settle.
+// Objective-C and Java only). The pending promises' functions and the stores' listeners are
+// therefore leaked, never destroyed, so a native completion arriving later finds nothing to settle.
 NativeConvexEmbedded::~NativeConvexEmbedded() {
+  for (const auto &listener : listeners_->held) new std::shared_ptr<Listener>(listener);
+  listeners_->held.clear();
   for (const auto &state : pending_->states) {
     if (state->resolve) new jsi::Function(std::move(*state->resolve));
     if (state->reject) new jsi::Function(std::move(*state->reject));
@@ -308,15 +536,38 @@ std::string NativeConvexEmbedded::storageBindingContractId(jsi::Runtime &) {
 }
 
 jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::string selectorKey,
-                                      std::string defaultIdentityKey) {
+                                      std::string defaultIdentityKey, jsi::Object performer) {
+  auto listener = std::make_shared<Listener>(Listener{performer.getPropertyAsFunction(rt, "effects"),
+                                                      performer.getPropertyAsFunction(rt, "token")});
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
+    std::string resolved;
     try {
-      std::string resolved = platform_->resolve(path);
-      cem_open_path(resolved.c_str(), selectorKey.c_str(), defaultIdentityKey.c_str(), nullptr,
-                    handOver(Opening{settle, platform_, stores_}), opened);
+      resolved = platform_->resolve(path);
     } catch (const std::exception &error) {
       settle.reject(error.what());
+      return;
     }
+    listeners_->held.insert(listener);
+    auto performing = std::make_shared<Performing>();
+    performing->invoker = jsInvoker_;
+    performing->platform = platform_;
+    performing->listeners = listeners_;
+    performing->listener = listener;
+    CemPerformer table{
+        .context = std::make_unique<std::shared_ptr<Performing>>(performing).release(),
+        .connect = connectSocket,
+        .send = sendSocket,
+        .close = closeSocket,
+        .auth = readToken,
+        .upload = startUpload,
+        .download = startDownload,
+        .cancel = cancelDownload,
+        .fetch = startFetch,
+        .app = deliver,
+        .release = release,
+    };
+    cem_open_path(resolved.c_str(), selectorKey.c_str(), defaultIdentityKey.c_str(), &table,
+                  handOver(Opening{settle, platform_, stores_, performing}), opened);
   });
 }
 
@@ -336,6 +587,13 @@ jsi::Value NativeConvexEmbedded::call(jsi::Runtime &rt, double handle, jsi::Obje
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
     cem_call(stores_->find(handle), bytes, length, handOver(Settle(settle)), answered);
   });
+}
+
+void NativeConvexEmbedded::give(jsi::Runtime &rt, double handle, jsi::Object inputs) {
+  auto [bytes, length] = convex_embedded::viewed(rt, inputs);
+  CemBuffer error{nullptr, 0, 0};
+  cem_give(stores_->find(handle), bytes, length, &error);
+  if (error.len > 0) throw jsi::JSError(rt, consume(error, ""));
 }
 
 jsi::Object NativeConvexEmbedded::docs(jsi::Runtime &rt, std::string names, jsi::Object rows,
@@ -412,35 +670,6 @@ void NativeConvexEmbedded::random(jsi::Runtime &rt, jsi::Object view) {
   }
 }
 
-jsi::Value NativeConvexEmbedded::socketOpen(jsi::Runtime &rt, double handle, double id,
-                                            std::string url, jsi::Object headers) {
-  convex_embedded::Headers fields = headersOf(rt, headers);
-  return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
-    platform_->socketOpen(stores_->find(handle), small(id), url, fields,
-                          [settle](std::string error) { settle.end(error); });
-  });
-}
-
-jsi::Value NativeConvexEmbedded::socketGone(jsi::Runtime &rt, double handle, double id) {
-  return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
-    platform_->socketGone(stores_->find(handle), small(id), [settle](std::string reason) {
-      settle.resolve([reason](jsi::Runtime &rt) -> jsi::Value {
-        return jsi::String::createFromUtf8(rt, reason);
-      });
-    });
-  });
-}
-
-void NativeConvexEmbedded::socketSend(jsi::Runtime &, double handle, double id,
-                                      std::string message) {
-  platform_->socketSend(stores_->find(handle), small(id), message);
-}
-
-void NativeConvexEmbedded::socketClose(jsi::Runtime &, double handle, double id, double code,
-                                       std::string reason) {
-  platform_->socketClose(stores_->find(handle), small(id), static_cast<int>(code), reason);
-}
-
 jsi::Value NativeConvexEmbedded::exportFile(jsi::Runtime &rt, double handle, std::string key,
                                             double op, double size,
                                             std::optional<std::string> contentType) {
@@ -487,37 +716,6 @@ jsi::Value NativeConvexEmbedded::exportBlob(jsi::Runtime &rt, double handle, std
           });
         });
   });
-}
-
-jsi::Value NativeConvexEmbedded::upload(jsi::Runtime &rt, double handle, std::string uploadUrl,
-                                        std::optional<std::string> contentType, double op,
-                                        double size) {
-  return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
-    platform_->upload(stores_->find(handle), uploadUrl, std::move(contentType), small(op), whole(size),
-                      [settle](std::string error, convex_embedded::Upload upload) {
-                        settle.end(error, [upload](jsi::Runtime &rt) -> jsi::Value {
-                          jsi::Object answer(rt);
-                          answer.setProperty(rt, "status", upload.status);
-                          answer.setProperty(rt, "body",
-                                             jsi::String::createFromUtf8(rt, upload.body));
-                          return answer;
-                        });
-                      });
-  });
-}
-
-jsi::Value NativeConvexEmbedded::download(jsi::Runtime &rt, double handle, std::string url,
-                                          double op, double chunk) {
-  return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
-    platform_->download(stores_->find(handle), url, small(op), small(chunk),
-                        [settle](std::string error, int status) {
-                          settle.end(error, [status](jsi::Runtime &) { return jsi::Value(status); });
-                        });
-  });
-}
-
-void NativeConvexEmbedded::abortDownloads(jsi::Runtime &, double handle) {
-  platform_->abortDownloads(stores_->find(handle));
 }
 
 jsi::Value NativeConvexEmbedded::close(jsi::Runtime &rt, double handle) {

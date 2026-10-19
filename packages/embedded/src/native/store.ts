@@ -10,7 +10,6 @@ import { StoreReads } from "../storage/reads";
 import { CoreSchedule } from "../storage/schedule";
 import { CoreWatches } from "../storage/watches";
 import type { StoreHandle } from "./handle";
-import { MobileLoop } from "./loop";
 
 export class MobileBinding extends CallBinding {
   readonly client: CoreRemote;
@@ -23,16 +22,15 @@ export class MobileBinding extends CallBinding {
   readonly installs: CoreIdentity;
 
   constructor(native: StoreHandle, host: Host) {
-    const loop = new MobileLoop(native, host);
-    super(loop);
-    this.client = new CoreRemote(loop.client);
-    this.lifecycle = new Lifecycle(loop.client);
-    this.watches = new CoreWatches(loop.client, host);
-    this.calls = new CoreCalls(loop.client, new StoreReads(this), host);
-    this.schedule = new CoreSchedule(loop.client, new StoreReads(this));
-    this.functions = new CoreFunctions(loop.client, new StoreReads(this));
-    this.files = new CoreFiles(loop.client);
-    this.installs = new CoreIdentity(loop.client, host);
+    super(native);
+    this.client = new CoreRemote(native.client);
+    this.lifecycle = new Lifecycle(native.client);
+    this.watches = new CoreWatches(native.client, host);
+    this.calls = new CoreCalls(native.client, new StoreReads(this), host);
+    this.schedule = new CoreSchedule(native.client, new StoreReads(this));
+    this.functions = new CoreFunctions(native.client, new StoreReads(this));
+    this.files = new CoreFiles(native.client);
+    this.installs = new CoreIdentity(native.client, host);
   }
 
   override async close(): Promise<void> {

@@ -12,7 +12,8 @@
  * boolean JavaScript may leave out for false. A struct is `fields`; a union is `variants` under the
  * discriminant `tag`; an enum is `values`. An operation's `mode` is `store` (a store job, the
  * default), `read` (answered by the core's reads, `crates/device/src/reads.rs`, many reads to a
- * call) or `core` (the core pipe's). Every call answers asynchronously: a host whose caller is
+ * call) or `core` (answered beside the core on a native host's loop thread, a transfer's chunks
+ * and appends). Every call answers asynchronously: a host whose caller is
  * not the thread that owns the core posts it there and takes the answer back as an event.
  *
  * `core` is the one exchange a host whose thread owns the core makes each turn: its queued inputs
@@ -619,7 +620,5 @@ export const BINDING_DECLARATION = {
     // outstanding.
     "transfer.chunk": { mode: "core", args: { op: "u32", index: "u32" }, returns: "bytes?" },
     "transfer.append": { mode: "core", args: { op: "u32", piece: "bytes" } },
-    "core.give": { mode: "core", args: { inputs: "bytes" } },
-    "core.next": { mode: "core", returns: "bytes?" },
   },
 } as const;

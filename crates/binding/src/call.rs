@@ -2975,7 +2975,7 @@ pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
         0..=16 | 18..=20 => Mode::Store,
         17 => Mode::Read,
-        21..=24 => Mode::Core,
+        21..=22 => Mode::Core,
         _ => return None,
     })
 }
@@ -3448,23 +3448,10 @@ fn answer_read<H: Readings>(
     Ok(reply.message())
 }
 
-/// One call's answer, settled once, from whichever thread answers it.
-pub type Settle<T> = Box<dyn FnOnce(Result<T, Failure>) + Send>;
-
-/// Each core pipe call settles once on its owner's thread.
-pub trait CorePort {
-    fn transfer_chunk(&self, op: u32, index: u32, settle: Settle<Option<Vec<u8>>>);
-    fn transfer_append(&self, op: u32, piece: Vec<u8>, settle: Settle<()>);
-    fn core_give(&self, inputs: Vec<u8>, settle: Settle<()>);
-    fn core_next(&self, settle: Settle<Option<Vec<u8>>>);
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum CoreCall {
     TransferChunk { op: u32, index: u32 },
     TransferAppend { op: u32, piece: Vec<u8> },
-    CoreGive { inputs: Vec<u8> },
-    CoreNext,
 }
 
 impl CoreCall {
@@ -3480,94 +3467,10 @@ impl CoreCall {
                 op: input.u32()?,
                 piece: input.bytes()?,
             },
-            23 => Self::CoreGive {
-                inputs: input.bytes()?,
-            },
-            24 => Self::CoreNext,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;
         Ok(call)
-    }
-
-    pub fn answer(self, port: &dyn CorePort, settle: Box<dyn FnOnce(Message) + Send>) {
-        match self {
-            Self::TransferChunk { op, index } => {
-                port.transfer_chunk(
-                    op,
-                    index,
-                    Box::new(move |result| {
-                        settle(reply_transfer_chunk(result));
-                    }),
-                );
-            }
-            Self::TransferAppend { op, piece } => {
-                port.transfer_append(
-                    op,
-                    piece,
-                    Box::new(move |result| {
-                        settle(reply_transfer_append(result));
-                    }),
-                );
-            }
-            Self::CoreGive { inputs } => {
-                port.core_give(
-                    inputs,
-                    Box::new(move |result| {
-                        settle(reply_core_give(result));
-                    }),
-                );
-            }
-            Self::CoreNext => {
-                port.core_next(Box::new(move |result| {
-                    settle(reply_core_next(result));
-                }));
-            }
-        }
-    }
-}
-
-fn reply_transfer_chunk(result: Result<Option<Vec<u8>>, Failure>) -> Message {
-    match result {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    out.bytes(v1);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(&failure).into(),
-    }
-}
-
-fn reply_transfer_append(result: Result<(), Failure>) -> Message {
-    Reply::done(result).into()
-}
-
-fn reply_core_give(result: Result<(), Failure>) -> Message {
-    Reply::done(result).into()
-}
-
-fn reply_core_next(result: Result<Option<Vec<u8>>, Failure>) -> Message {
-    match result {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    out.bytes(v1);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(&failure).into(),
     }
 }
 

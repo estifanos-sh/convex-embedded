@@ -1,42 +1,61 @@
-import { EmbeddedInvariantError } from "../lib/error";
+import { EmbeddedClosedError, EmbeddedInvariantError } from "../lib/error";
 import { number, record, text } from "../lib/record";
+import { Writer } from "../lib/writer";
+import { writeInput, type CoreInput, type Transport } from "../storage/call";
+import type { Host } from "../storage/host";
+import { Performer } from "../storage/performer";
 import type { Spec } from "../../specs/NativeConvexEmbedded";
 
 export type BlobAnswer = { blobId: string; size: number } | { refused: string } | null;
 
-/** One open store of the native module, named to it by the number `open` answered. */
-export class StoreHandle {
-  constructor(
-    private readonly native: Spec,
-    readonly id: number,
-  ) {}
+/**
+ * One open store of the native module, named to it by the number `open` answered. The library's
+ * thread runs its core and performs its IO; this hands the core the application's inputs and
+ * `client` the effects each turn leaves the application, in order.
+ */
+export class StoreHandle implements Transport {
+  readonly client: Performer;
 
-  async call(request: Uint8Array): Promise<Uint8Array> {
-    const reply = await this.native.call(this.id, request);
+  private constructor(
+    private readonly native: Spec,
+    host: Host,
+    private id = 0,
+  ) {
+    this.client = new Performer(this, host);
+  }
+
+  static async open(
+    native: Spec,
+    host: Host,
+    path: string,
+    defaultIdentityKey: string,
+  ): Promise<StoreHandle> {
+    const handle = new StoreHandle(native, host);
+    handle.id = await native.open(path, path, defaultIdentityKey, {
+      effects: (reply: ArrayBuffer) => handle.client.receive(new Uint8Array(reply)),
+      token: (op: number, provider: number, forceRefreshToken: boolean) =>
+        handle.client.auth(op, provider, forceRefreshToken),
+    });
+    return handle;
+  }
+
+  async call(request: Uint8Array, tail?: Uint8Array): Promise<Uint8Array> {
+    if (this.client.state.kind === "closed") throw this.client.state.error;
+    const reply = await this.native.call(this.id, Writer.join(request, tail));
     if (!(reply instanceof ArrayBuffer))
       throw new EmbeddedInvariantError("the module replied no bytes");
     return new Uint8Array(reply);
   }
 
-  /**
-   * Opens the replication client's socket `id`, resolving once it is open; the module hands each
-   * frame it reads to the client itself, reading the next only once the client took it.
-   */
-  socketOpen(id: number, url: string, headers: Record<string, string>): Promise<void> {
-    return this.native.socketOpen(this.id, id, url, headers);
-  }
-
-  /** Resolves with why the socket `id` ended, once it has. */
-  socketGone(id: number): Promise<string> {
-    return this.native.socketGone(this.id, id);
-  }
-
-  socketSend(id: number, message: string): void {
-    this.native.socketSend(this.id, id, message);
-  }
-
-  socketClose(id: number, code: number, reason: string): void {
-    this.native.socketClose(this.id, id, code, reason);
+  give(input: CoreInput): void {
+    if (this.client.state.kind === "closed") return;
+    const out = new Writer();
+    writeInput(out, input);
+    try {
+      this.native.give(this.id, out.finish());
+    } catch (error) {
+      this.client.fail(error);
+    }
   }
 
   /**
@@ -91,38 +110,9 @@ export class StoreHandle {
     return { blobId, size: length };
   }
 
-  /**
-   * POSTs the `size` bytes the POST `op` sends to `uploadUrl`, read a chunk at a time, answering
-   * the response's status and body. Nothing but its answer ends it.
-   */
-  async upload(
-    uploadUrl: string,
-    contentType: string | null,
-    op: number,
-    size: number,
-  ): Promise<{ status: number; body: string }> {
-    const answer = record(await this.native.upload(this.id, uploadUrl, contentType, op, size));
-    const status = number(answer?.status);
-    const body = text(answer?.body);
-    if (status === undefined || body === undefined)
-      throw new EmbeddedInvariantError("the module answered an unreadable upload");
-    return { status, body };
-  }
-
-  /**
-   * Appends the body `url` answers to the stage the read `op` fills in the pieces it
-   * receives; answers the status.
-   */
-  download(url: string, op: number, chunk: number): Promise<number> {
-    return this.native.download(this.id, url, op, chunk);
-  }
-
-  /** Cancels every download in flight. */
-  abortDownloads(): void {
-    this.native.abortDownloads(this.id);
-  }
-
-  close(): Promise<void> {
-    return this.native.close(this.id);
+  /** Closes the store: what waits on its core is refused, and it resolves once its files are released. */
+  async close(): Promise<void> {
+    this.client.close(new EmbeddedClosedError("the store was closed"));
+    await this.native.close(this.id);
   }
 }

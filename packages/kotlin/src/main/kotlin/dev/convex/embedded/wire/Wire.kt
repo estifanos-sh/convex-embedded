@@ -2335,15 +2335,6 @@ internal fun requestTransferAppend(out: Writer, op: Long, piece: ByteArray) {
   out.bytes(piece)
 }
 
-internal fun requestCoreGive(out: Writer, inputs: ByteArray) {
-  out.u32(23L)
-  out.bytes(inputs)
-}
-
-internal fun requestCoreNext(out: Writer) {
-  out.u32(24L)
-}
-
 class IdentityCalls internal constructor(private val transport: Transport) {
   suspend fun read(): dev.convex.embedded.wire.IdentityState {
     val out = Writer()
@@ -2482,20 +2473,6 @@ class TransferCalls internal constructor(private val transport: Transport) {
   }
 }
 
-class CoreCalls internal constructor(private val transport: Transport) {
-  suspend fun give(inputs: ByteArray) {
-    val out = Writer()
-    requestCoreGive(out, inputs)
-    return Reply.read(transport.call(out.finish()), { })
-  }
-
-  suspend fun next(): ByteArray? {
-    val out = Writer()
-    requestCoreNext(out)
-    return Reply.read(transport.call(out.finish()), { input -> input.option { input.bytes() } })
-  }
-}
-
 /** The receiver table over any transport: each call encoded, sent, answered. */
 class Calls(private val transport: Transport) {
   val identity = IdentityCalls(transport)
@@ -2504,7 +2481,6 @@ class Calls(private val transport: Transport) {
   val mutation = MutationCalls(transport)
   val id = IdCalls(transport)
   val transfer = TransferCalls(transport)
-  val core = CoreCalls(transport)
 
   suspend fun setup(schema: dev.convex.embedded.wire.Schema) {
     val out = Writer()

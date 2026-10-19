@@ -1,8 +1,6 @@
 #include <jni.h>
 
-#include <algorithm>
 #include <cstdint>
-#include <cstring>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -13,9 +11,7 @@
 #include <utility>
 #include <vector>
 
-#include "ConvexEmbeddedBuffer.hpp"
 #include "ConvexEmbeddedPlatform.h"
-#include "convex_embedded_mobile.h"
 
 namespace convex_embedded {
 
@@ -105,11 +101,6 @@ std::string text(JNIEnv *env, jbyteArray array) {
   return value;
 }
 
-void throwState(JNIEnv *env, const std::string &message) {
-  jclass failure = env->FindClass("java/lang/IllegalStateException");
-  if (failure != nullptr) env->ThrowNew(failure, message.c_str());
-}
-
 /// What the Kotlin side settles an operation with.
 using Settled = std::function<void(bool ok, std::string text, double number)>;
 
@@ -117,11 +108,40 @@ jlong token(Settled settled) {
   return reinterpret_cast<jlong>(std::make_unique<Settled>(std::move(settled)).release());
 }
 
+/// What the Kotlin side answers a fetch with.
+using Fetching = Answer<Fetched>;
+
+/// An array of the UTF-8 texts `values` holds, each a Java byte array.
+jobjectArray texts(JNIEnv *env, const std::vector<std::string> &values) {
+  jclass type = env->FindClass("[B");
+  fail(env);
+  jobjectArray array = env->NewObjectArray(static_cast<jsize>(values.size()), type, nullptr);
+  fail(env);
+  for (size_t index = 0; index < values.size(); index++) {
+    jbyteArray value = bytes(env, values[index]);
+    env->SetObjectArrayElement(array, static_cast<jsize>(index), value);
+    env->DeleteLocalRef(value);
+  }
+  return array;
+}
+
+std::vector<std::string> texts(JNIEnv *env, jobjectArray array) {
+  std::vector<std::string> values;
+  if (array == nullptr) return values;
+  jsize length = env->GetArrayLength(array);
+  for (jsize index = 0; index < length; index++) {
+    auto value = static_cast<jbyteArray>(env->GetObjectArrayElement(array, index));
+    values.push_back(text(env, value));
+    env->DeleteLocalRef(value);
+  }
+  return values;
+}
+
 class AndroidPlatform final : public Platform {
   struct Ids {
     jmethodID resolve, icu, opened, closing, socketOpen, socketGone, socketSend, socketClose,
-        exportFile, releaseFile, importBlob, exportBlob, upload, download, abortDownloads, memory,
-        hold;
+        exportFile, releaseFile, importBlob, exportBlob, upload, download, abortDownloads, fetch,
+        memory, hold;
   };
 
  public:
@@ -156,6 +176,7 @@ class AndroidPlatform final : public Platform {
     found.upload = method("upload", "(J[B[BIJJ)V");
     found.download = method("download", "(J[BIIJ)V");
     found.abortDownloads = method("abortDownloads", "(J)V");
+    found.fetch = method("fetch", "([B[B[[B[[B[BJ)V");
     found.memory = method("memory", "()[D");
     found.hold = method("hold", "(Z)V");
     env->DeleteLocalRef(type);
@@ -198,21 +219,13 @@ class AndroidPlatform final : public Platform {
                   Done opened) override {
     Scope scope;
     JNIEnv *env = scope.env();
-    jclass bytesType = env->FindClass("[B");
-    fail(env);
-    jobjectArray names = env->NewObjectArray(static_cast<jsize>(headers.size()), bytesType, nullptr);
-    fail(env);
-    jobjectArray values =
-        env->NewObjectArray(static_cast<jsize>(headers.size()), bytesType, nullptr);
-    fail(env);
-    for (size_t index = 0; index < headers.size(); index++) {
-      jbyteArray name = bytes(env, headers[index].first);
-      jbyteArray value = bytes(env, headers[index].second);
-      env->SetObjectArrayElement(names, static_cast<jsize>(index), name);
-      env->SetObjectArrayElement(values, static_cast<jsize>(index), value);
-      env->DeleteLocalRef(name);
-      env->DeleteLocalRef(value);
+    std::vector<std::string> keys, entries;
+    for (const auto &[name, value] : headers) {
+      keys.push_back(name);
+      entries.push_back(value);
     }
+    jobjectArray names = texts(env, keys);
+    jobjectArray values = texts(env, entries);
     env->CallVoidMethod(platform, ids(env).socketOpen, static_cast<jlong>(handle), static_cast<jint>(id),
                         bytes(env, url), names, values,
                         token([opened](bool ok, std::string error, double) {
@@ -336,6 +349,23 @@ class AndroidPlatform final : public Platform {
     fail(env);
   }
 
+  void fetch(const std::string &method, const std::string &url, const Headers &headers,
+             std::optional<std::string> body, Answer<Fetched> done) override {
+    Scope scope;
+    JNIEnv *env = scope.env();
+    std::vector<std::string> keys, entries;
+    for (const auto &[name, value] : headers) {
+      keys.push_back(name);
+      entries.push_back(value);
+    }
+    jlong answer =
+        reinterpret_cast<jlong>(std::make_unique<Fetching>(std::move(done)).release());
+    env->CallVoidMethod(platform, ids(env).fetch, bytes(env, method), bytes(env, url),
+                        texts(env, keys), texts(env, entries),
+                        body ? bytes(env, *body) : nullptr, answer);
+    fail(env);
+  }
+
   Memory memory() override {
     Scope scope;
     JNIEnv *env = scope.env();
@@ -387,177 +417,27 @@ JNIEXPORT void JNICALL Java_dev_convex_embedded_rn_Native_settle(JNIEnv *env, jc
   (*settled)(ok == JNI_TRUE, convex_embedded::text(env, text), number);
 }
 
-/// Hands the replication driver one frame of `socket`, waiting until it took it on its credit;
-/// whether it still reads. Only the socket's reader thread calls it. The frame is copied first: a
-/// pinned array would stay pinned for the whole wait.
-JNIEXPORT jboolean JNICALL Java_dev_convex_embedded_rn_Native_frame(JNIEnv *env, jclass,
-                                                                    jlong handle, jint socket,
-                                                                    jbyteArray message) noexcept {
-  std::string frame = convex_embedded::text(env, message);
-  convex_embedded::Buffer error;
-  bool accepted = cem_frame(static_cast<uint64_t>(handle), static_cast<uint32_t>(socket),
-                            reinterpret_cast<const uint8_t *>(frame.data()), frame.size(),
-                            error.out());
-  if (!error.empty()) {
-    convex_embedded::throwState(env, error.text());
-    return JNI_FALSE;
-  }
-  return accepted ? JNI_TRUE : JNI_FALSE;
-}
-
-/// Hands the replication client the device's reachability; a store already closed ignores it, as
-/// the platform's network callback may outlive it by one call.
-JNIEXPORT void JNICALL Java_dev_convex_embedded_rn_Native_network(JNIEnv *, jclass, jlong handle,
-                                                                  jboolean online) noexcept {
-  convex_embedded::Buffer error;
-  CemNetworkInput input{online == JNI_TRUE};
-  cem_network(static_cast<uint64_t>(handle), &input, error.out());
-}
-
-/// Writes the `size` bytes the transfer `op` reads to `path`; whether the store held them all.
-JNIEXPORT jboolean JNICALL Java_dev_convex_embedded_rn_Native_exportFile(
-    JNIEnv *env, jclass, jlong handle, jint op, jlong size, jbyteArray path) noexcept {
-  if (size < 0) {
-    convex_embedded::throwState(env, "the file's size is out of range");
-    return JNI_FALSE;
-  }
-  std::string target = convex_embedded::text(env, path);
-  convex_embedded::Buffer error;
-  bool exported = cem_export_file(static_cast<uint64_t>(handle), static_cast<uint32_t>(op),
-                                  static_cast<uint64_t>(size), target.c_str(), error.out());
-  if (!error.empty()) {
-    convex_embedded::throwState(env, error.text());
-    return JNI_FALSE;
-  }
-  return exported ? JNI_TRUE : JNI_FALSE;
-}
-
-/// The `index`th chunk of what the POST `op` sends, in a direct buffer the JVM owns ready to read,
-/// or null past the last. It is copied into `reuse` when that holds as many bytes, so a transfer
-/// allocates one buffer for its chunks of one size.
-JNIEXPORT jobject JNICALL Java_dev_convex_embedded_rn_Native_transferChunk(
-    JNIEnv *env, jclass, jlong handle, jint op, jint index, jobject reuse) noexcept {
-  convex_embedded::Buffer error;
-  uintptr_t start = 0;
-  convex_embedded::Buffer chunk(cem_transfer_chunk(static_cast<uint64_t>(handle),
-                                                   static_cast<uint32_t>(op),
-                                                   static_cast<uint32_t>(index), &start,
-                                                   error.out()));
-  if (!error.empty()) {
-    convex_embedded::throwState(env, error.text());
-    return nullptr;
-  }
-  if (chunk.data() == nullptr) return nullptr;
-  if (start > chunk.size() ||
-      chunk.size() - start > static_cast<size_t>(std::numeric_limits<jint>::max())) {
-    convex_embedded::throwState(env, "the chunk is out of range");
-    return nullptr;
-  }
-  const uint8_t *data = chunk.data() + start;
-  size_t length = chunk.size() - start;
-  jobject buffer = nullptr;
-  if (reuse != nullptr && env->GetDirectBufferCapacity(reuse) >= static_cast<jlong>(length)) {
-    buffer = reuse;
-  } else {
-    jclass type = env->FindClass("java/nio/ByteBuffer");
-    if (type == nullptr) return nullptr;
-    jmethodID allocate = env->GetStaticMethodID(type, "allocateDirect", "(I)Ljava/nio/ByteBuffer;");
-    buffer = env->CallStaticObjectMethod(type, allocate, static_cast<jint>(length));
-  }
-  if (buffer != nullptr) {
-    void *target = env->GetDirectBufferAddress(buffer);
-    if (target == nullptr) {
-      convex_embedded::throwState(env, "the buffer has no memory");
-      return nullptr;
-    }
-    if (length > 0) std::memcpy(target, data, length);
-    jclass type = env->GetObjectClass(buffer);
-    jmethodID clear = env->GetMethodID(type, "clear", "()Ljava/nio/Buffer;");
-    jmethodID limit = clear == nullptr ? nullptr : env->GetMethodID(type, "limit", "(I)Ljava/nio/Buffer;");
-    if (limit == nullptr) return nullptr;
-    env->CallObjectMethod(buffer, clear);
-    env->CallObjectMethod(buffer, limit, static_cast<jint>(length));
-  }
-  return buffer;
-}
-
-/// Appends the first `length` bytes of the direct buffer `piece`, one piece a download received,
-/// to the stage the read `op` fills; the module refills the same buffer for the next.
-JNIEXPORT void JNICALL Java_dev_convex_embedded_rn_Native_transferAppend(
-    JNIEnv *env, jclass, jlong handle, jint op, jobject piece, jint length) noexcept {
-  const void *data = piece == nullptr ? nullptr : env->GetDirectBufferAddress(piece);
-  if (data == nullptr || length < 0 || env->GetDirectBufferCapacity(piece) < length) {
-    convex_embedded::throwState(env, "the piece is not a buffer of that length");
+/// Ends the fetch `token` names, once: `error` null with the response, else its failure.
+JNIEXPORT void JNICALL Java_dev_convex_embedded_rn_Native_fetched(
+    JNIEnv *env, jclass, jlong token, jbyteArray error, jint status, jbyteArray statusText,
+    jobjectArray names, jobjectArray values, jbyteArray body, jbyteArray url) noexcept {
+  std::unique_ptr<convex_embedded::Fetching> done(
+      reinterpret_cast<convex_embedded::Fetching *>(token));
+  if (error != nullptr) {
+    (*done)(convex_embedded::text(env, error), convex_embedded::Fetched{});
     return;
   }
-  convex_embedded::Buffer failure(cem_transfer_append(
-      static_cast<uint64_t>(handle), static_cast<uint32_t>(op),
-      static_cast<const uint8_t *>(data), static_cast<uintptr_t>(length)));
-  if (!failure.empty()) convex_embedded::throwState(env, failure.text());
-}
-
-/// Appends the `size` bytes at `offset` of `data`, the array React Native's blob module holds a
-/// Blob's bytes in, to the stage the transfer `op` fills, in pieces of `chunk` bytes.
-JNIEXPORT void JNICALL Java_dev_convex_embedded_rn_Native_fileImport(
-    JNIEnv *env, jclass, jlong handle, jint op, jbyteArray data, jint offset, jint size,
-    jint chunk) noexcept {
-  if (data == nullptr || chunk <= 0 || offset < 0 || size < 0 ||
-      static_cast<jlong>(offset) + size > env->GetArrayLength(data)) {
-    convex_embedded::throwState(env, "the Blob's range is out of range");
-    return;
+  convex_embedded::Fetched fetched;
+  fetched.status = status;
+  fetched.statusText = convex_embedded::text(env, statusText);
+  std::vector<std::string> keys = convex_embedded::texts(env, names);
+  std::vector<std::string> entries = convex_embedded::texts(env, values);
+  for (size_t index = 0; index < keys.size() && index < entries.size(); index++) {
+    fetched.headers.emplace_back(keys[index], entries[index]);
   }
-  std::vector<jbyte> piece(static_cast<size_t>(std::min(chunk, size)));
-  for (jint at = 0; at < size;) {
-    jint length = std::min(chunk, size - at);
-    env->GetByteArrayRegion(data, offset + at, length, piece.data());
-    if (env->ExceptionCheck()) return;
-    convex_embedded::Buffer failure(
-        cem_transfer_append(static_cast<uint64_t>(handle), static_cast<uint32_t>(op),
-                            reinterpret_cast<const uint8_t *>(piece.data()),
-                            static_cast<uintptr_t>(length)));
-    if (!failure.empty()) {
-      convex_embedded::throwState(env, failure.text());
-      return;
-    }
-    at += length;
-  }
-}
-
-/// Reads the `size` bytes the transfer `op` reads into `target`, which holds exactly that many, a
-/// chunk at a time; whether they were all there, a file deleted between two chunks reading as
-/// absent.
-JNIEXPORT jboolean JNICALL Java_dev_convex_embedded_rn_Native_fileFill(
-    JNIEnv *env, jclass, jlong handle, jint op, jlong size, jbyteArray target) noexcept {
-  if (target == nullptr || static_cast<jlong>(env->GetArrayLength(target)) != size) {
-    convex_embedded::throwState(env, "the array cannot hold the file's bytes");
-    return JNI_FALSE;
-  }
-  jlong at = 0;
-  for (uint32_t index = 0;; index++) {
-    convex_embedded::Buffer error;
-    uintptr_t start = 0;
-    convex_embedded::Buffer chunk(cem_transfer_chunk(static_cast<uint64_t>(handle),
-                                                     static_cast<uint32_t>(op), index, &start,
-                                                     error.out()));
-    if (!error.empty()) {
-      convex_embedded::throwState(env, error.text());
-      return JNI_FALSE;
-    }
-    if (chunk.data() == nullptr) break;
-    if (start > chunk.size()) {
-      convex_embedded::throwState(env, "the chunk is out of range");
-      return JNI_FALSE;
-    }
-    jlong length = static_cast<jlong>(chunk.size() - start);
-    if (length > size - at) {
-      convex_embedded::throwState(env, "the file is longer than its array");
-      return JNI_FALSE;
-    }
-    env->SetByteArrayRegion(target, static_cast<jsize>(at), static_cast<jsize>(length),
-                            reinterpret_cast<const jbyte *>(chunk.data() + start));
-    at += length;
-  }
-  return at == size ? JNI_TRUE : JNI_FALSE;
+  fetched.body = convex_embedded::text(env, body);
+  fetched.url = convex_embedded::text(env, url);
+  (*done)(std::string(), std::move(fetched));
 }
 
 }  // extern "C"

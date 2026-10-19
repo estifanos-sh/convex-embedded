@@ -75,8 +75,8 @@ export class NativeStore implements StoreBinding {
 
   /**
    * @param client The replication client over the store's loop.
-   * @param mover How the host moves a file's bytes between the store and the deployment.
-   * @param dialer How the host opens the socket replication runs over.
+   * @param network How the host moves a file's bytes between the store and the deployment, and
+   * opens the socket replication runs over; none where the store's platform performs them itself.
    * @param decoder How the host's engine turns a page's rows into documents.
    * @param blob How the host's `Blob` reads and writes the store's files, and where a file's
    * local URL comes from: the File API's and object URLs, unless the host has its own.
@@ -84,8 +84,7 @@ export class NativeStore implements StoreBinding {
   constructor(
     protected readonly native: NativeBinding,
     readonly host: Host,
-    private readonly mover: Transfer,
-    private readonly dialer: Dialer,
+    private readonly network: { mover: Transfer; dialer: Dialer } | undefined,
     decoder: RowDecoder,
     remote: CoreRemote,
     private readonly lifecycle: Lifecycle,
@@ -216,7 +215,7 @@ export class NativeStore implements StoreBinding {
         // client weakly.
         const held = new WeakRef(remote);
         this.socket ??=
-          options.transport === undefined
+          options.transport === undefined && this.network !== undefined
             ? new SocketTransport(
                 {
                   frame: async (socket, message) =>
@@ -224,8 +223,8 @@ export class NativeStore implements StoreBinding {
                   closed: (socket, reason) => held.deref()?.closed(socket, reason),
                 },
                 this.transfer,
-                this.mover,
-                this.dialer,
+                this.network.mover,
+                this.network.dialer,
               )
             : undefined;
         this.host.start({ ...options, transport: options.transport ?? this.socket });
@@ -280,8 +279,7 @@ export class NativeStore implements StoreBinding {
       return new NativeStore(
         binding,
         host,
-        transfer,
-        dialer,
+        { mover: transfer, dialer },
         new ScriptDecoder(),
         new CoreRemote(loop.client),
         new Lifecycle(loop.client),

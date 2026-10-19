@@ -10,10 +10,23 @@ export interface Spec extends TurboModule {
   bridgeContractId(): string;
   wireContractId(): string;
   storageBindingContractId(): string;
-  open(path: string, selectorKey: string, defaultIdentityKey: string): Promise<number>;
+  /**
+   * Opens the store at `path`. `performer` is `{ effects, token }`: `effects(reply)` is handed each
+   * turn's reply, an `ArrayBuffer` of every effect the platform does not perform itself, and
+   * `token(op, provider, forceRefreshToken)` each read of a token provider's token; both are called
+   * on the JavaScript thread, in the order the core released them.
+   */
+  open(
+    path: string,
+    selectorKey: string,
+    defaultIdentityKey: string,
+    performer: UnsafeObject,
+  ): Promise<number>;
   remove(path: string): Promise<void>;
   /** Posts the core's thread the encoded calls in `request`, a `Uint8Array`; settles an `ArrayBuffer`. */
   call(handle: number, request: UnsafeObject): Promise<UnsafeObject>;
+  /** Queues the core inputs `inputs`, a `Uint8Array` of each encoded in turn; throws once the store ended. */
+  give(handle: number, inputs: UnsafeObject): void;
   /** `[docs, marks, nested, nestedMarks]` of a page's rows (`Rows.built`); throws the walk's refusal. */
   docs(names: string, rows: UnsafeObject, commitTs: UnsafeObject): UnsafeObject;
   /**
@@ -24,10 +37,6 @@ export interface Spec extends TurboModule {
   place(dir: string, files: UnsafeObject, icu: string): string;
   /** Fills the bytes `view`, a `Uint8Array`, from the system's random source. */
   random(view: UnsafeObject): void;
-  socketOpen(handle: number, id: number, url: string, headers: UnsafeObject): Promise<void>;
-  socketGone(handle: number, id: number): Promise<string>;
-  socketSend(handle: number, id: number, message: string): void;
-  socketClose(handle: number, id: number, code: number, reason: string): void;
   exportFile(
     handle: number,
     key: string,
@@ -45,15 +54,6 @@ export interface Spec extends TurboModule {
     chunk: number,
   ): Promise<void>;
   exportBlob(handle: number, key: string, op: number, size: number): Promise<UnsafeObject | null>;
-  upload(
-    handle: number,
-    uploadUrl: string,
-    contentType: string | null,
-    op: number,
-    size: number,
-  ): Promise<UnsafeObject>;
-  download(handle: number, url: string, op: number, chunk: number): Promise<number>;
-  abortDownloads(handle: number): void;
   close(handle: number): Promise<void>;
   /** The process's memory now and at its peak, for the diagnostics' reports. */
   memory(): UnsafeObject;

@@ -8,22 +8,19 @@ mod ffi;
 /// cbindgen:ignore
 mod jni;
 mod performer;
-mod pipe;
 mod rows;
 
 pub use ffi::{
     cem_bridge_contract_id, cem_buffer_free, cem_call, cem_close, cem_delete_path, cem_export_file,
-    cem_frame, cem_open_path, cem_rows_walk, cem_storage_binding_contract_id, cem_transfer_append,
-    cem_transfer_chunk, cem_wire_contract_id, CemBuffer, CemOpened, CemRowSink, CemSettle,
-    CemSlice,
+    cem_frame, cem_give, cem_open_path, cem_rows_walk, cem_storage_binding_contract_id,
+    cem_transfer_append, cem_transfer_chunk, cem_wire_contract_id, CemBuffer, CemOpened,
+    CemRowSink, CemSettle, CemSlice,
 };
 pub use performer::*;
 
-use binding::{CoreCall, CoreInput, Failure, Mode, Reply};
+use binding::{CoreInput, Failure, Reply};
 use host::{Answer, Host, Performer, Settled};
 use thiserror::Error;
-
-use crate::pipe::Pipe;
 
 type BridgeResult<T> = Result<T, BridgeError>;
 
@@ -66,11 +63,9 @@ impl From<Failure> for BridgeError {
     }
 }
 
-/// One open store as the platform names it: its host, and the pipe its effects cross to a
-/// platform that reads them by `core.next`. Leaked as its host is, for the same reason.
+/// One open store as the platform names it. Leaked as its host is, for the same reason.
 struct Store {
     host: &'static Host,
-    pipe: Pipe,
 }
 
 impl Store {
@@ -91,13 +86,11 @@ pub(crate) fn open_path_with(
     path: String,
     selector_key: Option<String>,
     default_identity_key: Option<String>,
-    performer: Option<Box<dyn Performer>>,
+    performer: Box<dyn Performer>,
     opened: Settled<u64>,
 ) {
     let selector_key = selector_key.unwrap_or_default();
     let identity_key = default_identity_key.unwrap_or_else(|| selector_key.clone());
-    let pipe = Pipe::default();
-    let performer = performer.unwrap_or_else(|| Box::new(pipe.performer()));
     Host::open(
         path,
         selector_key,
@@ -106,7 +99,7 @@ pub(crate) fn open_path_with(
         Settled::new(
             Box::new(move |result: Result<&'static Host, Failure>| {
                 opened.send(result.map(|host| {
-                    let store: &'static Store = Box::leak(Box::new(Store { host, pipe }));
+                    let store: &'static Store = Box::leak(Box::new(Store { host }));
                     store.handle()
                 }));
             }),
@@ -148,7 +141,6 @@ fn give(handle: u64, input: CoreInput) -> BridgeResult<()> {
 
 /// Queues the inputs `bytes` encodes, each a `CoreInput` in turn, for the core of the store
 /// `handle` names.
-#[cfg(any(target_os = "android", feature = "abi"))]
 pub(crate) fn give_encoded(handle: u64, bytes: &[u8]) -> BridgeResult<()> {
     Ok(store(handle)?.host.give_encoded(bytes)?)
 }
@@ -166,15 +158,8 @@ pub(crate) fn close_handle_with(handle: u64, stopped: Settled<()>) {
 
 /// Answers the call `bytes` encodes through `answer`.
 pub(crate) fn post_bytes(handle: u64, bytes: &[u8], answer: Answer) {
-    let store = match store(handle) {
-        Ok(store) => store,
-        Err(error) => return answer.send(Reply::failed(&error.failure())),
-    };
-    if binding::route(bytes) != Some(Mode::Core) {
-        return store.host.call(bytes, answer);
-    }
-    match CoreCall::decode(bytes) {
-        Ok(call) => call.answer(store, Box::new(move |reply| answer.send(reply.join()))),
-        Err(refusal) => answer.send(Reply::refused(refusal)),
+    match store(handle) {
+        Ok(store) => store.host.call(bytes, answer),
+        Err(error) => answer.send(Reply::failed(&error.failure())),
     }
 }

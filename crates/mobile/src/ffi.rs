@@ -7,7 +7,7 @@ use std::{
 use host::{Answer, Settled as Settle};
 
 use crate::{
-    close_handle_with, delete_path_with, export_file, frame, open_path_with,
+    close_handle_with, delete_path_with, export_file, frame, give_encoded, open_path_with,
     performer::CemPerformer,
     post_bytes,
     rows::{Mark, Rows, Sink},
@@ -148,15 +148,14 @@ impl Opened {
 
 /// Open a store without waiting: the core's own thread opens it and answers through
 /// `settle(context, handle, error)` exactly once. The store's effects go to `performer`, copied
-/// before this returns, whose `release` is called once the store has closed or failed to open;
-/// with no performer they wait for `core.next`.
+/// before this returns, whose `release` is called once the store has closed or failed to open.
 ///
 /// # Safety
 ///
 /// `path` must be a valid NUL-terminated C string. Each non-null optional string must also be a
-/// valid NUL-terminated C string. They are copied before this returns. A non-null `performer`
-/// points to a filled `CemPerformer` whose functions accept its `context` on any thread. `settle`
-/// must accept `context` on any thread.
+/// valid NUL-terminated C string. They are copied before this returns. `performer` points to a
+/// filled `CemPerformer` whose functions accept its `context` on any thread. `settle` must accept
+/// `context` on any thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_open_path(
     path: *const c_char,
@@ -173,6 +172,12 @@ pub unsafe extern "C" fn cem_open_path(
         let table: Box<dyn host::Performer> = Box::new(unsafe { std::ptr::from_ref(table).read() });
         table
     });
+    let Some(performer) = performer else {
+        return opened.send(Err(BridgeError::Protocol(
+            "the performer is null".to_owned(),
+        )
+        .failure()));
+    };
     catch_unwind(AssertUnwindSafe(move || {
         let parsed = (|| {
             // SAFETY: this exported function's contract requires each non-null input to be a
@@ -262,6 +267,27 @@ pub unsafe extern "C" fn cem_call(
         Err(error) => answer.send(binding::Reply::failed(&error.failure())),
     }))
     .ok();
+}
+
+/// Queue the inputs `bytes` encodes, each a `CoreInput` in turn, for the core's next turn.
+///
+/// On failure this writes a UTF-8 error into `error` when it is non-null.
+///
+/// # Safety
+///
+/// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes for this
+/// synchronous call. A non-null `error` must point to writable `CemBuffer` storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_give(
+    handle: u64,
+    bytes: *const u8,
+    len: usize,
+    error: *mut CemBuffer,
+) {
+    ffi_result(error, || {
+        // SAFETY: the caller's contract above.
+        give_encoded(handle, unsafe { borrowed(bytes, len) }?)
+    });
 }
 
 /// Hand the replication driver one UTF-8 frame of `socket`, waiting until it took it on its credit,

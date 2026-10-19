@@ -72,7 +72,6 @@ const DECLARATIONS: Record<string, string[]> = {
     "src/native/runtime.ts",
     "src/native/handle.ts",
     "src/native/store.ts",
-    "src/native/loop.ts",
   ],
   browser: [
     "src/browser/coordinator/protocol.ts",

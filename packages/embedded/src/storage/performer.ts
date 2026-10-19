@@ -232,7 +232,8 @@ export class Performer {
     }
   }
 
-  private async auth(op: number, provider: number, forceRefreshToken: boolean): Promise<void> {
+  /** Reads the provider's token for the core's `auth` effect `op` and hands it back as `token`. */
+  async auth(op: number, provider: number, forceRefreshToken: boolean): Promise<void> {
     try {
       const token = await this.host.auth(forceRefreshToken, provider);
       this.give({ kind: "token", op, ...(token === null ? {} : { token }) });

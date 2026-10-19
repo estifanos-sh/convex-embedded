@@ -1,6 +1,6 @@
 // The Rust side of the binding, `crates/binding/src/call.rs`, and of each declared record codec:
 // every declared type with the encoder and decoder the artifact uses; `answer`, which reads a store
-// call and answers it through the `Handler` trait; and `CoreCall`, answered through `CorePort`.
+// call and answers it through the `Handler` trait; and `CoreCall`, which the core answers itself.
 import type { Binding, Expression, Fields, Operation, Shape } from "./binding.ts";
 
 const KEYWORDS = new Set([
@@ -356,18 +356,17 @@ export class Rust {
     );
   }
 
-  signature(operation: Operation, settled = false): string {
+  signature(operation: Operation): string {
     const args = operation.args
-      .map(([n, e]) => `, ${this.field(n)}: ${settled ? this.type(e) : this.parameter(e)[0]}`)
+      .map(([n, e]) => `, ${this.field(n)}: ${this.parameter(e)[0]}`)
       .join("");
-    if (!settled && Rust.streamed(operation)) {
+    if (Rust.streamed(operation)) {
       return (
         `fn ${snake(operation.path)}(&self${args}, reply: &mut Vec<u8>) ` +
         "-> Result<bool, Failure>"
       );
     }
     const returns = operation.returns === undefined ? "()" : this.type(operation.returns);
-    if (settled) return `fn ${snake(operation.path)}(&self${args}, settle: Settle<${returns}>)`;
     return `fn ${snake(operation.path)}(&self${args}) -> Result<${returns}, Failure>`;
   }
 
@@ -520,9 +519,9 @@ export class Rust {
     );
   }
 
-  corePort(operations: Operation[]): string {
+  /** The calls a native host's loop answers beside the core, decoded for `Core::call`. */
+  coreCall(operations: Operation[]): string {
     const table = this.binding.operations;
-    const methods = operations.map((op) => `    ${this.signature(op, true)};\n`).join("");
     const variants = operations.map((op): [string, Operation] => [pascal(op.path), op]);
     const declared = variants.map(([v, op]) => this.declared(v, op.args)).join("");
     const reads = variants
@@ -531,28 +530,7 @@ export class Rust {
           `            ${table.indexOf(op)} => Self::${v}${this.literal(op.args, "read")},\n`,
       )
       .join("");
-    const answers = variants
-      .map(([v, op]) => {
-        const names = this.names(op.args);
-        return (
-          `            Self::${v}${this.bind(op.args)} => {\n                port.${snake(op.path)}(` +
-          `${names}${names ? ", " : ""}Box::new(move |result| {\n                    settle(reply_${snake(op.path)}(result));\n                }));\n            }\n`
-        );
-      })
-      .join("");
-    const replies = operations
-      .map(
-        (op) =>
-          `fn reply_${snake(op.path)}(result: Result<` +
-          `${op.returns === undefined ? "()" : this.type(op.returns)}, Failure>) -> Message {\n` +
-          `    ${this.reply(op, "result")}\n}\n\n`,
-      )
-      .join("");
     return (
-      "/// One call's answer, settled once, from whichever thread answers it.\n" +
-      "pub type Settle<T> = Box<dyn FnOnce(Result<T, Failure>) + Send>;\n\n" +
-      "/// Each core pipe call settles once on its owner's thread.\n" +
-      `pub trait CorePort {\n${methods}}\n\n` +
       `#[derive(Clone, Debug, PartialEq)]\npub enum CoreCall {\n${declared}}\n\n` +
       "impl CoreCall {\n" +
       "    pub fn decode(request: &[u8]) -> Result<Self, Refusal> {\n" +
@@ -560,9 +538,7 @@ export class Rust {
       "        let input = &mut reader;\n" +
       "        let call = match input.u64()? {\n" +
       `${reads}            _ => return Err(Refusal::operation()),\n        };\n` +
-      "        input.finish()?;\n        Ok(call)\n    }\n\n" +
-      "    pub fn answer(self, port: &dyn CorePort, settle: Box<dyn FnOnce(Message) + Send>) {\n" +
-      `        match self {\n${answers}        }\n    }\n}\n\n${replies}`
+      "        input.finish()?;\n        Ok(call)\n    }\n}\n"
     );
   }
 
@@ -636,7 +612,7 @@ export class Rust {
       "use crate::{Message, Mode, Parts, Reader, Refusal, Reply, Value, Writer};\n\n" +
       `${shapes}\n` +
       `${this.modes()}${this.store(store)}` +
-      `${this.readings(reading)}\n${this.corePort(core)}\n${this.helpers(native)}`
+      `${this.readings(reading)}\n${this.coreCall(core)}\n${this.helpers(native)}`
     );
   }
 }

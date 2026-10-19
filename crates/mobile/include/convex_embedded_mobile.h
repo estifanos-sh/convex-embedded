@@ -208,6 +208,8 @@ void cem_call(uint64_t handle,
               void *context,
               CemSettle settle);
 
+void cem_give(uint64_t handle, const uint8_t *bytes, uintptr_t len, struct CemBuffer *error);
+
 bool cem_frame(uint64_t handle,
                uint32_t socket,
                const uint8_t *bytes,
