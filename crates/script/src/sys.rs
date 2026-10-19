@@ -1,15 +1,8 @@
 //! The part of QuickJS-ng's C API (`quickjs/quickjs.h`) the engine calls, declared by hand: the
-//! header's 64-bit `JSValue` (a payload word and a tag word, never NaN-boxed) and the functions
+//! header's struct `JSValue` (a payload and a 64-bit tag, on every target: `build.rs` turns NaN-boxing off) and the functions
 //! it exports. The header's `static inline` helpers are the `JSValue` methods below.
 
 use std::ffi::{c_char, c_int, c_void};
-
-// QuickJS NaN-boxes a value where pointers are narrower than 64 bits, a layout this file does not
-// declare; the browser module's build settles which one it takes.
-const _: () = assert!(
-    size_of::<usize>() == 8,
-    "the JSValue declared here is the 64-bit one"
-);
 
 pub(crate) enum JSRuntime {}
 pub(crate) enum JSContext {}

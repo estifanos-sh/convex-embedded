@@ -1,7 +1,7 @@
 //! Compiles the vendored QuickJS-ng amalgamation (`quickjs/`, the v0.17.0 release with
 //! `quickjs/convex-embedded.patch` applied: V8's error texts and callee names, UTC, code generation
 //! refused, dynamic import refused, the interrupt counter, continuation data, the await path and
-//! resolving functions' shape) at the profile's own optimization level. Without the
+//! resolving functions' shape) with `JSValue` the 16-byte struct on every target (`sys.rs` declares that one layout) at the profile's own optimization level. Without the
 //! `compile` feature it is built without its parser: a shipped engine only reads the bytecode the
 //! pack compiler wrote.
 
@@ -14,6 +14,7 @@ fn main() {
         .include("quickjs")
         .define("_GNU_SOURCE", None)
         .define("NDEBUG", None)
+        .define("JS_NAN_BOXING", "0")
         .warnings(false)
         .extra_warnings(false)
         .flag_if_supported("-Wno-implicit-const-int-float-conversion")

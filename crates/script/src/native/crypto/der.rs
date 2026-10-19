@@ -7,12 +7,12 @@ pub(super) fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     out.push(tag);
     let length = content.len();
     if length < 0x80 {
-        out.push(length.to_be_bytes()[7]);
+        out.push(length.to_be_bytes()[size_of::<usize>() - 1]);
     } else {
         let bytes = length.to_be_bytes();
         let skip = bytes.iter().take_while(|&&byte| byte == 0).count();
         let count = bytes.len() - skip;
-        out.push(0x80 | count.to_be_bytes()[7]);
+        out.push(0x80 | count.to_be_bytes()[size_of::<usize>() - 1]);
         out.extend_from_slice(&bytes[skip..]);
     }
     out.extend_from_slice(content);
