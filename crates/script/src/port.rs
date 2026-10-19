@@ -37,6 +37,15 @@ pub struct Run<'a> {
     pub now: Now,
 }
 
+/// What an effect the host performed is rejected with: the message of the `Error` the awaiting
+/// handler receives, and the data of a `ConvexError` as a value's encoding, which the `Error`
+/// carries as its `data`.
+#[derive(Clone, Copy, Debug)]
+pub struct Rejected<'a> {
+    pub message: &'a str,
+    pub data: Option<&'a [u8]>,
+}
+
 /// What a handler threw: the thrown value's `name`, `message` and `stack` as strings (empty when
 /// it holds none), and its `data` as a value's encoding when it carries one (a `ConvexError`).
 #[derive(Clone, Copy, Debug)]

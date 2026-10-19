@@ -296,8 +296,8 @@ impl Session {
             Ok(token) => {
                 let token = token.map_or(AuthenticationToken::None, AuthenticationToken::User);
                 if self.auth_stale
-                    && matches!(token, AuthenticationToken::User(_))
-                    && self.token.as_ref() == Some(&token)
+                    && (matches!(token, AuthenticationToken::None)
+                        || self.token.as_ref() == Some(&token))
                 {
                     self.auth_refused = true;
                 }

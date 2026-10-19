@@ -366,7 +366,9 @@ pub unsafe extern "C" fn cem_transfer_append(
     match result {
         Ok(Ok(())) => CemBuffer::empty(),
         Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
-        Err(_) => CemBuffer::from_vec(b"mobile append panicked".to_vec()),
+        Err(_) => CemBuffer::from_vec(
+            b"[convex-embedded:EMBEDDED_INVARIANT] mobile append panicked".to_vec(),
+        ),
     }
 }
 

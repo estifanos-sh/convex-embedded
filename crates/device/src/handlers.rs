@@ -235,7 +235,12 @@ fn failure_of(name: &str, message: &str, data: Option<&[u8]>) -> String {
             convert::text_json(code, &mut out);
             out.push_str(",\"kind\":\"error\",\"message\":");
             convert::text_json(if marked.contains(':') { words } else { message }, &mut out);
-            out.push_str(",\"name\":\"ConvexEmbeddedError\"}");
+            out.push_str(",\"name\":\"ConvexEmbeddedError\"");
+            if let Some(refusal) = refusal_of(code, words) {
+                out.push_str(",\"refusal\":");
+                convert::text_json(refusal, &mut out);
+            }
+            out.push('}');
             return out;
         }
     }
@@ -245,6 +250,19 @@ fn failure_of(name: &str, message: &str, data: Option<&[u8]>) -> String {
     convert::text_json(if name.is_empty() { "Error" } else { name }, &mut out);
     out.push('}');
     out
+}
+
+/// The refusal an admission or capability refusal names after its code (`refused <name>: ...`),
+/// which `runtime/failure.ts` checks against the lexicon.
+fn refusal_of<'w>(code: &str, words: &'w str) -> Option<&'w str> {
+    if code != "EMBEDDED_INADMISSIBLE" && code != "EMBEDDED_INVALID_ARGUMENT" {
+        return None;
+    }
+    let named = words.split_once("refused ")?.1;
+    let end = named
+        .find(|c: char| !c.is_alphanumeric() && c != '_')
+        .unwrap_or(named.len());
+    (end > 0).then(|| &named[..end])
 }
 
 fn exceeded(message: &str) -> String {
@@ -864,28 +882,45 @@ fn text<'v>(value: &'v Value, name: &str) -> Option<&'v str> {
     value.get(name).and_then(Value::as_str)
 }
 
-/// The message of a recorded failure (`runtime/failure.ts`), which an action's handler is thrown.
-fn message_of(failure: &str) -> String {
+/// The rejection of a recorded failure (`runtime/failure.ts`), which an action's handler is thrown:
+/// a `ConvexError`'s data travels beside the message.
+fn rejection_of(failure: &str) -> Rejected {
     let parsed = serde_json::from_str::<serde_json::Value>(failure).ok();
     if let Some(data) = parsed
         .as_ref()
         .filter(|parsed| parsed.get("kind").and_then(serde_json::Value::as_str) == Some("convex"))
         .and_then(|parsed| parsed.get("data"))
+        .and_then(|data| storage::json::value(&data.to_string()).ok())
     {
-        return format!("{CONVEX_ERROR}{data}");
+        return Rejected {
+            message: "ConvexError".to_owned(),
+            data: Some(data.encode()),
+        };
     }
     parsed
         .and_then(|parsed| parsed.get("message")?.as_str().map(str::to_owned))
         .unwrap_or_else(|| failure.to_owned())
+        .into()
 }
 
-/// The prefix of a nested call's rejection that carries a `ConvexError`'s data as Convex JSON,
-/// which the shim throws as a `ConvexError` again.
-const CONVEX_ERROR: &str = "[convex-error] ";
+/// What an effect the core performed is rejected with, as the handler awaiting it receives it.
+pub(crate) struct Rejected {
+    message: String,
+    data: Option<Vec<u8>>,
+}
+
+impl From<String> for Rejected {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            data: None,
+        }
+    }
+}
 
 /// How an effect performed in the core answers: its value now, or a wait for the host.
 enum Performed {
-    Now(Result<Value, String>),
+    Now(Result<Value, Rejected>),
     Wait(Wait),
     /// The action's `setTimeout`, which `wake_due` resumes at its time.
     Sleeping,
@@ -1038,7 +1073,7 @@ impl Handlers {
         cx: &mut Context<'_>,
         run: u64,
         effect: script::Effect,
-        answer: &Result<Value, String>,
+        answer: &Result<Value, Rejected>,
     ) -> Result<Vec<Requested>, String> {
         let Some(mut active) = self.runs.remove(&run) else {
             return Ok(Vec::new());
@@ -1068,7 +1103,15 @@ impl Handlers {
                 let bytes = value.encode();
                 engine.complete(&mut session, now, effect, Ok(&bytes))
             }
-            Err(message) => engine.complete(&mut session, now, effect, Err(message)),
+            Err(rejected) => engine.complete(
+                &mut session,
+                now,
+                effect,
+                Err(script::Rejected {
+                    message: &rejected.message,
+                    data: rejected.data.as_deref(),
+                }),
+            ),
         };
         completed.map_err(|error| fault("EMBEDDED_INVARIANT", &error.to_string()))?;
         session.close_streams()?;
@@ -1083,7 +1126,7 @@ impl Handlers {
         cx: &mut Context<'_>,
         run: u64,
         effect: u64,
-        answer: &Result<Value, String>,
+        answer: &Result<Value, Rejected>,
     ) -> Advanced {
         let mut out = Advanced::default();
         self.sleeping
@@ -1147,11 +1190,16 @@ impl Handlers {
                 Performed::Sleeping
             }
             2 => Performed::Now(self.call_effect(cx, run, argument, out)),
-            3 => Performed::Now(self.schedule_effect(cx, run, argument, out)),
-            4 => Performed::Now(Self::cancel_effect(cx, argument, out)),
-            5 => Performed::Now(self.store_effect(cx, argument, out)),
-            6 => Performed::Now(Self::get_effect(cx, argument)),
-            op => Performed::Now(Err(fault("EMBEDDED_INVARIANT", &format!("no effect {op}")))),
+            3 => Performed::Now(
+                self.schedule_effect(cx, run, argument, out)
+                    .map_err(Rejected::from),
+            ),
+            4 => Performed::Now(Self::cancel_effect(cx, argument, out).map_err(Rejected::from)),
+            5 => Performed::Now(self.store_effect(cx, argument, out).map_err(Rejected::from)),
+            6 => Performed::Now(Self::get_effect(cx, argument).map_err(Rejected::from)),
+            op => Performed::Now(Err(
+                fault("EMBEDDED_INVARIANT", &format!("no effect {op}")).into()
+            )),
         }
     }
 
@@ -1163,7 +1211,7 @@ impl Handlers {
         run: u64,
         argument: &Value,
         out: &mut Advanced,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, Rejected> {
         let Some(active) = self.runs.get(&run) else {
             return Ok(Value::Null);
         };
@@ -1171,7 +1219,7 @@ impl Handlers {
             return Err(fault(
                 "EMBEDDED_RUNTIME",
                 "The store moved to another identity partition while this work ran; it was not applied.",
-            ));
+            ).into());
         }
         let kind = match text(argument, "kind") {
             Some("mutation") => Kind::Mutation,
@@ -1182,7 +1230,8 @@ impl Handlers {
             return Err(fault(
                 "EMBEDDED_UNSUPPORTED",
                 "Unsupported component function reference: a call names a function by its path.",
-            ));
+            )
+            .into());
         };
         let name = canonical(named).to_owned();
         let args = argument
@@ -1226,7 +1275,8 @@ impl Handlers {
             return Err(fault(
                 "EMBEDDED_UNSUPPORTED",
                 "A device action does not run another action yet.",
-            ));
+            )
+            .into());
         }
         let mut ran = self.sync(cx, &call);
         if let Some(commit) = ran.commit.take() {
@@ -1234,13 +1284,14 @@ impl Handlers {
         }
         match ran.done {
             Done::Returned(bytes) => Value::decode(&bytes)
-                .map_err(|_| fault("EMBEDDED_INVARIANT", "a call answered no value")),
-            Done::Threw(failure) => Err(message_of(&failure)),
-            Done::Failed(message) => Err(message),
+                .map_err(|_| fault("EMBEDDED_INVARIANT", "a call answered no value").into()),
+            Done::Threw(failure) => Err(rejection_of(&failure)),
+            Done::Failed(message) => Err(message.into()),
             Done::Rejected { mutation_id, .. } => Err(fault(
                 "EMBEDDED_REJECTED",
                 &format!("mutation {mutation_id} was settled without being applied"),
-            )),
+            )
+            .into()),
         }
     }
 

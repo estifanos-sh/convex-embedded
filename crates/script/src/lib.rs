@@ -22,4 +22,4 @@ pub use contract::CURRENT_SCRIPT_CONTRACT_ID;
 pub use engine::{Engine, Memory};
 pub use error::ScriptError;
 pub use pack::Pack;
-pub use port::{Answer, Effect, Kind, Now, Outcome, Port, Run, RunId, Thrown};
+pub use port::{Answer, Effect, Kind, Now, Outcome, Port, Rejected, Run, RunId, Thrown};

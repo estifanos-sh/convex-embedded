@@ -119,18 +119,31 @@ impl Session<'_, '_> {
                 return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
             }
         }
+        let checkpoints = self.checkpoints();
         self.revision_args(&name, &mut args)?;
-        let limits = self.budget(argument)?;
+        let limits = match self.budget(argument) {
+            Ok(limits) => limits,
+            Err(error) => {
+                self.forget(checkpoints);
+                return Err(error);
+            }
+        };
         let mark = if kind == Kind::Mutation {
-            let mark = self.env.store.run().mark().map_err(typed)?;
+            let mark = match self.env.store.run().mark() {
+                Ok(mark) => mark,
+                Err(error) => {
+                    if let Some(limits) = limits {
+                        self.state.meter.restore(limits);
+                    }
+                    self.forget(checkpoints);
+                    return Err(typed(error));
+                }
+            };
             Some((
                 mark,
                 self.state.meter.mark(),
                 self.state.effects.mark(),
-                self.state
-                    .replay
-                    .as_ref()
-                    .map_or(0, |replay| replay.checkpoints.len()),
+                self.checkpoints(),
             ))
         } else {
             None
@@ -182,6 +195,20 @@ impl Session<'_, '_> {
         place.insert("lineage", Value::String(lineage));
         fields.insert("where", Value::Object(place));
         Ok(())
+    }
+
+    fn checkpoints(&self) -> usize {
+        self.state
+            .replay
+            .as_ref()
+            .map_or(0, |replay| replay.checkpoints.len())
+    }
+
+    /// Drops the checkpoints a call named after `kept`, when the call failed before it began.
+    fn forget(&mut self, kept: usize) {
+        if let Some(replay) = &mut self.state.replay {
+            replay.checkpoints.truncate(kept);
+        }
     }
 
     /// The limits in force before the call's `transactionLimits` narrowed them, when it names any.

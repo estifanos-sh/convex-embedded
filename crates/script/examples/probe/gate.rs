@@ -263,10 +263,15 @@ fn next(waiting: &mut Vec<Waiting>) -> Option<Waiting> {
 
 fn complete(harness: &mut Harness, effect: Effect, answer: Result<&[u8], &str>) {
     let now = harness.now;
-    if let Err(error) = harness
-        .engine
-        .complete(&mut harness.stub, now, effect, answer)
-    {
+    if let Err(error) = harness.engine.complete(
+        &mut harness.stub,
+        now,
+        effect,
+        answer.map_err(|message| script::Rejected {
+            message,
+            data: None,
+        }),
+    ) {
         fail("complete", &error.to_string());
     }
 }

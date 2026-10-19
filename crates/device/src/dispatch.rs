@@ -264,7 +264,7 @@ impl Core {
         };
         let answer = match (reply, failure) {
             (Some(reply), None) => Ok(fetch_reply(reply)),
-            (_, failure) => Err(failure.unwrap_or_else(|| "fetch failed".to_owned())),
+            (_, failure) => Err(failure.unwrap_or_else(|| "fetch failed".to_owned()).into()),
         };
         let Some(handlers) = self.handlers.as_mut() else {
             return;

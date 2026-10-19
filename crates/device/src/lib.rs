@@ -778,7 +778,9 @@ impl Core {
             if let CoreInput::Uploaded { op, reply, failure } = &input {
                 let answer = client::uploaded(reply.clone(), failure.clone());
                 if let Err(error) = operations.uploaded(store, now, *op, answer) {
-                    posted.push_front(input);
+                    if error.is_transient() {
+                        posted.push_front(input);
+                    }
                     return Err(error);
                 }
             }

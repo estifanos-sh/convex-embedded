@@ -241,12 +241,14 @@ impl Operations {
                 settled = posted.settle(store, reply, false, now.now_ms()).map(drop);
             }
         });
-        if ran.is_err() || settled.is_err() {
+        let failure = ran
+            .map_err(RemoteError::from)
+            .and_then(|()| settled.map_err(RemoteError::from));
+        if failure.as_ref().is_err_and(RemoteError::is_transient) {
             self.host.insert(op, Host::Post(kept));
             self.sync_posts();
         }
-        ran?;
-        Ok(settled?)
+        failure
     }
 
     /// A fresh id, for a socket or a host operation.

@@ -38,7 +38,7 @@ import {
   encodeSpec,
 } from "./shape";
 import { WebBlobs } from "./blobs";
-import type { BlobSurface, RemoteTransportIngress, StoreSchema } from "./types";
+import type { BlobSurface, RemoteStartOptions, RemoteTransportIngress, StoreSchema } from "./types";
 
 export type * from "./call";
 
@@ -92,6 +92,7 @@ export class NativeStore implements StoreBinding {
   }
   /** The socket the replication client runs over, when this store opened it. */
   private socket?: SocketTransport;
+  private started = false;
 
   /**
    * @param client The replication client over the store's loop.
@@ -326,6 +327,10 @@ export class NativeStore implements StoreBinding {
     this.blob = blob ?? new WebBlobs(this.file, this.transfer);
     this.remote = {
       start: async (options) => {
+        if (this.started) {
+          await remote.start(this.startOptions(options));
+          return;
+        }
         // An open socket and its clock are held from outside the garbage collector, so its
         // ingress reaches the client weakly.
         const held = new WeakRef(remote);
@@ -346,16 +351,8 @@ export class NativeStore implements StoreBinding {
         this.socket = socket;
         this.host.start({ ...options, transport: options.transport ?? socket });
         try {
-          await remote.start({
-            url: options.url,
-            schemaHash: options.schemaHash,
-            moduleGraphHash: options.moduleGraphHash,
-            contractId: options.contractId,
-            ...(options.convexClientHeader === undefined
-              ? {}
-              : { convexClientHeader: options.convexClientHeader }),
-            ...(options.provider === undefined ? {} : { provider: options.provider }),
-          });
+          await remote.start(this.startOptions(options));
+          this.started = true;
         } catch (error) {
           this.stopRemote();
           throw error;
@@ -431,7 +428,21 @@ export class NativeStore implements StoreBinding {
     }
   }
 
+  private startOptions(options: RemoteStartOptions) {
+    return {
+      url: options.url,
+      schemaHash: options.schemaHash,
+      moduleGraphHash: options.moduleGraphHash,
+      contractId: options.contractId,
+      ...(options.convexClientHeader === undefined
+        ? {}
+        : { convexClientHeader: options.convexClientHeader }),
+      ...(options.provider === undefined ? {} : { provider: options.provider }),
+    };
+  }
+
   private stopRemote(): void {
+    this.started = false;
     this.host.stop();
     this.socket?.stop();
     this.socket = undefined;

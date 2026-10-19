@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap;
 use crate::budget;
 use crate::native::{self, Natives, Text};
 use crate::pack::Pack;
-use crate::port::{Effect, Kind, Now, Outcome, Port, Run, RunId, Thrown};
+use crate::port::{Effect, Kind, Now, Outcome, Port, Rejected, Run, RunId, Thrown};
 use crate::sys::{self, JSContext, JSModuleDef, JSRuntime, JSValue};
 use crate::walk::{Builder, Encoder, Realm, Unencodable};
 use crate::ScriptError;
@@ -460,14 +460,14 @@ impl Engine {
     }
 
     /// Completes the effect a handler awaits with its answer, or rejects it with an `Error` of the
-    /// message, and runs every job that queued; each run that settles is handed to
+    /// message, carrying the data of a `ConvexError`, and runs every job that queued; each run that settles is handed to
     /// `port.finish`.
     pub fn complete(
         &mut self,
         port: &mut dyn Port,
         now: Now,
         effect: Effect,
-        answer: Result<&[u8], &str>,
+        answer: Result<&[u8], Rejected<'_>>,
     ) -> Result<(), ScriptError> {
         let ctx = self.ctx();
         let state = state(ctx);
@@ -495,7 +495,16 @@ impl Engine {
                     error(ctx, "the effect answered bytes that are not a value"),
                 ),
             },
-            Err(message) => (reject, error(ctx, message)),
+            Err(rejected) => {
+                let value = error(ctx, rejected.message);
+                if let Some(data) = rejected.data {
+                    if let Ok(data) = state.builder.build(ctx, data, state.placeholder) {
+                        // SAFETY: the error is a live object of `ctx`; `define` takes the data.
+                        unsafe { define(ctx, value, c"data", data) };
+                    }
+                }
+                (reject, value)
+            }
         };
         let _bound = Bound::new(ctx, port);
         // SAFETY: the resolving functions are the ones `JS_NewPromiseCapability` answered for
