@@ -54,7 +54,7 @@ export class Disclosing {
    * `rows`, one read's, as the handler receives them, in place: each collaborative key the core
    * answered `unbuilt` built in all of them on its first read.
    */
-  rows<T>(table: string, rows: readonly T[], unbuilt: unknown): readonly T[] {
+  rows<T>(table: string, rows: T[], unbuilt: unknown): T[] {
     const declared = this.#declared.get(table);
     if (declared !== undefined)
       this.#disclosure.watch(table, rows, declared, Array.isArray(unbuilt) ? unbuilt : []);

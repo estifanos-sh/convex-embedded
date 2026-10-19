@@ -45,7 +45,7 @@ interface Serialized {
 interface Executing {
   readonly kind: "executing";
   readonly stream: unknown;
-  rows: readonly unknown[];
+  rows: unknown[];
   at: number;
   /** Whether the core answered the stream's last rows, and closed it. */
   ended: boolean;
@@ -247,7 +247,8 @@ export class Query implements AsyncIterableIterator<unknown> {
   async collect(): Promise<unknown[]> {
     if (this.state.kind === "closed" || this.state.kind === "consumed") closed(this.state.kind);
     const executing = this.start();
-    const out: unknown[] = [];
+    await this.read(executing, true);
+    const out = executing.rows;
     while (!executing.ended) {
       await this.read(executing, true);
       for (const row of executing.rows) out.push(row);
