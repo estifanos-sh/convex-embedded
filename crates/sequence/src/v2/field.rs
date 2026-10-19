@@ -1615,6 +1615,18 @@ impl Field {
             .sum()
     }
 
+    /// The entries `heap` walks: each container and what a list holds in it.
+    #[must_use]
+    pub fn walk(&self) -> usize {
+        self.nodes
+            .all()
+            .map(|node| match &node.body {
+                Container::List(list) => 1 + list.walk(),
+                _ => 1,
+            })
+            .sum()
+    }
+
     /// The heap the field holds beside its own size, counted from the containers it holds and the
     /// tables that find them: each container with its keys, its body and what the body owns.
     #[must_use]

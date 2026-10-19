@@ -132,7 +132,6 @@ pub(super) fn find(
     Ok((low, false))
 }
 
-/// A map key's leaf name, `lp(key)`, and the key it spells.
 /// The bytes a nested key's leaf holds beside its name twice: the tag, the name's length, and a
 /// slot of a kind and a root.
 const NESTED: usize = 1 + 4 + 2 + 32;
@@ -140,6 +139,7 @@ const NESTED: usize = 1 + 4 + 2 + 32;
 /// The bytes a plain key's leaves hold beside its name and its value: the lengths and the tag.
 const PLAIN: usize = 2 * 4 + 2;
 
+/// A map key's leaf name, `lp(key)`, and the key it spells.
 pub(super) fn named(key: &str) -> Vec<u8> {
     let mut name = Grammar::default();
     name.lp(key.as_bytes());

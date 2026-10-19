@@ -72,13 +72,13 @@ pub(crate) struct Composite {
     weighed: Weighed,
 }
 
-/// The canonical version's heap as it was last counted, the containers it held then, and the
-/// operations weighed since. The field is counted again once as many operations have passed as it
-/// held containers, so an operation pays for one container of the count, and a count is never
+/// The canonical version's heap as it was last counted, the entries that count walked
+/// (`Field::walk`), and the operations weighed since. The field is counted again once as many
+/// operations have passed as that count walked, so an operation pays for one entry of the count, and a count is never
 /// more than one count's operations old.
 struct Weighed {
     heap: usize,
-    containers: usize,
+    walk: usize,
     ops: usize,
 }
 
@@ -86,14 +86,14 @@ impl Weighed {
     fn new(field: &Field) -> Self {
         Self {
             heap: field.heap(),
-            containers: field.containers(),
+            walk: field.walk(),
             ops: 0,
         }
     }
 
     fn of(&mut self, field: &Field) -> usize {
         self.ops += 1;
-        if self.ops > self.containers {
+        if self.ops > self.walk {
             *self = Self::new(field);
         }
         self.heap

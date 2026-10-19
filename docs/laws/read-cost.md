@@ -15,7 +15,8 @@ their UTF-8 bytes): its canonical version, while a record is pending only the
 part of its overlay the canonical version does not share (what the folded records grew it by and
 the paths they copied), its records, and its entry among the resident fields, so resident bytes
 follow what is in use and never the unsynced backlog. A field of containers is counted again
-once as many operations have passed as it holds containers. On the
+once as many operations have passed as that count walked entries (each container, and a list's
+values and sibling lists). On the
 deployment a hosted read reads a text's view pages at the head and any other kind's rendered value
 from its rope ("App tables and the component"), and a mutation's run its `B` ("Fields"). A rich
 text's marks are a view tree of runs beside its text's, so a read of one renders the runs it
