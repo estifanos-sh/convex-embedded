@@ -83,6 +83,14 @@ export default defineEmbeddedSchema({
     run: v.string(),
     doc: e.doc(v.object({ items: v.optional(e.list(v.object({ n: v.array(v.number()) }))) })),
   }).index("by_run", ["run"]),
+  // The `nested` check's rows (`bench/nested.ts`): each a text a nested call writes, and what the
+  // run that wrote them spent of its transaction, as the deployment's run counts it.
+  nests: replicatedTable({
+    run: v.string(),
+    n: v.number(),
+    body: e.text(),
+    spent: v.optional(v.any()),
+  }).index("by_run", ["run", "n"]),
   // One row holding every kind, which `kinds` edits as `crates/bench/src/merge/apps.rs` mixes them.
   kinds: replicatedTable({
     run: v.string(),

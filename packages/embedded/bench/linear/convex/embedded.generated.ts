@@ -115,6 +115,38 @@ export const embeddedManifest = {
       visibility: "internal",
     },
   },
+  nests: {
+    fan: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    get: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+    large: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    list: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+    seed: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    write: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "internal",
+    },
+  },
   notes: {
     append: {
       kind: "mutation",
@@ -294,13 +326,14 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "089cafd4add09ee730b5ef39dde9fc2dd6ca5cdffc414ddeafa4211d0ccd43c7";
+export const moduleGraphHash = "636eb5af4f207dbc1aaa016f1377d067030f7357a93dd40a9689038d43ad174e";
 
 export const modules = {
   attachments: () => import("./attachments.js"),
   cards: () => import("./cards.js"),
   history: () => import("./history.js"),
   kinds: () => import("./kinds.js"),
+  nests: () => import("./nests.js"),
   notes: () => import("./notes.js"),
   parts: () => import("./parts.js"),
   titles: () => import("./titles.js"),

@@ -241,7 +241,9 @@ refused for its capability holds nothing, one taken holds the field's floor unti
 device that clears its store releases its retired replica's pins, `bench/pins.ts`), `collect` (a
 hosted mutation deletes notes a device holds whole: once the device releases its pins every document
 of their fields is collected, the kept note's stay, and a retained revision still restores,
-`bench/collect.ts`) and `typists-N` / `typists-N-fields-F` (N typists at human rates, typist i in
+`bench/collect.ts`), `nested` (a mutation whose nested calls each write a row, at 4 and 40 calls:
+what the deployment's run spends, as Convex counts it, grows at most 20x; and a run that reads and
+writes texts past 16 MiB together before a nested call lands, `bench/nested.ts`) and `typists-N` / `typists-N-fields-F` (N typists at human rates, typist i in
 note i mod F). Every typed scalar is a marker naming its device and keystroke, so each report gives
 `visible` (keystroke → shown on another device) and what became of every keystroke in the
 deployment's final text (merged, Head, gone), and a check passes when every device's value, read

@@ -101,6 +101,7 @@ const CHECKS = [
   "files",
   "pins",
   "parts",
+  "nested",
   "unread",
   "reclaim",
   "held",
