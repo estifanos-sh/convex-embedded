@@ -90,10 +90,20 @@ internal class Sockets(private val device: Device) {
     made.web = client.newWebSocket(request, made)
   }
 
+  /**
+   * Sends `message` on `socket`. A socket that cannot take it is let go of and its end reported
+   * here, once; a socket the host no longer holds had its end reported when it was let go of.
+   */
   fun send(socket: Long, message: String) {
     val held = line
-    if (held == null || held.socket != socket || !held.opened || held.web?.send(message) != true) {
-      device.give(CoreInput.Closed(socket, "FailedToSendMessage: websocket is not connected"))
+    if (held == null || held.socket != socket) return
+    if (held.opened && held.web?.send(message) == true) return
+    drop(held, null, null)
+    val reason = "FailedToSendMessage: websocket is not connected"
+    if (held.opened) {
+      device.give(CoreInput.Closed(socket, reason))
+    } else {
+      device.give(CoreInput.Connected(socket, failure = HostFailure(HostFailureKind.Network, reason)))
     }
   }
 
