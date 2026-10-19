@@ -144,8 +144,8 @@ impl Device {
     }
 
     /// Hold the field in row `row` too, and send the device's work to it.
-    pub(crate) fn add(&mut self, row: usize) -> Result<(), StorageError> {
-        self.field = field_at(row);
+    pub(crate) fn add(&mut self, field: Field<'static>) -> Result<(), StorageError> {
+        self.field = field;
         self.store.fields().hold(&self.field, 0, Some([1; 16]))?;
         Ok(())
     }

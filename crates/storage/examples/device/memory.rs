@@ -120,6 +120,7 @@ fn text(dir: &Path, (chars, marks): (usize, usize)) -> Result<(), StorageError> 
     device.value()?;
     let open = start.elapsed();
     let peak = i64::try_from(HEAP.process().peak).unwrap_or(i64::MAX) - before;
+    let open_charge = device.store.fields().charged(&device.field).unwrap_or(0);
     let opened = held(device.store);
 
     let (_, mut deployment, device) = seeded(dir, &format!("{name}-typed"), (chars, marks))?;
@@ -154,24 +155,30 @@ fn text(dir: &Path, (chars, marks): (usize, usize)) -> Result<(), StorageError> 
     })?;
 
     let mut pending = Vec::new();
+    let mut pending_charges = Vec::new();
     for keep in [8, 64] {
         let (_, _, device) = seeded(dir, &format!("{name}-pending-{keep}"), (chars, marks))?;
         let mut device = reopened(device)?;
         for at in 0..keep {
             keystroke(&mut device, at)?;
         }
+        pending_charges.push(device.store.fields().charged(&device.field).unwrap_or(0));
         pending.push(held(device.store));
     }
 
     let entries = entries.max(1);
     println!(
         "text chars={chars} marks={marks}: resident {:.2} MiB open, {:.2} MiB after {keys} keys, \
-         {:.2} / {:.2} MiB at 8 / 64 pending; open {:.1} ms, peak {:.2} MiB; open after the \
-         keys {:.1} ms, peak {:.2} MiB; feed {} µs, {} blocks, {} bytes an entry",
+         {:.2} / {:.2} MiB at 8 / 64 pending, charged {:.2} / {:.2} / {:.2} MiB; open {:.1} ms, \
+         peak {:.2} MiB; open after the keys {:.1} ms, peak {:.2} MiB; feed {} µs, {} blocks, {} \
+         bytes an entry",
         mib(opened),
         mib(typed),
         mib(pending[0]),
         mib(pending[1]),
+        mib(open_charge),
+        mib(pending_charges[0]),
+        mib(pending_charges[1]),
         open.as_secs_f64() * 1e3,
         mib(peak),
         again.as_secs_f64() * 1e3,
@@ -194,7 +201,7 @@ fn store(dir: &Path, count: usize, chars: usize) -> Result<(), StorageError> {
         .collect();
     for row in 0..count {
         let mut deployment = Deployment::new();
-        device.add(row)?;
+        device.add(field_at(row))?;
         device.write(intent([0; 4], 0, body.clone()))?;
         device.push(&mut deployment, usize::MAX)?;
         catch_up(&mut device, &mut deployment, &mut run, 64)?;
@@ -277,7 +284,7 @@ fn many(dir: &Path, count: usize, chars: usize) -> Result<(Device, Vec<Deploymen
     let mut deployments = Vec::with_capacity(count);
     for row in 0..count {
         let mut deployment = Deployment::new();
-        device.add(row)?;
+        device.add(field_at(row))?;
         device.write(intent([0; 4], 0, body.clone()))?;
         device.push(&mut deployment, usize::MAX)?;
         catch_up(&mut device, &mut deployment, &mut run, 64)?;
@@ -293,24 +300,41 @@ fn many(dir: &Path, count: usize, chars: usize) -> Result<(Device, Vec<Deploymen
 pub(crate) fn unsynced(dir: &Path, count: usize) -> Result<(), StorageError> {
     let path = fresh(dir, &format!("memory-unsynced-{count}"));
     let mut device = Device::open(&path)?;
+    let fields: Vec<_> = (0..count).map(field_at).collect();
+    let steps = std::env::var("STEPS").is_ok();
     let before = live();
     HEAP.peak_reset();
-    for row in 0..count {
-        device.add(row)?;
+    for field in &fields {
+        device.add(*field)?;
         device.write(intent([0; 4], 0, "hello world".to_owned()))?;
+        device.intents.clear();
+        device.shown.clear();
+        if steps {
+            let maintenance = device.store.maintenance();
+            let mut frames = maintenance.due();
+            while frames > 0 {
+                frames = maintenance.step(frames)?.next;
+            }
+        }
     }
     let peak = i64::try_from(HEAP.process().peak).unwrap_or(i64::MAX) - before;
-    let resident = (0..count)
-        .filter(|row| device.store.fields().resident(&field_at(*row)))
+    let resident = fields
+        .iter()
+        .filter(|field| device.store.fields().resident(field))
         .count();
-    device.field = field_at(0);
+    device.field = fields[0];
     let left = !device.store.fields().resident(&device.field);
+    let charge = fields
+        .iter()
+        .find_map(|field| device.store.fields().charged(field))
+        .unwrap_or(0);
     let (usage, read) = HEAP.measure(|| device.value());
     read?;
     let held = held(device.store);
     println!(
-        "unsynced fields={count}: resident {:.2} MiB, peak {:.2} MiB, {resident} fields resident; \
-         the first field {} the budget: its read {} blocks, {} bytes allocated",
+        "unsynced fields={count}: resident {:.2} MiB, peak {:.2} MiB, {resident} fields resident, \
+         each charged {charge} bytes; the first field {} the budget: its read {} blocks, {} bytes \
+         allocated",
         mib(held),
         mib(peak),
         if left { "left" } else { "stayed in" },
