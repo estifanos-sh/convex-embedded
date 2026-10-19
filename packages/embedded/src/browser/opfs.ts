@@ -12,11 +12,13 @@ interface SyncAccessHandle {
 }
 
 interface FileHandle {
+  getFile(): Promise<{ size: number; text(): Promise<string> }>;
   createSyncAccessHandle(options?: { mode: "readwrite" | "read-only" }): Promise<SyncAccessHandle>;
 }
 
 export interface DirectoryHandle {
   getFileHandle(path: string, options: { create: boolean }): Promise<FileHandle>;
+  keys(): AsyncIterable<string>;
   removeEntry?(path: string): Promise<void>;
 }
 
@@ -27,22 +29,38 @@ declare const navigator:
         getDirectory?: () => Promise<DirectoryHandle>;
         persist?: () => Promise<boolean>;
       };
+      locks: { request<T>(name: string, work: () => Promise<T>): Promise<T> };
     };
 
 declare const DedicatedWorkerGlobalScope: undefined | (new () => unknown);
 declare const self: unknown;
 
+/** The files an installed pack names, one name a line, beside the store that installed it. */
+const PACK_SUFFIX = ".pack";
+
 /**
  * Every file either store artifact keeps beside its storage path: the SQL database's log and
- * shared memory, or the log-structured engine's pool. A reset removes all of them, whichever
- * artifact wrote them.
+ * shared memory, or the log-structured engine's pool, and the list of pack files the store's
+ * application names. A reset removes all of them, whichever artifact wrote them.
  */
 const STORE_SUFFIXES = [
   "",
+  PACK_SUFFIX,
   "-wal",
   "-shm",
   ...Array.from({ length: 47 }, (_, at) => `-${at + 1}`),
 ] as const;
+
+const PLACED_FILE = /\.(?:sec|manifest)$/;
+/** Held while a pack's files are listed, placed and pruned, so no worker prunes what another is placing. */
+const PLACING = "convex-embedded:pack";
+
+/** A pack file to place: its digest name, its length, and where its bytes are served from. */
+export interface Placement {
+  readonly file: string;
+  readonly size: number;
+  readonly source: URL;
+}
 
 /** A worker open phase as the artifact and store instance report them; `degraded` carries its kind. */
 export type OpfsDebug = (phase: string, attributes?: Attributes) => void;
@@ -128,32 +146,101 @@ export class Opfs {
   }
 
   /**
-   * Places the file `file`, `size` bytes named by its digest, from `source` (its bytes, or where
-   * to download them from once), and holds a read-only handle on it under that name, which the
-   * core opens it by. A file of another size is a placement that did not finish, and is placed
-   * again.
+   * Installs the pack files `placements` for the store at `path`, the manifest last: the store's
+   * list of them is written first, so no other worker prunes a file while it is being placed;
+   * each file not yet whole is streamed into OPFS and then `verify`d once, by the core, over the
+   * placed bytes; and the files no store's list names are removed. Held under one lock, whose
+   * grant is the event the placement waits for.
    */
-  async place(file: string, size: number, source: Uint8Array | URL): Promise<void> {
-    if (this.byPath.has(file)) return;
-    const handle = await fileHandle(await this.root(), file);
-    const writer = await exclusive(handle);
+  async install(
+    path: string,
+    placements: readonly Placement[],
+    verify: (file: string) => void,
+  ): Promise<void> {
+    await locks().request(PLACING, async () => {
+      const root = await this.root();
+      await this.list(root, `${path}${PACK_SUFFIX}`, placements);
+      for (const placement of placements) await this.place(root, placement, verify);
+      await this.prune(root);
+    });
+  }
+
+  private async list(
+    root: DirectoryHandle,
+    file: string,
+    placements: readonly Placement[],
+  ): Promise<void> {
+    const writer = await exclusive(await fileHandle(root, file));
     try {
-      if (writer.getSize() !== size) {
+      const bytes = new TextEncoder().encode(placements.map((each) => each.file).join("\n"));
+      writer.truncate(0);
+      writer.write(bytes, { at: 0 });
+      writer.flush();
+    } finally {
+      closeQuietly(writer);
+    }
+  }
+
+  /**
+   * Holds a read-only handle on the placed file under its digest name, which the core opens it
+   * by. A file of another size is a placement that did not finish, and is streamed again; a file
+   * just streamed is verified, and removed when it is not what its name says.
+   */
+  private async place(
+    root: DirectoryHandle,
+    { file, size, source }: Placement,
+    verify: (file: string) => void,
+  ): Promise<void> {
+    if (this.byPath.has(file)) return;
+    const handle = await fileHandle(root, file);
+    const placed = (await handle.getFile()).size === size;
+    if (!placed) {
+      const writer = await exclusive(handle);
+      try {
         writer.truncate(0);
-        const at =
-          source instanceof URL ? await download(writer, source) : writer.write(source, { at: 0 });
-        if (at !== size) {
+        if ((await download(writer, source)) !== size) {
           throw new EmbeddedError(
             "EMBEDDED_STORAGE",
             `The device pack's file ${file} was not whole.`,
           );
         }
         writer.flush();
+      } finally {
+        closeQuietly(writer);
       }
-    } finally {
-      closeQuietly(writer);
     }
     this.hold(file, await handle.createSyncAccessHandle({ mode: "read-only" }));
+    if (placed) return;
+    try {
+      verify(file);
+    } catch (error) {
+      this.release(this.byPath.get(file)?.handle ?? 0);
+      await root.removeEntry?.(file);
+      throw error;
+    }
+  }
+
+  /** Removes every placed file no store's list names; a file another worker holds stays. */
+  private async prune(root: DirectoryHandle): Promise<void> {
+    const names: string[] = [];
+    for await (const name of root.keys()) names.push(name);
+    const live = new Set<string>();
+    for (const name of names) {
+      if (!name.endsWith(PACK_SUFFIX)) continue;
+      const listed = await (
+        await (await root.getFileHandle(name, { create: false })).getFile()
+      ).text();
+      for (const file of listed.split("\n")) live.add(file);
+    }
+    for (const name of names) {
+      if (!PLACED_FILE.test(name) || live.has(name)) continue;
+      try {
+        await root.removeEntry?.(name);
+      } catch (error) {
+        if (!HELD_ACCESS_HANDLE.has(errorName(error)) && errorName(error) !== "NotFoundError")
+          throw error;
+      }
+    }
   }
 
   close(): void {
@@ -243,6 +330,16 @@ export class Opfs {
   }
 }
 
+function locks(): NonNullable<typeof navigator>["locks"] {
+  if (typeof navigator === "undefined") {
+    throw new StorageUnavailableError(
+      "opfs-missing",
+      "ConvexEmbeddedClient browser storage requires Web Locks.",
+    );
+  }
+  return navigator.locks;
+}
+
 async function navigatorRoot(): Promise<DirectoryHandle> {
   if (typeof navigator === "undefined" || typeof navigator.storage?.getDirectory !== "function") {
     throw new StorageUnavailableError(
@@ -283,7 +380,7 @@ async function exclusive(file: FileHandle): Promise<SyncAccessHandle> {
   }
 }
 
-/** Writes what `source` answers into `writer` from its start; answers how many bytes it wrote. */
+/** Streams what `source` answers into `writer` from its start; answers how many bytes it wrote. */
 async function download(writer: SyncAccessHandle, source: URL): Promise<number> {
   const response = await fetch(source);
   if (!response.ok || response.body === null) {

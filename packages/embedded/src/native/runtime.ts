@@ -1,6 +1,6 @@
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { unbase64 } from "../lib/base64";
-import { EmbeddedError, storageError } from "../lib/error";
+import { EmbeddedError, EmbeddedInvariantError, storageError } from "../lib/error";
 import { ICU_DATA } from "../lib/icu";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
 import { Host } from "../storage/host";
@@ -56,9 +56,13 @@ export class MobileRuntime {
    * Places the device pack `pack` in the directory `dir` beside the platform's ICU data, and
    * answers its manifest's path, which the core installs.
    */
-  place(dir: string, pack: { root: string; files: Record<string, string> }): string {
+  place(dir: string, pack: { root: string; files: Record<string, { bytes?: string }> }): string {
     const files: Record<string, Uint8Array> = {};
-    for (const [file, bytes] of Object.entries(pack.files)) files[file] = unbase64(bytes);
+    for (const [file, { bytes }] of Object.entries(pack.files)) {
+      if (bytes === undefined)
+        throw new EmbeddedInvariantError(`the pack file ${file} has no bytes`);
+      files[file] = unbase64(bytes);
+    }
     try {
       return `${this.native.place(dir, files, ICU_DATA.file)}/${pack.root}`;
     } catch (error) {

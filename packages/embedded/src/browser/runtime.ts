@@ -1,4 +1,3 @@
-import { unbase64 } from "../lib/base64";
 import { ICU_DATA } from "../lib/icu";
 import { failed, type ConnectionFrame } from "../runtime/connection";
 import { Trace, type Attributes } from "../runtime/trace";
@@ -11,7 +10,7 @@ import {
 } from "../lib/error";
 import { record, text } from "../lib/record";
 import { WasmArtifact, type WasmSource } from "./artifact";
-import { Opfs, type OpfsDebug } from "./opfs";
+import { Opfs, type OpfsDebug, type Placement } from "./opfs";
 import { Program } from "./program";
 import { BrowserDialer } from "./dialer";
 import { BrowserTransfer } from "./transfer";
@@ -41,7 +40,7 @@ export interface WorkerCell {
 
 /** The bundle a browser's worker runs, with the device pack's files it places before it installs. */
 interface BrowserBundle extends WorkerBundle {
-  readonly pack: { root: string; files: Record<string, string> };
+  readonly pack: readonly Placement[];
 }
 
 /** What the worker entry starts loading before this runtime's chunk is evaluated. */
@@ -110,7 +109,21 @@ export class BrowserWorker {
       );
     }
     return {
-      pack: embedded.pack,
+      pack: [
+        {
+          file: ICU_DATA.file,
+          size: ICU_DATA.size,
+          source: new URL("./icu/icu.dat", import.meta.url),
+        },
+        ...Object.entries(embedded.pack.files).map(([file, { size, url }]) => {
+          if (url === undefined) {
+            throw new EmbeddedDefinitionError(
+              `The device pack's file ${file} has no URL to place it from.`,
+            );
+          }
+          return { file, size, source: new URL(url, import.meta.url) };
+        }),
+      ],
       root: embedded.pack.root,
       manifest: embedded.embeddedManifest,
       moduleGraphHash: request.identity?.moduleGraphHash,
@@ -190,11 +203,7 @@ export class BrowserWorker {
       store = opened;
       progress({ name: "store-setup" });
       const bundle = await loading;
-      await opfs.place(ICU_DATA.file, ICU_DATA.size, new URL("./icu/icu.dat", import.meta.url));
-      for (const [file, bytes] of Object.entries(bundle.pack.files)) {
-        const decoded = unbase64(bytes);
-        await opfs.place(file, decoded.length, decoded);
-      }
+      await opfs.install(options.storagePath, bundle.pack, (file) => wasm.instance.verify(file));
       const runner = await Worker.runner(opened, bundle, trace, options.deployment !== "", () =>
         progress({ name: "store-setup" }),
       );

@@ -83,7 +83,7 @@ class Metro {
       Object.keys(bundle.localModules).map((moduleId) => metro.shim(moduleId)),
     );
     await Promise.all([
-      write(metro.registryPath, bundle.virtual.registry()),
+      write(metro.registryPath, bundle.virtual.registry("bytes")),
       write(metro.identityPath, bundle.virtual.identity()),
       ...Object.entries(bundle.localModules).map(async ([moduleId, module]) => {
         const facade = bundle.virtual.facade(module.file);

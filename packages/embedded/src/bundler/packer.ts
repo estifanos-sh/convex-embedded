@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -67,10 +67,11 @@ export interface Packed {
   /** The manifest's name among `files`: its own digest, so a placed manifest is never stale. */
   readonly root: string;
   /**
-   * The manifest and every section but ICU's, by the name a host places each under; ICU's section
+   * Every section but ICU's, then the manifest, each by the name a host places it under, with its
+   * file in `dir` (the manifest's under its digest name beside it) and its length; ICU's section
    * is the package's own data file (`ICU_DATA`), which a host places from the package.
    */
-  readonly files: Record<string, Uint8Array>;
+  readonly files: Record<string, { readonly file: string; readonly size: number }>;
   /** The store's schema as the core's binding encodes it, which a native host sets its store up with. */
   readonly schema: Uint8Array;
 }
@@ -129,13 +130,18 @@ export class Packer {
     } finally {
       await rm(out, { force: true, recursive: true });
     }
-    const manifest = new Uint8Array(await readFile(path.join(dir, "manifest")));
+    const manifest = await readFile(path.join(dir, "manifest"));
     const named = `${createHash("sha256").update(manifest).digest("hex")}.manifest`;
-    const placed: Record<string, Uint8Array> = { [named]: manifest };
+    const placed: Packed["files"] = {};
     for (const file of await readdir(dir)) {
-      if (file.endsWith(".sec") && file !== ICU_DATA.file)
-        placed[file] = new Uint8Array(await readFile(path.join(dir, file)));
+      if (file.endsWith(".manifest") && file !== named) await rm(path.join(dir, file));
+      if (file.endsWith(".sec") && file !== ICU_DATA.file) {
+        const at = path.join(dir, file);
+        placed[file] = { file: at, size: (await stat(at)).size };
+      }
     }
+    await copyFile(path.join(dir, "manifest"), path.join(dir, named));
+    placed[named] = { file: path.join(dir, named), size: manifest.length };
     return { dir, root: named, files: placed, schema: store };
   }
 }

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { EmbeddedDefinitionError } from "../lib/error";
 import type { Bundle } from "./bundle";
 import type { Packed } from "./packer";
@@ -29,8 +31,12 @@ export class Virtual {
     return `export * from ${JSON.stringify(DEVICE_SERVER_ENTRY)};\n`;
   }
 
-  /** The registry module: schema, manifest, and lazy module thunks. */
-  registry(): string {
+  /**
+   * The registry module: schema, manifest, and lazy module thunks. A browser build names each file
+   * of the device pack by the URL its bundler serves it from (`files: "url"`); Metro, which has no
+   * such URL, carries each file's bytes in base64 (`files: "bytes"`).
+   */
+  registry(files: "url" | "bytes" = "url"): string {
     const { bundle } = this;
     const moduleEntries = Object.entries(bundle.modules)
       .map(
@@ -47,9 +53,10 @@ export class Virtual {
       )
       .join("\n");
 
-    return `${this.header()}export const embeddedSchema = ${JSON.stringify(bundle.project.analysis)};
+    const pack = packed(bundle.pack, files);
+    return `${pack.imports}${this.header()}export const embeddedSchema = ${JSON.stringify(bundle.project.analysis)};
 export const embeddedManifest = ${JSON.stringify(bundle.manifest)};
-export const pack = ${JSON.stringify(packed(bundle.pack))};
+export const pack = ${pack.literal};
 export const modules = {
 ${moduleEntries}
 };
@@ -118,13 +125,26 @@ export const embeddedShell = ${JSON.stringify(shell)};
   }
 }
 
-/** The files a host places to install `pack`, each base64, and the root among them. */
-function packed(pack: Packed | undefined): { root: string; files: Record<string, string> } {
-  if (pack === undefined) return { root: "", files: {} };
-  const files: Record<string, string> = {};
-  for (const [file, bytes] of Object.entries(pack.files))
-    files[file] = Buffer.from(bytes).toString("base64");
-  return { root: pack.root, files };
+/**
+ * The device pack as the registry module names it: `root`, and each file a host places by name
+ * with its length and either the URL the bundler serves it from or its bytes, base64.
+ */
+function packed(
+  pack: Packed | undefined,
+  files: "url" | "bytes",
+): { imports: string; literal: string } {
+  if (pack === undefined) return { imports: "", literal: `{ root: "", files: {} }` };
+  let imports = "";
+  const entries = Object.entries(pack.files).map(([name, { file, size }], at) => {
+    if (files === "bytes")
+      return `${JSON.stringify(name)}: { size: ${size}, bytes: ${JSON.stringify(readFileSync(file).toString("base64"))} }`;
+    imports += `import section${at} from ${JSON.stringify(`${file}?url&no-inline`)};\n`;
+    return `${JSON.stringify(name)}: { size: ${size}, url: section${at} }`;
+  });
+  return {
+    imports,
+    literal: `{ root: ${JSON.stringify(pack.root)}, files: { ${entries.join(", ")} } }`,
+  };
 }
 
 function key(value: string): string {

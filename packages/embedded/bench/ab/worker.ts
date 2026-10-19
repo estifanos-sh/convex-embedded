@@ -1,7 +1,6 @@
 import { makeFunctionReference } from "convex/server";
 import { embeddedManifest, embeddedSchema, localModules, pack } from "virtual:convex-embedded";
 
-import { unbase64 } from "../../src/lib/base64";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
 import { WasmArtifact, type WasmSource } from "../../src/browser/artifact";
@@ -44,16 +43,22 @@ class AbWorker {
     const opfs = new Opfs();
     const program = await Program.open(source);
     await opfs.database(path, program.metadata.files);
-    await opfs.place(
-      ICU_DATA.file,
-      ICU_DATA.size,
-      new URL("../../dist/icu/icu.dat", import.meta.url),
-    );
-    for (const [file, bytes] of Object.entries(pack.files)) {
-      const decoded = unbase64(bytes);
-      await opfs.place(file, decoded.length, decoded);
-    }
     const wasm = await WasmArtifact.open(source, { opfs, program });
+    await opfs.install(
+      path,
+      [
+        {
+          file: ICU_DATA.file,
+          size: ICU_DATA.size,
+          source: new URL("../../dist/icu/icu.dat", import.meta.url),
+        },
+        ...Object.entries(pack.files).map(([file, { size, url }]) => {
+          if (url === undefined) throw new Error(`the pack file ${file} has no URL`);
+          return { file, size, source: new URL(url, import.meta.url) };
+        }),
+      ],
+      (file) => wasm.instance.verify(file),
+    );
     const store = await NativeStore.open(
       wasm.module.Store,
       new BrowserTransfer(),

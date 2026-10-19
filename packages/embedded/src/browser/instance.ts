@@ -12,6 +12,7 @@ interface Exports {
   core_call: Export;
   core_exchange: Export;
   core_close: Export;
+  pack_verify: Export;
   binding_alloc: Export;
   binding_release: Export;
 }
@@ -66,6 +67,7 @@ export class WasmInstance {
         core_call: bind("core_call"),
         core_exchange: bind("core_exchange"),
         core_close: bind("core_close"),
+        pack_verify: bind("pack_verify"),
         binding_alloc: bind("binding_alloc"),
         binding_release: bind("binding_release"),
       };
@@ -154,6 +156,12 @@ export class WasmInstance {
   private view(end: number): Uint8Array {
     if (end > this.heap.length) this.heap = new Uint8Array(this.memory.buffer);
     return this.heap;
+  }
+
+  /** Has the module hash the placed file `file` against the digest its name spells, once. */
+  verify(file: string): void {
+    const name = new TextEncoder().encode(file);
+    reply(this.reply(this.exports.pack_verify(this.put(name), name.length)), () => undefined);
   }
 
   /** The reply a call left at `block`. */
