@@ -13,8 +13,9 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
+  lstatSync,
   readdirSync,
+  readFileSync,
   renameSync,
   rmSync,
   statSync,
@@ -1266,10 +1267,17 @@ const mobile = async (action: string, prepared: boolean, dry: boolean): Promise<
   else fail(`mobile takes ios, android, eas, verify, verify:ios or verify:android, not ${target}`);
 };
 
+/** The bytes of `path`, and of every file under it when it is a directory; a link counts as itself. */
+const bytes = (path: string): number => {
+  const stat = lstatSync(path);
+  if (!stat.isDirectory()) return stat.size;
+  return readdirSync(path).reduce((sum, name) => sum + bytes(join(path, name)), 0);
+};
+
 const built = (artifact: string): void => {
   const where = relative(ROOT, artifact);
   const shown = where.startsWith("..") || isAbsolute(where) ? artifact : where;
-  console.log(`${shown}  ${(statSync(artifact).size / 1_000_000).toFixed(1)} MB`);
+  console.log(`${shown}  ${(bytes(artifact) / 1_000_000).toFixed(1)} MB`);
   console.log(artifact);
 };
 
