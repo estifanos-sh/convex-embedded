@@ -43,6 +43,7 @@ mod op {
     pub(super) const UNNEST: u32 = 25;
     pub(super) const REWIND: u32 = 26;
     pub(super) const LOG: u32 = 27;
+    pub(super) const TABLES: u32 = 28;
 }
 
 /// How a run ended, as the harness reports it.
@@ -354,6 +355,7 @@ impl Stub {
                 #[expect(clippy::cast_precision_loss, reason = "a stream counter is small")]
                 Value::Float64(self.next as f64)
             }
+            op::TABLES => Value::Object(Object::new()),
             op::NEXT | op::CLEANUP => {
                 let stream = count(field(argument, "stream")).ok_or("names its stream")? as u64;
                 if op == op::CLEANUP {

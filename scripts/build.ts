@@ -677,22 +677,29 @@ const packer = (): string => {
  * gate's pack. The gate imports the bundler and the backend, which an EAS builder never
  * reaches, so it loads only here.
  */
-const script = async (gate: boolean, only: string[], core: boolean): Promise<string> => {
+const script = async (
+  gate: boolean,
+  only: string[],
+  core: boolean,
+  smoke: boolean,
+): Promise<string> => {
   const target = join(TARGET, "script");
   compiler();
   scriptBuild("probe", ["--example", "probe"]);
   place(Dataset.file(ROOT), join(TARGET, "script/gate/icu.dat"));
   const compat = await import("./compat/gate.ts");
-  const differ = await compat.gate(
-    {
-      root: ROOT,
-      target: TARGET,
-      pack: join(target, SCRIPT_PROFILE, "pack"),
-      probe: join(target, SCRIPT_PROFILE, "examples/probe"),
-      core,
-    },
-    only,
-  );
+  const paths = {
+    root: ROOT,
+    target: TARGET,
+    pack: join(target, SCRIPT_PROFILE, "pack"),
+    probe: join(target, SCRIPT_PROFILE, "examples/probe"),
+    core,
+  };
+  if (smoke) {
+    await compat.smoke(paths);
+    return join(TARGET, "script/gate/gate.pack");
+  }
+  const differ = await compat.gate(paths, only);
   if (gate && differ.length > 0) {
     fail(`${differ.length} rows block lane Q: ${differ.map((row) => row.name).join(", ")}`);
   }
@@ -1292,12 +1299,13 @@ const USAGE = `usage: node scripts/build.ts <artifact>
   mobile <ios|android|eas|verify|verify:ios|verify:android> [--prepare] [--dry-run]
   packer                 the pack compiler into dist/native/<target>, beside the Node addon
   icu                    the ICU data file every host installs, into dist/icu
-  script [--gate] [--core] [--rows a,b]
+  script [--gate] [--core] [--smoke] [--rows a,b]
                          QuickJS-ng's pack compiler and probes into target/script, and the
                          compatibility gate's rows (--gate: fail while a row blocks lane Q;
                          --rows: only the rows whose names start with these prefixes;
                          --core: run each row in the product's core through the Node host, over
-                         dist/native and dist/icu, comparing values and failures)
+                         dist/native and dist/icu, comparing values and failures; --smoke: only
+                         open the gate pack in the engine and run its first query and mutation)
   all                    everything npm pack ships`;
 
 const [artifact, ...rest] = process.argv.slice(2);
@@ -1313,7 +1321,7 @@ try {
   else if (artifact === "script") {
     const at = rest.indexOf("--rows");
     const only = at >= 0 ? (rest[at + 1] ?? "").split(",").filter((prefix) => prefix !== "") : [];
-    built(await script(flag("--gate"), only, flag("--core")));
+    built(await script(flag("--gate"), only, flag("--core"), flag("--smoke")));
   } else if (artifact === "mobile") {
     await mobile(
       rest.find((arg) => !arg.startsWith("--")) ?? "verify",

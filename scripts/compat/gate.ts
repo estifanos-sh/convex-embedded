@@ -140,6 +140,17 @@ export const pack = async (paths: Paths, sources: Record<string, string>): Promi
   return packed;
 };
 
+/** The gate application's pack opened in the engine and one query run, no deployment. */
+export const smoke = async (paths: Paths): Promise<void> => {
+  const packed = await pack(paths, modules(join(paths.root, GATE)));
+  const run = { run: { name: "bench:page", kind: "query", args: { limit: 1 }, trace: false } };
+  const out = execFileSync(paths.probe, ["gate", packed], {
+    encoding: "utf8",
+    input: `${JSON.stringify(run)}\n`,
+  });
+  if (!out.includes('"outcome":"returned"')) throw new Error(`the probe's gate run: ${out}`);
+};
+
 /** Each row's answer in Convex's own runtime: a private local backend the gate deploys to. */
 export const reference = async (paths: Paths, rows: Row[]): Promise<Map<string, Answer>> => {
   const convex = join(paths.root, "packages/embedded/node_modules/.bin/convex");
