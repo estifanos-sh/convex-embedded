@@ -16,6 +16,8 @@
 mod derive;
 #[cfg(not(target_arch = "wasm32"))]
 mod fixture;
+#[cfg(all(feature = "floor", target_os = "macos"))]
+mod floor;
 #[cfg(all(feature = "script", not(target_arch = "wasm32")))]
 mod gate;
 #[cfg(not(target_arch = "wasm32"))]
@@ -41,6 +43,8 @@ fn main() -> ExitCode {
             PathBuf::from,
         )),
         Some((measure, rest)) if measure == "derive" => derive::run(rest),
+        #[cfg(all(feature = "floor", target_os = "macos"))]
+        Some((measure, rest)) if measure == "floor" => floor::run(rest),
         #[cfg(all(feature = "script", not(target_arch = "wasm32")))]
         Some((measure, rest)) if measure == "gate" && !rest.is_empty() => {
             gate::serve(std::path::Path::new(&rest[0]));

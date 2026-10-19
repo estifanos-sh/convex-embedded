@@ -38,6 +38,7 @@ export default defineConfig({
         checks: fileURLToPath(new URL("./checks.ts", import.meta.url)),
         revisions: fileURLToPath(new URL("./revisions.ts", import.meta.url)),
         ab: fileURLToPath(new URL("./ab/node.ts", import.meta.url)),
+        floor: fileURLToPath(new URL("./floor.ts", import.meta.url)),
       },
       // The browser devices' driver, which launches its browsers from its own install.
       external: ["playwright"],

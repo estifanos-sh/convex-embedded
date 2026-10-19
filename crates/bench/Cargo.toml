@@ -19,6 +19,8 @@ crate-type = ["rlib", "cdylib"]
 rivals = ["dep:automerge", "dep:diamond-types", "dep:jumprope", "dep:loro", "dep:yrs"]
 # QuickJS-ng's engine: the compatibility gate's runner and the bytecode contract derivation.
 script = ["dep:pack", "dep:script", "script/compile"]
+# A native host's process charge for one store, stage by stage (`floor.rs`).
+floor = ["script", "dep:binding", "dep:device"]
 
 [dependencies]
 lsm = { workspace = true }
@@ -38,6 +40,8 @@ serde_json = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 automerge = { workspace = true, optional = true }
+binding = { workspace = true, optional = true }
+device = { workspace = true, optional = true }
 diamond-types = { workspace = true, optional = true }
 getrandom04 = { workspace = true }
 jumprope = { workspace = true, optional = true }
