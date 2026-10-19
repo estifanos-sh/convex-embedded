@@ -160,6 +160,19 @@ const bunAddon = defineConfig({
   deps: { neverBundle: [/\.node$/] },
 });
 
+/**
+ * The device shim and the embedded component's `rev` module, each a self-contained module the
+ * packer bundles into a pack (`src/bundler/packer.ts`). They are built apart so no chunk they share
+ * lands beside the package's own, and `convex` stays an import the packer resolves as it does the
+ * application's.
+ */
+const device = defineConfig({
+  clean: ["dist/device/*.mjs"],
+  dts: false,
+  entry: { "device/root": "src/device/root.ts", "device/rev": "src/component/local.ts" },
+  format: "esm",
+});
+
 const metro = defineConfig({
   clean: false,
   dts: { tsconfig: "tsconfig.build.json" },
@@ -182,4 +195,4 @@ const config = defineConfig({
   target: "node20.19",
 });
 
-export default defineConfig([main, types, bunAddon, config, metro]);
+export default defineConfig([main, types, bunAddon, config, metro, device]);

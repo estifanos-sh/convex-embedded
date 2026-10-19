@@ -636,6 +636,31 @@ const lsm = (): string => {
   return artifact;
 };
 
+const SCRIPT_PROFILE = "release-native";
+const EXECUTABLE = process.platform === "win32" ? "pack.exe" : "pack";
+
+const scriptBuild = (crate: string, args: string[]): void => {
+  const log = cargo(
+    `script-${crate}`,
+    ["build", "-p", "script", ...args, "--profile", SCRIPT_PROFILE, "--locked", "--verbose"],
+    { CARGO_TARGET_DIR: join(TARGET, "script") },
+  );
+  verify(log, "script", crate, profile(SCRIPT_PROFILE));
+};
+
+/** The pack compiler (`crates/script`, the `compile` feature) in `target/script`. */
+const compiler = (): string => {
+  scriptBuild("pack", ["--features", "compile", "--bin", "pack"]);
+  return join(TARGET, "script", SCRIPT_PROFILE, EXECUTABLE);
+};
+
+/** The pack compiler placed beside the Node addon, where the bundler resolves it from the package. */
+const packer = (): string => {
+  const destination = join(PACKAGE, "dist/native", addonTarget(), EXECUTABLE);
+  place(compiler(), destination);
+  return destination;
+};
+
 /**
  * QuickJS-ng's pack compiler (`crates/script`, the `compile` feature) and the engine's probe
  * harness, through the native profile into `target/script`; then the compatibility gate
@@ -646,28 +671,17 @@ const lsm = (): string => {
  * reaches, so it loads only here.
  */
 const script = async (gate: boolean, only: string[]): Promise<string> => {
-  const name = "release-native";
   const target = join(TARGET, "script");
-  const built: Array<[string, string[]]> = [
-    ["pack", ["--features", "compile", "--bin", "pack"]],
-    ["probe", ["--example", "probe"]],
-  ];
-  for (const [crate, args] of built) {
-    const log = cargo(
-      `script-${crate}`,
-      ["build", "-p", "script", ...args, "--profile", name, "--locked", "--verbose"],
-      { CARGO_TARGET_DIR: target },
-    );
-    verify(log, "script", crate, profile(name));
-  }
+  compiler();
+  scriptBuild("probe", ["--example", "probe"]);
   Dataset.open(ROOT).write(join(TARGET, "script/gate/entries"));
   const compat = await import("./compat/gate.ts");
   const differ = await compat.gate(
     {
       root: ROOT,
       target: TARGET,
-      pack: join(target, name, "pack"),
-      probe: join(target, name, "examples/probe"),
+      pack: join(target, SCRIPT_PROFILE, "pack"),
+      probe: join(target, SCRIPT_PROFILE, "examples/probe"),
     },
     only,
   );
@@ -1270,6 +1284,7 @@ const USAGE = `usage: node scripts/build.ts <artifact>
   native [--heap]        the Node addon into dist/native/<target> (--heap: target/heap/native)
   lsm                    the engine's module the browser bench loads, into dist/lsm
   mobile <ios|android|eas|verify|verify:ios|verify:android> [--prepare] [--dry-run]
+  packer                 the pack compiler into dist/native/<target>, beside the Node addon
   script [--gate] [--rows a,b]
                          QuickJS-ng's pack compiler and probes into target/script, and the
                          compatibility gate's rows (--gate: fail while a row blocks lane Q;
@@ -1283,6 +1298,7 @@ try {
     if (flag("--names") && flag("--heap")) fail("--names and --heap: one of them");
     built(await wasm(flag("--names"), flag("--heap")));
   } else if (artifact === "native") built(native(flag("--heap")));
+  else if (artifact === "packer") built(packer());
   else if (artifact === "lsm") built(lsm());
   else if (artifact === "script") {
     const at = rest.indexOf("--rows");
@@ -1299,6 +1315,7 @@ try {
     run(VP, ["pack"], { cwd: PACKAGE });
     built(await wasm(false, false));
     built(native(false));
+    built(packer());
     ios();
     android();
   } else {

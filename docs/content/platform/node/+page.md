@@ -68,4 +68,9 @@ Macs are not supported), Linux x64 and arm64 (glibc), and Windows x64. There are
 packages. Set `CONVEX_EMBEDDED_NATIVE` to an absolute `.node` path to use a source-built artifact.
 `CONVEX_EMBEDDED_NATIVE_TRACE=1` prints resolution diagnostics.
 
+The bundler compiles an application's handlers into a bytecode pack with the pack compiler the
+package carries beside the addon (`dist/native/<target>/pack`) and the device shim it ships under
+`dist/device`; nothing is installed apart from the package. Set `CONVEX_EMBEDDED_PACKER` to an
+absolute path to use a source-built compiler.
+
 Node and Bun do not use the browser's WASM artifact, Metro, or cross-origin isolation.

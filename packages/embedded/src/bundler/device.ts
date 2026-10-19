@@ -33,7 +33,7 @@ const APP = "app";
  * `EMBEDDED_DEFINITION`, before anything is written.
  */
 export class Device {
-  /** The shim's root module (`src/device/root.ts`). */
+  /** The shim's root module (`dist/device/root.mjs`, built from `src/device`). */
   private readonly root: string;
   /** The application's functions directory, the base of its module ids. */
   private readonly dir: string;
