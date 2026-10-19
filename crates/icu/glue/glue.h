@@ -56,7 +56,8 @@ class Out {
     void text(std::string_view text) { this->text(text.data(), text.size()); }
     void text(const icu::UnicodeString &text);
     void number(int64_t value);
-    void release(IcuBytes *out);
+    /** Hands the answer over: `U_MEMORY_ALLOCATION_ERROR`, and no answer, where a write failed. */
+    UErrorCode release(IcuBytes *out);
     void append(const char *bytes, size_t length);
 
   private:

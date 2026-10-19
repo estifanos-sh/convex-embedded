@@ -112,8 +112,7 @@ UErrorCode icu_relative_format(const void *handle, double value, int32_t unit, u
     }
     if (U_FAILURE(status)) return status;
     if (text.length() > previous) literal(previous, text.length());
-    out.release(answer);
-    return U_ZERO_ERROR;
+    return out.release(answer);
 }
 
 void icu_relative_close(void *handle) { delete static_cast<Relative *>(handle); }

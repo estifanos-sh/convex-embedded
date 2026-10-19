@@ -332,8 +332,7 @@ UErrorCode icu_zone(const char *name, IcuBytes *answer) {
     std::unique_ptr<icu::TimeZone> made(zone(name, &resolved));
     convex::Out out;
     out.text(made == nullptr ? std::string() : resolved);
-    out.release(answer);
-    return U_ZERO_ERROR;
+    return out.release(answer);
 }
 
 /** `GetSeparator`: the time separator Intl.DurationFormat joins clock fields with. */
@@ -347,8 +346,7 @@ UErrorCode icu_time_separator(const char *tag, IcuBytes *answer) {
     if (U_SUCCESS(status)) symbols.getTimeSeparatorString(separator);
     char16_t found = separator.length() == 1 ? separator.charAt(0) : u':';
     out.text(found == u'.' ? "." : found == 0xFF1A ? "\xEF\xBC\x9A" : found == 0x066B ? "\xD9\xAB" : ":");
-    out.release(answer);
-    return U_ZERO_ERROR;
+    return out.release(answer);
 }
 
 /** The hour cycle of a locale's times (`getDefaultHourCycle`). */
@@ -366,8 +364,7 @@ UErrorCode icu_cycle(const char *tag, IcuBytes *answer) {
              : cycle == UDAT_HOUR_CYCLE_12 ? "h12"
              : cycle == UDAT_HOUR_CYCLE_24 ? "h24"
                                            : "h23");
-    out.release(answer);
-    return U_ZERO_ERROR;
+    return out.release(answer);
 }
 
 /** A date formatter for the locale `tag` (its calendar, numbering system and hour cycle the
@@ -456,7 +453,8 @@ UErrorCode icu_date_open(const char *tag, size_t tag_length, const char *text, s
     out.text(unicode != nullptr ? unicode : type.c_str());
     out.text(numbering->getName());
     out.text(shape);
-    out.release(answer);
+    status = out.release(answer);
+    if (U_FAILURE(status)) return status;
     *handle = new Date{std::move(format), nullptr, locale, utf8(shape)};
     return U_ZERO_ERROR;
 }
@@ -471,8 +469,7 @@ UErrorCode icu_date_format(const void *handle, double ms, IcuBytes *answer) {
     if (U_FAILURE(status)) return status;
     convex::Out out;
     if (text.length() == 0) {
-        out.release(answer);
-        return U_ZERO_ERROR;
+        return out.release(answer);
     }
     text = plain(text, false);
     std::vector<convex::Span> regions;
@@ -485,8 +482,7 @@ UErrorCode icu_date_format(const void *handle, double ms, IcuBytes *answer) {
         out.text(part.field == -1 ? "literal" : kind(part.field));
         out.text(text.tempSubString(part.start, part.limit - part.start));
     }
-    out.release(answer);
-    return U_ZERO_ERROR;
+    return out.release(answer);
 }
 
 /** `formatRangeToParts`: the parts of the range from `start` to `end`, flat as type, value,
@@ -511,8 +507,7 @@ UErrorCode icu_date_range(void *handle, double start, double end, IcuBytes *answ
     if (U_FAILURE(status)) return status;
     convex::Out out;
     if (text.length() == 0) {
-        out.release(answer);
-        return U_ZERO_ERROR;
+        return out.release(answer);
     }
     text = plain(text, true);
     std::vector<convex::Span> regions;
@@ -538,8 +533,7 @@ UErrorCode icu_date_range(void *handle, double start, double end, IcuBytes *answ
         bool second = spans[1][0] <= part.start && part.limit <= spans[1][1] && spans[1][0] != spans[1][1];
         out.text(first ? "startRange" : second ? "endRange" : "shared");
     }
-    out.release(answer);
-    return U_ZERO_ERROR;
+    return out.release(answer);
 }
 
 void icu_date_close(void *handle) { delete static_cast<Date *>(handle); }

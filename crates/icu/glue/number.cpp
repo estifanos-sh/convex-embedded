@@ -343,11 +343,11 @@ UErrorCode icu_number_open(const char *locale, size_t locale_length, const char 
     if ((!sign_name.empty() && sign_name != "auto") || accounting) {
         settings = settings.sign(sign(sign_name, accounting));
     }
-    Number *made = new Number{settings.locale(resolved), tag, style == "unit", nullptr};
-    *handle = made;
     convex::Out out;
     out.text(nu);
-    out.release(answer);
+    status = out.release(answer);
+    if (U_FAILURE(status)) return status;
+    *handle = new Number{settings.locale(resolved), tag, style == "unit", nullptr};
     return U_ZERO_ERROR;
 }
 
@@ -360,8 +360,7 @@ UErrorCode icu_number_format(const void *handle, double value, const char *decim
     convex::Out out;
     status = parts(formatted, held->unit, decimal == nullptr && isnan(value), false, out);
     if (U_FAILURE(status)) return status;
-    out.release(answer);
-    return U_ZERO_ERROR;
+    return out.release(answer);
 }
 
 UErrorCode icu_number_range(void *handle, double start, const char *start_decimal,
@@ -378,8 +377,7 @@ UErrorCode icu_number_range(void *handle, double start, const char *start_decima
     convex::Out out;
     status = parts(formatted, held->unit, false, true, out);
     if (U_FAILURE(status)) return status;
-    out.release(answer);
-    return U_ZERO_ERROR;
+    return out.release(answer);
 }
 
 void icu_number_close(void *handle) { delete static_cast<Number *>(handle); }
@@ -428,9 +426,9 @@ UErrorCode icu_plural_open(const char *locale, size_t locale_length, uint8_t ord
         }
     }
     if (U_FAILURE(status)) return status;
-    Plural *made = new Plural{settings.locale(resolved), std::move(rules), tag, nullptr};
-    *handle = made;
-    out.release(answer);
+    status = out.release(answer);
+    if (U_FAILURE(status)) return status;
+    *handle = new Plural{settings.locale(resolved), std::move(rules), tag, nullptr};
     return U_ZERO_ERROR;
 }
 
@@ -443,8 +441,7 @@ UErrorCode icu_plural_select(const void *handle, double value, IcuBytes *answer)
     if (U_FAILURE(status)) return status;
     convex::Out out;
     out.text(category);
-    out.release(answer);
-    return U_ZERO_ERROR;
+    return out.release(answer);
 }
 
 UErrorCode icu_plural_range(void *handle, double start, double end, IcuBytes *answer) {
@@ -458,8 +455,7 @@ UErrorCode icu_plural_range(void *handle, double start, double end, IcuBytes *an
     if (U_FAILURE(status)) return status;
     convex::Out out;
     out.text(category);
-    out.release(answer);
-    return U_ZERO_ERROR;
+    return out.release(answer);
 }
 
 void icu_plural_close(void *handle) { delete static_cast<Plural *>(handle); }

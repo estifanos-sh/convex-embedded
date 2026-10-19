@@ -208,13 +208,14 @@ UErrorCode icu_canonical(const char *text, IcuBytes *answer) {
     } else {
         out.text("");
     }
-    out.release(answer);
-    return U_ZERO_ERROR;
+    return out.release(answer);
 }
 
 /** Whether `candidate` is in the available locales V8 builds for the service named `name`. */
 int32_t icu_available(const char *name, const char *candidate) {
-    Service service = convex::find(name, SERVICES).value_or(SEGMENTER);
+    std::optional<Service> found = convex::find(name, SERVICES);
+    if (!found) return 0;
+    Service service = *found;
     std::string wanted(candidate);
     for (const std::string &name : listed(service)) {
         if ((name == wanted || shortened(name) == wanted) && kept(service, name)) return 1;
@@ -267,8 +268,7 @@ UErrorCode icu_likely(const char *text, int32_t minimize, IcuBytes *answer) {
     if (U_FAILURE(status)) return status;
     convex::Out out;
     out.text(tag(locale));
-    out.release(answer);
-    return U_ZERO_ERROR;
+    return out.release(answer);
 }
 
 /** The calendars (kind 0) or collations (kind 1) in common use where a locale is. */
@@ -290,8 +290,7 @@ UErrorCode icu_keywords(int32_t kind, const char *text, IcuBytes *answer) {
     }
     convex::Out out;
     flat(values, false, out);
-    out.release(answer);
-    return U_ZERO_ERROR;
+    return out.release(answer);
 }
 
 /** The numbering system a locale writes in. */
@@ -303,8 +302,7 @@ UErrorCode icu_numbering(const char *text, IcuBytes *answer) {
     if (U_FAILURE(status)) return status;
     convex::Out out;
     out.text(system->getName());
-    out.release(answer);
-    return U_ZERO_ERROR;
+    return out.release(answer);
 }
 
 /** The canonical time zones of a region. */
@@ -322,8 +320,7 @@ UErrorCode icu_zones(const char *region, IcuBytes *answer) {
     if (U_FAILURE(status)) return status;
     convex::Out out;
     flat(values, true, out);
-    out.release(answer);
-    return U_ZERO_ERROR;
+    return out.release(answer);
 }
 
 /** Whether a locale is written right to left. */
@@ -351,8 +348,7 @@ UErrorCode icu_week(const char *text, IcuBytes *answer) {
         if (U_FAILURE(status)) return status;
         if (type != UCAL_WEEKDAY) out.number(weekday(day));
     }
-    out.release(answer);
-    return U_ZERO_ERROR;
+    return out.release(answer);
 }
 
 /** `Intl.supportedValuesOf(key)`: kind 0 calendar, 1 collation, 2 currency, 3 numberingSystem,
@@ -418,8 +414,7 @@ UErrorCode icu_values(int32_t kind, IcuBytes *answer) {
     if (U_FAILURE(status)) return status;
     convex::Out out;
     flat(values, true, out);
-    out.release(answer);
-    return U_ZERO_ERROR;
+    return out.release(answer);
 }
 
 U_CDECL_END

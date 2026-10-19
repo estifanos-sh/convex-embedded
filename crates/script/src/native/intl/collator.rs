@@ -1,29 +1,30 @@
 //! `Intl.Collator`.
 
-use super::{fault, index, small};
+use icu::Strings;
+
+use super::{array, fault, index};
 use crate::native::{Call, Fault};
 use crate::sys::JSValue;
 
-/// `collator(tag, sensitivity, punctuation)`: the index of a collator for `tag` (its `co`,
-/// `kn` and `kf` keywords resolved), then what it resolved to: whether it ignores punctuation,
-/// whether it is numeric, its case first and its sensitivity.
+/// `collator(tag, spec)`: the index of a collator for `tag` (its `co`, `kn` and `kf` keywords
+/// resolved) with the options of `spec`, then what it resolved to: whether it ignores
+/// punctuation and whether it is numeric (`"1"` or `"0"`), its case first and its sensitivity.
 pub(super) fn collator(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let tag = call.text(0)?;
-    let sensitivity = call.text(1)?;
-    let punctuation = small(call, 2)?;
-    let collators = &mut call.state().natives.intl.collator;
-    let at = collators
-        .open(tag.str(), sensitivity.str(), punctuation)
+    let spec = call.text(1)?;
+    let (at, answer) = call
+        .state()
+        .natives
+        .intl
+        .collator
+        .open(tag.str(), spec.str())
         .map_err(fault)?;
-    let resolved = collators.resolved(at).map_err(fault)?.clone();
-    let out = [
-        JSValue::number(f64::from(at)),
-        Call::boolean_value(resolved.ignore_punctuation),
-        Call::boolean_value(resolved.numeric),
-        call.string(&resolved.case_first),
-        call.string(&resolved.sensitivity),
-    ];
-    Ok(call.array(&out))
+    let answer = answer.to_vec();
+    Ok(array(
+        call,
+        &[JSValue::number(f64::from(at))],
+        Strings(&answer),
+    ))
 }
 
 /// `compare(collator, left, right)`: `-1`, `0` or `1`.

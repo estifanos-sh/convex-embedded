@@ -55,8 +55,7 @@ UErrorCode icu_list_format(const void *handle, const char *const *items, const s
     if (U_FAILURE(status)) return status;
     convex::Out out;
     if (text.length() == 0) {
-        out.release(answer);
-        return U_ZERO_ERROR;
+        return out.release(answer);
     }
     std::vector<convex::Span> regions;
     regions.push_back({-1, 0, text.length()});
@@ -70,8 +69,7 @@ UErrorCode icu_list_format(const void *handle, const char *const *items, const s
         out.text(part.field == ULISTFMT_ELEMENT_FIELD ? "element" : "literal");
         out.text(text.tempSubString(part.start, part.limit - part.start));
     }
-    out.release(answer);
-    return U_ZERO_ERROR;
+    return out.release(answer);
 }
 
 void icu_list_close(void *handle) { delete static_cast<List *>(handle); }

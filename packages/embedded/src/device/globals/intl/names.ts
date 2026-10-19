@@ -54,9 +54,7 @@ export class DisplayNames {
     this.#languageDisplay = type === "language" ? languageDisplay : "dialect";
     this.#index = icu.natives.names(
       this.#locale,
-      STYLES.indexOf(this.#style),
-      this.#languageDisplay === "dialect",
-      this.#fallback === "code",
+      `style=${STYLES.indexOf(this.#style)};dialect=${this.#languageDisplay === "dialect" ? 1 : 0};substitute=${this.#fallback === "code" ? 1 : 0}`,
     );
   }
 

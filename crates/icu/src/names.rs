@@ -4,21 +4,22 @@ use std::ffi::{c_char, c_void};
 use std::rc::Rc;
 
 use crate::data::Reader;
-use crate::{c, call, Bytes, Cache, Error, Object, Status};
+use crate::{call, Bytes, Cache, Error, Object, Status};
 
 #[cfg_attr(target_family = "wasm", link(wasm_import_module = "icu"))]
 unsafe extern "C" {
     fn icu_names_open(
         tag: *const c_char,
-        style: i32,
-        dialect: u8,
-        substitute: u8,
+        tag_length: usize,
+        spec: *const c_char,
+        length: usize,
         handle: *mut *mut c_void,
     ) -> Status;
     fn icu_names_of(
         handle: *mut c_void,
         kind: i32,
         code: *const c_char,
+        code_length: usize,
         style: i32,
         substitute: u8,
         answer: *mut Bytes,
@@ -52,27 +53,19 @@ impl Names {
         }
     }
 
-    /// The names in the resolved `locale`: style `0` long, `1` short, `2` narrow; `dialect`
-    /// for dialect names; `substitute` to fall back to the code.
-    pub fn open(
-        &mut self,
-        locale: &str,
-        style: i32,
-        dialect: bool,
-        substitute: bool,
-    ) -> Result<u32, Error> {
+    /// The names in the resolved `locale` with the shim's options string `spec`.
+    pub fn open(&mut self, locale: &str, spec: &str) -> Result<u32, Error> {
         let reader = &self.reader;
-        self.cache.index(&(locale, style, dialect, substitute), || {
-            let locale = c(locale);
+        self.cache.index(&(locale, spec), || {
             let mut handle = std::ptr::null_mut();
             call(reader, |_| {
-                // SAFETY: the locale is NUL-terminated; the glue writes the handle.
+                // SAFETY: the strings live for the call; the glue writes the handle.
                 unsafe {
                     icu_names_open(
                         locale.as_ptr().cast(),
-                        style,
-                        u8::from(dialect),
-                        u8::from(substitute),
+                        locale.len(),
+                        spec.as_ptr().cast(),
+                        spec.len(),
                         &raw mut handle,
                     )
                 }
@@ -81,7 +74,7 @@ impl Names {
         })
     }
 
-    /// The name of a canonical `code`, or `None` where there is none.
+    /// The name of a canonical `code`: one string, or none where there is none.
     pub fn of(
         &self,
         names: u32,
@@ -89,22 +82,21 @@ impl Names {
         code: &str,
         style: i32,
         substitute: bool,
-    ) -> Result<Option<String>, Error> {
+    ) -> Result<Bytes, Error> {
         let handle = self.cache.get(names)?.ptr();
-        let code = c(code);
-        let answer = call(&self.reader, |answer| {
-            // SAFETY: the handle is the glue's live table and the code is NUL-terminated.
+        call(&self.reader, |answer| {
+            // SAFETY: the handle is the glue's live table and the code lives for the call.
             unsafe {
                 icu_names_of(
                     handle,
                     kind as i32,
                     code.as_ptr().cast(),
+                    code.len(),
                     style,
                     u8::from(substitute),
                     answer,
                 )
             }
-        })?;
-        Ok(answer.strings().next().map(str::to_owned))
+        })
     }
 }

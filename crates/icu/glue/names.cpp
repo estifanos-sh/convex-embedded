@@ -24,18 +24,20 @@ enum Type { LANGUAGE, REGION, SCRIPT, CURRENCY, CALENDAR, FIELD };
 
 U_CDECL_BEGIN
 
-/** The display names of the resolved `locale`: style 0 long, 1 short, 2 narrow; `dialect` for
- * dialect names; `substitute` to fall back to the code. */
-UErrorCode icu_names_open(const char *tag, int32_t style, uint8_t dialect, uint8_t substitute,
+/** The display names of the resolved `locale` and the options of `spec`: `style` 0 long, 1 short,
+ * 2 narrow; `dialect=1` for dialect names; `substitute=1` to fall back to the code. */
+UErrorCode icu_names_open(const char *tag, size_t tag_length, const char *text, size_t length,
                           void **handle) {
     UErrorCode status = U_ZERO_ERROR;
-    icu::Locale locale = icu::Locale::forLanguageTag(tag, status);
+    convex::Spec spec(text, length);
+    icu::Locale locale = icu::Locale::forLanguageTag(
+        icu::StringPiece(tag, static_cast<int32_t>(tag_length)), status);
     if (U_FAILURE(status)) return status;
     UDisplayContext contexts[] = {
-        substitute != 0 ? UDISPCTX_SUBSTITUTE : UDISPCTX_NO_SUBSTITUTE,
-        dialect != 0 ? UDISPCTX_DIALECT_NAMES : UDISPCTX_STANDARD_NAMES,
+        spec.get("substitute") == "1" ? UDISPCTX_SUBSTITUTE : UDISPCTX_NO_SUBSTITUTE,
+        spec.get("dialect") == "1" ? UDISPCTX_DIALECT_NAMES : UDISPCTX_STANDARD_NAMES,
         UDISPCTX_CAPITALIZATION_NONE,
-        style == 0 ? UDISPCTX_LENGTH_FULL : UDISPCTX_LENGTH_SHORT,
+        spec.number("style") == 0 ? UDISPCTX_LENGTH_FULL : UDISPCTX_LENGTH_SHORT,
     };
     std::unique_ptr<icu::LocaleDisplayNames> names(
         icu::LocaleDisplayNames::createInstance(locale, contexts, 4));
@@ -46,9 +48,11 @@ UErrorCode icu_names_open(const char *tag, int32_t style, uint8_t dialect, uint8
 
 /** `Of`: the name of `code` (a canonical language tag, region, script, currency, calendar or
  * date field), or none. */
-UErrorCode icu_names_of(void *handle, int32_t type, const char *code, int32_t style,
+UErrorCode icu_names_of(void *handle, int32_t type, const char *text, size_t length, int32_t style,
                         uint8_t substitute, IcuBytes *answer) {
     Names *held = static_cast<Names *>(handle);
+    std::string name(text, length);
+    const char *code = name.c_str();
     UErrorCode status = U_ZERO_ERROR;
     icu::UnicodeString result;
     convex::Out out;
@@ -66,7 +70,7 @@ UErrorCode icu_names_of(void *handle, int32_t type, const char *code, int32_t st
             held->names->scriptDisplayName(code, result);
             break;
         case CURRENCY: {
-            icu::UnicodeString written(code, -1, US_INV);
+            icu::UnicodeString written(code, static_cast<int32_t>(name.size()), US_INV);
             icu::UnicodeString currency(written);
             currency.toUpper();
             UBool choice = false;
@@ -114,8 +118,7 @@ UErrorCode icu_names_of(void *handle, int32_t type, const char *code, int32_t st
         }
     }
     if (!result.isBogus() && result.length() > 0) out.text(result);
-    out.release(answer);
-    return U_ZERO_ERROR;
+    return out.release(answer);
 }
 
 void icu_names_close(void *handle) { delete static_cast<Names *>(handle); }

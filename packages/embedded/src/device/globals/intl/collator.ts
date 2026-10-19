@@ -66,20 +66,20 @@ export class Collator {
     if (sensitivity === undefined && usage === "sort") sensitivity = "variant";
     const punctuation = read.boolean("ignorePunctuation");
     const tag = Icu.format({ base: resolved.base, keywords: data });
-    const [index, ignorePunctuation, sorted, first, strength] = icu.natives.collator(
-      tag,
-      sensitivity ?? "",
-      punctuation === undefined ? -1 : punctuation ? 1 : 0,
-    );
+    const spec = [
+      `sensitivity=${sensitivity ?? ""}`,
+      `punctuation=${punctuation === undefined ? "" : punctuation ? "1" : "0"}`,
+    ].join(";");
+    const [index, ignorePunctuation, sorted, first, strength] = icu.natives.collator(tag, spec);
     this.#index = index;
     const co = data.get("co");
     this.#resolved = {
       locale: Icu.format(resolved),
       usage,
       sensitivity: strength,
-      ignorePunctuation,
+      ignorePunctuation: ignorePunctuation === "1",
       collation: co === undefined || co === "search" ? Collator.default(icu, resolved) : co,
-      numeric: sorted,
+      numeric: sorted === "1",
       caseFirst: first,
     };
   }

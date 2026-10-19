@@ -19,14 +19,16 @@ struct Collation {
 
 U_CDECL_BEGIN
 
-/** A collator for `tag` (its `co`, `kn` and `kf` keywords resolved) at a sensitivity
- * ("base", "accent", "case", "variant" or ""), ignoring punctuation (1), not (0), or as the
- * locale does (-1). Answers what it resolved to: whether it ignores punctuation, whether it is
- * numeric, its case first, and its sensitivity. */
-UErrorCode icu_collator_open(const char *tag, const char *sensitivity, int32_t punctuation,
+/** A collator for `tag` (its `co`, `kn` and `kf` keywords resolved) and the options of `spec`: a
+ * `sensitivity` ("base", "accent", "case", "variant" or ""), and `punctuation`, `1` to ignore it,
+ * `0` not to, "" as the locale does. Answers what it resolved to: whether it ignores punctuation,
+ * whether it is numeric, its case first, and its sensitivity. */
+UErrorCode icu_collator_open(const char *tag, size_t tag_length, const char *text, size_t length,
                              void **handle, IcuBytes *answer) {
     UErrorCode status = U_ZERO_ERROR;
-    icu::Locale locale = icu::Locale::forLanguageTag(tag, status);
+    convex::Spec spec(text, length);
+    icu::Locale locale = icu::Locale::forLanguageTag(
+        icu::StringPiece(tag, static_cast<int32_t>(tag_length)), status);
     if (U_FAILURE(status)) return status;
     std::unique_ptr<icu::Collator> collator(icu::Collator::createInstance(locale, status));
     if (U_FAILURE(status) || collator == nullptr) {
@@ -36,22 +38,21 @@ UErrorCode icu_collator_open(const char *tag, const char *sensitivity, int32_t p
             return U_FAILURE(status) ? status : U_INTERNAL_PROGRAM_ERROR;
         }
     }
-    if (strcmp(sensitivity, "base") == 0) {
-        collator->setStrength(icu::Collator::PRIMARY);
-        collator->setAttribute(UCOL_CASE_LEVEL, UCOL_OFF, status);
-    } else if (strcmp(sensitivity, "accent") == 0) {
-        collator->setStrength(icu::Collator::SECONDARY);
-        collator->setAttribute(UCOL_CASE_LEVEL, UCOL_OFF, status);
-    } else if (strcmp(sensitivity, "case") == 0) {
-        collator->setStrength(icu::Collator::PRIMARY);
-        collator->setAttribute(UCOL_CASE_LEVEL, UCOL_ON, status);
-    } else if (strcmp(sensitivity, "variant") == 0) {
-        collator->setStrength(icu::Collator::TERTIARY);
-        collator->setAttribute(UCOL_CASE_LEVEL, UCOL_OFF, status);
+    static const std::pair<const char *, std::pair<icu::Collator::ECollationStrength, UColAttributeValue>>
+        SENSITIVITIES[] = {
+            {"base", {icu::Collator::PRIMARY, UCOL_OFF}},
+            {"accent", {icu::Collator::SECONDARY, UCOL_OFF}},
+            {"case", {icu::Collator::PRIMARY, UCOL_ON}},
+            {"variant", {icu::Collator::TERTIARY, UCOL_OFF}},
+        };
+    if (auto sensitivity = convex::find(spec.get("sensitivity"), SENSITIVITIES)) {
+        collator->setStrength(sensitivity->first);
+        collator->setAttribute(UCOL_CASE_LEVEL, sensitivity->second, status);
     }
-    if (punctuation >= 0) {
-        collator->setAttribute(UCOL_ALTERNATE_HANDLING, punctuation != 0 ? UCOL_SHIFTED : UCOL_DEFAULT,
-                               status);
+    std::string_view punctuation = spec.get("punctuation");
+    if (!punctuation.empty()) {
+        collator->setAttribute(UCOL_ALTERNATE_HANDLING,
+                               punctuation == "1" ? UCOL_SHIFTED : UCOL_DEFAULT, status);
     }
     if (U_FAILURE(status)) return status;
     bool ignores = collator->getAttribute(UCOL_ALTERNATE_HANDLING, status) == UCOL_SHIFTED;
@@ -71,7 +72,8 @@ UErrorCode icu_collator_open(const char *tag, const char *sensitivity, int32_t p
     out.text(numeric ? "1" : "0");
     out.text(first == UCOL_UPPER_FIRST ? "upper" : first == UCOL_LOWER_FIRST ? "lower" : "false");
     out.text(resolved);
-    out.release(answer);
+    status = out.release(answer);
+    if (U_FAILURE(status)) return status;
     *handle = new Collation{std::move(collator)};
     return U_ZERO_ERROR;
 }

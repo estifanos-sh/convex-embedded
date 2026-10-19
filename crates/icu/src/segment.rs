@@ -4,12 +4,16 @@ use std::ffi::{c_char, c_void};
 use std::rc::Rc;
 
 use crate::data::Reader;
-use crate::{c, call, Bytes, Cache, Error, Object, Status};
+use crate::{call, Bytes, Cache, Error, Object, Status};
 
 #[cfg_attr(target_family = "wasm", link(wasm_import_module = "icu"))]
 unsafe extern "C" {
-    fn icu_segmenter_open(tag: *const c_char, granularity: i32, handle: *mut *mut c_void)
-        -> Status;
+    fn icu_segmenter_open(
+        tag: *const c_char,
+        tag_length: usize,
+        granularity: i32,
+        handle: *mut *mut c_void,
+    ) -> Status;
     fn icu_segmenter_segments(
         handle: *mut c_void,
         units: *const u16,
@@ -37,28 +41,30 @@ impl Segmenters {
     pub fn open(&mut self, locale: &str, granularity: i32) -> Result<u32, Error> {
         let reader = &self.reader;
         self.cache.index(&(locale, granularity), || {
-            let locale = c(locale);
             let mut handle = std::ptr::null_mut();
             call(reader, |_| {
-                // SAFETY: the locale is NUL-terminated; the glue writes the handle.
-                unsafe { icu_segmenter_open(locale.as_ptr().cast(), granularity, &raw mut handle) }
+                // SAFETY: the locale lives for the call; the glue writes the handle.
+                unsafe {
+                    icu_segmenter_open(
+                        locale.as_ptr().cast(),
+                        locale.len(),
+                        granularity,
+                        &raw mut handle,
+                    )
+                }
             })?;
             Object::new(handle, icu_segmenter_close)
         })
     }
 
-    /// The segments of `units`, flat as each start and whether it is word-like (`1`), then the
-    /// length.
-    pub fn segments(&self, segmenter: u32, units: &[u16]) -> Result<Vec<u32>, Error> {
+    /// The segments of `units`, flat as the decimal strings of each start and whether it is
+    /// word-like (`1`), then the length.
+    pub fn segments(&self, segmenter: u32, units: &[u16]) -> Result<Bytes, Error> {
         let handle = self.cache.get(segmenter)?.ptr();
         let length = i32::try_from(units.len()).map_err(|_| crate::failed(-1))?;
-        let answer = call(&self.reader, |answer| {
+        call(&self.reader, |answer| {
             // SAFETY: the handle is the glue's live iterator and the units live for the call.
             unsafe { icu_segmenter_segments(handle, units.as_ptr(), length, answer) }
-        })?;
-        Ok(answer
-            .strings()
-            .filter_map(|number| number.parse().ok())
-            .collect())
+        })
     }
 }

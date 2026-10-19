@@ -34,15 +34,12 @@ export interface IntlNatives extends TemporalNatives {
   /** The collation types a locale lists. */
   collations(tag: string): string[];
   /**
-   * A collator for `tag` (its `co`, `kn` and `kf` keywords resolved) at a sensitivity (or `""`),
-   * ignoring punctuation (`1`), not (`0`), or as the locale does (`-1`): its index, whether it
-   * ignores punctuation, whether it is numeric, its case first, and its sensitivity.
+   * A collator for `tag` (its `co`, `kn` and `kf` keywords resolved) and an options string
+   * (`key=value;…`: `sensitivity`, and `punctuation` `1` to ignore it, `0` not to): its index,
+   * whether it ignores punctuation and whether it is numeric (`"1"` or `"0"`), its case first,
+   * and its sensitivity.
    */
-  collator(
-    tag: string,
-    sensitivity: string,
-    punctuation: number,
-  ): [number, boolean, boolean, string, string];
+  collator(tag: string, spec: string): [number, string, string, string, string];
   compare(collator: number, left: string, right: string): number;
   /**
    * A number formatter for a resolved locale and an options string (`key=value;…`, its
@@ -81,8 +78,11 @@ export interface IntlNatives extends TemporalNatives {
    * has a word for), flat: `[type, value, unit, …]`, `""` for a literal's unit.
    */
   formatRelative(formatter: number, value: number, unit: number, automatic: boolean): string[];
-  /** The display names of a locale (`style` `0` long, `1` short, `2` narrow). */
-  names(locale: string, style: number, dialect: boolean, substitute: boolean): number;
+  /**
+   * The display names of a locale and an options string (`style=0|1|2` long, short, narrow;
+   * `dialect` and `substitute`, `1` or `0`).
+   */
+  names(locale: string, spec: string): number;
   /**
    * The name of a canonical code (`type` `0` language, `1` region, `2` script, `3` currency, `4`
    * calendar, `5` date field), or `null`.

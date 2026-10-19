@@ -65,16 +65,13 @@ void Out::text(const icu::UnicodeString &text) {
 
 void Out::number(int64_t value) { text(std::to_string(value)); }
 
-void Out::release(IcuBytes *out) {
-    if (failed_) {
-        free(ptr_);
-        ptr_ = nullptr;
-        len_ = 0;
-    }
+UErrorCode Out::release(IcuBytes *out) {
+    if (failed_) return U_MEMORY_ALLOCATION_ERROR;
     out->ptr = ptr_;
     out->len = len_;
     ptr_ = nullptr;
     len_ = cap_ = 0;
+    return U_ZERO_ERROR;
 }
 
 std::string_view Spec::get(std::string_view key) const {

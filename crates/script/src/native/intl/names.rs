@@ -6,18 +6,16 @@ use super::{fault, index, small};
 use crate::native::{Call, Fault};
 use crate::sys::JSValue;
 
-/// `names(locale, style, dialect, substitute)`: the index of the names in the resolved locale.
+/// `names(locale, spec)`: the index of the names in the resolved locale with the options of `spec`.
 pub(super) fn names(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let locale = call.text(0)?;
-    let style = small(call, 1)?;
-    let dialect = call.boolean(2);
-    let substitute = call.boolean(3);
+    let spec = call.text(1)?;
     let at = call
         .state()
         .natives
         .intl
         .names
-        .open(locale.str(), style, dialect, substitute)
+        .open(locale.str(), spec.str())
         .map_err(fault)?;
     Ok(JSValue::number(f64::from(at)))
 }
@@ -36,12 +34,15 @@ pub(super) fn of(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let code = call.text(2)?;
     let style = small(call, 3)?;
     let substitute = call.boolean(4);
-    let name = call
+    let answer = call
         .state()
         .natives
         .intl
         .names
         .of(at, kind, code.str(), style, substitute)
         .map_err(fault)?;
-    Ok(name.map_or(JSValue::NULL, |name| call.string(&name)))
+    Ok(answer
+        .strings()
+        .next()
+        .map_or(JSValue::NULL, |name| call.string(name)))
 }

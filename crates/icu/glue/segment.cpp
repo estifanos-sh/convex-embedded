@@ -20,9 +20,11 @@ struct Segmenter {
 U_CDECL_BEGIN
 
 /** A break iterator for the resolved `locale`: granularity 0 grapheme, 1 word, 2 sentence. */
-UErrorCode icu_segmenter_open(const char *tag, int32_t granularity, void **handle) {
+UErrorCode icu_segmenter_open(const char *tag, size_t tag_length, int32_t granularity,
+                              void **handle) {
     UErrorCode status = U_ZERO_ERROR;
-    icu::Locale locale = icu::Locale::forLanguageTag(tag, status);
+    icu::Locale locale = icu::Locale::forLanguageTag(
+        icu::StringPiece(tag, static_cast<int32_t>(tag_length)), status);
     if (U_FAILURE(status)) return status;
     std::unique_ptr<icu::BreakIterator> iterator;
     switch (granularity) {
@@ -60,9 +62,8 @@ UErrorCode icu_segmenter_segments(void *handle, const uint16_t *units, int32_t l
         start = end;
     }
     out.number(length);
-    out.release(answer);
     held->iterator->setText(icu::UnicodeString());
-    return U_ZERO_ERROR;
+    return out.release(answer);
 }
 
 void icu_segmenter_close(void *handle) { delete static_cast<Segmenter *>(handle); }

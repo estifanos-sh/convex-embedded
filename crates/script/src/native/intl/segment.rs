@@ -30,16 +30,17 @@ pub(super) fn segments(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .iter()
         .map(|pair| u16::from_le_bytes(*pair))
         .collect();
-    let found = call
+    let answer = call
         .state()
         .natives
         .intl
         .segment
         .segments(at, &units)
         .map_err(fault)?;
-    let values: Vec<JSValue> = found
-        .iter()
-        .map(|value| JSValue::number(f64::from(*value)))
+    let values: Vec<JSValue> = answer
+        .strings()
+        .filter_map(|number| number.parse::<u32>().ok())
+        .map(|value| JSValue::number(f64::from(value)))
         .collect();
     Ok(call.array(&values))
 }
