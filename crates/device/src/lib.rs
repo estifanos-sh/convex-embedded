@@ -47,6 +47,8 @@ pub struct Core {
     outbox: Outbox,
     watches: Watches,
     tally: Tally,
+    /// The answers of the read call in hand, kept empty between calls so each call reuses their room.
+    answers: Vec<binding::ReadAnswer>,
     /// A maintenance failure that came beside effects the turn owed, reported by the first turn
     /// that releases none.
     failure: Option<Failure>,
@@ -122,6 +124,7 @@ impl Core {
             posted: VecDeque::new(),
             outbox: Outbox::default(),
             tally: Tally::default(),
+            answers: Vec::new(),
             failure: None,
             asked: Asked::default(),
             phase: Phase::Open,
@@ -162,15 +165,16 @@ impl Core {
     }
 
     /// The reads a call encodes, answered in order as one store job.
-    fn read(&self, request: &[u8]) -> Message {
+    fn read(&mut self, request: &[u8]) -> Message {
         let reads = Reads {
             store: &self.store,
             tally: &self.tally,
         };
+        let answers = &mut self.answers;
         let mut reply = Message::default();
         match self
             .store
-            .job(&mut |_| reply = binding::answer_reads(&reads, request))
+            .job(&mut |_| reply = binding::answer_reads(&reads, answers, request))
         {
             Ok(()) => reply,
             Err(error) => Reply::failed(error.into()).into(),

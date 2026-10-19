@@ -164,19 +164,17 @@ export class NodeAb {
       },
       stop: async () => {
         const crossed = await device.count(false);
-        const after = await device.reads().catch(() => ({}));
-        const counted = Object.fromEntries(
-          Object.entries(after).map(([name, value]) => [`core ${name}`, value - (read[name] ?? 0)]),
-        );
-        return {
-          ...counted,
+        const measured = {
           ...(native === undefined ? {} : { "native peak B": native.read().peak }),
           "main B": main.read() - from.main,
           "worker B": (await device.allocations()) - from.worker,
           ...(native === undefined ? {} : { "native B": native.read().allocated - from.native }),
-          crossings: crossed.messages,
-          "crossed B": crossed.bytes,
         };
+        const after = await device.reads().catch(() => ({}));
+        const counted = Object.fromEntries(
+          Object.entries(after).map(([name, value]) => [`core ${name}`, value - (read[name] ?? 0)]),
+        );
+        return { ...counted, ...measured, crossings: crossed.messages, "crossed B": crossed.bytes };
       },
     };
   }

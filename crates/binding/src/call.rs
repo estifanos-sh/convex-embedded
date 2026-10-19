@@ -4946,43 +4946,53 @@ fn answer_schedule_cancel<H: Handler>(
     })
 }
 
-/// What answers the core's read calls: one method per operation, its arguments decoded.
+/// What answers the core's reads: one method per read, its argument decoded. A read that
+/// fails answers its failure and the others still answer.
 pub trait Readings {
-    fn read(&self, reads: Vec<Read<'_>>) -> Result<Vec<ReadAnswer>, Failure>;
+    fn read(&self, read: Read<'_>) -> ReadAnswer;
 }
 
-/// The reply `handler` gives the core's read call `request` encodes.
-pub fn answer_reads<H: Readings>(handler: &H, request: &[u8]) -> Message {
+/// The reply `handler` gives the core's read call `request` encodes. `answers` holds the
+/// call's answers and is empty again when it returns.
+pub fn answer_reads<H: Readings>(
+    handler: &H,
+    answers: &mut Vec<ReadAnswer>,
+    request: &[u8],
+) -> Message {
     let mut input = Reader::new(request);
     let answered = match input.u64() {
         Err(refusal) => Err(refusal),
         Ok(op) => match op {
-            21 => answer_read(handler, &mut input),
+            21 => answer_read(handler, answers, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
+    answers.clear();
     answered.unwrap_or_else(|refusal| Reply::refused(refusal).into())
 }
 
 #[inline(never)]
-fn answer_read<H: Readings>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let reads = input.list(&mut |input| Read::decode(input))?;
+fn answer_read<H: Readings>(
+    handler: &H,
+    answers: &mut Vec<ReadAnswer>,
+    input: &mut Reader<'_>,
+) -> Result<Message, Refusal> {
+    let count = input.count()?;
+    answers.reserve(count);
+    for _ in 0..count {
+        answers.push(handler.read(Read::decode(input)?));
+    }
     input.finish()?;
-    Ok(match handler.read(reads) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.list(&value, &mut |out, v1| {
-                    v1.encode(out);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
+    let encode = |out: &mut Writer| {
+        out.list(answers, &mut |out, v0| {
+            v0.encode(out);
+        });
+    };
+    let mut size = Writer::measure();
+    encode(&mut size);
+    let mut reply = Reply::sized(&size);
+    encode(&mut reply);
+    Ok(reply.message())
 }
 
 /// One call's answer, settled once, from whichever thread answers it.

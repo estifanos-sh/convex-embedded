@@ -195,15 +195,10 @@ fn rows(ids: Vec<String>, times: Vec<f64>) -> Result<Vec<(String, f64)>, Failure
 }
 
 impl Readings for Reads<'_> {
-    fn read(&self, reads: Vec<Read<'_>>) -> Result<Vec<ReadAnswer>, Failure> {
+    fn read(&self, read: Read<'_>) -> ReadAnswer {
         let tally = self.tally;
-        tally.reads.set(tally.reads.get() + reads.len() as u64);
-        Ok(reads
-            .into_iter()
-            .map(|read| {
-                self.one(read)
-                    .unwrap_or_else(|Failure(error)| ReadAnswer::Failed { error })
-            })
-            .collect())
+        tally.reads.set(tally.reads.get() + 1);
+        self.one(read)
+            .unwrap_or_else(|Failure(error)| ReadAnswer::Failed { error })
     }
 }

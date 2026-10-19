@@ -415,7 +415,7 @@ export class Rust {
     );
   }
 
-  handler(operation: Operation, trait_: string): string {
+  handler(operation: Operation): string {
     const name = snake(operation.path);
     const reads = operation.args
       .map(([n, e]) => `    let ${this.local(n)} = ${this.parameter(e)[1]};\n`)
@@ -423,7 +423,7 @@ export class Rust {
     const names = operation.args.map(([n]) => this.local(n)).join(", ");
     const head =
       "#[inline(never)]\n" +
-      `fn answer_${name}<H: ${trait_}>(\n` +
+      `fn answer_${name}<H: Handler>(\n` +
       "    handler: &H,\n    input: &mut Reader<'_>,\n) -> Result<Message, Refusal> {\n" +
       `${reads}    input.finish()?;\n`;
     if (Rust.streamed(operation)) {
@@ -474,8 +474,7 @@ export class Rust {
     );
   }
 
-  /** `trait_`, which answers `operations`, and `function`, which reads a call and answers it. */
-  store(operations: Operation[], trait_: string, function_: string, what: string): string {
+  store(operations: Operation[]): string {
     const table = this.binding.operations;
     const methods = operations.map((op) => `    ${this.signature(op)};\n`).join("");
     const arms = operations
@@ -485,10 +484,10 @@ export class Rust {
       )
       .join("");
     return (
-      `/// What answers the ${what} calls: one method per operation, its arguments decoded.\n` +
-      `pub trait ${trait_} {\n${methods}}\n\n` +
-      `/// The reply \`handler\` gives the ${what} call \`request\` encodes.\n` +
-      `pub fn ${function_}<H: ${trait_}>(handler: &H, request: &[u8]) -> Message {\n` +
+      "/// What answers the store calls: one method per operation, its arguments decoded.\n" +
+      `pub trait Handler {\n${methods}}\n\n` +
+      "/// The reply `handler` gives the store call `request` encodes.\n" +
+      "pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Message {\n" +
       "    let mut input = Reader::new(request);\n" +
       "    let answered = match input.u64() {\n" +
       "        Err(refusal) => Err(refusal),\n" +
@@ -496,7 +495,55 @@ export class Rust {
       `${arms}            _ => Err(Refusal::operation()),\n` +
       "        },\n    };\n" +
       "    answered.unwrap_or_else(|refusal| Reply::refused(refusal).into())\n}\n\n" +
-      operations.map((op) => this.handler(op, trait_)).join("")
+      operations.map((op) => this.handler(op)).join("")
+    );
+  }
+
+  /**
+   * The core's reads: each read of the one call decoded, answered and kept in `answers` (room the
+   * caller keeps between calls) as it is reached, so the call holds neither a list of reads nor a
+   * fresh list of answers.
+   */
+  readings(operations: Operation[]): string {
+    const [operation] = operations;
+    const [[, argument]] = operation.args;
+    if (operations.length !== 1 || operation.args.length !== 1 || argument.kind !== "list")
+      throw new Error("the core's reads are one operation of one list of reads");
+    const returns = operation.returns;
+    if (returns === undefined || returns.kind !== "list")
+      throw new Error("the core's reads answer a list");
+    const read = this.type(argument.wrapped, "'_");
+    const answer = this.type(returns.wrapped);
+    const number = this.binding.operations.indexOf(operation);
+    const name = snake(operation.path);
+    return (
+      "/// What answers the core's reads: one method per read, its argument decoded. A read that\n" +
+      "/// fails answers its failure and the others still answer.\n" +
+      `pub trait Readings {\n    fn ${name}(&self, read: ${read}) -> ${answer};\n}\n\n` +
+      "/// The reply `handler` gives the core's read call `request` encodes. `answers` holds the\n" +
+      "/// call's answers and is empty again when it returns.\n" +
+      `pub fn answer_reads<H: Readings>(\n    handler: &H,\n    answers: &mut Vec<${answer}>,\n    request: &[u8],\n) -> Message {\n` +
+      "    let mut input = Reader::new(request);\n" +
+      "    let answered = match input.u64() {\n" +
+      "        Err(refusal) => Err(refusal),\n" +
+      "        Ok(op) => match op {\n" +
+      `            ${number} => answer_${name}(handler, answers, &mut input),\n` +
+      "            _ => Err(Refusal::operation()),\n        },\n    };\n" +
+      "    answers.clear();\n" +
+      "    answered.unwrap_or_else(|refusal| Reply::refused(refusal).into())\n}\n\n" +
+      "#[inline(never)]\n" +
+      `fn answer_${name}<H: Readings>(\n    handler: &H,\n    answers: &mut Vec<${answer}>,\n    input: &mut Reader<'_>,\n) -> Result<Message, Refusal> {\n` +
+      "    let count = input.count()?;\n" +
+      "    answers.reserve(count);\n" +
+      "    for _ in 0..count {\n" +
+      `        answers.push(handler.${name}(${this.read(argument.wrapped)}));\n    }\n` +
+      "    input.finish()?;\n" +
+      "    let encode = |out: &mut Writer| {\n" +
+      `        ${this.write(returns, "answers")};\n    };\n` +
+      "    let mut size = Writer::measure();\n" +
+      "    encode(&mut size);\n" +
+      "    let mut reply = Reply::sized(&size);\n" +
+      "    encode(&mut reply);\n    Ok(reply.message())\n}\n\n"
     );
   }
 
@@ -615,8 +662,8 @@ export class Rust {
       "use crate::FRAME;\n" +
       "use crate::{Failure, Message, Mode, Parts, Reader, Refusal, Reply, Value, Writer};\n\n" +
       `${shapes}\n` +
-      `${this.modes()}${this.store(store, "Handler", "answer", "store")}` +
-      `${this.store(reading, "Readings", "answer_reads", "core's read")}\n${this.corePort(core)}\n${this.helpers(native)}`
+      `${this.modes()}${this.store(store)}` +
+      `${this.readings(reading)}\n${this.corePort(core)}\n${this.helpers(native)}`
     );
   }
 }
