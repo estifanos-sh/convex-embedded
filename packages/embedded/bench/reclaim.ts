@@ -268,7 +268,7 @@ export class ReclaimCheck {
         acked,
         landed,
         archived: archives.length,
-        replicas: [...new Set(after.map((batch) => batch.replicaId))].length,
+        replicas: new Set(after.map((batch) => batch.replicaId)).size,
         inserted,
         final: Array.from(final).length,
         outcomes: Object.fromEntries(wire.outcomes),

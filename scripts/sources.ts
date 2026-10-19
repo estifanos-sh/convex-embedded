@@ -69,34 +69,37 @@ export const SOURCES: Source[] = [
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const HOME = resolve(process.env.CONVEX_EMBEDDED_SOURCES ?? join(ROOT, "target/sources"));
 
+/** What a source's fetch refuses with; `build.ts` reports it without a stack. */
+export class Failure extends Error {}
+
+const sha256 = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
+
 const sh = (command: string, args: string[], cwd: string): void => {
   const result = spawnSync(command, args, { cwd, stdio: "inherit" });
-  if (result.status !== 0) throw new Error(`${command} ${args.join(" ")} exited ${result.status}`);
+  if (result.status !== 0)
+    throw new Failure(`${command} ${args.join(" ")} exited ${result.status}`);
 };
 
 const fetchSource = async (source: Source): Promise<string> => {
   const home = join(HOME, `${source.name}-${source.version}`);
   const platform = `${process.arch === "arm64" ? "arm64" : "x86_64"}-${process.platform === "darwin" ? "macos" : "linux"}`;
   const digest = typeof source.sha256 === "string" ? source.sha256 : source.sha256[platform];
-  if (digest === undefined) throw new Error(`no ${source.name} release for ${platform}`);
-  const patch =
-    source.patch === undefined
-      ? ""
-      : createHash("sha256")
-          .update(readFileSync(join(ROOT, source.patch)))
-          .digest("hex");
+  if (digest === undefined) throw new Failure(`no ${source.name} release for ${platform}`);
+  const patch = source.patch === undefined ? "" : sha256(readFileSync(join(ROOT, source.patch)));
   const stamp = `${digest} ${patch}`;
   if (existsSync(join(home, ".stamp")) && readFileSync(join(home, ".stamp"), "utf8") === stamp)
     return home;
   const url = source.url.replace("{platform}", platform);
   const archive = join(HOME, `${digest}${url.endsWith(".zip") ? ".zip" : ".tar.gz"}`);
+  // A kept archive is trusted only by its bytes: a truncated or damaged one is fetched again.
+  if (existsSync(archive) && sha256(readFileSync(archive)) !== digest)
+    rmSync(archive, { force: true });
   if (!existsSync(archive)) {
     console.log(`downloading ${url}`);
     const response = await fetch(url);
-    if (!response.ok) throw new Error(`${url}: ${response.status}`);
+    if (!response.ok) throw new Failure(`${url}: ${response.status}`);
     const bytes = Buffer.from(await response.arrayBuffer());
-    if (createHash("sha256").update(bytes).digest("hex") !== digest)
-      throw new Error(`${url}: digest differs from the release`);
+    if (sha256(bytes) !== digest) throw new Failure(`${url}: digest differs from the release`);
     mkdirSync(HOME, { recursive: true });
     const partial = `${archive}.${process.pid}`;
     writeFileSync(partial, bytes);
@@ -131,5 +134,5 @@ export const source = async (name: string): Promise<string> =>
   fetchSource(SOURCES.find((each) => each.name === name) ?? fail(name));
 
 const fail = (name: string): never => {
-  throw new Error(`no source ${name}`);
+  throw new Failure(`no source ${name}`);
 };

@@ -112,10 +112,9 @@ the caller must hold, in the file's own style (`///` in `packages/embedded/cpp`,
   `crates/mobile/include/convex_embedded_mobile.h` by `node scripts/generate.ts`; fix the generator,
   never the header.
 
-## 7. Vendored sources
+## 7. Fetched sources
 
-`crates/icu/icu4c` (ICU4C) and `crates/script/quickjs` (QuickJS) are releases, not our code, and
-neither is held to this page's rules. Neither is edited by hand: each carries a `convex-embedded.patch`
-(`crates/icu/build.rs` also checks every ICU file against the release's `SHA256SUMS` with the patch
-taken back out, so a hand edit fails the build). A change to either goes in the patch file; a
+ICU4C and QuickJS are releases, not our code, and neither is held to this page's rules. Neither is
+in the tree: `scripts/sources.ts` fetches each by its digest into `target/sources`, and
+`crates/icu/icu4c` and `crates/script/quickjs` hold its `convex-embedded.patch` and license. A change to either goes in the patch file; a
 behaviour our glue needs from them is written in the glue first.

@@ -26,7 +26,7 @@ import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { Dataset } from "./icu.ts";
-import { SOURCES, source } from "./sources.ts";
+import { Failure, SOURCES, source } from "./sources.ts";
 
 type Env = Record<string, string | undefined>;
 type Settings = Record<string, unknown>;
@@ -55,8 +55,6 @@ const BUILD_STD = {
   CARGO_UNSTABLE_BUILD_STD: "std,panic_abort",
   CARGO_UNSTABLE_BUILD_STD_FEATURES: "optimize_for_size",
 };
-
-class Failure extends Error {}
 
 const fail = (message: string): never => {
   throw new Failure(message);
