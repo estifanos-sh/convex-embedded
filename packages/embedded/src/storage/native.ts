@@ -350,9 +350,9 @@ export class NativeStore implements StoreBinding {
             : undefined;
         this.socket = socket;
         this.host.start({ ...options, transport: options.transport ?? socket });
+        this.started = true;
         try {
           await remote.start(this.startOptions(options));
-          this.started = true;
         } catch (error) {
           this.stopRemote();
           throw error;
