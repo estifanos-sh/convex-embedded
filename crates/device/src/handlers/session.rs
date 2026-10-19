@@ -19,7 +19,7 @@ use super::ids::{self, Ids};
 use super::meter::{Metric, Room};
 use super::registry::{canonical, Placement, Registry, Scope, EMBEDDED_PREFIX};
 use super::rows;
-use super::state::{Finished, State};
+use super::state::{Buffer, Finished, State};
 
 /// What a run reaches of the core beyond its own state.
 pub(crate) struct Env<'a> {
@@ -85,7 +85,7 @@ pub(crate) mod op {
 /// A page the store answered that is not its rows.
 #[cold]
 #[inline(never)]
-fn page_fault(refusal: &value::Refusal) -> Fault {
+pub(crate) fn page_fault(refusal: &value::Refusal) -> Fault {
     fault(
         "EMBEDDED_INVARIANT",
         &format!(
@@ -320,14 +320,15 @@ impl<'a, 'e> Session<'a, 'e> {
         } else {
             argument
         };
-        if op == op::GET {
-            return self.got(argument).map(Reply::Encoded);
+        match op {
+            op::GET => return self.got(argument).map(Reply::Encoded),
+            op::NEXT => return self.next(argument).map(Reply::Encoded),
+            op::PAGE => return self.page(argument).map(Reply::Encoded),
+            _ => {}
         }
         Ok(Reply::Value(match op {
             op::STREAM => self.stream(argument)?,
-            op::NEXT => self.next(argument)?,
             op::CLEANUP => self.cleanup(argument)?,
-            op::PAGE => self.page(argument)?,
             op::COUNT => self.count_rows(argument)?,
             op::NORMALIZE => self.normalize(argument)?,
             op::IDENTITY => self.state.identity.clone().unwrap_or(Value::Null),
@@ -473,28 +474,21 @@ impl<'a, 'e> Session<'a, 'e> {
         out.byte(Tag::OBJECT);
         out.count(2);
         out.str("row");
-        let unbuilt = match self.locate(argument)? {
-            Located::Row(def, local) if self.state.mutation => {
-                match self.written(&def, &local)? {
-                    Some(row) => out.raw(&row),
-                    None => out.byte(Tag::NULL),
-                }
-                Value::Array(Vec::new())
-            }
+        let mut handed = Buffer::default();
+        match self.locate(argument)? {
+            Located::Row(def, local) if self.state.mutation => match self.written(&def, &local)? {
+                Some(row) => out.raw(&row),
+                None => out.byte(Tag::NULL),
+            },
             Located::Row(def, local) => {
-                let mut row = [self.row_of(&def, &local)?];
-                let unbuilt = self.hand(&def, &mut row)?;
-                let [row] = row;
-                row.write(&mut out);
-                unbuilt
+                handed.row(&self.row_of(&def, &local)?.encode());
+                self.hand(&def, &mut handed)?;
+                out.raw(handed.last().unwrap_or_default());
             }
-            Located::Answered(value) => {
-                value.write(&mut out);
-                Value::Array(Vec::new())
-            }
-        };
+            Located::Answered(value) => value.write(&mut out),
+        }
         out.str("unbuilt");
-        unbuilt.write(&mut out);
+        handed.write_unbuilt(&mut out);
         Ok(out.finish())
     }
 
@@ -556,7 +550,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 Value::decode(&row).map_err(|refusal| page_fault(&refusal))
             });
         }
-        self.state.tracker.doc(&def.name, id);
+        self.state.tracker.doc(&def.name, id.to_owned());
         let stored = self.stored(def, id)?;
         self.state.tracker.read_point(stored.is_some(), Some(id));
         let Some(document) = stored else {
@@ -696,15 +690,17 @@ impl<'a, 'e> Session<'a, 'e> {
         Value::Object(out)
     }
 
-    /// Hands `rows` of `def` to a query's handler (`Disclosure.watch`): each collaborative key a
-    /// row holds unbuilt, a required field's always and an optional one's where the store holds
-    /// it, which it answers for all of `rows` in one read, stands in the row as `null`, where a row
-    /// holding the field holds it. Answers which keys stand so, row by row, each row's keys in
-    /// name order. A mutation's rows carry every field built, and the store's own tables declare
-    /// none to the handler (`tables`).
-    pub(crate) fn hand(&self, def: &TableDef, rows: &mut [Value]) -> Result<Value, Fault> {
+    /// Hands `rows` of `def` to a query's handler (`Disclosure.watch`), each the value encoding
+    /// of its document: each collaborative key a row holds unbuilt, a required
+    /// field's always and an optional one's where the store holds it, which it answers for all of
+    /// `rows` in one read, stands in the row as `null`, where a row holding the field holds it;
+    /// and `rows` flags which keys stand so, row by row, each row's keys in name order. A
+    /// mutation's rows carry every field built, and the store's own tables declare none to the
+    /// handler (`tables`).
+    pub(crate) fn hand(&self, def: &TableDef, rows: &mut Buffer) -> Result<(), Fault> {
+        rows.width = 0;
         if self.state.mutation || def.merge_fields.is_empty() || def.name.starts_with('_') {
-            return Ok(Value::Array(Vec::new()));
+            return Ok(());
         }
         let mut roots: Vec<(&str, Vec<&str>, bool)> = Vec::new();
         for field in &def.merge_fields {
@@ -718,19 +714,25 @@ impl<'a, 'e> Session<'a, 'e> {
             }
         }
         let width = roots.len();
-        let mut unbuilt = vec![false; rows.len() * width];
+        let count = rows.len();
+        // Of each row's roots: whether it holds the key, and whether the key stands unbuilt.
+        let mut holds = vec![false; count * width];
+        let mut unbuilt = vec![false; count * width];
         let mut asked = Vec::new();
         let mut ids = Vec::new();
         let mut unsure: Vec<String> = Vec::new();
-        for (index, row) in rows.iter_mut().enumerate() {
-            let Value::Object(row) = row else { continue };
+        for (index, row) in rows.rows().enumerate() {
+            if row.first() != Some(&Tag::OBJECT) {
+                continue;
+            }
+            let id = Self::held_keys(row, &roots, &mut holds[index * width..])
+                .map_err(|refusal| page_fault(&refusal))?;
             let mut lacking = false;
-            for (place, (key, names, optional)) in roots.iter().enumerate() {
-                if row.get(key).is_some() {
+            for (place, (_, names, optional)) in roots.iter().enumerate() {
+                if holds[index * width + place] {
                     continue;
                 }
                 if !optional {
-                    row.insert(*key, Value::Null);
                     unbuilt[index * width + place] = true;
                     continue;
                 }
@@ -741,9 +743,9 @@ impl<'a, 'e> Session<'a, 'e> {
                     }
                 }
             }
-            if let (true, Some(id)) = (lacking, row.get("_id").and_then(Value::as_str)) {
+            if let (true, Some(id)) = (lacking, id) {
                 asked.push(index);
-                ids.push(id.to_owned());
+                ids.push(id);
             }
         }
         if !asked.is_empty() {
@@ -754,27 +756,119 @@ impl<'a, 'e> Session<'a, 'e> {
                 .held(&def.name, &ids, &unsure)
                 .map_err(typed)?;
             for (at, index) in asked.into_iter().enumerate() {
-                let Some(Value::Object(row)) = rows.get_mut(index) else {
-                    continue;
-                };
-                for (place, (key, names, optional)) in roots.iter().enumerate() {
-                    if !optional || row.get(key).is_some() {
+                for (place, (_, names, optional)) in roots.iter().enumerate() {
+                    if !optional || holds[index * width + place] {
                         continue;
                     }
-                    let holds = unsure.iter().enumerate().any(|(field, name)| {
-                        names.contains(&name.as_str())
-                            && held.get(at * unsure.len() + field) == Some(&true)
-                    });
-                    if holds {
-                        row.insert(*key, Value::Null);
-                        unbuilt[index * width + place] = true;
-                    }
+                    unbuilt[index * width + place] =
+                        unsure.iter().enumerate().any(|(field, name)| {
+                            names.contains(&name.as_str())
+                                && held.get(at * unsure.len() + field) == Some(&true)
+                        });
                 }
             }
         }
-        Ok(Value::Array(
-            unbuilt.into_iter().map(Value::Boolean).collect(),
-        ))
+        if unbuilt.contains(&true) {
+            // Each null its name and tag, and a row's count at most a byte longer.
+            let nulls: usize = unbuilt
+                .iter()
+                .zip(roots.iter().cycle())
+                .filter(|(flag, _)| **flag)
+                .map(|(_, (root, _, _))| Writer::width(root.len() as u64) + root.len() + 2)
+                .sum();
+            let held: usize = rows.rows().map(<[u8]>::len).sum();
+            let mut bytes = Vec::with_capacity(held + nulls);
+            let mut ends = Vec::with_capacity(count);
+            for (index, row) in rows.rows().enumerate() {
+                let flags = &unbuilt[index * width..(index + 1) * width];
+                if flags.contains(&true) {
+                    Self::with_nulls(row, &roots, flags, &mut bytes)
+                        .map_err(|refusal| page_fault(&refusal))?;
+                } else {
+                    bytes.extend_from_slice(row);
+                }
+                ends.push(bytes.len());
+            }
+            rows.replace(bytes, ends);
+        }
+        rows.width = width;
+        rows.unbuilt = unbuilt;
+        Ok(())
+    }
+
+    /// Marks in `holds` each of `roots` the document `row` encodes holds as a top-level key;
+    /// answers its `_id`.
+    fn held_keys(
+        row: &[u8],
+        roots: &[(&str, Vec<&str>, bool)],
+        holds: &mut [bool],
+    ) -> Result<Option<String>, value::Refusal> {
+        let mut input = Reader::new(row);
+        input.byte()?;
+        let mut id = None;
+        let mut place = 0;
+        for _ in 0..input.count()? {
+            let name = input.text()?;
+            while roots.get(place).is_some_and(|(root, _, _)| *root < name) {
+                place += 1;
+            }
+            if roots.get(place).is_some_and(|(root, _, _)| *root == name) {
+                holds[place] = true;
+            }
+            if name == "_id" {
+                let at = input.at();
+                id = match Value::read(&mut input)? {
+                    Value::String(text) => Some(text),
+                    _ => return Err(input.refusal_at(at, "a document's id")),
+                };
+            } else {
+                Value::skip(&mut input)?;
+            }
+        }
+        Ok(id)
+    }
+
+    /// Appends the document `row` encodes to `out` with each of `roots` that `flags` marks
+    /// standing in it as `null`, in name order among its fields.
+    fn with_nulls(
+        row: &[u8],
+        roots: &[(&str, Vec<&str>, bool)],
+        flags: &[bool],
+        bytes: &mut Vec<u8>,
+    ) -> Result<(), value::Refusal> {
+        let mut input = Reader::new(row);
+        input.byte()?;
+        let count = input.count()?;
+        let mut nulls = roots
+            .iter()
+            .zip(flags)
+            .filter(|(_, flag)| **flag)
+            .map(|((root, _, _), _)| *root)
+            .peekable();
+        let name = |bytes: &mut Vec<u8>, name: &str| {
+            Writer::varint(bytes, name.len() as u64);
+            bytes.extend_from_slice(name.as_bytes());
+        };
+        bytes.push(Tag::OBJECT);
+        Writer::varint(
+            bytes,
+            (count + flags.iter().filter(|flag| **flag).count()) as u64,
+        );
+        for _ in 0..count {
+            let held = input.text()?;
+            let value = Value::span(&mut input)?;
+            while let Some(root) = nulls.next_if(|root| *root < held) {
+                name(bytes, root);
+                bytes.push(Tag::NULL);
+            }
+            name(bytes, held);
+            bytes.extend_from_slice(value);
+        }
+        for root in nulls {
+            name(bytes, root);
+            bytes.push(Tag::NULL);
+        }
+        input.finish()
     }
 
     /// The value of the top-level key holding `fields` in each row `ids` and `times` name, with

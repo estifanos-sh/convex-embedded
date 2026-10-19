@@ -868,7 +868,7 @@ pub struct SearchRanked {
     pub version: i64,
     /// The stored rows of the first ranked ids the caller asked for, in rank order, leaving out
     /// the rows the mutation staged.
-    pub page: Page,
+    pub rows: crate::objects::Objects,
 }
 
 /// A count request. Mirrors the TS `CountSpec`.

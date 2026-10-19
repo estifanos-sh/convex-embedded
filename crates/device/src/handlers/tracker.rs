@@ -116,11 +116,12 @@ impl Tracker {
         self.whole.insert(table.to_owned());
     }
 
-    pub(crate) fn doc(&mut self, table: &str, id: &str) {
-        self.docs
-            .entry(table.to_owned())
-            .or_default()
-            .insert(id.to_owned());
+    pub(crate) fn doc(&mut self, table: &str, id: String) {
+        if let Some(ids) = self.docs.get_mut(table) {
+            ids.insert(id);
+        } else {
+            self.docs.insert(table.to_owned(), BTreeSet::from([id]));
+        }
     }
 
     pub(crate) fn scan(&mut self, table: &str, matching: Match, field: &str, value: ColValue) {

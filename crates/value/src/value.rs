@@ -109,6 +109,13 @@ impl Value {
         Ok(input.since(start))
     }
 
+    /// [`Self::span`] and the value's [`Self::size`], read in the one walk.
+    pub fn sized<'a>(input: &mut Reader<'a>) -> Result<(&'a [u8], usize), Refusal> {
+        let start = input.at();
+        let size = Self::walk(input, 0, false)?;
+        Ok((input.since(start), size))
+    }
+
     /// Whether the value `bytes` encode holds a pending commit timestamp, read off the encoding
     /// without building it.
     pub fn pending(bytes: &[u8]) -> Result<bool, Refusal> {

@@ -1,6 +1,7 @@
 use crate::query::Expression;
 
-use super::{Bound, ColValue, Order, Page};
+use super::{Bound, ColValue, Order};
+use crate::objects::Objects;
 
 /// One execution of a query's plan: an index range in an order, its filters, and how much of it
 /// to read. The executor walks the range past `after`, laying the open run's staged rows over the
@@ -36,16 +37,6 @@ pub struct Plan {
     pub hosted: usize,
 }
 
-/// A row the open run staged that a read handed on: its id, creation time, fields, and its key
-/// in the read's order.
-#[derive(Debug, Clone)]
-pub struct StagedRow {
-    pub id: String,
-    pub creation_time: f64,
-    pub fields: value::Object,
-    pub key: Vec<ColValue>,
-}
-
 /// `maximumRowsRead` and `maximumBytesRead`, and whether the page is pinned at its end, which
 /// reads its whole range.
 #[derive(Debug, Clone, Copy, Default)]
@@ -73,12 +64,8 @@ impl Default for Budget {
 /// What one execution read and hands on.
 #[derive(Debug, Clone, Default)]
 pub struct PlanAnswer {
-    /// The store's rows every filter passed, in order.
-    pub page: Page,
-    /// The order rows are handed on in: `0` the page's next row, `k + 1` the `k`th staged row.
-    pub order: Vec<u32>,
-    /// The staged rows the walk handed on, which `order` names.
-    pub staged: Vec<StagedRow>,
+    /// The rows every filter passed, the store's and those the open run staged, in order.
+    pub rows: Objects,
     /// The rows the walk read, before any filter, and their bytes as the deployment holds them.
     pub read: usize,
     pub bytes: usize,

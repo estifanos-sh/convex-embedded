@@ -12,10 +12,11 @@ use std::ops::Bound as Edge;
 use super::documents::{doc_scan, doc_scan_run, reading, TableRuntime};
 use super::run::{no_run, Ordered, Run};
 use super::{Arc, ColValue, StorageError, Txn, DEFAULT_READ_PAGE, READ_CAP};
-use crate::data::{Data, Fields, Records};
+use crate::data::{Data, Fields};
 use crate::keyspace::documents::Found;
+use crate::objects::Objects;
 use crate::query::Filters;
-use crate::types::{Bound, Order, Page, Plan, PlanAnswer, StagedRow};
+use crate::types::{Bound, Order, Plan, PlanAnswer};
 
 /// The collaborative fields a read renders: those its filters read, as a filter reads them,
 /// waiting on one the device has not caught up on; besides them, those the run builds, for the
@@ -254,7 +255,7 @@ struct Walk<'p> {
     staged: Vec<Vec<ColValue>>,
     filters: Filters<'p>,
     answer: PlanAnswer,
-    rows: Records,
+    rows: Objects,
     emitted: usize,
     /// The bytes the page's limits count: each row as the device holds it.
     scanned: usize,
@@ -278,7 +279,7 @@ impl<'p> Walk<'p> {
             staged: Vec::new(),
             filters: Filters::new(&plan.filters, &plan.declared),
             answer: PlanAnswer::default(),
-            rows: Records::default(),
+            rows: Objects::default(),
             emitted: 0,
             scanned: 0,
             at: Place::Staged(0),
@@ -381,7 +382,6 @@ impl<'p> Walk<'p> {
         bytes: &[u8],
     ) -> Result<(), StorageError> {
         data.row(&mut self.rows, id, creation_time, bytes)?;
-        self.answer.order.push(0);
         Ok(())
     }
 
@@ -406,17 +406,7 @@ impl<'p> Walk<'p> {
             creation_time,
             fields.size(),
             Some(fields),
-            |walk| {
-                walk.answer.staged.push(StagedRow {
-                    id: id.to_owned(),
-                    creation_time,
-                    fields: fields.clone(),
-                    key: key.clone(),
-                });
-                walk.answer
-                    .order
-                    .push(u32::try_from(walk.answer.staged.len()).unwrap_or(u32::MAX));
-            },
+            |walk| walk.rows.staged(id, creation_time, fields),
         )?;
         if self.answer.read > read {
             self.staged.push(key);
@@ -524,7 +514,7 @@ impl Txn<'_> {
                 (chunk * 2).min(READ_CAP)
             };
         }
-        self.plan_answer(&runtime, walk, &kept)
+        Self::plan_answer(walk, &kept)
     }
 
     /// Reads the chunk `place` of the read, `chunk` rows past where the walk stands, walking each
@@ -692,7 +682,6 @@ impl Txn<'_> {
             |walk| {
                 handed = true;
                 written = if copied {
-                    walk.answer.order.push(0);
                     Ok(())
                 } else {
                     walk.hand(data, id, hit.creation_time, stored)
@@ -709,12 +698,7 @@ impl Txn<'_> {
         Ok(matches!(next, Next::Stop))
     }
 
-    fn plan_answer(
-        &self,
-        runtime: &TableRuntime,
-        walk: Walk<'_>,
-        kept: &[Found],
-    ) -> Result<PlanAnswer, StorageError> {
+    fn plan_answer(walk: Walk<'_>, kept: &[Found]) -> Result<PlanAnswer, StorageError> {
         let Walk {
             plan,
             staged,
@@ -769,11 +753,7 @@ impl Txn<'_> {
             (after, None) => after,
         };
         answer.disclosed = filters.disclosed();
-        answer.page = Page {
-            shape: self.store().shape_id(&runtime.layout.data),
-            rows: rows.finish(),
-            next: None,
-        };
+        answer.rows = rows;
         Ok(answer)
     }
 }

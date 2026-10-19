@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use value::{Entries, Minted, Parts, Reader, Refusal, Shape, Tag, Value, Writer};
 
-use crate::chunks::{Chunks, Mark};
+use crate::chunks::Chunks;
 use crate::keyspace::documents::Doc;
+use crate::objects::Objects;
 use crate::types::{ColValue, TableDef};
 use crate::StorageError;
 
@@ -164,13 +165,12 @@ impl Data {
     /// answers its size as Convex measures it ([`value::Object::size`]), counted as it is copied.
     pub(crate) fn row(
         &self,
-        records: &mut Records,
+        rows: &mut dyn Sink,
         id: &str,
         creation_time: f64,
         bytes: &[u8],
     ) -> Result<usize, StorageError> {
-        records
-            .push(self.shape.names(), id, creation_time, bytes, &[])
+        rows.push(self.shape.names(), id, creation_time, bytes, &[])
             .map_err(refused)
     }
 
@@ -178,7 +178,7 @@ impl Data {
     /// a read's rendered collaborative fields, spliced in as the row is copied, never building it.
     pub(crate) fn row_with(
         &self,
-        records: &mut Records,
+        rows: &mut dyn Sink,
         id: &str,
         creation_time: f64,
         bytes: &[u8],
@@ -193,8 +193,7 @@ impl Data {
             .iter()
             .map(|(name, value)| (*name, value.as_slice()))
             .collect();
-        records
-            .push(self.shape.names(), id, creation_time, bytes, &encoded)
+        rows.push(self.shape.names(), id, creation_time, bytes, &encoded)
             .map_err(refused)
     }
 
@@ -506,6 +505,47 @@ impl Data {
     }
 }
 
+/// What a read writes its rows into: [`Records`] for a host, [`Objects`] for a handler. Each
+/// appends the row `bytes` encode under a shape of `names`, with each field `set` names (in
+/// ascending order, each a name of the shape, each value as its own encoding) in place of the
+/// row's own value of it, and answers the row's size as [`value::Object::size`] counts it.
+pub(crate) trait Sink {
+    fn push(
+        &mut self,
+        names: &[Arc<str>],
+        id: &str,
+        creation_time: f64,
+        bytes: &[u8],
+        set: &[(&str, &[u8])],
+    ) -> Result<usize, Refusal>;
+}
+
+impl Sink for Records {
+    fn push(
+        &mut self,
+        names: &[Arc<str>],
+        id: &str,
+        creation_time: f64,
+        bytes: &[u8],
+        set: &[(&str, &[u8])],
+    ) -> Result<usize, Refusal> {
+        self.record(names, id, creation_time, bytes, set)
+    }
+}
+
+impl Sink for Objects {
+    fn push(
+        &mut self,
+        names: &[Arc<str>],
+        id: &str,
+        creation_time: f64,
+        bytes: &[u8],
+        set: &[(&str, &[u8])],
+    ) -> Result<usize, Refusal> {
+        self.object(names, id, creation_time, bytes, set)
+    }
+}
+
 /// The bytes of a page text's length (`Records`).
 const TEXT_LENGTH: usize = 4;
 
@@ -540,10 +580,8 @@ impl Default for Records {
 }
 
 impl Records {
-    /// Appends the row `bytes` encode under a shape of `names`, with each field `set` names (in
-    /// ascending order, each a name of the shape, each value as its own encoding) in place of the
-    /// row's own value of it; answers the row's size as [`value::Object::size`] counts it.
-    fn push(
+    /// [`Sink::push`], into the page's text and rows.
+    fn record(
         &mut self,
         names: &[Arc<str>],
         id: &str,
@@ -599,17 +637,6 @@ impl Records {
         Self::value(input, bytes, &mut Vec::new(), text)?;
         text.truncate(mark);
         Ok(())
-    }
-
-    /// Where the rows end now, which [`Self::truncate`] cuts back to.
-    pub(crate) fn mark(&self) -> (Mark, usize) {
-        (self.text.mark(), self.rows.len())
-    }
-
-    /// Drops every row appended since `mark`.
-    pub(crate) fn truncate(&mut self, (text, rows): (Mark, usize)) {
-        self.text.truncate(text);
-        self.rows.truncate(rows);
     }
 
     /// The page's rows: the text, length first, then the rows, each in the chunks it was built

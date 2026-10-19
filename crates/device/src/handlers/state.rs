@@ -9,7 +9,7 @@ use rustc_hash::FxHashMap;
 use script::RunId;
 use storage::push::Checkpoint;
 use storage::{Bound, ColValue, JobCompletion, Order, ScheduledJob, TableDef};
-use value::Value;
+use value::{Object, Tag, Value, Writer};
 
 use super::meter::{Mark, Meter};
 use super::registry::{scope_of, Placement, Scope};
@@ -86,13 +86,133 @@ pub(crate) struct Stream {
     pub(crate) search: Option<Search>,
     pub(crate) after: Option<Vec<ColValue>>,
     pub(crate) last: Option<Vec<ColValue>>,
-    pub(crate) buffer: VecDeque<Value>,
+    pub(crate) buffer: Buffer,
     pub(crate) hint: usize,
     pub(crate) emitted: usize,
     pub(crate) exhausted: bool,
     pub(crate) tracked: bool,
     /// The rows a system table's read answers, in the read's order.
-    pub(crate) rows: Option<VecDeque<Value>>,
+    pub(crate) rows: Option<VecDeque<Object>>,
+}
+
+/// Rows read and not yet handed to the handler, each as the value encoding writes the document
+/// it receives, with `width` flags a row of which collaborative keys stand in it unbuilt
+/// (`Session::hand`).
+#[derive(Default)]
+pub(crate) struct Buffer {
+    bytes: Vec<u8>,
+    ends: Vec<usize>,
+    pub(crate) unbuilt: Vec<bool>,
+    pub(crate) width: usize,
+}
+
+impl Buffer {
+    /// The rows of `objects`, their bytes taken as they stand.
+    pub(crate) fn adopt(objects: storage::Objects) -> Self {
+        let (bytes, ends) = objects.into_parts();
+        Self {
+            bytes,
+            ends,
+            unbuilt: Vec::new(),
+            width: 0,
+        }
+    }
+
+    /// Appends `rows`, taking them whole while this holds none.
+    pub(crate) fn append(&mut self, rows: Self) {
+        if self.is_empty() {
+            *self = rows;
+            return;
+        }
+        let base = self.bytes.len();
+        self.bytes.extend_from_slice(&rows.bytes);
+        self.ends.extend(rows.ends.iter().map(|end| base + end));
+        self.unbuilt.extend_from_slice(&rows.unbuilt);
+        self.width = rows.width;
+    }
+
+    /// Each row's bytes, in order.
+    pub(crate) fn rows(&self) -> impl Iterator<Item = &[u8]> {
+        self.ends.iter().enumerate().map(|(place, &end)| {
+            let start = place.checked_sub(1).map_or(0, |before| self.ends[before]);
+            self.bytes.get(start..end).unwrap_or_default()
+        })
+    }
+
+    /// Replaces the rows with those `bytes` holds, ending at `ends`.
+    pub(crate) fn replace(&mut self, bytes: Vec<u8>, ends: Vec<usize>) {
+        self.bytes = bytes;
+        self.ends = ends;
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.ends.is_empty()
+    }
+
+    /// Appends a row as its bytes stand.
+    pub(crate) fn row(&mut self, bytes: &[u8]) {
+        self.bytes.extend_from_slice(bytes);
+        self.ends.push(self.bytes.len());
+    }
+
+    /// The last row's bytes.
+    pub(crate) fn last(&self) -> Option<&[u8]> {
+        let end = *self.ends.last()?;
+        let start = self.ends.len().checked_sub(2).map_or(0, |at| self.ends[at]);
+        self.bytes.get(start..end)
+    }
+
+    /// Drops the first `rows` rows.
+    pub(crate) fn skip(&mut self, rows: usize) {
+        let rows = rows.min(self.ends.len());
+        let Some(cut) = rows.checked_sub(1).map(|at| self.ends[at]) else {
+            return;
+        };
+        self.bytes.drain(..cut);
+        self.ends.drain(..rows);
+        for end in &mut self.ends {
+            *end -= cut;
+        }
+        self.unbuilt
+            .drain(..(rows * self.width).min(self.unbuilt.len()));
+    }
+
+    /// Keeps the first `rows` rows.
+    pub(crate) fn truncate(&mut self, rows: usize) {
+        if rows >= self.ends.len() {
+            return;
+        }
+        self.bytes
+            .truncate(rows.checked_sub(1).map_or(0, |at| self.ends[at]));
+        self.ends.truncate(rows);
+        self.unbuilt.truncate(rows * self.width);
+    }
+
+    /// Writes the rows as an array of them.
+    pub(crate) fn write_rows(&self, out: &mut Writer) {
+        out.byte(Tag::ARRAY);
+        out.count(self.ends.len());
+        out.raw(&self.bytes);
+    }
+
+    /// Writes the flags as an array of booleans.
+    pub(crate) fn write_unbuilt(&self, out: &mut Writer) {
+        out.byte(Tag::ARRAY);
+        out.count(self.unbuilt.len());
+        for flag in &self.unbuilt {
+            out.byte(if *flag { Tag::TRUE } else { Tag::FALSE });
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.bytes.clear();
+        self.ends.clear();
+        self.unbuilt.clear();
+    }
 }
 
 /// A search query: its index, its text, and its equality filters.

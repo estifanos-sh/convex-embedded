@@ -4,9 +4,11 @@ use super::documents::TableRuntime;
 use super::{StorageError, Txn};
 use std::collections::BTreeMap;
 
+use crate::data::{Records, Sink};
 use crate::keyspace::search::{
     self, rank, sort, Entry, Ranked, Ranking, Terms, Weight, UNIQUE_TERMS,
 };
+use crate::objects::Objects;
 use crate::store::Page;
 use crate::types::{SearchRanked, SearchRow, SearchSpec};
 
@@ -118,7 +120,8 @@ impl Txn<'_> {
             .map(|(id, _, time, _)| (id.clone(), *time))
             .collect::<Vec<_>>();
         let (fields, reader) = super::documents::reading(&runtime.def, merge);
-        let page = self.rows_read(&runtime, &stored, &fields, reader)?;
+        let mut rows_read = Objects::default();
+        self.rows_read(&runtime, &stored, &fields, reader, &mut rows_read)?;
         let scores = ranked[start..]
             .iter()
             .map(|(_, score, _, _)| f64::from(*score))
@@ -133,7 +136,7 @@ impl Txn<'_> {
             times,
             capped,
             version: self.version()?,
-            page,
+            rows: rows_read,
         })
     }
 
@@ -152,7 +155,9 @@ impl Txn<'_> {
         }
         let runtime = self.store().runtime(table)?;
         let (fields, reader) = super::documents::reading(&runtime.def, merge);
-        self.rows_read(&runtime, rows, &fields, reader).map(Some)
+        let mut records = Records::default();
+        self.rows_read(&runtime, rows, &fields, reader, &mut records)?;
+        Ok(Some(self.page_of(&runtime, records, None)))
     }
 
     /// The stored rows of `table` that `rows` names by id and creation time, in that order, with
@@ -165,7 +170,15 @@ impl Txn<'_> {
     ) -> Result<Page, StorageError> {
         let runtime = self.store().runtime(table)?;
         let fields = super::documents::page_merge_fields(&runtime.def, Some(merge));
-        self.rows_read(&runtime, rows, &fields, super::dirty::Reader::Caller)
+        let mut records = Records::default();
+        self.rows_read(
+            &runtime,
+            rows,
+            &fields,
+            super::dirty::Reader::Caller,
+            &mut records,
+        )?;
+        Ok(self.page_of(&runtime, records, None))
     }
 
     /// The value of the top-level key `root` of each row `rows` names by id and creation time,
@@ -209,17 +222,18 @@ impl Txn<'_> {
         Ok(i64::try_from(self.driver.version()?).unwrap_or(i64::MAX))
     }
 
-    /// The stored rows `rows` names by id and creation time, in that order, with the
-    /// collaborative `fields` rendered for `reader`.
+    /// Writes to `out` the stored rows `rows` names by id and creation time, in that order, with
+    /// the collaborative `fields` rendered for `reader`.
     fn rows_read(
         &self,
         runtime: &TableRuntime,
         rows: &[(String, f64)],
         fields: &[crate::types::MergeFieldDef],
         reader: super::dirty::Reader,
-    ) -> Result<Page, StorageError> {
+        out: &mut dyn Sink,
+    ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        let (_, records) = self.page_rows(runtime, fields, reader, &mut |visit| {
+        self.page_rows(runtime, fields, reader, out, &mut |visit| {
             let mut found = crate::keyspace::documents::Found::default();
             if !rows.is_empty() {
                 self.documents_run(runtime, &identity, &mut |documents| {
@@ -229,7 +243,7 @@ impl Txn<'_> {
             }
             Ok(found)
         })?;
-        Ok(self.page_of(runtime, records, None))
+        Ok(())
     }
 
     /// Every row the query matches, with its score: the index's postings of the terms it chooses

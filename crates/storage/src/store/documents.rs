@@ -7,7 +7,7 @@ use super::{
     EmbeddedStore, FxHashMap, Ident, Page, ReadSpec, StorageError, TableDef, Txn, WriteBatch,
     DEFAULT_READ_PAGE, READ_CAP,
 };
-use crate::data::Records;
+use crate::data::{Records, Sink};
 use crate::keyspace::documents::{Bodies, Doc, Documents, Found, Layout, Path, Scan};
 use crate::types::{Bound, IdMapping, IdMappingContent, RowKey};
 
@@ -297,7 +297,8 @@ impl Txn<'_> {
         // more follow, so its body is never read.
         scan.budget = lsm::STEP;
         let (fields, reader) = reading(&runtime.def, spec.merge.as_deref());
-        let (found, rows) = self.page_rows(&runtime, &fields, reader, &mut |visit| {
+        let mut rows = Records::default();
+        let found = self.page_rows(&runtime, &fields, reader, &mut rows, &mut |visit| {
             doc_scan_run(
                 self,
                 &runtime,
@@ -317,26 +318,25 @@ impl Txn<'_> {
         Ok(self.page_of(&runtime, rows, next))
     }
 
-    /// The rows `read` reads, written as it reads them, each as it is stored or, with the
-    /// collaborative `fields` rendered for `reader`, copied with them spliced in once the read
-    /// ends; and what the read found.
+    /// The rows `read` reads, written to `rows` as it reads them, each as it is stored or, with
+    /// the collaborative `fields` rendered for `reader`, copied with them spliced in once the
+    /// read ends; and what the read found.
     pub(super) fn page_rows(
         &self,
         runtime: &TableRuntime,
         fields: &[crate::types::MergeFieldDef],
         reader: super::dirty::Reader,
+        rows: &mut dyn Sink,
         read: &mut dyn FnMut(&mut Bodies<'_>) -> Result<Found, StorageError>,
-    ) -> Result<(Found, Records), StorageError> {
+    ) -> Result<Found, StorageError> {
         let table = &runtime.def;
         let data = &runtime.layout.data;
-        let mut rows = Records::default();
         if fields.is_empty() {
-            let found = read(&mut |found, at, stored| {
+            return read(&mut |found, at, stored| {
                 let hit = &found.hits[at];
-                data.row(&mut rows, found.id(hit), hit.creation_time, stored)?;
+                data.row(rows, found.id(hit), hit.creation_time, stored)?;
                 Ok(true)
-            })?;
-            return Ok((found, rows));
+            });
         }
         let mut stored = Vec::new();
         let found = read(&mut |found, at, bytes| {
@@ -346,9 +346,9 @@ impl Txn<'_> {
         })?;
         for (id, creation_time, bytes) in stored {
             let set = self.rendered(table, fields, &id, reader)?;
-            data.row_with(&mut rows, &id, creation_time, &bytes, &set)?;
+            data.row_with(rows, &id, creation_time, &bytes, &set)?;
         }
-        Ok((found, rows))
+        Ok(found)
     }
 
     /// The page `rows` make, the rows `found` read.

@@ -9,6 +9,7 @@ mod fields;
 mod guarded;
 pub mod json;
 mod keyspace;
+mod objects;
 #[cfg(target_arch = "wasm32")]
 pub mod opfs;
 pub mod query;
@@ -24,6 +25,7 @@ pub use fields::{Authored, Disclosed, Fed, Field, Kinds, Pinned, Replica};
 /// Bytes one bounded step of store work moves, which a reader of many rows pages its reads by:
 /// what one maintenance step of the engine does.
 pub use lsm::STEP;
+pub use objects::{Document, Objects};
 pub use store::remote_doc_id_encode;
 pub use store::views::fields::Fields;
 pub use store::views::file::{FileBody, CHUNK_ROOM};
@@ -45,7 +47,7 @@ pub use types::{
     RetainedRevision, Row, RowChange, RowChangeOp, RowHead, RowKey, RunCall, RunChange, RunEffects,
     RunFinish, RunFinished, RunPush, RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten,
     ScheduledFunctionKind, ScheduledJob, ScheduledState, SearchKey, SearchRanked, SearchRow,
-    SearchSpec, StagedRow, StoreContract, StoreSchema, TableDef, TablePlacement, UploadClaim,
+    SearchSpec, StoreContract, StoreSchema, TableDef, TablePlacement, UploadClaim,
     UploadLeaseWrite, UploadPlace, UploadReceipt, Walk, WriteBatch,
 };
 pub use value::Value;
