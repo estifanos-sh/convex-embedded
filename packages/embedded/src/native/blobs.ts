@@ -5,8 +5,8 @@ import { number, record, text } from "../lib/record";
 import { getWallTime } from "../lib/time";
 import type { Transfer } from "../storage/call";
 import type { BlobSurface, FileMetadata, FileSurface } from "../storage/types";
-import type { NativeStoreObject } from "./runtime";
-import { ExpoUrls } from "./urls";
+import type { BlobAnswer, StoreHandle } from "./handle";
+import { MobileUrls } from "./urls";
 
 /**
  * React Native's `Blob` on iOS and Android: a view (`blobId`, `offset`, `size`) of bytes its native
@@ -14,8 +14,8 @@ import { ExpoUrls } from "./urls";
  * between that blob module and the store natively, a chunk at a time into a stage, so no byte of
  * a file reaches JavaScript; a read registers the Blob as React Native's networking does.
  */
-export class ExpoBlobs implements BlobSurface {
-  readonly url: ExpoUrls;
+export class MobileBlobs implements BlobSurface {
+  readonly url: MobileUrls;
   /**
    * The Blobs whose bytes the module is reading: React Native's blob module holds a Blob's bytes
    * only until Hermes collects the last Blob over them (`BlobManager`'s collector releases them),
@@ -34,16 +34,13 @@ export class ExpoBlobs implements BlobSurface {
    * The export under way for each file, which every read of it awaits: the first to resume builds
    * the Blob and its collector, and the rest share them, so concurrent reads copy the file once.
    */
-  private readonly exporting = new Map<
-    string,
-    Promise<{ blobId: string; size: number } | { refused: string } | null>
-  >();
+  private readonly exporting = new Map<string, Promise<BlobAnswer>>();
 
   constructor(
-    private readonly native: NativeStoreObject,
+    private readonly native: StoreHandle,
     private readonly files: Pick<FileSurface, "open" | "release">,
   ) {
-    this.url = new ExpoUrls(native, files);
+    this.url = new MobileUrls(native, files);
   }
 
   async write({ op, chunk }: Transfer, blob: Blob): Promise<void> {
@@ -97,10 +94,7 @@ export class ExpoBlobs implements BlobSurface {
     return blob;
   }
 
-  private async export(
-    key: string,
-    sha256: string,
-  ): Promise<{ blobId: string; size: number } | { refused: string } | null> {
+  private async export(key: string, sha256: string): Promise<BlobAnswer> {
     const body = await this.files.open(sha256);
     if (body === undefined) return null;
     try {

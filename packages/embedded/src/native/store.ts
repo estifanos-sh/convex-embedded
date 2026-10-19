@@ -9,10 +9,10 @@ import { CoreIdentity } from "../storage/identity";
 import { StoreReads } from "../storage/reads";
 import { CoreSchedule } from "../storage/schedule";
 import { CoreWatches } from "../storage/watches";
-import { ExpoLoop, type NativeCalls } from "./loop";
-import type { NativeStoreObject } from "./runtime";
+import type { StoreHandle } from "./handle";
+import { MobileLoop } from "./loop";
 
-export class ExpoBinding extends CallBinding {
+export class MobileBinding extends CallBinding {
   readonly client: CoreRemote;
   readonly lifecycle: Lifecycle;
   readonly watches: CoreWatches;
@@ -22,8 +22,8 @@ export class ExpoBinding extends CallBinding {
   readonly files: CoreFiles;
   readonly installs: CoreIdentity;
 
-  constructor(native: NativeStoreObject, calls: NativeCalls, host: Host) {
-    const loop = new ExpoLoop(native, calls, host);
+  constructor(native: StoreHandle, host: Host) {
+    const loop = new MobileLoop(native, host);
     super(loop);
     this.client = new CoreRemote(loop.client);
     this.lifecycle = new Lifecycle(loop.client);

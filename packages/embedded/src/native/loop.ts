@@ -9,12 +9,7 @@ import {
 } from "../storage/call";
 import type { Host } from "../storage/host";
 import { Performer } from "../storage/performer";
-import type { NativeStoreObject } from "./runtime";
-
-/** Replies retain the library's buffers until the JavaScript runtime collects them. */
-export interface NativeCalls {
-  call(handle: number, request: Uint8Array): Promise<ArrayBuffer>;
-}
+import type { StoreHandle } from "./handle";
 
 type State =
   | { kind: "idle" }
@@ -23,26 +18,23 @@ type State =
   | { kind: "closed"; done: Promise<void> };
 
 /** The native owner runs maintenance; JavaScript posts only input-triggered batches. */
-export class ExpoLoop implements Transport {
+export class MobileLoop implements Transport {
   readonly client: Performer;
   private readonly core: NativeCore;
-  private readonly handle: number;
   private inputs = new Writer();
   private state: State = { kind: "idle" };
 
   constructor(
-    private readonly native: NativeStoreObject,
-    private readonly calls: NativeCalls,
+    private readonly native: StoreHandle,
     host: Host,
   ) {
-    this.handle = native.handle();
     this.client = new Performer(this, host);
     this.core = new CallBinding(this).core();
   }
 
   async call(request: Uint8Array, tail?: Uint8Array): Promise<Uint8Array> {
     this.ensure();
-    return new Uint8Array(await this.calls.call(this.handle, Writer.join(request, tail)));
+    return this.native.call(Writer.join(request, tail));
   }
 
   async close(): Promise<void> {
@@ -99,11 +91,7 @@ export class ExpoLoop implements Transport {
   }
 
   private async dispose(reading: Promise<void> | undefined): Promise<void> {
-    try {
-      await this.native.close();
-    } finally {
-      this.native.release();
-    }
+    await this.native.close();
     await reading;
   }
 }

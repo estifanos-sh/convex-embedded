@@ -35,7 +35,7 @@ it; never work around the check.
   to the Rust store; `src/worker` the worker runtime the browser, Node and Bun share (its leader,
   remote, protocol, and the page's port); `src/browser` the page's runner, OPFS, the WASM boot and
   the tabs coordinator (`coordinator/`); `src/node` and `src/bun` the worker thread's host and its
-  main-thread client; `src/expo` the other host; `src/bundler` the unplugin, Vite and Metro
+  main-thread client; `src/native` the React Native host, with its C++ TurboModule in `cpp/`, `ios/` and `android/`; `src/bundler` the unplugin, Vite and Metro
   adapters; `src/server` the replicated builders and the deployment's run of a record or page
   (`server/device` is what a device bundles); `src/component` the Convex component
   (`component/sequenced` the sequencer); `src/sequence` the engine's TypeScript port; `src/schema`,
@@ -47,7 +47,7 @@ it; never work around the check.
   Bun addon and the browser module), `mobile` (the iOS and Android library), `heap` (the counting
   allocator, never shipped), `race` (the merge trace race, bench only).
 - `demos/notes`: one notes app. `convex/` (its backend, which the root `convex.json` names),
-  `local/` (device-only functions), `lib/`, `web/` (React and Vite), `native/` (Expo).
+  `local/` (device-only functions), `lib/`, `web/` (React and Vite), `native/` (React Native, an Expo app).
 - `scripts/`: the multi-command programs, TypeScript run by `node` (`generate.ts`, `build.ts`,
   `citations.ts`, `contract/`, `hooks/`).
 - `docs/content`: the published documentation (`docs.json` is its sidebar); `docs/laws`: the
@@ -121,7 +121,7 @@ names. `vp <name>` is a Vite+ built-in; `vp run <name>` a `package.json` script 
 | Bench                                      | `node packages/embedded/bench/run.ts --help`; races and product checks in `packages/embedded/bench/SPEC.md`, reports under `target/bench/`                                                                                                         |
 | Merge trace race and engine parity         | `node packages/embedded/bench/run.ts --race merge`                                                                                                                                                                                                 |
 | Product checks (private local backend)     | `node packages/embedded/bench/run.ts --host node --venue backend --workloads converge,kinds,drain-text`                                                                                                                                            |
-| Expo memory diagnostics                    | `node packages/embedded/bench/native/diagnose.ts <ios\|android>`                                                                                                                                                                                   |
+| Mobile memory diagnostics                  | `node packages/embedded/bench/native/diagnose.ts <ios\|android>`                                                                                                                                                                                   |
 | Demos                                      | `vp run build:ts` in `packages/embedded`, then `vp dev` in `demos/notes/web`, or `vp exec expo start --dev-client` in `demos/notes/native`                                                                                                         |
 | Deploy the demo backend (integration only) | `vp exec convex dev --once` from the root; never a long-lived `convex dev` in a lane                                                                                                                                                               |
 | Dependency updates                         | `pnpm update -r --latest`, `cargo update`, the nightly in `rust-toolchain.toml`; then the checks; then read the key tools' release notes from the old version to the new and record adoptable features in arch/tools.md beside the lane workspaces |
@@ -176,7 +176,7 @@ The skills show each in real code. In brief:
 - **Time** (enforced: oxlint `no-restricted-properties`, clippy `disallowed-methods`): read time
   through `lib/time.ts` or a native host adapter. Every Rust core call receives `value::Time`;
   the storage clock reads that input, never an OS clock.
-- **Hosts** (enforced: oxlint `no-restricted-properties`): code Expo reaches avoids what
+- **Hosts** (enforced: oxlint `no-restricted-properties`): code React Native reaches avoids what
   Hermes and React Native lack. Bench subjects and rival engines never reach shipped code
   (enforced: oxlint `no-restricted-imports`; the `engines` task, a `cargo tree` of the shipped crates).
 - **Rust** (enforced by clippy `-D warnings`: pedantic, perf, the memory and nursery waste lints,

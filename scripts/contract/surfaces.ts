@@ -61,7 +61,13 @@ const DECLARATIONS: Record<string, string[]> = {
     "src/storage/loop.ts",
     "src/storage/artifact.ts",
   ],
-  mobile: ["src/expo/runtime.ts", "src/expo/store.ts", "src/expo/loop.ts"],
+  mobile: [
+    "specs/NativeConvexEmbedded.ts",
+    "src/native/runtime.ts",
+    "src/native/handle.ts",
+    "src/native/store.ts",
+    "src/native/loop.ts",
+  ],
   browser: [
     "src/browser/coordinator/protocol.ts",
     "src/worker/protocol.ts",

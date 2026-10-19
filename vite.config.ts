@@ -23,13 +23,13 @@ const copies = ["toSorted", "toReversed", "toSpliced"].map((property) => ({
 
 // React Native's `Blob` (react-native 0.88 `Libraries/Blob/Blob.js`) has no `arrayBuffer` or
 // `stream`; the store reads a host's Blobs through its `BlobSurface` (`storage/blobs.ts` for the
-// File API hosts, `expo/blobs.ts` natively).
+// File API hosts, `native/blobs.ts` natively).
 const hermes = ["arrayBuffer", "stream"].map((property) => ({
   property,
-  message: "Code the Expo host reaches calls an API React Native or its Hermes lacks.",
+  message: "Code the React Native host reaches calls an API React Native or its Hermes lacks.",
 }));
 
-// Code the Expo host never reaches: the browser, Node, Bun, the bundler and the deployment.
+// Code the React Native host never reaches: the browser, Node, Bun, the bundler and the deployment.
 const unreached = [
   "packages/embedded/src/storage/blobs.ts",
   "packages/embedded/src/browser/**",

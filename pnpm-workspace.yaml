@@ -30,7 +30,6 @@ catalog:
   # wasm-opt, which `scripts/build.ts wasm` runs over the browser module.
   binaryen: ^132.0.0
   expo: ~58.0.14
-  expo-crypto: ^58.0.7
   # The Expo SDK fixes these to the versions `expo install --check` accepts; the browser demo
   # runs the same React.
   react-native: 0.88.0

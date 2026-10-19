@@ -1,4 +1,4 @@
-import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/expo";
+import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
 
 import { markStoreOpen } from "./perf";
 

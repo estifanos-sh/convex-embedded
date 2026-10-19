@@ -20,7 +20,7 @@ Ports are interfaces; adapters are classes that `implements` them (Rust: `trait`
 receiver table every artifact answers, which one generated `CallBinding` (`src/storage/call.ts`)
 reaches on every host by encoding each call into the request its host's `Transport` carries (the
 Node addon's and the browser module's `call`, `Loop`; the mobile bridge's `call(handle,
-request)`, `ExpoLoop`), never as a hand-maintained command table per transport. What the table
+request)`, `MobileLoop`), never as a hand-maintained command table per transport. What the table
 answers typed is consumed typed; the binding contract pins the declarations to the Rust behind them.
 A mutation's writes cross one port, the store's run (`store.run`: `start`, `read`, `write`,
 `finish`, and `mark` and `rewind` for a nested call; `crates/storage/src/store/run.rs`): the

@@ -1,5 +1,5 @@
 import type { Incoming, Outgoing, Transfer } from "../storage/transfer";
-import type { NativeStoreObject } from "./runtime";
+import type { StoreHandle } from "./handle";
 
 /**
  * File transfers on iOS and Android: the module runs them natively (URLSession, OkHttp) on its own
@@ -7,8 +7,8 @@ import type { NativeStoreObject } from "./runtime";
  * pieces, each by its operation, so no byte of a file reaches JavaScript. The socket's signal
  * cancels every download in flight; an upload ends only by its answer.
  */
-export class ExpoTransfer implements Transfer {
-  constructor(private readonly native: NativeStoreObject) {}
+export class MobileTransfer implements Transfer {
+  constructor(private readonly native: StoreHandle) {}
 
   upload(_store: unknown, upload: Outgoing): Promise<{ status: number; body: string }> {
     return this.native.upload(upload.uploadUrl, upload.contentType ?? null, upload.op, upload.size);

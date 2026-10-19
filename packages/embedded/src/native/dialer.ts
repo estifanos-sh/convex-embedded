@@ -1,6 +1,6 @@
 import { errorMessage } from "../lib/error";
 import type { Dialer, Line, LineEvents } from "../storage/socket";
-import type { NativeStoreObject } from "./runtime";
+import type { StoreHandle } from "./handle";
 
 /**
  * The replication client's sockets on iOS and Android, owned by the module (URLSession's
@@ -10,7 +10,7 @@ import type { NativeStoreObject } from "./runtime";
  * opening and its end cross back, as `open` and `gone`.
  */
 export class NativeDialer implements Dialer {
-  constructor(private readonly native: NativeStoreObject) {}
+  constructor(private readonly native: StoreHandle) {}
 
   /** The module names the socket by the driver's number, which it hands each frame under. */
   dial(id: number, url: string, headers: Record<string, string>, events: LineEvents): Line {

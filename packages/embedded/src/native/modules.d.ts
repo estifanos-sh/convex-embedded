@@ -1,7 +1,3 @@
-declare module "expo" {
-  export function requireOptionalNativeModule<T>(name: string): T | null;
-}
-
 declare module "react-native/Libraries/Blob/BlobManager" {
   /** React Native's registry of the Blobs its native blob module holds (`Libraries/Blob`). */
   const BlobManager: {
@@ -21,4 +17,9 @@ declare module "react-native/Libraries/Blob/BlobManager" {
 declare module "react-native/Libraries/Blob/BlobRegistry" {
   /** How many Blobs `BlobManager` made over `id` that `close` has not released, else `false`. */
   export function has(id: string): number | boolean;
+}
+
+declare module "react-native/Libraries/Types/CodegenTypes" {
+  /** The codegen's name for an object it passes through as it is. */
+  export type UnsafeObject = object;
 }

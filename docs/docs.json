@@ -21,8 +21,8 @@
         "body": "Bundle one worker-owned WASM storage runtime."
       },
       {
-        "slug": "/platform/expo",
-        "title": "Expo",
+        "slug": "/platform/native",
+        "title": "React Native",
         "body": "Use the native storage library through Metro."
       },
       {
@@ -46,8 +46,8 @@
           "slug": "/platform/browser"
         },
         {
-          "title": "Expo and Metro",
-          "slug": "/platform/expo"
+          "title": "React Native and Metro",
+          "slug": "/platform/native"
         },
         {
           "title": "Node and Bun",

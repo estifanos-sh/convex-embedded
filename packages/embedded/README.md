@@ -7,10 +7,10 @@ device reconnects. Collaborative fields (text, counters, sets, documents) merge 
 instead of overwriting them.
 
 The browser runs the storage engine compiled to WASM in a dedicated worker over OPFS. Node and Bun
-run the same engine as a native library on a worker thread, and Expo as a native library.
+run the same engine as a native library on a worker thread, and React Native as a native library.
 
 The documentation covers each platform ([browser](../../docs/content/platform/browser/+page.md),
-[Expo](../../docs/content/platform/expo/+page.md), [Node and Bun](../../docs/content/platform/node/+page.md)),
+[React Native](../../docs/content/platform/native/+page.md), [Node and Bun](../../docs/content/platform/node/+page.md)),
 [collaborative fields](../../docs/content/features/collaborative-fields/+page.md) and the
 [guarantees](../../docs/content/features/guarantees/+page.md); this README is the quickstart and
 the API at a glance.
@@ -23,7 +23,7 @@ npm install --save-dev vite typescript
 ```
 
 `convex` 1.46 or newer and Node 20.19 or newer are required. The package has no root import: a
-client comes from its platform entrypoint (`/browser`, `/node`, `/bun`, `/expo`) and the build
+client comes from its platform entrypoint (`/browser`, `/node`, `/bun`, `/native`) and the build
 adapter from `/vite`, `/metro` or `/unplugin`.
 
 ## Quickstart
@@ -32,7 +32,7 @@ This walks through a Vite app step by step. Every sample below comes from the no
 [`demos/notes`](../../demos/notes) in the repository, and is checked against it: its Convex
 functions are in [`convex/`](../../demos/notes/convex), its device-only functions in
 [`local/`](../../demos/notes/local), the browser app in [`web/`](../../demos/notes/web) and the
-Expo app in [`native/`](../../demos/notes/native).
+React Native app (an Expo app) in [`native/`](../../demos/notes/native).
 
 **1. Create a deployment.** In an empty project, let Convex create its `convex/` directory and a
 deployment (choose a local deployment, or log in for a cloud one):
@@ -434,7 +434,7 @@ Each platform's client takes its own options:
 | --------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `/browser`      | `url?`; the Vite adapter supplies the functions and the worker                                                       |
 | `/node`, `/bun` | `application` (the generated `convex/embedded.generated.ts`, which the worker thread loads), `path`, `url?`, `otel?` |
-| `/expo`         | `path?`, `url?`, `otel?`; the Metro adapter supplies the functions                                                   |
+| `/native`       | `path?`, `url?`, `otel?`; the Metro adapter supplies the functions                                                   |
 
 A browser app loads offline once it has loaded once: every bundler adapter emits an app-shell
 service worker over the build's files, and the browser client registers it (Metro builds native
@@ -443,7 +443,7 @@ apps, which need none).
 `otel` is your `@opentelemetry/api` module; every span is mirrored into its tracer. See
 [Browser and Vite](../../docs/content/platform/browser/+page.md),
 [Node and Bun](../../docs/content/platform/node/+page.md) and
-[Expo and Metro](../../docs/content/platform/expo/+page.md).
+[React Native and Metro](../../docs/content/platform/native/+page.md).
 
 ## Revisions
 
@@ -636,7 +636,7 @@ acknowledged write means.
 
 | Entrypoint                                                | Exports                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/browser`, `/node`, `/bun`, `/expo`                      | `ConvexEmbeddedClient` and its `ConvexEmbeddedClientOptions`; `EmbeddedError`, `EmbeddedErrorCode`, `AdmissionCode`, `CapabilityCode`; `EmbeddedConnectionState`, `EmbeddedLocalConnectionState`, `EmbeddedReplicationConnectionState`, `EmbeddedConnectionError`, `EmbeddedConnectionErrorCode`; `Watch`; `EmbeddedRevision`; `UploadFetch`, `ConvexEmbeddedUploadFetch`; `EmbeddedSpan`, `EmbeddedSpanEvent`, `EmbeddedSpanAttributes`; `OpenTelemetry`, the type of the `otel` option; `EmbeddedSchema` (as a type) |
+| `/browser`, `/node`, `/bun`, `/native`                    | `ConvexEmbeddedClient` and its `ConvexEmbeddedClientOptions`; `EmbeddedError`, `EmbeddedErrorCode`, `AdmissionCode`, `CapabilityCode`; `EmbeddedConnectionState`, `EmbeddedLocalConnectionState`, `EmbeddedReplicationConnectionState`, `EmbeddedConnectionError`, `EmbeddedConnectionErrorCode`; `Watch`; `EmbeddedRevision`; `UploadFetch`, `ConvexEmbeddedUploadFetch`; `EmbeddedSpan`, `EmbeddedSpanEvent`, `EmbeddedSpanAttributes`; `OpenTelemetry`, the type of the `otel` option; `EmbeddedSchema` (as a type) |
 | `/node/worker`, `/bun/worker`                             | the store's worker thread each client starts; not for applications                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `/bun/native`                                             | `native`, the addon the Bun worker thread loads; not for applications                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `/schema`                                                 | `defineEmbeddedSchema`, `replicatedTable`, `localTable`, `EmbeddedSchema`; the data models `DeviceDataModel`, `ReplicatedDataModel` and `ServerDataModel` of a schema; `EmbeddedTableValidator`                                                                                                                                                                                                                                                                                                                        |

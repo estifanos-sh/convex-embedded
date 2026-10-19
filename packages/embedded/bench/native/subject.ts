@@ -1,28 +1,23 @@
-import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/expo";
+import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
-import { requireNativeModule } from "expo";
 
+import native from "../../specs/NativeConvexEmbedded";
+import { number, record, text } from "../../src/lib/record";
 import { LinearApp } from "../linear/app";
 import type { Batch, Dataset } from "../linear/data";
 import * as files from "../linear/local/files";
-import type { DeviceMemory, IoCount, Memory } from "../linear/probe";
+import type { IoCount, Memory } from "../linear/probe";
 import type { Fields, Subject } from "../linear/subject";
 
-/** The Expo module's diagnostics, which the package's API does not expose. */
-interface Diagnostics {
-  memory(): DeviceMemory;
-}
-
 /**
- * The embedded store on the device, through the Expo client on the bench's own application, with
+ * The embedded store on the device, through the native client on the bench's own application, with
  * no deployment, so every write stays on the device: what the bench's embedded subjects run, and
  * the app's memory as the module reads it after each workload.
  */
 export class DeviceSubject implements Subject, Fields {
   readonly name = "embedded";
   readonly fields: Fields = this;
-  private readonly diagnostics = requireNativeModule<Diagnostics>("ConvexEmbeddedNative");
   readonly certificate = {
     role: "product",
     thread: "worker",
@@ -124,7 +119,13 @@ export class DeviceSubject implements Subject, Fields {
   }
 
   memory(): Promise<Memory> {
-    return Promise.resolve({ device: this.diagnostics.memory() });
+    const read = record(native?.memory());
+    const measure = text(read?.measure);
+    const current = number(read?.current);
+    const peak = number(read?.peak);
+    if (measure === undefined || current === undefined || peak === undefined)
+      throw new Error("the native module read no memory");
+    return Promise.resolve({ device: { measure, current, peak } });
   }
 
   async destroy(): Promise<void> {

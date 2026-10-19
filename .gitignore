@@ -27,7 +27,7 @@ dist-ssr
 **/*.rs.bk
 *.node
 /packages/embedded/native/
-# Gradle builds the Expo module in place when an app links the package.
+# Gradle builds the Android library in place when an app links the package.
 /packages/embedded/android/build/
 /packages/embedded/android/.cxx/
 

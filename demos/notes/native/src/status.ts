@@ -1,4 +1,4 @@
-import type { EmbeddedConnectionState } from "@estifanos-sh/convex-embedded/expo";
+import type { EmbeddedConnectionState } from "@estifanos-sh/convex-embedded/native";
 
 export type DocumentSaveState = "draft" | "error" | "saved" | "queued";
 

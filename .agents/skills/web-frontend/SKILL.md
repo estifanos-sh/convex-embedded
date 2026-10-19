@@ -1,6 +1,6 @@
 ---
 name: web-frontend
-description: React and web conventions for Convex Embedded's notes demo (demos/notes/web, and the shared demos/notes/lib it uses with the Expo app) -- owners as classes read through useSyncExternalStore, one composition site, one discriminated state instead of loose booleans, derived values instead of synced state, effects only for external systems with cleanup, reads that load instead of rendering stand-ins (Principle 4), no casts, components generic over their data, and a React review checklist. Use when writing, refactoring or reviewing React components, hooks or browser-side state in demos/notes/web or demos/notes/lib, or reviewing a frontend diff.
+description: React and web conventions for Convex Embedded's notes demo (demos/notes/web, and the shared demos/notes/lib it uses with the React Native app) -- owners as classes read through useSyncExternalStore, one composition site, one discriminated state instead of loose booleans, derived values instead of synced state, effects only for external systems with cleanup, reads that load instead of rendering stand-ins (Principle 4), no casts, components generic over their data, and a React review checklist. Use when writing, refactoring or reviewing React components, hooks or browser-side state in demos/notes/web or demos/notes/lib, or reviewing a frontend diff.
 ---
 
 # Web frontend
@@ -20,7 +20,7 @@ record mapping.
 **Canonical: `Session`, `demos/notes/web/src/lib/session.ts`**: private `#fields`, one-word verbs
 (`open`, `signIn`, `signOut`), a `state` getter and a stable `subscribe` for
 `useSyncExternalStore`. **`Pages`, `demos/notes/lib/pages.ts`**: one owner per paginated list,
-shared by the web and Expo apps, whose snapshot names its status as Convex's `usePaginatedQuery`
+shared by the web and React Native apps, whose snapshot names its status as Convex's `usePaginatedQuery`
 does (`LoadingFirstPage`, `CanLoadMore`, `LoadingMore`, `Exhausted`).
 
 - One composition site: `demos/notes/web/src/lib/client.ts` builds the client and the session

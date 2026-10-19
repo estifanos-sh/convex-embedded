@@ -4,7 +4,6 @@
   "description": "Embedded runtime and Convex server wrapper for local-first Convex apps.",
   "keywords": [
     "convex",
-    "expo",
     "local-first",
     "offline",
     "react-native",
@@ -52,14 +51,14 @@
     "dist/device/*.mjs",
     "dist/devtools/index.d.mts",
     "dist/devtools/index.mjs",
-    "dist/expo/index.d.mts",
-    "dist/expo/index.mjs",
     "dist/internal/device.d.mts",
     "dist/internal/device.mjs",
     "dist/internal/local.d.mts",
     "dist/internal/local.mjs",
     "dist/local.d.mts",
     "dist/local.mjs",
+    "dist/native/index.d.mts",
+    "dist/native/index.mjs",
     "dist/node.d.mts",
     "dist/node.mjs",
     "dist/node/worker.d.mts",
@@ -102,18 +101,14 @@
     "native/apple/ConvexEmbedded.xcframework/ios-arm64-simulator/libconvex_embedded_mobile.a",
     "android/build.gradle",
     "android/CMakeLists.txt",
-    "android/src/main/AndroidManifest.xml",
-    "android/src/main/java/dev/convex/embedded/mobile/Native.kt",
-    "android/src/main/java/dev/convex/embedded/mobile/Rows.kt",
-    "android/src/main/cpp/ConvexEmbeddedRowsJni.cpp",
-    "android/src/main/java/expo/modules/convexembedded/ConvexEmbeddedNativeModule.kt",
-    "ios/ConvexEmbeddedNativeModule.swift",
-    "cpp/ConvexEmbeddedRows.cpp",
-    "cpp/ConvexEmbeddedRows.h",
+    "android/src/main",
+    "cpp",
+    "ios",
+    "specs",
+    "react-native.config.js",
+    "ConvexEmbeddedNative.podspec",
     "README.md",
-    "LICENSE",
-    "expo-module.config.json",
-    "ConvexEmbeddedNative.podspec"
+    "LICENSE"
   ],
   "type": "module",
   "exports": {
@@ -149,9 +144,9 @@
       "types": "./dist/node/worker.d.mts",
       "import": "./dist/node/worker.mjs"
     },
-    "./expo": {
-      "types": "./dist/expo/index.d.mts",
-      "import": "./dist/expo/index.mjs"
+    "./native": {
+      "types": "./dist/native/index.d.mts",
+      "import": "./dist/native/index.mjs"
     },
     "./metro": {
       "import": {
@@ -248,7 +243,6 @@
     "convex": "catalog:",
     "diamond-types-web": "catalog:",
     "expo": "catalog:",
-    "expo-crypto": "catalog:",
     "loro-crdt": "catalog:",
     "playwright": "catalog:",
     "react-native": "catalog:",
@@ -263,18 +257,10 @@
   "peerDependencies": {
     "@opentelemetry/api": ">=1.9.0",
     "convex": "catalog:",
-    "expo": ">=55.0.0",
-    "expo-crypto": ">=15.0.0",
     "react-native": ">=0.81.0"
   },
   "peerDependenciesMeta": {
     "@opentelemetry/api": {
-      "optional": true
-    },
-    "expo": {
-      "optional": true
-    },
-    "expo-crypto": {
       "optional": true
     },
     "react-native": {
@@ -290,5 +276,18 @@
   },
   "engines": {
     "node": ">=20.19.0"
+  },
+  "codegenConfig": {
+    "name": "ConvexEmbeddedSpecs",
+    "type": "modules",
+    "jsSrcsDir": "specs",
+    "android": {
+      "javaPackageName": "dev.convex.embedded.rn"
+    },
+    "ios": {
+      "modulesProvider": {
+        "NativeConvexEmbedded": "ConvexEmbeddedProvider"
+      }
+    }
   }
 }

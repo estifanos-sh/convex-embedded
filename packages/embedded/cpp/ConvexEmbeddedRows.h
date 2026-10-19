@@ -1,17 +1,19 @@
 #ifndef CONVEX_EMBEDDED_ROWS_H
 #define CONVEX_EMBEDDED_ROWS_H
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+#include <jsi/jsi.h>
 
-/// Sets `docs` on the object the JSI value `target` points to holds, in the JSI runtime `runtime`
-/// points to: the host function `docs(names, rows, commitTs)` that walks a page's rows
-/// (`Rows.built`).
-void ConvexEmbeddedRowsInstall(void *runtime, const void *target);
+#include <string>
 
-#ifdef __cplusplus
-}
-#endif
+namespace convex_embedded {
+
+/// Walks a page's rows (`Rows.built`) into documents built straight in the runtime: `names` are
+/// the rows' field names joined by NUL, `rows` the `Uint8Array` the store answered. Throws the
+/// walk's refusal as a `jsi::JSError`.
+facebook::jsi::Object docs(facebook::jsi::Runtime &runtime, const std::string &names,
+                           const facebook::jsi::Object &rows,
+                           const facebook::jsi::Object &commitTs);
+
+}  // namespace convex_embedded
 
 #endif

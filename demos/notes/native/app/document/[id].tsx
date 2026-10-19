@@ -1,6 +1,6 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
-import type { EmbeddedConnectionState } from "@estifanos-sh/convex-embedded/expo";
+import type { EmbeddedConnectionState } from "@estifanos-sh/convex-embedded/native";
 import { Redirect, useLocalSearchParams } from "expo-router";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { AppState, Keyboard, Pressable, StyleSheet, Text, TextInput, View } from "react-native";

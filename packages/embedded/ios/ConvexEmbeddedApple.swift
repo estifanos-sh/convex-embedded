@@ -1,11 +1,13 @@
-import ExpoModulesCore
 import Dispatch
 import Foundation
 import UniformTypeIdentifiers
 import ConvexEmbeddedMobile
 
-@ExpoModule("ConvexEmbeddedNative")
-public final class ConvexEmbeddedNativeModule: Module {
+/// What the platform performs for the C++ TurboModule (`cpp/ConvexEmbeddedPlatform.h`): sockets,
+/// transfers, files and React Native's blob module, over the store the library opened under each
+/// handle. Every completion is called exactly once, from whichever queue finished.
+@objc(ConvexEmbeddedApple)
+public final class ConvexEmbeddedApple: NSObject {
   private static let storeQueue = DispatchQueue(
     label: "dev.convex.embedded.store",
     qos: .userInitiated,
@@ -15,176 +17,19 @@ public final class ConvexEmbeddedNativeModule: Module {
   private static let hold = Hold()
   #endif
 
-  // The module's JSI host functions: sets on `target` `docs`, which builds a page's documents in
-  // the runtime (`src/expo/decoder.ts`), and `call`, the store's calls
-  // (`src/expo/store.ts`).
-  @JS
-  func install(target: borrowing JavaScriptValue) throws {
-    guard let runtime = try appContext?.runtime else {
-      throw NativeStoreException("The JavaScript runtime is gone.")
-    }
-    runtime.withUnsafePointee { raw in
-      target.withUnsafePointee { value in
-        ConvexEmbeddedRowsInstall(raw, value)
-        ConvexEmbeddedCallsInstall(raw, value)
-      }
-    }
+  private let lock = NSLock()
+  private var stores: [UInt64: Store] = [:]
+  private let blobs: () -> NSObject?
+
+  /// `blobs` answers React Native's blob module (`RCTBlobManager`), which holds the bytes of every
+  /// `Blob` JavaScript sees. It is reached by the module's name, since this pod links no React
+  /// headers into Swift.
+  @objc public init(blobs: @escaping () -> NSObject?) {
+    self.blobs = blobs
+    super.init()
   }
 
-  public func definition() -> ModuleDefinition {
-    Function("bridgeContractId") {
-      String(cString: cem_bridge_contract_id())
-    }
-
-    Function("wireContractId") {
-      String(cString: cem_wire_contract_id())
-    }
-
-    Function("storageBindingContractId") {
-      String(cString: cem_storage_binding_contract_id())
-    }
-
-    // Diagnostics for the memory reports, outside the package's API: the process's physical
-    // footprint now and at its peak, which is what the system's memory limit acts on.
-    Function("memory") {
-      try Self.memory()
-    }
-
-    // Diagnostics for the reconnect check, in the diagnostics build alone: while held, no socket
-    // hands the replication client a frame, so its reader stops as it does behind a slow client.
-    #if CONVEX_EMBEDDED_DIAGNOSTICS
-    Function("hold") {
-      Self.hold.close()
-    }
-
-    Function("release") {
-      Self.hold.open()
-    }
-    #endif
-
-    AsyncFunction("open") { (path: String, selectorKey: String, defaultIdentityKey: String) in
-      let resolved = try Self.resolve(path)
-      var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
-      let handle = resolved.withCString { pathPointer in
-        selectorKey.withCString { selectorPointer in
-          defaultIdentityKey.withCString { identityPointer in
-            cem_open_path(pathPointer, selectorPointer, identityPointer, &error)
-          }
-        }
-      }
-      guard handle != 0 else {
-        throw NativeStoreException(Self.consume(
-          &error,
-          fallback: "Rust storage rejected the database path or could not open it."
-        ))
-      }
-      cem_buffer_free(error)
-      return ConvexEmbeddedNativeStore(handle: handle, files: try Files.open())
-    }
-
-    AsyncFunction("delete") { (path: String) in
-      let resolved = try Self.resolve(path)
-      var failure = resolved.withCString { pathPointer in cem_delete_path(pathPointer) }
-      guard failure.len == 0 else {
-        throw NativeStoreException(Self.consume(
-          &failure,
-          fallback: "Rust storage could not delete the database."
-        ))
-      }
-      cem_buffer_free(failure)
-    }
-
-    Class("Store", ConvexEmbeddedNativeStore.self) {
-      Function("handle") { (store: ConvexEmbeddedNativeStore) in
-        try store.openHandle()
-      }
-      // The replication client's socket, owned here so its frames reach the client with no
-      // JavaScript between: each is read only once the client took the one before it.
-      AsyncFunction("socketOpen") {
-        (store: ConvexEmbeddedNativeStore, id: Int, url: String, headers: [String: String], promise: Promise) in
-        store.sockets.open(id, url: url, headers: headers, frame: { text in
-          #if CONVEX_EMBEDDED_DIAGNOSTICS
-          Self.hold.pass()
-          #endif
-          guard let socket = UInt32(exactly: id) else {
-            throw NativeStoreException("The websocket id \(id) is outside u32.")
-          }
-          return try store.frame(socket, text)
-        }, promise: promise)
-      }
-      AsyncFunction("socketGone") { (store: ConvexEmbeddedNativeStore, id: Int, promise: Promise) in
-        store.sockets.gone(id, promise: promise)
-      }
-      Function("socketSend") { (store: ConvexEmbeddedNativeStore, id: Int, message: String) in
-        try store.sockets.send(id, message: message)
-      }
-      Function("socketClose") { (store: ConvexEmbeddedNativeStore, id: Int, code: Int, reason: String) in
-        store.sockets.close(id, code: code, reason: reason)
-      }
-      AsyncFunction("exportFile") {
-        (store: ConvexEmbeddedNativeStore, key: String, op: Int, size: Int, contentType: String?) in
-        try store.exportFile(key, op: op, size: size, contentType: contentType)
-      }.runOnQueue(Self.storeQueue)
-      Function("releaseFile") { (store: ConvexEmbeddedNativeStore, url: String) in
-        store.files.release(url)
-      }
-      AsyncFunction("importBlob") {
-        (store: ConvexEmbeddedNativeStore, blobId: String, offset: Int, size: Int, op: Int, chunk: Int) in
-        try store.importBlob(
-          try self.blobs(), blobId: blobId, offset: offset, size: size, op: op, chunk: chunk
-        )
-      }.runOnQueue(Self.storeQueue)
-      AsyncFunction("exportBlob") { (store: ConvexEmbeddedNativeStore, key: String, op: Int, size: Int) in
-        try store.exportBlob(try self.blobs(), key: key, op: op, size: size)
-      }.runOnQueue(Self.storeQueue)
-      AsyncFunction("upload") {
-        (store: ConvexEmbeddedNativeStore, uploadUrl: String, contentType: String?, op: Int, size: Int) in
-        try store.upload(uploadUrl, contentType: contentType, op: op, size: size)
-      }.runOnQueue(Self.storeQueue)
-      AsyncFunction("download") { (store: ConvexEmbeddedNativeStore, url: String, op: Int, chunk: Int) in
-        try store.download(url, op: op, chunk: chunk)
-      }.runOnQueue(Self.storeQueue)
-      Function("abortDownloads") { (store: ConvexEmbeddedNativeStore) in
-        store.transfers.abortDownloads()
-      }
-      AsyncFunction("close") { (store: ConvexEmbeddedNativeStore) in
-        try store.close()
-      }.runOnQueue(Self.storeQueue)
-    }
-  }
-
-  /// `task_info(TASK_VM_INFO)`: `phys_footprint` and `ledger_phys_footprint_peak`, in bytes.
-  private static func memory() throws -> [String: Any] {
-    var info = task_vm_info_data_t()
-    var count = mach_msg_type_number_t(
-      MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size
-    )
-    let result = withUnsafeMutablePointer(to: &info) { pointer in
-      pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { raw in
-        task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), raw, &count)
-      }
-    }
-    guard result == KERN_SUCCESS else {
-      throw NativeStoreException("task_info(TASK_VM_INFO) failed: \(result)")
-    }
-    return [
-      "measure": "phys_footprint",
-      "current": Double(info.phys_footprint),
-      "peak": Double(info.ledger_phys_footprint_peak),
-    ]
-  }
-
-  /// React Native's blob module (`RCTBlobManager`), which holds the bytes of every `Blob`
-  /// JavaScript sees. It is reached by name, as `expo/fetch` reaches it, since this pod links no
-  /// React headers.
-  private func blobs() throws -> NSObject {
-    guard let blobs: NSObject = appContext?.nativeModule(named: "BlobModule") else {
-      throw NativeStoreException("React Native's blob module is unavailable.")
-    }
-    return blobs
-  }
-
-  private static func resolve(_ input: String) throws -> String {
+  @objc public func resolve(_ input: String) throws -> String {
     let url: URL
     if input.hasPrefix("/") {
       url = URL(fileURLWithPath: input)
@@ -205,17 +50,189 @@ public final class ConvexEmbeddedNativeModule: Module {
     return url.path
   }
 
-  fileprivate static func consume(_ buffer: inout CemBuffer, fallback: String) -> String {
-    defer {
-      cem_buffer_free(buffer)
-      buffer = CemBuffer(ptr: nil, len: 0, capacity: 0)
+  @objc public func opened(_ handle: UInt64) throws {
+    let store = Store(handle: handle, files: try Files.open())
+    lock.lock()
+    stores[handle] = store
+    lock.unlock()
+  }
+
+  @objc public func closing(_ handle: UInt64) {
+    lock.lock()
+    let store = stores.removeValue(forKey: handle)
+    lock.unlock()
+    try? store?.close()
+  }
+
+  /// The replication client's socket, owned here so its frames reach the client with no
+  /// JavaScript between: each is read only once the client took the one before it.
+  @objc public func socketOpen(
+    _ handle: UInt64, id: Int, url: String, headers: [String: String],
+    opened: @escaping (String?) -> Void
+  ) {
+    guard let store = try? find(handle) else { return opened("Native store is closed.") }
+    store.sockets.open(id, url: url, headers: headers, frame: { text in
+      #if CONVEX_EMBEDDED_DIAGNOSTICS
+      Self.hold.pass()
+      #endif
+      guard let socket = UInt32(exactly: id) else {
+        throw NativeStoreException("The websocket id \(id) is outside u32.")
+      }
+      return try store.frame(socket, text)
+    }, opened: opened)
+  }
+
+  @objc public func socketGone(_ handle: UInt64, id: Int, gone: @escaping (String) -> Void) {
+    guard let store = try? find(handle) else { return gone("Native store is closed.") }
+    store.sockets.gone(id, gone: gone)
+  }
+
+  @objc public func socketSend(_ handle: UInt64, id: Int, message: String) {
+    try? find(handle).sockets.send(id, message: message)
+  }
+
+  @objc public func socketClose(_ handle: UInt64, id: Int, code: Int, reason: String) {
+    try? find(handle).sockets.close(id, code: code, reason: reason)
+  }
+
+  @objc public func exportFile(
+    _ handle: UInt64, key: String, op: Int, size: Int, contentType: String?,
+    done: @escaping (String?, String?) -> Void
+  ) {
+    Self.storeQueue.async {
+      do {
+        done(nil, try self.find(handle).exportFile(key, op: op, size: size, contentType: contentType))
+      } catch {
+        done(Self.text(error), nil)
+      }
     }
-    guard buffer.len > 0, let pointer = buffer.ptr else { return fallback }
-    return String(decoding: UnsafeBufferPointer(start: pointer, count: Int(buffer.len)), as: UTF8.self)
+  }
+
+  @objc public func releaseFile(_ handle: UInt64, url: String) {
+    try? find(handle).files.release(url)
+  }
+
+  @objc public func importBlob(
+    _ handle: UInt64, blobId: String, offset: Int, size: Int, op: Int, chunk: Int,
+    done: @escaping (String?) -> Void
+  ) {
+    Self.storeQueue.async {
+      do {
+        guard let blobs = self.blobs() else {
+          throw NativeStoreException("React Native's blob module is unavailable.")
+        }
+        try self.find(handle).importBlob(
+          blobs, blobId: blobId, offset: offset, size: size, op: op, chunk: chunk
+        )
+        done(nil)
+      } catch {
+        done(Self.text(error))
+      }
+    }
+  }
+
+  /// Answers the blob's id and size, or no id when the store no longer holds the file's bytes.
+  @objc public func exportBlob(
+    _ handle: UInt64, key: String, op: Int, size: Int,
+    done: @escaping (String?, String?, Double) -> Void
+  ) {
+    Self.storeQueue.async {
+      do {
+        guard let blobs = self.blobs() else {
+          throw NativeStoreException("React Native's blob module is unavailable.")
+        }
+        let answer = try self.find(handle).exportBlob(blobs, key: key, op: op, size: size)
+        done(nil, answer?.blobId, answer?.size ?? 0)
+      } catch {
+        done(Self.text(error), nil, 0)
+      }
+    }
+  }
+
+  @objc public func upload(
+    _ handle: UInt64, url: String, contentType: String?, op: Int, size: Int,
+    done: @escaping (String?, Int, String) -> Void
+  ) {
+    Self.storeQueue.async {
+      do {
+        let answer = try self.find(handle).upload(url, contentType: contentType, op: op, size: size)
+        done(nil, answer.status, answer.body)
+      } catch {
+        done(Self.text(error), 0, "")
+      }
+    }
+  }
+
+  @objc public func download(
+    _ handle: UInt64, url: String, op: Int, chunk: Int, done: @escaping (String?, Int) -> Void
+  ) {
+    Self.storeQueue.async {
+      do {
+        done(nil, try self.find(handle).download(url, op: op, chunk: chunk))
+      } catch {
+        done(Self.text(error), 0)
+      }
+    }
+  }
+
+  @objc public func abortDownloads(_ handle: UInt64) {
+    try? find(handle).transfers.abortDownloads()
+  }
+
+  /// `task_info(TASK_VM_INFO)`'s `phys_footprint` and `ledger_phys_footprint_peak`, in bytes, or
+  /// nothing when the call fails. They are what the system's memory limit acts on.
+  @objc public func memory() -> [Double] {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(
+      MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size
+    )
+    let result = withUnsafeMutablePointer(to: &info) { pointer in
+      pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { raw in
+        task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), raw, &count)
+      }
+    }
+    guard result == KERN_SUCCESS else { return [] }
+    return [Double(info.phys_footprint), Double(info.ledger_phys_footprint_peak)]
+  }
+
+  /// Diagnostics build: while held, no socket hands the replication client a frame, so its reader
+  /// stops as it does behind a slow client.
+  @objc public func hold(_ closed: Bool) {
+    #if CONVEX_EMBEDDED_DIAGNOSTICS
+    if closed { Self.hold.close() } else { Self.hold.open() }
+    #endif
+  }
+
+  private func find(_ handle: UInt64) throws -> Store {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let store = stores[handle] else { throw NativeStoreException("Native store is closed.") }
+    return store
+  }
+
+  private static func text(_ error: Error) -> String {
+    (error as? NativeStoreException)?.reason ?? error.localizedDescription
   }
 }
 
-public final class ConvexEmbeddedNativeStore: SharedObject {
+func consume(_ buffer: inout CemBuffer, fallback: String) -> String {
+  defer {
+    cem_buffer_free(buffer)
+    buffer = CemBuffer(ptr: nil, len: 0, capacity: 0)
+  }
+  guard buffer.len > 0, let pointer = buffer.ptr else { return fallback }
+  return String(decoding: UnsafeBufferPointer(start: pointer, count: Int(buffer.len)), as: UTF8.self)
+}
+
+struct NativeStoreException: Error {
+  let reason: String
+
+  init(_ reason: String) {
+    self.reason = reason
+  }
+}
+
+final class Store {
   private let lock = NSLock()
   private var handle: UInt64?
   let files: Files
@@ -225,13 +242,12 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
   init(handle: UInt64, files: Files) {
     self.handle = handle
     self.files = files
-    super.init()
   }
 
   /// POSTs the `size` bytes the POST `op` sends to `uploadUrl`, read a chunk at a time as
   /// URLSession takes the body, and answers the response's status and body. Nothing but its
   /// answer ends it: the core keeps that answer across its replication client's end.
-  func upload(_ uploadUrl: String, contentType: String?, op: Int, size: Int) throws -> [String: Any] {
+  func upload(_ uploadUrl: String, contentType: String?, op: Int, size: Int) throws -> (status: Int, body: String) {
     let handle = try openHandle()
     guard let url = URL(string: uploadUrl) else {
       throw NativeStoreException("The upload URL is invalid.")
@@ -246,7 +262,7 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     let answer = try transfers.run(request, body: { index in
       try Self.chunk(handle, op: op, index: index)
     })
-    return ["status": answer.status, "body": String(decoding: answer.body, as: UTF8.self)]
+    return (answer.status, String(decoding: answer.body, as: UTF8.self))
   }
 
   /// GETs `url` and appends its body to the stage the read `op` fills in pieces of exactly
@@ -312,7 +328,7 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
   /// shares: mapped file pages are the kernel's to drop and read again, so a Blob a read hands out
   /// costs the app no memory of its own, where a copy would hold the whole file until Hermes
   /// collects the Blob.
-  func exportBlob(_ blobs: NSObject, key: String, op: Int, size: Int) throws -> [String: Any]? {
+  func exportBlob(_ blobs: NSObject, key: String, op: Int, size: Int) throws -> (blobId: String, size: Double)? {
     let store = NSSelectorFromString("store:")
     guard blobs.responds(to: store) else {
       throw NativeStoreException("React Native's blob module cannot store a Blob.")
@@ -327,7 +343,7 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     guard let blobId = blobs.perform(store, with: data)?.takeUnretainedValue() as? String else {
       throw NativeStoreException("React Native's blob module did not store the file.")
     }
-    return ["blobId": blobId, "size": data.length]
+    return (blobId, Double(data.length))
   }
 
   private static func chunk(_ handle: UInt64, op: UInt32, index: UInt32) throws -> Data? {
@@ -336,7 +352,7 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     let buffer = cem_transfer_chunk(handle, op, index, &start, &error)
     guard error.len == 0 else {
       cem_buffer_free(buffer)
-      throw NativeStoreException(ConvexEmbeddedNativeModule.consume(
+      throw NativeStoreException(consume(
         &error,
         fallback: "Rust storage could not read the file."
       ))
@@ -356,7 +372,7 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
       handle, op, piece.bindMemory(to: UInt8.self).baseAddress, UInt(piece.count)
     )
     guard failure.len == 0 else {
-      throw NativeStoreException(ConvexEmbeddedNativeModule.consume(
+      throw NativeStoreException(consume(
         &failure,
         fallback: "Rust storage could not append the download."
       ))
@@ -384,7 +400,7 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
       cem_export_file(handle, op, size, pathPointer, &error)
     }
     guard error.len == 0 else {
-      throw NativeStoreException(ConvexEmbeddedNativeModule.consume(
+      throw NativeStoreException(consume(
         &error,
         fallback: "Rust storage could not write the file out."
       ))
@@ -403,7 +419,7 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
       cem_frame(handle, socket, bytes.baseAddress, UInt(bytes.count), &error)
     }
     guard error.len == 0 else {
-      throw NativeStoreException(ConvexEmbeddedNativeModule.consume(
+      throw NativeStoreException(consume(
         &error,
         fallback: "Rust storage could not take the frame."
       ))
@@ -423,16 +439,12 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     files.clear()
     var error = cem_close(current)
     guard error.len == 0 else {
-      throw NativeStoreException(ConvexEmbeddedNativeModule.consume(
+      throw NativeStoreException(consume(
         &error,
         fallback: "Rust storage could not close the database."
       ))
     }
     cem_buffer_free(error)
-  }
-
-  public override func sharedObjectDidRelease() {
-    try? close()
   }
 
   func openHandle() throws -> UInt64 {
@@ -840,10 +852,10 @@ final class Sockets {
     url: String,
     headers: [String: String],
     frame: @escaping (String) throws -> Bool,
-    promise: Promise
+    opened: @escaping (String?) -> Void
   ) {
     guard let target = URL(string: url) else {
-      return promise.reject(NativeStoreException("The websocket URL is invalid."))
+      return opened("The websocket URL is invalid.")
     }
     var request = URLRequest(url: target)
     for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
@@ -855,12 +867,12 @@ final class Sockets {
     lock.lock()
     sockets[id] = socket
     lock.unlock()
-    socket.start(promise)
+    socket.start(opened)
   }
 
-  func gone(_ id: Int, promise: Promise) {
-    guard let socket = find(id) else { return promise.resolve("websocket closed") }
-    socket.whenGone(promise)
+  func gone(_ id: Int, gone: @escaping (String) -> Void) {
+    guard let socket = find(id) else { return gone("websocket closed") }
+    socket.whenGone(gone)
   }
 
   func send(_ id: Int, message: String) throws {
@@ -907,9 +919,9 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
   private let frame: (String) throws -> Bool
   private var session: URLSession!
   private var task: URLSessionWebSocketTask!
-  private var opened: Promise?
+  private var opened: ((String?) -> Void)?
   private var reason: String?
-  private var waiting: Promise?
+  private var waiting: ((String) -> Void)?
   var ended: (() -> Void)?
 
   init(request: URLRequest, frame: @escaping (String) throws -> Bool) {
@@ -925,9 +937,9 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
     task.maximumMessageSize = Int.max
   }
 
-  func start(_ promise: Promise) {
+  func start(_ opened: @escaping (String?) -> Void) {
     lock.lock()
-    opened = promise
+    self.opened = opened
     lock.unlock()
     task.resume()
   }
@@ -941,7 +953,7 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
     let promise = opened
     opened = nil
     lock.unlock()
-    promise?.resolve()
+    promise?(nil)
     receive()
   }
 
@@ -995,13 +1007,13 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
     finish(reason.isEmpty ? "websocket closed with code \(code)" : reason)
   }
 
-  func whenGone(_ promise: Promise) {
+  func whenGone(_ gone: @escaping (String) -> Void) {
     lock.lock()
     if let reason {
       lock.unlock()
-      return promise.resolve(reason)
+      return gone(reason)
     }
-    waiting = promise
+    waiting = gone
     lock.unlock()
   }
 
@@ -1016,15 +1028,10 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
     opened = nil
     waiting = nil
     lock.unlock()
-    pending?.reject(NativeStoreException(text))
-    gone?.resolve(text)
+    pending?(text)
+    gone?(text)
     ended?()
     ended = nil
     session.finishTasksAndInvalidate()
   }
 }
-
-private final class NativeStoreException: GenericException<String>, @unchecked Sendable {
-  override var reason: String { param }
-}
-

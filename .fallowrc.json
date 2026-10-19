@@ -4,7 +4,7 @@
     "packages/embedded/src/browser/embedded.ts",
     "packages/embedded/src/devtools.ts",
     "packages/embedded/src/bun/addon.ts",
-    "packages/embedded/src/expo.ts",
+    "packages/embedded/src/native.ts",
     "packages/embedded/src/server/device/index.ts",
     "packages/embedded/src/component/_generated/component.ts",
     "packages/embedded/src/component/protocol.ts",
@@ -63,7 +63,6 @@
     "binaryen",
     "@estifanos-sh/convex-embedded-*",
     "expo-dev-client",
-    "expo-crypto",
     "react-native-web",
     "~convex"
   ],

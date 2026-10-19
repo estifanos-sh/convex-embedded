@@ -1,14 +1,9 @@
-import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/expo";
+import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
 import { ConvexClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId, Value } from "convex/values";
-import { requireNativeModule } from "expo";
 
-/** The Expo module's reconnect diagnostics, which the package's API does not expose. */
-interface Hold {
-  hold(): void;
-  release(): void;
-}
+import diagnostics, { type Spec } from "../../specs/NativeConvexEmbedded";
 
 interface Listed {
   page: { _id: GenericId<"notes">; length: number }[];
@@ -31,7 +26,7 @@ const HOSTED_WRITES = 5;
  * device and the deployment both hold every write exactly once. Each step is logged under `mark`.
  */
 export class Reconnect {
-  private readonly native = requireNativeModule<Hold>("ConvexEmbeddedNative");
+  private readonly native: Spec;
   private readonly hosted: ConvexClient;
   private readonly run = Math.random().toString(36).slice(2, 10);
   private readonly started = Date.now();
@@ -40,6 +35,8 @@ export class Reconnect {
     private readonly url: string,
     private readonly mark: string,
   ) {
+    if (diagnostics == null) throw new Error("the native module is not linked");
+    this.native = diagnostics;
     this.hosted = new ConvexClient(url);
   }
 

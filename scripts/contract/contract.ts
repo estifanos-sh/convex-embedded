@@ -27,7 +27,7 @@ export const FILES = {
   "wire.ts": "packages/embedded/src/contract/generated.ts",
   "contract.rs": "crates/storage/src/contract.rs",
   "browser.ts": "packages/embedded/src/browser/coordinator/contract.ts",
-  "expo.ts": "packages/embedded/src/expo/contract.ts",
+  "native.ts": "packages/embedded/src/native/contract.ts",
   "storage.ts": "packages/embedded/src/storage/contract.ts",
   "script.rs": "crates/script/src/contract.rs",
   "component.ts": "packages/embedded/src/component/_generated/component.ts",
@@ -165,7 +165,7 @@ const render = (
     declaration.digests.fixtures;
   outputs[join(root, FILES["browser.ts"])] =
     `${HEADER}export const CURRENT_BROWSER_COORDINATION_CONTRACT_ID = ${browser} as const;\n`;
-  outputs[join(root, FILES["expo.ts"])] =
+  outputs[join(root, FILES["native.ts"])] =
     `${HEADER}export const CURRENT_MOBILE_BRIDGE_CONTRACT_ID = ${mobile} as const;\n` +
     `export const CURRENT_WIRE_CONTRACT_ID = ${wire} as const;\n`;
   outputs[join(root, FILES["storage.ts"])] =

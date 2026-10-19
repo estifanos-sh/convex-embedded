@@ -73,7 +73,7 @@ Rules:
 - `lib/error.ts`, `lib/refusal.ts`: `errors.md`. `lib/digest.ts`, `lib/domain.ts`: `contracts.md`.
 - `schema/define.ts`, `schema/field.ts`: `fields.md` (kinds), `lexicon.md`.
 
-### Hosts: `packages/embedded/src/browser/`, `worker/`, `node/`, `storage/`, `expo/`, `bundler/`
+### Hosts: `packages/embedded/src/browser/`, `worker/`, `node/`, `storage/`, `native/`, `bundler/`
 
 - `browser/coordinator/`, `browser/runtime.ts`, `proxy.ts`, `worker/leader.ts`, `worker/port.ts`,
   `worker/identity.ts`: `tabs.md`; `identity.md` (tabs share one partition).
@@ -82,7 +82,7 @@ Rules:
 - `browser/opfs.ts`, `instance.ts`, `storage/loop.ts`, `remote.ts`: `settlement.md` (maintenance
   pacing, store ends by events, OPFS durability, inbound frames).
 - `browser/shell.ts`, `bundler/shell.ts`: `offline-shell.md`.
-- `storage/blobs.ts`, `storage/file.ts`, `expo/blobs.ts`, `expo/urls.ts`: `files.md`.
+- `storage/blobs.ts`, `storage/file.ts`, `native/blobs.ts`, `native/urls.ts`: `files.md`.
 - `storage/call.ts`, `native.ts`, `loop.ts`, `artifact.ts`, `binding.ts`: `contracts.md` (storage contract),
   `shape.md` (the binding port).
 - `bundler/generated.ts`: `component.md` (the generated `embeddedSearch.ts`); `bundler/plugin.ts`,

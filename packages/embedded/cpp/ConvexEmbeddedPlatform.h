@@ -1,0 +1,90 @@
+#ifndef CONVEX_EMBEDDED_PLATFORM_H
+#define CONVEX_EMBEDDED_PLATFORM_H
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace convex_embedded {
+
+/// Ends an operation: empty on success, else the failure's text.
+using Done = std::function<void(std::string error)>;
+
+/// Ends an operation that answers a `T`; `error` is empty on success.
+template <typename T>
+using Answer = std::function<void(std::string error, T value)>;
+
+using Headers = std::vector<std::pair<std::string, std::string>>;
+
+struct Blob {
+  bool present = false;
+  std::string id;
+  double size = 0;
+  /// The refusal's text, where the platform's heap cannot hold the file's bytes.
+  std::string refused;
+};
+
+struct Upload {
+  int status = 0;
+  std::string body;
+};
+
+struct Memory {
+  std::string measure;
+  double current = 0;
+  double peak = 0;
+};
+
+/**
+ * What the platform performs for the module: the replication client's socket (URLSession's
+ * WebSocket task, OkHttp's WebSocket), file transfers, files in the store's cache directory and
+ * React Native's blob module. It reaches the library's store by its handle (`cem_frame`,
+ * `cem_transfer_chunk`, ...) and answers from whichever thread finished, so no byte of a frame or
+ * a file passes through JavaScript. Every `Done` and `Answer` is called exactly once.
+ */
+class Platform {
+ public:
+  virtual ~Platform() = default;
+
+  /// The platform's own, the one the application links.
+  static std::shared_ptr<Platform> open();
+
+  /// The path `path` names for the database, its directory made; throws `std::runtime_error`.
+  virtual std::string resolve(const std::string &path) = 0;
+  /// The store `handle` was opened: its files directory is made.
+  virtual void opened(uint64_t handle) = 0;
+  /// The store `handle` closes: its downloads, sockets and files go, before the library closes it.
+  virtual void closing(uint64_t handle) = 0;
+
+  virtual void socketOpen(uint64_t handle, uint32_t id, const std::string &url,
+                          const Headers &headers, Done opened) = 0;
+  virtual void socketGone(uint64_t handle, uint32_t id, std::function<void(std::string)> gone) = 0;
+  virtual void socketSend(uint64_t handle, uint32_t id, const std::string &message) = 0;
+  virtual void socketClose(uint64_t handle, uint32_t id, int code, const std::string &reason) = 0;
+
+  virtual void exportFile(uint64_t handle, const std::string &key, uint32_t op, uint64_t size,
+                          std::optional<std::string> contentType,
+                          Answer<std::optional<std::string>> done) = 0;
+  virtual void releaseFile(uint64_t handle, const std::string &url) = 0;
+  virtual void importBlob(uint64_t handle, const std::string &blobId, uint64_t offset,
+                          uint64_t size, uint32_t op, uint32_t chunk, Done done) = 0;
+  virtual void exportBlob(uint64_t handle, const std::string &key, uint32_t op, uint64_t size,
+                          Answer<Blob> done) = 0;
+  virtual void upload(uint64_t handle, const std::string &url,
+                      std::optional<std::string> contentType, uint32_t op, uint64_t size,
+                      Answer<Upload> done) = 0;
+  virtual void download(uint64_t handle, const std::string &url, uint32_t op, uint32_t chunk,
+                        Answer<int> done) = 0;
+  virtual void abortDownloads(uint64_t handle) = 0;
+
+  virtual Memory memory() = 0;
+  virtual void hold(bool closed) = 0;
+};
+
+}  // namespace convex_embedded
+
+#endif

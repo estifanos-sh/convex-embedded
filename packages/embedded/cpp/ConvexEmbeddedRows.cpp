@@ -226,34 +226,30 @@ class Builder {
   std::vector<double> nestedMarks_;
 };
 
-/// The walk's refusal, as the text JavaScript raises its typed error with.
-jsi::Value refused(jsi::Runtime &runtime, CemBuffer error) {
-  jsi::String message = jsi::String::createFromUtf8(runtime, error.ptr, error.len);
+/// The walk's refusal, as the error JavaScript raises its typed error from.
+[[noreturn]] void refuse(jsi::Runtime &runtime, CemBuffer error) {
+  std::string message(reinterpret_cast<const char *>(error.ptr), error.len);
   cem_buffer_free(error);
-  return jsi::Value(runtime, std::move(message));
+  throw jsi::JSError(runtime, message);
 }
 
 }  // namespace
 
-void ConvexEmbeddedRowsInstall(void *runtimePointer, const void *targetPointer) {
-  jsi::Runtime &runtime = *static_cast<jsi::Runtime *>(runtimePointer);
-  jsi::Object target = static_cast<const jsi::Value *>(targetPointer)->asObject(runtime);
-  target.setProperty(
-      runtime, "docs",
-      jsi::Function::createFromHostFunction(
-          runtime, jsi::PropNameID::forAscii(runtime, "docs"), 3,
-          [](jsi::Runtime &runtime, const jsi::Value &, const jsi::Value *args,
-             size_t) -> jsi::Value {
-            std::string names = args[0].asString(runtime).utf8(runtime);
-            auto [rows, length] = convex_embedded::viewed(runtime, args[1]);
-            Builder builder(runtime, names, args[2]);
-            CemRowSink sink = builder.sink();
-            CemBuffer error{nullptr, 0, 0};
-            if (!cem_rows_walk(reinterpret_cast<const uint8_t *>(names.data()), names.size(), rows,
-                               length, &sink, &error)) {
-              return refused(runtime, error);
-            }
-            cem_buffer_free(error);
-            return builder.finish();
-          }));
+namespace convex_embedded {
+
+jsi::Object docs(jsi::Runtime &runtime, const std::string &names, const jsi::Object &rows,
+                 const jsi::Object &commitTs) {
+  auto [bytes, length] = viewed(runtime, rows);
+  jsi::Value placeholder(runtime, commitTs);
+  Builder builder(runtime, names, placeholder);
+  CemRowSink sink = builder.sink();
+  CemBuffer error{nullptr, 0, 0};
+  if (!cem_rows_walk(reinterpret_cast<const uint8_t *>(names.data()), names.size(), bytes, length,
+                     &sink, &error)) {
+    refuse(runtime, error);
+  }
+  cem_buffer_free(error);
+  return builder.finish().asObject(runtime);
 }
+
+}  // namespace convex_embedded

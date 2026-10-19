@@ -164,7 +164,7 @@ its reason.
   (**enforced**: oxlint `no-restricted-properties` on `Date.now` and `performance.timeOrigin`).
   A wait ends on its event (a reply, a socket's close, `online`, a lock grant, a message, a store
   completion), never a timeout, poll, probe or zero-delay yield.
-- Code the Expo host reaches runs on Hermes: no `toSorted`/`toReversed`/`toSpliced`,
+- Code the React Native host reaches runs on Hermes: no `toSorted`/`toReversed`/`toSpliced`,
   no `Blob.arrayBuffer`/`stream`, `Object.groupBy` (**enforced**: oxlint
   `no-restricted-properties`).
 - Bench subjects and rival engines (Turso, Yjs, Loro, Automerge, Diamond Types) never reach shipped

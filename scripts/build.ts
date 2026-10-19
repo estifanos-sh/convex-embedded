@@ -828,9 +828,9 @@ const requireSymbols = (output: string, symbols: string[], name: string): void =
 const contractIds = (path: string, name: string): void => {
   const data = readFileSync(path);
   for (const [label, source, constant] of [
-    ["mobile bridge", "src/expo/contract.ts", "CURRENT_MOBILE_BRIDGE_CONTRACT_ID"],
+    ["mobile bridge", "src/native/contract.ts", "CURRENT_MOBILE_BRIDGE_CONTRACT_ID"],
     ["storage binding", "src/storage/contract.ts", "CURRENT_STORAGE_BINDING_CONTRACT_ID"],
-    ["wire", "src/expo/contract.ts", "CURRENT_WIRE_CONTRACT_ID"],
+    ["wire", "src/native/contract.ts", "CURRENT_WIRE_CONTRACT_ID"],
   ]) {
     const value = contract(source, constant);
     if (!data.includes(value)) fail(`no current ${label} contract ID ${value} in ${name}`);

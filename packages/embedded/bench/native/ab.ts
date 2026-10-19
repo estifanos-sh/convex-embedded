@@ -1,11 +1,10 @@
 import { makeFunctionReference } from "convex/server";
-import { requireOptionalNativeModule } from "expo";
-import * as Crypto from "expo-crypto";
 import { embeddedManifest, embeddedSchema, pack } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
-import { ExpoCrypto } from "../../src/expo/crypto";
-import { ExpoRuntime, type NativeModule } from "../../src/expo/runtime";
+import native from "../../specs/NativeConvexEmbedded";
+import { MobileCrypto } from "../../src/native/crypto";
+import { MobileRuntime } from "../../src/native/runtime";
 import { unbase64 } from "../../src/lib/base64";
 import { tables } from "../../src/runtime/tables";
 import { ProcessClient } from "../../src/runtime/process";
@@ -26,7 +25,7 @@ function allocated(): number | undefined {
 }
 
 /**
- * The A/B harness on the device (`diagnose.ts --ab`): every case over a store the Expo runtime
+ * The A/B harness on the device (`diagnose.ts --ab`): every case over a store the mobile runtime
  * opens as the package's client does, each row logged under `mark` as it lands.
  */
 export class DeviceAb {
@@ -38,21 +37,17 @@ export class DeviceAb {
   ) {}
 
   async run(path: string): Promise<void> {
-    ExpoCrypto.open(globalThis, {
-      getRandomValues: (value) => Crypto.getRandomValues(value),
-      randomUUID: () => Crypto.randomUUID(),
-    });
+    const runtime = MobileRuntime.open(native);
+    MobileCrypto.open(globalThis, (bytes) => runtime.random(bytes));
     let store: StoreBinding | undefined;
-    const native = () =>
-      ExpoRuntime.open(requireOptionalNativeModule<NativeModule>("ConvexEmbeddedNative"));
     const client = new ProcessClient({
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
       store: {
         manifest: embeddedManifest,
         pack: unbase64(pack),
         schema: embeddedSchema.runtimeStoreSchema,
-        delete: () => native().delete(path),
-        open: async () => (store = await native().store(path)),
+        delete: () => runtime.delete(path),
+        open: async () => (store = await runtime.store(path)),
       },
     });
     await client.open();
@@ -90,9 +85,7 @@ export class DeviceAb {
       }
     } finally {
       await client.close();
-      await native()
-        .delete(path)
-        .catch(() => undefined);
+      await runtime.delete(path).catch(() => undefined);
     }
   }
 }

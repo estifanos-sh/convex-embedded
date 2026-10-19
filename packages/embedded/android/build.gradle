@@ -1,38 +1,29 @@
-plugins {
-  id 'com.android.library'
-  id 'expo-module-gradle-plugin'
+buildscript {
+  ext.safeExtGet = { prop, fallback ->
+    rootProject.ext.has(prop) ? rootProject.ext.get(prop) : fallback
+  }
 }
 
-group = 'dev.convex'
-version = '0.0.0'
+apply plugin: "com.android.library"
+apply plugin: "org.jetbrains.kotlin.android"
+apply plugin: "com.facebook.react"
+
+group = "dev.convex"
+version = "0.0.0"
 
 android {
-  namespace 'expo.modules.convexembedded'
+  namespace "dev.convex.embedded.rn"
+  compileSdk safeExtGet("compileSdkVersion", 36)
 
   defaultConfig {
-    versionCode 1
-    versionName version
+    minSdk safeExtGet("minSdkVersion", 24)
     // `packages/embedded/bench/native/diagnose.ts` builds with CONVEX_EMBEDDED_DIAGNOSTICS=1,
     // compiling in the reconnect check's socket hold; every other build leaves it out.
     buildConfigField "boolean", "DIAGNOSTICS", (System.getenv("CONVEX_EMBEDDED_DIAGNOSTICS") == "1").toString()
-    externalNativeBuild {
-      cmake {
-        arguments "-DANDROID_STL=c++_shared", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
-      }
-    }
   }
 
   buildFeatures {
     buildConfig true
-    // React Native's JSI and runtime scheduler, which the module's host functions link
-    // (`CMakeLists.txt`).
-    prefab true
-  }
-
-  externalNativeBuild {
-    cmake {
-      path "CMakeLists.txt"
-    }
   }
 
   sourceSets {
@@ -48,8 +39,17 @@ android {
   }
 }
 
+// The C++ module (`CMakeLists.txt`) is not built here: the application's autolinking adds it to
+// `libappmodules.so` (`react-native.config.js`), beside the codegen's spec this plugin generates
+// from `specs/NativeConvexEmbedded.ts`.
+react {
+  jsRootDir = file("../")
+  libraryName = "ConvexEmbeddedSpecs"
+  codegenJavaPackageName = "dev.convex.embedded.rn"
+}
+
 // React Native's own OkHttp client carries the transfers; react-android exposes OkHttp as an API
 // dependency, so nothing new is linked.
 dependencies {
-  implementation 'com.facebook.react:react-android'
+  implementation "com.facebook.react:react-android"
 }
