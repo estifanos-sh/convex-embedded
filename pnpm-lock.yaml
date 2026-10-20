@@ -27,6 +27,9 @@ catalogs:
     '@codemirror/lint':
       specifier: ^6.9.7
       version: 6.9.7
+    '@convex-dev/bundle-analyzer':
+      specifier: ^0.1.0
+      version: 0.1.0
     '@convex-dev/react-query':
       specifier: ^0.1.0
       version: 0.1.0
@@ -188,6 +191,9 @@ importers:
       '@ast-grep/cli':
         specifier: 'catalog:'
         version: 0.51.0
+      '@convex-dev/bundle-analyzer':
+        specifier: 'catalog:'
+        version: 0.1.0
       esbuild:
         specifier: 'catalog:'
         version: 0.27.0
@@ -964,6 +970,11 @@ packages:
 
   '@codemirror/view@6.43.14':
     resolution: {integrity: sha512-hC45YnmJNR1rz42OF57BLoQNFMV12/13drnvibDsR2quNDmldcb4WvYVV81hFQg56i9lcqQMEDqilhX2QDcGQQ==}
+
+  '@convex-dev/bundle-analyzer@0.1.0':
+    resolution: {integrity: sha512-R+H8gWkmplLpiosGoQE0rwcf4HAyifd5bRMyZhEWQPd8joo9HfeGOB68qei8V6dODi6rr1Cu3lG4/I5ILOVskg==}
+    engines: {node: '>=20.0.0'}
+    hasBin: true
 
   '@convex-dev/react-query@0.1.0':
     resolution: {integrity: sha512-ULmBZCtAQDUePdBhUv7hj1Yy4QiCelhi6uEIOtMpjW8db6W9CFKvQwLt9heLngccFyMFfAZdOfSrT+cP4AH0Jw==}
@@ -6384,6 +6395,10 @@ snapshots:
       style-mod: 4.1.4
       w3c-keyname: 2.2.8
     optional: true
+
+  '@convex-dev/bundle-analyzer@0.1.0':
+    dependencies:
+      esbuild: 0.27.0
 
   '@convex-dev/react-query@0.1.0(@tanstack/react-query@5.104.4(@types/react@19.3.0)(react@19.3.0))(convex@1.47.0(react@19.3.0))':
     dependencies:

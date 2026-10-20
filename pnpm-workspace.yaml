@@ -23,6 +23,8 @@ catalog:
   "@automerge/automerge": ^3.5.0
   diamond-types-web: ^1.0.2
   convex: ^1.47.0
+  # Convex's bundle report for the deployment-side modules: `vp exec bundle-analyzer summary`.
+  "@convex-dev/bundle-analyzer": ^0.1.0
   unplugin: ^3.4.0
   # Node's and Bun's socket: it can pause reading, so TCP carries backpressure to the server.
   ws: ^8.22.0
@@ -110,3 +112,4 @@ allowBuilds:
   esbuild: false
 minimumReleaseAgeExclude:
   - convex
+  - "@convex-dev/bundle-analyzer"
