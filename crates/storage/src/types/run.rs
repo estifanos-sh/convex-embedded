@@ -88,7 +88,7 @@ pub struct RunRoom {
 }
 
 /// What a write costs as Convex counts it: the row it read, and the row it left; and each
-/// collaborative field it set, with its value's size.
+/// collaborative field it set, with the length of its value's Convex JSON.
 #[derive(Debug, Clone)]
 pub struct RunWritten {
     pub read: usize,

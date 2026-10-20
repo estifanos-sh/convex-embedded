@@ -585,11 +585,18 @@ impl Session<'_, '_> {
         for field in &answer.disclosed {
             self.state.tracker.read(&stream.def.name, field);
         }
+        let fields = stream.def.merge_fields.len();
+        if self.state.mutation && fields > 0 && self.state.meter.replaying() {
+            for document in answer.rows.iter() {
+                let id = document.id().map_err(|refusal| page_fault(&refusal))?;
+                self.state
+                    .meter
+                    .collaborative(&stream.def.name, &id, fields)
+                    .map_err(typed)?;
+            }
+        }
         let rows = self.read_rows(&stream.def, answer.rows)?;
         let count = rows.len();
-        if self.state.mutation && !stream.def.merge_fields.is_empty() {
-            self.state.meter.lineages(count).map_err(typed)?;
-        }
         stream.buffer.append(rows);
         if answer.after.is_some() {
             stream.after.clone_from(&answer.after);

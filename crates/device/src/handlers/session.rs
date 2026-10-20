@@ -587,7 +587,7 @@ impl<'a, 'e> Session<'a, 'e> {
             .map_err(typed)?;
         self.state
             .meter
-            .lineages(usize::from(!def.merge_fields.is_empty()))
+            .collaborative(&def.name, id, def.merge_fields.len())
             .map_err(typed)?;
         Ok(Some(read.row))
     }
@@ -989,7 +989,7 @@ impl<'a, 'e> Session<'a, 'e> {
                     .map_err(typed)?;
                 meter.merged(&def.name, id, &written.merged)
             }
-            RunWrite::Delete { .. } => meter.deleted(!def.merge_fields.is_empty()),
+            RunWrite::Delete { .. } => meter.deleted(def.merge_fields.len()),
             RunWrite::Patch { id, .. } | RunWrite::Replace { id, .. } => {
                 meter.rewritten(&def.name, id, written.read, &written.merged)
             }
@@ -1367,6 +1367,7 @@ impl<'a, 'e> Session<'a, 'e> {
             .urls
             .token(self.env.entropy, &self.state.partition, self.env.now);
         self.state.effects.uploads += 1;
+        self.state.meter.effect();
         Value::String(format!(
             "http://convex-embedded.local/__convex_embedded/upload/{token}"
         ))

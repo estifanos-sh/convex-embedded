@@ -115,7 +115,7 @@ impl Session<'_, '_> {
         }
         self.state
             .meter
-            .called(&name, kind == Kind::Mutation)
+            .called(&name, kind == Kind::Mutation, self.state.frames.len() > 1)
             .map_err(typed)?;
         let checkpoints = self.checkpoints();
         self.revision_args(&name, &mut args)?;
@@ -258,6 +258,9 @@ impl Session<'_, '_> {
             self.state.meter.restore(limits);
         }
         self.leave(frame.stale);
+        if frame.mark.is_some() {
+            self.state.meter.answered().map_err(typed)?;
+        }
         if let Some(function) = self.env.registry.get(&frame.name) {
             if let Some((validator, _)) = &function.returns {
                 if let Some(refusal) = validator.refusal(&result, "return value") {

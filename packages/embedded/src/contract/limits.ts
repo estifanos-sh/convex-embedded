@@ -87,6 +87,13 @@ export const LIMITS_DECLARATION = {
    * opens the join), and `joinRowBytes` and `joinValueBytes` each row and value the call's flush
    * carries beyond the value itself. A nested call's load (`callIndexRanges`) counts once a
    * function: a call reads its modules again, which merge with the ranges the last read.
+   * `mintPage`: the ids one `mints` page files (`component/sequenced/lineage.ts`); `fanRows`: the
+   * rows one fan job takes (`component/fan.ts`), so a record schedules a job for each so many rows
+   * it writes; `stepArgumentBytes`: the arguments of a step the component schedules itself (a
+   * sequencer wake, a field's reap, a pass's run, a revision's fan), a `fieldRef` or a key at
+   * most; `detach*`, each collaborative field of a row a record deletes
+   * (`component/sequenced/detached.ts`): its marker, head and first rendered document read, and
+   * its marker written.
    */
   replayDocumentsRead: 16,
   replayBytesRead: 16_384,
@@ -107,6 +114,14 @@ export const LIMITS_DECLARATION = {
   joinBytesWritten: 1024,
   joinRowBytes: 256,
   joinValueBytes: 128,
+  mintPage: 32,
+  fanRows: 1024,
+  stepArgumentBytes: 256,
+  detachDocumentsRead: 4,
+  detachBytesRead: 8192,
+  detachIndexRanges: 4,
+  detachDocumentsWritten: 1,
+  detachBytesWritten: 256,
   /**
    * The sequenced protocol's bound on one record: the edits it carries across its fields
    * (docs/laws/fields.md).

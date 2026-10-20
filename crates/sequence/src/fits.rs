@@ -129,6 +129,23 @@ impl Fits {
         Ok(())
     }
 
+    /// The length of `value`'s Convex JSON, as `JSON.stringify(convexToJson(value))` writes it in
+    /// UTF-8, with nothing a kind renders beside it. Walked without recursion.
+    #[must_use]
+    pub fn json(value: &Value) -> usize {
+        let mut bytes = 0;
+        let mut stack = vec![value];
+        while let Some(value) = stack.pop() {
+            bytes += Self::node(value);
+            match value {
+                Value::Array(items) => stack.extend(items),
+                Value::Object(fields) => stack.extend(fields.values()),
+                _ => {}
+            }
+        }
+        bytes
+    }
+
     /// Refuses a plain text `written` past the document bound, as [`Self::check`] refuses it.
     pub fn text(written: &str) -> Result<(), Error> {
         if Self::quoted(written) > Limits::DOCUMENT_BYTES {

@@ -1,14 +1,12 @@
 import { Hasher, Hex } from "../../lib/digest";
 import { Domain } from "../../lib/domain";
 import { hostedError } from "../../lib/error";
+import { LIMITS } from "../../lib/limits";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Rendered } from "./rendered";
 
 /** A replica-minted id: its table, its random prefix, then a sixteen-digit hex counter. */
 const MINTED = /^([^|]+)\|([0-9a-f]{16})([0-9a-f]{16})$/;
-
-/** Consecutive counters one `mints` page holds. */
-const MINT_PAGE = 32;
 
 /**
  * A minted id's parts, or `undefined` for text no replica mints. A `mints` page files its counter
@@ -80,7 +78,7 @@ export class Lineage {
       if (parts === undefined) continue;
       const key = `${table}\u0000${parts.prefix}`;
       const held = prefixes.get(key) ?? { table, prefix: parts.prefix, pages: new Set<number>() };
-      held.pages.add(Math.floor(parts.counter / MINT_PAGE));
+      held.pages.add(Math.floor(parts.counter / LIMITS.mintPage));
       prefixes.set(key, held);
     }
     const file = (table: string, prefix: string, held: Doc<"mints"> | null) => {
@@ -161,7 +159,7 @@ export class Insertions extends Lineage {
           `A replay's insert into ${row.table} claims ${row.lineage}, no id minted for it.`,
         );
       randoms.add(parts.random);
-      const page = Math.floor(parts.counter / MINT_PAGE);
+      const page = Math.floor(parts.counter / LIMITS.mintPage);
       const key = `${row.table}\u0000${parts.prefix}\u0000${page}`;
       const held = pages.get(key) ?? { table: row.table, prefix: parts.prefix, page, entries: [] };
       held.entries.push({ counter: parts.counter, rowId: row.id });

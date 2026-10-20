@@ -215,17 +215,26 @@ unplace's target), and applies only where they hold, so no op lands by position 
   (`contract/limits.ts`): what the push holds back for the record (`Meter.SETTLE`, and a nested
   call's load, `Meter.CALL`, for the run's own call, its enqueue and its fan); the record's own
   rows, once; each insert's lineage rows, its reading again, and each `mints` page its ids reach;
-  each stored row a write reads again; each collaborative field written (`Meter.FIELD`, its `B`
-  read in the run, its record and queue rows); each row with collaborative fields read or
-  deleted (its lineage); and each nested call (its function's load once, as a call's reads of
-  its modules merge with the last's, and a mutation's join, opened at the first, with the flush
-  of the rows and values written since the last). A collaborative value counts in its row's size on
-  the device, which bounds both the record's changes and the join's edit of it, so the prediction
-  adds only what the value costs beside them. Nothing it names is undercounted, so the device
+  each stored row a write reads again, and a fan job for each `fanRows` rows written; each
+  collaborative field written (`Meter.FIELD`, its `B` read in the run, its record and queue rows),
+  and the sequencer's wake the first schedules; each row with collaborative fields read or
+  deleted (its lineage), and each field of a deleted one detached, its reap scheduled; and each
+  nested call (its function's load once, as a call's reads of its modules merge with the last's,
+  and a mutation's join: opened at the first, with a `joinFields` row for each field the run reads
+  or writes, the protocol's load and the sweep it schedules; and at the call's start and at its
+  return a flush of the rows, effects and values made since the last, each of which the join
+  writes and the run's drain reads back, a nested call's values' JSON read back as the drain takes
+  them, and a value's parts read and deleted before it is written again, as every value of a row
+  a run of the join reads is read back). A record also names no more collaborative fields than a push starts a record of, beside
+  its reserve and the load of the call and of its read-ahead (`server/push.ts`). A collaborative
+  value counts in its row's size on the device, which bounds the record's changes, and the join
+  stores of it no more than its Convex JSON (`Fits::json`; an edit no shorter goes whole), which
+  the prediction counts beside it. Nothing it names is undercounted, so the device
   refuses every write the deployment would refuse for what the run did; it may refuse a write
   within its bounds' slack of a limit, which `bench/ceiling.ts` measures. What the device cannot
   see stays the deployment's to refuse: a `B` whose log past its base costs more than its bound,
-  or rows the replay reads that the device did not hold; such a record is refused
+  rows the replay reads that the device did not hold, or the fan's arguments, the index keys of
+  the rows written to a table some page holds; such a record is refused
   `limitExceeded` on the replay and archived, never lost. What the join costs is what each
   nested call writes and reads, with the replay's bases and checkpoints written once and its rows
   deleted by a pass after the commit. A replay runs under what its push has

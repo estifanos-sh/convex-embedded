@@ -2,6 +2,7 @@ import { v, type Infer } from "convex/values";
 
 import { Hasher } from "../lib/digest";
 import { Domain } from "../lib/domain";
+import { LIMITS } from "../lib/limits";
 import { IndexKey } from "../server/key";
 import { internal } from "./_generated/api";
 import { Meter } from "./meter";
@@ -10,8 +11,6 @@ import { Flags } from "./flags";
 import { Holders } from "./holders";
 import type { Doc, MutationCtx } from "./server";
 
-/** Rows one fan job takes; a write of more schedules one job per this many. */
-export const FAN_ROWS = 1_024;
 /** Row holders, or cluster members, one range reads at most. */
 const ROW_HOLDERS = 64;
 /** Holders one `rows.touch` slice reads at most. */
@@ -57,7 +56,7 @@ export class Fan {
   }
 
   /**
-   * Hands `rows` to the fan, one job per `FAN_ROWS`: those of a table some page holds without
+   * Hands `rows` to the fan, one job per `LIMITS.fanRows`: those of a table some page holds without
    * watching it. A watched page registers no holders, so a table none holds has nothing to fan;
    * a holder registered after this read conflicts with it and orders after the write.
    */
@@ -77,9 +76,9 @@ export class Fan {
     const holding = new Set<string>();
     for (const [table, found] of held) if (await found) holding.add(table);
     const rows = changed.filter(({ table }) => holding.has(table));
-    for (let start = 0; start < rows.length; start += FAN_ROWS) {
+    for (let start = 0; start < rows.length; start += LIMITS.fanRows) {
       await this.ctx.scheduler.runAfter(0, internal.rows.fan, {
-        rows: rows.slice(start, start + FAN_ROWS),
+        rows: rows.slice(start, start + LIMITS.fanRows),
       });
     }
   }

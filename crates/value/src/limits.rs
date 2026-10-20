@@ -52,6 +52,14 @@ impl Limits {
     pub const JOIN_BYTES_WRITTEN: usize = 1_024;
     pub const JOIN_ROW_BYTES: usize = 256;
     pub const JOIN_VALUE_BYTES: usize = 128;
+    pub const MINT_PAGE: usize = 32;
+    pub const FAN_ROWS: usize = 1_024;
+    pub const STEP_ARGUMENT_BYTES: usize = 256;
+    pub const DETACH_DOCUMENTS_READ: usize = 4;
+    pub const DETACH_BYTES_READ: usize = 8_192;
+    pub const DETACH_INDEX_RANGES: usize = 4;
+    pub const DETACH_DOCUMENTS_WRITTEN: usize = 1;
+    pub const DETACH_BYTES_WRITTEN: usize = 256;
     pub const RECORD_COMMANDS: usize = 256;
     pub const SEQUENCER_BATCH: usize = 32;
     pub const SEQUENCER_LISTING: usize = 1_024;

@@ -1388,11 +1388,15 @@ fn top(def: &crate::types::TableDef, fields: &Object) -> Vec<Arc<str>> {
         .collect()
 }
 
-/// Each of `fields` with the size of the value `values` sets it to, none when it unsets it.
+/// Each of `fields` with the length of the Convex JSON of the value `values` sets it to, `null`'s
+/// when it unsets it: what a replay's join stores of it at most (`server/run.ts`).
 fn sized(fields: &[Arc<str>], values: &Object) -> Vec<(Arc<str>, usize)> {
     fields
         .iter()
-        .map(|field| (Arc::clone(field), values.get(field).map_or(0, Value::size)))
+        .map(|field| {
+            let value = values.get(field).unwrap_or(&Value::Null);
+            (Arc::clone(field), sequence::Fits::json(value))
+        })
         .collect()
 }
 
