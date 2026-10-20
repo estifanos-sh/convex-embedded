@@ -52,8 +52,6 @@ function documentOpen(
       accept: (value) => value[0] !== undefined && value[0]._id.startsWith(materializedIdPrefix),
       onUpdate: (value) => onUpdate(value[0] ? documentSnapshot(value[0]) : null),
       signal,
-      timeoutMessage: "This document could not be downloaded to embedded storage.",
-      timeoutMs: 15_000,
     },
   );
   return {
