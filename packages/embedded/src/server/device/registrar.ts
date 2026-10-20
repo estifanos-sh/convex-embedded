@@ -8,7 +8,6 @@ import type {
   RegisteredMutation,
   RegisteredQuery,
 } from "convex/server";
-import { asObjectValidator } from "convex/values";
 
 import type { Installation } from "../installation";
 import type { MutationDefinition } from "../mutation";
@@ -27,7 +26,9 @@ type MutationHandler = (
 /**
  * A device's registration: the function as the application defined it, which the device runtime
  * runs. The deployment's registration (`Deployment`) checks the definition when the bundler
- * evaluates the application, and its run of a record or page never ships to a device.
+ * evaluates the application, and its run of a record or page never ships to a device. Its
+ * validators stay as declared: Convex's `exportArgs` builds their JSON when the pack compiler
+ * records the functions, and a device never asks.
  */
 export class Device implements Registrar {
   query<Visibility extends FunctionVisibility, Ctx>(
@@ -38,10 +39,8 @@ export class Device implements Registrar {
     // The overload typed the handler's context by the application's data model.
     const handler = definition.handler as QueryHandler;
     const registered = base({
-      args: asObjectValidator(definition.args ?? {}),
-      ...(definition.returns === undefined
-        ? {}
-        : { returns: asObjectValidator(definition.returns) }),
+      args: definition.args ?? {},
+      ...(definition.returns === undefined ? {} : { returns: definition.returns }),
       handler,
     });
     return Object.assign(registered, {
@@ -58,10 +57,8 @@ export class Device implements Registrar {
     // The overload typed the handler's context by the application's data model.
     const handler = definition.handler as MutationHandler;
     const registered = base({
-      args: asObjectValidator(definition.args ?? {}),
-      ...(definition.returns === undefined
-        ? {}
-        : { returns: asObjectValidator(definition.returns) }),
+      args: definition.args ?? {},
+      ...(definition.returns === undefined ? {} : { returns: definition.returns }),
       handler,
     });
     return Object.assign(registered, {

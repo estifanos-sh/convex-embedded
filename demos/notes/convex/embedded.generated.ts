@@ -156,7 +156,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "607a9947dcb8673e39ce4e0b576b7015a6e0d20403262811454ab7769395f116";
+export const moduleGraphHash = "b724943f35d3a1308d0076e9ccdcf802f14298a23938f066dc7940cdbe7d4b1c";
 
 export const modules = {
   documents: () => import("./documents.js"),

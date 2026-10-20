@@ -5,33 +5,17 @@ import { Walk } from "../schema/id";
 import type { Kind } from "../sequence/schema";
 import { Kinds } from "./kinds";
 
-/**
- * What one embedded application's server functions read about it: its component, the bundler's
- * manifest, and what its schema places where. The app's `Embedded` holds it privately and hands
- * it to the builders and transport endpoints it constructs.
- */
-export class Installation {
-  readonly component: EmbeddedComponent;
-  readonly manifest: FunctionManifest | undefined;
+/** What an installation derives from its schema, built the first time a function reads any of it. */
+class Derived {
   readonly tableNames: string[];
-  /** The collaborative fields of each replicated table, by name. */
   readonly mergeFields: MergeFields;
-  /** Each collaborative field's kind as the sequenced engine reads it, by table and name. */
   readonly kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>;
   readonly placements: EmbeddedSchemaPlacements;
-  /** Each replicated table's indexes, by name, with the fields each orders by. */
   readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
-  /** Where each replicated table's values hold ids, compiled once from its document validator. */
   readonly walks: ReadonlyMap<string, Walk>;
-  /**
-   * The collaborative texts a search index names, by table: the only collaborative fields whose
-   * rendered value the app row keeps, as the string Convex's index reads.
-   */
   readonly searched: ReadonlyMap<string, ReadonlySet<string>>;
 
-  constructor({ component, manifest, schema }: DefineEmbeddedOptions<EmbeddedSchema>) {
-    this.component = component;
-    this.manifest = manifest;
+  constructor(schema: EmbeddedSchema) {
     const { placements, storeSchema } = schema.analysis;
     this.placements = placements;
     this.tableNames = placements.replicatedTables;
@@ -70,5 +54,66 @@ export class Installation {
         ];
       }),
     );
+  }
+}
+
+/**
+ * What one embedded application's server functions read about it: its component, the bundler's
+ * manifest, and what its schema places where. The app's `Embedded` holds it privately and hands
+ * it to the builders and transport endpoints it constructs. What it derives from the schema is
+ * built at its first read, so a device, whose functions read their schema from the pack, never
+ * builds it while its modules evaluate.
+ */
+export class Installation {
+  readonly component: EmbeddedComponent;
+  readonly manifest: FunctionManifest | undefined;
+  readonly #schema: EmbeddedSchema;
+  #derived: Derived | undefined;
+
+  constructor({ component, manifest, schema }: DefineEmbeddedOptions<EmbeddedSchema>) {
+    this.component = component;
+    this.manifest = manifest;
+    this.#schema = schema;
+  }
+
+  private get derived(): Derived {
+    this.#derived ??= new Derived(this.#schema);
+    return this.#derived;
+  }
+
+  get tableNames(): string[] {
+    return this.derived.tableNames;
+  }
+
+  /** The collaborative fields of each replicated table, by name. */
+  get mergeFields(): MergeFields {
+    return this.derived.mergeFields;
+  }
+
+  /** Each collaborative field's kind as the sequenced engine reads it, by table and name. */
+  get kinds(): ReadonlyMap<string, ReadonlyMap<string, Kind>> {
+    return this.derived.kinds;
+  }
+
+  get placements(): EmbeddedSchemaPlacements {
+    return this.derived.placements;
+  }
+
+  /** Each replicated table's indexes, by name, with the fields each orders by. */
+  get indexes(): ReadonlyMap<string, ReadonlyMap<string, string[]>> {
+    return this.derived.indexes;
+  }
+
+  /** Where each replicated table's values hold ids, compiled once from its document validator. */
+  get walks(): ReadonlyMap<string, Walk> {
+    return this.derived.walks;
+  }
+
+  /**
+   * The collaborative texts a search index names, by table: the only collaborative fields whose
+   * rendered value the app row keeps, as the string Convex's index reads.
+   */
+  get searched(): ReadonlyMap<string, ReadonlySet<string>> {
+    return this.derived.searched;
   }
 }

@@ -202,7 +202,6 @@ export type MergeField = NonNullable<StoreSchema["tables"][number]["mergeFields"
 export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
   /** The declared tables, each carrying its placement. */
   readonly source: Tables;
-  readonly tables: HostedTables<Tables>;
   readonly strictTableNameTypes = true;
   readonly schemaValidation: boolean;
 
@@ -216,72 +215,16 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
     unmarked: "remote" | "replicated" = "remote",
   ) {
     this.source = Object.freeze({ ...tables });
-    const placements: EmbeddedSchemaPlacements = {
-      indexes: {},
-      localTables: [],
-      merge: {},
-      remoteTables: [],
-      replicatedTables: [],
-      validators: {},
-    };
     this.schemaValidation = options?.schemaValidation ?? true;
-    const hosted: GenericSchema = {};
-    const stored: TableDef[] = [];
-    for (const [name, table] of Object.entries(tables)) {
-      const marked = tableMark.decode(table);
-      const placement = marked ?? unmarked;
-      placements[`${placement}Tables`].push(name);
-      const merge = mergeFieldsForValidator(table.validator);
-      const validators: Record<string, ValidatorJSON> = {};
-      for (const [field, validator] of Object.entries(
-        placement === "remote" ? {} : (tryObjectFields(table) ?? {}),
-      )) {
-        validators[field] = validatorJson(validator);
-      }
-      const exported = exportDefinition<ExportedTableDefinition>(table);
-      const indexes: EmbeddedIndexPlacements = { local: [], remote: [], replicated: [] };
-      // The device store evaluates database and search indexes; a staged or vector index is the
-      // deployment's alone.
-      for (const index of exportedIndexes(exported)) {
-        const remote = index.kind !== "database" && index.kind !== "search";
-        indexes[placement === "replicated" ? (remote ? "remote" : "replicated") : placement].push(
-          index.name,
-        );
-      }
-      for (const list of Object.values(indexes)) list.sort();
-      placements.merge[name] = merge.map(({ field }) => field).sort();
-      placements.validators[name] = validators;
-      placements.indexes[name] = indexes;
-      if (placement !== "local") {
-        hosted[name] =
-          marked === "replicated" ? projectTableForServer(name, table, exported) : table;
-      }
-      if (placement === "remote") continue;
-      stored.push(storeTable(name, placement, exported, indexes.remote, merge));
-    }
-    for (const list of [
-      placements.localTables,
-      placements.remoteTables,
-      placements.replicatedTables,
-    ]) {
-      list.sort();
-    }
+    layoutMark.write(this, new Layout(this.source, unmarked));
+    schemaMark.write(this, this);
+  }
+
+  /** The hosted projection: local tables dropped, replicated tables reduced to their server fields. */
+  get tables(): HostedTables<Tables> {
     // The hosted record is built by placement one table at a time; the mapped type over `Tables`
     // is what that loop computes.
-    this.tables = hosted as HostedTables<Tables>;
-    // A device's functions never read the store's hash (its core takes the pack manifest's), and
-    // spelling it is a SHA-256 in the interpreted engine, so it is spelled at its first read.
-    let hash: string | undefined;
-    layoutMark.write(this, {
-      placements,
-      store: {
-        get hash() {
-          return (hash ??= schemaFingerprint({ tables: stored }));
-        },
-        tables: stored,
-      },
-    });
-    schemaMark.write(this, this);
+    return layout(this).hosted as HostedTables<Tables>;
   }
 
   /** The schema `defineEmbeddedSchema` produced, from any copy of this module, or `undefined`. */
@@ -383,13 +326,109 @@ function hostedTable(tables: GenericSchema, name: string): TableDefinition {
 
 const schemaMark = new Annotated<EmbeddedSchema>("convex-embedded:schema");
 
-/** What the schema places where and the device store layout, kept off its declared shape. */
+/** What a schema derives from its declared tables, kept off its declared shape. */
 interface SchemaLayout {
+  hosted: GenericSchema;
   placements: EmbeddedSchemaPlacements;
   store: StoreSchema;
 }
 
-const layoutMark = new Annotated<SchemaLayout>("convex-embedded:schema-layout");
+/**
+ * A schema's layout, derived the first time anything reads it: the bundler, the deployment and a
+ * device's store read it, while a device's functions read their schema from the pack, so a device
+ * evaluating its modules never derives it.
+ */
+class Layout {
+  #derived: SchemaLayout | undefined;
+
+  constructor(
+    private readonly tables: GenericSchema,
+    private readonly unmarked: "remote" | "replicated",
+  ) {}
+
+  get hosted(): GenericSchema {
+    return this.derived.hosted;
+  }
+
+  get placements(): EmbeddedSchemaPlacements {
+    return this.derived.placements;
+  }
+
+  get store(): StoreSchema {
+    return this.derived.store;
+  }
+
+  private get derived(): SchemaLayout {
+    this.#derived ??= derive(this.tables, this.unmarked);
+    return this.#derived;
+  }
+}
+
+function derive(tables: GenericSchema, unmarked: "remote" | "replicated"): SchemaLayout {
+  const placements: EmbeddedSchemaPlacements = {
+    indexes: {},
+    localTables: [],
+    merge: {},
+    remoteTables: [],
+    replicatedTables: [],
+    validators: {},
+  };
+  const hosted: GenericSchema = {};
+  const stored: TableDef[] = [];
+  for (const [name, table] of Object.entries(tables)) {
+    const marked = tableMark.decode(table);
+    const placement = marked ?? unmarked;
+    placements[`${placement}Tables`].push(name);
+    const merge = mergeFieldsForValidator(table.validator);
+    const validators: Record<string, ValidatorJSON> = {};
+    for (const [field, validator] of Object.entries(
+      placement === "remote" ? {} : (tryObjectFields(table) ?? {}),
+    )) {
+      validators[field] = validatorJson(validator);
+    }
+    const exported = exportDefinition<ExportedTableDefinition>(table);
+    const indexes: EmbeddedIndexPlacements = { local: [], remote: [], replicated: [] };
+    // The device store evaluates database and search indexes; a staged or vector index is the
+    // deployment's alone.
+    for (const index of exportedIndexes(exported)) {
+      const remote = index.kind !== "database" && index.kind !== "search";
+      indexes[placement === "replicated" ? (remote ? "remote" : "replicated") : placement].push(
+        index.name,
+      );
+    }
+    for (const list of Object.values(indexes)) list.sort();
+    placements.merge[name] = merge.map(({ field }) => field).sort();
+    placements.validators[name] = validators;
+    placements.indexes[name] = indexes;
+    if (placement !== "local") {
+      hosted[name] = marked === "replicated" ? projectTableForServer(name, table, exported) : table;
+    }
+    if (placement === "remote") continue;
+    stored.push(storeTable(name, placement, exported, indexes.remote, merge));
+  }
+  for (const list of [
+    placements.localTables,
+    placements.remoteTables,
+    placements.replicatedTables,
+  ]) {
+    list.sort();
+  }
+  // A device's store never reads the hash (its core takes the pack manifest's), and spelling it is
+  // a SHA-256 in the interpreted engine, so it is spelled at its first read.
+  let hash: string | undefined;
+  return {
+    hosted,
+    placements,
+    store: {
+      get hash() {
+        return (hash ??= schemaFingerprint({ tables: stored }));
+      },
+      tables: stored,
+    },
+  };
+}
+
+const layoutMark = new Annotated<Layout>("convex-embedded:schema-layout");
 
 // A module function, not a private member: a private member would make every separately bundled
 // declaration of `EmbeddedSchema` refuse another's instances.
