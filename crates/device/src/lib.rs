@@ -393,6 +393,7 @@ impl Core {
             self.settled_turn();
             self.serve();
             if self.phase == Phase::Open {
+                self.expire_jobs(now);
                 self.run_job(now);
                 self.run_watches(now);
             }
@@ -475,7 +476,8 @@ impl Core {
         self.store.close()
     }
 
-    /// The earliest instant the core must be woken at: a scheduled job's or an action's own time,
+    /// The earliest instant the core must be woken at: a scheduled job's run time, a finished job's
+    /// expiry, an action's own time,
     /// the replication client's clocks, or the reconnect backoff a wanted start waits for. A wall
     /// instant is read against `now`'s monotonic one, and the host re-arms at every idle turn, so
     /// a wall-clock step is corrected at the next.

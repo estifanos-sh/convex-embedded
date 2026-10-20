@@ -10,7 +10,8 @@ use value::Time;
 
 use crate::calls::Calls;
 
-/// When the next job a lease would take is due, as far as the core has read it.
+/// An instant the core has read from the store: when the next job a lease would take is due, or
+/// when the next finished job expires.
 #[derive(Clone, Copy)]
 enum Next {
     /// A job was written, leased, settled or the partition moved since the last read.
@@ -36,6 +37,7 @@ pub(crate) struct Schedule {
     /// functions: a replicating device runs no other.
     local: Option<bool>,
     next: Next,
+    expiry: Next,
     leased: Option<Leased>,
     /// The partition `next` was read in.
     seen: Option<String>,
@@ -46,6 +48,7 @@ impl Default for Schedule {
         Self {
             local: None,
             next: Next::Stale,
+            expiry: Next::Stale,
             leased: None,
             seen: None,
         }
@@ -57,26 +60,46 @@ impl Schedule {
     pub(crate) fn take(&mut self, input: &CoreInput) {
         if let CoreInput::Jobs { local } = input {
             self.local = Some(*local);
-            self.next = Next::Stale;
+            self.stale();
         }
     }
 
     /// Jobs were written or canceled since the schedule was last read.
     pub(crate) fn stale(&mut self) {
         self.next = Next::Stale;
+        self.expiry = Next::Stale;
     }
 
     /// The store lost its data: what was read of its schedule is gone.
     pub(crate) fn cleared(&mut self) {
-        self.next = Next::Stale;
+        self.stale();
     }
 
     /// What was read of the schedule is the partition left's once the store stands in another.
     fn sync(&mut self, calls: &Calls) {
         if self.seen.as_deref() != Some(calls.partition()) {
             self.seen = Some(calls.partition().to_owned());
-            self.next = Next::Stale;
+            self.stale();
         }
+    }
+
+    /// Deletes the finished jobs whose retention ended by `now`.
+    pub(crate) fn expire(
+        &mut self,
+        now: Time,
+        store: &EmbeddedStore,
+        calls: &Calls,
+    ) -> Result<(), StorageError> {
+        self.sync(calls);
+        let Some(at) = self.expiring(store)? else {
+            return Ok(());
+        };
+        if at > now.now_ms() {
+            return Ok(());
+        }
+        stored(store, &mut |store| store.schedule().expire(now.now_ms()))?;
+        self.expiry = Next::Stale;
+        Ok(())
     }
 
     /// Leases the next job due, when none runs: the core runs it and ends it with `finished`.
@@ -97,7 +120,7 @@ impl Schedule {
         if due > now.now_ms() {
             return Ok(None);
         }
-        self.next = Next::Stale;
+        self.stale();
         let leased = stored(store, &mut |store| {
             store.schedule().lease().write(now.now_ms(), local)
         })?;
@@ -123,7 +146,7 @@ impl Schedule {
         let Some(leased) = self.leased.take_if(|leased| leased.job == job) else {
             return Ok(());
         };
-        self.next = Next::Stale;
+        self.stale();
         if calls.serves(&Stand::Partition {
             key: leased.partition,
         }) {
@@ -132,21 +155,34 @@ impl Schedule {
         Ok(())
     }
 
-    /// The wall-clock instant, in milliseconds, of the earliest job still to come, when the host
-    /// has a wake to arm: none while a job runs, before the host runs jobs, or before the store
-    /// stands in a partition, for an input ends each of those waits.
+    /// The wall-clock instant, in milliseconds, of the store's next deadline still to come: the
+    /// earliest job a lease would take, none while a job runs or before the host runs jobs, for
+    /// an input ends each of those waits; or the earliest finished job's expiry.
     pub(crate) fn wake(
         &mut self,
         now: Time,
         store: &EmbeddedStore,
     ) -> Result<Option<f64>, StorageError> {
-        let (Some(local), None) = (self.local, &self.leased) else {
-            return Ok(None);
+        let due = match (self.local, &self.leased) {
+            (Some(local), None) => self.due(store, local)?,
+            _ => None,
         };
-        Ok(self
-            .due(store, local)?
-            .filter(|due| *due > now.now_ms())
+        let expiry = self.expiring(store)?;
+        Ok(due
+            .into_iter()
+            .chain(expiry)
+            .filter(|at| *at > now.now_ms())
+            .min()
             .map(precise))
+    }
+
+    fn expiring(&mut self, store: &EmbeddedStore) -> Result<Option<i64>, StorageError> {
+        if let Next::Read(at) = self.expiry {
+            return Ok(at);
+        }
+        let at = stored(store, &mut |store| store.schedule().expiry())?;
+        self.expiry = Next::Read(at);
+        Ok(at)
     }
 
     fn due(&mut self, store: &EmbeddedStore, local: bool) -> Result<Option<i64>, StorageError> {

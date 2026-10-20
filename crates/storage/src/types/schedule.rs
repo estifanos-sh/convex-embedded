@@ -17,6 +17,11 @@ pub struct ScheduledJob {
     pub error: Option<String>,
 }
 
+/// How long Convex keeps a finished job (`SCHEDULED_JOB_RETENTION`, one week, in
+/// `convex-backend/crates/common/src/knobs.rs`): from the time it succeeded, failed or was
+/// canceled.
+pub const SCHEDULED_JOB_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
 /// The namespace of the device-only functions, as the runtime names them (`LOCAL_FUNCTION_PREFIX`
 /// in `runtime/registry.ts`).
 const LOCAL_FUNCTION_PREFIX: &str = "local/";
@@ -119,6 +124,12 @@ impl ScheduledState {
             (state, None) => Some(state),
             (_, Some(_)) => None,
         }
+    }
+
+    /// Whether the job ended: succeeded, failed or was canceled.
+    #[must_use]
+    pub const fn finished(&self) -> bool {
+        matches!(self, Self::Complete | Self::Canceled | Self::Failed)
     }
 
     /// The lease a running job is held under.

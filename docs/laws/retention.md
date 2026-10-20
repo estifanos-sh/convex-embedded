@@ -186,3 +186,22 @@ counter, so a feed page holding an entry of the replica's writer for a record it
 answered waits unread (`Fed::Wait`), and a snapshot whose `pending` would name one is not opened,
 until the push answers it; the push lane sends meanwhile, whatever records await their entries.
 Two live copies of one store each rotate on their first reclaimed answer.
+
+## Scheduled jobs
+
+A scheduled job that succeeded, failed or was canceled stays in the store for exactly as long as
+Convex keeps it (`SCHEDULED_JOB_RETENTION`, one week, counted from the time it finished:
+`completed_ts` there, the job's `updated_time` here), then is deleted with its id mapping. Until
+then `ctx.db.system.get("_scheduled_functions", id)` and `ctx.db.system.query("_scheduled_functions")`
+show it with its state, as Convex's do; after, the get answers `null` and the query lists no such
+job, as Convex's do once its garbage collector has run. A pending or running job is never expired.
+
+The expiry is a deadline in the queue the scheduled-job wake already serves, not a clock of its
+own (`Step::Idle { wake }` names the earlier of the next job's run time and the earliest expiry,
+and the host's one timer arms it). Each finished job is one entry of a queue ordered by its
+expiry (`SchedulesByExpiry`), written when it finishes and deleted with it, so the earliest
+deadline is the queue's front and no scan reads a finished job. A core turn that finds the deadline
+reached, or a store that opens past it, deletes the expired jobs in batches of 100 (Convex's
+`SCHEDULED_JOB_GARBAGE_COLLECTION_BATCH_SIZE`), a commit to a batch, until none is left. A
+job's cost is O(log n), and the store holds the live jobs and those within the window, no more
+(scale gate `job churn`).

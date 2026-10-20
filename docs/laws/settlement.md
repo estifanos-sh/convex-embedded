@@ -230,8 +230,9 @@ network is up, and whose failures start over once the session has synced past it
 (`hasSyncedPastLastReconnect`) and everything that failed since has succeeded; a socket's 60 s
 silence, counted from its connect, its open and each frame the core takes, and only while the core
 waits on it for a frame, so a frame backpressure holds in the core's queue never counts as silence;
-and a scheduled job's own time, after which the core leases and hands out one due job at a time,
-ending each on the host's `finished`. The core does every clock's arithmetic and its idle step names
+and the store's next deadline, a scheduled job's own time, after which the core leases and hands out
+one due job at a time, ending each on the host's `finished`, or a finished job's expiry, after which
+the core deletes the expired jobs (`retention.md`, "Scheduled jobs"). The core does every clock's arithmetic and its idle step names
 the earliest monotonic instant it must be woken at and why (`Step::Idle { wake }`); a host keeps one
 timer, armed at that instant and replaced by each step, and hands the core the network's changes.
 The reconnect clock outlives the replication client that armed it, and the core holds a start while

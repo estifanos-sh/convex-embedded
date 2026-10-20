@@ -1,7 +1,9 @@
 //! Scheduled jobs: `[schedules][identity][job]` → the job, `[by created][identity][created time]
 //! [job]` → empty, and `[by state][identity][state][due time][job]` → empty, so the earliest pending due time is the first entry of its state. A
 //! job of a device-only function is also indexed under `[local by state]`, so a device that
-//! replicates finds the jobs it runs without passing the deployment's.
+//! replicates finds the jobs it runs without passing the deployment's. A finished job is in no
+//! state index: `[by expiry][identity][expiry time][job]` → empty holds it until Convex's
+//! retention ends (`docs/laws/retention.md`, "Scheduled jobs").
 
 use super::fronts::Queue;
 use super::record::{Record, Values};
@@ -9,7 +11,15 @@ use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
 use crate::types::Walk;
-use crate::types::{ScheduledFunctionKind, ScheduledJob, ScheduledState};
+use crate::types::{
+    ScheduledFunctionKind, ScheduledJob, ScheduledState, SCHEDULED_JOB_RETENTION_MS,
+};
+
+/// Jobs one expiry batch deletes (`SCHEDULED_JOB_GARBAGE_COLLECTION_BATCH_SIZE` in
+/// `convex-backend/crates/common/src/knobs.rs`).
+const EXPIRY_BATCH: usize = 100;
+
+const TABLE: &str = "_scheduled_functions";
 
 #[cold]
 #[inline(never)]
@@ -82,6 +92,10 @@ impl Keys<'_> {
         Ok(self.queue(self.keyed(table, identity, &[state])?))
     }
 
+    fn schedule_expiry(&self, identity: &str) -> Result<Queue, StorageError> {
+        Ok(self.queue(self.scoped(Table::SchedulesByExpiry, identity)?))
+    }
+
     fn schedule_index(
         &mut self,
         identity: &str,
@@ -97,6 +111,21 @@ impl Keys<'_> {
             self.write(created, Vec::new());
         } else {
             self.delete(created);
+        }
+        if job.state.finished() {
+            let queue = self.schedule_expiry(identity)?;
+            let key = queue
+                .prefix
+                .clone()
+                .int(job.updated_time.saturating_add(SCHEDULED_JOB_RETENTION_MS))
+                .text(&job.job_id)
+                .into_bytes();
+            if write {
+                self.queue_write(&queue, key, Vec::new())?;
+            } else {
+                self.queue_delete(&queue, key)?;
+            }
+            return Ok(());
         }
         for local in [false, true] {
             if local && !job.local() {
@@ -196,6 +225,55 @@ impl Keys<'_> {
             Ok(false)
         })?;
         Ok(next)
+    }
+
+    /// When the earliest finished job expires.
+    pub(crate) fn schedule_expiring(
+        &mut self,
+        identity: &str,
+    ) -> Result<Option<i64>, StorageError> {
+        let queue = self.schedule_expiry(identity)?;
+        let mut next = None;
+        self.queue_range(&queue, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
+            next = Some(fields.int()?);
+            Ok(false)
+        })?;
+        Ok(next)
+    }
+
+    /// Deletes one batch of the finished jobs expired by `now_ms`, each with its id mapping, and
+    /// answers whether the batch was full, so more may be expired.
+    pub(crate) fn schedule_expire(
+        &mut self,
+        identity: &str,
+        now_ms: i64,
+    ) -> Result<bool, StorageError> {
+        let queue = self.schedule_expiry(identity)?;
+        let mut expired = Vec::new();
+        self.queue_range(
+            &queue,
+            None,
+            lsm::Order::Asc,
+            EXPIRY_BATCH,
+            &mut |mut fields, _| {
+                let at = fields.int()?;
+                if at > now_ms {
+                    return Ok(false);
+                }
+                expired.push((at, fields.text()?));
+                Ok(true)
+            },
+        )?;
+        for (at, id) in &expired {
+            if self.schedule_read(identity, id)?.is_some() {
+                self.schedule_delete(identity, id)?;
+            } else {
+                let key = queue.prefix.clone().int(*at).text(id).into_bytes();
+                self.queue_delete(&queue, key)?;
+            }
+            self.id_mapping_delete(identity, TABLE, id)?;
+        }
+        Ok(expired.len() == EXPIRY_BATCH)
     }
 
     /// The jobs of `identity` `page` walks.

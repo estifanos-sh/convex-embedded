@@ -20,6 +20,8 @@
 //!   within its command bound), a field's share.
 //! - `queue` (7): one scheduled job leased and completed after `n` were, counted in the entries the
 //!   engine's scans step onto.
+//! - `churn` (B3): `n` scheduled jobs run to the end and past Convex's retention of a finished job,
+//!   counted in the bytes the store holds.
 //! - `uploads`: the next upload claimed past a walk's place once the walk holds the `n` before it,
 //!   as a drain holds those the deployment refused, counted in the entries stepped onto.
 //! - `append`: one item appended to a list of `n` as a handler appends it, reading the list whole
@@ -41,7 +43,10 @@ use storage::{
     Order, Plan, RunEffects, RunFinish, RunRoom, RunStart, RunWrite, StorageError, StoreSchema,
     TableDef, TablePlacement, Value,
 };
-use storage::{ScheduledFunctionKind, ScheduledJob, ScheduledState, UploadLeaseWrite, UploadPlace};
+use storage::{
+    ScheduledFunctionKind, ScheduledJob, ScheduledState, UploadLeaseWrite, UploadPlace,
+    SCHEDULED_JOB_RETENTION_MS,
+};
 use value::Object;
 
 use crate::fixture::deployment::{Deployment, Intent};
@@ -546,6 +551,42 @@ fn queue(dir: &Path, n: usize) -> Result<u64, StorageError> {
     Ok(store.maintenance().steps() - before)
 }
 
+/// The bytes the store holds once `n` jobs finished together and their retention ended; the jobs
+/// are all there a tick before it ends.
+fn churn(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let inputs = crate::fixture::inputs::Inputs::open()?;
+    let store = EmbeddedStore::open(
+        &fresh(dir, &format!("scale-churn-{n}")),
+        "selector",
+        "identity",
+        inputs.entropy,
+        inputs.now,
+    )?;
+    store.migration().prepare(&schema())?;
+    for at in 0..n {
+        store.schedule().write(&job(at))?;
+        pop(&store)?;
+    }
+    store.schedule().expire(SCHEDULED_JOB_RETENTION_MS)?;
+    if store.schedule().expiry()?.is_none() {
+        return Err(StorageError::Invariant(
+            "a finished job expired before its retention ended".to_owned(),
+        ));
+    }
+    store.schedule().expire(SCHEDULED_JOB_RETENTION_MS + 1)?;
+    if store.schedule().expiry()?.is_some() {
+        return Err(StorageError::Invariant(
+            "a finished job outlived its retention".to_owned(),
+        ));
+    }
+    Ok(store
+        .maintenance()
+        .tally()?
+        .iter()
+        .map(|(_, _, keys, values)| keys + values)
+        .sum())
+}
+
 fn upload(store: &EmbeddedStore, at: usize) -> Result<(), StorageError> {
     let stage = store.stage().open()?;
     store
@@ -732,6 +773,14 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
         2_000,
         queue(dir, 2_000)?,
         queue(dir, 20_000)?,
+    );
+    flat &= super::flat(
+        "B3",
+        "job churn",
+        "bytes held",
+        1_000,
+        churn(dir, 1_000)?,
+        churn(dir, 10_000)?,
     );
     flat &= super::flat(
         7,

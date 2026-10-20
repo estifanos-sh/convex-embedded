@@ -295,6 +295,13 @@ impl Core {
         }
     }
 
+    /// Deletes the finished jobs whose retention ended.
+    pub(crate) fn expire_jobs(&mut self, now: Time) {
+        if let Err(error) = self.schedule.expire(now, &self.store, &self.calls) {
+            self.failure.get_or_insert_with(|| error.into());
+        }
+    }
+
     /// Leases the next scheduled job due and runs it.
     pub(crate) fn run_job(&mut self, now: Time) {
         if self.handlers.is_none() || !self.is_open() {

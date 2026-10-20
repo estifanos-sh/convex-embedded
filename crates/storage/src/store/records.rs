@@ -885,6 +885,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::UploadsByCreated
         | Table::FilesByCreated
         | Table::SchedulesByCreated
+        | Table::SchedulesByExpiry
         | Table::RemoteEnvelopes
         | Table::SchedulesByState
         | Table::SchedulesLocalByState => {}

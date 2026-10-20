@@ -78,6 +78,7 @@ pub(crate) enum Table {
     FieldSteps = 84,
     Fronts = 85,
     DocumentCounts = 86,
+    SchedulesByExpiry = 87,
 }
 
 impl Table {
@@ -91,7 +92,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 47] = [
+    pub(crate) const GENERATION: [Self; 48] = [
         Self::Meta,
         Self::MutationsByOwner,
         Self::Mutations,
@@ -126,6 +127,7 @@ impl Table {
         Self::FileHoldersByFile,
         Self::FilesByCreated,
         Self::SchedulesByCreated,
+        Self::SchedulesByExpiry,
         Self::ResultsLeft,
         Self::ResultDigests,
         Self::FieldMeta,
@@ -147,7 +149,7 @@ impl Table {
     /// stored files, page memberships, retained results and synced rows' heads; and of `Counts`
     /// and `Meta`, only the upload count and the identity state. Nothing else of a generation
     /// outlives a schema change.
-    pub(crate) const CARRIED: [Self; 29] = [
+    pub(crate) const CARRIED: [Self; 30] = [
         Self::FieldMeta,
         Self::FieldOrder,
         Self::FieldView,
@@ -164,6 +166,7 @@ impl Table {
         Self::SchedulesByState,
         Self::SchedulesLocalByState,
         Self::SchedulesByCreated,
+        Self::SchedulesByExpiry,
         Self::Uploads,
         Self::UploadsByCreated,
         Self::Files,

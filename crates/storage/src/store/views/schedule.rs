@@ -30,6 +30,31 @@ impl Schedule<'_> {
         })
     }
 
+    /// When the earliest finished job expires.
+    pub fn expiry(&self) -> Result<Option<i64>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver
+                .keys(&mut |keys| keys.schedule_expiring(&identity))
+        })
+    }
+
+    /// Deletes the finished jobs Convex's retention has ended by `now_ms`, a batch to a commit.
+    pub fn expire(&self, now_ms: i64) -> Result<(), StorageError> {
+        loop {
+            let more = self.store.read(|txn| {
+                txn.atomic(|| {
+                    let identity = txn.identity_key.read();
+                    txn.driver
+                        .keys(&mut |keys| keys.schedule_expire(&identity, now_ms))
+                })
+            })?;
+            if !more {
+                return Ok(());
+            }
+        }
+    }
+
     pub fn read(&self, job_id: &str) -> Result<Option<ScheduledJob>, StorageError> {
         self.store.read(|txn| txn.schedule_read(job_id))
     }
