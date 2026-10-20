@@ -202,7 +202,7 @@ pub enum ActionEnd {
 /// What a host hands the driver: its calls, the completions of the effects it performed, each by
 /// the id the effect named, and the events it observes.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Input {
+pub enum Input<'a> {
     Call {
         call: u64,
         command: Command,
@@ -214,7 +214,7 @@ pub enum Input {
     /// One frame of `socket`, taken on the credit the last `Effect::Receive` granted.
     Frame {
         socket: OpId,
-        text: String,
+        text: &'a str,
     },
     /// `socket` closed: the driver asked, or the peer closed it.
     Closed {
@@ -239,8 +239,8 @@ pub enum Input {
 }
 
 /// What advances the driver: one of its host's inputs, or one of its clocks come due.
-enum Event {
-    Input(Input),
+enum Event<'a> {
+    Input(Input<'a>),
     Due(Cause),
 }
 
@@ -484,11 +484,11 @@ impl RemoteDriver {
 
     /// Takes one input, does the turn it calls for, and appends the effects it asks for. A
     /// failure no turn outlives ends the driver.
-    pub fn input(&mut self, now: value::Time, input: Input) {
+    pub fn input(&mut self, now: value::Time, input: Input<'_>) {
         self.event(now, Event::Input(input));
     }
 
-    fn event(&mut self, now: value::Time, event: Event) {
+    fn event(&mut self, now: value::Time, event: Event<'_>) {
         self.session.clock = now;
         if let Some(ended) = &self.ended {
             let Event::Input(input) = event else {
@@ -585,7 +585,7 @@ impl RemoteDriver {
         Ok(())
     }
 
-    fn take(&mut self, event: Event, tick: &mut RemoteTick) -> RemoteResult<()> {
+    fn take(&mut self, event: Event<'_>, tick: &mut RemoteTick) -> RemoteResult<()> {
         let input = match event {
             Event::Input(input) => input,
             Event::Due(cause) => return self.fire(cause, tick),
@@ -616,7 +616,7 @@ impl RemoteDriver {
                 if self.credit == Some(socket) {
                     self.credit = None;
                 }
-                match self.session.frame(socket, &text, tick) {
+                match self.session.frame(socket, text, tick) {
                     Received::Answered(answered) => self.route(answered, tick)?,
                     Received::Transition => {
                         self.ready(tick)?;

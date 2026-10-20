@@ -77,6 +77,9 @@ pub struct PushEnvelope {
     pub bases: Vec<(String, u64)>,
     pub uploads: usize,
     pub after_images: Vec<RevisionCandidate>,
+    /// The table and local row id of each after image as the queue holds it, which binding to
+    /// hosted ids rewrites in `after_images`; the settlement addresses the device's rows by them.
+    pub local_images: Vec<(String, String)>,
     pub revision_checkpoints: Vec<RevisionCheckpoint>,
 }
 
@@ -119,6 +122,7 @@ impl PushEnvelope {
                 .into_iter()
                 .map(RevisionCandidate::decode)
                 .collect::<RemoteResult<_>>()?,
+            local_images: Vec::new(),
             revision_checkpoints: push
                 .revision_checkpoints
                 .into_iter()

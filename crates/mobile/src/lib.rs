@@ -125,7 +125,7 @@ pub(crate) fn frame(handle: u64, socket: u32, message: String) -> BridgeResult<b
 }
 
 /// Queues `input` for the core of the store `handle` names.
-fn give(handle: u64, input: CoreInput) -> BridgeResult<()> {
+fn give(handle: u64, input: CoreInput<'static>) -> BridgeResult<()> {
     Ok(store(handle).give(vec![input])?)
 }
 

@@ -11,6 +11,7 @@ const SCALARS = new Set([
   "f64",
   "bigint",
   "str",
+  "text",
   "bytes",
   "records",
   "value",
@@ -24,6 +25,7 @@ const SUFFIXES: Array<[string, "list" | "map" | "option"]> = [
 
 /**
  * A scalar or a declared name, wrapped: `Scalar[]?` is an option of a list of `Scalar`.
+ * `text` is a `str` that a Rust decoder lends from the buffer it reads rather than copying.
  * `records` is bytes an answer writes from the buffers a page's rows were built in. `encoded` is a
  * `value` on the wire that Rust holds as its encoding (`value::Encoded`) rather than a tree.
  */

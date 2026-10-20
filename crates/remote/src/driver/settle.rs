@@ -49,15 +49,15 @@ impl Settlement<'_> {
         let committed_at = self.committed_at;
         let observed = session.observed();
         let settled = session.store.write(|store| {
-            let queued = queued_front(store, envelope)?;
-            let projections = authoritative_projections(store, &queued, answer, now, committed_at)?;
+            let queued = envelope;
+            let projections = authoritative_projections(store, queued, answer, now, committed_at)?;
             let outcome = match code {
                 None => {
-                    let (ids, dropped) = inserts(&queued, answer)?;
+                    let (ids, dropped) = inserts(queued, answer)?;
                     storage::RemoteSettlementOutcome::Applied {
                         ids,
                         dropped,
-                        schedules: schedules(&queued, answer)?,
+                        schedules: schedules(queued, answer)?,
                         projections,
                         revisions: std::sync::Arc::clone(&answer.revisions),
                         committed_at,
@@ -72,10 +72,10 @@ impl Settlement<'_> {
                             "a refused record's answer carries what its run did",
                         ));
                     }
-                    rejected(&queued, code.rejection(), answer.data.clone(), projections)
+                    rejected(queued, code.rejection(), answer.data.clone(), projections)
                 }
             };
-            uploads(&queued, answer, code.is_none())?;
+            uploads(queued, answer, code.is_none())?;
             Ok(store
                 .remote()
                 .settlement()
@@ -143,24 +143,6 @@ impl Settlement<'_> {
     }
 }
 
-/// The durable queue front, which an answer for `envelope` must still be: the answers of a call
-/// settle in counter order, so every one before it has left.
-fn queued_front(store: &EmbeddedStore, envelope: &PushEnvelope) -> RemoteResult<PushEnvelope> {
-    let queued = store
-        .remote()
-        .envelope()
-        .after(None)?
-        .map(PushEnvelope::decode)
-        .transpose()?
-        .ok_or_else(|| RemoteError::protocol("a record's answer lost its queued mutation"))?;
-    if queued.mutation_id != envelope.mutation_id || queued.commit_seq != envelope.commit_seq {
-        return Err(RemoteError::protocol(
-            "a record's answer is not for the durable queue front",
-        ));
-    }
-    Ok(queued)
-}
-
 fn rejected(
     queued: &PushEnvelope,
     rejection: storage::Rejection,
@@ -172,9 +154,9 @@ fn rejected(
         data,
         schedules: queued.local_schedule_ids.clone(),
         targets: queued
-            .after_images
+            .local_images
             .iter()
-            .map(|image| (image.table.as_str(), image.row_id.as_str()))
+            .map(|(table, row_id)| (table.as_str(), row_id.as_str()))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .map(|(table, local_document_id)| storage::RemoteRowTarget {
@@ -260,11 +242,11 @@ impl<'a> Rows<'a> {
             .map(|insert| ((insert.table.as_str(), insert.id.as_str()), insert.ordinal))
             .collect();
         let mut written = BTreeMap::new();
-        for image in &queued.after_images {
-            if let Some(hosted) = hosted_id_of(store, &image.row_id)? {
+        for (table, row_id) in &queued.local_images {
+            if let Some(hosted) = hosted_id_of(store, row_id)? {
                 written
                     .entry(hosted)
-                    .or_insert((image.table.as_str(), image.row_id.as_str()));
+                    .or_insert((table.as_str(), row_id.as_str()));
             }
         }
         Ok(Self { inserted, written })

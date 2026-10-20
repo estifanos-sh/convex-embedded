@@ -477,7 +477,7 @@ export const BINDING_DECLARATION = {
         open: { call: "u32", sha256: "str" },
         release: { op: "u32" },
         connected: { socket: "u32", failure: "HostFailure?" },
-        frame: { socket: "u32", text: "str" },
+        frame: { socket: "u32", text: "text" },
         closed: { socket: "u32", reason: "str" },
         token: { op: "u32", token: "str?", failure: "HostFailure?" },
         uploaded: { op: "u32", reply: "UploadReply?", failure: "HostFailure?" },

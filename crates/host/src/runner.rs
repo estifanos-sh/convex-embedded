@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::Receiver;
@@ -17,7 +18,7 @@ pub(crate) enum Event {
         request: Vec<u8>,
         answer: Answer,
     },
-    Inputs(Vec<CoreInput>),
+    Inputs(Vec<CoreInput<'static>>),
     Frame {
         socket: u32,
         text: String,
@@ -64,7 +65,7 @@ pub(crate) struct Runner {
     events: Receiver<Event>,
     performer: Box<dyn Performer>,
     state: State,
-    inputs: Vec<CoreInput>,
+    inputs: Vec<CoreInput<'static>>,
     /// The readers waiting for the core to take their socket's frame, in the order they gave it.
     frames: VecDeque<(u32, Once<bool>)>,
 }
@@ -170,7 +171,10 @@ impl Runner {
                     return;
                 }
                 self.frames.push_back((socket, taken));
-                self.inputs.push(CoreInput::Frame { socket, text });
+                self.inputs.push(CoreInput::Frame {
+                    socket,
+                    text: Cow::Owned(text),
+                });
             }
             Event::Chunk {
                 op,

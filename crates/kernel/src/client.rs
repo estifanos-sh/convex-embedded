@@ -4,6 +4,7 @@
 //! the supervisor acts on (the turns' ticks, the identity read, the driver's end) is kept for it
 //! as the run's [`Report`].
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
@@ -22,6 +23,10 @@ use crate::hosted::Asked;
 use crate::outbox::Outbox;
 use crate::watches::Watches;
 
+/// A frame of the host's socket with the order it arrived in, lent from the buffer it was decoded
+/// from until the turn that does not take it on its credit keeps it.
+pub(crate) type Arrived<'a> = (u64, u32, Cow<'a, str>);
+
 /// The call id of a call no host asked: its answer settles nothing.
 pub(crate) const NOBODY: u64 = u64::MAX;
 /// The call id of the supervisor's identity read, whose answer the run's report keeps.
@@ -30,7 +35,7 @@ const IDENTITY: u64 = u64::MAX - 1;
 pub(crate) struct Client {
     driver: RemoteDriver,
     arrived: u64,
-    waiting: VecDeque<(u64, Input)>,
+    waiting: VecDeque<(u64, Input<'static>)>,
     frames: VecDeque<(u64, u32, String)>,
     state: State,
     /// The token provider the session authenticates with.
@@ -221,13 +226,8 @@ impl Client {
     }
 
     /// Queues one of the host's inputs for the driver's next run.
-    pub(crate) fn give(&mut self, input: CoreInput) {
-        let input = match input {
-            CoreInput::Frame { socket, text } => {
-                self.arrived += 1;
-                self.frames.push_back((self.arrived, socket, text));
-                return;
-            }
+    pub(crate) fn give(&mut self, input: CoreInput<'_>) {
+        let input: Input<'static> = match input {
             CoreInput::Connected { socket, failure } => Input::Connected {
                 socket,
                 result: failure.map_or(Ok(()), |failure| Err(failure.message)),
@@ -253,7 +253,8 @@ impl Client {
                 },
             },
             CoreInput::Network { online } => Input::Network(online),
-            CoreInput::Start { .. }
+            CoreInput::Frame { .. }
+            | CoreInput::Start { .. }
             | CoreInput::Stop { .. }
             | CoreInput::Flush { .. }
             | CoreInput::Fence { .. }
@@ -304,16 +305,43 @@ impl Client {
         });
     }
 
-    fn wait(&mut self, input: Input) {
+    fn wait(&mut self, input: Input<'static>) {
         self.arrived += 1;
         self.waiting.push_back((self.arrived, input));
     }
 
-    /// Feeds the driver what is waiting in arrival order, then fires its clocks come due. A frame
-    /// the driver has granted no credit for waits, and what arrived after it goes first.
-    pub(crate) fn run(&mut self, now: Time, outbox: &mut Outbox, watches: &mut Watches) {
+    /// Stamps a frame of the host's socket with its place among the inputs that wait.
+    pub(crate) fn arrive<'a>(&mut self, socket: u32, text: Cow<'a, str>) -> Arrived<'a> {
+        self.arrived += 1;
+        (self.arrived, socket, text)
+    }
+
+    /// Keeps the frames a turn did not feed the driver, copied out of the buffers they lent from.
+    pub(crate) fn hold<'a>(&mut self, frames: impl IntoIterator<Item = Arrived<'a>>) {
+        self.frames.extend(
+            frames
+                .into_iter()
+                .map(|(at, socket, text)| (at, socket, text.into_owned())),
+        );
+    }
+
+    /// Feeds the driver what is waiting in arrival order, then fires its clocks come due. The
+    /// frames this turn brought are lent from the buffer they arrived in: one the driver has
+    /// granted no credit for waits, copied out when the turn ends, and what arrived after it goes
+    /// first.
+    pub(crate) fn run(
+        &mut self,
+        now: Time,
+        outbox: &mut Outbox,
+        watches: &mut Watches,
+        brought: Vec<Arrived<'_>>,
+    ) {
+        let mut frames = VecDeque::from(brought);
+        for (at, socket, text) in std::mem::take(&mut self.frames).into_iter().rev() {
+            frames.push_front((at, socket, Cow::Owned(text)));
+        }
         loop {
-            let frame_first = match (self.frames.front(), self.waiting.front()) {
+            let frame_first = match (frames.front(), self.waiting.front()) {
                 (Some((at, socket, _)), waiting) => {
                     (!self.driver.holds(*socket) || self.driver.credit(*socket))
                         && waiting.is_none_or(|(next, _)| at < next)
@@ -321,11 +349,19 @@ impl Client {
                 (None, _) => false,
             };
             if frame_first {
-                let Some((_, socket, text)) = self.frames.pop_front() else {
+                let Some((_, socket, text)) = frames.pop_front() else {
                     break;
                 };
                 outbox.effect(&CoreEffect::Taken { socket });
-                self.input(now, Input::Frame { socket, text }, outbox, watches);
+                self.input(
+                    now,
+                    Input::Frame {
+                        socket,
+                        text: &text,
+                    },
+                    outbox,
+                    watches,
+                );
             } else if let Some((_, input)) = self.waiting.pop_front() {
                 self.input(now, input, outbox, watches);
             } else {
@@ -333,10 +369,10 @@ impl Client {
             }
         }
         // What is left is a frame of the socket the driver holds, waiting for its credit.
-        let held = self
-            .frames
+        let held = frames
             .front()
             .is_some_and(|(_, socket, _)| self.driver.holds(*socket));
+        self.hold(frames);
         self.driver.queued(now, held);
         if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.driver.due(now))) {
             self.driver
@@ -349,7 +385,7 @@ impl Client {
 
     /// Feeds one input to the driver and releases what it answers. A driver that panics ends: its
     /// calls answer the panic, and nothing it held is used again.
-    fn input(&mut self, now: Time, input: Input, outbox: &mut Outbox, watches: &mut Watches) {
+    fn input(&mut self, now: Time, input: Input<'_>, outbox: &mut Outbox, watches: &mut Watches) {
         // An ended driver's earlier queued calls must settle before stop lets the core drop it.
         let input = match input {
             Input::Call {

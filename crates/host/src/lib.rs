@@ -146,7 +146,7 @@ impl Host {
 
     /// Queues `inputs` for the core's next turn: the completions of the effects the platform
     /// performed, the events it observed and its application's calls.
-    pub fn give(self, inputs: Vec<CoreInput>) -> Result<(), Failure> {
+    pub fn give(self, inputs: Vec<CoreInput<'static>>) -> Result<(), Failure> {
         self.send(Event::Inputs(inputs))
     }
 
@@ -156,7 +156,7 @@ impl Host {
         let mut reader = binding::Reader::new(bytes);
         let mut inputs = Vec::new();
         while !reader.rest().is_empty() {
-            inputs.push(CoreInput::decode(&mut reader)?);
+            inputs.push(CoreInput::decode(&mut reader)?.owned());
         }
         self.give(inputs)
     }

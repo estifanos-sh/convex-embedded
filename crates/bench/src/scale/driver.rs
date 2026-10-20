@@ -10,6 +10,8 @@
 //! - `feeds`: `n` followed fields that each wait for a snapshot while the push of a record of the
 //!   replica in them is unanswered: a frame that answers nothing costs the allocations it did with
 //!   one, whatever the fields waiting hold (Principle 3: a wait ends on its event).
+//! - `frame`: one inbound frame of `n` bytes, from the buffer it arrived in to the driver's answer:
+//!   the bytes allocated stay those of a frame of one byte, the frame being lent and never copied.
 //! - `drain-fields`: the turn that settles one push while `n` other fields are held for records no
 //!   push carries: it releases the fields the push resolved, whatever else is held.
 //! - `pins`: the turn that connects and pins one field while `n` records of another, which no
@@ -108,7 +110,7 @@ fn sessions(dir: &Path, n: usize) -> Result<(usize, i64, u64, usize), String> {
                 value::Time::ZERO,
                 Input::Frame {
                     socket: 0,
-                    text: "{\"type\":\"Ping\"}".to_owned(),
+                    text: "{\"type\":\"Ping\"}",
                 },
             );
             driver.input(
@@ -303,12 +305,31 @@ fn feeds(dir: &Path, n: usize) -> Result<u64, String> {
     let (mut driver, socket) = linked(store, entropy)?;
     let ping = || Input::Frame {
         socket,
-        text: "{\"type\":\"Ping\"}".to_owned(),
+        text: "{\"type\":\"Ping\"}",
     };
     driver.input(value::Time::ZERO, ping());
     driver.effects();
     let (usage, ()) = HEAP.measure(|| driver.input(value::Time::ZERO, ping()));
     Ok(usage.blocks)
+}
+
+/// The bytes allocated taking one inbound frame of `n` bytes from the buffer it arrived in to the
+/// driver's answer: the host's decode of the frame and the driver's turn over it.
+fn framed(dir: &Path, n: usize) -> Result<u64, String> {
+    let (store, entropy) = crowded(dir, &format!("frame-{n}"), 0, false)?;
+    let (mut driver, socket) = linked(store, entropy)?;
+    let mut text = "{\"type\":\"Ping\"}".to_owned();
+    text.extend(std::iter::repeat_n(' ', n));
+    let mut writer = value::Writer::new();
+    writer.str(&text);
+    let buffer = writer.finish();
+    let (usage, ()) = HEAP.measure(|| {
+        let mut reader = value::Reader::new(&buffer);
+        if let Ok(text) = reader.text() {
+            driver.input(value::Time::ZERO, Input::Frame { socket, text });
+        }
+    });
+    Ok(usage.allocated)
 }
 
 /// The allocations of the turn that connects and carries one field's pin while `n` records of
@@ -407,7 +428,7 @@ fn settled(dir: &Path, n: usize) -> Result<u64, String> {
         value::Time::ZERO,
         Input::Frame {
             socket,
-            text: response(request, "", pins),
+            text: &response(request, "", pins),
         },
     );
     let (request, pins) = requested(&driver.effects()).ok_or("the driver did not send it again")?;
@@ -419,7 +440,7 @@ fn settled(dir: &Path, n: usize) -> Result<u64, String> {
             value::Time::ZERO,
             Input::Frame {
                 socket,
-                text: response(request, NONE, 0),
+                text: &response(request, NONE, 0),
             },
         );
     });
@@ -495,8 +516,15 @@ fn answered(dir: &Path, n: usize) -> Result<u64, String> {
         r#"{{"outcome":"none","readyThrough":0,"rows":[{rows}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
     );
     let text = response(request, &answer, pins);
-    let (usage, ()) =
-        HEAP.measure(|| driver.input(value::Time::ZERO, Input::Frame { socket, text }));
+    let (usage, ()) = HEAP.measure(|| {
+        driver.input(
+            value::Time::ZERO,
+            Input::Frame {
+                socket,
+                text: &text,
+            },
+        );
+    });
     let accepted = driver
         .effects()
         .iter()
@@ -626,6 +654,16 @@ fn followed(dir: &Path, n: usize) -> Result<bool, String> {
         as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
         "<= 40 a row",
         small <= 40 * 10 * n as u64 && large <= 40 * 100 * n as u64,
+    );
+    let (small, large) = (framed(dir, 1_000)?, framed(dir, 10_000)?);
+    held &= report(
+        "frame: an inbound frame",
+        "allocated bytes",
+        1_000,
+        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
+        "<= 2x",
+        large <= 2 * small.max(1),
     );
     let (small, large) = (pins(dir, 10 * n)?, pins(dir, 100 * n)?);
     held &= report(

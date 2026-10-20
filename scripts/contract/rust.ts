@@ -24,6 +24,7 @@ const TYPES: Record<string, string> = {
   bigint: "i64",
   f64: "f64",
   str: "String",
+  text: "Cow<'a, str>",
   value: "Value",
   encoded: "Encoded",
   bytes: "Vec<u8>",
@@ -37,6 +38,7 @@ const WRITE: Record<string, string> = {
   bigint: "out.i64(*{0})",
   f64: "out.f64(*{0})",
   str: "out.str({0})",
+  text: "out.str({0})",
   value: "Value::write({0}, out)",
   encoded: "Encoded::write({0}, out)",
   bytes: "out.bytes({0})",
@@ -50,6 +52,7 @@ const READ: Record<string, string> = {
   bigint: "input.i64()",
   f64: "input.f64()",
   str: "input.str()",
+  text: "input.text().map(Cow::Borrowed)",
   value: "Value::read(input)",
   encoded: "Encoded::read(input)",
   bytes: "input.bytes()",
@@ -63,6 +66,7 @@ const SKIP: Record<string, string> = {
   bigint: "input.i64()?;",
   f64: "input.f64()?;",
   str: "input.slice()?;",
+  text: "input.slice()?;",
   value: "Value::skip(input)?;",
   encoded: "Value::skip(input)?;",
   bytes: "input.slice()?;",
@@ -85,11 +89,43 @@ export class Rust {
   readonly binding: Binding;
   readonly header: string;
   readonly #recursive: Set<string>;
+  readonly #lent: Set<string>;
 
   constructor(binding: Binding, header: string) {
     this.binding = binding;
     this.header = header;
     this.#recursive = binding.recursive;
+    this.#lent = Rust.lending(binding);
+  }
+
+  /**
+   * The shapes that hold a `text`, which the decoder lends from the input buffer: each carries the
+   * lifetime of that buffer, and one that names such a shape carries it too.
+   */
+  static lending(binding: Binding): Set<string> {
+    const lent = new Set<string>();
+    const fieldsOf = (shape: Shape): Fields => [
+      ...shape.fields,
+      ...shape.variants.flatMap(([, fields]) => fields),
+    ];
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const shape of binding.shapes) {
+        const holds = fieldsOf(shape).some(
+          ([, e]) => e.scalars.has("text") || [...e.names].some((name) => lent.has(name)),
+        );
+        if (holds && !lent.has(shape.name)) {
+          lent.add(shape.name);
+          grew = true;
+        }
+      }
+    }
+    return lent;
+  }
+
+  /** A declared name with the lifetime of the buffer it lends from, when it lends. */
+  lifetime(name: string): string {
+    return this.#lent.has(name) ? "<'a>" : "";
   }
 
   /** An argument's local name, clear of the names the generated bodies bind. */
@@ -108,7 +144,7 @@ export class Rust {
       case "scalar":
         return TYPES[expression.name];
       case "named":
-        return expression.name;
+        return `${expression.name}${this.lifetime(expression.name)}`;
       case "list":
         return `Vec<${this.type(expression.wrapped)}>`;
       case "map":
@@ -257,9 +293,9 @@ export class Rust {
         ? '#[expect(clippy::struct_excessive_bools, reason = "a declared record\'s flags")]\n'
         : "";
     return (
-      `#[derive(Clone, Debug, PartialEq)]\n${waiver}pub struct ${shape.name} {\n` +
+      `#[derive(Clone, Debug, PartialEq)]\n${waiver}pub struct ${shape.name}${this.lifetime(shape.name)} {\n` +
       `${this.members(shape.fields)}}\n\n` +
-      `impl ${shape.name} {\n` +
+      `impl${this.lifetime(shape.name)} ${shape.name}${this.lifetime(shape.name)} {\n` +
       Rust.codec(
         `    pub fn encode(&self, out: &mut Writer) {\n${encodes}    }\n`,
         this.decoder(shape, `Self${this.literal(shape.fields, this.render(shape))}`),
@@ -276,11 +312,12 @@ export class Rust {
    * `value::Limits::VALUE_NESTING`, as `Value::nested` does.
    */
   decoder(shape: Shape, body: string): string {
-    const signature = `    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {\n`;
+    const reader = this.#lent.has(shape.name) ? "Reader<'a>" : "Reader<'_>";
+    const signature = `    pub fn decode(input: &mut ${reader}) -> Result<Self, Refusal> {\n`;
     if (!this.#recursive.has(shape.name)) return `${signature}        Ok(${body})\n    }\n`;
     return (
       `${signature}        Self::nested(input, 0)\n    }\n\n` +
-      `    fn nested(input: &mut Reader<'_>, depth: usize) -> Result<Self, Refusal> {\n` +
+      `    fn nested(input: &mut ${reader}, depth: usize) -> Result<Self, Refusal> {\n` +
       `        Ok(${body})\n    }\n`
     );
   }
@@ -294,6 +331,40 @@ export class Rust {
           `            ${index === last ? "_" : index} => Self::${variant}${body},\n`,
       )
       .join("");
+  }
+
+  /**
+   * The copy of a union that owns what it lends, for a host that keeps an input past the buffer it
+   * decoded from.
+   */
+  owned(shape: Shape): string {
+    if (!this.#lent.has(shape.name)) return "";
+    const arms = shape.variants
+      .map(([name, fields]) => {
+        const rebuilt = fields.map(([f, e]) => {
+          const field = this.field(f);
+          if (e.kind === "scalar" && e.name === "text") {
+            return `${field}: Cow::Owned(${field}.into_owned())`;
+          }
+          if (e.scalars.has("text") || [...e.names].some((n) => this.#lent.has(n))) {
+            throw new Error(
+              `${shape.name}.${f} lends through a wrapper the owned copy cannot read`,
+            );
+          }
+          return field;
+        });
+        const variant = pascal(name);
+        return (
+          `            Self::${variant}${this.bind(fields)} => ` +
+          `${shape.name}::${variant}${fields.length > 0 ? ` { ${rebuilt.join(", ")} }` : ""},\n`
+        );
+      })
+      .join("");
+    return (
+      "\n    /// This input with what it lends copied out of the buffer it was decoded from.\n" +
+      "    #[must_use]\n" +
+      `    pub fn owned(self) -> ${shape.name}<'static> {\n        match self {\n${arms}        }\n    }\n`
+    );
   }
 
   union(shape: Shape, writes: boolean, reads: boolean): string {
@@ -316,8 +387,8 @@ export class Rust {
       variants.map(([name, fields]) => [name, this.literal(fields, render)]),
     );
     return (
-      `#[derive(Clone, Debug, PartialEq)]\npub enum ${shape.name} {\n${declared}}\n\n` +
-      `impl ${shape.name} {\n` +
+      `#[derive(Clone, Debug, PartialEq)]\npub enum ${shape.name}${this.lifetime(shape.name)} {\n${declared}}\n\n` +
+      `impl${this.lifetime(shape.name)} ${shape.name}${this.lifetime(shape.name)} {\n` +
       Rust.codec(
         `    pub fn encode(&self, out: &mut Writer) {\n        match self {\n${encodes}` +
           "        }\n    }\n",
@@ -325,6 +396,7 @@ export class Rust {
         writes,
         reads,
       ) +
+      this.owned(shape) +
       "}\n"
     );
   }
@@ -385,6 +457,7 @@ export class Rust {
     return (
       this.header +
       '#![allow(clippy::too_many_lines, reason = "one arm per declared variant")]\n\n' +
+      (this.#lent.size > 0 ? "use std::borrow::Cow;\n\n" : "") +
       `use value::{${names}};\n\n${shapes}`
     );
   }
@@ -730,6 +803,7 @@ export class Rust {
       .join("\n");
     return (
       this.header +
+      (shapes.includes("Cow<") ? "use std::borrow::Cow;\n" : "") +
       (shapes.includes("BTreeMap<") ? "use std::collections::BTreeMap;\n\n" : "") +
       "use crate::FRAME;\n" +
       "use crate::{Encoded, Message, Mode, Parts, Reader, Refusal, Reply, Value, Writer};\n\n" +

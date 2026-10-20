@@ -27,6 +27,7 @@ mod served;
 mod setup;
 mod watches;
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::{cell::Cell, marker::PhantomData};
@@ -43,7 +44,7 @@ pub use value::Time;
 pub use crate::handlers::{place, Placed};
 
 use crate::calls::{Calls, Standing};
-use crate::client::Client;
+use crate::client::{Arrived, Client};
 use crate::files::Urls;
 use crate::handlers::Handlers;
 use crate::hosted::Hosted;
@@ -74,7 +75,7 @@ pub struct Core {
     client: ClientState,
     /// The answers to POSTs an ended client left in flight, taken while no client runs, waiting
     /// for the store's gate as a client's store work does.
-    posted: VecDeque<CoreInput>,
+    posted: VecDeque<CoreInput<'static>>,
     outbox: Outbox,
     calls: Calls,
     hosted: Hosted,
@@ -356,10 +357,14 @@ impl Core {
     }
 
     /// `exchange` for inputs the host already holds decoded.
-    pub fn run(&mut self, now: Time, decoded: Vec<CoreInput>) -> Vec<u8> {
+    pub fn run(&mut self, now: Time, decoded: Vec<CoreInput<'_>>) -> Vec<u8> {
         self.store.clock().write(now);
+        let mut frames = Vec::new();
         for input in decoded {
-            self.take(now, input);
+            match input {
+                CoreInput::Frame { socket, text } => self.frame(socket, text, &mut frames),
+                input => self.take(now, input),
+            }
         }
         if let Err(error) = self.admit() {
             self.failure.get_or_insert_with(|| error.into());
@@ -368,6 +373,7 @@ impl Core {
         self.run_watches(now);
         self.wake_actions(now);
         let step = if self.store.gate().held() || self.phase == Phase::Closed {
+            self.keep(frames);
             IDLE
         } else {
             self.supervise(now);
@@ -378,11 +384,12 @@ impl Core {
                     {
                         self.failure.get_or_insert_with(|| error.into());
                     }
+                    self.keep(frames);
                 }
                 ClientState::Active(client) => {
                     let lens = dispatch::lens(self.handlers.as_ref(), &self.calls);
                     self.watches.write(&lens, client);
-                    client.run(now, &mut self.outbox, &mut self.watches);
+                    client.run(now, &mut self.outbox, &mut self.watches, frames);
                     self.watches.took(&lens);
                     self.watches.report(&mut self.outbox);
                     let session = client.provider();
@@ -658,17 +665,13 @@ impl Core {
 
     /// Hands the client an input that answers one of its own effects, or keeps what a client that
     /// ended left behind: a POST's answer is kept for its receipt, the rest is stale.
-    fn give(&mut self, input: CoreInput) {
+    fn give(&mut self, input: CoreInput<'_>) {
         match input {
             input @ CoreInput::Uploaded { .. } if matches!(self.client, ClientState::Idle(_)) => {
-                self.posted.push_back(input);
+                self.posted.push_back(input.owned());
             }
             CoreInput::Network { online } if matches!(self.client, ClientState::Idle(_)) => {
                 operations(&mut self.client).network(online);
-            }
-            CoreInput::Frame { socket, .. } if matches!(self.client, ClientState::Idle(_)) => {
-                self.outbox.effect(&binding::CoreEffect::Taken { socket });
-                operations(&mut self.client).discard();
             }
             CoreInput::Connected { .. }
             | CoreInput::Closed { .. }
@@ -684,6 +687,29 @@ impl Core {
                 if let ClientState::Active(client) = &mut self.client {
                     client.give(input);
                 }
+            }
+        }
+    }
+
+    /// A frame of the host's socket: a client takes it on its credit in this turn or keeps it, and
+    /// none releases the reader at once.
+    fn frame<'a>(&mut self, socket: u32, text: Cow<'a, str>, frames: &mut Vec<Arrived<'a>>) {
+        match &mut self.client {
+            ClientState::Active(client) => frames.push(client.arrive(socket, text)),
+            ClientState::Idle(operations) => {
+                self.outbox.effect(&binding::CoreEffect::Taken { socket });
+                operations.discard();
+            }
+        }
+    }
+
+    /// The frames of a turn the client did not run: it keeps them for its next.
+    fn keep(&mut self, frames: Vec<Arrived<'_>>) {
+        if let ClientState::Active(client) = &mut self.client {
+            client.hold(frames);
+        } else {
+            for (_, socket, _) in frames {
+                self.outbox.effect(&binding::CoreEffect::Taken { socket });
             }
         }
     }
@@ -857,7 +883,7 @@ impl Core {
         store: &EmbeddedStore,
         now: Time,
         operations: &mut Operations,
-        posted: &mut VecDeque<CoreInput>,
+        posted: &mut VecDeque<CoreInput<'static>>,
     ) -> Result<(), remote::RemoteError> {
         while let Some(input) = posted.pop_front() {
             if let CoreInput::Uploaded { op, reply, failure } = &input {
