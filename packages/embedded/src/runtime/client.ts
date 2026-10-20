@@ -692,31 +692,37 @@ export class EmbeddedClient implements QuerySource {
     this.ensureNotClosed();
     if (!this.opened) this.start().catch(() => undefined);
     this.watches.add(watch);
-    return this.current().then(async ({ runner }) => {
-      await this.installing;
-      const target = reference(query, runner.local.configured);
-      const name = functionName(target);
-      const route = await this.route(runner, name, args, "query");
-      const stop =
-        route.execution === "hosted"
-          ? this.requireHostedClient().onUpdate(
-              Reference.make<FunctionReference<"query">>(name),
-              route.args,
-              (value) => publish(value, undefined),
-              (error) => publish(undefined, error),
-            )
-          : runner.watch(
-              target,
-              args,
-              (value) => publish(value, undefined),
-              (error) => publish(undefined, error),
-              this.madeAs,
-            );
-      return () => {
+    return this.current().then(
+      async ({ runner }) => {
+        await this.installing;
+        const target = reference(query, runner.local.configured);
+        const name = functionName(target);
+        const route = await this.route(runner, name, args, "query");
+        const stop =
+          route.execution === "hosted"
+            ? this.requireHostedClient().onUpdate(
+                Reference.make<FunctionReference<"query">>(name),
+                route.args,
+                (value) => publish(value, undefined),
+                (error) => publish(undefined, error),
+              )
+            : runner.watch(
+                target,
+                args,
+                (value) => publish(value, undefined),
+                (error) => publish(undefined, error),
+                this.madeAs,
+              );
+        return () => {
+          this.watches.delete(watch);
+          stop();
+        };
+      },
+      (error: unknown) => {
         this.watches.delete(watch);
-        stop();
-      };
-    });
+        throw error;
+      },
+    );
   }
 
   /**

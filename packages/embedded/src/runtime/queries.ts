@@ -246,7 +246,7 @@ export class QueryWatch {
   }
 
   onUpdate(callback: () => void): () => void {
-    this.subscription ??= this.open();
+    if (!this.detached) this.subscription ??= this.open();
     this.callbacks.add(callback);
     let active = true;
     return () => {
