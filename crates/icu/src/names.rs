@@ -209,9 +209,12 @@ impl Names {
 }
 
 /// A name ICU wrote, or one of its own data, or the code itself, or none.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one lives on the stack for a call; boxing the written name would allocate it"
+#[cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::large_enum_variant,
+        reason = "one lives on the stack for a call; boxing the written name would allocate it"
+    )
 )]
 enum Name {
     Written(Units),

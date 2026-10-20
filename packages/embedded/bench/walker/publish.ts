@@ -9,6 +9,9 @@
 import { makeFunctionReference } from "convex/server";
 
 import { Core } from "../../src/runtime/core";
+import { Functions } from "../../src/runtime/described";
+import { EmbeddedInvariantError } from "../../src/lib/error";
+import type { StoreBinding } from "../../src/storage/binding";
 import { Answers } from "../../src/runtime/answers";
 import { Patch } from "../../src/runtime/patch";
 import { Watch } from "../../src/runtime/watch";
@@ -24,11 +27,54 @@ interface Counts {
   reads: number;
 }
 
+const unused = (): never => {
+  throw new EmbeddedInvariantError("the publish gate's store serves only watches and files");
+};
+
 export class PublishCost {
   static async run(rows: number): Promise<Counts> {
     const counts: Counts = { decodes: 0, compares: 0, names: 0, reads: 0 };
     let handler: WatchHandler | undefined;
-    const store = {
+    const store: StoreBinding = {
+      clear: unused,
+      flush: unused,
+      close: unused,
+      get identity(): never {
+        return unused();
+      },
+      get mutation(): never {
+        return unused();
+      },
+      get doc(): never {
+        return unused();
+      },
+      get field(): never {
+        return unused();
+      },
+      get id(): never {
+        return unused();
+      },
+      get upload(): never {
+        return unused();
+      },
+      get transfer(): never {
+        return unused();
+      },
+      get schedule(): never {
+        return unused();
+      },
+      get remote(): never {
+        return unused();
+      },
+      get calls(): never {
+        return unused();
+      },
+      get functions(): never {
+        return unused();
+      },
+      get leader(): never {
+        return unused();
+      },
       watch: {
         open: (opened: WatchHandler) => {
           handler = opened;
@@ -39,6 +85,10 @@ export class PublishCost {
         commit: () => Promise.resolve(0),
       },
       file: {
+        stage: unused,
+        write: unused,
+        open: unused,
+        release: unused,
         read: (id: string) => {
           counts.reads += 1;
           return Promise.resolve(PublishCost.file(id));
@@ -49,13 +99,15 @@ export class PublishCost {
         },
       },
       blob: {
+        write: unused,
+        read: unused,
         url: {
           write: (file: FileMetadata) => Promise.resolve(`blob:${file.storageId}`),
           delete: () => undefined,
         },
       },
     };
-    const core = new Core(store as never, { tables: [] } as never, { functions: {} as never });
+    const core = new Core(store, { hash: "", tables: [] }, { functions: new Functions([]) });
     const watch = new Watch(core, new Answers(core), (): CallRequest => ({
       kind: "query",
       name: "q",
@@ -71,8 +123,8 @@ export class PublishCost {
       await handler?.publish(1, answer);
     };
     await publish(PublishCost.answer(rows, 0));
-    const value = Reader.prototype.value;
-    const edits = Patch.edits;
+    const value: Reader["value"] = Reflect.get(Reader.prototype, "value");
+    const edits = Patch.edits.bind(Patch);
     const from = String.fromCharCode;
     Reader.prototype.value = function (this: Reader) {
       counts.decodes += 1;
