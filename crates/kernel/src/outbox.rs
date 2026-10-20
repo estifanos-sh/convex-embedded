@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, VecDeque};
 use binding::{CoreAnswer, CoreEffect, Writer};
 
 #[derive(Default)]
-pub(crate) struct Outbox {
+pub struct Outbox {
     released: Writer,
     /// Each watch that owes an answer, with the commit sequence of the first change it owes one
     /// for.
@@ -22,7 +22,7 @@ pub(crate) struct Outbox {
 
 impl Outbox {
     /// Answers the host's call `call`.
-    pub(crate) fn settle(&mut self, call: u32, answer: CoreAnswer) {
+    pub fn settle(&mut self, call: u32, answer: CoreAnswer) {
         CoreEffect::Settle { call, answer }.encode(&mut self.released);
     }
 
@@ -36,7 +36,7 @@ impl Outbox {
         }
     }
 
-    pub(crate) fn effect(&mut self, effect: &CoreEffect) {
+    pub fn effect(&mut self, effect: &CoreEffect) {
         effect.encode(&mut self.released);
     }
 
@@ -95,7 +95,8 @@ impl Outbox {
     }
 
     /// Everything released since the last exchange, encoded in order.
-    pub(crate) fn release(&mut self) -> Vec<u8> {
+    #[must_use]
+    pub fn release(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.released).finish()
     }
 }

@@ -49,7 +49,7 @@ use crate::files::Urls;
 use crate::handlers::Handlers;
 use crate::hosted::Hosted;
 use crate::identity::{Identity, Stage};
-use crate::outbox::Outbox;
+pub use crate::outbox::Outbox;
 use crate::reads::{Reads, Tally};
 use crate::replication::Replication;
 use crate::schedule::Schedule;

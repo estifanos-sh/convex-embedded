@@ -62,12 +62,13 @@ impl Turn {
         start: usize,
         len: usize,
     ) -> Result<(), binding::Refusal> {
+        let at = input.clone();
         let effect = match CoreEffect::peek(input)? {
             Peek::Performed(effect) => effect,
-            Peek::Settle { call: 0 } => CoreEffect::Settle {
-                call: 0,
-                answer: CoreAnswer::decode(input)?,
-            },
+            Peek::Settle { call: 0 } => {
+                *input = at;
+                CoreEffect::decode(input)?
+            }
             Peek::Settle { .. } => {
                 CoreAnswer::skip(input)?;
                 self.passed = true;

@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use binding::{CoreAnswer, CoreEffect, Reply};
 use host::Turn;
+use kernel::Outbox;
 use value::{Value, Writer};
 
 use crate::HEAP;
@@ -14,32 +15,32 @@ use crate::HEAP;
 const PERFORMED: u32 = 4;
 
 fn turn(effects: u32, rows: usize) -> Vec<u8> {
-    let rejected = |call: u32| CoreEffect::Settle {
-        call: call + 1,
-        answer: CoreAnswer::Rejected {
-            mutation_id: format!("{call:032x}"),
-            error: Some("a refusal".to_owned()),
-            data: Some(Value::Array(
-                (0..rows)
-                    .map(|row| Value::String(row.to_string()))
-                    .collect(),
-            )),
-        },
-    };
+    let mut outbox = Outbox::default();
+    for call in 0..effects {
+        outbox.settle(
+            call + 1,
+            CoreAnswer::Rejected {
+                mutation_id: format!("{call:032x}"),
+                error: Some("a refusal".to_owned()),
+                data: Some(Value::Array(
+                    (0..rows)
+                        .map(|row| Value::String(row.to_string()))
+                        .collect(),
+                )),
+            },
+        );
+    }
+    for socket in 0..PERFORMED {
+        outbox.effect(&CoreEffect::Send {
+            socket,
+            message: "ping".to_owned(),
+        });
+    }
     let mut out = Writer::new();
     out.byte(0);
     out.bool(false);
     out.bool(false);
-    for call in 0..effects {
-        rejected(call).encode(&mut out);
-    }
-    for socket in 0..PERFORMED {
-        CoreEffect::Send {
-            socket,
-            message: "ping".to_owned(),
-        }
-        .encode(&mut out);
-    }
+    out.raw(&outbox.release());
     out.finish()
 }
 
