@@ -372,6 +372,14 @@ impl Operations {
         self.mutations.insert(request, waiter);
     }
 
+    /// The push batches sent and not yet answered.
+    pub(crate) fn pushes(&self) -> usize {
+        self.mutations
+            .values()
+            .filter(|waiter| matches!(waiter, Waiter::Push))
+            .count()
+    }
+
     /// What the answer to mutation `request` continues, once: `None` counts it stale.
     pub(crate) fn answered(&mut self, request: SessionRequestSeqNumber) -> Option<Waiter> {
         let waiter = self.mutations.remove(&request);

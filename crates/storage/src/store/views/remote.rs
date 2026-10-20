@@ -1,7 +1,7 @@
 use super::{scoped, subviews};
 use crate::store::remote::ResultDisclosure;
 use crate::store::{
-    AuthoritativeApplyResult, EmbeddedStore, Ident, RemoteHeldPage, RemotePageAttempt,
+    AuthoritativeApplyResult, EmbeddedStore, Ident, Queued, RemoteHeldPage, RemotePageAttempt,
     RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
     RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
     RowHead, StorageError, Txn, REMOTE_PUSH_ENVELOPE_PREFIX,
@@ -295,6 +295,19 @@ impl Replay<'_> {
 }
 
 impl Pending<'_> {
+    /// The pushes queued and not yet settled, which Convex's connection state counts in flight.
+    pub fn queued(&self) -> Result<Queued, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver.keys(&mut |keys| {
+                Ok(Queued {
+                    count: keys.remote_pending(&identity)?,
+                    since: keys.remote_oldest(&identity)?,
+                })
+            })
+        })
+    }
+
     pub fn read(&self) -> Result<RemotePending, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();

@@ -25,7 +25,7 @@ const PAUSE_MS = 150;
 type Editor = BlockNoteEditor;
 
 /** What the body reads and writes through: the embedded client of any platform. */
-export type BodyClient = Pick<ConvexEmbeddedClient, "watch" | "mutation">;
+export type BodyClient = Pick<ConvexEmbeddedClient, "watchQuery" | "mutation">;
 
 /**
  * A document's body bound to one editor: its blocks are rows read a page at a time and ordered
@@ -81,7 +81,7 @@ export class Body {
   };
 
   open(): void {
-    const outline = this.client.watch(api.documents.outline, { id: this.documentId });
+    const outline = this.client.watchQuery(api.documents.outline, { id: this.documentId });
     const readOutline = () => {
       try {
         const order = outline.localQueryResult();
@@ -97,7 +97,7 @@ export class Body {
     readOutline();
     const pages = new Pages<BlockRow>(
       (paginationOpts) =>
-        this.client.watch(api.documents.blocks, { id: this.documentId, paginationOpts }),
+        this.client.watchQuery(api.documents.blocks, { id: this.documentId, paginationOpts }),
       PAGE,
       (row) => row._id,
     );

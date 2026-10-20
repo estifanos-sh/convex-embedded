@@ -1,5 +1,6 @@
 import "./style.css";
 
+import { ConvexProvider } from "convex/react";
 import { createRoot } from "react-dom/client";
 
 import { App } from "./app";
@@ -12,7 +13,9 @@ if (!app) throw new Error("Missing #app mount point.");
 
 createRoot(app).render(
   <DemoErrorBoundary>
-    <App />
+    <ConvexProvider client={client}>
+      <App />
+    </ConvexProvider>
   </DemoErrorBoundary>,
 );
 

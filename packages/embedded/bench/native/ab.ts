@@ -69,7 +69,7 @@ export class DeviceAb {
             args: Record<string, unknown>,
             onUpdate: (value: unknown) => void = () => undefined,
           ) => {
-            const watch = client.watch(makeFunctionReference<"query">(name), args);
+            const watch = client.watchQuery(makeFunctionReference<"query">(name), args);
             return watch.onUpdate(() => onUpdate(watch.localQueryResult()));
           },
         },

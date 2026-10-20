@@ -1,15 +1,15 @@
 import type { PaginationOptions, PaginationResult } from "convex/server";
 
-/** What a paginated query's watch answers, as the embedded client's `watch` returns it. */
-export interface PageWatch<Item> {
+/** What a paginated query's watch answers, as the client's `watchQuery` returns it. */
+interface PageWatch<Item> {
   onUpdate(callback: () => void): () => void;
   localQueryResult(): PaginationResult<Item> | undefined;
 }
 
 /** Where the list stands, named as Convex's `usePaginatedQuery` names it. */
-export type PagesStatus = "LoadingFirstPage" | "CanLoadMore" | "LoadingMore" | "Exhausted";
+type PagesStatus = "LoadingFirstPage" | "CanLoadMore" | "LoadingMore" | "Exhausted";
 
-export interface PagesSnapshot<Item> {
+interface PagesSnapshot<Item> {
   readonly results: readonly Item[];
   readonly status: PagesStatus;
   readonly error: unknown;
@@ -43,8 +43,8 @@ class Page<Item> {
 }
 
 /**
- * A paginated query read as a growing list of pages, the way Convex's `usePaginatedQuery` reads
- * one: the first page from the start, and each later page from the cursor the page before it
+ * A paginated query read outside React as a growing list of pages, the way Convex's
+ * `usePaginatedQuery` reads one: the first page from the start, and each later page from the cursor the page before it
  * continued at. Each page's watch keeps the end its first answer fixed, so a row written into a
  * page grows that page and no row falls between two of them.
  */

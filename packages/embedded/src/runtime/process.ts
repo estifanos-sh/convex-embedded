@@ -54,7 +54,7 @@ export class ProcessClient extends EmbeddedClient {
   protected override async launch(): Promise<ClientState> {
     const { source } = this;
     const { schema } = source;
-    const moduleGraphHash = this.options.moduleGraphHash ?? "direct-runtime";
+    const moduleGraphHash = this.settings.moduleGraphHash ?? "direct-runtime";
     const [placed, opened] = await Promise.allSettled([source.place(), source.open()]);
     if (opened.status === "rejected") throw opened.reason;
     const store = opened.value;

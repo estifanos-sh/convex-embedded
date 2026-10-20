@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 
+import { handle } from "../../../runtime/handle";
 import type { Span } from "../../../runtime/trace";
 import type { PanelClient } from "../../panel";
 import {
@@ -49,7 +50,7 @@ export class ReplicationTab implements Tab {
   private readonly retained = el("div", {});
 
   constructor(
-    private readonly client: Pick<PanelClient, "connection">,
+    private readonly client: Pick<PanelClient, typeof handle>,
     private readonly spans: Spans,
   ) {}
 
@@ -66,7 +67,7 @@ export class ReplicationTab implements Tab {
     );
     this.stops = [
       this.spans.signal.subscribe(() => this.render()),
-      this.client.connection.subscribe(() => this.render()),
+      this.client[handle].connection.subscribe(() => this.render()),
     ];
   }
 
@@ -95,7 +96,7 @@ export class ReplicationTab implements Tab {
     }
     const selected = events.find((span) => span.id === this.selected);
     const ticks = all.filter(tick);
-    const { status } = this.client.connection.get().replication;
+    const { status } = this.client[handle].connection.get().replication;
     this.toolbar.replaceChildren(
       segmented(
         FILTERS,

@@ -261,9 +261,11 @@ session.open();
 export const clientReady = client.open();
 ```
 
-A watch answers a query and every change to it, and a mutation commits on the device at once.
-The demo's document details watch a document's likes and tags and write them (`api` comes from
-`convex/_generated/api`, and `useEmbeddedWatch` reads a watch into React):
+The client is a drop-in for Convex's `ConvexReactClient`: the demo hands it to `ConvexProvider`
+(`web/src/main.tsx`), and Convex's own hooks read and write through it. A query answers and every
+change to it re-renders, and a mutation commits on the device at once. The demo's document
+details read a document's likes and tags and write them (`api` comes from
+`convex/_generated/api`):
 
 <!-- sample: demos/notes/web/src/document-meta.tsx -->
 
@@ -279,37 +281,40 @@ export function DocumentMeta(props: {
   reportError: (error: unknown) => void;
 }): ReactElement {
   const { documentId, reportError } = props;
-  const metaWatch = useMemo(() => client.watch(api.meta.get, { id: documentId }), [documentId]);
-  const reviewWatch = useMemo(() => client.watch(api.review.get, { id: documentId }), [documentId]);
-  const meta = useEmbeddedWatch(metaWatch);
-  const review = useEmbeddedWatch(reviewWatch);
+  const held = useQuery(api.meta.get, { id: documentId }) ?? null;
+  const current = useQuery(api.review.get, { id: documentId }) ?? null;
+  const updateLikes = useMutation(api.meta.updateLikes);
+  const updateTags = useMutation(api.meta.updateTags);
+  const updateReview = useMutation(api.review.update);
   const [tagDraft, setTagDraft] = useState("");
-  const held = meta.query === "ready" ? meta.value : null;
   const likes = held?.likes ?? null;
   const tags = held?.tags ?? [];
-  const current = review.query === "ready" ? review.value : null;
 
   const run = (write: Promise<unknown>): void => void write.catch(reportError);
   const addTag = (): void => {
     const tag = tagDraft.trim();
     if (tag === "") return;
     setTagDraft("");
-    run(client.mutation(api.meta.updateTags, { id: documentId, tag, present: true }));
+    run(updateTags({ id: documentId, tag, present: true }));
   };
 ```
 
-The page follows the connection's state:
+The page follows the connection's state with `useConvexConnectionState()`; a write the device
+committed counts in `inflightMutations` until the deployment settles it:
 
 <!-- sample: demos/notes/web/src/app.tsx -->
 
-```ts
-function subscribeToConnectionState(listener: () => void): () => void {
-  return client.connection.subscribe(listener);
-}
-
-function readConnectionState(): EmbeddedConnectionState {
-  return client.connection.get();
-}
+```tsx
+function RemoteStatus(props: {
+  body: EditorStatus | null;
+  connection: ConnectionState;
+}): ReactElement {
+  const { body, connection } = props;
+  const link: Link = connection.isWebSocketConnected
+    ? "online"
+    : connection.hasEverConnected || connection.connectionRetries > 0
+      ? "offline"
+      : "starting";
 ```
 
 A device-only function is called by its import (the demo pins a document with
@@ -394,24 +399,39 @@ not bounded by them, as in Convex.
 export const client = new ConvexEmbeddedClient({ url: import.meta.env.VITE_CONVEX_URL });
 ```
 
-| Member                                            | Does                                                                                           |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `open()`                                          | opens the local store and starts replication; resolves once local work can run                 |
-| `query(ref, args)`, `mutation(ref, args)`         | run a function where its placement allows: on the device when it can, else on the deployment   |
-| `action(ref, args)`                               | runs a local action on the device, or a hosted Convex action on the deployment                 |
-| `watch(ref, args)`                                | a `Watch`: `onUpdate(callback)` returns an unsubscriber, `localQueryResult()` the latest value |
-| `connection.get()`, `connection.subscribe(fn)`    | the local store's state and replication's state (below)                                        |
-| `auth.set(fetchToken, onChange?)`, `auth.clear()` | hosted authentication, taking what `ConvexClient.setAuth` takes                                |
-| `trace.subscribe(listener)`                       | every diagnostic span the client and its runtime produce                                       |
-| `reset()`                                         | deletes the whole local store and reopens it empty (below)                                     |
-| `close()`                                         | lets accepted mutations commit, then closes; idempotent                                        |
+The client is Convex's `ConvexReactClient` to `ConvexProvider`, the `convex/react` hooks
+(`useQuery`, `useMutation`, `useAction`, `usePaginatedQuery`, `useConvexConnectionState`),
+`@convex-dev/react-query`'s `ConvexQueryClient` and auth providers that call `setAuth`. It has
+Convex's members, and a few of its own:
 
-`connection.get()` returns `{ local, replication }`. `local.status` is `idle`, `starting`,
-`ready` (with `durable: true`, or `false` where the browser gives no durable storage: no OPFS, an
-insecure context, blocked site data or a private window; the store then runs in memory and the
-`runtime.open` span names the cause), `failed` or `closed`. `replication.status` is `disabled` (no `url`), `starting`, `offline`,
-`online` (with `sync: "queued"` or `"idle"`), `blocked`, `error` or `closed`; `failed`, `blocked`
-and `error` carry an `error` with its `code`.
+| Member                                                | Does                                                                                                 |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `open()`                                              | opens the local store and starts replication; resolves once local work can run (a call opens it too) |
+| `query(ref, args)`, `mutation(ref, args, options?)`   | run a function where its placement allows: on the device when it can, else on the deployment         |
+| `action(ref, args)`                                   | runs a local action on the device, or a hosted Convex action on the deployment                       |
+| `watchQuery(ref, args)`                               | Convex's stateless `Watch`: `onUpdate(callback)` returns an unsubscriber, `localQueryResult()` reads |
+| `prewarmQuery({ query, args })`                       | subscribes a query until its first answer                                                            |
+| `connectionState()`, `subscribeToConnectionState(fn)` | Convex's `ConnectionState` (below)                                                                   |
+| `setAuth(fetchToken, onChange?)`, `clearAuth()`       | authentication, as Convex's                                                                          |
+| `url`, `logger`                                       | the deployment's URL and the client's logger, as Convex's                                            |
+| `trace.subscribe(listener)`                           | every diagnostic span the client and its runtime produce                                             |
+| `reset()`, `flush()`                                  | deletes the whole local store and reopens it empty (below); makes committed writes durable           |
+| `close()`                                             | lets accepted mutations commit, then closes; idempotent                                              |
+
+`connectionState()` is Convex's shape. `isWebSocketConnected`, `hasEverConnected`,
+`connectionCount` and `connectionRetries` describe the replication session's socket.
+`inflightMutations` counts each write the device committed and the deployment has not yet
+settled, from its commit, online or offline, plus each request of the session's own on its
+socket until a transition reflects it, as Convex counts its mutations; `inflightActions` counts
+the deployment's actions in flight; `hasInflightRequests` is either being above zero, and
+`timeOfOldestInflightRequest` the oldest one's time. So `hasInflightRequests === false` means no
+write this device made is still only on it. `useQuery` loads (`undefined`) while a query has no
+answer; a `usePaginatedQuery` list is its pages in order up to the first still loading.
+
+A `mutation`'s `optimisticUpdate` is laid over the client's queries for a mutation the deployment
+runs (a plain Convex mutation), as Convex's client lays it, until the mutation returns. A
+replicated or local mutation commits on the device and its watches answer the commit itself, so
+its optimistic update is not run.
 
 Reads are deterministic. While replication is online, a query or watch answers once the
 deployment's copy of what it reads has landed on the device, and is loading (`undefined`, as
@@ -428,13 +448,20 @@ local tables, revisions only this device keeps, and files not yet uploaded. Use 
 fails `EMBEDDED_STORE_INCOMPATIBLE` (a store an incompatible version wrote); it works at any time,
 and calls made while it runs wait for the fresh store.
 
-Each platform's client takes its own options:
+Each platform's client takes its own options beside Convex's client options:
 
 | Entrypoint      | Options                                                                                                              |
 | --------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `/browser`      | `url?`; the Vite adapter supplies the functions and the worker                                                       |
 | `/node`, `/bun` | `application` (the generated `convex/embedded.generated.ts`, which the worker thread loads), `path`, `url?`, `otel?` |
 | `/native`       | `path?`, `url?`, `otel?`; the Metro adapter supplies the functions                                                   |
+
+Of Convex's options, `logger`, `verbose`, `unsavedChangesWarning` and
+`skipConvexDeploymentUrlCheck` work as in Convex. `webSocketConstructor`,
+`onServerDisconnectError`, `reportDebugInfoToConvex`, `authRefreshTokenLeewaySeconds`,
+`expectAuth` and `initialAuthTokenReuse` are refused `EMBEDDED_UNSUPPORTED`: the replication
+socket is opened where the store runs (a page's worker, Node's and Bun's worker thread, the native
+host), and the core fetches a token when the deployment asks for one, on no clock.
 
 A browser app loads offline once it has loaded once: every bundler adapter emits an app-shell
 service worker over the build's files, and the browser client registers it (Metro builds native
@@ -589,16 +616,12 @@ of a table matches the same rows as the deployment but can rank them differently
 Every error the package throws is an `EmbeddedError` with a stable `code`; the deployment throws a
 `ConvexError` whose `data.code` is the same code. Branch on the code, never on the message.
 
-The demo branches on the code of a store that failed to open
-(`connection.local.error.code === "EMBEDDED_STORE_INCOMPATIBLE"`) and offers to reset it:
+The demo's error boundary branches on the code of a store that failed to open
+(`EMBEDDED_STORE_INCOMPATIBLE`, thrown into it by the first read) and offers to reset it:
 
-<!-- sample: demos/notes/web/src/app.tsx -->
+<!-- sample: demos/notes/web/src/startup-error.tsx -->
 
-```ts
-/**
- * The local store was written by an older release. Its layout cannot be read here, so writes it
- * never sent cannot be offered to the deployment; resetting discards them for good.
- */
+```tsx
 function OlderStoreNotice(): ReactElement {
   const [confirming, setConfirming] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -607,8 +630,9 @@ function OlderStoreNotice(): ReactElement {
     setResetting(true);
     try {
       await client.reset();
+      location.reload();
     } catch (error) {
-      setFailure(errorMessage(error));
+      setFailure(error instanceof Error ? error.message : String(error));
       setResetting(false);
     }
   };

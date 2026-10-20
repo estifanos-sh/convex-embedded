@@ -1,9 +1,10 @@
-import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
 import { ConvexClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId, Value } from "convex/values";
 
 import diagnostics, { type Spec } from "../../specs/NativeConvexEmbedded";
+import { ConvexEmbeddedClient } from "../../src/native/client";
+import { handle } from "../../src/runtime/handle";
 
 interface Listed {
   page: { _id: GenericId<"notes">; length: number }[];
@@ -43,13 +44,15 @@ export class Reconnect {
   async check(path: string): Promise<void> {
     const client = new ConvexEmbeddedClient({ path, url: this.url });
     const stops = [
-      client.connection.subscribe(({ replication }) => this.log("connection", { ...replication })),
+      client[handle].connection.subscribe(({ replication }) =>
+        this.log("connection", { ...replication }),
+      ),
     ];
     try {
       await client.open();
       const listArgs = { run: this.run, paginationOpts: { numItems: 1, cursor: null } };
       // Held for the whole check: a row leaves the device once no query it holds lists it.
-      const keep = client.watch(list, listArgs).onUpdate(() => undefined);
+      const keep = client.watchQuery(list, listArgs).onUpdate(() => undefined);
       stops.push(keep);
       const [hostedId] = (await this.hosted.mutation(seed, {
         run: this.run,
@@ -124,8 +127,8 @@ export class Reconnect {
         resolve();
         return true;
       };
-      if (check(client.connection.get())) return;
-      const stop = client.connection.subscribe((state) => {
+      if (check(client[handle].connection.get())) return;
+      const stop = client[handle].connection.subscribe((state) => {
         if (check(state)) stop();
       });
     });
@@ -136,7 +139,7 @@ export class Reconnect {
     args: Record<string, Value>,
     settled: (page: Listed["page"]) => boolean,
   ): Promise<Listed> {
-    const watch = client.watch(list, args);
+    const watch = client.watchQuery(list, args);
     return new Promise<Listed>((resolve) => {
       const check = () => {
         let answer: Listed | undefined;

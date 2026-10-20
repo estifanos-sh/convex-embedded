@@ -60,7 +60,7 @@ unplace's target), and applies only where they hold, so no op lands by position 
   records under its own replica's writer, so a record any partition pushes reaches every partition
   that reads its field through the field's feed, and every partition converges with the
   deployment. Resetting a partition drops its fields and records with its rows.
-- Partition switch: a mid-session `client.auth.set` or `clear` that moves the store to another
+- Partition switch: a mid-session `client.setAuth` or `clearAuth` that moves the store to another
   partition leaves the client as an open on that partition would. Every watch and page re-reads
   that partition's rows, and nothing of the partition it left (rows, results, fields) is
   served. Replication restarts there: a replication session authenticates with the one token

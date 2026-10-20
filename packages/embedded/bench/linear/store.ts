@@ -3,6 +3,7 @@ import type { GenericId } from "convex/values";
 
 import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
 
+import { handle } from "../../src/runtime/handle";
 import { LinearApp } from "./app";
 import type { Batch, Dataset } from "./data";
 import * as files from "./local/files";
@@ -80,7 +81,7 @@ export class StoreSubject implements Subject, Fields {
     const client = this.create();
     await client.open();
     this.client = client;
-    const local = client.connection.get().local;
+    const local = client[handle].connection.get().local;
     this.storage = JSON.stringify(local);
     if (local.status !== "ready" || !local.durable) {
       throw new Error(`the embedded store opened ${this.storage}, not ready and durable`);

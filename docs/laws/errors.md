@@ -74,6 +74,16 @@ Two codes name an outcome the caller cannot learn from the call itself:
   maps to, waiting for the commit or settlement that maps it, and refused
   `EMBEDDED_DEPENDENCY_FAILED` once no pending write can.
 
+The client is Convex's `ConvexReactClient` to an application, and refuses `EMBEDDED_UNSUPPORTED`,
+when it is constructed or called, what of Convex's surface the device cannot honour, never
+ignoring it: the options that configure a socket or a token clock the device does not have
+(`webSocketConstructor`, `onServerDisconnectError`, `reportDebugInfoToConvex`,
+`authRefreshTokenLeewaySeconds`, `expectAuth`, `initialAuthTokenReuse`; the replication socket is
+opened where the store runs, and the core fetches a token when the deployment asks for one),
+`prewarmQuery`'s `extendSubscriptionFor` (a prewarmed query is held until its first answer, not for
+a time), and the paginated watch of `usePaginatedQuery_experimental` ("Pages"). A device-only
+client's `url` is `EMBEDDED_OFFLINE`: it has no deployment.
+
 A failure crosses the core's wire as a record, never as text a host parses: `Failure` carries the
 code (an application's own error has none), the `refusal`, the words, the application error's
 `name`, and the `ConvexError` `data` (data without a code is a `ConvexError`); a host's failed

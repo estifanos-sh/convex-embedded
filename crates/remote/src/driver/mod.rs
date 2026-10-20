@@ -385,12 +385,14 @@ impl RemoteDriver {
         self.session.open()
     }
 
-    /// The session's mutations and actions sent and not yet answered, and the wall instant the
-    /// oldest was requested at.
+    /// The session's mutations in flight as Convex counts them, less the push batches not yet
+    /// answered, whose writes the store counts while they are queued; its actions in flight; and
+    /// the wall instant the oldest was requested at.
     #[must_use]
     pub fn inflight(&self) -> (usize, usize, Option<f64>) {
         let base = &self.session.base;
-        (base.inflight(), base.actions(), base.oldest())
+        let unpushed = base.inflight().saturating_sub(self.session.ops.pushes());
+        (unpushed, base.actions(), base.oldest())
     }
 
     /// The core's stale-completion count, carried across drivers as operation ids are.

@@ -6,8 +6,8 @@ import type { handle } from "../runtime/handle";
 import { Spans } from "./spans";
 import type { Frame } from "./ui/app";
 
-/** What the panel reads from a client: its trace, its connection cell, and the store window. */
-export type PanelClient = Pick<EmbeddedClient, "trace" | "connection" | "reset" | typeof handle>;
+/** What the panel reads from a client: its trace, and the store window with its connection cell. */
+export type PanelClient = Pick<EmbeddedClient, "trace" | "reset" | typeof handle>;
 
 /** Loads the app class lazily, so the shell stays light until the panel is first shown. */
 export type AppLoader = () => Promise<new (client: PanelClient, spans: Spans) => Frame>;

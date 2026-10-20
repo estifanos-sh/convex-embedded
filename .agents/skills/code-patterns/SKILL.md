@@ -55,7 +55,7 @@ no `createX`, `buildX`, `bindX` or `makeX` functions; `create` is reserved for p
 
 ## 3. Receivers compose as `noun.noun.verb`
 
-Receivers are one-word nouns; nouns are fields; a call reads `client.connection.subscribe`,
+Receivers are one-word nouns; nouns are fields; a call reads `client.trace.subscribe`,
 `store.field.read`, `watch.open`. Shared runtime state is built once and handed whole, never as a
 bag of callbacks.
 

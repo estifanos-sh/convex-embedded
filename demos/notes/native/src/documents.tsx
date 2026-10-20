@@ -1,4 +1,5 @@
 import { api } from "$convex/_generated/api";
+import { usePaginatedQuery } from "convex/react";
 import * as Haptics from "expo-haptics";
 import * as React from "react";
 import {
@@ -17,7 +18,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { pinned as pinnedDocumentsQuery, toggle as togglePinMutation } from "$local/pins";
-import { Pages, type PagesSnapshot } from "../../lib/pages";
+import { QueryBoundary } from "./boundary";
 import { client } from "./client";
 import { DocumentRow, type DocumentRowProps, type DocumentSummary } from "./list";
 import {
@@ -28,10 +29,11 @@ import {
   usePerfSnapshot,
 } from "./perf";
 import { colors, fontSize, radius, spacing } from "./theme";
-import { DocumentScreen, type DocumentScreenHandle } from "./document";
+import { DocumentFailure, DocumentScreen, type DocumentScreenHandle } from "./document";
+import { useWatch } from "./use-watch";
 
 type DocumentListItem = Pick<DocumentRowProps, "document" | "opening" | "pinned">;
-type ListState = { status: "loading" } | { status: "error"; error: Error } | { status: "ready" };
+type ListState = "loading" | "ready";
 
 /** Rows per page of the list; the deployment serves at most 64 documents a page. */
 const PAGE_SIZE = 32;
@@ -52,46 +54,15 @@ export function DocumentsScreen() {
   const [creating, setCreating] = React.useState(false);
   const [createError, setCreateError] = React.useState<string | null>(null);
   const [search, setSearch] = React.useState("");
-  const [attempt, setAttempt] = React.useState(0);
-  const retry = React.useCallback(() => setAttempt((value) => value + 1), []);
-  const documentPages = React.useMemo(
-    () =>
-      new Pages<DocumentSummary>(
-        (paginationOpts) => client.watch(api.documents.list, { paginationOpts }),
-        PAGE_SIZE,
-        (document) => document._id,
-      ),
-    // A retry opens the pages again.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [attempt],
-  );
-  const page = usePages(documentPages);
+  const page = usePaginatedQuery(api.documents.list, {}, { initialNumItems: PAGE_SIZE });
   const searching = search.trim();
-  const searchPages = React.useMemo(
-    () =>
-      searching === ""
-        ? null
-        : new Pages<DocumentSummary>(
-            (paginationOpts) =>
-              client.watch(api.documents.search, { query: searching, paginationOpts }),
-            PAGE_SIZE,
-            (document) => document._id,
-          ),
-    [searching],
+  const found = usePaginatedQuery(
+    api.documents.search,
+    searching === "" ? "skip" : { query: searching },
+    { initialNumItems: PAGE_SIZE },
   );
-  const found = usePages(searchPages ?? documentPages);
-  const query: ListState =
-    page.error !== undefined
-      ? {
-          status: "error",
-          error:
-            page.error instanceof Error
-              ? page.error
-              : new Error("The documents could not be read."),
-        }
-      : page.status === "LoadingFirstPage"
-        ? { status: "loading" }
-        : { status: "ready" };
+  const listed = searching === "" ? page : found;
+  const query: ListState = page.status === "LoadingFirstPage" ? "loading" : "ready";
   const pinnedDocuments = usePinnedDocuments();
   const pinnedDocumentIds = React.useMemo(
     () => new Set<string>(pinnedDocuments.map((document) => document._id)),
@@ -193,7 +164,7 @@ export function DocumentsScreen() {
 
   const documentRows: DocumentListItem[] = React.useMemo(() => {
     const shown =
-      searchPages !== null
+      searching !== ""
         ? found.results
         : pinnedDocumentIds.size === 0
           ? page.results
@@ -212,7 +183,7 @@ export function DocumentsScreen() {
     page.results,
     pinnedDocumentIds,
     pinnedDocuments,
-    searchPages,
+    searching,
   ]);
   const renderDocument = React.useCallback(
     ({ item }: ListRenderItemInfo<DocumentListItem>) => (
@@ -226,8 +197,8 @@ export function DocumentsScreen() {
   }, []);
 
   React.useEffect(() => {
-    if (query.status === "ready") markListReady();
-  }, [query.status]);
+    if (query === "ready") markListReady();
+  }, [query]);
 
   return (
     <>
@@ -248,13 +219,26 @@ export function DocumentsScreen() {
             pointerEvents={editorVisible ? "auto" : "none"}
             style={styles.editorLayer}
           >
-            <DocumentScreen
-              active={editorVisible || openingDocumentId === selectedDocumentId}
-              documentId={selectedDocumentId ?? undefined}
-              onClose={closeDocument}
-              onReady={showReadyDocument}
-              ref={documentScreenRef}
-            />
+            <QueryBoundary
+              key={selectedDocumentId}
+              fallback={(error, retry) => (
+                <DocumentFailure
+                  documentId={selectedDocumentId ?? undefined}
+                  error={error}
+                  onClose={closeDocument}
+                  onReady={showReadyDocument}
+                  onRetry={retry}
+                />
+              )}
+            >
+              <DocumentScreen
+                active={editorVisible || openingDocumentId === selectedDocumentId}
+                documentId={selectedDocumentId ?? undefined}
+                onClose={closeDocument}
+                onReady={showReadyDocument}
+                ref={documentScreenRef}
+              />
+            </QueryBoundary>
           </View>
           <View
             accessibilityElementsHidden={editorVisible}
@@ -306,7 +290,7 @@ export function DocumentsScreen() {
                 </View>
               }
               ListEmptyComponent={
-                searching && query.status === "ready" ? (
+                searching && query === "ready" ? (
                   <View style={styles.state}>
                     <Text selectable style={styles.stateTitle}>
                       No matching documents
@@ -316,20 +300,15 @@ export function DocumentsScreen() {
                     </Text>
                   </View>
                 ) : (
-                  <QueryState
-                    creating={creating}
-                    onCreate={createDocument}
-                    onRetry={retry}
-                    state={query}
-                  />
+                  <QueryState creating={creating} onCreate={createDocument} state={query} />
                 )
               }
               ListFooterComponent={
-                page.status === "LoadingMore" && documentRows.length > 0 ? (
+                listed.status === "LoadingMore" && documentRows.length > 0 ? (
                   <ActivityIndicator color={colors.accent} style={styles.listFooter} />
                 ) : undefined
               }
-              onEndReached={(searchPages ?? documentPages).loadMore}
+              onEndReached={() => listed.loadMore(PAGE_SIZE)}
               onEndReachedThreshold={0.5}
               renderItem={renderDocument}
               style={styles.list}
@@ -390,59 +369,40 @@ function PerfHud() {
 }
 
 function usePinnedDocuments(): readonly DocumentSummary[] {
-  const [pinned, setPinned] = React.useState<readonly DocumentSummary[]>([]);
-
-  React.useEffect(() => {
-    const watch = client.watch(pinnedDocumentsQuery, {});
-    const read = () => {
-      try {
-        setPinned(watch.localQueryResult() ?? []);
-      } catch {
-        setPinned([]);
-      }
-    };
-    const unsubscribe = watch.onUpdate(read);
-    read();
-    return unsubscribe;
-  }, []);
-
-  return pinned;
+  const watch = React.useMemo(() => client.watchQuery(pinnedDocumentsQuery, {}), []);
+  const pinned = useWatch(watch);
+  return React.useMemo(() => pinned ?? [], [pinned]);
 }
 
-function usePages<Item>(pages: Pages<Item>): PagesSnapshot<Item> {
-  const read = React.useCallback(() => pages.snapshot, [pages]);
-  return React.useSyncExternalStore(pages.subscribe, read, read);
+/** The list's query threw: what it said, and a retry that reads it again. */
+export function DocumentsFailure({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+  return (
+    <View style={[styles.screen, styles.state]}>
+      <Text selectable style={styles.stateTitle}>
+        Couldn’t open documents
+      </Text>
+      <Text selectable style={styles.stateCopy}>
+        {error instanceof Error ? error.message : String(error)}
+      </Text>
+      <ActionButton label="Try again" onPress={onRetry} />
+    </View>
+  );
 }
 
 function QueryState({
   creating,
   onCreate,
-  onRetry,
   state,
 }: {
   creating: boolean;
   onCreate: () => Promise<void>;
-  onRetry: () => void;
   state: ListState;
 }) {
-  if (state.status === "loading") {
+  if (state === "loading") {
     return (
       <View style={styles.state}>
         <ActivityIndicator color={colors.accent} />
         <Text style={styles.stateCopy}>Opening the embedded store…</Text>
-      </View>
-    );
-  }
-  if (state.status === "error") {
-    return (
-      <View style={styles.state}>
-        <Text selectable style={styles.stateTitle}>
-          Couldn’t open documents
-        </Text>
-        <Text selectable style={styles.stateCopy}>
-          {state.error.message}
-        </Text>
-        <ActionButton label="Try again" onPress={onRetry} />
       </View>
     );
   }

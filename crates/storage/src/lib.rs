@@ -42,7 +42,7 @@ pub use types::{
     Lease, MergeFieldDef, MergeFieldKind, MigrationCandidate, MigrationStep, MutationCall,
     MutationRecord, MutationStatus, Order, OriginCursor, OriginPage, Overlay, OverlayRow, Page,
     PageLimits, PendingDownload, PendingUpload, Plan, PlanAnswer, QueuePolicy, QueuePolicyState,
-    QueuedPush, ReadSpec, Refusal, Rejection, RemoteFile, RemoteHeldPage, RemoteIdMapping,
+    Queued, QueuedPush, ReadSpec, Refusal, Rejection, RemoteFile, RemoteHeldPage, RemoteIdMapping,
     RemoteMember, RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt,
     RemotePageWrite, RemotePageWriteResult, RemoteRevisionMapping, RemoteRowTarget,
     RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,

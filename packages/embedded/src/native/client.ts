@@ -1,3 +1,5 @@
+import type { BaseConvexClientOptions } from "convex/browser";
+
 import type { OpenTelemetry } from "../runtime/otel";
 import { embeddedManifest, embeddedSchema, pack } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
@@ -11,12 +13,14 @@ import { MobileRuntime } from "./runtime";
 const DEFAULT_PATH = "convex-embedded.sqlite3";
 
 /**
- * React Native client configuration for the device-local store and optional replication.
+ * React Native client configuration for the device-local store and optional replication, beside
+ * Convex's client options.
  *
- * @remarks `path` selects the on-device database; `url` enables hosted replication.
+ * @remarks `path` selects the on-device database; `url` enables hosted replication. A Convex
+ * option the device cannot honour is refused `EMBEDDED_UNSUPPORTED`.
  * @public
  */
-export interface ConvexEmbeddedClientOptions {
+export interface ConvexEmbeddedClientOptions extends BaseConvexClientOptions {
   /** The application's `@opentelemetry/api` module; every diagnostic span is mirrored into it. */
   otel?: OpenTelemetry;
   /** Database path. @defaultValue `"convex-embedded.sqlite3"` */
@@ -49,6 +53,7 @@ export class ConvexEmbeddedClient extends ProcessClient {
     const runtime = MobileRuntime.open(native);
     MobileCrypto.open(globalThis, (bytes) => runtime.random(bytes));
     super({
+      convex: options,
       hosted: options.url === undefined ? undefined : { url: options.url },
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
       otel: options.otel,

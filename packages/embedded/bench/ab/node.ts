@@ -84,7 +84,7 @@ export class NodeAb {
         mutation: (call, args) => client.mutation(makeFunctionReference<"mutation">(call), args),
         query: (call, args) => client.query(makeFunctionReference<"query">(call), args),
         watch: (call, args, onUpdate = () => undefined) => {
-          const watch = client.watch(makeFunctionReference<"query">(call), args);
+          const watch = client.watchQuery(makeFunctionReference<"query">(call), args);
           return watch.onUpdate(() => onUpdate(watch.localQueryResult()));
         },
       },

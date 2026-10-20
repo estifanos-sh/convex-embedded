@@ -13,7 +13,17 @@ ever. So no application renders, or saves against, an answer the store holds onl
 queries subscribe, drop and subscribe again. So a list read as `usePaginatedQuery` reads one, its pages in order up to the
 first still loading (`LoadingMore`), is a gapless prefix of the deployment's order while
 connected and of the store's while offline, and a connectivity flip moves it between the two,
-never to a mixture. An answer the store gave before the deployment's copy of the page reached the device is
+never to a mixture. Convex's `usePaginatedQuery` runs over the client unchanged: it watches
+each page as the query at its arguments with `paginationOpts` `{ numItems, cursor, id }`, the first
+at `cursor: null` and each later one at the `continueCursor` the page before answered, and the `id`
+of its pagination session keeps one session's pages apart from another's, so each page is its own
+watch and the core pins its end as the watch's first complete answer does, which is what Convex's
+query journal carries (the client's watches answer no `journal`, and a journal handed to
+`watchQuery` has nothing to restore). A page is `undefined` while it loads, so the hook's list is
+the gapless prefix, `LoadingMore` at the first page still loading; `splitCursor` and `pageStatus`
+answer as the device's run of the query sets them, and the hook splits a page as Convex's does.
+Convex's `usePaginatedQuery_experimental`, whose pages Convex's own client splits and merges, is
+refused `EMBEDDED_UNSUPPORTED`. An answer the store gave before the deployment's copy of the page reached the device is
 not complete: a done one pins nothing, so a device that answers before its rows land never pins
 its first page to the whole table. Every cursor an application
 sees is a device cursor; the deployment's own cursors never leave row sync. A done page's

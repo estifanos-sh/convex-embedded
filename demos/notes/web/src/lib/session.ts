@@ -37,7 +37,7 @@ export class Session {
     const signIn = new SignIn(trimmed);
     store(trimmed);
     this.#write({ name: trimmed, accepted: false });
-    this.#client.auth.set(
+    this.#client.setAuth(
       async () => await signIn.token(Date.now()),
       (accepted) => {
         if (this.#state.name === trimmed) this.#write({ name: trimmed, accepted });
@@ -48,7 +48,7 @@ export class Session {
   signOut(): void {
     store(null);
     this.#write({ name: null, accepted: false });
-    this.#client.auth.clear();
+    this.#client.clearAuth();
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {

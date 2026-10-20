@@ -86,7 +86,7 @@ class AbWorker {
           mutation: (name, args) => client.mutation(makeFunctionReference<"mutation">(name), args),
           query: (name, args) => client.query(makeFunctionReference<"query">(name), args),
           watch: (name, args, onUpdate = () => undefined) => {
-            const watch = client.watch(makeFunctionReference<"query">(name), args);
+            const watch = client.watchQuery(makeFunctionReference<"query">(name), args);
             return watch.onUpdate(() => onUpdate(watch.localQueryResult()));
           },
         },

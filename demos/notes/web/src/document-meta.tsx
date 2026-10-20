@@ -1,10 +1,9 @@
-import { useMemo, useState, type ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import { Heart, Tag, X } from "lucide-react";
+import { useMutation, useQuery } from "convex/react";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
-import { client } from "./lib/client";
-import { useEmbeddedWatch } from "./lib/use-watch";
 
 const STATUSES = ["draft", "review", "published"] as const;
 
@@ -19,22 +18,21 @@ export function DocumentMeta(props: {
   reportError: (error: unknown) => void;
 }): ReactElement {
   const { documentId, reportError } = props;
-  const metaWatch = useMemo(() => client.watch(api.meta.get, { id: documentId }), [documentId]);
-  const reviewWatch = useMemo(() => client.watch(api.review.get, { id: documentId }), [documentId]);
-  const meta = useEmbeddedWatch(metaWatch);
-  const review = useEmbeddedWatch(reviewWatch);
+  const held = useQuery(api.meta.get, { id: documentId }) ?? null;
+  const current = useQuery(api.review.get, { id: documentId }) ?? null;
+  const updateLikes = useMutation(api.meta.updateLikes);
+  const updateTags = useMutation(api.meta.updateTags);
+  const updateReview = useMutation(api.review.update);
   const [tagDraft, setTagDraft] = useState("");
-  const held = meta.query === "ready" ? meta.value : null;
   const likes = held?.likes ?? null;
   const tags = held?.tags ?? [];
-  const current = review.query === "ready" ? review.value : null;
 
   const run = (write: Promise<unknown>): void => void write.catch(reportError);
   const addTag = (): void => {
     const tag = tagDraft.trim();
     if (tag === "") return;
     setTagDraft("");
-    run(client.mutation(api.meta.updateTags, { id: documentId, tag, present: true }));
+    run(updateTags({ id: documentId, tag, present: true }));
   };
 
   return (
@@ -44,7 +42,7 @@ export function DocumentMeta(props: {
         type="button"
         aria-label="Like document"
         disabled={likes === null}
-        onClick={() => run(client.mutation(api.meta.updateLikes, { id: documentId, delta: 1 }))}
+        onClick={() => run(updateLikes({ id: documentId, delta: 1 }))}
       >
         <Heart size={14} />
         <span data-likes={likes ?? ""}>{likes ?? "–"}</span>
@@ -58,9 +56,7 @@ export function DocumentMeta(props: {
             <button
               type="button"
               aria-label={`Remove tag ${tag}`}
-              onClick={() =>
-                run(client.mutation(api.meta.updateTags, { id: documentId, tag, present: false }))
-              }
+              onClick={() => run(updateTags({ id: documentId, tag, present: false }))}
             >
               <X size={11} />
             </button>
@@ -92,8 +88,7 @@ export function DocumentMeta(props: {
           value={current?.status ?? "draft"}
           onChange={(event) => {
             const status = STATUSES.find((value) => value === event.currentTarget.value);
-            if (status !== undefined)
-              run(client.mutation(api.review.update, { id: documentId, status }));
+            if (status !== undefined) run(updateReview({ id: documentId, status }));
           }}
         >
           {STATUSES.map((status) => (

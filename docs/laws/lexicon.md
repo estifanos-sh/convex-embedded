@@ -27,7 +27,11 @@ protocols, and tool configuration keep their native spelling.
   `docs/laws/contracts.md`): `carry` reconciles the queue with the outbox and answers the calls the
   store does not hold, `replay` queues one again.
   Native Convex primitives (`ctx.db.patch`, `ctx.db.delete`, `query`, `mutation`, `action`) keep
-  their names.
+  their names, and so does the client: it is a drop-in for Convex's `ConvexReactClient`, so its
+  members are Convex's (`watchQuery`, `prewarmQuery`, `setAuth`, `clearAuth`, `connectionState`,
+  `subscribeToConnectionState`, `url`, `logger`) and the device adds only `open`, `flush`,
+  `reset` and `trace`. What only the package's adapters reach (the upload path, the device's own
+  connection state, the store window) is behind the client's internal `handle`.
 - Receivers are one-word nouns and compose as `noun.noun.verb` (`watch.open`, `query.run`,
   `store.field.read`). Shared runtime state is built once (`Core`) and handed to receivers
   whole, never as a bag of callbacks.

@@ -45,7 +45,36 @@ export type EmbeddedReplicationConnectionState =
 export interface EmbeddedConnectionState {
   readonly local: EmbeddedLocalConnectionState;
   readonly replication: EmbeddedReplicationConnectionState;
+  readonly session: SessionState;
 }
+
+/**
+ * Convex's `ConnectionState` facts of the replication session, as the core reports them
+ * (`BaseConvexClient.connectionState`, docs/laws/settlement.md): the oldest request's wall time
+ * in milliseconds, or `null` with none in flight.
+ */
+export interface SessionState {
+  readonly hasInflightRequests: boolean;
+  readonly isWebSocketConnected: boolean;
+  readonly timeOfOldestInflightRequest: number | null;
+  readonly hasEverConnected: boolean;
+  readonly connectionCount: number;
+  readonly connectionRetries: number;
+  readonly inflightMutations: number;
+  readonly inflightActions: number;
+}
+
+/** The session before the core first reports one: nothing connected, nothing in flight. */
+export const IDLE_SESSION: SessionState = Object.freeze({
+  hasInflightRequests: false,
+  isWebSocketConnected: false,
+  timeOfOldestInflightRequest: null,
+  hasEverConnected: false,
+  connectionCount: 0,
+  connectionRetries: 0,
+  inflightMutations: 0,
+  inflightActions: 0,
+});
 
 /** Error codes that can place a connection state in `failed`, `blocked`, or `error`. */
 export type EmbeddedConnectionErrorCode = (typeof EMBEDDED_CONNECTION_ERROR_CODES)[number];
@@ -65,6 +94,7 @@ export interface EmbeddedConnectionError {
 export interface ConnectionFrame {
   readonly local?: EmbeddedLocalConnectionState;
   readonly replication?: EmbeddedReplicationConnectionState;
+  readonly session?: SessionState;
 }
 
 /** The frame that reports the local runtime failed with `error`. */
@@ -92,6 +122,20 @@ export function replicationState(status: Status): EmbeddedReplicationConnectionS
     case "closed":
       return { status: status.phase };
   }
+}
+
+/** The session facts the core's `status` reports. */
+export function sessionState(status: Status): SessionState {
+  return Object.freeze({
+    hasInflightRequests: status.hasInflightRequests,
+    isWebSocketConnected: status.isWebSocketConnected,
+    timeOfOldestInflightRequest: status.timeOfOldestInflightRequest ?? null,
+    hasEverConnected: status.hasEverConnected,
+    connectionCount: status.connectionCount,
+    connectionRetries: status.connectionRetries,
+    inflightMutations: status.inflightMutations,
+    inflightActions: status.inflightActions,
+  });
 }
 
 export function connectionError(

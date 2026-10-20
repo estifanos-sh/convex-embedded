@@ -1,4 +1,4 @@
-import type { EmbeddedConnectionState } from "@estifanos-sh/convex-embedded/native";
+import type { ConnectionState } from "convex/browser";
 
 export type DocumentSaveState = "draft" | "error" | "saved" | "queued";
 
@@ -14,29 +14,22 @@ export type DocumentStatus = {
 
 export function documentStatus(
   state: DocumentStatusState,
-  connection: EmbeddedConnectionState,
+  connection: ConnectionState,
 ): DocumentStatus {
   if (state === "draft") return status("Unsaved", "warning", true);
   if (state === "error") return status("Retry", "error", true);
   if (state === "opening") return status("Opening", "idle", false);
   if (state === "queued") return status("Saving", "progress", true);
 
-  const replication = connection.replication;
-  if (replication.status === "online" && replication.sync === "idle") {
-    return status("Synced", "success", false);
+  if (connection.isWebSocketConnected) {
+    return connection.inflightMutations === 0
+      ? status("Synced", "success", false)
+      : status("Syncing", "progress", true);
   }
-  if (replication.status === "online") return status("Syncing", "progress", true);
-  if (replication.status === "starting") return status("Connecting", "progress", true);
-  if (replication.status === "offline" || replication.status === "closed") {
+  if (connection.hasEverConnected || connection.connectionRetries > 0) {
     return status("Saved offline", "warning", true);
   }
-  if (replication.status === "error") {
-    return {
-      ...status("Sync error", "error", true),
-      accessibilityLabel: `Sync error: ${replication.error.message}`,
-    };
-  }
-  return status("Saved", "success", false);
+  return status("Connecting", "progress", true);
 }
 
 function status(label: string, tone: DocumentStatusTone, emphasized: boolean): DocumentStatus {

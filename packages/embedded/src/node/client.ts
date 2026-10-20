@@ -1,3 +1,4 @@
+import type { BaseConvexClientOptions } from "convex/browser";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -8,13 +9,14 @@ import type { ThreadData } from "./host";
 import { ThreadRunner } from "./runner";
 
 /**
- * Options for the Node and Bun native-storage clients.
+ * Options for the Node and Bun native-storage clients: Convex's client options beside the store's.
  *
  * @remarks The store, its runtime and the application's functions run on a worker thread the
- * client owns; a hosted `url` is optional.
+ * client owns; a hosted `url` is optional. A Convex option the device cannot honour is refused
+ * `EMBEDDED_UNSUPPORTED`.
  * @public
  */
-export interface ConvexEmbeddedClientOptions {
+export interface ConvexEmbeddedClientOptions extends BaseConvexClientOptions {
   /**
    * The application's generated module, `convex/embedded.generated.ts` as the build emits it: a
    * `file:` URL, or a path resolved from the working directory. The store's worker thread loads
@@ -51,6 +53,7 @@ export class ThreadClient extends EmbeddedClient {
     ).href;
     const data: ThreadData = { application: href, path };
     super({
+      convex: options,
       hosted: remote,
       otel: options.otel,
       runner: new ThreadRunner({

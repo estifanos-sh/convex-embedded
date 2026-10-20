@@ -1,9 +1,9 @@
-import {
-  ConvexEmbeddedClient,
-  type EmbeddedConnectionState,
-} from "@estifanos-sh/convex-embedded/browser";
+import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
 import { makeFunctionReference } from "convex/server";
 import { jsonToConvex, type Value } from "convex/values";
+
+import type { EmbeddedConnectionState } from "../../src/runtime/connection";
+import { handle } from "../../src/runtime/handle";
 
 declare global {
   /** The tab's client, which a product check's device process drives (`bench/tabs/replica.ts`). */
@@ -28,8 +28,8 @@ export class Tab {
   /** Opens the client, replicating with the deployment at `url` when one is given. */
   async open(url: string | null): Promise<void> {
     const client = new ConvexEmbeddedClient(url === null ? {} : { url });
-    client.connection.subscribe((state) => void tabState(state));
-    void tabState(client.connection.get());
+    client[handle].connection.subscribe((state) => void tabState(state));
+    void tabState(client[handle].connection.get());
     await client.open();
     this.client = client;
   }
@@ -44,7 +44,7 @@ export class Tab {
 
   /** Hands each answer of `name` to the device process under `id` until `unwatch(id)`. */
   watch(id: number, name: string, args: string): void {
-    const watch = this.opened().watch(makeFunctionReference<"query">(name), decodeArgs(args));
+    const watch = this.opened().watchQuery(makeFunctionReference<"query">(name), decodeArgs(args));
     const answer = () => {
       let value: unknown;
       try {

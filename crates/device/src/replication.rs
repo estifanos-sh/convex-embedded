@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use binding::{CoreAnswer, CoreEffect, Failure, RemoteOptions, ReplicationPhase, Stand, Status};
 use remote::{RemoteConfig, RemoteError, RemotePending, TickEvent};
-use storage::StorageError;
+use storage::{Queued, StorageError};
 use value::{Entropy, Time};
 
 use crate::client::{exited, Client, Report, NOBODY};
@@ -344,11 +344,30 @@ impl Core {
         if replication.options.is_none() && replication.status.is_none() {
             return;
         }
-        let (connected, (inflight, actions, oldest)) = match &self.client {
+        let (connected, (session, actions, oldest)) = match &self.client {
             ClientState::Active(client) if !client.ended() => {
                 (client.connected(), client.inflight())
             }
             ClientState::Active(_) | ClientState::Idle(_) => (false, (0, 0, None)),
+        };
+        // A write the device committed is in flight, as Convex counts a mutation, until the
+        // deployment settles it, whether or not a session runs to carry it.
+        let queued = match self.store.remote().pending().queued() {
+            Ok(queued) => queued,
+            Err(error) => {
+                self.failure.get_or_insert_with(|| error.into());
+                Queued::default()
+            }
+        };
+        let inflight = queued.count.saturating_add(session);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a wall time in milliseconds is exact in an f64 until the year 287396"
+        )]
+        let since = queued.since.map(|at| at as f64);
+        let oldest = match (oldest, since) {
+            (Some(sent), Some(queued)) => Some(sent.min(queued)),
+            (sent, queued) => sent.or(queued),
         };
         let online = self.operations().online();
         let retries = self.operations().retries();

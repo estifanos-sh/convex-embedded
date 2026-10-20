@@ -169,6 +169,16 @@ impl Keys<'_> {
         Ok(watermarks)
     }
 
+    /// The wall time the first queued push by commit sequence was queued at.
+    pub(crate) fn remote_oldest(&mut self, identity: &str) -> Result<Option<i64>, StorageError> {
+        let Some(watermark) = self.remote_queued(identity, 1)?.pop() else {
+            return Ok(None);
+        };
+        Ok(self
+            .remote_read(identity, &watermark)?
+            .map(|row| row.updated_time))
+    }
+
     /// How many push envelopes are queued.
     pub(crate) fn remote_pending(&mut self, identity: &str) -> Result<usize, StorageError> {
         self.count_read(identity, Count::Envelopes)

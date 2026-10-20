@@ -9,7 +9,7 @@ Construction is `new`; the only factory is `static open(...)`, for construction 
 (Rust: `Type::new`, `Type::open`). There are no `createX`, `buildX`, `bindX`, or `makeX` functions.
 `create` is reserved for persisted entities (`revisions.create`, `store.fields().create`).
 
-Nouns are fields; `noun.noun.verb` is composition: `client.connection.subscribe`,
+Nouns are fields; `noun.noun.verb` is composition: `client.trace.subscribe`,
 `store.remote.pending.read`. Rust composes through borrowing views — `store.remote().pending()
 .read()` — and the transaction is a receiver: a view reaches the store only through its lock, a
 `Txn`, whose keyspace is handed to a closure (`driver.keys(&mut |keys| ..)`), so what needs the

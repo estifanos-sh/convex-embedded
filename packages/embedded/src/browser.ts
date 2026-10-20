@@ -3,6 +3,7 @@ import { BundleIdentity } from "./worker/identity";
 import { EmbeddedDefinitionError } from "./lib/error";
 import { BrowserClient, type ConvexEmbeddedClientOptions } from "./browser/client";
 import { Shell } from "./browser/shell";
+import { handle } from "./runtime/handle";
 
 /**
  * A browser client backed by the dedicated-worker OPFS runtime.
@@ -30,7 +31,7 @@ export class ConvexEmbeddedClient extends BrowserClient {
     const shell = new Shell(embeddedShell);
     // The shell's install precaches every file the build wrote, the device pack's among them, so
     // it waits for the local runtime's open to settle rather than contend with it for the network.
-    const stop = this.connection.subscribe(({ local }) => {
+    const stop = this[handle].connection.subscribe(({ local }) => {
       if (local.status === "idle" || local.status === "starting") return;
       stop();
       shell.install();

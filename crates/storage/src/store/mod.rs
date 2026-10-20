@@ -16,7 +16,7 @@ use crate::types::{
     CommitResult, CommitSource, DeleteIn, DocWrite, FileMetadata, FileStoreInput, HostedFile,
     IdMapping, IdMappingContent, Lease, MigrationCandidate, MigrationStep, MutationCall,
     MutationRecord, MutationStatus, OriginCursor, OriginKind, OriginPage, OriginRecord, Page,
-    PendingDownload, PendingUpload, ReadSpec, RemoteFile, RemoteHeldPage, RemoteMember,
+    PendingDownload, PendingUpload, Queued, ReadSpec, RemoteFile, RemoteHeldPage, RemoteMember,
     RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite,
     RemotePageWriteResult, RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite,
     RemoteSettlementWriteResult, ResultEntry, ResultSince, RevKey, RevState, RowChange,

@@ -19,4 +19,4 @@ export const client =
     url: deploymentUrl,
   }));
 
-export const clientReady = client.open().then(markStoreOpen);
+void client.open().then(markStoreOpen, () => undefined);

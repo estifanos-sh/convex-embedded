@@ -2,7 +2,7 @@
  * The demo's sign-in: a fixed development key pair signs a token naming whoever the user says
  * they are, so sign-in works offline and against any deployment the demo runs on, with no
  * account service. Anyone holding the demo holds the private key, so the identity it proves is a
- * name, never an account: it exercises `client.auth` and `ctx.auth`, not access control.
+ * name, never an account: it exercises `client.setAuth` and `ctx.auth`, not access control.
  */
 export const ISSUER = "https://demo.convex-embedded.dev";
 export const AUDIENCE = "convex-embedded-demo";

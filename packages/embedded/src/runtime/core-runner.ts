@@ -7,7 +7,7 @@ import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { LOCAL_FUNCTION_PREFIX } from "../local/registration";
 import { Answers } from "./answers";
 import { Change, type Commit } from "./change";
-import { replicationState, type ConnectionFrame } from "./connection";
+import { replicationState, sessionState, type ConnectionFrame } from "./connection";
 import { Core, type CoreOptions } from "./core";
 import { Functions } from "./described";
 import { STORAGE_TABLES, Uploads } from "./file";
@@ -76,7 +76,10 @@ export class CoreRunner implements Runner {
         core.trace.close(core.trace.open(span, {}), error);
       }),
       store.remote.reported((status) =>
-        this.connection.write({ replication: replicationState(status) }),
+        this.connection.write({
+          replication: replicationState(status),
+          session: sessionState(status),
+        }),
       ),
       store.remote.turned((tick) => this.turn(tick)),
     ];

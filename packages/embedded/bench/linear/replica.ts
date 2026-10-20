@@ -116,7 +116,7 @@ export class Replica implements ReplicaPort {
     args: Record<string, Value>,
     settled: (answer: T) => boolean,
   ): Promise<T> {
-    const watch = this.client().watch(reference, args) as Watch<T>;
+    const watch: Watch<T> = this.client().watchQuery(reference, args);
     return new Promise<T>((resolve) => {
       const check = () => {
         let answer: T | undefined;
@@ -143,7 +143,7 @@ export class Replica implements ReplicaPort {
     args: Record<string, Value>,
     answered: (answer: T) => void,
   ): () => void {
-    const watch = this.client().watch(reference, args) as Watch<T>;
+    const watch: Watch<T> = this.client().watchQuery(reference, args);
     const check = () => {
       let answer: T | undefined;
       try {
@@ -192,7 +192,7 @@ export class Replica implements ReplicaPort {
 
   /** The client's connection state, for a workload that reports where it stalled. */
   state(): unknown {
-    return this.client().connection.get();
+    return this.client()[handle].connection.get();
   }
 
   /**
@@ -201,7 +201,7 @@ export class Replica implements ReplicaPort {
    */
   get fault(): string | undefined {
     if (this.device === undefined) return undefined;
-    const { local, replication } = this.device.client.connection.get();
+    const { local, replication } = this.device.client[handle].connection.get();
     const held = local.status === "failed" ? local : replication;
     return "error" in held ? `${held.error.code}: ${held.error.message}` : undefined;
   }
@@ -213,17 +213,19 @@ export class Replica implements ReplicaPort {
 
   /** Resolves once the client's replication state satisfies `reached`. */
   replication(
-    reached: (state: ReturnType<EmbeddedClient["connection"]["get"]>["replication"]) => boolean,
+    reached: (
+      state: ReturnType<EmbeddedClient[typeof handle]["connection"]["get"]>["replication"],
+    ) => boolean,
   ): Promise<void> {
     const client = this.client();
     return new Promise<void>((resolve) => {
-      const check = (state: ReturnType<EmbeddedClient["connection"]["get"]>) => {
+      const check = (state: ReturnType<EmbeddedClient[typeof handle]["connection"]["get"]>) => {
         if (!reached(state.replication)) return;
         stop();
         resolve();
       };
-      const stop = client.connection.subscribe(check);
-      check(client.connection.get());
+      const stop = client[handle].connection.subscribe(check);
+      check(client[handle].connection.get());
     });
   }
 

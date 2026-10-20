@@ -44,6 +44,6 @@ body before the device verifies it, so nothing about the digest or size
 changes. OPFS provides durable browser storage. A browser context
 that cannot provide it (no OPFS, an insecure context, blocked site data, a
 private window) still opens the client, with its store in memory: its data is
-gone on reload, `connection.get().local` reports `durable: false`, and
-`client.flush()` resolves at once, with nothing to sync. The
-`runtime.open` span and devtools name the check that failed and its error.
+gone on reload, and `client.flush()` resolves at once, with nothing to sync.
+The `runtime.open` span (`durable: false`) and devtools name the check that
+failed and its error.

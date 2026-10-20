@@ -1,72 +1,16 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
-import type { EmbeddedConnectionState } from "@estifanos-sh/convex-embedded/native";
+import type { ConnectionState } from "convex/browser";
+import { useConvexConnectionState, useQuery } from "convex/react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { AppState, Keyboard, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
-import { client, clientReady } from "./client";
+import { client } from "./client";
 import { markMaterialized } from "./perf";
-import { openQuerySubscription } from "./subscription";
 import { documentStatus, type DocumentSaveState, type DocumentStatusTone } from "./status";
 import { colors } from "./theme";
 
 import { Title } from "../../lib/title";
-
-type DocumentSnapshot = {
-  id: string;
-  title: string;
-};
-
-const materializedIdPrefix = "documents|";
-
-function useConnectionState(): EmbeddedConnectionState {
-  const [state, setState] = useState<EmbeddedConnectionState>(() => client.connection.get());
-
-  useEffect(() => {
-    let active = true;
-    const unsubscribe = client.connection.subscribe(setState);
-    void clientReady
-      .catch(() => undefined)
-      .then(() => {
-        if (active) setState(client.connection.get());
-      });
-    return () => {
-      active = false;
-      unsubscribe();
-    };
-  }, []);
-
-  return state;
-}
-
-function documentOpen(
-  id: string,
-  signal: AbortSignal,
-  onUpdate: (document: DocumentSnapshot | null) => void,
-): { close: () => void; result: Promise<DocumentSnapshot> } {
-  const subscription = openQuerySubscription(
-    client,
-    api.documents.read,
-    { id: id as Id<"documents"> },
-    {
-      accept: (value) => value[0] === undefined || value[0]._id.startsWith(materializedIdPrefix),
-      onUpdate: (value) => onUpdate(value[0] ? documentSnapshot(value[0]) : null),
-      signal,
-    },
-  );
-  return {
-    close: subscription.close,
-    result: subscription.result.then((documents) => {
-      const document = documents[0];
-      if (!document) throw new Error("This document is no longer available.");
-      return documentSnapshot(document);
-    }),
-  };
-}
-
-function documentSnapshot(document: { _id: Id<"documents">; title: string }): DocumentSnapshot {
-  return { id: document._id, title: document.title };
-}
 
 export type DocumentScreenHandle = {
   requestClose: () => void;
@@ -81,18 +25,18 @@ type DocumentScreenProps = {
 
 export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenProps>(
   function DocumentScreen({ active = true, documentId: id, onClose, onReady }, ref) {
-    const connection = useConnectionState();
-    const [document, setDocument] = useState<DocumentSnapshot | null>(null);
-    const [error, setError] = useState<string | null>(null);
-    const [loading, setLoading] = useState(true);
+    const connection = useConvexConnectionState();
+    const rows = useQuery(api.documents.read, id ? { id: id as Id<"documents"> } : "skip");
+    const row = rows?.[0];
+    const loading = id !== undefined && rows === undefined;
+    const error = !id
+      ? "This document link is missing an id."
+      : rows !== undefined && row === undefined
+        ? "This document is no longer available."
+        : null;
     const [title, setTitle] = useState("");
     const [saveState, setSaveState] = useState<DocumentSaveState>("saved");
     const [saveError, setSaveError] = useState<string | null>(null);
-    const documentRef = useRef<DocumentSnapshot | null>(null);
-    const loadedDocumentIdRef = useRef<string | null>(null);
-    const readAbortRef = useRef<AbortController | null>(null);
-    const readGenerationRef = useRef(0);
-    const readSubscriptionRef = useRef<(() => void) | null>(null);
     const titleRef = useRef<{ title: Title } | null>(null);
     const titleValueRef = useRef("");
 
@@ -108,119 +52,41 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
       setTitle(read);
     }, []);
 
-    const applyDocumentUpdate = useCallback(
-      (generation: number, value: DocumentSnapshot | null) => {
-        if (readGenerationRef.current !== generation) return;
-        if (value === null) {
-          documentRef.current = null;
-          setDocument(null);
-          setError("This document is no longer available.");
+    // The title is read from the watch as it delivers, never from a render's effect: a read taken
+    // later than it arrived would undo the keystrokes a save still pending authored.
+    useEffect(() => {
+      if (!id) return;
+      const watch = client.watchQuery(api.documents.read, { id: id as Id<"documents"> });
+      const read = (): void => {
+        let row: { title: string } | undefined;
+        try {
+          row = watch.localQueryResult()?.[0];
+        } catch {
           return;
         }
+        if (row !== undefined) showTitle(row.title);
+      };
+      const stop = watch.onUpdate(read);
+      read();
+      return stop;
+    }, [id, showTitle]);
 
-        documentRef.current = value;
-        loadedDocumentIdRef.current = value.id;
-        setDocument(value);
-        showTitle(value.title);
-      },
-      [],
-    );
-
-    const closeDocumentRead = useCallback(() => {
-      readGenerationRef.current += 1;
-      readAbortRef.current?.abort();
-      readAbortRef.current = null;
-      readSubscriptionRef.current?.();
-      readSubscriptionRef.current = null;
-    }, [showTitle]);
-
-    const read = useCallback(() => {
-      const generation = readGenerationRef.current + 1;
-      readGenerationRef.current = generation;
-      readAbortRef.current?.abort();
-      readSubscriptionRef.current?.();
-      readSubscriptionRef.current = null;
-      const readAbort = new AbortController();
-      readAbortRef.current = readAbort;
+    useEffect(() => {
       setSaveState("saved");
       setSaveError(null);
-      if (!id) {
-        setDocument(null);
-        setError("This document link is missing an id.");
-        setLoading(false);
-        return;
-      }
+    }, [id]);
 
-      setLoading(true);
-      setError(null);
-      const subscription = documentOpen(id, readAbort.signal, (value) =>
-        applyDocumentUpdate(generation, value),
-      );
-      readSubscriptionRef.current = subscription.close;
-      void subscription.result
-        .then((value) => {
-          if (readGenerationRef.current !== generation) {
-            subscription.close();
-            return;
-          }
-          markMaterialized(id);
-          loadedDocumentIdRef.current = value.id;
-          documentRef.current = value;
-          showTitle(value.title);
-          setDocument(value);
-          onReady?.(id);
-        })
-        .catch((reason: unknown) => {
-          if (readGenerationRef.current === generation && !isAbortError(reason)) {
-            setError(errorMessage(reason));
-            onReady?.(id);
-          }
-        })
-        .finally(() => {
-          if (readGenerationRef.current === generation) setLoading(false);
-        });
-    }, [applyDocumentUpdate, id, onReady, showTitle]);
-
-    const retainDocumentRead = useCallback(() => {
-      if (!id) return;
-      const generation = readGenerationRef.current + 1;
-      readGenerationRef.current = generation;
-      readAbortRef.current?.abort();
-      readSubscriptionRef.current?.();
-      const readAbort = new AbortController();
-      readAbortRef.current = readAbort;
-      const subscription = documentOpen(id, readAbort.signal, (value) =>
-        applyDocumentUpdate(generation, value),
-      );
-      readSubscriptionRef.current = subscription.close;
-      void subscription.result
-        .then(() => {
-          if (readGenerationRef.current === generation) onReady?.(id);
-        })
-        .catch((reason: unknown) => {
-          if (readGenerationRef.current === generation && !isAbortError(reason)) {
-            setError(errorMessage(reason));
-          }
-        });
-    }, [applyDocumentUpdate, id, onReady]);
-
+    const loaded = rows !== undefined;
     useEffect(() => {
-      if (!active || !id) {
-        closeDocumentRead();
-        return;
-      }
-      if (loadedDocumentIdRef.current === id) {
-        retainDocumentRead();
-      } else {
-        read();
-      }
-      return closeDocumentRead;
-    }, [active, closeDocumentRead, id, read, retainDocumentRead]);
+      if (!active || !id || !loaded) return;
+      markMaterialized(id);
+      onReady?.(id);
+    }, [active, id, loaded, onReady]);
 
-    const openedDocumentId = document?.id;
+    const openedDocumentId = row?._id;
     useEffect(() => {
       if (openedDocumentId === undefined) return;
-      const id = openedDocumentId as Id<"documents">;
+      const id = openedDocumentId;
       const title = new Title(
         (edit) => client.mutation(api.documents.editTitle, { id, ...edit }),
         titleValueRef.current,
@@ -283,16 +149,8 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
     }, [flushTitle, onClose]);
     useImperativeHandle(ref, () => ({ requestClose }), [requestClose]);
 
-    const retry = useCallback(() => {
-      if (error) {
-        read();
-        return;
-      }
-      flushTitle();
-    }, [error, flushTitle, read]);
-
-    const switchingDocument = document !== null && document.id !== id;
-    const editable = Boolean(document) && !loading && !switchingDocument && !error;
+    const retry = error ? requestClose : flushTitle;
+    const editable = row !== undefined && !loading && !error;
     const headerState: DocumentSaveState | "opening" = error
       ? "error"
       : editable
@@ -308,7 +166,7 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
           onRetry={retry}
           onTitleChange={writeTitle}
           onTitleEnd={flushTitle}
-          retryLabel={error ? "Retry opening document" : "Retry save"}
+          retryLabel={error ? "Back to documents" : "Retry save"}
           state={headerState}
           title={title}
         />
@@ -326,10 +184,10 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
               </Text>
               <Pressable
                 accessibilityRole="button"
-                onPress={read}
+                onPress={requestClose}
                 style={({ pressed }) => [styles.retry, pressed && styles.retryPressed]}
               >
-                <Text style={styles.retryLabel}>Open again</Text>
+                <Text style={styles.retryLabel}>Back to documents</Text>
               </Pressable>
             </View>
           </View>
@@ -367,7 +225,7 @@ function DocumentHeader({
   state,
   title,
 }: {
-  connection: EmbeddedConnectionState;
+  connection: ConnectionState;
   editable: boolean;
   onBack: () => void;
   onRetry: () => void;
@@ -458,8 +316,52 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
+/**
+ * The document's query threw: what it said, shown once the screen opens as a read would have
+ * opened it, and a retry that reads it again.
+ */
+export function DocumentFailure({
+  documentId,
+  error,
+  onClose,
+  onReady,
+  onRetry,
+}: {
+  documentId?: string;
+  error: unknown;
+  onClose: () => void;
+  onReady?: (id: string) => void;
+  onRetry: () => void;
+}) {
+  useEffect(() => {
+    if (documentId !== undefined) onReady?.(documentId);
+  }, [documentId, onReady]);
+  return (
+    <View style={[styles.page, styles.state]}>
+      <View style={styles.card}>
+        <Text selectable style={styles.stateTitle}>
+          Document unavailable
+        </Text>
+        <Text selectable style={styles.errorCopy}>
+          {errorMessage(error)}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          onPress={onRetry}
+          style={({ pressed }) => [styles.retry, pressed && styles.retryPressed]}
+        >
+          <Text style={styles.retryLabel}>Open again</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          onPress={onClose}
+          style={({ pressed }) => [styles.retry, pressed && styles.retryPressed]}
+        >
+          <Text style={styles.retryLabel}>Back to documents</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({

@@ -64,10 +64,10 @@ export class DataTab implements Tab {
   open(host: HTMLElement): void {
     host.replaceChildren(this.root);
     this.stops = [
-      this.client.connection.subscribe((state) => this.connected(state)),
+      this.client[handle].connection.subscribe((state) => this.connected(state)),
       this.client.trace.subscribe((span) => this.committed(span)),
     ];
-    this.connected(this.client.connection.get());
+    this.connected(this.client[handle].connection.get());
   }
 
   close(): void {
@@ -216,7 +216,7 @@ export class DataTab implements Tab {
   }
 
   private renderList(): void {
-    const { local } = this.client.connection.get();
+    const { local } = this.client[handle].connection.get();
     const names = [...(this.tables ?? []).map((table) => table.name), ...SYSTEM_TABLES];
     replace(
       this.list,
@@ -236,7 +236,7 @@ export class DataTab implements Tab {
 
   private renderMain(): void {
     const { loaded } = this;
-    const { local } = this.client.connection.get();
+    const { local } = this.client[handle].connection.get();
     this.sentinels.disconnect();
     this.grid = undefined;
     if (local.status === "failed") {
@@ -308,7 +308,7 @@ export class DataTab implements Tab {
 
   private renderHead(): void {
     const { loaded } = this;
-    const { local } = this.client.connection.get();
+    const { local } = this.client[handle].connection.get();
     if (loaded === undefined) return;
     replace(
       this.head,

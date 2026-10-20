@@ -27,7 +27,13 @@ import {
   X,
 } from "lucide-react";
 
-import type { EmbeddedConnectionState } from "@estifanos-sh/convex-embedded/browser";
+import type { ConnectionState } from "convex/browser";
+import {
+  useConvexConnectionState,
+  usePaginatedQuery,
+  useQuery,
+  type PaginationStatus,
+} from "convex/react";
 
 import { api } from "~convex/_generated/api";
 import type { DocumentSummary } from "~convex/documents";
@@ -42,9 +48,8 @@ import { revisionSections } from "./lib/revisions";
 import { DocumentMeta } from "./document-meta";
 import { RevisionsPanel } from "./revisions-panel";
 import { SignInBar, useSession } from "./sign-in";
-import { useEmbeddedWatch, type QueryState } from "./lib/use-watch";
+import { useWatch } from "./lib/use-watch";
 import { Title } from "../../lib/title";
-import { Pages, type PagesSnapshot, type PagesStatus } from "../../lib/pages";
 
 const embeddedFilePath = "/__convex_embedded/file/";
 type UploadNotice = {
@@ -57,7 +62,6 @@ const reselectGraceMs = 1_500;
 const noSubscription = () => {};
 /** Rows per page of the list; the deployment serves at most 64 documents a page. */
 const pageSize = 32;
-const documentKey = (document: DocumentSummary): string => document._id;
 const EditorPane = lazy(async () => await import("./editor-pane"));
 
 export function App(): ReactElement {
@@ -112,53 +116,27 @@ export function App(): ReactElement {
   const [bodyReopenNonce, setBodyReopenNonce] = useState(0);
   const [bodyStatus, setBodyStatus] = useState<EditorStatus | null>(null);
   const [mobilePane, setMobilePane] = useState<"documents" | "document">("documents");
-  const connection = useConnectionState();
+  const connection = useConvexConnectionState();
   const sessionState = useSession(session);
   const [searchQuery, setSearchQuery] = useState("");
-  const documentPages = useMemo(
-    () =>
-      new Pages<DocumentSummary>(
-        (paginationOpts) => client.watch(api.documents.list, { paginationOpts }),
-        pageSize,
-        documentKey,
-      ),
-    [],
-  );
-  const documentsPage = usePages(documentPages);
+  const documentsPage = usePaginatedQuery(api.documents.list, {}, { initialNumItems: pageSize });
   const searchText = searchQuery.trim();
-  const searchPages = useMemo(
-    () =>
-      searchText === ""
-        ? null
-        : new Pages<DocumentSummary>(
-            (paginationOpts) =>
-              client.watch(api.documents.search, { query: searchText, paginationOpts }),
-            pageSize,
-            documentKey,
-          ),
-    [searchText],
+  const searching = searchText !== "";
+  const searchPage = usePaginatedQuery(
+    api.documents.search,
+    searching ? { query: searchText } : "skip",
+    { initialNumItems: pageSize },
   );
-  const searchPage = usePages(searchPages ?? documentPages);
-  const documentsQuery: QueryState<unknown>["query"] =
-    documentsPage.error !== undefined
-      ? "failed"
-      : documentsPage.status === "LoadingFirstPage"
-        ? "loading"
-        : "ready";
-  const selectedDocumentWatch = useMemo(
-    () =>
-      selectedDocumentId === null
-        ? null
-        : client.watch(api.documents.read, { id: selectedDocumentId }),
-    [selectedDocumentId],
+  const listedPage = searching ? searchPage : documentsPage;
+  const documentsQuery: ListQuery =
+    documentsPage.status === "LoadingFirstPage" ? "loading" : "ready";
+  const selectedDocumentRows = useQuery(
+    api.documents.read,
+    selectedDocumentId === null ? "skip" : { id: selectedDocumentId },
   );
-  const selectedDocumentQuery = useEmbeddedWatch(selectedDocumentWatch);
-  const pinnedWatch = useMemo(() => client.watch(pinnedDocumentsQuery, {}), []);
-  const pinnedQuery = useEmbeddedWatch(pinnedWatch);
-  const pinnedDocuments = useMemo(
-    () => (pinnedQuery.query === "ready" ? pinnedQuery.value : []),
-    [pinnedQuery],
-  );
+  const pinnedWatch = useMemo(() => client.watchQuery(pinnedDocumentsQuery, {}), []);
+  const pinned = useWatch(pinnedWatch);
+  const pinnedDocuments = useMemo(() => pinned ?? [], [pinned]);
   const pinnedIds = useMemo(
     () => new Set(pinnedDocuments.map((document) => document._id)),
     [pinnedDocuments],
@@ -175,17 +153,6 @@ export function App(): ReactElement {
     setSelectedDocumentId(documentId);
     setMobilePane("document");
   }, []);
-  const bootError =
-    connection.local.status === "failed" ? connection.local.error.message : undefined;
-  const olderStore =
-    connection.local.status === "failed" &&
-    connection.local.error.code === "EMBEDDED_STORE_INCOMPATIBLE";
-  const documentsError =
-    documentsPage.error !== undefined
-      ? documentsPage.error
-      : selectedDocumentQuery.query === "failed"
-        ? selectedDocumentQuery.error
-        : undefined;
   const [createdFallback, setCreatedFallback] = useState<DocumentSummary | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -208,20 +175,20 @@ export function App(): ReactElement {
 
   useEffect(
     () =>
-      client.connection.subscribe((connection) => {
+      client.subscribeToConnectionState((connection) => {
         const current = uploadNoticeRef.current;
         if (current === null || current.phase === "failed" || current.phase === "synced") return;
         if (
-          connection.replication.status === "online" &&
-          connection.replication.sync === "queued" &&
+          connection.isWebSocketConnected &&
+          connection.inflightMutations > 0 &&
           current.phase === "local"
         ) {
           writeUploadNotice({ ...current, phase: "syncing" });
           return;
         }
         if (
-          connection.replication.status === "online" &&
-          connection.replication.sync === "idle" &&
+          connection.isWebSocketConnected &&
+          connection.inflightMutations === 0 &&
           current.phase !== "queued" &&
           current.token !== undefined &&
           uploadVerifyRef.current !== current.token
@@ -242,8 +209,7 @@ export function App(): ReactElement {
     [writeUploadNotice],
   );
 
-  const selectedQueryDocument =
-    selectedDocumentQuery.query === "ready" ? (selectedDocumentQuery.value[0] ?? null) : null;
+  const selectedQueryDocument = selectedDocumentRows?.[0] ?? null;
   const selectedDocument =
     selectedQueryDocument?._id === selectedDocumentId
       ? selectedQueryDocument
@@ -253,21 +219,13 @@ export function App(): ReactElement {
   const currentTitle = selectedDocument ? selectedDocument.title : "No document selected";
   // A document's revisions are read on the device while the panel is open, so it lists refused
   // writes and savepoints offline too, the ones only this device holds among them.
-  const revisionsWatch = useMemo(
-    () =>
-      selectedDocumentId === null || !historyOpen
-        ? null
-        : client.watch(api.rev.list, {
-            id: selectedDocumentId,
-            paginationOpts: { cursor: null, numItems: 64 },
-          }),
-    [historyOpen, selectedDocumentId],
+  const revisionsPage = useQuery(
+    api.rev.list,
+    selectedDocumentId === null || !historyOpen
+      ? "skip"
+      : { id: selectedDocumentId, paginationOpts: { cursor: null, numItems: 64 } },
   );
-  const revisionsQuery = useEmbeddedWatch(revisionsWatch);
-  const revisions = useMemo(
-    () => (revisionsQuery.query === "ready" ? revisionsQuery.value.page : []),
-    [revisionsQuery],
-  );
+  const revisions = useMemo(() => revisionsPage?.page ?? [], [revisionsPage]);
   const sections = useMemo(() => revisionSections(revisions), [revisions]);
   const preview = revisions.find((revision) => revision.revId === selectedHistoryRevId) ?? null;
 
@@ -283,8 +241,8 @@ export function App(): ReactElement {
   // deletion once it outlives the window. The list holds only the pages loaded so far, so the
   // selected document's own read is what says it is gone.
   const selectedMissing =
-    selectedDocumentQuery.query === "ready" &&
-    selectedDocumentQuery.value.length === 0 &&
+    selectedDocumentRows !== undefined &&
+    selectedDocumentRows.length === 0 &&
     createdFallback?._id !== selectedDocumentId;
   useEffect(() => {
     if (selectedDocumentId === null) {
@@ -333,19 +291,21 @@ export function App(): ReactElement {
   // runs later, and a read delivered while a save was pending, taken once the save resolved,
   // would undo the keystrokes the save authored.
   useEffect(() => {
-    if (title === null || selectedDocumentWatch === null) return;
+    if (title === null || selectedDocumentId === null) return;
+    const watch = client.watchQuery(api.documents.read, { id: selectedDocumentId });
     const read = (): void => {
       let row: DocumentSummary | undefined;
       try {
-        row = selectedDocumentWatch.localQueryResult()?.[0];
+        row = watch.localQueryResult()?.[0];
       } catch {
         return;
       }
       if (row !== undefined) title.read(row.title);
     };
+    const stop = watch.onUpdate(read);
     read();
-    return selectedDocumentWatch.onUpdate(read);
-  }, [selectedDocumentWatch, title]);
+    return stop;
+  }, [selectedDocumentId, title]);
 
   useEffect(() => {
     setSelectedHistoryRevId(null);
@@ -467,15 +427,10 @@ export function App(): ReactElement {
     }
   }, [flushBody, preview, selectedDocument, settleTitle]);
 
-  const filteredDocuments = searchPages === null ? documents : searchPage.results;
+  const filteredDocuments = searching ? searchPage.results : documents;
   const documentListRef = useRef<HTMLDivElement | null>(null);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
-  useLoadMore(
-    documentListRef,
-    loadMoreRef,
-    (searchPages ?? documentPages).loadMore,
-    searchPages === null ? documentsPage.status : searchPage.status,
-  );
+  useLoadMore(documentListRef, loadMoreRef, listedPage.loadMore, listedPage.status);
   const uploadBusy = uploadNotice?.phase === "queued";
 
   return (
@@ -527,14 +482,8 @@ export function App(): ReactElement {
             </div>
 
             <div ref={documentListRef} className="documentList">
-              {olderStore ? (
-                <OlderStoreNotice />
-              ) : bootError ? (
-                <div className="documentListEmpty">Documents unavailable — {bootError}</div>
-              ) : documentsQuery === "loading" ? (
+              {documentsQuery === "loading" ? (
                 <div className="documentListEmpty">Loading documents</div>
-              ) : documentsQuery === "failed" ? (
-                <div className="documentListEmpty">Documents unavailable</div>
               ) : (
                 filteredDocuments.map((document) => (
                   <DocumentRow
@@ -552,7 +501,7 @@ export function App(): ReactElement {
                   {searchQuery ? "No matching documents." : "No documents yet."}
                 </div>
               ) : null}
-              {documentsPage.status === "LoadingMore" ? (
+              {listedPage.status === "LoadingMore" ? (
                 <div className="documentListMore">
                   <Loader2 className="animate-spin" size={14} />
                   Loading more
@@ -561,9 +510,9 @@ export function App(): ReactElement {
               <div ref={loadMoreRef} className="documentListEnd" aria-hidden="true" />
             </div>
 
-            {appError || documentsError ? (
+            {appError ? (
               <div className="sidebarError" role="alert">
-                {appError ?? errorMessage(documentsError)}
+                {appError}
               </div>
             ) : null}
           </aside>
@@ -710,11 +659,6 @@ export function App(): ReactElement {
   );
 }
 
-function usePages<Item>(pages: Pages<Item>): PagesSnapshot<Item> {
-  const read = useCallback(() => pages.snapshot, [pages]);
-  return useSyncExternalStore(pages.subscribe, read, read);
-}
-
 /**
  * Loads the next page whenever `sentinel`, the list's last element, scrolls within reach of
  * `root`'s viewport, and again after each page lands while it still is: a page shorter than the
@@ -723,8 +667,8 @@ function usePages<Item>(pages: Pages<Item>): PagesSnapshot<Item> {
 function useLoadMore(
   root: RefObject<HTMLElement | null>,
   sentinel: RefObject<HTMLElement | null>,
-  loadMore: () => boolean,
-  status: PagesStatus,
+  loadMore: (numItems: number) => void,
+  status: PaginationStatus,
 ): void {
   const visible = useRef(false);
   useEffect(() => {
@@ -733,7 +677,7 @@ function useLoadMore(
     const observer = new IntersectionObserver(
       ([entry]) => {
         visible.current = entry?.isIntersecting ?? false;
-        if (visible.current) loadMore();
+        if (visible.current) loadMore(pageSize);
       },
       { root: root.current, rootMargin: "0px 0px 320px 0px" },
     );
@@ -741,29 +685,13 @@ function useLoadMore(
     return () => observer.disconnect();
   }, [loadMore, root, sentinel]);
   useEffect(() => {
-    if (status === "CanLoadMore" && visible.current) loadMore();
+    if (status === "CanLoadMore" && visible.current) loadMore(pageSize);
   }, [loadMore, status]);
 }
 
-function useConnectionState(): EmbeddedConnectionState {
-  return useSyncExternalStore(subscribeToConnectionState, readConnectionState, readConnectionState);
-}
-
-function subscribeToConnectionState(listener: () => void): () => void {
-  return client.connection.subscribe(listener);
-}
-
-function readConnectionState(): EmbeddedConnectionState {
-  return client.connection.get();
-}
-
-function UploadStatus(props: {
-  connection: EmbeddedConnectionState;
-  notice: UploadNotice;
-}): ReactElement {
+function UploadStatus(props: { connection: ConnectionState; notice: UploadNotice }): ReactElement {
   const { connection, notice } = props;
-  const offline =
-    connection.replication.status === "offline" || connection.replication.status === "closed";
+  const offline = !connection.isWebSocketConnected;
   const label =
     notice.phase === "queued"
       ? "Saving locally"
@@ -793,100 +721,51 @@ function UploadStatus(props: {
   );
 }
 
-/**
- * The local store was written by an older release. Its layout cannot be read here, so writes it
- * never sent cannot be offered to the deployment; resetting discards them for good.
- */
-function OlderStoreNotice(): ReactElement {
-  const [confirming, setConfirming] = useState(false);
-  const [resetting, setResetting] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
-  const reset = async () => {
-    setResetting(true);
-    try {
-      await client.reset();
-    } catch (error) {
-      setFailure(errorMessage(error));
-      setResetting(false);
-    }
-  };
-  return (
-    <div className="documentListEmpty" role="alert">
-      <p>This local data is from an older version and can't be opened.</p>
-      {confirming ? (
-        <>
-          <p>
-            It may hold changes that never synced. They can't be recovered across this version
-            change: resetting deletes them from this device for good.
-          </p>
-          <button type="button" disabled={resetting} onClick={() => void reset()}>
-            {resetting ? "Resetting…" : "Delete local data and reset"}
-          </button>
-          <button type="button" disabled={resetting} onClick={() => setConfirming(false)}>
-            Cancel
-          </button>
-        </>
-      ) : (
-        <button type="button" onClick={() => setConfirming(true)}>
-          Reset local data
-        </button>
-      )}
-      {failure === null ? null : <p>{failure}</p>}
-    </div>
-  );
-}
+/** Where the device's link to the deployment stands, as Convex's `ConnectionState` tells it. */
+type Link = "online" | "offline" | "starting";
 
 function RemoteStatus(props: {
   body: EditorStatus | null;
-  connection: EmbeddedConnectionState;
-}): ReactElement | null {
+  connection: ConnectionState;
+}): ReactElement {
   const { body, connection } = props;
-  const replication = connection.replication;
-  if (replication.status === "disabled") return null;
-  const failure =
-    body?.error?.message ??
-    (replication.status === "error" || replication.status === "blocked"
-      ? replication.error.message
-      : undefined);
+  const link: Link = connection.isWebSocketConnected
+    ? "online"
+    : connection.hasEverConnected || connection.connectionRetries > 0
+      ? "offline"
+      : "starting";
+  const failure = body?.error?.message;
   const label = failure
     ? "Save failed"
     : body?.queued
       ? "Saving locally"
       : // A write the deployment has not settled is still syncing, whether or not the body has
         // seen its rows come back.
-        body?.draft || (replication.status === "online" && replication.sync === "queued")
-        ? replication.status === "offline" || replication.status === "closed"
+        body?.draft || connection.inflightMutations > 0
+        ? link === "offline"
           ? "Saved locally · queued"
           : "Saved locally · syncing"
-        : replication.status === "online"
+        : link === "online"
           ? "Synced"
-          : replication.status === "offline"
+          : link === "offline"
             ? "Offline"
-            : replication.status === "starting"
-              ? "Connecting"
-              : replication.status === "closed"
-                ? "Offline"
-                : replication.status === "blocked"
-                  ? "Local store failed"
-                  : "Sync error";
+            : "Connecting";
   const icon = failure ? (
     <TriangleAlert size={15} />
   ) : body?.queued ? (
     <Loader2 className="animate-spin" size={15} />
   ) : body?.draft ? (
     <CloudUpload size={15} strokeWidth={2} />
-  ) : replication.status === "online" ? (
+  ) : link === "online" ? (
     <Cloud size={15} strokeWidth={2} />
-  ) : replication.status === "starting" ? (
+  ) : link === "starting" ? (
     <Loader2 className="animate-spin" size={15} />
-  ) : replication.status === "offline" || replication.status === "closed" ? (
-    <CloudOff size={15} strokeWidth={2} />
   ) : (
-    <TriangleAlert size={15} />
+    <CloudOff size={15} strokeWidth={2} />
   );
   return (
     <span
-      className={`syncStatus syncStatus--${replication.status}`}
+      className={`syncStatus syncStatus--${failure ? "error" : link}`}
       title={failure ?? label}
       aria-label={failure ? `${label}: ${failure}` : label}
       role="status"
@@ -964,29 +843,18 @@ function DeleteDialog(props: {
   );
 }
 
-function EmptyDocumentState(props: {
-  query: QueryState<unknown>["query"];
-  onCreate: () => void;
-}): ReactElement {
+/** Whether the list's first page has landed. */
+type ListQuery = "loading" | "ready";
+
+function EmptyDocumentState(props: { query: ListQuery; onCreate: () => void }): ReactElement {
   const loading = props.query === "loading";
-  const failed = props.query === "failed";
   return (
     <div className="emptyDocumentState">
       <div>
         <FileText size={18} />
-        <h1>
-          {loading
-            ? "Loading documents"
-            : failed
-              ? "Documents unavailable"
-              : "No document selected"}
-        </h1>
+        <h1>{loading ? "Loading documents" : "No document selected"}</h1>
         <p>
-          {loading
-            ? "Checking the local store."
-            : failed
-              ? "The local store could not be read."
-              : "Create a document to start writing locally."}
+          {loading ? "Checking the local store." : "Create a document to start writing locally."}
         </p>
         {props.query === "ready" ? (
           <button className="primaryCommand" type="button" onClick={props.onCreate}>

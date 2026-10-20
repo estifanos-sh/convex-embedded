@@ -14,6 +14,14 @@ pub struct RemotePending {
     pub uploads: usize,
 }
 
+/// The pushes the device committed and the deployment has not settled: how many, and the wall
+/// time in milliseconds the first by commit sequence was queued at.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Queued {
+    pub count: usize,
+    pub since: Option<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct RowHead {
     pub table: String,

@@ -95,6 +95,20 @@ not make in the settling transaction; a row the run made beyond them is the depl
 by it as a hosted insert is, and reaches every device by sync. Collaborative fields merge and
 never conflict: a record whose run compiles what it carries merges with every other writer's entry
 since its base, and one whose run writes otherwise is Head ("Fields"); nothing is sent again.
+
+Optimistic updates: `client.mutation(ref, args, { optimisticUpdate })` (and `useMutation`'s
+`withOptimisticUpdate`) runs the update as Convex's client runs it
+(`browser/sync/optimistic_updates_impl.ts`) only for a mutation the deployment runs, a plain
+Convex mutation: from when the client routes the call there until the mutation returns, the
+update is laid over the client's query results, every update still in flight run again in order
+over each result that lands, and any query it set reads its value (`undefined` reads loading). A
+replicated or local mutation is not one: it commits on the device before it returns, and every
+watch it changes answers the commit itself, which is the optimistic write Convex's update stands
+in for, so its update is not run and nothing renders a value the commit then replaces
+(Principle 4). A plain mutation's update stands in for a write the device cannot make, which is
+the application's own choice; it is lifted when the mutation returns, which Convex's client does
+once the deployment's queries reflect it, and a replicated query reading what it wrote reflects
+it when the device's pages bring the write back.
 A replicated mutation's nested `ctx.runMutation` of another runs as Convex runs it, in its
 caller's transaction (convex-backend `isolate/src/environment/udf/async_syscall.rs`, a
 subtransaction). On the device it stages into the caller's store run (`handlers/nest.rs`), so the
@@ -384,17 +398,30 @@ its own; a worker that fails (`error`, `messageerror`, or an exit no close asked
 client `EMBEDDED_RUNTIME`, and every request it held settles at once, a mutation posted to it as
 indeterminate.
 
-Connection status is one cell, read by `connection.get` and observed by `connection.subscribe`:
-the local runtime's state and replication's, each its own machine. Replication's is derived once,
-by the core, and reported by its `status` effect each time it moves; every host shows it as it is
-and derives none of it. It reads `starting` until the session first attaches, `online` while its
+Connection status is one cell the client holds: the local runtime's state and replication's,
+each its own machine, beside the session's Convex facts. Replication's is derived once, by the
+core, and reported by its `status` effect each time it moves; every host shows it as it is and
+derives none of it. The client is a drop-in for Convex's `ConvexReactClient`, so what an
+application reads of it is Convex's `ConnectionState`, through `connectionState` and
+`subscribeToConnectionState` (and `useConvexConnectionState`), which tells each listener every
+time one of its facts moves; the local and replication machines reach only the package's own
+adapters (the devtools), since Convex's shape holds neither. It reads `starting` until the session first attaches, `online` while its
 socket is open and the deployment accepted its identity, `offline` while the network is down or a
 socket it attached with is lost, `error` while a pull diagnostic holds it, after a terminal
 failure, and from the second failed attempt in a row, and `closed` once stopped. The effect also
 carries Convex's own `ConnectionState` facts (`BaseConvexClient.connectionState`): whether the
-socket is connected, the mutations in flight (one stays until a transition reaches its commit, as
-Convex's does) and the oldest one's wall time, whether it ever connected,
-the connections and the retries in a row. Replication `online` is `idle` only while nothing is
+socket is connected, whether it ever connected, the connections and the retries in a row, the
+actions in flight, and the mutations in flight with the oldest request's wall time. A write the
+device committed is a mutation in flight from its commit until the deployment settles it, applied
+or refused, whether or not a session runs to carry it (its push queued, counted by the store), and
+from then each request of the session's own (a push batch, a page, a snapshot, an upload) is one
+until a transition reaches its commit, as Convex's is; a push not yet answered is not counted
+again beside the writes it carries. The oldest request's time is the earlier of the first queued
+push's queueing and the session's oldest request. So an application that waits for no request in
+flight (`hasInflightRequests` false) waits for every write the device holds unsettled, and one
+that reloads onto a new build then leaves none only on the device. A client that also runs the
+deployment's plain functions on Convex's own client counts that client's requests beside these.
+A device-only client (no `url`) reports nothing in flight: its writes never leave it. Replication `online` is `idle` only while nothing is
 queued, in flight or owed: a merged record whose entries the feed has not brought back holds the
 replica's next batch, so replication reads `queued` until they land
 (`RemotePending.settlements`), and a local commit reads `queued` until a turn reports. A `ready` local state carries `durable`: `false` only where the

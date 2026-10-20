@@ -1,6 +1,9 @@
-import { Component, type ReactElement } from "react";
+import { EmbeddedError } from "@estifanos-sh/convex-embedded/browser";
+import { Component, useState, type ReactElement } from "react";
 
-type FatalFailure = { message: string };
+import { client } from "./lib/client";
+
+type FatalFailure = { message: string; code: string | undefined };
 
 let failure: FatalFailure | null = null;
 const listeners = new Set<() => void>();
@@ -18,9 +21,9 @@ export function isPageTeardownFailure(error: unknown): boolean {
 }
 
 export function reportStartupFailure(error: unknown): void {
-  const message = error instanceof Error ? error.message : String(error);
-  if (failure?.message === message) return;
-  failure = { message };
+  const next = fatalFailure(error);
+  if (failure?.message === next.message) return;
+  failure = next;
   for (const listener of listeners) listener();
 }
 
@@ -33,7 +36,7 @@ export class DemoErrorBoundary extends Component<
   state: DemoErrorBoundaryState = { failure };
 
   static getDerivedStateFromError(error: unknown): DemoErrorBoundaryState {
-    return { failure: { message: error instanceof Error ? error.message : String(error) } };
+    return { failure: fatalFailure(error) };
   }
 
   componentDidMount(): void {
@@ -49,8 +52,7 @@ export class DemoErrorBoundary extends Component<
   }
 
   render(): ReactElement | null {
-    if (this.state.failure !== null)
-      return <FatalStartupError message={this.state.failure.message} />;
+    if (this.state.failure !== null) return <FatalStartupError {...this.state.failure} />;
     return this.props.children;
   }
 
@@ -59,13 +61,61 @@ export class DemoErrorBoundary extends Component<
   };
 }
 
+function fatalFailure(error: unknown): FatalFailure {
+  return {
+    message: error instanceof Error ? error.message : String(error),
+    code: error instanceof EmbeddedError ? error.code : undefined,
+  };
+}
+
 function FatalStartupError(props: FatalFailure): ReactElement {
+  if (props.code === "EMBEDDED_STORE_INCOMPATIBLE") return <OlderStoreNotice />;
   const guidance = startupFailureGuidance(props.message);
   return (
     <main className="fatalStartupError" role="alert">
       <h1>Convex Embedded could not start</h1>
       {guidance === null ? null : <p>{guidance}</p>}
       <p>{props.message}</p>
+    </main>
+  );
+}
+
+function OlderStoreNotice(): ReactElement {
+  const [confirming, setConfirming] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const reset = async () => {
+    setResetting(true);
+    try {
+      await client.reset();
+      location.reload();
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : String(error));
+      setResetting(false);
+    }
+  };
+  return (
+    <main className="fatalStartupError" role="alert">
+      <h1>This local data is from an older version and can't be opened.</h1>
+      {confirming ? (
+        <>
+          <p>
+            It may hold changes that never synced. They can't be recovered across this version
+            change: resetting deletes them from this device for good.
+          </p>
+          <button type="button" disabled={resetting} onClick={() => void reset()}>
+            {resetting ? "Resetting…" : "Delete local data and reset"}
+          </button>
+          <button type="button" disabled={resetting} onClick={() => setConfirming(false)}>
+            Cancel
+          </button>
+        </>
+      ) : (
+        <button type="button" onClick={() => setConfirming(true)}>
+          Reset local data
+        </button>
+      )}
+      {failure === null ? null : <p>{failure}</p>}
     </main>
   );
 }
