@@ -872,14 +872,6 @@ pub struct SearchRanked {
     pub rows: crate::objects::Objects,
 }
 
-/// A count request. Mirrors the TS `CountSpec`.
-#[derive(Debug, Clone, Default)]
-pub struct CountSpec {
-    pub table: String,
-    pub index: Option<String>,
-    pub bounds: Option<Vec<Bound>>,
-}
-
 impl StoreSchema {
     /// Refuses a schema whose hash, table, column, field, or index names cannot be laid out.
     pub(crate) fn decode(schema: &Self) -> Result<&Self, StorageError> {

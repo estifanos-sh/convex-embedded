@@ -635,27 +635,10 @@ impl Session<'_, '_> {
             .store
             .doc()
             .count()
-            .read(&storage::CountSpec {
-                table: def.name.clone(),
-                index: None,
-                bounds: None,
-            })
-            .map_err(typed)?
-            .unwrap_or(0);
+            .read(&def.name)
+            .map_err(typed)?;
         if self.state.mutation {
-            let overlay = self.env.store.run().overlay(&def.name).map_err(typed)?;
-            let shadowed: rustc_hash::FxHashSet<&str> =
-                overlay.shadowed.iter().map(String::as_str).collect();
-            for row in &overlay.rows {
-                if row.fresh {
-                    total += 1;
-                }
-            }
-            for id in &overlay.deleted {
-                if shadowed.contains(id.as_str()) {
-                    total -= 1;
-                }
-            }
+            total += self.env.store.run().delta(&def.name).map_err(typed)?;
         }
         Ok(Value::Float64(total as f64))
     }

@@ -46,6 +46,11 @@ impl Run<'_> {
         self.store.read(|txn| txn.run_overlay(table))
     }
 
+    /// The rows the run adds to `table` less the stored rows it deletes from it.
+    pub fn delta(&self, table: &str) -> Result<i64, StorageError> {
+        self.store.read(|txn| txn.run_delta(table))
+    }
+
     /// A point the run can roll back to, as a nested mutation's failure rolls back its writes.
     #[expect(
         clippy::redundant_closure_for_method_calls,

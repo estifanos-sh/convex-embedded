@@ -1,7 +1,6 @@
 use super::{scoped, subviews};
 use crate::store::{
-    millis, CommitOptions, CommitResult, CountSpec, Ident, Page, ReadSpec, StorageError, Txn,
-    WriteBatch,
+    millis, CommitOptions, CommitResult, Ident, Page, ReadSpec, StorageError, Txn, WriteBatch,
 };
 
 scoped! {
@@ -130,22 +129,16 @@ impl DocPlan<'_> {
 }
 
 impl Count<'_> {
-    pub fn read(&self, spec: &CountSpec) -> Result<Option<i64>, StorageError> {
+    /// The rows `table` holds, from its counter.
+    pub fn read(&self, table: &str) -> Result<i64, StorageError> {
         self.store.read(|txn| {
-            let runtime = txn.store().runtime(&spec.table)?;
-            let bounds = spec.bounds.as_deref().unwrap_or(&[]);
-            let (scan, filter) =
-                crate::store::documents::doc_scan(&runtime, spec.index.as_deref(), bounds, false)?;
-            let hits = crate::store::documents::doc_scan_run(
-                txn,
-                &runtime,
-                scan,
-                filter.as_deref(),
-                usize::MAX,
-                0,
-                &mut |_, _, _| Ok(true),
-            )?;
-            Ok(Some(i64::try_from(hits.hits.len()).unwrap_or(i64::MAX)))
+            let runtime = txn.store().runtime(table)?;
+            #[expect(
+                clippy::redundant_closure_for_method_calls,
+                reason = "the method's receiver lifetimes are not general enough for a path"
+            )]
+            let held = txn.documents(&runtime, |documents| documents.count())?;
+            Ok(i64::try_from(held).unwrap_or(i64::MAX))
         })
     }
 }

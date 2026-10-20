@@ -12,6 +12,9 @@
 //! - `staged` (8, 9): a mutation's write and then its read of one table, once it staged `n` rows
 //!   there and read them in that order before: rows it inserted read by position
 //!   (`order("desc").first()`), stored rows it patched read by one key (`withIndex` `eq`, `first`).
+//! - `count` (S1, S2): a table's rows counted with `n` committed, and in a mutation that staged
+//!   as many inserts as it deleted stored rows, counted in the entries stepped onto and the
+//!   allocations.
 //! - `place` (10): where a pending record writes a field, with `n` records pending.
 //! - `fields` (14): one mutation writing `n` fields (each as it holds it, so the record stays
 //!   within its command bound), a field's share.
@@ -361,6 +364,69 @@ fn staged(dir: &Path, staged: Staged, n: usize) -> Result<u64, StorageError> {
     Ok(usage.blocks)
 }
 
+fn commit(store: &EmbeddedStore, rows: usize) -> Result<(), StorageError> {
+    start(store)?;
+    for at in 0..rows {
+        insert(store, at)?;
+    }
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    Ok(())
+}
+
+fn wrong(expected: i64, found: i64) -> StorageError {
+    StorageError::Invariant(format!("a count of {found}, not {expected}"))
+}
+
+/// The entries the engine steps onto and the allocations to count a table of `n` rows, and, with
+/// `staged`, the table in a run that inserted `staged` rows and deleted as many stored ones.
+fn count(dir: &Path, n: usize, staged: usize) -> Result<u64, StorageError> {
+    let inputs = crate::fixture::inputs::Inputs::open()?;
+    let store = EmbeddedStore::open(
+        &fresh(dir, &format!("scale-count-{n}-{staged}")),
+        "selector",
+        "identity",
+        inputs.entropy,
+        inputs.now,
+    )?;
+    store.setup(&items())?;
+    commit(&store, n)?;
+    if staged > 0 {
+        start(&store)?;
+        for at in 0..staged {
+            insert(&store, n + at)?;
+            let write = RunWrite::Delete {
+                table: ITEMS.to_owned(),
+                id: item(at),
+                root: true,
+            };
+            store.run().write(&write, ROOM, &[])?;
+        }
+    }
+    let before = store.maintenance().steps();
+    let (usage, total) = HEAP.measure(|| -> Result<i64, StorageError> {
+        let held = store.doc().count().read(ITEMS)?;
+        if staged == 0 {
+            return Ok(held);
+        }
+        Ok(held + store.run().delta(ITEMS)?)
+    });
+    let total = total?;
+    let steps = store.maintenance().steps() - before;
+    if staged > 0 {
+        store.run().finish(RunFinish::Threw { error: None })?;
+    }
+    let expected = i64::try_from(n).unwrap_or(i64::MAX);
+    if total != expected {
+        return Err(wrong(expected, total));
+    }
+    Ok(steps + usage.blocks)
+}
+
 fn job(at: usize) -> ScheduledJob {
     ScheduledJob {
         job_id: format!("job{at:08}"),
@@ -467,6 +533,10 @@ fn uploads(dir: &Path, n: usize) -> Result<u64, StorageError> {
     Ok(store.maintenance().steps() - before)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one gate per audit item, so a new one cannot go unrun"
+)]
 pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
     let blocks = "allocations";
     let mut flat = true;
@@ -508,6 +578,22 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
             staged(dir, shape, 10_000)?,
         );
     }
+    flat &= super::flat(
+        "S1",
+        "count",
+        "entries stepped and allocations",
+        1_000,
+        count(dir, 1_000, 0)?,
+        count(dir, 10_000, 0)?,
+    );
+    flat &= super::flat(
+        "S2",
+        "count staged",
+        "entries stepped and allocations",
+        1_000,
+        count(dir, 1_000, 500)?,
+        count(dir, 10_000, 5_000)?,
+    );
     flat &= super::flat(
         10,
         "place",

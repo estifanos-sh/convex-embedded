@@ -77,6 +77,7 @@ pub(crate) enum Table {
     FieldGone = 83,
     FieldSteps = 84,
     Fronts = 85,
+    DocumentCounts = 86,
 }
 
 impl Table {
@@ -90,7 +91,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 46] = [
+    pub(crate) const GENERATION: [Self; 47] = [
         Self::Meta,
         Self::MutationsByOwner,
         Self::Mutations,
@@ -137,6 +138,7 @@ impl Table {
         Self::FieldPins,
         Self::FieldSteps,
         Self::Fronts,
+        Self::DocumentCounts,
     ];
 
     /// What a candidate copies from its source generation entry for entry (its keys name every

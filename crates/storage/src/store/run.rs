@@ -153,6 +153,22 @@ impl Ordered {
     }
 }
 
+/// What a staged row adds to its table's count: one for an inserted row that stands, minus one for
+/// a stored row deleted.
+fn contribution(row: &Touched) -> i64 {
+    match (row.fresh, row.deleted) {
+        (true, false) => 1,
+        (false, true) => -1,
+        _ => 0,
+    }
+}
+
+fn shift(delta: &mut FxHashMap<String, i64>, table: &str, before: i64, after: i64) {
+    if before != after {
+        *delta.entry(table.to_owned()).or_default() += after - before;
+    }
+}
+
 /// The inverse of one staged change, kept once a nested run marks a point to roll back to.
 enum Undo {
     Row(usize, Touched),
@@ -182,6 +198,8 @@ pub(crate) struct Run {
     hosted: FxHashMap<String, usize>,
     undo: Option<Vec<Undo>>,
     orders: Vec<Ordered>,
+    /// Per table, the rows the run inserted and has not deleted, less the stored rows it deleted.
+    delta: FxHashMap<String, i64>,
 }
 
 fn key(table: &str, id: &str) -> String {
@@ -287,6 +305,7 @@ impl Run {
             hosted: FxHashMap::default(),
             undo: None,
             orders: Vec::new(),
+            delta: FxHashMap::default(),
         }
     }
 
@@ -436,9 +455,14 @@ impl Run {
         while undo.len() > mark {
             let Some(step) = undo.pop() else { break };
             match step {
-                Undo::Row(index, row) => self.rows[index] = row,
+                Undo::Row(index, row) => {
+                    let current = contribution(&self.rows[index]);
+                    shift(&mut self.delta, &row.table, current, contribution(&row));
+                    self.rows[index] = row;
+                }
                 Undo::Added => {
                     if let Some(row) = self.rows.pop() {
+                        shift(&mut self.delta, &row.table, contribution(&row), 0);
                         self.at.remove(&key(&row.table, &row.id));
                     }
                 }
@@ -597,6 +621,10 @@ impl Txn<'_> {
             }
             Ok(overlay)
         })
+    }
+
+    pub(super) fn run_delta(&self, table: &str) -> Result<i64, StorageError> {
+        self.with_run(&mut |run| Ok(run.delta.get(table).copied().unwrap_or(0)))
     }
 
     pub(super) fn run_mark(&self) -> Result<u32, StorageError> {
@@ -794,6 +822,7 @@ impl Txn<'_> {
             });
         }
         let index = run.touch(target.table, target.id, target.root);
+        let before = contribution(&run.rows[index]);
         let row = &mut run.rows[index];
         row.fresh = true;
         row.deleted = false;
@@ -804,6 +833,7 @@ impl Txn<'_> {
             merge_only: false,
             data_only: false,
         });
+        shift(&mut run.delta, target.table, before, 1);
         if !run.device {
             let time = crate::clock::millis(creation_time);
             run.map(IdMapping {
@@ -997,9 +1027,12 @@ impl Txn<'_> {
             self.id_read(table, id)?
         };
         let index = run.touch(table, id, target.root);
+        let before = contribution(&run.rows[index]);
         let row = &mut run.rows[index];
         row.write = None;
         row.deleted = true;
+        let after = contribution(row);
+        shift(&mut run.delta, table, before, after);
         if !run.device {
             let (convex_id, created_time) = match held {
                 Some(held) => (

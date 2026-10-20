@@ -862,6 +862,9 @@ impl Documents<'_, '_> {
             None => self.write_order(&prefix, id, creation_time),
         }
         self.search_write(&prefix, id, Some(&doc), insert)?;
+        if old.is_none() {
+            self.keys.rows_count_add(self.identity, self.table, 1)?;
+        }
         self.keys.write(row.into_bytes(), doc.into_value());
         Ok(())
     }
@@ -926,6 +929,7 @@ impl Documents<'_, '_> {
         self.keys.delete(order.into_bytes());
         let row = self.row_key(&prefix, id);
         self.keys.delete(row.into_bytes());
+        self.keys.rows_count_add(self.identity, self.table, -1)?;
         Ok(true)
     }
 
@@ -935,7 +939,12 @@ impl Documents<'_, '_> {
             self.keys
                 .delete_range(prefix.as_bytes().to_vec(), prefix.end());
         }
-        Ok(())
+        self.keys.rows_count_clear(self.identity, self.table)
+    }
+
+    /// The rows the partition holds, read from its counter.
+    pub(crate) fn count(&mut self) -> Result<usize, StorageError> {
+        self.keys.rows_count(self.identity, self.table)
     }
 
     /// The latest creation time any document of the partition holds.
