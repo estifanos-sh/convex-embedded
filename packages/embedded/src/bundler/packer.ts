@@ -14,6 +14,7 @@ import { Writer } from "../lib/writer";
 import { writeSchema } from "../storage/call";
 import { encodeSchema } from "../storage/shape";
 import type { Bundle } from "./bundle";
+import { CURRENT_SCRIPT_CONTRACT_ID } from "./contract";
 import { DEVICE_ENTRY, Device } from "./device";
 import { DEVICE_SERVER_ENTRY } from "./virtual";
 
@@ -129,6 +130,10 @@ export class Packer {
       await rm(out, { force: true, recursive: true });
     }
     const manifest = await readFile(path.join(dir, "manifest"));
+    if (`sha256:${manifest.subarray(0, 32).toString("hex")}` !== CURRENT_SCRIPT_CONTRACT_ID)
+      throw new EmbeddedDefinitionError(
+        `The pack compiler (${Packer.binary()}) was built for another engine than this package's; run \`node scripts/build.ts packer\` in a checkout to rebuild it.`,
+      );
     const named = `${createHash("sha256").update(manifest).digest("hex")}.manifest`;
     const placed: Packed["files"] = {};
     for (const file of await readdir(dir)) {

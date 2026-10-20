@@ -34,6 +34,7 @@ export const FILES = {
   "native.ts": "packages/embedded/src/native/contract.ts",
   "storage.ts": "packages/embedded/src/storage/contract.ts",
   "script.rs": "crates/script/src/contract.rs",
+  "script.ts": "packages/embedded/src/bundler/contract.ts",
   "component.ts": "packages/embedded/src/component/_generated/component.ts",
   "records.txt": "crates/storage/src/keyspace/records.txt",
   "limits.ts": "packages/embedded/src/lib/limits.ts",
@@ -194,6 +195,8 @@ const render = (
     `${HEADER}export const CURRENT_STORAGE_BINDING_CONTRACT_ID = ${storage} as const;\n`;
   outputs[join(root, FILES["script.rs"])] =
     `${HEADER}pub const CURRENT_SCRIPT_CONTRACT_ID: &str =\n    ${script};\n`;
+  outputs[join(root, FILES["script.ts"])] =
+    `${HEADER}export const CURRENT_SCRIPT_CONTRACT_ID = ${script} as const;\n`;
   // Convex codegen bakes `v.literal(CURRENT_WIRE_CONTRACT_ID)` into the component API as a literal
   // type, so a rotation carries it or the hosted define compiles against the old contract.
   outputs[component] = readFileSync(component, "utf8").replace(

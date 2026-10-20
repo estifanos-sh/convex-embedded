@@ -99,7 +99,13 @@ does not name deleted after it. The ICU data is Convex's `icudtl.dat` as the pac
 (`dist/icu/icu.dat`, written by `node scripts/build.ts icu`), which the pack's directory links to
 rather than copies, so no application holds a second one; its items are the entries
 `icu/<name>`, and `Dat` reads the file's table once and an item's range at its first use, never
-the whole file.
+the whole file. A packer built for another engine than the package's (a contract rotated since
+`node scripts/build.ts packer` last ran) writes a manifest the app would refuse, so the bundler
+refuses it at the build, naming the rebuild. An embedding command (`react-native bundle`,
+`expo export:embed`) that names no `--bundle-output`, `--platform`, or for iOS `--assets-dest` is
+refused at the build too, since the pack would ship nowhere. A plain `expo export` (web builds,
+which use WebAssembly and no native pack, and over-the-air updates) is not refused; whether an
+update carries a pack is open.
 
 Natively `root` is a path, and the core maps each section read-only from the manifest's directory,
 so a lease is a range of the mapping, the operating system pages in what an item touches, and no

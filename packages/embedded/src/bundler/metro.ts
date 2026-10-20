@@ -130,13 +130,10 @@ class Metro {
    * ICU's section is the package's own, which the app carries already.
    */
   private async ship(): Promise<void> {
-    const output = flag(process.argv, "--bundle-output");
-    if (output === undefined) return;
-    const dir =
-      flag(process.argv, "--platform") === "ios"
-        ? flag(process.argv, "--assets-dest")
-        : path.dirname(output);
-    if (dir === undefined) return;
+    if (!bundling(process.argv)) return;
+    const output = required(process.argv, "--bundle-output");
+    const ios = required(process.argv, "--platform") === "ios";
+    const dir = ios ? required(process.argv, "--assets-dest") : path.dirname(output);
     await mkdir(dir, { recursive: true });
     const shipped = [...this.served].filter(([name]) => name !== ICU_DATA.file);
     // A build's output directory outlives the build, so a file an earlier pack named goes.
@@ -261,6 +258,14 @@ export async function withConvexEmbedded<Config extends MetroConfigShape>(
   };
 }
 
+/**
+ * Whether `argv` is a command that embeds the bundle in an application, not a development server
+ * or a plain `expo export` (web builds, and updates, which carry no pack yet).
+ */
+function bundling(argv: readonly string[]): boolean {
+  return argv.some((arg) => arg === "bundle" || arg === "export:embed");
+}
+
 /** The value the command line `argv` gives the option `name`, as `--name value` or `--name=value`. */
 function flag(argv: readonly string[], name: string): string | undefined {
   for (const [at, arg] of argv.entries()) {
@@ -268,6 +273,16 @@ function flag(argv: readonly string[], name: string): string | undefined {
     if (arg.startsWith(`${name}=`)) return arg.slice(name.length + 1);
   }
   return undefined;
+}
+
+/** `flag`, refused when a bundling command omits it: the app would open without its functions. */
+function required(argv: readonly string[], name: string): string {
+  const value = flag(argv, name);
+  if (value === undefined || value === "")
+    throw new EmbeddedDefinitionError(
+      `The bundling command names no ${name}, so the device pack has nowhere to ship: pass it to \`react-native bundle\` or \`expo export:embed\`.`,
+    );
+  return value;
 }
 
 function within(folder: string, file: string): boolean {
