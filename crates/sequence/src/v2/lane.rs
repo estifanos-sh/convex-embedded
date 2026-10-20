@@ -226,6 +226,54 @@ impl Lane<'_> {
         Ok((intervals, passed))
     }
 
+    /// Whether the placement at `spot` rendered when the entry at `tag` was placed: a pending
+    /// record folded on after it may have taken it out since.
+    #[must_use]
+    pub fn renders(spot: &Spot, tag: Tag) -> bool {
+        spot.run.deleted.is_none_or(|deleted| deleted > tag)
+            && spot.run.retracted().is_none_or(|retracted| retracted > tag)
+    }
+
+    /// The visible ranks from `low` through `high` holding what was placed before the entry at
+    /// `tag`, as maximal intervals cut at whatever was placed after it: an entry takes out only
+    /// what it was placed among, never what a pending record folded on after it put between its
+    /// ends, rendering or taken out by that record.
+    pub fn placed_before(
+        order: &Order,
+        low: &Spot,
+        high: &Spot,
+        tag: Tag,
+    ) -> Result<Vec<(u64, u64)>, Error> {
+        let from = low.visible;
+        let to = high.visible + u64::from(high.run.visible());
+        let mut out = Vec::new();
+        let mut open = from;
+        let mut at = low.total;
+        let end = high.total + 1;
+        let seq = tag.seq;
+        while let Some(found) = order.find(
+            at,
+            end,
+            &|summary| summary.latest > seq,
+            &|run| run.tag(run.len - 1).seq > seq,
+            false,
+        )? {
+            let spot = order
+                .seek(found)?
+                .ok_or_else(|| Error::mismatch("a found item past the order"))?;
+            let stop = (found + u64::from(spot.run.len - spot.offset)).min(end);
+            if spot.visible > open {
+                out.push((open, spot.visible));
+            }
+            open = spot.visible + if spot.run.visible() { stop - found } else { 0 };
+            at = stop;
+        }
+        if to > open {
+            out.push((open, to));
+        }
+        Ok(out)
+    }
+
     /// Take the placements from `low` through `high` out under `tag`: a delete, or a
     /// retraction.
     pub fn take(&mut self, low: &Spot, high: &Spot, tag: Tag, retract: bool) -> Result<(), Error> {

@@ -452,10 +452,10 @@ impl Order {
 
     /// Forget the page of every node standing in a row `gone` names, so the next persist writes
     /// it and the nodes above it again: a version sharing rows another version retired stops
-    /// reading them.
-    pub fn unshare(&mut self, gone: &dyn Fn(&Key) -> bool) {
+    /// reading them. Answers whether it forgot any.
+    pub fn unshare(&mut self, gone: &dyn Fn(&Key) -> bool) -> bool {
         if self.total() == 0 {
-            return;
+            return false;
         }
         let mut hit = Vec::new();
         let mut stack = vec![self.tree.root()];
@@ -478,10 +478,12 @@ impl Order {
                 stack.extend_from_slice(branch.children);
             }
         }
+        let changed = !hit.is_empty();
         for slot in hit {
             self.keep(slot, None);
             self.tree.soil(slot);
         }
+        changed
     }
 
     /// The bytes its leaves' pages encode to, counted until they pass `limit`.

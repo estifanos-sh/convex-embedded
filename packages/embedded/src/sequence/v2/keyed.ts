@@ -3,9 +3,10 @@
  * or member (the visible digest's grammar: map `0x05 ‖ lp(key) ‖ slot` keyed `lp(key)` in the key's
  * byte order, set `0x06 ‖ lp(memberKey) ‖ val(member)` keyed by the member's index key), replaced
  * on its path, and a count's or cell's root over its one slot. Their records and ops are the same
- * forms and mean the same on any `B`, but a count's: a record carries its difference, an op the
- * count it reaches. `crates/sequence/src/v2/keyed.rs` is the same (its `Map` is `Mapping` here, its
- * `Set` `Members`).
+ * forms and mean the same on any `B`: a count's carries its difference. A slot a fold set (a pending
+ * record folded at a seq past `FOLD`) is claimed by that seq, kept in its leaf's data, never its
+ * bytes, and an entry leaves a claimed slot as the fold set it.
+ * `crates/sequence/src/v2/keyed.rs` is the same (its `Map` is `Mapping` here, its `Set` `Members`).
  */
 import type { Value } from "convex/values";
 
@@ -27,6 +28,43 @@ const named = (key: string): Uint8Array => new Grammar().lp(encoder.encode(key))
 const spelled = (name: Uint8Array): Uint8Array => name.subarray(4);
 
 export const whole = (name: Uint8Array): Uint8Array => name;
+
+/**
+ * The first byte of a claimed slot's leaf data, then `u64be(claim)` and its value's encoding, none
+ * for a slot the fold unset or removed. No value's encoding starts with it.
+ */
+const CLAIMED = 0xc0;
+
+/** A leaf's claim and its value's encoding, none for a slot its claim unset. */
+function claimed(data: Uint8Array): readonly [number, Uint8Array | undefined] {
+  if (data[0] !== CLAIMED) return [0, data];
+  if (data.length < 9) return [0, undefined];
+  const view = new DataView(data.buffer, data.byteOffset + 1, 8);
+  const claim = view.getUint32(0) * 2 ** 32 + view.getUint32(4);
+  return [claim, data.length > 9 ? data.subarray(9) : undefined];
+}
+
+/** The data of a slot holding `value` (none once unset), claimed by `claim` when it is a fold's. */
+function data(value: Value | undefined, claim: number): Uint8Array | undefined {
+  if (claim === 0) return value === undefined ? undefined : Values.encode(value);
+  const encoded = value === undefined ? new Uint8Array(0) : Values.encode(value);
+  const out = new Uint8Array(9 + encoded.length);
+  out[0] = CLAIMED;
+  const view = new DataView(out.buffer, 1, 8);
+  view.setUint32(0, Math.floor(claim / 2 ** 32));
+  view.setUint32(4, claim >>> 0);
+  out.set(encoded, 9);
+  return out;
+}
+
+/** The claim of the leaf at `at`, when the view holds one there. */
+function claimOf(view: View, at: number, held: boolean): number {
+  if (!held) return 0;
+  const out: Leaf[] = [];
+  view.span(at, at + 1, out);
+  const leaf = out[0];
+  return leaf?.data === undefined ? 0 : claimed(leaf.data)[0];
+}
 
 /** The key a map leaf's name spells, as a string. */
 export const keyOf = (name: Uint8Array): string => decoder.decode(spelled(name));
@@ -95,25 +133,33 @@ export class Mapping {
     this.view.replace(at, at + (held ? 1 : 0), [new Row(name, 1, bytes, data)]);
   }
 
-  /** Apply an assignment or an unset of a plain key. */
-  apply(edit: KeyedEdit): void {
-    if (edit.kind === "assign" && !this.nested.has(edit.key)) {
-      this.#put(
-        edit.key,
-        new Grammar().byte(0x05).lp(encoder.encode(edit.key)).byte(0).value(edit.value).bytes,
-        edit.value,
-      );
-      this.plain.set(edit.key, edit.value);
-      return;
-    }
-    if (edit.kind === "unset" && !this.nested.has(edit.key)) {
-      if (this.plain.delete(edit.key)) {
-        const [at, held] = find(this.view, named(edit.key), spelled);
-        if (held) this.view.replace(at, at + 1, []);
-      }
-      return;
-    }
-    throw new EmbeddedInvariantError("sequence: an op a map does not take");
+  /**
+   * Apply an assignment or an unset of a plain key, a fold's under its `claim`; an entry's (`claim`
+   * 0) leaves a slot a fold claimed.
+   */
+  apply(edit: KeyedEdit, claim: number): void {
+    if ((edit.kind !== "assign" && edit.kind !== "unset") || this.nested.has(edit.key))
+      throw new EmbeddedInvariantError("sequence: an op a map does not take");
+    const name = named(edit.key);
+    const [at, held] = find(this.view, name, spelled);
+    if (claim === 0 && claimOf(this.view, at, held) > 0) return;
+    const value = edit.kind === "assign" ? edit.value : undefined;
+    const leaves =
+      value !== undefined
+        ? [
+            new Row(
+              name,
+              1,
+              new Grammar().byte(0x05).lp(encoder.encode(edit.key)).byte(0).value(value).bytes,
+              data(value, claim),
+            ),
+          ]
+        : claim === 0
+          ? []
+          : [new Row(name, 1, new Uint8Array(0), data(undefined, claim))];
+    if (held || leaves.length > 0) this.view.replace(at, at + (held ? 1 : 0), leaves);
+    if (value === undefined) this.plain.delete(edit.key);
+    else this.plain.set(edit.key, value);
   }
 
   /**
@@ -139,7 +185,8 @@ export class Mapping {
       if (nested.has(key)) continue;
       if (held.data === undefined)
         throw new EmbeddedInvariantError("sequence: a map leaf with no value");
-      map.plain.set(key, Values.decode(held.data));
+      const [, value] = claimed(held.data);
+      if (value !== undefined) map.plain.set(key, Values.decode(value));
     }
     return map;
   }
@@ -164,33 +211,43 @@ export class Members {
 
   /** The members in order. */
   members(): Value[] {
-    return this.view.all().map((leaf) => {
+    const out: Value[] = [];
+    for (const leaf of this.view.all()) {
       if (leaf.data === undefined)
         throw new EmbeddedInvariantError("sequence: a set leaf with no member");
-      const reader = new Reader(leaf.data);
-      const value = reader.value();
+      const [, member] = claimed(leaf.data);
+      if (member === undefined) continue;
+      const reader = new Reader(member);
+      out.push(reader.value());
       reader.finish();
-      return value;
-    });
+    }
+    return out;
   }
 
-  /** Apply an add or a remove. */
-  apply(edit: KeyedEdit): void {
-    if (edit.kind === "add") {
-      const key = Key.of(edit.value);
-      const [at, held] = find(this.view, key, whole);
-      const bytes = new Grammar().byte(0x06).lp(key).value(edit.value).bytes;
-      this.view.replace(at, at + (held ? 1 : 0), [
-        new Row(key, 1, bytes, Values.encode(edit.value)),
-      ]);
-      return;
-    }
-    if (edit.kind === "remove") {
-      const [at, held] = find(this.view, Key.of(edit.value), whole);
-      if (held) this.view.replace(at, at + 1, []);
-      return;
-    }
-    throw new EmbeddedInvariantError("sequence: an op a set does not take");
+  /**
+   * Apply an add or a remove, a fold's under its `claim`; an entry's (`claim` 0) leaves a member a
+   * fold claimed.
+   */
+  apply(edit: KeyedEdit, claim: number): void {
+    if (edit.kind !== "add" && edit.kind !== "remove")
+      throw new EmbeddedInvariantError("sequence: an op a set does not take");
+    const key = Key.of(edit.value);
+    const [at, held] = find(this.view, key, whole);
+    if (claim === 0 && claimOf(this.view, at, held) > 0) return;
+    const leaves =
+      edit.kind === "add"
+        ? [
+            new Row(
+              key,
+              1,
+              new Grammar().byte(0x06).lp(key).value(edit.value).bytes,
+              data(edit.value, claim),
+            ),
+          ]
+        : claim === 0
+          ? []
+          : [new Row(key, 1, new Uint8Array(0), data(undefined, claim))];
+    if (held || leaves.length > 0) this.view.replace(at, at + (held ? 1 : 0), leaves);
   }
 
   /** `H(root, 0x06 ‖ tree(L))`. */

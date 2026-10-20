@@ -103,6 +103,20 @@ impl<'a, 'k> Paged<'a, 'k> {
         self.fresh.insert(key, Arc::new(page));
     }
 
+    /// The pages this persist wrote, which the operation's stores do not hold until it commits.
+    pub(crate) fn written(&self) -> FxHashMap<Key, Arc<Page>> {
+        self.fresh.clone()
+    }
+
+    /// Reads `pages`, another persist's of this operation, as its own.
+    pub(crate) fn reading(&mut self, pages: &FxHashMap<Key, Arc<Page>>) {
+        self.fresh.extend(
+            pages
+                .iter()
+                .map(|(key, page)| (key.clone(), Arc::clone(page))),
+        );
+    }
+
     /// The rows this persist retired, which the next step deletes.
     pub(crate) fn retired(&self) -> &[Key] {
         &self.gone

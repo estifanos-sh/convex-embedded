@@ -899,8 +899,9 @@ impl View {
 
     /// Copy every page standing in a row `gone` names, and the pages above it, written nowhere,
     /// so the next persist writes them: a version sharing rows another version retired stops
-    /// reading them. A lean tree reads its leaves' data back from those rows (`loose`).
-    pub fn unshare(&mut self, gone: &dyn Fn(&Key) -> bool) {
+    /// reading them. A lean tree reads its leaves' data back from those rows (`loose`). Answers
+    /// whether it copied any.
+    pub fn unshare(&mut self, gone: &dyn Fn(&Key) -> bool) -> bool {
         fn reaches(block: &Block, gone: &dyn Fn(&Key) -> bool) -> bool {
             block.stored().is_some_and(|stored| gone(&stored.key))
                 || (block.level > 0
@@ -931,9 +932,17 @@ impl View {
                 }
             }
         }
-        if let Some(top) = &mut self.top {
-            walk(top, gone, &mut self.loose);
+        let Some(top) = &mut self.top else {
+            return false;
+        };
+        let Held::Page(block) = &top.held else {
+            return false;
+        };
+        if !reaches(block, gone) {
+            return false;
         }
+        walk(top, gone, &mut self.loose);
+        true
     }
 
     /// The tree as a directory entry holds it in place of its pages: `opt(digest) count leaf*`,

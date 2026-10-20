@@ -150,9 +150,10 @@ pub(crate) struct Meta {
     /// The overlay the store holds while records are pending, which an operation opens in place
     /// of folding every record again.
     pub(crate) overlay: Option<Drawn>,
-    /// The bytes of the pending records the kept overlay does not fold (every one while none is
-    /// kept), and the bytes the overlay's pages took when last written or weighed: they are
-    /// written again once the first weighs as much as the second, as a checkpoint is.
+    /// The bytes of the pending records folded past the kept overlay (every one while none is
+    /// kept), summed over every operation that folded them, and the bytes the overlay's pages took
+    /// when last written or weighed: they are written again once the first weighs as much as the
+    /// second (`read-cost.md`).
     pub(crate) past: u64,
     pub(crate) weight: u64,
 }

@@ -2,7 +2,8 @@
 //! lines `packages/embedded/bench/run.ts --race scale` reads:
 //!
 //! - `store`: the device store's paths (`store.rs`), with `<dir>` to keep its stores in, and the
-//!   kept overlay's parity with a fold of its records (`parity.rs`);
+//!   kept overlay's parity with a fold of its records (`parity.rs`), and its composite kinds'
+//!   answers and parity against a deployment (`composite.rs`, alone as `composite <dir>`);
 //! - `search`: the search index's re-index and term choice (`search.rs`), with `<dir>` as `store`;
 //! - `engine`, `g9`, `g19`, `g20`, `g21`: the v2 engine's paths and cost laws (`engine.rs`,
 //!   `chains.rs`, `costs.rs`);
@@ -16,6 +17,8 @@
 //!   feature).
 
 mod chains;
+#[cfg(not(target_arch = "wasm32"))]
+mod composite;
 mod costs;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod device;
@@ -139,6 +142,16 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("store") => stores(args, store::run),
         #[cfg(not(target_arch = "wasm32"))]
         Some("search") => stores(args, search::run),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("composite") => stores(args, |dir| {
+            if composite::run(dir)? {
+                Ok(())
+            } else {
+                Err(storage::StorageError::Invariant(
+                    "a composite gate is not flat".to_owned(),
+                ))
+            }
+        }),
         Some("engine") => lines(engine::run()),
         Some("g9") => lines(chains::chains()),
         Some("g19") => lines(costs::lists()),
@@ -155,7 +168,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] | search [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | host | device <pack>"
+                "usage: bench scale store [dir] | search [dir] | composite [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | host | device <pack>"
             );
             ExitCode::FAILURE
         }

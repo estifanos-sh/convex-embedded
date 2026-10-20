@@ -554,12 +554,13 @@ impl Text {
 
     /// Forget the pages standing in rows `gone` names, which the next persist writes again
     /// (`Order::unshare`, `View::unshare`).
-    pub fn unshare(&mut self, gone: &dyn Fn(&Key) -> bool) {
-        self.order.unshare(gone);
-        self.view.unshare(gone);
+    pub fn unshare(&mut self, gone: &dyn Fn(&Key) -> bool) -> bool {
+        let mut changed = self.order.unshare(gone);
+        changed |= self.view.unshare(gone);
         if let Some(rich) = &mut self.rich {
-            rich.view.unshare(gone);
+            changed |= rich.view.unshare(gone);
         }
+        changed
     }
 
     /// The text a version's tops name, read whole from its pages, with the container's
@@ -620,7 +621,7 @@ impl Text {
                         let spot = self.order.locate(id)?.ok_or_else(|| {
                             Error::mismatch("an insert after an id the text does not hold")
                         })?;
-                        if !Self::renders(&spot, tag) {
+                        if !Lane::renders(&spot, tag) {
                             return Err(Error::mismatch(
                                 "an insert after a scalar that does not render",
                             ));
@@ -668,7 +669,10 @@ impl Text {
             }
             TextOp::Delete(interval) => {
                 let (low, high) = self.ends(&interval.first, &interval.last)?;
-                for (from, to) in self.placed_before(&low, &high, tag)?.into_iter().rev() {
+                for (from, to) in Lane::placed_before(&self.order, &low, &high, tag)?
+                    .into_iter()
+                    .rev()
+                {
                     let ends = (
                         self.order.seek_visible(from)?,
                         self.order.seek_visible(to - 1)?,
@@ -690,12 +694,12 @@ impl Text {
     /// head put them.
     pub fn promote(
         &mut self,
-        ops: &[OpForm],
+        ops: &[(u32, &OpForm)],
         writer: Writer,
         fold: u64,
         seq: u64,
     ) -> Result<(), Error> {
-        for (index, op) in (0u32..).zip(ops) {
+        for &(index, op) in ops {
             let tag = Tag::new(seq, index);
             match op {
                 OpForm::Mark(mark) => {
@@ -812,48 +816,6 @@ impl Text {
         Ok(())
     }
 
-    /// Whether the item at `spot` rendered when the entry at `tag` was placed: a pending record
-    /// folded on after it may have taken it out since.
-    fn renders(spot: &Spot, tag: Tag) -> bool {
-        spot.run.visible() || spot.run.deleted.is_some_and(|deleted| deleted > tag)
-    }
-
-    /// The visible ranks from `low` through `high` holding what was placed before the entry at
-    /// `tag`, as maximal intervals cut at whatever was placed after it: an entry takes out only
-    /// what it was placed among, never what a pending record folded on after it put between its
-    /// ends, rendering or taken out by that record.
-    fn placed_before(&self, low: &Spot, high: &Spot, tag: Tag) -> Result<Vec<(u64, u64)>, Error> {
-        let from = low.visible;
-        let to = high.visible + u64::from(high.run.visible());
-        let mut out = Vec::new();
-        let mut open = from;
-        let mut at = low.total;
-        let end = high.total + 1;
-        let seq = tag.seq;
-        while let Some(found) = self.order.find(
-            at,
-            end,
-            &|summary| summary.latest > seq,
-            &|run| run.tag(run.len - 1).seq > seq,
-            false,
-        )? {
-            let spot = self
-                .order
-                .seek(found)?
-                .ok_or_else(|| Error::mismatch("a found item past the order"))?;
-            let stop = (found + u64::from(spot.run.len - spot.offset)).min(end);
-            if spot.visible > open {
-                out.push((open, spot.visible));
-            }
-            open = spot.visible + if spot.run.visible() { stop - found } else { 0 };
-            at = stop;
-        }
-        if to > open {
-            out.push((open, to));
-        }
-        Ok(out)
-    }
-
     fn ends(&self, first: &Id, last: &Id) -> Result<(Spot, Spot), Error> {
         Lane::ends(&self.order, first, last)
     }
@@ -904,10 +866,10 @@ impl Text {
     /// render, but where an unsequenced record folded on after it claimed the key.
     fn marked(&mut self, op: &MarkOp, tag: Tag) -> Result<(), Error> {
         let (low, high) = self.ends(&op.interval.first, &op.interval.last)?;
-        if !Self::renders(&low, tag) || !Self::renders(&high, tag) || high.total < low.total {
+        if !Lane::renders(&low, tag) || !Lane::renders(&high, tag) || high.total < low.total {
             return Err(Error::mismatch("a mark interval whose ends do not render"));
         }
-        let covered = self.placed_before(&low, &high, tag)?;
+        let covered = Lane::placed_before(&self.order, &low, &high, tag)?;
         let rich = self
             .rich
             .as_mut()

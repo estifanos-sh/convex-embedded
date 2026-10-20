@@ -28,6 +28,7 @@ import { Aliases } from "./aliases";
 import { Codec } from "./codec";
 import { Inline } from "./inline";
 import { find, keyOf, Mapping, Members, whole } from "./keyed";
+import { FOLD } from "./integrate";
 import { Lane } from "./lane";
 import { List, Settle, UNWRITTEN, written } from "./list";
 import type { Mint } from "./mint";
@@ -48,9 +49,13 @@ export type Container =
   | { readonly kind: "list"; readonly list: List }
   | { readonly kind: "map"; readonly map: Mapping }
   | { readonly kind: "set"; readonly set: Members }
-  | { readonly kind: "count"; count: number }
-  /** Absent until assigned: its map renders the key only once it is. */
-  | { readonly kind: "cell"; cell: Value | undefined };
+  /** Beside it, the seq of the newest fold that added to it (`#keyed`), 0 for none. */
+  | { readonly kind: "count"; count: number; claim: number }
+  /**
+   * Absent until assigned: its map renders the key only once it is. Beside it, the seq of the fold
+   * that claimed it (`#keyed`), 0 for none.
+   */
+  | { readonly kind: "cell"; cell: Value | undefined; claim: number };
 
 /** The slot a container fills in its parent: a map's key, or a list item's or tree node's. */
 type Link = { readonly key: string } | { readonly item: Id };
@@ -71,9 +76,9 @@ const copied = (body: Container): Container => {
     case "set":
       return { kind: "set", set: body.set.clone() };
     case "count":
-      return { kind: "count", count: body.count };
+      return { kind: "count", count: body.count, claim: body.claim };
     case "cell":
-      return { kind: "cell", cell: body.cell };
+      return { kind: "cell", cell: body.cell, claim: body.claim };
   }
 };
 
@@ -172,6 +177,9 @@ class Node {
   }
 }
 
+/** The magnitude within which an integer sum is exact in any order. */
+const EXACT = 2 ** 53;
+
 /** A field's containers in tables a clone shares, so a version or a `B` costs a count. */
 export class Field implements Base {
   #nodes = new Slots<Node>();
@@ -256,10 +264,10 @@ export class Field implements Base {
         body = { kind: "set", set: new Members(new View(page)) };
         break;
       case "count":
-        body = { kind: "count", count: 0 };
+        body = { kind: "count", count: 0, claim: 0 };
         break;
       case "cell":
-        body = { kind: "cell", cell: undefined };
+        body = { kind: "cell", cell: undefined, claim: 0 };
         break;
     }
     if (parent !== undefined) {
@@ -395,33 +403,41 @@ export class Field implements Base {
       const body = this.#node(made).body;
       if (body.kind === "map" && isObject(value))
         for (const [key, field] of Object.entries(value))
-          body.map.apply({ kind: "assign", key, value: field });
+          body.map.apply({ kind: "assign", key, value: field }, 0);
     }
   }
 
-  /** Apply a keyed edit; a count's is its difference (`record`) or the count it reaches. */
-  static #keyed(body: Container, edit: KeyedEdit, record: boolean): KeyedEdit {
-    if (body.kind === "map" && (edit.kind === "assign" || edit.kind === "unset")) {
-      body.map.apply(edit);
-      return edit;
-    }
-    if (body.kind === "set" && (edit.kind === "add" || edit.kind === "remove")) {
-      body.set.apply(edit);
-      return edit;
-    }
-    if (body.kind === "count" && edit.kind === "count") {
-      body.count = record ? body.count + edit.value : edit.value;
-      return { kind: "count", value: body.count };
-    }
-    if (body.kind === "cell" && edit.kind === "cell") {
-      body.cell = edit.value;
-      return edit;
-    }
-    if (body.kind === "cell" && edit.kind === "clear") {
-      body.cell = undefined;
-      return edit;
-    }
-    return invariant("a keyed op its container does not take");
+  /**
+   * Apply a keyed edit, a fold's under its `claim` (its seq, past `FOLD`), an entry's (`claim` 0)
+   * leaving a slot a fold claimed (docs/laws/conflicts.md, Keyed slots); a count's is its
+   * difference, which any order sums alike while every count it passes is an integer within 2^53:
+   * an entry applied after a fold's past that refuses, so the overlay is folded again.
+   */
+  static #keyed(body: Container, edit: KeyedEdit, claim: number): void {
+    if (body.kind === "map" && (edit.kind === "assign" || edit.kind === "unset"))
+      body.map.apply(edit, claim);
+    else if (body.kind === "set" && (edit.kind === "add" || edit.kind === "remove"))
+      body.set.apply(edit, claim);
+    else if (body.kind === "count" && edit.kind === "count") {
+      const sum = body.count + edit.value;
+      if (
+        claim === 0 &&
+        body.claim > 0 &&
+        [body.count, edit.value, sum].some((n) => Math.abs(n) > EXACT)
+      )
+        invariant("a count no order sums exactly");
+      body.count = sum;
+      if (claim > 0) body.claim = claim;
+    } else if (body.kind === "cell" && (edit.kind === "cell" || edit.kind === "clear")) {
+      if (claim === 0 && body.claim > 0) return;
+      body.cell = edit.kind === "cell" ? edit.value : undefined;
+      body.claim = claim;
+    } else invariant("a keyed op its container does not take");
+  }
+
+  /** The claim a fold placed at `placing` holds a keyed slot by: its seq, none at the head. */
+  static #claim(placing: Placing): number {
+    return placing.seq >= FOLD ? placing.seq : 0;
   }
 
   /**
@@ -465,9 +481,9 @@ export class Field implements Base {
       this.#fresh(handle, fresh);
       placed = made;
     } else if (form.kind === "keyed") {
-      const reached = Field.#keyed(body, form.edit, true);
+      Field.#keyed(body, form.edit, Field.#claim(placing));
       op.next += 1;
-      placed = [{ op: { kind: "keyed", op: reached }, rank: 0, len: 0, scanned: 0 }];
+      placed = [{ op: { kind: "keyed", op: form.edit }, rank: 0, len: 0, scanned: 0 }];
     } else return invariant("an edit its container does not take");
     this.#touch(handle);
     if (placing.own) this.#hold(handle, placing.writer);
@@ -516,7 +532,7 @@ export class Field implements Base {
         }
       } else {
         const edit = Field.#change(change.change);
-        Field.#keyed(body, edit, true);
+        Field.#keyed(body, edit, Field.#claim(placing));
         op.next += 1;
         form = { kind: "keyed", edit };
       }
@@ -562,7 +578,7 @@ export class Field implements Base {
       this.#fresh(handle, body.list.apply(form.op, tag, owner));
     else if (body.kind === "list" && form.kind === "drop")
       for (const [first, len] of form.runs) body.list.dropIds(first, len, tag.seq);
-    else if (form.kind === "keyed") Field.#keyed(body, form.op, false);
+    else if (form.kind === "keyed") Field.#keyed(body, form.op, 0);
     else invariant("an op its container does not take");
     this.#touch(handle);
   }
@@ -901,9 +917,11 @@ export class Field implements Base {
             break;
           case "count":
             out.f64(body.count);
+            if (body.claim > 0) out.u64(BigInt(body.claim));
             break;
           case "cell":
             Codec.optValue(out, body.cell);
+            if (body.claim > 0) out.u64(BigInt(body.claim));
             break;
         }
       });
@@ -1123,12 +1141,18 @@ export class Field implements Base {
       case "set":
         body = { kind: "set", set: new Members(this.#keyedView(nodes, rest)) };
         break;
-      case "count":
-        body = { kind: "count", count: new Reader(rest).f64() };
+      case "count": {
+        const reader = new Reader(rest);
+        const count = reader.f64();
+        body = { kind: "count", count, claim: reader.done ? 0 : Number(reader.u64()) };
         break;
-      case "cell":
-        body = { kind: "cell", cell: Codec.readOptValue(new Reader(rest)) };
+      }
+      case "cell": {
+        const reader = new Reader(rest);
+        const cell = Codec.readOptValue(reader);
+        body = { kind: "cell", cell, claim: reader.done ? 0 : Number(reader.u64()) };
         break;
+      }
       case "value":
         return invariant("a directory entry for a plain value");
     }

@@ -2,8 +2,12 @@
 //! or member (the digest's grammar: map `0x05 ‖ lp(key) ‖ slot` keyed `lp(key)` in the key's byte
 //! order, set `0x06 ‖ lp(memberKey) ‖ val(member)` keyed by the member's index key), replaced on
 //! its path, and a count's or cell's root over its one slot. Their records and ops are the same
-//! forms and mean the same on any `B`, but a count's: a record carries its difference, an op the
-//! count it reaches at the head.
+//! forms and mean the same on any `B`: a count's carries its difference.
+//!
+//! A slot a fold set (a pending record folded at a seq past `FOLD`) is claimed by that seq, kept in
+//! its leaf's data, never its bytes, so a claim moves no root but the leaf a fold's unset or remove
+//! leaves: an entry, sequenced before every fold, leaves a claimed slot as the fold set it, and the
+//! record's own entry releases its claim.
 
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -32,7 +36,7 @@ pub enum KeyedEdit {
     Remove {
         value: Value,
     },
-    /// A count's difference in a record; the count it reaches at the head in an op.
+    /// A count's difference.
     Count {
         value: f64,
     },
@@ -154,6 +158,48 @@ pub(super) fn whole(name: &[u8]) -> &[u8] {
     name
 }
 
+/// The first byte of a claimed slot's leaf data, then `u64(claim)` and its value's encoding, none
+/// for a slot the fold unset or removed. No value's encoding starts with it.
+const CLAIMED: u8 = 0xC0;
+
+/// A leaf's claim and its value's encoding, none for a slot its claim unset.
+fn claimed(data: &[u8]) -> (u64, Option<&[u8]>) {
+    match data.split_first() {
+        Some((&CLAIMED, rest)) => match rest.split_first_chunk::<8>() {
+            Some((claim, value)) => (
+                u64::from_be_bytes(*claim),
+                (!value.is_empty()).then_some(value),
+            ),
+            None => (0, None),
+        },
+        _ => (0, Some(data)),
+    }
+}
+
+/// The data of a slot holding `value` (none once unset), claimed by `claim` when it is a fold's.
+fn data(value: Option<&Value>, claim: u64) -> Option<Arc<[u8]>> {
+    if claim == 0 {
+        return value.map(|value| Arc::from(value.encode()));
+    }
+    let mut out = vec![CLAIMED];
+    out.extend_from_slice(&claim.to_be_bytes());
+    if let Some(value) = value {
+        out.extend_from_slice(&value.encode());
+    }
+    Some(Arc::from(out))
+}
+
+/// The claim of the leaf at `at`, when the view holds one there.
+fn claim(view: &View, at: u64, held: bool) -> Result<u64, Error> {
+    if !held {
+        return Ok(0);
+    }
+    Ok(view
+        .leaf(at)?
+        .and_then(|(_, leaf)| leaf.data.as_deref().map(|data| claimed(data).0))
+        .unwrap_or(0))
+}
+
 pub(super) fn leaf(name: Vec<u8>, bytes: Vec<u8>) -> Leaf {
     Leaf {
         key: Arc::from(name),
@@ -235,36 +281,80 @@ impl Map {
         self.view.replace(at, at + u64::from(held), vec![put])
     }
 
+    /// Plain key `key` set to `value` (unset for none) by the fold at `claim`, or by an entry
+    /// (`claim` 0), which leaves a slot a fold claimed.
+    fn set(&mut self, key: &str, value: Option<Value>, claim: u64) -> Result<(), Error> {
+        if self.place(key).is_some() {
+            return Err(Error::mismatch("an op a map does not take"));
+        }
+        let name = named(key);
+        let (at, held) = find(&self.view, &name, spelled)?;
+        if claim == 0 && self::claim(&self.view, at, held)? > 0 {
+            return Ok(());
+        }
+        let leaves = match (&value, claim) {
+            (None, 0) => Vec::new(),
+            (None, _) => {
+                let mut put = leaf(name, Vec::new());
+                put.data = data(None, claim);
+                vec![put]
+            }
+            (Some(value), _) => {
+                let mut put = leaf(name, Self::slot(key, value));
+                put.data = data(Some(value), claim);
+                vec![put]
+            }
+        };
+        if held || !leaves.is_empty() {
+            self.view.replace(at, at + u64::from(held), leaves)?;
+        }
+        match value {
+            Some(value) => {
+                self.plain.insert(Arc::from(key), value);
+            }
+            None => {
+                self.plain.remove(key);
+            }
+        }
+        Ok(())
+    }
+
+    /// Plain key `key`'s claim by the fold at `fold` released: the slot stays as the fold set it,
+    /// now an entry's.
+    pub fn release(&mut self, key: &str, fold: u64) -> Result<(), Error> {
+        let name = named(key);
+        let (at, held) = find(&self.view, &name, spelled)?;
+        if self::claim(&self.view, at, held)? != fold {
+            return Ok(());
+        }
+        let value = self.plain.get(key).cloned();
+        let leaves = match &value {
+            Some(value) => {
+                let mut put = leaf(name, Self::slot(key, value));
+                put.data = data(Some(value), 0);
+                vec![put]
+            }
+            None => Vec::new(),
+        };
+        self.view.replace(at, at + 1, leaves)
+    }
+
     fn slot(key: &str, value: &Value) -> Vec<u8> {
         let mut bytes = Grammar::default();
         bytes.byte(0x05).lp(key.as_bytes()).byte(0).value(value);
         bytes.0
     }
 
-    /// Assign plain key `key`, its name kept as given.
-    pub fn assign(&mut self, key: Arc<str>, value: Value) -> Result<(), Error> {
-        if self.place(&key).is_some() {
-            return Err(Error::mismatch("an op a map does not take"));
-        }
-        self.put(&key, Self::slot(&key, &value), Some(&value))?;
-        self.plain.insert(key, value);
-        Ok(())
+    /// Assign plain key `key`.
+    pub fn assign(&mut self, key: &str, value: Value) -> Result<(), Error> {
+        self.set(key, Some(value), 0)
     }
 
-    /// Apply an assignment or an unset of a plain key.
-    pub fn apply(&mut self, edit: &KeyedEdit) -> Result<(), Error> {
+    /// Apply an assignment or an unset of a plain key, a fold's under its `claim`.
+    pub fn apply(&mut self, edit: &KeyedEdit, claim: u64) -> Result<(), Error> {
         match edit {
-            KeyedEdit::Assign { key, value } => self.assign(Arc::from(key.as_str()), value.clone()),
-            KeyedEdit::Unset { key } if self.place(key).is_none() => {
-                if self.plain.remove(key).is_some() {
-                    let name = named(key);
-                    let (at, held) = find(&self.view, &name, spelled)?;
-                    if held {
-                        self.view.replace(at, at + 1, Vec::new())?;
-                    }
-                }
-                Ok(())
-            }
+            KeyedEdit::Assign { key, value } => self.set(key, Some(value.clone()), claim),
+            KeyedEdit::Unset { key } => self.set(key, None, claim),
             _ => Err(Error::mismatch("an op a map does not take")),
         }
     }
@@ -310,7 +400,9 @@ impl Map {
                 .data
                 .as_deref()
                 .ok_or_else(|| Error::mismatch("a map leaf with no value"))?;
-            map.plain.insert(key, Value::decode(data)?);
+            if let (_, Some(value)) = claimed(data) {
+                map.plain.insert(key, Value::decode(value)?);
+            }
         }
         Ok(map)
     }
@@ -359,40 +451,72 @@ impl Set {
 
     /// The members in order.
     pub fn members(&self) -> Result<Vec<Value>, Error> {
-        self.view
-            .all()
-            .iter()
-            .map(|leaf| {
-                leaf.data
-                    .as_deref()
-                    .ok_or_else(|| Error::mismatch("a set leaf with no member"))
-                    .and_then(|data| Value::decode(data).map_err(Error::from))
-            })
-            .collect()
+        let mut out = Vec::new();
+        for leaf in self.view.all() {
+            let data = leaf
+                .data
+                .as_deref()
+                .ok_or_else(|| Error::mismatch("a set leaf with no member"))?;
+            if let (_, Some(member)) = claimed(data) {
+                out.push(Value::decode(member)?);
+            }
+        }
+        Ok(out)
     }
 
-    /// Apply an add or a remove.
-    pub fn apply(&mut self, edit: &KeyedEdit) -> Result<(), Error> {
-        match edit {
-            KeyedEdit::Add { value } => {
-                let key = Key::of(value);
-                let (at, held) = find(&self.view, &key, whole)?;
+    /// The leaves member `value` stands as: none once removed, unless a fold's `claim` keeps
+    /// its removal.
+    fn member(value: &Value, present: bool, claim: u64) -> Vec<Leaf> {
+        let key = Key::of(value);
+        match (present, claim) {
+            (false, 0) => Vec::new(),
+            (false, _) => {
+                let mut removed = leaf(key, Vec::new());
+                removed.data = data(None, claim);
+                vec![removed]
+            }
+            (true, _) => {
                 let mut bytes = Grammar::default();
                 bytes.byte(0x06).lp(&key).value(value);
                 let mut added = leaf(key, bytes.0);
-                added.data = Some(Arc::from(value.encode()));
-                self.view.replace(at, at + u64::from(held), vec![added])?;
-                Ok(())
+                added.data = data(Some(value), claim);
+                vec![added]
             }
-            KeyedEdit::Remove { value } => {
-                let (at, held) = find(&self.view, &Key::of(value), whole)?;
-                if held {
-                    self.view.replace(at, at + 1, Vec::new())?;
-                }
-                Ok(())
-            }
-            _ => Err(Error::mismatch("an op a set does not take")),
         }
+    }
+
+    /// Apply an add or a remove, a fold's under its `claim`; an entry's (`claim` 0) leaves a
+    /// member a fold claimed.
+    pub fn apply(&mut self, edit: &KeyedEdit, claim: u64) -> Result<(), Error> {
+        let (value, present) = match edit {
+            KeyedEdit::Add { value } => (value, true),
+            KeyedEdit::Remove { value } => (value, false),
+            _ => return Err(Error::mismatch("an op a set does not take")),
+        };
+        let (at, held) = find(&self.view, &Key::of(value), whole)?;
+        if claim == 0 && self::claim(&self.view, at, held)? > 0 {
+            return Ok(());
+        }
+        let leaves = Self::member(value, present, claim);
+        if held || !leaves.is_empty() {
+            self.view.replace(at, at + u64::from(held), leaves)?;
+        }
+        Ok(())
+    }
+
+    /// Member `value`'s claim by the fold at `fold` released, as the fold left it.
+    pub fn release(&mut self, value: &Value, fold: u64) -> Result<(), Error> {
+        let (at, held) = find(&self.view, &Key::of(value), whole)?;
+        if self::claim(&self.view, at, held)? != fold {
+            return Ok(());
+        }
+        let present = self
+            .view
+            .leaf(at)?
+            .and_then(|(_, leaf)| leaf.data)
+            .is_some_and(|data| claimed(&data).1.is_some());
+        self.view
+            .replace(at, at + 1, Self::member(value, present, 0))
     }
 
     /// `H(root, 0x06 ‖ tree(L))`.

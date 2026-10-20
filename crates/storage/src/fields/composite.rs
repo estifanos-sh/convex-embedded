@@ -8,8 +8,11 @@
 //! text's is (`shared`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use sequence::v2::{Field, Hashes, Mint, Placing, Tag, FOLD};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use sequence::v2::{Field, Hashes, Key, Mint, Page, Placing, Tag, FOLD};
 use sequence::{v2, Diff, Entry, Own, Writer};
 use value::Value;
 
@@ -71,6 +74,12 @@ pub(crate) struct Composite {
     folding: Folding,
     standing: Standing,
     replay: Option<Replay>,
+    /// The canonical pages this operation's checkpoint wrote: an overlay drawn in the same
+    /// operation reads those it shares from here, since the store holds them only once it commits.
+    written: FxHashMap<Key, Arc<Page>>,
+    /// The canonical version's rows this operation's checkpoint retired: the overlay drawn now
+    /// stops reading them, since the next step deletes them.
+    retired: FxHashSet<Key>,
 }
 
 impl Composite {
@@ -108,6 +117,8 @@ impl Composite {
             folding: Folding::Folded,
             standing: Standing::Stored,
             replay: None,
+            written: FxHashMap::default(),
+            retired: FxHashSet::default(),
         };
         match writer {
             Some(writer) if kept => field.folding = Folding::Kept(writer),
@@ -206,8 +217,8 @@ impl Composite {
             return Ok(());
         };
         self.records.whole(keys, prefix)?;
-        self.meta.past =
-            Self::fold_on(&mut self.overlay, &self.records, &self.canonical, writer, 0)?;
+        let folded = Self::fold_on(&mut self.overlay, &self.records, &self.canonical, writer, 0)?;
+        self.meta.past = self.meta.past.saturating_add(folded);
         Ok(())
     }
 
@@ -231,7 +242,11 @@ impl Composite {
             return Ok(());
         }
         drop(self.records.range(keys, prefix, from, newest)?);
-        Self::fold_on(&mut self.overlay, &self.records, &base, writer, from)?;
+        let folded = Self::fold_on(&mut self.overlay, &self.records, &base, writer, from)?;
+        self.meta.past = self.meta.past.saturating_add(folded);
+        if self.standing == Standing::Stored {
+            self.standing = Standing::Edited;
+        }
         Ok(())
     }
 
@@ -497,6 +512,7 @@ impl Composite {
         staged: &mut Writes,
     ) -> Result<(), StorageError> {
         self.keep_overlay((keys, prefix), staged)?;
+        self.written.clear();
         self.meta.tally = self.records.tally();
         let meta = self.meta.encode();
         if meta != self.saved {
@@ -506,16 +522,20 @@ impl Composite {
         Ok(())
     }
 
-    /// The overlay's pages written or cleared, as a text's (`shared::keep_overlay`).
+    /// The overlay's pages written or cleared, as a text's (`shared::keep_overlay`): an overlay
+    /// standing a version on is written again at once, past every row the canonical version
+    /// retired.
     fn keep_overlay(
         &mut self,
         (keys, prefix): (&Keys<'_>, &Prefix),
         staged: &mut Writes,
     ) -> Result<(), StorageError> {
+        let retired = std::mem::take(&mut self.retired);
         if self.standing == Standing::Stored {
             return Ok(());
         }
         let held = self.records.count() > 0 && matches!(self.folding, Folding::Folded);
+        let moved = self.standing == Standing::Moved && self.meta.overlay.is_some();
         if (!held || self.standing == Standing::Apart) && self.meta.overlay.take().is_some() {
             prefix.clear(Prefix::overlay(self.meta.generation), staged);
         }
@@ -524,21 +544,36 @@ impl Composite {
             self.meta.past = 0;
             return Ok(());
         }
-        if self.meta.past < self.meta.weight {
+        if !moved && self.meta.past < self.meta.weight {
             return Ok(());
         }
         let stamp = self.meta.overlay.as_ref().map_or(0, |drawn| drawn.stamp) + 1;
         let mut paged = Paged::overlay(keys, prefix, self.meta.generation, stamp);
-        let mut overlay = self.overlay.clone();
-        let tops = overlay
-            .persist(&mut paged, &mut Hashes::default())
-            .map_err(engine)?;
+        paged.reading(&self.written);
+        let tops = if moved {
+            if !retired.is_empty() {
+                self.overlay.unshare(&|key| retired.contains(key));
+            }
+            self.overlay
+                .persist(&mut paged, &mut Hashes::default())
+                .map_err(engine)?
+        } else {
+            let mut overlay = self.overlay.clone();
+            if !retired.is_empty() {
+                overlay.unshare(&|key| retired.contains(key));
+            }
+            let tops = overlay
+                .persist(&mut paged, &mut Hashes::default())
+                .map_err(engine)?;
+            if self.meta.past < paged.weight() {
+                self.meta.weight = paged.weight();
+                return Ok(());
+            }
+            self.overlay = overlay;
+            tops
+        };
         self.meta.weight = paged.weight();
-        if self.meta.past < self.meta.weight {
-            return Ok(());
-        }
         paged.close(staged);
-        self.overlay = overlay;
         self.meta.overlay = Some(Drawn {
             version: self.meta.version,
             stamp,
@@ -773,6 +808,8 @@ impl Composite {
         self.meta.checkpoint = self.meta.version;
         self.meta.logged = 0;
         self.meta.cost = paged.weight();
+        self.written.extend(paged.written());
+        self.retired.extend(paged.retired().iter().cloned());
         let retained = self.retained((keys, prefix))?;
         Step::clear(prefix, staged, retained.unwrap_or(self.meta.version));
         paged.finish(staged, retained)
@@ -811,6 +848,9 @@ impl Composite {
     ) -> Result<Fed, StorageError> {
         let mut own = Vec::new();
         let mut root = None;
+        if author.is_some() && self.records.count() > 0 {
+            self.ready((keys, prefix))?;
+        }
         // Another writer's entry moves what the overlay renders; only a page of the replica's
         // own records is compared, root against root, before and after it.
         let shown = if self
@@ -887,15 +927,12 @@ impl Composite {
                     held.settled = Some(version);
                 })?;
         }
-        let pin = self.pin();
-        if let Some(writer) = author {
-            self.canonical.expire(writer, pin).map_err(engine)?;
-        }
-        self.canonical.purge(pin).map_err(engine)?;
-        step.pin = pin;
+        step.pin = self.raise(author)?;
         self.step(keys, prefix, staged, &step)?;
         self.prune((keys, prefix, staged))?;
-        self.fold(author);
+        if self.records.count() == 0 && matches!(self.folding, Folding::Folded) {
+            self.overlay = self.canonical.clone();
+        }
         let moved = match shown {
             Some(shown) => {
                 self.ready((keys, prefix))?;
@@ -915,7 +952,7 @@ impl Composite {
         (own, items): (&mut Vec<u64>, &mut Vec<Item>),
     ) -> Result<(), sequence::Error> {
         let Some(writer) = author else {
-            return self.apply(entry, entry.head_of.map(|(of, _)| of), items);
+            return self.apply(entry, (author, entry.head_of.map(|(of, _)| of)), items);
         };
         if entry.writer == writer {
             if let Some(held) = self.records.holding(entry.counter) {
@@ -930,6 +967,7 @@ impl Composite {
                 };
                 let (edits, clock) = (held.resolved()?, held.clock);
                 self.own(&edits, &placing, Mint::new(writer, clock), entry)?;
+                self.promote(entry, author);
                 items.push(Item::Place {
                     placing,
                     minter: writer,
@@ -944,6 +982,7 @@ impl Composite {
             if floor.is_some() {
                 own.push(counter);
             }
+            self.fold(author);
             if let Some(head) = heads
                 .get(&entry.seq)
                 .filter(|head| !head.resolved.is_empty())
@@ -967,7 +1006,7 @@ impl Composite {
                 return Ok(());
             }
         }
-        self.apply(entry, entry.head_of.map(|(of, _)| of), items)
+        self.apply(entry, (author, entry.head_of.map(|(of, _)| of)), items)
     }
 
     /// This writer's own record or Head placed on its branch, which must give the entry's ops.
@@ -993,16 +1032,66 @@ impl Composite {
         }
     }
 
-    /// Another writer's entry by its ids.
+    /// The pin an answer page leaves the field at, as a text's (`shared::raise`): on the overlay
+    /// as well while it stands folded, which then stands a version on.
+    fn raise(&mut self, author: Option<Writer>) -> Result<u64, StorageError> {
+        let pin = self.pin();
+        let kept = matches!(self.folding, Folding::Folded);
+        if let Some(writer) = author {
+            self.canonical.expire(writer, pin).map_err(engine)?;
+            if kept {
+                self.overlay.expire(writer, pin).map_err(engine)?;
+            }
+        }
+        self.canonical.purge(pin).map_err(engine)?;
+        if kept {
+            self.overlay.purge(pin).map_err(engine)?;
+            self.tip = None;
+            if self.standing != Standing::Apart {
+                self.standing = Standing::Moved;
+            }
+        } else {
+            self.fold(author);
+        }
+        Ok(pin)
+    }
+
+    /// This replica's own record `entry` placed: the overlay promotes what its fold placed, and
+    /// folds again when the fold stands apart from the entry (`Field::promote`).
+    fn promote(&mut self, entry: &Entry, author: Option<Writer>) {
+        if !matches!(self.folding, Folding::Folded) {
+            return;
+        }
+        if self
+            .overlay
+            .promote(
+                &entry.resolved,
+                entry.writer,
+                FOLD + entry.counter,
+                entry.seq,
+            )
+            .is_err()
+        {
+            self.fold(author);
+        }
+    }
+
+    /// Another writer's entry by its ids, on the overlay as well while it stands folded, which
+    /// folds again when an op does not apply there (an item a fold moved since, say).
     fn apply(
         &mut self,
         entry: &Entry,
-        owner: Option<Writer>,
+        (author, owner): (Option<Writer>, Option<Writer>),
         items: &mut Vec<Item>,
     ) -> Result<(), sequence::Error> {
+        let mut kept = matches!(self.folding, Folding::Folded);
         for (index, op) in entry.resolved.iter().enumerate() {
             let tag = Tag::new(entry.seq, u32::try_from(index).unwrap_or(u32::MAX));
             self.canonical.apply(op, tag, owner)?;
+            if kept && self.overlay.apply(op, tag, owner).is_err() {
+                self.fold(author);
+                kept = false;
+            }
         }
         items.push(Item::Apply {
             seq: entry.seq,

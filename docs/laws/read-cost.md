@@ -13,15 +13,20 @@ it holds until the answer's last page. A field read again is opened from its pag
 once an operation reads it, from the overlay's with the records past the newest one they fold
 placed on: a read or an edit with `n` records pending costs the value, the records past the kept
 pages and a logarithmic factor, never the `n` records. The overlay's pages are written again as the
-canonical version is checkpointed, once the records past them weigh as much as their pages did, so
-the records placed on them and the pages written stay a constant share of what is written; each
+canonical version is checkpointed, once the records folded past them, summed over every operation
+that folded them, weigh as much as their pages did: a record's page bytes may be many times its own
+(a set member's), so its own bytes alone could never pay for the pages, and every operation would
+fold all `n`. The pages written stay a constant share of the folding they save, and the records past
+them stay as many as one write of their pages pays for; each
 page the new overlay stops reaching is deleted in the same step, since only the newest is read. An
 answer page moves the overlay as it moves the canonical version, entry by entry: another writer's
 entry is applied to both, and the replica's own placed record lands where its fold already stands,
 taking the entry's tags ("Conflicts", Positions), so an answer costs its entries and a logarithmic
 factor, never the `n` records; the kept overlay it moved is written again in the same step, past
 every canonical page that step's checkpoint retired. What takes a record out of the overlay other
-than by its own entry (a Head, a refusal, a reclaim, a snapshot) folds the pending records on again
+than by its own entry (a Head, a refusal, a reclaim, a snapshot), and an entry the overlay cannot
+take where a fold stands (another writer's move of an item a pending record placed, a count it
+would carry past 2^53, an own entry whose tags its fold does not hold), folds the pending records on again
 in counter order, once, at what their writes cost, and the next step writes the pages that fold
 changed; with none pending the overlay is the canonical version and its pages are cleared. A pending record holds its write as its key stores
 it, decoded only where it is placed. The engine's blocks are a cache of their own, within the block cache's budget, evicted by

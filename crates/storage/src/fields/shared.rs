@@ -256,8 +256,8 @@ impl Shared {
             return Ok(());
         };
         self.records.whole(keys, prefix)?;
-        self.meta.past =
-            Self::fold_on(&mut self.overlay, &self.records, &self.canonical, writer, 0)?;
+        let folded = Self::fold_on(&mut self.overlay, &self.records, &self.canonical, writer, 0)?;
+        self.meta.past = self.meta.past.saturating_add(folded);
         Ok(())
     }
 
@@ -280,7 +280,11 @@ impl Shared {
             return Ok(());
         }
         drop(self.records.range(keys, prefix, from, newest)?);
-        Self::fold_on(&mut self.overlay, &self.records, &base, writer, from)?;
+        let folded = Self::fold_on(&mut self.overlay, &self.records, &base, writer, from)?;
+        self.meta.past = self.meta.past.saturating_add(folded);
+        if self.standing == Standing::Stored {
+            self.standing = Standing::Edited;
+        }
         Ok(())
     }
 
@@ -602,8 +606,8 @@ impl Shared {
     }
 
     /// Writes the overlay's pages it does not share with the canonical version once it moved
-    /// apart from the one the store keeps, or once the records past that one weigh as much as its
-    /// pages did, while a record is pending; else clears the kept one. One an answer moved a
+    /// apart from the one the store keeps, or once the folds of the records past that one weigh
+    /// as much as its pages did, while a record is pending; else clears the kept one. One an answer moved a
     /// version on is written again at once, past every row the canonical version retired.
     fn keep_overlay(
         &mut self,
@@ -1170,7 +1174,9 @@ impl Shared {
         if !matches!(self.folding, Folding::Folded) {
             return;
         }
-        let ops: Vec<OpForm> = entry.resolved.iter().map(|op| op.form.clone()).collect();
+        let ops: Vec<(u32, &OpForm)> = (0u32..)
+            .zip(entry.resolved.iter().map(|op| &op.form))
+            .collect();
         if self
             .overlay
             .promote(&ops, entry.writer, FOLD + entry.counter, entry.seq)

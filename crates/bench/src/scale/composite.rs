@@ -1,0 +1,654 @@
+//! `composite`: a field of each composite kind (a map, a set, a count, a list of maps, and a tree
+//! for parity) with records pending on a real device store, against the merge harness's
+//! deployment on the v2 field (`merge::sim`):
+//!
+//! - `<kind> remote apply` / `<kind> own apply`: an answer page and the field's next read with `n`
+//!   records pending, the device's writes holding the value to at most 64 keys, members or items
+//!   (a list's past 64 move its last item first) so the read's own cost stays the same at both
+//!   `n`: another writer's 32 entries apart from where the pending records write, or
+//!   the device's own oldest record placed, each in allocations and peak bytes. The peak is held
+//!   linear as `pending read`'s is (`store.rs`), since the answer opens the overlay holding every
+//!   pending record.
+//! - `overlay parity <kind> remote`: the overlay the store keeps between operations against a fold
+//!   of every pending record on the same canonical version, after every step of a seeded history
+//!   of the device's writes, another writer's, the device's pushes (merged, and as Heads its run
+//!   wrote otherwise), its feed, refusals and `Clock` answers. None may be apart.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use sequence::{Answer, Entry, Kind, Own, Writer};
+use storage::{EmbeddedStore, Fed, Field, FieldAt, StorageError, Value};
+use value::Object;
+
+use crate::fixture::device::Device;
+use crate::fixture::{fresh, Random};
+use crate::merge::sim::{self, Deployment};
+use crate::HEAP;
+
+fn engine(error: &sequence::Error) -> StorageError {
+    StorageError::Invariant(format!("the harness's deployment: {error}"))
+}
+
+fn number(at: usize) -> Value {
+    Value::Float64(f64::from(u32::try_from(at).unwrap_or(u32::MAX)))
+}
+
+/// A composite kind the harness drives: the device's write `at` and another writer's.
+struct Shape {
+    name: &'static str,
+    kind: Kind,
+    mine: fn(&Value, usize) -> Value,
+    theirs: fn(&Value, usize) -> Value,
+    /// A seeded write of either writer, for parity: they collide on keys, members and items.
+    random: fn(&Value, &mut Random) -> Value,
+}
+
+fn object(value: &Value) -> Object {
+    match value {
+        Value::Object(fields) => fields.clone(),
+        _ => Object::new(),
+    }
+}
+
+fn items(value: &Value) -> Vec<Value> {
+    match value {
+        Value::Array(items) => items.clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn pick(random: &mut Random, len: usize) -> usize {
+    usize::try_from(random.next()).unwrap_or(0) % len.max(1)
+}
+
+fn keyed(value: &Value, key: &str, at: usize) -> Value {
+    let mut fields = object(value);
+    fields.insert(key, number(at));
+    Value::Object(fields)
+}
+
+fn map_random(value: &Value, random: &mut Random) -> Value {
+    let mut fields = object(value);
+    let key = format!("k{}", random.next() % 6);
+    match random.next() % 6 {
+        0 => {
+            fields.remove(&key);
+        }
+        1 => {
+            let score = match fields.get("score") {
+                Some(Value::Float64(score)) => *score,
+                _ => 0.0,
+            };
+            let delta = f64::from(u32::try_from(random.next() % 5).unwrap_or(0)) - 2.0;
+            fields.insert("score", Value::Float64(score + delta));
+        }
+        2 => {
+            let mut tags = items(fields.get("tags").unwrap_or(&Value::Null));
+            let tag = Value::String(format!("t{}", random.next() % 4));
+            if let Some(at) = tags.iter().position(|held| *held == tag) {
+                tags.remove(at);
+            } else {
+                tags.push(tag);
+            }
+            fields.insert("tags", Value::Array(tags));
+        }
+        3 => {
+            let mut body = match fields.get("body") {
+                Some(Value::String(body)) => body.clone(),
+                _ => String::new(),
+            };
+            let len = body.chars().count();
+            let at = pick(random, len + 1).min(len);
+            let byte = body.char_indices().nth(at).map_or(body.len(), |(at, _)| at);
+            if random.next() % 3 == 0 && len > 0 {
+                let end = body
+                    .char_indices()
+                    .nth(at + 1)
+                    .map_or(body.len(), |(end, _)| end);
+                body.replace_range(byte..end, "");
+            } else {
+                body.insert(
+                    byte,
+                    char::from(b'a' + u8::try_from(random.next() % 26).unwrap_or(0)),
+                );
+            }
+            fields.insert("body", Value::String(body));
+        }
+        _ => {
+            fields.insert(
+                key.as_str(),
+                number(usize::try_from(random.next() % 100).unwrap_or(0)),
+            );
+        }
+    }
+    Value::Object(fields)
+}
+
+fn set_random(value: &Value, random: &mut Random) -> Value {
+    let mut members = items(value);
+    let member = number(usize::try_from(random.next() % 8).unwrap_or(0));
+    if let Some(at) = members.iter().position(|held| *held == member) {
+        members.remove(at);
+    } else {
+        members.push(member);
+    }
+    Value::Array(members)
+}
+
+fn count_random(value: &Value, random: &mut Random) -> Value {
+    let held = match value {
+        Value::Float64(count) => *count,
+        _ => 0.0,
+    };
+    Value::Float64(held + f64::from(u32::try_from(random.next() % 7).unwrap_or(0)) - 3.0)
+}
+
+fn list_random(value: &Value, random: &mut Random) -> Value {
+    let mut items = items(value);
+    match random.next() % 8 {
+        0..=2 => {
+            let at = pick(random, items.len() + 1).min(items.len());
+            let n = number(usize::try_from(random.next() % 1000).unwrap_or(0));
+            items.insert(at, Value::Object(Object::from([("n", n)])));
+        }
+        3 if !items.is_empty() => {
+            items.remove(pick(random, items.len()));
+        }
+        4 | 5 if items.len() > 1 => {
+            let item = items.remove(pick(random, items.len()));
+            let at = pick(random, items.len() + 1).min(items.len());
+            items.insert(at, item);
+        }
+        _ if !items.is_empty() => {
+            let at = pick(random, items.len());
+            if let Value::Object(item) = &mut items[at] {
+                let n = number(usize::try_from(random.next() % 1000).unwrap_or(0));
+                item.insert("n", n);
+            }
+        }
+        _ => {}
+    }
+    Value::Array(items)
+}
+
+/// Every node of a tree value, as the path of indexes reaching it.
+fn nodes(items: &[Value], above: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+    for (at, item) in items.iter().enumerate() {
+        above.push(at);
+        out.push(above.clone());
+        if let Value::Object(node) = item {
+            if let Some(Value::Array(children)) = node.get("children") {
+                nodes(children, above, out);
+            }
+        }
+        above.pop();
+    }
+}
+
+/// The sibling list at `path` (the root's for an empty one): the children of the node there.
+fn siblings<'a>(items: &'a mut Vec<Value>, path: &[usize]) -> Option<&'a mut Vec<Value>> {
+    let Some((first, rest)) = path.split_first() else {
+        return Some(items);
+    };
+    let Value::Object(node) = items.get_mut(*first)? else {
+        return None;
+    };
+    if !matches!(node.get("children"), Some(Value::Array(_))) {
+        node.insert("children", Value::Array(Vec::new()));
+    }
+    match node.get_mut("children") {
+        Some(Value::Array(children)) => siblings(children, rest),
+        _ => None,
+    }
+}
+
+fn tree_random(value: &Value, random: &mut Random) -> Value {
+    let mut items = items(value);
+    let mut all = Vec::new();
+    nodes(&items, &mut Vec::new(), &mut all);
+    let choice = random.next() % 6;
+    if all.is_empty() || choice < 2 {
+        let parent = if all.is_empty() || random.next() % 3 == 0 {
+            Vec::new()
+        } else {
+            all[pick(random, all.len())].clone()
+        };
+        if let Some(list) = siblings(&mut items, &parent) {
+            let at = pick(random, list.len() + 1).min(list.len());
+            list.insert(
+                at,
+                Value::Object(Object::from([("children", Value::Array(Vec::new()))])),
+            );
+        }
+        return Value::Array(items);
+    }
+    let path = all[pick(random, all.len())].clone();
+    let Some((index, parent)) = path.split_last() else {
+        return Value::Array(items);
+    };
+    let Some(held) = siblings(&mut items, parent) else {
+        return Value::Array(items);
+    };
+    let node = held.remove(*index);
+    if choice == 2 {
+        return Value::Array(items);
+    }
+    let mut rest = Vec::new();
+    nodes(&items, &mut Vec::new(), &mut rest);
+    let target = if rest.is_empty() || random.next() % 3 == 0 {
+        Vec::new()
+    } else {
+        rest[pick(random, rest.len())].clone()
+    };
+    if let Some(list) = siblings(&mut items, &target) {
+        let at = pick(random, list.len() + 1).min(list.len());
+        list.insert(at, node);
+    }
+    Value::Array(items)
+}
+
+fn shapes() -> Vec<Shape> {
+    let item = || Kind::Map(vec![("n".to_owned(), Kind::Count)]);
+    vec![
+        Shape {
+            name: "map",
+            kind: Kind::Map(vec![
+                ("body".to_owned(), Kind::Text),
+                ("score".to_owned(), Kind::Count),
+                ("tags".to_owned(), Kind::Set),
+            ]),
+            mine: |value, at| keyed(value, &format!("d{}", at % 64), at),
+            theirs: |value, at| keyed(value, &format!("o{}", at % 64), at),
+            random: map_random,
+        },
+        Shape {
+            name: "set",
+            kind: Kind::Set,
+            mine: |value, at| {
+                let mut members = items(value);
+                let member = number(at % 64);
+                if let Some(at) = members.iter().position(|held| *held == member) {
+                    members.remove(at);
+                } else {
+                    members.push(member);
+                }
+                Value::Array(members)
+            },
+            theirs: |value, at| {
+                let mut members = items(value);
+                members.push(Value::String(format!("o{at}")));
+                Value::Array(members)
+            },
+            random: set_random,
+        },
+        Shape {
+            name: "count",
+            kind: Kind::Count,
+            mine: |value, _| match value {
+                Value::Float64(count) => Value::Float64(count + 1.0),
+                _ => number(1),
+            },
+            theirs: |value, _| match value {
+                Value::Float64(count) => Value::Float64(count + 2.0),
+                _ => number(2),
+            },
+            random: count_random,
+        },
+        Shape {
+            name: "list",
+            kind: Kind::List(Box::new(item())),
+            mine: |value, at| {
+                let mut items = items(value);
+                if items.len() < 64 {
+                    items.push(Value::Object(Object::from([("n", number(at))])));
+                } else {
+                    items.rotate_right(1);
+                }
+                Value::Array(items)
+            },
+            theirs: |value, at| {
+                let mut items = items(value);
+                items.insert(0, Value::Object(Object::from([("n", number(at))])));
+                Value::Array(items)
+            },
+            random: list_random,
+        },
+        Shape {
+            name: "tree",
+            kind: Kind::Tree(Box::new(Kind::Map(Vec::new()))),
+            mine: |value, _| tree_random(value, &mut Random(5)),
+            theirs: |value, _| tree_random(value, &mut Random(9)),
+            random: tree_random,
+        },
+    ]
+}
+
+/// A device holding one field of `shape`'s kind beside the deployment's head, another writer on
+/// the same deployment, and the log of entries the deployment placed.
+struct Bench {
+    device: Device,
+    field: Field<'static>,
+    deployment: Deployment,
+    other: sim::Device,
+    log: Vec<Entry>,
+    /// The device's records the deployment placed: never refused nor re-minted after.
+    sent: std::collections::BTreeSet<u64>,
+}
+
+impl Bench {
+    fn open(dir: &Path, label: &str, kind: &Kind) -> Result<Self, StorageError> {
+        let kind: &'static Kind = Box::leak(Box::new(kind.clone()));
+        let device = Device::open(&fresh(dir, label))?;
+        let field = Field::new(
+            FieldAt::new("notes", "notes|composite", "items"),
+            b"notes-composite-items",
+            kind,
+        );
+        device.store.fields().create(&field)?;
+        Ok(Self {
+            device,
+            field,
+            deployment: Deployment::new(kind.clone()).map_err(|error| engine(&error))?,
+            other: sim::Device::new(kind, Writer::replica("other"))
+                .map_err(|error| engine(&error))?,
+            log: Vec::new(),
+            sent: std::collections::BTreeSet::new(),
+        })
+    }
+
+    fn store(&self) -> &EmbeddedStore {
+        &self.device.store
+    }
+
+    /// The device's handler writes `write` on its overlay: one record, unless it changes nothing.
+    fn write(&self, write: &dyn Fn(&Value) -> Value) -> Result<(), StorageError> {
+        let fields = self.store().fields();
+        let written = write(&fields.read(&self.field)?);
+        let counter = fields.replica()?.next;
+        fields.author(counter, "m", &[(self.field, written)])?;
+        Ok(())
+    }
+
+    /// The other writer's handler writes `write` on its overlay, and pushes it at once.
+    fn theirs(&mut self, write: &dyn Fn(&Value) -> Value) -> Result<(), StorageError> {
+        let other = &mut self.other;
+        let from = usize::try_from(other.seq).unwrap_or(usize::MAX);
+        for entry in self.log.get(from..).unwrap_or(&[]) {
+            let written = self.deployment.written(entry.seq);
+            other
+                .receive(entry, written)
+                .map_err(|error| engine(&error))?;
+        }
+        let Some(record) = other.author(write).map_err(|error| engine(&error))? else {
+            return Ok(());
+        };
+        let pin = other.floor(record.counter);
+        let (_, entry) = self
+            .deployment
+            .push(other.writer, &record, pin, write)
+            .map_err(|error| engine(&error))?;
+        let written = self.deployment.written(entry.seq).cloned();
+        other
+            .receive(&entry, written.as_ref())
+            .map_err(|error| engine(&error))?;
+        self.deployment.pin(other.writer, other.pin());
+        self.log.push(entry);
+        Ok(())
+    }
+
+    /// Push the device's oldest unsent record, its run writing `run` on the deployment's `B`.
+    fn push(&mut self, run: &dyn Fn(&Value) -> Value) -> Result<bool, StorageError> {
+        let fields = self.device.store.fields();
+        let replica = fields.replica()?;
+        let Some(held) = fields.batch(0, usize::MAX)?.into_iter().find(|held| {
+            !held.answered
+                && !self.sent.contains(&held.record.counter)
+                && held
+                    .record
+                    .fields
+                    .first()
+                    .is_some_and(|write| write.field == self.field.name)
+        }) else {
+            return Ok(false);
+        };
+        fields.send(&[&held.record])?;
+        let local = held.record.counter;
+        self.sent.insert(local);
+        let mut record = held.record;
+        record.counter = local - replica.base;
+        let floor = held.floors.first().copied().unwrap_or(0);
+        // A run whose write names what its `B` does not hold writes nothing there: an empty Head.
+        let (outcome, entry) = match self
+            .deployment
+            .push(self.device.writer, &record, floor, run)
+        {
+            Ok(pushed) => pushed,
+            Err(_) => self
+                .deployment
+                .push(self.device.writer, &record, floor, &Value::clone)
+                .map_err(|error| engine(&error))?,
+        };
+        self.log.push(entry);
+        fields.settle(&match outcome {
+            sim::Outcome::Merge => Answer::Merge { counter: local },
+            sim::Outcome::Head => Answer::Head { counter: local },
+        })?;
+        let pin = fields.pin(&self.field)?.unwrap_or(0);
+        self.deployment.pin(self.device.writer, pin);
+        Ok(true)
+    }
+
+    /// The log entries past what the device holds, at most `page`, with their Heads.
+    fn page(&self, page: usize) -> Result<(&[Entry], BTreeMap<u64, Own>), StorageError> {
+        let seq = usize::try_from(self.store().fields().seq(&self.field)?).unwrap_or(usize::MAX);
+        let entries = &self.log[seq.min(self.log.len())..(seq + page).min(self.log.len())];
+        let heads = entries
+            .iter()
+            .filter_map(|entry| {
+                self.deployment
+                    .written(entry.seq)
+                    .map(|own| (entry.seq, own.clone()))
+            })
+            .collect();
+        Ok((entries, heads))
+    }
+
+    fn feed(&mut self, page: usize) -> Result<Fed, StorageError> {
+        let (entries, heads) = self.page(page)?;
+        let fed = self.store().fields().answer(&self.field, entries, &heads)?;
+        let pin = self.store().fields().pin(&self.field)?.unwrap_or(0);
+        self.deployment.pin(self.device.writer, pin);
+        Ok(fed)
+    }
+}
+
+/// What an answer page and the next read cost a field of `shape` with `n` records pending: another
+/// writer's 32 entries, or (`own`) the device's own oldest record placed.
+fn apply(dir: &Path, shape: &Shape, n: usize, own: bool) -> Result<(u64, u64), StorageError> {
+    let label = if own { "own" } else { "other" };
+    let mut bench = Bench::open(
+        dir,
+        &format!("scale-composite-{}-{label}-{n}", shape.name),
+        &shape.kind,
+    )?;
+    for at in 0..n {
+        bench.write(&|value| (shape.mine)(value, at))?;
+    }
+    if own {
+        bench.push(&|value| (shape.mine)(value, 0))?;
+    } else {
+        for at in 0..32 {
+            bench.theirs(&|value| (shape.theirs)(value, at))?;
+        }
+    }
+    let fields = bench.store().fields();
+    fields.read(&bench.field)?;
+    let (entries, heads) = bench.page(32)?;
+    let (usage, read) = HEAP.measure(|| -> Result<Value, StorageError> {
+        match fields.answer(&bench.field, entries, &heads)? {
+            Fed::Applied { .. } => {}
+            fed => return Err(StorageError::Invariant(format!("an answer page: {fed:?}"))),
+        }
+        fields.read(&bench.field)
+    });
+    read?;
+    Ok((usage.blocks, usage.peak))
+}
+
+#[derive(Default)]
+struct Tally {
+    checks: u64,
+    stored: u64,
+    apart: u64,
+    first: Option<String>,
+}
+
+impl Tally {
+    fn check(&mut self, store: &EmbeddedStore, field: &Field<'_>) -> Result<(), StorageError> {
+        let parity = store.fields().parity(field)?;
+        self.checks += 1;
+        self.stored += u64::from(parity.stored);
+        if parity.kept != parity.folded {
+            self.apart += 1;
+            self.first.get_or_insert_with(|| {
+                format!(
+                    "check {}: kept {:?}, folded {:?}",
+                    self.checks, parity.kept.0, parity.folded.0
+                )
+            });
+        }
+        Ok(())
+    }
+
+    fn report(&self, name: &str) -> bool {
+        if let Some(first) = &self.first {
+            eprintln!("{name}: {first}");
+        }
+        let pass = self.apart == 0 && self.stored > 0;
+        println!(
+            "{}",
+            super::gate(
+                "overlay",
+                name,
+                "overlays apart (N checks, M from kept pages)",
+                (self.checks, self.stored),
+                (self.apart, self.apart),
+                "0",
+                pass
+            )
+        );
+        pass
+    }
+}
+
+/// Refuse one of the device's unsent records, or answer `Clock` from it.
+fn settle(bench: &Bench, random: &mut Random, clock: bool) -> Result<(), StorageError> {
+    let store = bench.store();
+    let unsent: Vec<_> = store
+        .fields()
+        .batch(0, usize::MAX)?
+        .into_iter()
+        .filter(|held| !held.answered && !bench.sent.contains(&held.record.counter))
+        .collect();
+    if unsent.is_empty() {
+        return Ok(());
+    }
+    let held = &unsent[pick(random, unsent.len())];
+    let counter = held.record.counter;
+    // A `Clock` answer says the deployment admitted nothing from its record on, so it may name
+    // only a record past every one sent.
+    if clock && bench.sent.last().is_none_or(|last| counter > *last) {
+        let clock = store.fields().replica()?.clock + 1_000;
+        return store.fields().settle(&Answer::Clock { counter, clock });
+    }
+    store.fields().send(&[&held.record])?;
+    store.fields().settle(&Answer::Rejected {
+        counter,
+        data: None,
+    })
+}
+
+fn parity(dir: &Path, shape: &Shape, steps: usize, seed: u64) -> Result<Tally, StorageError> {
+    let mut bench = Bench::open(
+        dir,
+        &format!("parity-composite-{}-{seed}", shape.name),
+        &shape.kind,
+    )?;
+    let mut random = Random(seed);
+    let mut tally = Tally::default();
+    for _ in 0..steps {
+        match random.next() % 12 {
+            0..=3 => {
+                let seed = random.next() | 1;
+                bench.write(&|value| (shape.random)(value, &mut Random(seed)))?;
+            }
+            4 | 5 => {
+                let seed = random.next() | 1;
+                bench.theirs(&|value| (shape.random)(value, &mut Random(seed)))?;
+            }
+            6 | 7 => {
+                // The run writes what the device wrote, read on `B`, unless it diverges: a Head.
+                let diverge = random.next() % 4 == 0;
+                let seed = random.next() | 1;
+                let fields = bench.store().fields();
+                let held = fields
+                    .batch(0, usize::MAX)?
+                    .into_iter()
+                    .find(|held| !held.answered && !bench.sent.contains(&held.record.counter));
+                let Some(held) = held else { continue };
+                let shown = fields
+                    .images(&bench.field, &[held.record.counter])?
+                    .into_iter()
+                    .next()
+                    .flatten();
+                bench.push(&|value| match (&shown, diverge) {
+                    (Some(shown), false) => shown.clone(),
+                    _ => (shape.random)(value, &mut Random(seed)),
+                })?;
+            }
+            8..=9 => match bench.feed(1 + pick(&mut random, 6))? {
+                fed @ (Fed::Gap { .. } | Fed::Mismatch(_)) => {
+                    tally
+                        .first
+                        .get_or_insert_with(|| format!("a feed did not hold: {fed:?}"));
+                    tally.apart += 1;
+                }
+                Fed::Applied { .. } | Fed::Wait(_) => {}
+            },
+            10 => settle(&bench, &mut random, false)?,
+            _ => settle(&bench, &mut random, true)?,
+        }
+        tally.check(bench.store(), &bench.field)?;
+    }
+    Ok(tally)
+}
+
+pub(super) fn run(dir: &Path) -> Result<bool, StorageError> {
+    let blocks = "allocations";
+    let mut pass = true;
+    for shape in shapes() {
+        if shape.name != "tree" {
+            for (own, gate) in [(false, "remote apply"), (true, "own apply")] {
+                let name = format!("{} {gate}", shape.name);
+                let (small, small_peak) = apply(dir, &shape, 500, own)?;
+                let (large, large_peak) = apply(dir, &shape, 5_000, own)?;
+                pass &= super::flat(2, &name, blocks, 500, small, large);
+                let peak = format!("{name} peak");
+                pass &= super::linear(2, &peak, "peak bytes", 500, small_peak, large_peak);
+            }
+        }
+        let mut tally = Tally::default();
+        for seed in 1..=8u64 {
+            let run = parity(dir, &shape, 300, seed.wrapping_mul(0x9E37_79B9_7F4A_7C15))?;
+            tally.checks += run.checks;
+            tally.stored += run.stored;
+            tally.apart += run.apart;
+            if tally.first.is_none() {
+                tally.first = run.first.map(|first| format!("seed {seed}: {first}"));
+            }
+        }
+        pass &= tally.report(&format!("overlay parity {} remote", shape.name));
+    }
+    Ok(pass)
+}

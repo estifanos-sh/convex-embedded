@@ -8,11 +8,12 @@
  * (`retractTag`); a tree node's flag is its newest placement's, and a descendant is retracted only
  * when a law reads it.
  *
- * The sequencer's laws run once a record's edits have placed: an item placed again after it was
- * retracted is taken out, an item a retraction named that a concurrent move placed elsewhere is
- * taken out there, and a moved item keeps its newest placement alone. At the head alone a tree move
- * that closes a cycle is put back where it stood (the cycle law); a `B`'s fold is a view, placed at
- * seqs past `FOLD`, which makes the same repairs and keeps any cycle.
+ * The sequencer's laws run once a record's edits have placed: a moved item keeps its newest placement
+ * alone, and at the head alone an item placed again after it was retracted is taken out, an item a
+ * retraction named that a concurrent move placed elsewhere is taken out there, and a tree move that
+ * closes a cycle is put back where it stood (the cycle law). A `B`'s fold is a view, placed at seqs
+ * past `FOLD`, which keeps what those head laws repair: their reads walk a subtree, which no entry
+ * applied to a fold in place could repeat (docs/laws/conflicts.md, Placements).
  * `crates/sequence/src/v2/list.rs` is the same.
  */
 import type { Value } from "convex/values";
@@ -532,7 +533,7 @@ export class List {
     const [, spot] = this.#spot(leaves);
     if (!List.item(spot).equals(item))
       throw new EmbeddedInvariantError("sequence: a move from a placement of another item");
-    if (this.retracted(item) !== undefined) settle.prior.push(item);
+    if (placing.seq < FOLD && this.retracted(item) !== undefined) settle.prior.push(item);
     const [left, other] = this.#standing(item, leaves);
     settle.moved.push([item, left]);
     if (other !== undefined) settle.older.push([item, other]);
@@ -576,8 +577,9 @@ export class List {
         scanned: 0,
       });
     }
-    for (const [key, item] of moved)
-      if (this.#elsewhere(key, placing.writer)) settle.retracted.push(item);
+    if (placing.seq < FOLD)
+      for (const [key, item] of moved)
+        if (this.#elsewhere(key, placing.writer)) settle.retracted.push(item);
     return out;
   }
 
@@ -615,17 +617,19 @@ export class List {
   }
 
   /**
-   * The laws a record's placements leave (docs/laws/conflicts.md, Placements): its placements of
-   * retracted items and the other placements of the items it retracted taken out with their
-   * subtrees, its moved items' superseded placements taken out, and at the head a tree move that
+   * The laws a record's placements leave (docs/laws/conflicts.md, Placements): its moved items'
+   * superseded placements taken out, and at the head its placements of retracted items and the
+   * other placements of the items it retracted taken out with their subtrees, and a tree move that
    * closes a cycle put back where it stood.
    */
   settle(settle: Settle, placing: Placing, op: { next: number }): Placed[] {
     const wanted: (readonly [Id, boolean, boolean])[] = [];
-    for (const item of settle.placed)
-      if (settle.prior.some((held) => held.equals(item)) || this.retracted(item) !== undefined)
-        wanted.push([item, true, false]);
-    for (const item of settle.retracted) wanted.push([item, true, false]);
+    if (placing.seq < FOLD) {
+      for (const item of settle.placed)
+        if (settle.prior.some((held) => held.equals(item)) || this.retracted(item) !== undefined)
+          wanted.push([item, true, false]);
+      for (const item of settle.retracted) wanted.push([item, true, false]);
+    }
     for (const [item] of settle.moved) wanted.push([item, false, true]);
     const out: Placed[] = [];
     for (const [item, retract, keep] of wanted)

@@ -10,7 +10,11 @@ field's sequencer orders every record it places once, in the field's log (the ca
 - Keyed slots: a cell, a map key and a set member render the last write the canonical order places
   on them, an `Assign`, `Unset`, `Add`, `Remove`, `Cell` or `Clear`, whichever writer authored it;
   an unset key and a cleared nested cell render absent. A count sums the differences its records
-  carry: each is placed at the head as the count it reaches there.
+  carry, each placed as its difference, so every order of them sums alike while each count they
+  pass is an integer within 2^53. On a device's overlay a write a pending record folded on claims
+  its slot with its fold seq, so an entry applied after it, placed before it, leaves the slot as
+  the record set it, and a count's entry applied after a fold's that would pass 2^53 folds the
+  overlay again; the record's own entry releases the claim (`crates/sequence/src/v2/keyed.rs`).
 - Positions: a text's scalars and a list's or tree's placements are integrated into the field's
   order tree from the left origin their records resolved (the visible item before the insertion
   point; a record names no other), and two writes into one gap are ordered by the seq they are
@@ -35,11 +39,14 @@ field's sequencer orders every record it places once, in the field's log (the ca
   the override stands.
 - Placements: the sequencer then applies the laws no position states, as fixup ops of the same
   entry (`fixup`): an item two moves placed renders at the newest placement and the others are
-  taken out; a retracted item is taken out of every placement and never renders again, a tree node
-  with its subtree, a later move of it included; and at the head a tree move that closes a cycle is
-  reverted, the node placed back where it stood before it (at the root when that is now under it).
-  A device's view makes the same repairs on its own records and keeps each with the record it
-  authored on it (`Fix`), so a later replay stands where the record did.
+  taken out; and at the head alone a retracted item is taken out of every placement and never
+  renders again, a tree node with its subtree, a later move of it included, and a tree move that
+  closes a cycle is reverted, the node placed back where it stood before it (at the root when that
+  is now under it). A device's view makes the same repairs on its own records and keeps each with
+  the record it authored on it (`Fix`), so a later replay stands where the record did. A fold of
+  pending records (past `FOLD`) is a view, and keeps what the head-only laws repair: their reads
+  walk an item's placements and a subtree, which an entry applied to the fold in place could not
+  repeat, so the device's overlay would part from a fold of the same records.
 - Marks: a mark covers exactly the scalars visible in its `B` between its range's first and last:
   a scalar deleted since renders nowhere, and one any writer inserts among them later is not
   covered. Per scalar and key, the mark latest in canonical order renders, and one of no value

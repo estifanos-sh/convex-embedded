@@ -1624,6 +1624,7 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
     flat &= bytes(dir)?;
     flat &= appends(dir)?;
     flat &= super::parity::run(dir)?;
+    flat &= super::composite::run(dir)?;
     if flat {
         Ok(())
     } else {

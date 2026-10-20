@@ -21,13 +21,14 @@ use crate::values::Values;
 use super::aliases::Aliases;
 use super::held::Held;
 use super::inline::Inline;
+use super::integrate::FOLD;
 use super::keyed::{KeyedEdit, Map, Set};
 use super::list::{List, Settle};
 use super::mint::Mint;
 use super::ops::{Edit, EditForm, Op, OpForm};
 use super::run::Run;
 use super::shapes::{Shapes, NONE};
-use super::store::{Nodes, Tree, BUDGET};
+use super::store::{Key, Nodes, Tree, BUDGET};
 use super::tag::Tag;
 use super::text::{Placed, Placing, Roots, Text};
 use super::view::{Hashes, View};
@@ -39,9 +40,11 @@ pub enum Container {
     List(Box<List>),
     Map(Box<Map>),
     Set(Box<Set>),
-    Count(f64),
-    /// `None` until assigned: its map renders the key only once it is.
-    Cell(Option<Value>),
+    /// Beside it, the seq of the newest fold that added to it (`keyed`), 0 for none.
+    Count(f64, u64),
+    /// `None` until assigned: its map renders the key only once it is. Beside it, the seq of the
+    /// fold that claimed it (`keyed`), 0 for none.
+    Cell(Option<Value>, u64),
 }
 
 /// The slot a container fills in its parent: a map's key, or a list item's or tree node's.
@@ -71,6 +74,9 @@ struct Node {
     /// Whether its directory entry holds its pages (`Inline`).
     inline: bool,
 }
+
+/// The magnitude within which an integer `f64` sum is exact in any order.
+const EXACT: f64 = 9_007_199_254_740_992.0;
 
 /// A field's containers in tables a clone shares, so a version or a `B` costs a count.
 #[derive(Clone, Debug)]
@@ -175,8 +181,8 @@ impl Field {
             Kind::Tree(_) => Container::List(Box::new(List::new(page, true, false))),
             Kind::Map(_) => Container::Map(Box::new(Map::new(page, Arc::clone(nested))?)),
             Kind::Set => Container::Set(Box::new(Set::new(page))),
-            Kind::Count => Container::Count(0.0),
-            Kind::Cell => Container::Cell(None),
+            Kind::Count => Container::Count(0.0, 0),
+            Kind::Cell => Container::Cell(None, 0),
         })
     }
 
@@ -340,38 +346,59 @@ impl Field {
             if let (Container::Map(map), Value::Object(fields)) = (&mut self.node(made).body, value)
             {
                 for (key, value) in fields {
-                    map.assign(key, value)?;
+                    map.assign(&key, value)?;
                 }
             }
         }
         Ok(())
     }
 
-    /// Apply a keyed edit; a count's is its difference (`record`) or the count it reaches.
-    fn keyed(body: &mut Container, edit: &KeyedEdit, record: bool) -> Result<KeyedEdit, Error> {
-        Ok(match (body, edit) {
+    /// Apply a keyed edit, a fold's under its `claim` (its seq, past `FOLD`), an entry's (`claim`
+    /// 0) leaving a slot a fold claimed (docs/laws/conflicts.md, Keyed slots); a count's is its
+    /// difference, which any order sums alike while every count it passes is an integer within
+    /// 2^53: an entry applied after a fold's past that refuses, so the overlay is folded again.
+    fn keyed(body: &mut Container, edit: &KeyedEdit, claim: u64) -> Result<(), Error> {
+        match (body, edit) {
             (Container::Map(map), KeyedEdit::Assign { .. } | KeyedEdit::Unset { .. }) => {
-                map.apply(edit)?;
-                edit.clone()
+                map.apply(edit, claim)
             }
             (Container::Set(set), KeyedEdit::Add { .. } | KeyedEdit::Remove { .. }) => {
-                set.apply(edit)?;
-                edit.clone()
+                set.apply(edit, claim)
             }
-            (Container::Count(count), KeyedEdit::Count { value }) => {
-                *count = if record { *count + value } else { *value };
-                KeyedEdit::Count { value: *count }
+            (Container::Count(count, held), KeyedEdit::Count { value }) => {
+                let sum = *count + value;
+                if claim == 0 && *held > 0 && [*count, *value, sum].iter().any(|n| n.abs() > EXACT)
+                {
+                    return Err(Error::mismatch("a count no order sums exactly"));
+                }
+                *count = sum;
+                if claim > 0 {
+                    *held = claim;
+                }
+                Ok(())
             }
-            (Container::Cell(cell), KeyedEdit::Cell { value }) => {
-                *cell = Some(value.clone());
-                edit.clone()
+            (Container::Cell(cell, held), KeyedEdit::Cell { .. } | KeyedEdit::Clear) => {
+                if claim == 0 && *held > 0 {
+                    return Ok(());
+                }
+                *cell = match edit {
+                    KeyedEdit::Cell { value } => Some(value.clone()),
+                    _ => None,
+                };
+                *held = claim;
+                Ok(())
             }
-            (Container::Cell(cell), KeyedEdit::Clear) => {
-                *cell = None;
-                edit.clone()
-            }
-            _ => return Err(Error::mismatch("a keyed op its container does not take")),
-        })
+            _ => Err(Error::mismatch("a keyed op its container does not take")),
+        }
+    }
+
+    /// The claim a fold placed at `placing` holds a keyed slot by: its seq, none at the head.
+    const fn claim(placing: &Placing) -> u64 {
+        if placing.seq >= FOLD {
+            placing.seq
+        } else {
+            0
+        }
     }
 
     /// Place a record's edits on `placing.writer`'s branch at the head (or on a `B` they fold
@@ -423,11 +450,11 @@ impl Field {
                 placed
             }
             (body, EditForm::Keyed(edit)) => {
-                let reached = Self::keyed(body, edit, true)?;
+                Self::keyed(body, edit, Self::claim(placing))?;
                 *op += 1;
                 vec![Placed {
                     scanned: 0,
-                    op: OpForm::Keyed(reached),
+                    op: OpForm::Keyed(edit.clone()),
                     rank: 0,
                     len: 0,
                 }]
@@ -488,7 +515,7 @@ impl Field {
                 }
                 body => {
                     let edit = Self::change(change)?;
-                    Self::keyed(body, &edit, true)?;
+                    Self::keyed(body, &edit, Self::claim(placing))?;
                     op += 1;
                     Some(EditForm::Keyed(edit))
                 }
@@ -535,12 +562,80 @@ impl Field {
                 }
             }
             (body, OpForm::Keyed(edit)) => {
-                Self::keyed(body, edit, false)?;
+                Self::keyed(body, edit, 0)?;
             }
             _ => return Err(Error::mismatch("an op its container does not take")),
         }
         self.touch(handle);
         Ok(())
+    }
+
+    /// A pending record of `writer` folded at `fold` that its entry placed at `seq` as `ops`:
+    /// each container it wrote promotes what the fold placed there to the entry's tags
+    /// (`Text::promote`, `List::promote`) and releases the slots it claimed (`keyed`). A container
+    /// the fold placed apart from the entry is a mismatch, which a fold again answers.
+    pub fn promote(
+        &mut self,
+        ops: &[Op],
+        writer: Writer,
+        fold: u64,
+        seq: u64,
+    ) -> Result<(), Error> {
+        let mut by: BTreeMap<u32, Vec<(u32, &OpForm)>> = BTreeMap::new();
+        for (index, op) in (0u32..).zip(ops) {
+            by.entry(self.handle(&op.path)?)
+                .or_default()
+                .push((index, &op.form));
+        }
+        for (handle, forms) in by {
+            match &mut self.node(handle).body {
+                Container::Text(text) => text.promote(&forms, writer, fold, seq)?,
+                Container::List(list) => list.promote(&forms, writer, fold, seq)?,
+                body => {
+                    for (_, form) in forms {
+                        let OpForm::Keyed(edit) = form else {
+                            return Err(Error::mismatch("an op its container does not take"));
+                        };
+                        match (&mut *body, edit) {
+                            (
+                                Container::Map(map),
+                                KeyedEdit::Assign { key, .. } | KeyedEdit::Unset { key },
+                            ) => map.release(key, fold)?,
+                            (
+                                Container::Set(set),
+                                KeyedEdit::Add { value } | KeyedEdit::Remove { value },
+                            ) => set.release(value, fold)?,
+                            (Container::Cell(_, claim) | Container::Count(_, claim), _)
+                                if *claim == fold =>
+                            {
+                                *claim = 0;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            self.touch(handle);
+        }
+        Ok(())
+    }
+
+    /// Forget every page `gone` names that a container stores under, so the next persist writes
+    /// it again: the pages a checkpoint of the version this one was cloned from retired.
+    pub fn unshare(&mut self, gone: &dyn Fn(&Key) -> bool) {
+        for handle in 0..u32::try_from(self.nodes.len()).unwrap_or(u32::MAX) {
+            let changed = match &mut self.node(handle).body {
+                Container::Text(text) => text.unshare(gone),
+                Container::List(list) => list.unshare(gone),
+                Container::Map(map) => map.view.unshare(gone),
+                Container::Set(set) => set.view.unshare(gone),
+                Container::Count(..) | Container::Cell(..) => false,
+            };
+            if changed {
+                self.save(handle);
+            }
+        }
+        self.directory.unshare(gone);
     }
 
     /// The field's view root.
@@ -559,7 +654,7 @@ impl Field {
                 Container::Map(map) => map.view.rehash(),
                 Container::Set(set) => set.view.rehash(),
                 Container::List(list) => list.rehash(),
-                Container::Count(_) | Container::Cell(_) => {}
+                Container::Count(..) | Container::Cell(..) => {}
             }
             let Some((above, link)) = node.parent.clone() else {
                 continue;
@@ -614,17 +709,17 @@ impl Field {
                 };
                 map.root(&slots, hashes)?
             }
-            Container::Text(_) | Container::Set(_) | Container::Count(_) | Container::Cell(_) => {
+            Container::Text(_) | Container::Set(_) | Container::Count(..) | Container::Cell(..) => {
                 let tag = self.tag(handle);
                 match &mut self.node(handle).body {
                     Container::Text(text) => text.root(hashes)?,
                     Container::Set(set) => set.root(hashes),
-                    Container::Count(count) => {
+                    Container::Count(count, _) => {
                         let mut parts = Grammar::default();
                         parts.byte(tag).byte(0).value(&Value::Float64(*count));
                         Digest::root(&parts.0)
                     }
-                    Container::Cell(Some(value)) => {
+                    Container::Cell(Some(value), _) => {
                         let mut parts = Grammar::default();
                         parts.byte(tag).byte(0).value(value);
                         Digest::root(&parts.0)
@@ -986,10 +1081,20 @@ impl Field {
                 }
                 Container::Map(map) => node.inline = paged(&mut map.view, &mut data)?,
                 Container::Set(set) => node.inline = paged(&mut set.view, &mut data)?,
-                Container::Count(count) => data.f64(*count),
-                Container::Cell(cell) => data.option(cell.as_ref(), &mut |out, value| {
-                    value.write(out);
-                }),
+                Container::Count(count, claim) => {
+                    data.f64(*count);
+                    if *claim > 0 {
+                        data.u64(*claim);
+                    }
+                }
+                Container::Cell(cell, claim) => {
+                    data.option(cell.as_ref(), &mut |out, value| {
+                        value.write(out);
+                    });
+                    if *claim > 0 {
+                        data.u64(*claim);
+                    }
+                }
             }
             // A list's entry is its kind alone, which never changes once filed.
             let once = matches!(node.body, Container::List(_));
@@ -1228,8 +1333,24 @@ impl Field {
                 &mut reader,
                 &mut leaves,
             )?))),
-            Kind::Count => Container::Count(reader.f64()?),
-            Kind::Cell => Container::Cell(reader.option(&mut |reader| value::Value::read(reader))?),
+            Kind::Count => {
+                let count = reader.f64()?;
+                let claim = if reader.rest().is_empty() {
+                    0
+                } else {
+                    reader.u64()?
+                };
+                Container::Count(count, claim)
+            }
+            Kind::Cell => {
+                let cell = reader.option(&mut |reader| value::Value::read(reader))?;
+                let claim = if reader.rest().is_empty() {
+                    0
+                } else {
+                    reader.u64()?
+                };
+                Container::Cell(cell, claim)
+            }
             Kind::Value => return Err(Error::mismatch("a directory entry for a plain value")),
         };
         let handle = u32::try_from(self.nodes.len()).unwrap_or(u32::MAX);
@@ -1388,7 +1509,8 @@ impl Field {
                     out.insert(Arc::clone(key), value.clone());
                 }
                 for ((key, _), child) in map.nested.iter().zip(&*node.keys) {
-                    if *child == NONE || matches!(self.held(*child).body, Container::Cell(None)) {
+                    if *child == NONE || matches!(self.held(*child).body, Container::Cell(None, _))
+                    {
                         continue;
                     }
                     out.insert(Arc::clone(key), self.render(*child, depth + 1, 0)?);
@@ -1396,8 +1518,8 @@ impl Field {
                 Value::Object(out)
             }
             Container::Set(set) => plain(Value::Array(set.members()?))?,
-            Container::Count(count) => Value::Float64(*count),
-            Container::Cell(value) => plain(value.clone().unwrap_or(Value::Null))?,
+            Container::Count(count, _) => Value::Float64(*count),
+            Container::Cell(value, _) => plain(value.clone().unwrap_or(Value::Null))?,
         })
     }
 
@@ -1510,14 +1632,14 @@ impl crate::diff::Base for Field {
 
     fn count(&self, path: &[Step]) -> f64 {
         match self.handle(path).map(|handle| &self.held(handle).body) {
-            Ok(Container::Count(count)) => *count,
+            Ok(Container::Count(count, _)) => *count,
             _ => 0.0,
         }
     }
 
     fn cell(&self, path: &[Step]) -> Option<&Value> {
         match self.handle(path).map(|handle| &self.held(handle).body) {
-            Ok(Container::Cell(cell)) => cell.as_ref(),
+            Ok(Container::Cell(cell, _)) => cell.as_ref(),
             _ => None,
         }
     }
@@ -1598,8 +1720,8 @@ impl Field {
                         Container::List(list) => size_of::<List>() + list.heap(),
                         Container::Map(map) => size_of::<Map>() + map.heap(),
                         Container::Set(set) => size_of::<Set>() + set.heap(),
-                        Container::Cell(value) => value.as_ref().map_or(0, Value::size),
-                        Container::Count(_) => 0,
+                        Container::Cell(value, _) => value.as_ref().map_or(0, Value::size),
+                        Container::Count(..) => 0,
                     }
             })
             .sum();

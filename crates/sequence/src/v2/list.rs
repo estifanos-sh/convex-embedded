@@ -7,11 +7,13 @@
 //! tree node's flag is its newest placement's, and a descendant is retracted only when a law reads
 //! it.
 //!
-//! The sequencer's laws run once a record's edits have placed: an item placed again after it was
-//! retracted is taken out, an item a retraction named that a concurrent move placed elsewhere is
-//! taken out there, and a moved item keeps its newest placement alone. At the head alone a tree
-//! move that closes a cycle is put back where it stood (the cycle law); a `B`'s fold is a view,
-//! placed at seqs past `FOLD`, which makes the same repairs and keeps any cycle.
+//! The sequencer's laws run once a record's edits have placed: a moved item keeps its newest
+//! placement alone, and at the head alone an item placed again after it was retracted is taken
+//! out, an item a retraction named that a concurrent move placed elsewhere is taken out there, and
+//! a tree move that closes a cycle is put back where it stood (the cycle law). A `B`'s fold is a
+//! view, placed at seqs past `FOLD`, which keeps what those head laws repair: their reads walk a
+//! subtree, which no entry applied to a fold in place could repeat (docs/laws/conflicts.md,
+//! Placements).
 
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
@@ -803,7 +805,7 @@ impl List {
         if Self::item(&spot) != *item {
             return Err(Error::mismatch("a move from a placement of another item"));
         }
-        if self.retracted(item)?.is_some() {
+        if placing.seq < FOLD && self.retracted(item)?.is_some() {
             settle.prior.push(*item);
         }
         let (left, other) = self.standing(item, leaves)?;
@@ -860,9 +862,11 @@ impl List {
                 len: to - from,
             });
         }
-        for (key, item) in moved {
-            if self.renders_elsewhere(&key, placing.writer)? {
-                settle.retracted.push(item);
+        if placing.seq < FOLD {
+            for (key, item) in moved {
+                if self.renders_elsewhere(&key, placing.writer)? {
+                    settle.retracted.push(item);
+                }
             }
         }
         Ok(out)
@@ -911,10 +915,10 @@ impl List {
         Ok(out)
     }
 
-    /// The laws a record's placements leave (docs/laws/conflicts.md, Placements): its placements of
-    /// retracted items and the other placements of the items it retracted taken out with their
-    /// subtrees, its moved items' superseded placements taken out, and at the head a tree move that
-    /// closes a cycle put back where it stood.
+    /// The laws a record's placements leave (docs/laws/conflicts.md, Placements): its moved items'
+    /// superseded placements taken out, and at the head its placements of retracted items and the
+    /// other placements of the items it retracted taken out with their subtrees, and a tree move
+    /// that closes a cycle put back where it stood.
     pub fn settle(
         &mut self,
         settle: &Settle,
@@ -922,12 +926,14 @@ impl List {
         op: &mut u32,
     ) -> Result<Vec<Placed>, Error> {
         let mut wanted: Vec<(Id, bool, bool)> = Vec::new();
-        for item in &settle.placed {
-            if settle.prior.contains(item) || self.retracted(item)?.is_some() {
-                wanted.push((*item, true, false));
+        if placing.seq < FOLD {
+            for item in &settle.placed {
+                if settle.prior.contains(item) || self.retracted(item)?.is_some() {
+                    wanted.push((*item, true, false));
+                }
             }
+            wanted.extend(settle.retracted.iter().map(|item| (*item, true, false)));
         }
-        wanted.extend(settle.retracted.iter().map(|item| (*item, true, false)));
         wanted.extend(settle.moved.iter().map(|(item, _)| (*item, false, true)));
         let mut out = Vec::new();
         for (item, retract, keep) in wanted {
@@ -1160,8 +1166,10 @@ impl List {
         Ok(left.map(|spot| spot.id()))
     }
 
-    /// Apply another writer's canonical op. `owner` is the writer a Head entry was written for,
-    /// whose own its placements are. Answers the fresh items it placed with their values.
+    /// Apply another writer's canonical op, on the head or on a version with pending records
+    /// folded on (docs/laws/fields.md, the device's overlay). `owner` is the writer a Head entry
+    /// was written for, whose own its placements are. Answers the fresh items it placed with
+    /// their values.
     pub fn apply(&mut self, op: &ListOp, tag: Tag, owner: Option<Writer>) -> Result<Fresh, Error> {
         match op {
             ListOp::Place {
@@ -1173,20 +1181,213 @@ impl List {
                 let parent = self.holder(&interval.first)?;
                 let sibling = self.sibling(parent);
                 let (low, high) = Lane::ends(&sibling.order, &interval.first, &interval.last)?;
-                let (from, to) = Lane::ranks(&low, &high)?;
-                sibling.lane().take(&low, &high, tag, true)?;
-                self.hide(parent, from, to)?;
+                if !Lane::renders(&low, tag) || !Lane::renders(&high, tag) || high.total < low.total
+                {
+                    return Err(Error::mismatch(
+                        "a selection interval whose ends do not render",
+                    ));
+                }
+                let covered = Lane::placed_before(&sibling.order, &low, &high, tag)?;
+                for (from, to) in covered.into_iter().rev() {
+                    let sibling = self.sibling(parent);
+                    let ends = (
+                        sibling.order.seek_visible(from)?,
+                        sibling.order.seek_visible(to - 1)?,
+                    );
+                    let (Some(low), Some(high)) = ends else {
+                        return Err(Error::mismatch("a visible rank past the order"));
+                    };
+                    sibling.lane().take(&low, &high, tag, true)?;
+                    self.hide(parent, from, to)?;
+                }
                 Ok(Vec::new())
             }
             ListOp::Unplace {
                 target, retract, ..
-            } => match self.unplace(target, (*retract, false), tag)? {
-                Some(_) => Ok(Vec::new()),
-                None => Err(Error::mismatch(
-                    "an unplace of a placement that does not render",
-                )),
-            },
+            } => {
+                let (parent, spot) = self.spot(target)?;
+                if spot.run.visible() {
+                    self.unplace(target, (*retract, false), tag)?;
+                } else if Lane::renders(&spot, tag) {
+                    // A fold took it out since: the entry took it first.
+                    self.sibling(parent)
+                        .lane()
+                        .take(&spot, &spot, tag, *retract)?;
+                } else {
+                    return Err(Error::mismatch(
+                        "an unplace of a placement that does not render",
+                    ));
+                }
+                Ok(Vec::new())
+            }
         }
+    }
+
+    /// A pending record of `writer` folded at `fold` that its entry placed at `seq` as `ops`, each
+    /// with its index in the entry: what it placed and took out takes the entry's tags, and its
+    /// overrides and own-authored-delete marks are placed at `seq`, as the record placed there
+    /// would have. What the entry did that the fold did not (a head law, a cycle put back) is a
+    /// mismatch, which a fold again answers.
+    pub fn promote(
+        &mut self,
+        ops: &[(u32, &OpForm)],
+        writer: Writer,
+        fold: u64,
+        seq: u64,
+    ) -> Result<(), Error> {
+        let mut lists = BTreeSet::new();
+        for &(index, op) in ops {
+            let tag = Tag::new(seq, index);
+            let OpForm::List(op) = op else {
+                return Err(Error::mismatch("an op a list does not hold"));
+            };
+            match op {
+                ListOp::Place { parent, items, .. } => {
+                    lists.insert(*parent);
+                    for (key, _) in items {
+                        self.placed(*parent, key, fold, tag)?;
+                    }
+                }
+                ListOp::Retract(interval) => {
+                    let parent = self.holder(&interval.first)?;
+                    lists.insert(parent);
+                    self.retaken(parent, interval, fold, tag)?;
+                }
+                ListOp::Unplace {
+                    target, retract, ..
+                } => {
+                    let (parent, spot) = self.spot(target)?;
+                    lists.insert(parent);
+                    let taken = if *retract {
+                        spot.run.retracted()
+                    } else {
+                        spot.run.deleted
+                    };
+                    if spot.run.visible() || taken.is_none_or(|taken| taken.seq != fold) {
+                        return Err(Error::mismatch(
+                            "a promoted placement its fold did not take",
+                        ));
+                    }
+                    let retract = *retract;
+                    self.sibling(parent).order.update(
+                        spot.total,
+                        spot.total + 1,
+                        &mut |run: &mut Run| {
+                            if retract {
+                                run.extra().retracted = Some(tag);
+                            } else {
+                                run.deleted = Some(tag);
+                            }
+                            run.settle();
+                        },
+                    )?;
+                }
+            }
+        }
+        for parent in lists {
+            let sibling = self.sibling(parent);
+            for held in sibling.overrides.take_at(writer, fold) {
+                let spot = sibling
+                    .order
+                    .locate(&held.first)?
+                    .ok_or_else(|| Error::mismatch("an override the overlay does not hold"))?;
+                sibling.overrides.push(Override {
+                    placed: spot.run.placed,
+                    ..held
+                });
+            }
+            for mark in sibling.marks.take_at(writer, fold) {
+                let (low, high) = Lane::ends(&sibling.order, &mark.first, &mark.last)?;
+                let aliases = sibling.order.aliases.clone();
+                sibling
+                    .order
+                    .update(low.total, high.total + 1, &mut |run: &mut Run| {
+                        if let Some(extra) = run.extra.as_mut().map(Arc::make_mut) {
+                            for authored in &mut extra.authored {
+                                if aliases.of(authored.0) == writer && authored.1 == fold {
+                                    authored.1 = seq;
+                                }
+                            }
+                        }
+                        run.settle();
+                    })?;
+                sibling.marks.push(Mark { seq, ..mark });
+            }
+        }
+        Ok(())
+    }
+
+    /// Placement `key` of list `parent`, which the fold at `fold` placed, placed at `tag`.
+    fn placed(&mut self, parent: Option<Id>, key: &Id, fold: u64, tag: Tag) -> Result<(), Error> {
+        let order = &mut self.sibling(parent).order;
+        let spot = order
+            .locate(key)?
+            .ok_or_else(|| Error::mismatch("a promoted placement the overlay does not hold"))?;
+        if spot.run.tag(spot.offset).seq != fold {
+            return Err(Error::mismatch(
+                "a promoted placement its fold did not place",
+            ));
+        }
+        order.update(spot.total, spot.total + 1, &mut |run: &mut Run| {
+            run.placed = tag;
+            run.stride = false;
+        })
+    }
+
+    /// The placements of `interval` the fold at `fold` retracted, retracted at `tag`; one placed
+    /// no later than the fold that still renders the entry took and the fold did not.
+    fn retaken(
+        &mut self,
+        parent: Option<Id>,
+        interval: &Interval,
+        fold: u64,
+        tag: Tag,
+    ) -> Result<(), Error> {
+        let order = &mut self.sibling(parent).order;
+        let (low, high) = Lane::ends(order, &interval.first, &interval.last)?;
+        let end = high.total + 1;
+        let mut stretches: Vec<(u64, u64)> = Vec::new();
+        let mut at = low.total;
+        while at < end {
+            let spot = order
+                .seek(at)?
+                .ok_or_else(|| Error::mismatch("a retracted placement past the order"))?;
+            let stop = (at + u64::from(spot.run.len - spot.offset)).min(end);
+            if spot.run.visible() && spot.run.tag(spot.offset).seq <= fold {
+                return Err(Error::mismatch("a retraction its fold did not take"));
+            }
+            if spot.run.retracted().is_some_and(|taken| taken.seq == fold) {
+                match stretches.last_mut() {
+                    Some((_, last)) if *last == at => *last = stop,
+                    _ => stretches.push((at, stop)),
+                }
+            }
+            at = stop;
+        }
+        for (from, to) in stretches {
+            order.update(from, to, &mut |run: &mut Run| {
+                run.extra().retracted = Some(tag);
+                run.settle();
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Forget the pages standing in rows `gone` names, in every sibling list, which the next
+    /// persist writes again. Answers whether it forgot any.
+    pub fn unshare(&mut self, gone: &dyn Fn(&super::store::Key) -> bool) -> bool {
+        let mut changed = false;
+        for at in 0..self.lists.len() {
+            let sibling = &mut self.lists[at];
+            let mut here = sibling.order.unshare(gone);
+            here |= sibling.view.unshare(gone);
+            if here {
+                let parent = sibling.parent;
+                self.unsaved.insert(parent);
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// A canonical placement: right after `left`, as its newest child.
@@ -1203,7 +1404,7 @@ impl List {
                 let spot = self.sibling(parent).order.locate(&id)?.ok_or_else(|| {
                     Error::mismatch("a placement after a key the list does not hold")
                 })?;
-                if !spot.run.visible() {
+                if !Lane::renders(&spot, tag) {
                     return Err(Error::mismatch(
                         "a placement after a key that does not render",
                     ));
@@ -1216,6 +1417,12 @@ impl List {
         let mut at = 0;
         while at < items.len() {
             let (key, content) = &items[at];
+            if let Content::Item(item) = content {
+                if self.tail(item)?.1.tag().seq >= FOLD {
+                    // A fold moved it since, which keeps its newest placement: the fold's.
+                    return Err(Error::mismatch("a placement of an item a fold moved"));
+                }
+            }
             let mut len = 1u32;
             if let Content::Value(_) = content {
                 while let Some((next, Content::Value(_))) = items.get(at + len as usize) {
@@ -1225,7 +1432,9 @@ impl List {
                     len += 1;
                 }
             }
-            let rank = cursor.as_ref().map_or(0, |spot| spot.visible + 1);
+            let rank = cursor
+                .as_ref()
+                .map_or(0, |spot| spot.visible + u64::from(spot.run.visible()));
             let depth = cursor.as_ref().map_or(0, |spot| spot.depth() + 1);
             let mut run = Run::new(*key, len, cursor.as_ref().map(Spot::id), depth, tag);
             if let Some(owner) = owner.filter(|owner| *owner != key.writer) {
