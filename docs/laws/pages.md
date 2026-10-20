@@ -42,6 +42,19 @@ a later snapshot: a page's rows carry the snapshot they were read at (the transi
 response that answered them), never one the turn reached afterwards, so an older page staged after
 a settlement never overwrites the settled row.
 
+The deployment runs a page through the query's transport, never through the query itself: an
+internal query the bundler generates for each replicated query (`embeddedTransport/<module>`,
+exporting each under its name, beside the application's `embedded.generated.ts`), which takes the
+query's own arguments and the reserved `embeddedTransport` (its installation, the stack of queries
+the run is nested in, and the page's boundary, measure, built fields and watch), runs the same
+handler, and answers its result with the rows and reads the run captured, or the run's refusal
+(`server/transport.ts`, `server/query.ts`). A replicated query a page's run calls is run through
+its own transport, which joins its rows and reads to the caller's; one already on the stack is
+refused `EMBEDDED_DEFINITION`. So the query's own function registers exactly the arguments and
+return value its definition declares, its static type under Convex's code generator is the
+handler's, and a call of it, from a client or another function, runs the handler under the same
+projection and answers only its result.
+
 A paginated query's retained result is held on the device a part per page: each page's own
 result and the rows it holds, written with the page (the parts of every page of a query one turn
 answers land in one write, so no read joins one page's new part beside another's old one), and

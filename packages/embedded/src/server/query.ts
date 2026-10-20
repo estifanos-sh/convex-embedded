@@ -17,7 +17,7 @@ import type {
   QueryBuilder,
   RegisteredQuery,
 } from "convex/server";
-import { getFunctionName, makeFunctionReference } from "convex/server";
+import { getFunctionName, internalQueryGeneric } from "convex/server";
 import {
   asObjectValidator,
   ConvexError,
@@ -42,6 +42,7 @@ import { boundaryValidator, readValidator } from "../component/pages";
 import type { Read } from "./reads";
 import { componentPath, referencePath } from "./hosted";
 import type { Installation } from "./installation";
+import { Transport } from "./transport";
 import { Disclosure } from "../schema/disclosure";
 import { Meter } from "../component/meter";
 import { Limit } from "../lib/limit";
@@ -188,147 +189,195 @@ export const pageRowsValidator = v.object({
   ),
 });
 
-/** Registers one replicated query: the hosted function that also captures what it read. */
+/**
+ * Registers one replicated query: the application's function, with exactly the arguments and return
+ * value it declared, and beside it, for the generated module to export (`Transport`), the internal
+ * query a page's run calls, which runs the same handler and answers what it read with its result.
+ */
 export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   base: QueryBuilder<GenericDataModel, Visibility>,
   installation: Installation,
   definition: QueryDefinition<Ctx>,
 ): RegisteredQuery<Visibility, never, unknown> {
-  const { component } = installation;
-  const declared = new Map(
-    [...installation.mergeFields].map(([table, fields]) => [table, new Set(fields.keys())]),
-  );
+  const args = asObjectValidator(definition.args ?? {});
+  if (args.kind !== "object") {
+    throw new EmbeddedDefinitionError("Embedded query arguments must be an object validator.");
+  }
+  if (Object.hasOwn(args.fields, TRANSPORT_FIELD)) {
+    throw new EmbeddedDefinitionError(`Embedded query argument ${TRANSPORT_FIELD} is reserved.`);
+  }
   // The overload typed the handler's context by the application's data model; the projected
   // context built here is dynamic, so the handler takes it as the generic one.
-  const handler = definition.handler as QueryHandler;
-  {
-    const args = asObjectValidator(definition.args ?? {});
-    if (args.kind !== "object") {
-      throw new EmbeddedDefinitionError("Embedded query arguments must be an object validator.");
-    }
-    if (Object.hasOwn(args.fields, TRANSPORT_FIELD)) {
-      throw new EmbeddedDefinitionError(`Embedded query argument ${TRANSPORT_FIELD} is reserved.`);
-    }
-    const registered = base({
-      args: args.extend({ [TRANSPORT_FIELD]: transportValidator.optional() }),
-      ...(definition.returns === undefined
-        ? {}
-        : {
-            returns: v.union(asObjectValidator(definition.returns), transportResultValidator),
-          }),
-      handler: async (
-        called: GenericQueryCtx<GenericDataModel>,
-        {
-          [TRANSPORT_FIELD]: transport,
-          ...authoredArgs
-        }: Record<string, unknown> & { [TRANSPORT_FIELD]?: QueryTransport },
-      ) => {
-        const ctx = Meter.guard(called);
-        // A call without a transport is the application's own: it reads through the same
-        // projection and returns its handler's bare result, as does any query it runs.
-        let stack: string[] = [];
-        if (transport !== undefined) {
-          const metadata = await ctx.meta.getFunctionMetadata();
-          if (transport.stack.includes(metadata.name)) return ineligible("cycle");
-          if (componentIdentity(component) !== transport.installation) return ineligible("foreign");
-          stack = [...transport.stack, metadata.name];
-        }
-        let capture: Capture | undefined;
-        const pages: Capture["pages"] = new Map();
-        const heads = new Heads(ctx, installation, await Identities.of(ctx));
-        const pass = async (disclosure: Disclosure): Promise<unknown> => {
-          const run = new Capture(
-            ctx,
-            installation,
-            disclosure,
-            heads,
-            undefined,
-            transport === undefined ? "none" : transport.watch === true ? "paged" : "all",
-          );
-          capture = run;
-          run.pages = pages;
-          run.seek = transport?.boundary;
-          run.measure = transport?.measure;
-          const appCtx = {
-            ...ctx,
-            db: run,
-            runQuery: replicatedRunQuery(
-              installation,
-              run.lineages,
-              transport === undefined
-                ? (reference, args, options) => runQuery(ctx, reference, args, options)
-                : (reference, args, options) =>
-                    disclosedRevisions(ctx, run, reference, args, options),
-              transport === undefined
-                ? undefined
-                : async (reference, args, options) => {
-                    const nested = transportResult(
-                      await runQuery(
-                        ctx,
-                        reference,
-                        withTransport(args, {
-                          installation: transport.installation,
-                          stack,
-                          ...(transport.page === undefined ? {} : { page: transport.page }),
-                          ...(transport.built === undefined ? {} : { built: transport.built }),
-                          ...(transport.watch === undefined ? {} : { watch: transport.watch }),
-                        }),
-                        options,
-                      ),
-                    );
-                    if (nested === undefined || nested.embeddedResult === "ineligible") {
-                      throw ineligibleQuery(
-                        "EMBEDDED_QUERY_INELIGIBLE: nested query is not local-capable.",
-                      );
-                    }
-                    run.reads?.add(nested.reads);
-                    if (nested.embeddedResult === "refused") throw nestedRefusal(nested);
-                    run.add(nested.rows);
-                    return nested.result;
-                  },
-            ),
-          };
-          return await handler(appCtx, authoredArgs);
-        };
-        let result: unknown;
-        try {
-          // A run that reads a field it did not build goes again with it built: what it read up to
-          // there it reads again the same, so its one paginated read is the one `pages` holds.
-          ({ value: result } = await Disclosure.run(
-            pass,
-            transport?.built === undefined ? declared : built(transport.built),
-          ));
-        } catch (thrown) {
-          // A run past a Convex limit is refused typed, naming the limit, as a write is.
-          const error = (await new Meter(ctx).refuse(thrown)) ?? thrown;
-          if (transport?.page !== true) throw error;
-          // A query cannot read its request's id, so its redaction names none.
-          const disclosed = redacted(error);
-          return {
-            embeddedResult: "refused" as const,
-            message: disclosed.message,
-            ...("data" in disclosed
-              ? await carried(ctx, stack[stack.length - 1] ?? "", disclosed.data)
-              : {}),
-            reads: capture?.reads?.list() ?? [],
-          };
-        }
-        if (transport === undefined || capture === undefined) return result;
-        const rows = capture.read();
+  const run = new QueryRun(installation, definition.handler as QueryHandler);
+  const registered = base({
+    args,
+    ...(definition.returns === undefined ? {} : { returns: definition.returns }),
+    handler: async (ctx: GenericQueryCtx<GenericDataModel>, authored: Record<string, unknown>) => {
+      const ran = await run.hosted(Meter.guard(ctx), authored);
+      if (ran.kind === "thrown") throw ran.error;
+      return ran.value;
+    },
+  });
+  const transport = internalQueryGeneric({
+    args: args.extend({ [TRANSPORT_FIELD]: transportValidator }),
+    returns: transportResultValidator,
+    handler: async (
+      called: GenericQueryCtx<GenericDataModel>,
+      {
+        [TRANSPORT_FIELD]: transport,
+        ...authored
+      }: Record<string, unknown> & { [TRANSPORT_FIELD]: QueryTransport },
+    ): Promise<QueryTransportResult> => {
+      const ctx = Meter.guard(called);
+      const name = Transport.target((await ctx.meta.getFunctionMetadata()).name);
+      if (transport.stack.includes(name)) return ineligible("cycle");
+      if (componentIdentity(installation.component) !== transport.installation)
+        return ineligible("foreign");
+      const stack = [...transport.stack, name];
+      const ran = await run.carried(ctx, authored, transport, stack);
+      if (ran.kind === "thrown") {
+        if (transport.page !== true) throw ran.error;
+        // A query cannot read its request's id, so its redaction names none.
+        const disclosed = redacted(ran.error);
         return {
-          embeddedResult: "eligible" as const,
-          result,
-          rows,
-          reads: capture.reads?.list() ?? [],
-          ...(capture.start === undefined ? {} : { start: capture.start }),
-          ...(capture.measured === undefined ? {} : { measured: capture.measured }),
+          embeddedResult: "refused",
+          message: disclosed.message,
+          ...("data" in disclosed ? await carried(ctx, name, disclosed.data) : {}),
+          reads: ran.capture?.reads?.list() ?? [],
         };
-      },
-    });
-    return Object.assign(registered, {
-      __embeddedHandler: definition.handler,
-      __embeddedPlacement: "replicated" as const,
-    });
+      }
+      const { capture } = ran;
+      return {
+        embeddedResult: "eligible",
+        result: ran.value,
+        rows: capture.read(),
+        reads: capture.reads?.list() ?? [],
+        ...(capture.start === undefined ? {} : { start: capture.start }),
+        ...(capture.measured === undefined ? {} : { measured: capture.measured }),
+      };
+    },
+  });
+  return Object.assign(registered, {
+    __embeddedHandler: definition.handler,
+    __embeddedPlacement: "replicated" as const,
+    [Transport.KEY]: transport,
+  });
+}
+
+/** How one run of a replicated query ended: its handler's value, or what it threw. */
+type Ran =
+  | { kind: "returned"; value: unknown; capture: Capture }
+  | { kind: "thrown"; error: unknown; capture: Capture | undefined };
+
+/**
+ * One replicated query's runs on the deployment: the application's own call, which reads through
+ * the same projection and returns its handler's bare result, as does any query it runs; and its
+ * transport's, which captures what the run read, and runs each replicated query it calls through
+ * that query's transport.
+ */
+class QueryRun {
+  readonly #declared: Map<string, Set<string>>;
+
+  constructor(
+    private readonly installation: Installation,
+    private readonly handler: QueryHandler,
+  ) {
+    this.#declared = new Map(
+      [...installation.mergeFields].map(([table, fields]) => [table, new Set(fields.keys())]),
+    );
+  }
+
+  hosted(ctx: GenericQueryCtx<GenericDataModel>, authored: Record<string, unknown>): Promise<Ran> {
+    return this.#run(ctx, authored, undefined, []);
+  }
+
+  carried(
+    ctx: GenericQueryCtx<GenericDataModel>,
+    authored: Record<string, unknown>,
+    transport: QueryTransport,
+    stack: string[],
+  ): Promise<Ran> {
+    return this.#run(ctx, authored, transport, stack);
+  }
+
+  async #run(
+    ctx: GenericQueryCtx<GenericDataModel>,
+    authored: Record<string, unknown>,
+    transport: QueryTransport | undefined,
+    stack: string[],
+  ): Promise<Ran> {
+    const { installation } = this;
+    let capture: Capture | undefined;
+    const pages: Capture["pages"] = new Map();
+    const heads = new Heads(ctx, installation, await Identities.of(ctx));
+    const pass = async (disclosure: Disclosure): Promise<unknown> => {
+      const run = new Capture(
+        ctx,
+        installation,
+        disclosure,
+        heads,
+        undefined,
+        transport === undefined ? "none" : transport.watch === true ? "paged" : "all",
+      );
+      capture = run;
+      run.pages = pages;
+      run.seek = transport?.boundary;
+      run.measure = transport?.measure;
+      const appCtx = {
+        ...ctx,
+        db: run,
+        runQuery: replicatedRunQuery(
+          installation,
+          run.lineages,
+          transport === undefined
+            ? (reference, args, options) => runQuery(ctx, reference, args, options)
+            : (reference, args, options) => disclosedRevisions(ctx, run, reference, args, options),
+          transport === undefined
+            ? undefined
+            : async (reference, args, options) => {
+                const nested = transported(
+                  await runQuery(
+                    ctx,
+                    Transport.reference(getFunctionName(reference)),
+                    withTransport(args, {
+                      installation: transport.installation,
+                      stack,
+                      ...(transport.page === undefined ? {} : { page: transport.page }),
+                      ...(transport.built === undefined ? {} : { built: transport.built }),
+                      ...(transport.watch === undefined ? {} : { watch: transport.watch }),
+                    }),
+                    options,
+                  ),
+                );
+                if (nested.embeddedResult === "ineligible") {
+                  throw ineligibleQuery(
+                    "EMBEDDED_QUERY_INELIGIBLE: nested query is not local-capable.",
+                  );
+                }
+                run.reads?.add(nested.reads);
+                if (nested.embeddedResult === "refused") throw nestedRefusal(nested);
+                run.add(nested.rows);
+                return nested.result;
+              },
+        ),
+      };
+      return await this.handler(appCtx, authored);
+    };
+    let value: unknown;
+    try {
+      // A run that reads a field it did not build goes again with it built: what it read up to
+      // there it reads again the same, so its one paginated read is the one `pages` holds.
+      ({ value } = await Disclosure.run(
+        pass,
+        transport?.built === undefined ? this.#declared : built(transport.built),
+      ));
+    } catch (thrown) {
+      // A run past a Convex limit is refused typed, naming the limit, as a write is.
+      return { kind: "thrown", error: (await new Meter(ctx).refuse(thrown)) ?? thrown, capture };
+    }
+    if (capture === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "A replicated query's run made no pass.");
+    return { kind: "returned", value, capture };
   }
 }
 
@@ -381,10 +430,10 @@ export async function invokeQueryCapture(
   measured?: Measured;
 }> {
   const installation = componentIdentity(component);
-  const result = transportResult(
+  const result = transported(
     await runQuery(
       ctx,
-      makeFunctionReference<"query">(functionName),
+      Transport.reference(functionName),
       withTransport(args, {
         installation,
         stack: [],
@@ -397,9 +446,6 @@ export async function invokeQueryCapture(
       { transactionLimits: limits },
     ),
   );
-  if (result === undefined) {
-    throw ineligibleQuery("EMBEDDED_QUERY_INELIGIBLE: target is not an Embedded query.");
-  }
   if (result.embeddedResult === "ineligible") {
     throw ineligibleQuery(`EMBEDDED_QUERY_INELIGIBLE: ${result.reason}.`);
   }
@@ -549,14 +595,19 @@ function ineligible(
   return { embeddedResult: "ineligible", reason };
 }
 
-/** A nested query's result when it came back through the Embedded transport, else `undefined`. */
-function transportResult(value: unknown): QueryTransportResult | undefined {
-  if (typeof value !== "object" || value === null || !("embeddedResult" in value)) return undefined;
-  return value.embeddedResult === "eligible" ||
-    value.embeddedResult === "ineligible" ||
-    value.embeddedResult === "refused"
-    ? (value as QueryTransportResult)
-    : undefined;
+/** A transport's answer, which Convex checked against the transport's return validator. */
+function transported(value: unknown): QueryTransportResult {
+  const answer = record(value);
+  if (
+    answer?.embeddedResult === "eligible" ||
+    answer?.embeddedResult === "ineligible" ||
+    answer?.embeddedResult === "refused"
+  )
+    return answer as QueryTransportResult;
+  throw hostedError(
+    "EMBEDDED_INVARIANT",
+    "An Embedded query transport answered no transport result.",
+  );
 }
 
 /**

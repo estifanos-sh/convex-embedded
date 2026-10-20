@@ -70,8 +70,8 @@ it; never work around the check.
   `Limits.swift` and `Contract.swift`; `crates/value/src/limits.rs`,
   `crates/value/src/domain.rs`, `crates/binding/src/call.rs`, `crates/mobile/src/performer.rs`,
   `crates/storage/src/keyspace/records.txt`, `crates/mobile/include/convex_embedded_mobile.h`;
-  each application's `embedded.generated.ts` and
-  `embeddedSearch.ts` (`demos/notes/convex/embedded.generated.ts`).
+  each application's `embedded.generated.ts`, `embeddedSearch.ts` and `embeddedTransport/`
+  (`demos/notes/convex/embedded.generated.ts`).
 
 ## Principles
 

@@ -11,6 +11,11 @@
 import type * as documents from "../documents.js";
 import type * as embedded from "../embedded.js";
 import type * as embeddedSearch from "../embeddedSearch.js";
+import type * as embeddedTransport_documents from "../embeddedTransport/documents.js";
+import type * as embeddedTransport_files from "../embeddedTransport/files.js";
+import type * as embeddedTransport_meta from "../embeddedTransport/meta.js";
+import type * as embeddedTransport_rev from "../embeddedTransport/rev.js";
+import type * as embeddedTransport_review from "../embeddedTransport/review.js";
 import type * as files from "../files.js";
 import type * as http from "../http.js";
 import type * as lib_attachments from "../lib/attachments.js";
@@ -31,6 +36,11 @@ const fullApi: ApiFromModules<{
   documents: typeof documents;
   embedded: typeof embedded;
   embeddedSearch: typeof embeddedSearch;
+  "embeddedTransport/documents": typeof embeddedTransport_documents;
+  "embeddedTransport/files": typeof embeddedTransport_files;
+  "embeddedTransport/meta": typeof embeddedTransport_meta;
+  "embeddedTransport/rev": typeof embeddedTransport_rev;
+  "embeddedTransport/review": typeof embeddedTransport_review;
   files: typeof files;
   http: typeof http;
   "lib/attachments": typeof lib_attachments;

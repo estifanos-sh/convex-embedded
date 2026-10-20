@@ -17,7 +17,10 @@ export default defineConfig({
 ```
 
 The adapter discovers device-capable functions, generates
-`convex/embedded.generated.ts` and, when a search index names a collaborative
+`convex/embedded.generated.ts`, `convex/embeddedTransport/` (for each module of
+replicated queries, the internal queries the deployment runs their pages
+through, so each query's own function registers exactly the arguments and
+return value it declares) and, when a search index names a collaborative
 text, `convex/embeddedSearch.ts` (the internal mutation that keeps its copy in
 its row), builds the
 dedicated worker, and emits the WASM storage asset. One worker owns one storage instance; the page client sends

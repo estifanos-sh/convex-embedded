@@ -6,6 +6,7 @@ import path from "node:path";
 import type { EmbeddedSchemaAnalysis } from "../schema/define";
 import type { StoreSchema } from "../storage/types";
 import { SearchCopy } from "../server/search";
+import { Transport } from "../server/transport";
 
 /**
  * Where an application keeps its Convex sources, device-only modules, and generated contract.
@@ -103,6 +104,8 @@ export class Project {
   readonly generatedPath: string;
   /** The generated Convex module that writes a searched collaborative text's copy. */
   readonly searchPath: string;
+  /** The generated Convex modules holding each replicated query's transport (`Transport`). */
+  readonly transportDir: string;
   readonly localDirs: readonly string[];
 
   constructor(input: ProjectInput) {
@@ -113,6 +116,7 @@ export class Project {
     this.embeddedPath = under(this.convexDir, "embedded.ts");
     this.generatedPath = under(this.convexDir, input.generatedPath ?? "embedded.generated.ts");
     this.searchPath = under(this.convexDir, `${SearchCopy.MODULE}.ts`);
+    this.transportDir = under(this.convexDir, Transport.MODULE);
     if (path.relative(this.convexDir, this.generatedPath).split(path.sep).includes("_generated")) {
       throw new EmbeddedDefinitionError(
         `generatedPath ${this.generatedPath} must live outside Convex's _generated directory, which Convex's code generator empties of files it did not write; place it beside the schema, as the default embedded.generated.ts does`,
@@ -168,6 +172,11 @@ export class Project {
     return PROJECT_SOURCE_EXTENSIONS.some(
       (extension) => `${base}${extension}` === this.generatedPath,
     );
+  }
+
+  /** Whether `file` is a generated transport module, which the bundler writes and never scans. */
+  transport(file: string): boolean {
+    return inside(path.resolve(file), this.transportDir);
   }
 
   /** The path of `file` relative to the project root, in posix spelling. */
