@@ -18,62 +18,13 @@ import type { Value } from "convex/values";
 import type { Hasher } from "../../lib/digest";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Reader } from "../../lib/reader";
-import type { Writer as Bytes } from "../../lib/writer";
 import { Digest, Grammar, MARK as LEAF } from "../digest";
 import { ID, Id } from "../id";
 import { Values } from "../values";
-import { Codec } from "./codec";
 import type { Order } from "./order";
-import type { Interval, Range } from "./resolve";
 import { Shown } from "./shown";
 import type { Leaf } from "./view";
 import { View } from "./view";
-
-export const MARK = 0x03;
-
-/** `0x03 range lp(key) opt(value)`: the scalars its author marked. */
-export class MarkEdit {
-  constructor(
-    readonly range: Range,
-    readonly key: string,
-    readonly value: Value | undefined,
-  ) {}
-
-  write(out: Bytes): void {
-    out.byte(MARK);
-    Codec.range(out, this.range);
-    out.str(this.key);
-    Codec.optValue(out, this.value);
-  }
-
-  static read(reader: Reader): MarkEdit {
-    const range = Codec.readRange(reader);
-    const key = reader.str();
-    return new MarkEdit(range, key, Codec.readOptValue(reader));
-  }
-}
-
-/** `0x03 interval lp(key) opt(value)`: one head interval of a mark. */
-export class MarkOp {
-  constructor(
-    readonly interval: Interval,
-    readonly key: string,
-    readonly value: Value | undefined,
-  ) {}
-
-  write(out: Bytes): void {
-    out.byte(MARK);
-    Codec.interval(out, this.interval);
-    out.str(this.key);
-    Codec.optValue(out, this.value);
-  }
-
-  static read(reader: Reader): MarkOp {
-    const interval = Codec.readInterval(reader);
-    const key = reader.str();
-    return new MarkOp(interval, key, Codec.readOptValue(reader));
-  }
-}
 
 /** A stretch: visible ranks `from..to` rendering `value` under its key. */
 interface Stretch {

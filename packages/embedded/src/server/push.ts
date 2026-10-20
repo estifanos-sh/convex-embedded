@@ -8,8 +8,7 @@ import {
 
 import { ReplicaId } from "../component/replicas";
 import { Meter } from "../component/meter";
-import type { Answered, Refused } from "../component/sequenced/answers";
-import { type Read, Reads } from "../component/sequenced/reads";
+import { type Answered, type Read, type Refused, stood } from "../component/sequenced/answers";
 import { capabilityValidator } from "../component/sequenced/capabilities";
 import { runValidator } from "../component/sequenced/held";
 import type { PinAnswer } from "../component/sequenced/pins";
@@ -306,9 +305,7 @@ export class Push {
         const limit = await Push.#limit(meter, error);
         if (limit !== undefined && at > 0) break;
         const refusal = await Push.#refusal(ctx, error, limit);
-        answers.push(
-          await this.#refuse(ctx, request, writer, pushed, push, refusal, Reads.stood(ahead)),
-        );
+        answers.push(await this.#refuse(ctx, request, writer, pushed, push, refusal, stood(ahead)));
       }
     }
     if (answers.length < request.records.length && answers.length > folded)
@@ -367,7 +364,7 @@ export class Push {
     pushed: Batch["records"][number],
     push: ReturnType<typeof Envelopes.of>,
     error: Refused,
-    stood: ReturnType<typeof Reads.stood> = [],
+    stood: { field: string; needs: number }[] = [],
   ): Promise<RecordAnswer> {
     const refused = await ctx.runMutation(this.installation.component.sequencer.refuse, {
       writer,

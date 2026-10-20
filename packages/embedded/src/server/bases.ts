@@ -1,5 +1,4 @@
-import type { Based } from "../component/sequenced/answers";
-import type { Read, Rows } from "../component/sequenced/reads";
+import type { Based, Read, Rows } from "../component/sequenced/answers";
 import { Heads, type Row, type Source } from "./heads";
 import type { Installation } from "./installation";
 

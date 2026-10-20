@@ -10,7 +10,7 @@ import {
   joinHeadValidator,
 } from "./joins";
 import { Pass } from "./pass";
-import { basesValidator } from "./sequenced/reads";
+import { basesValidator } from "./sequenced/answers";
 import { Uploads, bindRequestValidator, reserveRequestValidator } from "./uploads";
 import { mutation, query } from "./server";
 

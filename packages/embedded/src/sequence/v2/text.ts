@@ -22,21 +22,18 @@ import type { Value } from "convex/values";
 
 import type { Hasher } from "../../lib/digest";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
-import type { Reader } from "../../lib/reader";
-import type { Writer as Bytes } from "../../lib/writer";
 import { Digest, Grammar, RICH, TEXT } from "../digest";
 import { ID, Id, type Writer } from "../id";
 import type { Change } from "../op";
 import { Values } from "../values";
 import type { Aliases } from "./aliases";
-import { Codec } from "./codec";
 import { Collect } from "./collect";
 import { Frame, type Override } from "./frame";
 import { Held, MARK, OVERRIDE } from "./held";
 import { Lane } from "./lane";
-import { MarkEdit, MarkOp, Marks } from "./marks";
+import { Marks } from "./marks";
 import type { Mint } from "./mint";
-import type { EditForm, OpForm } from "./ops";
+import { type EditForm, MarkEdit, MarkOp, type OpForm, scalars } from "./ops";
 import { type Child, Order, type Spot } from "./order";
 import { type Interval, type Range, Resolve } from "./resolve";
 import { Run } from "./run";
@@ -49,30 +46,6 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 
 /** A scalar run a leaf holds at most, and the clocks leaves are cut at. */
 const LEAF = 256;
-
-export const INSERT = 0x01;
-export const DELETE = 0x02;
-
-/** A text edit as a record carries it. */
-export type TextEdit =
-  | {
-      readonly kind: "insert";
-      readonly left: Id | undefined;
-      readonly right: Id | undefined;
-      readonly first: Id;
-      readonly text: string;
-    }
-  | { readonly kind: "delete"; readonly range: Range };
-
-/** A text op as a canonical entry carries it. */
-export type TextOp =
-  | {
-      readonly kind: "insert";
-      readonly left: Id | undefined;
-      readonly first: Id;
-      readonly text: string;
-    }
-  | { readonly kind: "delete"; readonly interval: Interval };
 
 /**
  * A canonical op and where it applied: the visible scalars before it and the scalars it inserted or
@@ -110,17 +83,6 @@ export interface Mark {
   readonly seq: number;
   readonly first: Id;
   readonly last: Id;
-}
-
-/** Scalars in code points: a text's length as its ids count it. */
-function scalars(text: string): number {
-  let count = 0;
-  for (let at = 0; at < text.length; at++) {
-    const code = text.charCodeAt(at);
-    if (code >= 0xd800 && code <= 0xdbff && at + 1 < text.length) at += 1;
-    count += 1;
-  }
-  return count;
 }
 
 /**
@@ -856,56 +818,5 @@ export class Text {
       return { kind: "mark", edit };
     }
     throw new EmbeddedInvalidArgumentError("a change a text does not take");
-  }
-
-  /** `0x01 opt(left) opt(right) first lp(utf8)` or `0x02 range`. */
-  static writeEdit(this: void, edit: TextEdit, out: Bytes): void {
-    if (edit.kind === "insert") {
-      out.byte(INSERT);
-      Codec.optId(out, edit.left);
-      Codec.optId(out, edit.right);
-      Codec.id(out, edit.first);
-      out.str(edit.text);
-    } else {
-      out.byte(DELETE);
-      Codec.range(out, edit.range);
-    }
-  }
-
-  static readEdit(this: void, tag: number, reader: Reader): TextEdit {
-    if (tag === INSERT) {
-      const left = Codec.readOptId(reader);
-      const right = Codec.readOptId(reader);
-      const first = Codec.readId(reader);
-      return { kind: "insert", left, right, first, text: reader.str() };
-    }
-    return { kind: "delete", range: Codec.readRange(reader) };
-  }
-
-  /** The scalars it mints. */
-  static minted(this: void, edit: TextEdit): number {
-    return edit.kind === "insert" ? scalars(edit.text) : 0;
-  }
-
-  /** `0x01 opt(left) first lp(utf8)` or `0x02 interval`. */
-  static writeOp(this: void, op: TextOp, out: Bytes): void {
-    if (op.kind === "insert") {
-      out.byte(INSERT);
-      Codec.optId(out, op.left);
-      Codec.id(out, op.first);
-      out.str(op.text);
-    } else {
-      out.byte(DELETE);
-      Codec.interval(out, op.interval);
-    }
-  }
-
-  static readOp(this: void, tag: number, reader: Reader): TextOp {
-    if (tag === INSERT) {
-      const left = Codec.readOptId(reader);
-      const first = Codec.readId(reader);
-      return { kind: "insert", left, first, text: reader.str() };
-    }
-    return { kind: "delete", interval: Codec.readInterval(reader) };
   }
 }

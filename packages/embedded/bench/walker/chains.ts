@@ -9,7 +9,8 @@ import { Id, Writer } from "../../src/sequence/id";
 import { Collect } from "../../src/sequence/v2/collect";
 import { Lazy } from "../../src/sequence/v2/summary";
 import { Tag } from "../../src/sequence/v2/tag";
-import { Text, type TextOp } from "../../src/sequence/v2/text";
+import type { TextOp } from "../../src/sequence/v2/ops";
+import { Text } from "../../src/sequence/v2/text";
 
 const writer = (index: number): Writer => Writer.replica(`gates writer-${index}`);
 

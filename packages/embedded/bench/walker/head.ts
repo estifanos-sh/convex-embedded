@@ -9,6 +9,7 @@ import { Writer as Bytes } from "../../src/lib/writer";
 import { Writer } from "../../src/sequence/id";
 import type { Change } from "../../src/sequence/op";
 import { Mint } from "../../src/sequence/v2/mint";
+import { Edit } from "../../src/sequence/v2/ops";
 import { Text } from "../../src/sequence/v2/text";
 import { Hashes } from "../../src/sequence/v2/view";
 
@@ -40,7 +41,7 @@ export class Head {
       this.#mint,
     );
     return Bytes.encode((out) => {
-      for (const form of edits) if (form.kind === "text") Text.writeEdit(form.edit, out);
+      for (const form of edits) if (form.kind === "text") new Edit([], form).write(out);
     }, 64).length;
   }
 

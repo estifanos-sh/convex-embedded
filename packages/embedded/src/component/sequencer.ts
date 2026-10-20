@@ -14,8 +14,12 @@ import {
   type Answered,
   answerValidator,
   baseValidator,
+  basesValidator,
   effectsValidator,
   errorValidator,
+  type Read,
+  readValidator,
+  rowsValidator,
 } from "./sequenced/answers";
 import { Base } from "./sequenced/base";
 import type { Folded } from "./sequenced/branch";
@@ -38,7 +42,7 @@ import { Rows } from "./sequenced/rows";
 import { Owns } from "./sequenced/owns";
 import { Pins, pinAnswerValidator, pinValidator } from "./sequenced/pins";
 import { placeValidator, Rendered } from "./sequenced/rendered";
-import { basesValidator, type Read, readValidator, Reads, rowsValidator } from "./sequenced/reads";
+import { Reads } from "./sequenced/reads";
 import { Replicas } from "./sequenced/replicas";
 import { Retention } from "./sequenced/retention";
 import { searchValidator } from "./sequenced/search";

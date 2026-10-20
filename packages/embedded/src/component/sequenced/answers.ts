@@ -128,3 +128,34 @@ export const baseValidator = v.object({
   needs: v.number(),
 });
 export type Based = Infer<typeof baseValidator>;
+
+/** Rows whose collaborative fields a handler reads, each field with its declared kind. */
+export const rowsValidator = v.array(
+  v.object({
+    table: v.string(),
+    rowId: v.string(),
+    fields: v.array(v.object({ field: v.string(), kind: v.optional(v.any()) })),
+  }),
+);
+export type Rows = Infer<typeof rowsValidator>;
+
+/** The seq each field a device's run read stands on, by `fieldRef`. */
+export const basesValidator = v.array(v.object({ ref: v.string(), base: v.number() }));
+
+/** Each row's lineage and its fields' `B`, as a record's handler reads them. */
+export const readValidator = v.array(
+  v.object({
+    table: v.string(),
+    rowId: v.string(),
+    lineage: v.string(),
+    fields: v.array(v.object({ field: v.string(), ref: v.string(), base: baseValidator })),
+  }),
+);
+export type Read = Infer<typeof readValidator>;
+
+/** Each field of `read` with the oldest seq its `B` reads (`Tops.stood`). */
+export function stood(read: Read | undefined): { field: string; needs: number }[] {
+  return (read ?? []).flatMap((row) =>
+    row.fields.map(({ ref, base }) => ({ field: ref, needs: base.needs })),
+  );
+}

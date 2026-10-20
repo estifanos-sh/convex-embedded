@@ -18,15 +18,12 @@
 import type { Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
-import type { Reader } from "../../lib/reader";
-import type { Writer as Bytes } from "../../lib/writer";
 import { Digest, Grammar } from "../digest";
 import { Heap } from "../heap";
 import { Id, Writer } from "../id";
 import { Values } from "../values";
 import type { Change } from "../op";
 import { Aliases } from "./aliases";
-import { Codec } from "./codec";
 import { Collect } from "./collect";
 import { Held, MARK, OVERRIDE } from "./held";
 import { FOLD } from "./integrate";
@@ -34,7 +31,8 @@ import { Lane } from "./lane";
 import type { Mint } from "./mint";
 import { Inline } from "./inline";
 import { Ids, Order, type Spot } from "./order";
-import { type Interval, type Range, Resolve } from "./resolve";
+import type { Content, ListEdit, ListOp } from "./ops";
+import { type Range, Resolve } from "./resolve";
 import { Run } from "./run";
 import { Slots } from "./slots";
 import { Pages, type Nodes } from "./store";
@@ -42,66 +40,6 @@ import { Lazy } from "./summary";
 import { Tag } from "./tag";
 import type { Placed, Placing, Roots } from "./text";
 import { type Hashes, type Leaf, Row, View } from "./view";
-
-export const PLACE = 0x04;
-export const RETRACT = 0x05;
-export const UNPLACE = 0x06;
-export const MOVE = 0x07;
-
-/** A list or tree edit as a record carries it. */
-export type ListEdit =
-  /** `0x04 opt(parent) opt(leftKey) opt(rightKey) count value*`: items minted in order. */
-  | {
-      readonly kind: "place";
-      readonly parent: Id | undefined;
-      readonly left: Id | undefined;
-      readonly right: Id | undefined;
-      readonly values: readonly Value[];
-    }
-  /** `0x05 range`: the placements rendering between its ends. */
-  | { readonly kind: "retract"; readonly range: Range }
-  /**
-   * `0x07 item leaves opt(parent) opt(leftKey) opt(rightKey)`: its new placement's key is minted,
-   * never written.
-   */
-  | {
-      readonly kind: "move";
-      readonly item: Id;
-      readonly leaves: Id;
-      readonly parent: Id | undefined;
-      readonly left: Id | undefined;
-      readonly right: Id | undefined;
-    };
-
-/**
- * What a placement places: a fresh item and its value (a plain value, or a map item's plain
- * fields), or an existing item, which a move or the cycle law places again.
- */
-export type Content =
-  | { readonly kind: "value"; readonly value: Value }
-  | { readonly kind: "item"; readonly item: Id };
-
-/** A list or tree op as a canonical entry carries it. */
-export type ListOp =
-  /**
-   * `0x04 opt(parent) opt(left) count (key (0x00 value | 0x01 item))*`: right after `left`, each
-   * placement keyed by its own key.
-   */
-  | {
-      readonly kind: "place";
-      readonly parent: Id | undefined;
-      readonly left: Id | undefined;
-      readonly items: readonly (readonly [Id, Content])[];
-    }
-  /** `0x05 interval`: one head interval of a retraction. */
-  | { readonly kind: "retract"; readonly interval: Interval }
-  /** `0x06 target flags`: a placement taken out. */
-  | {
-      readonly kind: "unplace";
-      readonly target: Id;
-      readonly retract: boolean;
-      readonly fixup: boolean;
-    };
 
 /** Where a moved item stood at the head before its move: its list and the item before it there. */
 export type Left = readonly [Id | undefined, Id | undefined] | undefined;
@@ -1239,121 +1177,5 @@ export class List {
       if (id !== undefined) out.push(id);
     }
     return out;
-  }
-
-  static writeEdit(this: void, edit: ListEdit, out: Bytes): void {
-    switch (edit.kind) {
-      case "place":
-        out.byte(PLACE);
-        Codec.optId(out, edit.parent);
-        Codec.optId(out, edit.left);
-        Codec.optId(out, edit.right);
-        out.count(edit.values.length);
-        for (const value of edit.values) out.value(value);
-        return;
-      case "retract":
-        out.byte(RETRACT);
-        Codec.range(out, edit.range);
-        return;
-      case "move":
-        out.byte(MOVE);
-        Codec.id(out, edit.item);
-        Codec.id(out, edit.leaves);
-        Codec.optId(out, edit.parent);
-        Codec.optId(out, edit.left);
-        Codec.optId(out, edit.right);
-    }
-  }
-
-  static readEdit(this: void, tag: number, reader: Reader): ListEdit {
-    switch (tag) {
-      case PLACE: {
-        const parent = Codec.readOptId(reader);
-        const left = Codec.readOptId(reader);
-        const right = Codec.readOptId(reader);
-        const count = reader.count();
-        const values: Value[] = [];
-        for (let at = 0; at < count; at++) values.push(reader.value());
-        return { kind: "place", parent, left, right, values };
-      }
-      case RETRACT:
-        return { kind: "retract", range: Codec.readRange(reader) };
-      default: {
-        const item = Codec.readId(reader);
-        const leaves = Codec.readId(reader);
-        const parent = Codec.readOptId(reader);
-        const left = Codec.readOptId(reader);
-        return { kind: "move", item, leaves, parent, left, right: Codec.readOptId(reader) };
-      }
-    }
-  }
-
-  /** The ids it mints: a placed item each, and a move's new placement. */
-  static minted(this: void, edit: ListEdit): number {
-    switch (edit.kind) {
-      case "place":
-        return edit.values.length;
-      case "move":
-        return 1;
-      case "retract":
-        return 0;
-    }
-  }
-
-  static writeOp(this: void, op: ListOp, out: Bytes): void {
-    switch (op.kind) {
-      case "place":
-        out.byte(PLACE);
-        Codec.optId(out, op.parent);
-        Codec.optId(out, op.left);
-        out.count(op.items.length);
-        for (const [key, content] of op.items) {
-          Codec.id(out, key);
-          if (content.kind === "value") {
-            out.byte(0);
-            out.value(content.value);
-          } else {
-            out.byte(1);
-            Codec.id(out, content.item);
-          }
-        }
-        return;
-      case "retract":
-        out.byte(RETRACT);
-        Codec.interval(out, op.interval);
-        return;
-      case "unplace":
-        out.byte(UNPLACE);
-        Codec.id(out, op.target);
-        out.byte((op.retract ? 1 : 0) | (op.fixup ? 2 : 0));
-    }
-  }
-
-  static readOp(this: void, tag: number, reader: Reader): ListOp {
-    switch (tag) {
-      case PLACE: {
-        const parent = Codec.readOptId(reader);
-        const left = Codec.readOptId(reader);
-        const count = reader.count();
-        const items: (readonly [Id, Content])[] = [];
-        for (let at = 0; at < count; at++) {
-          const key = Codec.readId(reader);
-          const content: Content =
-            reader.tag(2) === 0
-              ? { kind: "value", value: reader.value() }
-              : { kind: "item", item: Codec.readId(reader) };
-          items.push([key, content]);
-        }
-        return { kind: "place", parent, left, items };
-      }
-      case RETRACT:
-        return { kind: "retract", interval: Codec.readInterval(reader) };
-      default: {
-        const target = Codec.readId(reader);
-        const flags = reader.byte();
-        if (flags > 3) reader.refuse("unplace flags");
-        return { kind: "unplace", target, retract: (flags & 1) === 1, fixup: (flags & 2) === 2 };
-      }
-    }
   }
 }

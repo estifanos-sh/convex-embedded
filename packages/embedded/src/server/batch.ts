@@ -1,10 +1,9 @@
 import { type Infer, v } from "convex/values";
 
 import { checkpointValidator, countersValidator } from "../component/joins";
-import { answerValidator } from "../component/sequenced/answers";
+import { answerValidator, basesValidator, readValidator } from "../component/sequenced/answers";
 import type { Envelope } from "../component/sequenced/claim";
 import { pinAnswerValidator, pinValidator } from "../component/sequenced/pins";
-import { basesValidator, readValidator } from "../component/sequenced/reads";
 import { changeValidator } from "../component/model";
 
 /**

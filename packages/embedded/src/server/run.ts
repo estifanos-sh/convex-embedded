@@ -10,7 +10,7 @@ import { Writer } from "../sequence/id";
 import type { Record as SequencedRecord } from "../sequence/op";
 import { Allocations } from "./allocation";
 import type { Counters } from "../component/joins";
-import type { Rows } from "../component/sequenced/reads";
+import type { Rows } from "../component/sequenced/answers";
 import { Bases } from "./bases";
 import { Deltas } from "./delta";
 import type { Join, Joined, Replay } from "./batch";

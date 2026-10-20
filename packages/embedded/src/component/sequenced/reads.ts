@@ -1,39 +1,13 @@
-import { type Infer, v } from "convex/values";
-
 import { Writer } from "../../sequence/id";
 import { type Record, writeMinted } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import type { QueryCtx } from "../server";
-import { type Based, baseValidator } from "./answers";
+import type { Based, Read, Rows } from "./answers";
 import type { Span } from "./folds";
 import { Base } from "./base";
 import type { Folded } from "./branch";
 import { Fields } from "./fields";
 import { Lineage } from "./lineage";
-
-/** Rows whose collaborative fields a handler reads, each field with its declared kind. */
-export const rowsValidator = v.array(
-  v.object({
-    table: v.string(),
-    rowId: v.string(),
-    fields: v.array(v.object({ field: v.string(), kind: v.optional(v.any()) })),
-  }),
-);
-export type Rows = Infer<typeof rowsValidator>;
-
-/** The seq each field a device's run read stands on, by `fieldRef`. */
-export const basesValidator = v.array(v.object({ ref: v.string(), base: v.number() }));
-
-/** Each row's lineage and its fields' `B`, as a record's handler reads them. */
-export const readValidator = v.array(
-  v.object({
-    table: v.string(),
-    rowId: v.string(),
-    lineage: v.string(),
-    fields: v.array(v.object({ field: v.string(), ref: v.string(), base: baseValidator })),
-  }),
-);
-export type Read = Infer<typeof readValidator>;
 
 /**
  * What a record's handler reads of collaborative fields (docs/laws/component.md): each row's
@@ -63,13 +37,6 @@ export class Reads {
     /** The fields the record writes, by `fieldRef`: their `B` carries every page it read. */
     private readonly writes: ReadonlySet<string> = new Set(),
   ) {}
-
-  /** Each field of `read` with the oldest seq its `B` reads (`Tops.stood`). */
-  static stood(this: void, read: Read | undefined): { field: string; needs: number }[] {
-    return (read ?? []).flatMap((row) =>
-      row.fields.map(({ ref, base }) => ({ field: ref, needs: base.needs })),
-    );
-  }
 
   /** The fields `record` writes, by `fieldRef`. */
   static writes(this: void, record: Record): Set<string> {
