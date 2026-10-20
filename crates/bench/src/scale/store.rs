@@ -8,6 +8,11 @@
 //!
 //! - `drain` (audit 1): one push window (`batch` of 256 and its `send`) with `n` records pending.
 //! - `page` (2): a 32-entry feed page of another writer's entries with `n` records pending.
+//! - `pending read` (2): a read with `n` records pending and nothing moved since the last, the
+//!   floor under `remote`; its peak is held linear, since each record grows the text it reads.
+//! - `remote` (2): an answer page and the field's next read with `n` records pending: another
+//!   writer's 32 entries apart from them (`remote apply`), or the device's own oldest record placed
+//!   (`own apply`), each in allocations and peak bytes.
 //! - `refusal` (3): one record refused with `n` records pending, and on a text `n` long.
 //! - `staged` (8, 9): a mutation's write and then its read of one table, once it staged `n` rows
 //!   there and read them in that order before: rows it inserted read by position
@@ -114,6 +119,55 @@ fn page(dir: &Path, n: usize) -> Result<u64, StorageError> {
         HEAP.measure(|| device.store.fields().answer(&device.field, entries, &heads));
     fed?;
     Ok(usage.blocks)
+}
+
+/// What a read of a field with `n` records pending costs when nothing moved since the last: the
+/// floor under `remote`, whose read opens the same overlay.
+fn kept(dir: &Path, n: usize) -> Result<(u64, u64), StorageError> {
+    let (_, device) = offline(dir, &format!("scale-kept-{n}"), 100, n)?;
+    device.value()?;
+    let (usage, read) = HEAP.measure(|| device.value());
+    read?;
+    Ok((usage.blocks, usage.peak))
+}
+
+/// What a remote change costs a field with `n` records pending: an answer page and the read of the
+/// field after it, which stands the overlay on the version the page moved to. `own` places the
+/// device's own oldest record (the deployment's Head moving under the rest); otherwise the page
+/// is 32 entries of another writer, apart from where the pending records write.
+fn remote(dir: &Path, n: usize, own: bool) -> Result<(u64, u64), StorageError> {
+    let label = if own { "own" } else { "other" };
+    let (mut deployment, mut device) = offline(dir, &format!("scale-remote-{label}-{n}"), 100, n)?;
+    if own {
+        device.push(&mut deployment, 1)?;
+    } else {
+        let mut other = Device::open(&fresh(dir, &format!("scale-remote-{n}-other")))?;
+        let mut run = Run::default();
+        catch_up(&mut other, &mut deployment, &mut run, 64)?;
+        for at in 0..32 {
+            other.write(typed(at))?;
+        }
+        other.push(&mut deployment, usize::MAX)?;
+    }
+    device.value()?;
+    let seq = usize::try_from(device.seq()?).unwrap_or(usize::MAX);
+    let entries = &deployment.log[seq..(seq + 32).min(deployment.log.len())];
+    let heads: std::collections::BTreeMap<u64, sequence::Own> = entries
+        .iter()
+        .filter_map(|entry| {
+            deployment
+                .heads
+                .get(&entry.seq)
+                .map(|head| (entry.seq, head.clone()))
+        })
+        .collect();
+    let fields = device.store.fields();
+    let (usage, read) = HEAP.measure(|| -> Result<Value, StorageError> {
+        fields.answer(&device.field, entries, &heads)?;
+        fields.read(&device.field)
+    });
+    read?;
+    Ok((usage.blocks, usage.peak))
 }
 
 fn refusal(dir: &Path, chars: usize, n: usize) -> Result<u64, StorageError> {
@@ -777,6 +831,22 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
         drain(dir, 10_000)?,
     );
     flat &= super::flat(2, "page", blocks, 500, page(dir, 500)?, page(dir, 5_000)?);
+    for (own, name) in [
+        (None, "pending read"),
+        (Some(false), "remote apply"),
+        (Some(true), "own apply"),
+    ] {
+        let measure = |n| own.map_or_else(|| kept(dir, n), |own| remote(dir, n, own));
+        let (small, small_peak) = measure(500)?;
+        let (large, large_peak) = measure(5_000)?;
+        flat &= super::flat(2, name, blocks, 500, small, large);
+        let peak = format!("{name} peak");
+        flat &= if own.is_some() {
+            super::flat(2, &peak, "peak bytes", 500, small_peak, large_peak)
+        } else {
+            super::linear(2, &peak, "peak bytes", 500, small_peak, large_peak)
+        };
+    }
     flat &= super::flat(
         3,
         "refusal pending",
