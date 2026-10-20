@@ -7,6 +7,11 @@
 //!   session issued), the driver's resident bytes do not grow with the sessions it outlived, and a
 //!   session's inputs cost the allocations they did at `n`. It also prints the stale completions
 //!   it dropped (a frame of a socket never issued, one a session).
+//! - `feeds`: `n` followed fields that each wait for a snapshot while the push of a record of the
+//!   replica in them is unanswered: a frame that answers nothing costs the allocations it did with
+//!   one, whatever the fields waiting hold (Principle 3: a wait ends on its event).
+//! - `drain-fields`: the turn that settles one push while `n` other fields are held for records no
+//!   push carries: it releases the fields the push resolved, whatever else is held.
 //! - `scope`: a scope of `n` entries opening: the operations outstanding once its first page is
 //!   asked for are one round trip, whatever the scope holds.
 use std::path::Path;
@@ -17,8 +22,10 @@ use remote::{
     Command, DeploymentUrl, Effect, Input, Operations, RemoteConfig, RemoteDriver, RemoteScope,
     RemoteSubscription,
 };
-use storage::{EmbeddedStore, Value};
+use storage::{EmbeddedStore, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite, Value};
+use value::Object;
 
+use crate::fixture::device::{field_at, schema};
 use crate::HEAP;
 
 fn store(dir: &Path, name: &str) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
@@ -175,6 +182,176 @@ fn scope(dir: &Path, n: usize) -> Result<usize, String> {
     Ok(driver.outstanding())
 }
 
+/// A store whose replica holds `n` followed fields, each under a capability past the seq the store
+/// holds it at, with a record of the replica pending in it that no queued push carries; with
+/// `push`, a mutation first, whose queued push the driver sends.
+fn crowded(
+    dir: &Path,
+    name: &str,
+    n: usize,
+    push: bool,
+) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
+    let (store, entropy) = store(dir, name)?;
+    (|| {
+        store.setup(&schema())?;
+        let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
+        store.fields().bind(writer)?;
+        if push {
+            store.run().start(RunStart {
+                device: false,
+                args: Some(Value::Object(Object::new())),
+                call: None,
+                push: Some(RunPush {
+                    mutation_id: "pushed".to_owned(),
+                    function: "notes:add".to_owned(),
+                    seed: "seed".to_owned(),
+                    id_paths: Vec::new(),
+                    schema_hash: "0".repeat(64),
+                    module_graph_hash: "0".repeat(64),
+                }),
+            })?;
+            let mut row = Object::new();
+            row.insert("body", Value::String("x".to_owned()));
+            store.run().write(
+                &RunWrite::Insert {
+                    table: "notes".to_owned(),
+                    id: format!("notes|{:032x}", 0),
+                    root: true,
+                },
+                RunRoom {
+                    read: usize::MAX,
+                    written: usize::MAX,
+                },
+                &Value::Object(row).encode(),
+            )?;
+            store.run().finish(RunFinish::Returned {
+                result: None,
+                commit_ts: false,
+                effects: RunEffects::default(),
+                changes: false,
+            })?;
+        }
+        for at in 0..n {
+            let field = field_at(at);
+            store.fields().create(&field)?;
+            let next = store.fields().replica()?.next;
+            store.fields().author(
+                next,
+                &format!("m{at}"),
+                &[(field, Value::String("x".to_owned()))],
+            )?;
+            store.fields().hold(&field, 5, Some([1; 16]))?;
+        }
+        Ok::<_, storage::StorageError>(())
+    })()
+    .map_err(|error| error.to_string())?;
+    Ok((store, entropy))
+}
+
+/// A driver whose socket is connected.
+fn linked(
+    store: Arc<EmbeddedStore>,
+    mut entropy: value::Entropy,
+) -> Result<(RemoteDriver, u32), String> {
+    let mut driver = open(
+        store,
+        value::Entropy::new(entropy.read()),
+        Operations::default(),
+    )?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Call {
+            call: 1,
+            command: Command::Identity,
+        },
+    );
+    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Connected {
+            socket,
+            result: Ok(()),
+        },
+    );
+    Ok((driver, socket))
+}
+
+/// The allocations of one frame that answers no push while `n` fields wait for a snapshot, each
+/// with its record's push unanswered.
+fn feeds(dir: &Path, n: usize) -> Result<u64, String> {
+    let (store, entropy) = crowded(dir, &format!("feeds-{n}"), n, false)?;
+    let (mut driver, socket) = linked(store, entropy)?;
+    let ping = || Input::Frame {
+        socket,
+        text: "{\"type\":\"Ping\"}".to_owned(),
+    };
+    driver.input(value::Time::ZERO, ping());
+    driver.effects();
+    let (usage, ()) = HEAP.measure(|| driver.input(value::Time::ZERO, ping()));
+    Ok(usage.blocks)
+}
+
+/// The id of the mutation the driver last put on the wire and the pins it carries.
+fn requested(effects: &[Effect]) -> Option<(u64, usize)> {
+    effects.iter().rev().find_map(|effect| {
+        let Effect::Send { frame, .. } = effect else {
+            return None;
+        };
+        let frame: serde_json::Value = serde_json::from_str(frame).ok()?;
+        if frame["type"] != "Mutation" {
+            return None;
+        }
+        let pins = frame["args"][0]["request"]["pins"].as_array()?.len();
+        Some((frame["requestId"].as_u64()?, pins))
+    })
+}
+
+fn response(request: u64, answers: &str, pins: usize) -> String {
+    let pinned = vec!["null"; pins].join(",");
+    format!(
+        r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{answers}],"pinned":[{pinned}]}}}}"#
+    )
+}
+
+const NONE: &str = r#"{"outcome":"none","readyThrough":0,"rows":[],"effects":{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}"#;
+
+/// The allocations of the turn that settles one push while `n` fields are held for records no
+/// push carries: the fields it resolved are none of them.
+fn settled(dir: &Path, n: usize) -> Result<u64, String> {
+    let (store, entropy) = crowded(dir, &format!("drain-{n}"), n, true)?;
+    let (mut driver, socket) = linked(store, entropy)?;
+    let (request, pins) =
+        requested(&driver.effects()).ok_or("the driver sent no push for its mutation")?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Frame {
+            socket,
+            text: response(request, "", pins),
+        },
+    );
+    let (request, pins) = requested(&driver.effects()).ok_or("the driver did not send it again")?;
+    if pins != 0 {
+        return Err(format!("the second push carried {pins} pins"));
+    }
+    let (usage, ()) = HEAP.measure(|| {
+        driver.input(
+            value::Time::ZERO,
+            Input::Frame {
+                socket,
+                text: response(request, NONE, 0),
+            },
+        );
+    });
+    let accepted = driver
+        .effects()
+        .iter()
+        .any(|effect| matches!(effect, Effect::Tick(tick) if tick.push_accepted == 1));
+    if !accepted {
+        return Err("the push did not settle".to_owned());
+    }
+    Ok(usage.blocks)
+}
+
 fn owners(dir: &Path, n: usize) -> Result<(usize, i64, usize), String> {
     let (store, mut entropy) = store(dir, &format!("owners-{n}"))?;
     let mut operations = Operations::default();
@@ -301,6 +478,26 @@ fn held(dir: &Path) -> Result<bool, String> {
         as_i64(large),
         "equal",
         small == large,
+    );
+    let (small, large) = (feeds(dir, n)?, feeds(dir, 10 * n)?);
+    held &= report(
+        "feeds: a frame",
+        "allocations",
+        n,
+        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
+        "<= 2x",
+        large <= 2 * small.max(1),
+    );
+    let (small, large) = (settled(dir, n)?, settled(dir, 10 * n)?);
+    held &= report(
+        "drain-fields: a settled push",
+        "allocations",
+        n,
+        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
+        "<= 2x",
+        large <= 2 * small.max(1),
     );
     let (ops, live, stale) = owners(dir, n)?;
     let (ops_m, live_m, stale_m) = owners(dir, 10 * n)?;
