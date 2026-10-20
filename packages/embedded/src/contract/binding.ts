@@ -295,6 +295,9 @@ export const BINDING_DECLARATION = {
     // What a host's effect failed with: the kind of its failure and its words.
     HostFailureKind: { values: ["network", "refused", "cancelled", "provider"] },
     HostFailure: { fields: { kind: "HostFailureKind", message: "str" } },
+    // A file of the device pack a development server serves: placed under the name \`file\` from
+    // \`url\`.
+    PackFile: { fields: { file: "str", url: "str" } },
     QueryRefusal: {
       fields: {
         resultCacheKey: "str",
@@ -483,8 +486,10 @@ export const BINDING_DECLARATION = {
         abandon: { call: "u32" },
         // The application's installed pack, which the core runs every handler from: \`root\` is its
         // manifest, a path natively and the OPFS file's name in a browser, beside the sections it
-        // names. The manifest's hashes are the ones its calls' pushes name.
-        install: { call: "u32", root: "str" },
+        // names. The manifest's hashes are the ones its calls' pushes name. \`files\`, from a
+        // development server, are placed beside \`root\` first, the manifest last, each it does not
+        // hold yet streamed by a \`download\` effect and verified against its digest name.
+        install: { call: "u32", root: "str", files: "PackFile[]" },
         // What the host's fetch answered for the action effect \`op\`.
         fetched: { op: "u32", reply: "FetchReply?", failure: "HostFailure?" },
         // A token provider the application installs (Convex's \`setAuth\`, or \`clearAuth\` when it

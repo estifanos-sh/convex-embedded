@@ -18,6 +18,8 @@ mod outbox;
 mod reads;
 mod replication;
 mod schedule;
+#[cfg(unix)]
+mod served;
 mod watches;
 
 use std::collections::VecDeque;
@@ -74,6 +76,9 @@ pub struct Core {
     watches: Watches,
     /// The application's functions, once the host installed its pack.
     handlers: Option<Handlers>,
+    /// The pack a development server serves, while the core places it.
+    #[cfg(unix)]
+    served: Option<served::Served>,
     replication: Replication,
     /// The effects the host performs for an action, by the id its answer names.
     awaiting: BTreeMap<u32, (u64, u64)>,
@@ -183,6 +188,8 @@ impl Core {
             owner: PhantomData,
             watches: Watches::new(Arc::clone(&store)),
             handlers: None,
+            #[cfg(unix)]
+            served: None,
             awaiting: BTreeMap::new(),
             running_job: None,
             next_wait: 0,
@@ -279,6 +286,10 @@ impl Core {
     /// outstanding has no stage, and its bytes are refused as an ended stage's are.
     pub fn append(&mut self, now: Time, op: u32, piece: &[u8]) -> Result<(), StorageError> {
         self.store.clock().write(now);
+        #[cfg(unix)]
+        if self.pack_piece(op, piece) {
+            return Ok(());
+        }
         let stage = self.operations().stage(op).ok_or(StorageError::Ended)?;
         let mut appended = Ok(());
         self.store
@@ -519,10 +530,28 @@ impl Core {
             input @ (CoreInput::Call { .. } | CoreInput::Abandon { .. }) => {
                 self.order(input);
             }
-            CoreInput::Install { call, root } => {
+            CoreInput::Install { call, root, files } if files.is_empty() => {
                 let answer = Handlers::open(&root, &mut self.entropy, now)
                     .map(|handlers| self.handlers = Some(handlers));
                 self.outbox.settle(call, done(answer));
+            }
+            #[cfg(unix)]
+            CoreInput::Install { call, root, files } => self.pack(now, call, root, files),
+            #[cfg(not(unix))]
+            CoreInput::Install { call, .. } => {
+                let worker = Failure::coded(
+                    "EMBEDDED_INVARIANT",
+                    "a browser's worker places its pack before it installs it",
+                );
+                self.outbox.settle(call, failed(&worker));
+            }
+            #[cfg(unix)]
+            CoreInput::Downloaded {
+                op,
+                status,
+                failure,
+            } if self.served.as_ref().and_then(served::Served::op) == Some(op) => {
+                self.pack_fetched(now, op, status, failure.as_ref());
             }
             input @ CoreInput::Jobs { local } => {
                 self.watches.replicates(local);
@@ -548,6 +577,8 @@ impl Core {
             }
             CoreInput::Reset { call } => self.asked.stored.push_back(Stored::Reset { call }),
             CoreInput::Close { call } => {
+                #[cfg(unix)]
+                self.pack_close();
                 self.asked.closes.push(call);
                 if self.phase == Phase::Open {
                     self.phase = Phase::Stopping;

@@ -271,6 +271,10 @@ export interface HostFailure {
   kind: HostFailureKind;
   message: string;
 }
+export interface PackFile {
+  file: string;
+  url: string;
+}
 export interface QueryRefusal {
   resultCacheKey: string;
   message?: string;
@@ -406,7 +410,7 @@ export type CoreInput =
   | { kind: "commit"; call: number; change: WatchChange }
   | { kind: "call"; call: number; request: CallRequest }
   | { kind: "abandon"; call: number }
-  | { kind: "install"; call: number; root: string }
+  | { kind: "install"; call: number; root: string; files: PackFile[] }
   | { kind: "fetched"; op: number; reply?: FetchReply; failure?: HostFailure }
   | { kind: "auth"; provider: number; source: boolean; replaces?: number; hosted: boolean }
   | { kind: "retire"; provider: number }
@@ -1221,6 +1225,10 @@ function writeHostFailure(out: Writer, value: HostFailure): void {
   writeHostFailureKind(out, value.kind);
   out.str(value.message);
 }
+function writePackFile(out: Writer, value: PackFile): void {
+  out.str(value.file);
+  out.str(value.url);
+}
 function readQueryRefusal(input: Reader): QueryRefusal {
   const $resultCacheKey = input.str();
   const $message = input.bool() ? input.str() : undefined;
@@ -1591,6 +1599,10 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(12);
       out.u32(value.call);
       out.str(value.root);
+      out.count(value.files.length);
+      for (const v0 of value.files) {
+        writePackFile(out, v0);
+      }
       return;
     case "fetched":
       out.u32(13);

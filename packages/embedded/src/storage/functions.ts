@@ -1,6 +1,6 @@
 import type { Performer } from "./performer";
 import type { StoreReads } from "./reads";
-import type { FunctionsSurface } from "./types";
+import type { FunctionsSurface, Placed } from "./types";
 
 /** The application's functions in the core, over a host's loop. */
 export class CoreFunctions implements FunctionsSurface {
@@ -9,8 +9,8 @@ export class CoreFunctions implements FunctionsSurface {
     private readonly reads: StoreReads,
   ) {}
 
-  async install(root: string): Promise<void> {
-    await this.loop.ask({ kind: "install", root });
+  async install(pack: Placed): Promise<void> {
+    await this.loop.ask({ kind: "install", ...pack });
   }
 
   async read(): Promise<unknown[]> {

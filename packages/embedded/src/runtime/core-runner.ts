@@ -1,6 +1,6 @@
 import type { StoreBinding } from "../storage/binding";
 import type { CallRequest } from "../storage/call";
-import type { RemoteTick, StoreSchema } from "../storage/types";
+import type { Placed, RemoteTick, StoreSchema } from "../storage/types";
 import { Writer } from "../lib/writer";
 import { Signal, type Source } from "../lib/signal";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
@@ -20,8 +20,8 @@ import { Watch, type Committed } from "./watch";
 import type { OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./watch";
 
 interface RunnerOptions extends Omit<CoreOptions, "functions"> {
-  /** Where the host placed the application's installed pack: its manifest (`docs/laws/engine.md`). */
-  root: string;
+  /** Where the host placed the application's installed pack (`docs/laws/engine.md`). */
+  pack: Placed;
   manifest?: ConstructorParameters<typeof Functions>[1];
 }
 
@@ -88,8 +88,8 @@ export class CoreRunner implements Runner {
     schema: StoreSchema,
     options: RunnerOptions,
   ): Promise<CoreRunner> {
-    const { root, manifest, ...rest } = options;
-    await store.functions.install(root);
+    const { pack, manifest, ...rest } = options;
+    await store.functions.install(pack);
     const runner = new CoreRunner(
       store,
       new Functions(await store.functions.read(), manifest),

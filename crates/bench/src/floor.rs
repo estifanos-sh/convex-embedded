@@ -282,6 +282,7 @@ fn device(stages: &mut Stages, manifest: &str, path: &Path) {
         CoreInput::Install {
             call: 1,
             root: Path::new(manifest).display().to_string(),
+            files: Vec::new(),
         },
     );
     stages.mark("install");

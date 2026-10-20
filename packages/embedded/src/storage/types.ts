@@ -6,6 +6,7 @@ import type { EmbeddedMergeMeta } from "../schema/meta";
 import type {
   CallRequest,
   CoreAnswer,
+  PackFile,
   ReadCounts,
   Stand,
   Status,
@@ -370,13 +371,23 @@ export interface CallSurface {
   faulted(listener: (span: string, error: string) => void): () => void;
 }
 
+/**
+ * Where the application's pack stands for the core to install it: its manifest `root`, and the
+ * `files` a development server serves, which the core places beside it first (none once the host
+ * placed every file).
+ */
+export interface Placed {
+  root: string;
+  files: PackFile[];
+}
+
 /** The application's functions in the core. */
 export interface FunctionsSurface {
   /**
    * Installs the application's pack, whose manifest is `root`, beside the sections it names: the
    * QuickJS bytecode the core runs every handler from.
    */
-  install(root: string): Promise<void>;
+  install(pack: Placed): Promise<void>;
   /** Every function of the pack: its path, kind, visibility, placement and validators. */
   read(): Promise<unknown[]>;
 }

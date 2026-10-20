@@ -65,6 +65,8 @@ pub enum Lent {
     Stage(u64),
     /// A content the host reads.
     Body(u64),
+    /// A file of the device pack the core places from a development server.
+    Place,
 }
 
 #[derive(Clone, Copy)]

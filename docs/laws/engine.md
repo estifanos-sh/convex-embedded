@@ -108,10 +108,14 @@ generated contract (`embedded.generated.pack/`). A native host whose build put t
 nothing maps them places them through the core (`pack::Install`, reached as `host::place`, the C
 `cem_place` and Kotlin's `Native.place`): each file is copied once, streamed, into a directory of
 the device's own (Android the pack its assets carry, compressed or not, through the NDK's asset
-manager; React Native the files its JavaScript bundle carries and the ICU data the package ships in
-the application's assets or bundle), each section hashed as it is copied and refused unless it is
-the one the manifest names, the manifest written last, every other file of the directory deleted
-after it, and a section whose digest-named file is there already kept. In a browser's worker `root`
+manager; a React Native release build the files Metro wrote beside its JavaScript bundle, which the
+app's assets or bundle carry, and the ICU data the package ships there), into a `.part` that is
+verified against the digest its name spells (`pack::verify`) before it is renamed to that name, the
+manifest written last, every other file of the directory deleted after it, and a section whose
+digest-named file is there already kept. A React Native app whose JavaScript bundle a Metro server
+serves names `CoreInput::Install` the files that server serves (`PACK_SERVED`), ICU's among them,
+and the core places each it does not hold the same way, streamed in by the performer's `download`
+effect, one at a time and the manifest last, before it installs the pack. In a browser's worker `root`
 is the manifest's OPFS name: the worker places each file into OPFS once under its name (the
 manifest under its own digest, ICU's section downloaded) and holds it by a read-only synchronous
 access handle, a lease being one allocation filled from it by range. A browser without OPFS has no

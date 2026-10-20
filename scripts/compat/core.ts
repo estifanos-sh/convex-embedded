@@ -64,7 +64,7 @@ export const core = async (
       schema,
       runner: async ({ schema: target, remote }) =>
         await CoreRunner.open(store, target, {
-          root: packed,
+          pack: { root: packed, files: [] },
           moduleGraphHash: "gate",
           remote,
         }),

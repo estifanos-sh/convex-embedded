@@ -1509,6 +1509,26 @@ impl HostFailure {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct PackFile {
+    pub file: String,
+    pub url: String,
+}
+
+impl PackFile {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.file);
+        out.str(&self.url);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            file: input.str()?,
+            url: input.str()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct QueryRefusal {
     pub result_cache_key: String,
     pub message: Option<String>,
@@ -2248,6 +2268,7 @@ pub enum CoreInput {
     Install {
         call: u32,
         root: String,
+        files: Vec<PackFile>,
     },
     Fetched {
         op: u32,
@@ -2380,10 +2401,13 @@ impl CoreInput {
                 out.u64(11);
                 out.u32(*call);
             }
-            Self::Install { call, root } => {
+            Self::Install { call, root, files } => {
                 out.u64(12);
                 out.u32(*call);
                 out.str(root);
+                out.list(files, &mut |out, v0| {
+                    v0.encode(out);
+                });
             }
             Self::Fetched { op, reply, failure } => {
                 out.u64(13);
@@ -2536,6 +2560,7 @@ impl CoreInput {
             12 => Self::Install {
                 call: input.u32()?,
                 root: input.str()?,
+                files: input.list(&mut |input| PackFile::decode(input))?,
             },
             13 => Self::Fetched {
                 op: input.u32()?,

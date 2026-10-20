@@ -1,7 +1,7 @@
 import type { Value } from "convex/values";
 import type { StoreBinding } from "../storage/binding";
 import { Setup } from "../storage/setup";
-import type { StoreSchema } from "../storage/types";
+import type { Placed, StoreSchema } from "../storage/types";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { storeReopen } from "../lib/error";
 import { EmbeddedClient, type ClientState, type EmbeddedClientOptions } from "./client";
@@ -13,8 +13,8 @@ import { Value as RuntimeValue } from "./value";
 /** A store the client builds its local runtime over; `place` and `open` are the platform's I/O. @internal */
 export interface EmbeddedStore {
   manifest?: RuntimeFunctionManifest;
-  /** Places the application's pack where the core maps it, and settles its manifest's path. */
-  place(): Promise<string>;
+  /** Places the application's pack where the core maps it, or names what the core places. */
+  place(): Promise<Placed>;
   schema: StoreSchema;
   open(): Promise<StoreBinding>;
   /** Deletes the store `open` opens; called only while no store of it is open. */
@@ -63,7 +63,7 @@ export class ProcessClient extends EmbeddedClient {
       await store.close();
       throw placed.reason;
     }
-    const root = placed.value;
+    const pack = placed.value;
     const hosted = this.hosted;
     const opening = this.tracer.open("runtime.open", { runner: "local", durable: true });
     let runner: Runner;
@@ -72,7 +72,7 @@ export class ProcessClient extends EmbeddedClient {
       runner = await new Setup<CoreRunner>(store, {
         runner: async ({ schema: runnerSchema, remote }) =>
           await CoreRunner.open(store, runnerSchema, {
-            root,
+            pack,
             trace: this.tracer,
             manifest: source.manifest,
             moduleGraphHash,

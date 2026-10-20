@@ -93,7 +93,7 @@ export class Worker {
     return await new Setup<CoreRunner>(store, {
       runner: async ({ schema, remote: attached }) =>
         await CoreRunner.open(store, schema, {
-          root: bundle.root,
+          pack: { root: bundle.root, files: [] },
           moduleGraphHash: bundle.moduleGraphHash,
           manifest: bundle.manifest,
           remote: attached,

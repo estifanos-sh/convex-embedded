@@ -336,7 +336,7 @@ internal class Device private constructor(
 
   private suspend fun start() {
     setup()
-    ask { CoreInput.Install(it, app.root) }
+    ask { CoreInput.Install(it, app.root, emptyList()) }
     functions = describe(calls.read(listOf(Read.Functions)))
     give(CoreInput.Jobs(local = deployment != null))
     replicate()
