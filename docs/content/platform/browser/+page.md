@@ -35,7 +35,13 @@ paths.
 
 The store runs in one dedicated worker, on its one thread, so the page needs no
 cross-origin isolation headers. Serve worker and WASM assets from the same
-origin. OPFS provides durable browser storage. A browser context
+origin. The build also writes the device pack's files, named by their content:
+the `.sec` sections, ICU's data (`icu-*.dat`, about 11 MB) and the `.manifest`.
+A device downloads each once, on its first open, into OPFS. Serve them with a
+compressed `Content-Encoding` (brotli shrinks ICU's data about threefold) and
+`Cache-Control: public, max-age=31536000, immutable`. The browser decodes the
+body before the device verifies it, so nothing about the digest or size
+changes. OPFS provides durable browser storage. A browser context
 that cannot provide it (no OPFS, an insecure context, blocked site data, a
 private window) still opens the client, with its store in memory: its data is
 gone on reload, `connection.get().local` reports `durable: false`, and

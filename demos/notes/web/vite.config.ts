@@ -17,7 +17,7 @@ const embeddedViteEntry = fileURLToPath(
 const embeddedDistDir = fileURLToPath(new URL("../../../packages/embedded/dist/", import.meta.url));
 const embeddedDistPrefix = `${resolve(embeddedDistDir)}${sep}`;
 
-const COMPRESSIBLE = /\.(?:js|mjs|css|html|json|wasm|svg|txt|map|xml|webmanifest)$/i;
+const COMPRESSIBLE = /\.(?:js|mjs|css|html|json|wasm|sec|dat|svg|txt|map|xml|webmanifest)$/i;
 const COMPRESSION_FLOOR = 1024;
 
 function precompressAssets(): Plugin {
