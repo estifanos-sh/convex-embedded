@@ -34,9 +34,14 @@ pub(crate) struct Pending {
     /// rejection): it folds onto the overlay no more, and is kept, as a placed one is, while the
     /// after-image of a pending record from it through that counter replays it.
     pub(crate) refused: Option<u64>,
-    /// The after-image as its device showed it: a fold renders it again only on the version it
-    /// was authored on.
-    pub(crate) image: Option<Value>,
+    /// The after-image as its device showed it, once kept: a fold renders it again only on the
+    /// version it was authored on, so it is kept, `None` when that fold no longer holds, before a
+    /// step takes that version's pages.
+    #[expect(
+        clippy::option_option,
+        reason = "kept or not, of what `showed` renders: an after-image, or none"
+    )]
+    pub(crate) image: Option<Option<Value>>,
 }
 
 impl Pending {
@@ -78,7 +83,9 @@ impl Pending {
         out.u64(self.from);
         out.option(self.settled.as_ref(), &mut |out, version| out.u64(*version));
         out.option(self.refused.as_ref(), &mut |out, counter| out.u64(*counter));
-        out.option(self.image.as_ref(), &mut |out, image| image.write(out));
+        out.option(self.image.as_ref(), &mut |out, image| {
+            out.option(image.as_ref(), &mut |out, image| image.write(out));
+        });
         out.finish()
     }
 
@@ -93,7 +100,8 @@ impl Pending {
         let from = reader.u64()?;
         let settled = reader.option(&mut |reader| reader.u64())?;
         let refused = reader.option(&mut |reader| reader.u64())?;
-        let image = reader.option(&mut |reader| Value::read(reader))?;
+        let image =
+            reader.option(&mut |reader| reader.option(&mut |reader| Value::read(reader)))?;
         reader.finish()?;
         Ok(Self {
             base,

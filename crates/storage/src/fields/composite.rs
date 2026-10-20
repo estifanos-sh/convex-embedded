@@ -380,7 +380,9 @@ impl Composite {
 
     /// Before a step that a lazy after-image cannot stand across (a record that leaves, a reclaim
     /// renaming ids, a snapshot replacing the pages), every pending record that has no
-    /// after-image kept, but those the step resolves (`gone`), keeps the one the device showed.
+    /// after-image kept, but those the step resolves (`gone`), keeps the one the device showed,
+    /// none when its fold no longer holds: a record left without one would still name the
+    /// checkpoint the step reclaims.
     fn keep(
         &mut self,
         (keys, prefix, staged): (&Keys<'_>, &Prefix, &mut Writes),
@@ -398,7 +400,7 @@ impl Composite {
             .collect();
         self.render((keys, prefix), writer, &lacking)?;
         for counter in lacking {
-            if let Some(Some(image)) = self.shown.remove(&counter) {
+            if let Some(image) = self.shown.remove(&counter) {
                 self.records
                     .update((keys, prefix, staged), counter, &mut |held| {
                         held.image = Some(image.clone());
@@ -627,7 +629,7 @@ impl Composite {
             out.push(match self.records.pending(keys, prefix, *counter)? {
                 Some(Pending {
                     image: Some(image), ..
-                }) => Some(image.clone()),
+                }) => image.clone(),
                 Some(_) => self.shown.get(counter).cloned().flatten(),
                 None => None,
             });

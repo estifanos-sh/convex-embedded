@@ -247,7 +247,7 @@ impl Samples {
                 from: 1,
                 settled: Some(5),
                 refused: Some(7),
-                image: Some(Value::String("ab".to_owned())),
+                image: Some(Some(Value::String("ab".to_owned()))),
             },
         )?;
         let prefix = Self::prefix(keys, "doc")?;
@@ -276,10 +276,10 @@ impl Samples {
                         }),
                     },
                 ]),
-                image: Some(Value::Object(Object::from([(
+                image: Some(Some(Value::Object(Object::from([(
                     "items",
                     Value::Array(Vec::new()),
-                )]))),
+                )])))),
                 ..Pending::default()
             },
         )?;

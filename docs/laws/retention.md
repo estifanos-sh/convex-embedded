@@ -136,7 +136,8 @@ rendered only when an archive asks for it, from the checkpoint its version stood
 through that version, one replay serving every record authored on it; that checkpoint's pages and
 steps stay until no such record names it. Before a step a lazy after-image cannot stand across (a
 record that leaves, a reclaim renaming ids, a snapshot replacing the pages), every pending record
-the step does not resolve keeps the after-image its device showed.
+the step does not resolve keeps the after-image its device showed, or that it showed none (its
+fold no longer holds), so no record names a checkpoint the step reclaims.
 
 A revision restore is a write, never a reinstated history: a revision holds values, a restore
 patches them over the row as the restoring mutation's record, and the field's log keeps every

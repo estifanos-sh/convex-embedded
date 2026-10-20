@@ -10,12 +10,12 @@
 //! - a `Clock` answer, which renames every id the records from it on minted;
 //! - a snapshot installed under the pending records.
 //!
-//! A text runs on the harness's device and deployment twice: with short writes and every class
-//! above, and with long writes, mostly offline, whose records soon weigh as much as the overlay's
-//! pages, so opens read kept pages, without snapshots (an install under records that long reads a reclaimed
-//! checkpoint page on `main` as well, outside this check). A list of maps (a field of
-//! containers) runs on the device alone. Each line counts the checks, those whose overlay was opened from the pages
-//! the store keeps it in, and the overlays apart, which must be none.
+//! A text runs on the harness's device and deployment three times, each with every class above:
+//! with short writes; with wide ones, whose snapshots install under records an earlier install
+//! kept with no after-image; and with long ones, mostly offline, whose records soon weigh as much
+//! as the overlay's pages, so opens read kept pages. A list of maps (a field of containers) runs
+//! on the device alone. Each line counts the checks, those whose overlay was opened from the
+//! pages the store keeps it in, and the overlays apart, which must be none.
 
 use std::path::Path;
 
@@ -138,12 +138,11 @@ fn feed(device: &mut Device, deployment: &mut Deployment) -> Result<(), StorageE
     Ok(())
 }
 
-fn text(dir: &Path, steps: usize, long: bool) -> Result<Tally, StorageError> {
-    let (name, width, actions) = if long {
-        ("long", 200, 36)
-    } else {
-        ("short", 3, 12)
-    };
+fn text(
+    dir: &Path,
+    steps: usize,
+    (name, width, actions): (&str, u64, u64),
+) -> Result<Tally, StorageError> {
     let mut deployment = Deployment::new();
     let mut device = Device::open(&fresh(dir, &format!("parity-text-{name}")))?;
     let mut other = Device::open(&fresh(dir, &format!("parity-text-{name}-other")))?;
@@ -173,7 +172,7 @@ fn text(dir: &Path, steps: usize, long: bool) -> Result<Tally, StorageError> {
                 let clock = random.next() % 2 == 0;
                 settle(&device.store, &mut random, clock)?;
             }
-            _ if !long && step % 3 == 0 => {
+            _ if step % 3 == 0 => {
                 device.snapshot(&mut deployment, format!("a{step}").as_bytes())?;
             }
             _ => {}
@@ -242,8 +241,9 @@ fn list(dir: &Path, steps: usize) -> Result<Tally, StorageError> {
 }
 
 pub(super) fn run(dir: &Path) -> Result<bool, StorageError> {
-    let mut pass = text(dir, 600, false)?.report("overlay parity text");
-    pass &= text(dir, 600, true)?.report("overlay parity long text");
+    let mut pass = text(dir, 600, ("short", 3, 12))?.report("overlay parity text");
+    pass &= text(dir, 600, ("wide", 48, 12))?.report("overlay parity wide text");
+    pass &= text(dir, 600, ("long", 200, 36))?.report("overlay parity long text");
     pass &= list(dir, 400)?.report("overlay parity list");
     Ok(pass)
 }
