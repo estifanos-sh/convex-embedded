@@ -128,7 +128,9 @@ the record's enqueue are, and predicted by the device's meter, which refuses on 
 whose record they would carry past a Convex limit ("Bounds"). A run hands the join each
 collaborative value as its edit of the `B` the run holds of the field (the run between the
 value's unchanged ends, or an object's changed fields, `server/delta.ts`), or whole when the run
-has not read that `B`, and a nested call that reads the value applies the edit to the same `B`;
+has not read that `B` or the edit's JSON is no shorter than the value's, and a nested call that
+reads the value applies the edit to the same `B`, an edit that does not decode or apply being an
+`EMBEDDED_INVARIANT`;
 a flush goes in calls whose arguments stay within half of Convex's 16 MiB a call, so what a run
 writes between nested calls never meets that bound, only the transaction's own. A nested call of an application function runs on
 a generator its caller's next draw seeds, as Convex seeds a nested function's

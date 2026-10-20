@@ -266,7 +266,6 @@ export class Mutation {
     return queued;
   }
 
-  /** Hands the rows the mutation wrote to the fan, which finds the pages they reach. */
   /**
    * The pages the run's plain writes reach, dirtied, and the collaborative fields of each row it
    * deleted, detached for collection.

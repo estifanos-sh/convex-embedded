@@ -74,6 +74,11 @@ export class Deltas {
     return { set: value };
   }
 
+  /** The bytes a join stores `value` or an edit in: its Convex JSON, as UTF-8. */
+  static bytes(this: void, value: unknown): number {
+    return new TextEncoder().encode(JSON.stringify(Value.json(value))).length;
+  }
+
   /** `value` as the edit a join holds, or `undefined` when it is none. */
   static decode(this: void, value: unknown): Delta | undefined {
     const held = fieldsOf(value);

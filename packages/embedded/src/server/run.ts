@@ -231,12 +231,16 @@ export class Run {
     if (id === undefined) return;
     const { rows, values: written, stamp } = this.capture.ledger.flush();
     // A value goes as its edit of the `B` the run already holds, which every run of the join
-    // reads alike; one whose `B` it has not read goes whole rather than reading it for this.
+    // reads alike; one whose `B` it has not read goes whole rather than reading it for this. An
+    // edit no shorter than the value goes whole too: a device bounds what its join stores of a
+    // value by the value's own JSON (`Replay`, `crates/device/src/handlers/meter.rs`).
     const values = written.map((value) => {
       const held = this.source.held(value.table, value.rowId, value.field);
-      return held === undefined
-        ? value
-        : { ...value, value: Deltas.of(Heads.value(held.base), value.value), edit: true as const };
+      if (held === undefined) return value;
+      const edit = Deltas.of(Heads.value(held.base), value.value);
+      return Deltas.bytes(edit) < Deltas.bytes(value.value)
+        ? { ...value, value: edit, edit: true as const }
+        : value;
     });
     const effects = [
       ...this.schedules.flush().map((effect) => ({ kind: "schedule" as const, ...effect })),
@@ -318,8 +322,10 @@ export class Run {
 
   /** The value a join holds under `head`: `held` itself, or its edit applied to the field's `B`. */
   async #value(head: Head, held: unknown): Promise<unknown> {
-    const delta = head.edit === true ? Deltas.decode(held) : undefined;
-    if (delta === undefined) return held;
+    if (head.edit !== true) return held;
+    const delta = Deltas.decode(held);
+    if (delta === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "A join's edit does not decode.");
     const base = await this.source.based(head.table, head.rowId, head.field);
     if (base === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "A join's edit names a field with no B.");
