@@ -3,6 +3,7 @@
 //!
 //! - `store`: the device store's paths (`store.rs`), with `<dir>` to keep its stores in, and the
 //!   kept overlay's parity with a fold of its records (`parity.rs`);
+//! - `search`: the search index's re-index and term choice (`search.rs`), with `<dir>` as `store`;
 //! - `engine`, `g9`, `g19`, `g20`, `g21`: the v2 engine's paths and cost laws (`engine.rs`,
 //!   `chains.rs`, `costs.rs`);
 //! - `lsm`: the LSM's memtable range deletions (`lsm.rs`);
@@ -20,6 +21,8 @@ mod engine;
 mod lsm;
 #[cfg(not(target_arch = "wasm32"))]
 mod parity;
+#[cfg(not(target_arch = "wasm32"))]
+mod search;
 #[cfg(not(target_arch = "wasm32"))]
 mod store;
 
@@ -88,6 +91,25 @@ pub(crate) fn linear(
     pass
 }
 
+/// Runs a harness keeping its stores in `args`' second, or under the temporary directory.
+#[cfg(not(target_arch = "wasm32"))]
+fn stores(
+    args: &[String],
+    run: fn(&std::path::Path) -> Result<(), storage::StorageError>,
+) -> ExitCode {
+    let dir = args.get(1).map_or_else(
+        || std::env::temp_dir().join("device-harness"),
+        PathBuf::from,
+    );
+    match run(&dir) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn lines(lines: Result<Vec<String>, String>) -> ExitCode {
     match lines {
         Ok(lines) => {
@@ -106,19 +128,9 @@ fn lines(lines: Result<Vec<String>, String>) -> ExitCode {
 pub(crate) fn run(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         #[cfg(not(target_arch = "wasm32"))]
-        Some("store") => {
-            let dir = args.get(1).map_or_else(
-                || std::env::temp_dir().join("device-harness"),
-                PathBuf::from,
-            );
-            match store::run(&dir) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
-                    eprintln!("{error}");
-                    ExitCode::FAILURE
-                }
-            }
-        }
+        Some("store") => stores(args, store::run),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("search") => stores(args, search::run),
         Some("engine") => lines(engine::run()),
         Some("g9") => lines(chains::chains()),
         Some("g19") => lines(costs::lists()),
@@ -131,7 +143,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("device") => device::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | device <pack>"
+                "usage: bench scale store [dir] | search [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | device <pack>"
             );
             ExitCode::FAILURE
         }

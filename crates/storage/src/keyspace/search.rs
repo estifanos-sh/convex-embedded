@@ -6,10 +6,12 @@
 //!   the postings of the terms it changes, term by term, without the row's old data;
 //! - heads: `[HEADS][id]` → the row's creation time, token count and filter values, which a query
 //!   reads for each row its postings name;
-//! - totals: `[TOTALS]` → how many rows the index holds and their tokens, BM25's `N` and length sum.
+//! - totals: `[TOTALS]` → how many rows the index holds and their tokens, BM25's `N` and length sum;
+//! - documents: `[DOCUMENTS][term]` → how many rows hold the term, its document frequency, so a
+//!   query weighs and chooses its terms a key each, never by their postings.
 //!
-//! The index is a set of engine keys, so the engine's own compaction merges its segments and
-//! nothing rebuilds it on open. A term's document frequency is the postings a query reads for it.
+//! Frequencies, counts, lengths and widths are LEB128 varints. The index is a set of engine keys,
+//! so the engine's own compaction merges its segments and nothing rebuilds it on open.
 
 use std::cmp::Ordering;
 use std::ops::Bound;
@@ -24,6 +26,7 @@ const POSTINGS: u8 = 0;
 const TERMS: u8 = 1;
 const TOTALS: u8 = 2;
 const HEADS: u8 = 3;
+const DOCUMENTS: u8 = 4;
 
 /// A token of this many UTF-8 bytes or more is dropped (Tantivy's `RemoveLongFilter::limit(32)`
 /// keeps a token only while it is shorter than its limit).
@@ -151,6 +154,25 @@ impl Layout {
                 .collect(),
         )
     }
+
+    /// The encodings of the top-level fields the index reads of a row whose fields `fields` hands
+    /// out, its searched field's and then each filter's: a row whose creation time and these stand
+    /// as they were holds the entry it held.
+    pub(crate) fn read<'v>(
+        &self,
+        fields: &mut dyn Iterator<Item = (&str, &'v [u8])>,
+    ) -> Vec<Option<&'v [u8]>> {
+        let mut read = vec![None; 1 + self.filters.len()];
+        for (name, value) in fields {
+            let named = std::iter::once(&self.field).chain(self.filters.iter().map(|f| &f.field));
+            for (field, held) in named.zip(&mut read) {
+                if Data::head(field) == name {
+                    *held = Some(value);
+                }
+            }
+        }
+        read
+    }
 }
 
 impl Entry {
@@ -194,23 +216,25 @@ pub(crate) fn filter_key(value: Option<&[u8]>, ids: Option<&str>) -> Vec<u8> {
 impl Head {
     fn encode(&self) -> Vec<u8> {
         let mut out = self.creation_time.to_bits().to_be_bytes().to_vec();
-        out.extend_from_slice(&self.length.to_be_bytes());
+        value::Writer::varint(&mut out, u64::from(self.length));
         for filter in &self.filters {
-            out.extend_from_slice(&u32::try_from(filter.len()).unwrap_or(0).to_be_bytes());
+            value::Writer::varint(&mut out, filter.len() as u64);
             out.extend_from_slice(filter);
         }
         out
     }
 
-    fn decode(mut bytes: &[u8]) -> Result<Self, StorageError> {
-        let creation_time = f64::from_bits(u64::from_be_bytes(take(&mut bytes)?));
-        let length = u32::from_be_bytes(take(&mut bytes)?);
+    fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+        let mut input = value::Reader::new(bytes);
+        let creation_time = f64::from_bits(u64::from_be_bytes(
+            input.array::<8>().map_err(|_| corrupt())?,
+        ));
+        let length = input.u32().map_err(|_| corrupt())?;
         let mut filters = Vec::new();
-        while !bytes.is_empty() {
-            let width = usize::try_from(u32::from_be_bytes(take(&mut bytes)?)).unwrap_or(0);
-            let (filter, rest) = bytes.split_at_checked(width).ok_or_else(corrupt)?;
-            filters.push(filter.to_vec());
-            bytes = rest;
+        while !input.rest().is_empty() {
+            let width = input.u64().map_err(|_| corrupt())?;
+            let width = usize::try_from(width).map_err(|_| corrupt())?;
+            filters.push(input.take(width).map_err(|_| corrupt())?.to_vec());
         }
         Ok(Self {
             creation_time,
@@ -234,8 +258,26 @@ fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], StorageError> {
     Ok(*field)
 }
 
-fn frequency(mut bytes: &[u8]) -> Result<u32, StorageError> {
-    Ok(u32::from_be_bytes(take(&mut bytes)?))
+/// A posting's or a row's term frequency.
+fn frequency(bytes: &[u8]) -> Result<u32, StorageError> {
+    let mut input = value::Reader::new(bytes);
+    let frequency = input.u32().map_err(|_| corrupt())?;
+    input.finish().map_err(|_| corrupt())?;
+    Ok(frequency)
+}
+
+/// A term's document frequency.
+fn count(bytes: &[u8]) -> Result<u64, StorageError> {
+    let mut input = value::Reader::new(bytes);
+    let count = input.u64().map_err(|_| corrupt())?;
+    input.finish().map_err(|_| corrupt())?;
+    Ok(count)
+}
+
+fn varint(value: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(value::Writer::width(value));
+    value::Writer::varint(&mut out, value);
+    out
 }
 
 #[cold]
@@ -547,7 +589,7 @@ impl<'k, 't> Search<'k, 't> {
     }
 
     /// The terms the index holds for `id`, with their frequencies, in term order.
-    fn terms(&mut self, id: &str) -> Result<Vec<(String, u32)>, StorageError> {
+    pub(crate) fn terms(&mut self, id: &str) -> Result<Vec<(String, u32)>, StorageError> {
         let key = self.terms_key(id);
         let skip = key.as_bytes().len();
         let end = key.end();
@@ -665,8 +707,12 @@ impl<'k, 't> Search<'k, 't> {
                 self.keys.delete(posting);
                 self.keys.delete(listed);
             } else {
-                self.keys.write(posting, after.to_be_bytes().to_vec());
-                self.keys.write(listed, after.to_be_bytes().to_vec());
+                let frequency = varint(u64::from(after));
+                self.keys.write(posting, frequency.clone());
+                self.keys.write(listed, frequency);
+            }
+            if before == 0 || after == 0 {
+                self.hold(term, after > 0)?;
             }
         }
         if was == head {
@@ -689,21 +735,34 @@ impl<'k, 't> Search<'k, 't> {
         Ok(())
     }
 
-    /// How many rows `excluded` does not name hold exactly `term`: its document frequency.
-    pub(crate) fn frequency(
-        &mut self,
-        term: &str,
-        excluded: &dyn Fn(&str) -> bool,
-    ) -> Result<u64, StorageError> {
-        let key = self.base.clone().tag(POSTINGS).text(term);
-        let end = key.end();
-        let lower = key.into_bytes();
-        let mut count = 0u64;
-        self.scan(&lower, &end, excluded, &mut |_, _| {
-            count += 1;
-            true
-        })?;
-        Ok(count)
+    /// Counts one more row holding `term`, or one fewer.
+    fn hold(&mut self, term: &str, more: bool) -> Result<(), StorageError> {
+        let held = self.documents(term)?;
+        let key = self.documents_key(term).into_bytes();
+        let now = if more {
+            held.saturating_add(1)
+        } else {
+            held.saturating_sub(1)
+        };
+        if now == 0 {
+            self.keys.delete(key);
+        } else {
+            self.keys.write(key, varint(now));
+        }
+        Ok(())
+    }
+
+    fn documents_key(&self, term: &str) -> Key {
+        self.base.clone().tag(DOCUMENTS).text(term)
+    }
+
+    /// How many rows hold exactly `term`: its document frequency.
+    pub(crate) fn documents(&mut self, term: &str) -> Result<u64, StorageError> {
+        let key = self.documents_key(term);
+        let mut held = Ok(0);
+        self.keys
+            .read_with(key.as_bytes(), &mut |value| held = count(value))?;
+        held
     }
 
     /// `term`'s postings, to read in row order with [`Search::next`].
@@ -774,32 +833,15 @@ impl<'k, 't> Search<'k, 't> {
         Ok(postings.buffer.pop_front())
     }
 
-    /// Whether a row `excluded` does not name holds exactly `term`.
-    pub(crate) fn holds(
-        &mut self,
-        term: &str,
-        excluded: &dyn Fn(&str) -> bool,
-    ) -> Result<bool, StorageError> {
-        let key = self.base.clone().tag(POSTINGS).text(term);
-        let end = key.end();
-        let lower = key.into_bytes();
-        let mut held = false;
-        self.scan(&lower, &end, excluded, &mut |_, _| {
-            held = true;
-            false
-        })?;
-        Ok(held)
-    }
-
     /// The first `needed` terms in byte order the query's last token prefixes and no token spells,
-    /// skipping the rows in `excluded`; a term only excluded rows hold is none. The scan stops at
-    /// the first row of the term past them.
+    /// of those `held` admits by their document frequency: a key a term, never its postings.
     pub(crate) fn expansions(
         &mut self,
         terms: &Terms,
         needed: usize,
-        excluded: &dyn Fn(&str) -> bool,
+        held: &dyn Fn(&str, u64) -> bool,
     ) -> Result<Vec<String>, StorageError> {
+        const CHUNK: usize = 64;
         let mut out: Vec<String> = Vec::new();
         let Some(prefix) = &terms.prefix else {
             return Ok(out);
@@ -807,62 +849,37 @@ impl<'k, 't> Search<'k, 't> {
         if needed == 0 {
             return Ok(out);
         }
-        let key = self.base.clone().tag(POSTINGS).fixed(prefix.as_bytes());
-        let end = key.end();
+        let key = self.base.clone().tag(DOCUMENTS);
+        let skip = key.as_bytes().len();
+        let key = key.fixed(prefix.as_bytes());
+        let upper = key.end();
         let lower = key.into_bytes();
-        self.scan(&lower, &end, excluded, &mut |term, _| {
-            if !terms.expands(term) || out.last().is_some_and(|last| last == term) {
-                return true;
-            }
-            if out.len() == needed {
-                return false;
-            }
-            out.push(term.to_owned());
-            true
-        })?;
-        Ok(out)
-    }
-
-    /// Hands each posting in `[lower, upper)` whose row `excluded` does not name to `take` with
-    /// its term, a chunk of keys at a time, until `take` answers `false`.
-    fn scan(
-        &mut self,
-        lower: &[u8],
-        upper: &[u8],
-        excluded: &dyn Fn(&str) -> bool,
-        take: &mut dyn FnMut(&str, Hit) -> bool,
-    ) -> Result<(), StorageError> {
-        const CHUNK: usize = 256;
-        let skip = self.base.clone().tag(POSTINGS).as_bytes().len();
-        let table = self.table;
         let mut from: Option<Vec<u8>> = None;
         loop {
-            let (mut seen, mut last, mut done, mut failed) = (0usize, None, false, None);
+            let (mut seen, mut last, mut failed) = (0usize, None, None);
             let start = from
                 .as_deref()
-                .map_or(Bound::Included(lower), Bound::Excluded);
+                .map_or(Bound::Included(lower.as_slice()), Bound::Excluded);
             self.keys.visit(
                 start,
-                Bound::Excluded(upper),
+                Bound::Excluded(upper.as_slice()),
                 lsm::Order::Asc,
                 CHUNK,
                 &mut |key, value| {
                     seen += 1;
-                    if done || failed.is_some() {
+                    if failed.is_some() || out.len() == needed {
                         return;
                     }
                     last = Some(key.to_vec());
-                    let mut fields = Fields::new(key, skip);
-                    let read = fields.text().and_then(|term| {
-                        let id = super::documents::read_id(&mut fields, table)?;
-                        if excluded(&id) {
-                            return Ok(true);
-                        }
-                        let frequency = frequency(value)?;
-                        Ok(take(&term, Hit::new(id, frequency)))
-                    });
+                    let read = Fields::new(key, skip)
+                        .text()
+                        .and_then(|term| Ok((term, count(value)?)));
                     match read {
-                        Ok(more) => done = !more,
+                        Ok((term, documents)) => {
+                            if terms.expands(&term) && held(&term, documents) {
+                                out.push(term);
+                            }
+                        }
                         Err(error) => failed = Some(error),
                     }
                 },
@@ -870,8 +887,8 @@ impl<'k, 't> Search<'k, 't> {
             if let Some(error) = failed {
                 return Err(error);
             }
-            if done || seen < CHUNK {
-                return Ok(());
+            if out.len() == needed || seen < CHUNK {
+                return Ok(out);
             }
             from = last;
         }

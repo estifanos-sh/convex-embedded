@@ -1,0 +1,209 @@
+//! `scale search`: the search index's paths (`docs/laws/search.md`, "Cost"), counted in the
+//! lookups and scans the engine is asked and the entries its scans step onto.
+//!
+//! - `patch searched` (S5): a mutation patching a field no search index reads, on a row whose
+//!   searched text holds `n` distinct words. The index holds the row as it was, so the write reads
+//!   and writes none of it.
+//! - `search prefix` (S6): a search of sixteen tokens whose spelled terms and first prefixed terms
+//!   each name one row, beside sixteen more terms the last token prefixes, past what the search
+//!   scores, that `n` rows hold between them. Choosing the terms reads a key a term, never their
+//!   postings.
+
+use std::path::Path;
+
+use storage::{
+    EmbeddedStore, IndexDef, RunEffects, RunFinish, RunRoom, RunStart, RunWrite, SearchSpec,
+    StorageError, StoreSchema, TableDef, TablePlacement, Value,
+};
+use value::Object;
+
+use crate::fixture::fresh;
+
+const NOTES: &str = "notes";
+const INDEX: &str = "search_title";
+
+const ROOM: RunRoom = RunRoom {
+    read: usize::MAX,
+    written: usize::MAX,
+};
+
+fn notes() -> StoreSchema {
+    StoreSchema {
+        hash: "0".repeat(64),
+        tables: vec![std::sync::Arc::new(TableDef {
+            name: NOTES.to_owned(),
+            placement: TablePlacement::Device,
+            columns: Vec::new(),
+            merge_fields: Vec::new(),
+            document: None,
+            indexes: Vec::new(),
+            search_indexes: vec![IndexDef {
+                name: INDEX.to_owned(),
+                fields: vec!["title".to_owned()],
+                columns: None,
+            }],
+        })],
+    }
+}
+
+fn note(at: usize) -> String {
+    format!("{NOTES}|{at:032x}")
+}
+
+fn open(dir: &Path, label: &str) -> Result<EmbeddedStore, StorageError> {
+    let inputs = crate::fixture::inputs::Inputs::open()?;
+    let store = EmbeddedStore::open(
+        &fresh(dir, label),
+        "selector",
+        "identity",
+        inputs.entropy,
+        inputs.now,
+    )?;
+    store.migration().prepare(&notes())?;
+    Ok(store)
+}
+
+fn start(store: &EmbeddedStore) -> Result<(), StorageError> {
+    store.run().start(RunStart {
+        device: true,
+        args: None,
+        call: None,
+        push: None,
+    })?;
+    Ok(())
+}
+
+fn finish(store: &EmbeddedStore) -> Result<(), StorageError> {
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    Ok(())
+}
+
+fn write(
+    store: &EmbeddedStore,
+    write: &RunWrite,
+    field: &str,
+    value: Value,
+) -> Result<(), StorageError> {
+    let mut row = Object::new();
+    row.insert(field, value);
+    store
+        .run()
+        .write(write, ROOM, &Value::Object(row).encode())?;
+    Ok(())
+}
+
+fn insert(store: &EmbeddedStore, at: usize, title: String) -> Result<(), StorageError> {
+    let insert = RunWrite::Insert {
+        table: NOTES.to_owned(),
+        id: note(at),
+        root: true,
+    };
+    write(store, &insert, "title", Value::String(title))
+}
+
+/// What the engine was asked so far: its lookups and scans, and the entries its scans stepped onto.
+fn work(store: &EmbeddedStore) -> u64 {
+    let counters = store.maintenance().counters();
+    counters.operations + counters.steps
+}
+
+/// The engine's work to commit a patch of an unsearched field of a row whose title holds `words`
+/// distinct words.
+fn patched(dir: &Path, words: usize) -> Result<u64, StorageError> {
+    let store = open(dir, &format!("scale-patch-searched-{words}"))?;
+    let title = (0..words)
+        .map(|at| format!("w{at}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    start(&store)?;
+    insert(&store, 0, title)?;
+    finish(&store)?;
+    let patch = RunWrite::Patch {
+        table: NOTES.to_owned(),
+        id: note(0),
+        unset: Vec::new(),
+        time: None,
+        root: true,
+    };
+    let before = work(&store);
+    start(&store)?;
+    write(&store, &patch, "rank", Value::Float64(1.0))?;
+    finish(&store)?;
+    Ok(work(&store) - before)
+}
+
+/// The engine's work to rank a sixteen-token search whose scored terms each name one row, over a
+/// table where `n` more rows hold the prefixed terms past the 64 it scores.
+fn prefixed(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let store = open(dir, &format!("scale-search-prefix-{n}"))?;
+    start(&store)?;
+    let mut at = 0;
+    let mut add = |title: String| {
+        at += 1;
+        insert(&store, at, title)
+    };
+    for spelled in 0..15 {
+        add(format!("a{spelled:02}"))?;
+    }
+    add("pa".to_owned())?;
+    for first in 0..48 {
+        add(format!("paa{first:02}"))?;
+    }
+    for row in 0..n {
+        add(format!("pab{:02}", row % 16))?;
+    }
+    finish(&store)?;
+    let query = (0..15)
+        .map(|spelled| format!("a{spelled:02}"))
+        .chain(std::iter::once("pa".to_owned()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let spec = SearchSpec {
+        table: NOTES.to_owned(),
+        index: INDEX.to_owned(),
+        query,
+        ..SearchSpec::default()
+    };
+    let before = work(&store);
+    let ranked = store.doc().search().read(&spec, 0, None)?;
+    let work = work(&store) - before;
+    if ranked.ids.len() != 64 {
+        return Err(StorageError::Invariant(format!(
+            "a prefix search ranked {} rows, not 64",
+            ranked.ids.len()
+        )));
+    }
+    Ok(work)
+}
+
+pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
+    let unit = "lookups, scans and entries stepped";
+    let mut flat = super::flat(
+        "S5",
+        "patch searched",
+        unit,
+        100,
+        patched(dir, 100)?,
+        patched(dir, 1_000)?,
+    );
+    flat &= super::flat(
+        "S6",
+        "search prefix",
+        unit,
+        1_000,
+        prefixed(dir, 1_000)?,
+        prefixed(dir, 10_000)?,
+    );
+    if flat {
+        Ok(())
+    } else {
+        Err(StorageError::Invariant(
+            "a search scale gate is not flat".to_owned(),
+        ))
+    }
+}

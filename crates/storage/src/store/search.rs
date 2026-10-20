@@ -289,14 +289,23 @@ impl Txn<'_> {
             documents
                 .search(index, &mut |search| {
                     let mut totals = search.totals()?;
+                    // The rows the staged ones replace, each term the query may score that they
+                    // hold counted out of its document frequency.
+                    let mut replaced: BTreeMap<String, u64> = BTreeMap::new();
                     for row in staged
                         .rows
                         .iter()
                         .map(|row| row.id.as_str())
                         .chain(staged.deleted.iter().map(String::as_str))
                     {
-                        if let Some(held) = search.head(row)? {
-                            totals.remove(&held);
+                        let Some(held) = search.head(row)? else {
+                            continue;
+                        };
+                        totals.remove(&held);
+                        for (term, _) in search.terms(row)? {
+                            if terms.exact(&term) || terms.expands(&term) {
+                                *replaced.entry(term).or_default() += 1;
+                            }
                         }
                     }
                     for head in &totals_staged {
@@ -306,19 +315,23 @@ impl Txn<'_> {
                         empty = true;
                         return Ok(());
                     }
+                    let admitted = |term: &str, documents: u64| {
+                        documents.saturating_sub(replaced.get(term).copied().unwrap_or(0))
+                    };
                     // Convex keeps the spelled and filter terms, then the smallest prefixed
                     // terms to its cap.
                     let mut chosen = Vec::new();
                     for term in &terms.exact {
                         if staged_terms.contains_key(term.as_str())
-                            || search.holds(term, &excluded)?
+                            || admitted(term, search.documents(term)?) > 0
                         {
                             chosen.push((term.clone(), true));
                         }
                     }
-                    let bound = UNIQUE_TERMS.saturating_sub(filters);
                     let needed = UNIQUE_TERMS.saturating_sub(chosen.len() + filters);
-                    let mut expanding = search.expansions(&terms, bound, &excluded)?;
+                    let mut expanding = search.expansions(&terms, needed, &|term, documents| {
+                        admitted(term, documents) > 0
+                    })?;
                     expanding.extend(
                         staged_terms
                             .keys()
@@ -330,7 +343,7 @@ impl Txn<'_> {
                     chosen.extend(expanding.into_iter().take(needed).map(|term| (term, false)));
                     chosen.sort_unstable();
                     for (term, exact) in chosen {
-                        let frequency = search.frequency(&term, &excluded)?.saturating_add(
+                        let frequency = admitted(&term, search.documents(&term)?).saturating_add(
                             u64::try_from(staged_terms.get(term.as_str()).copied().unwrap_or(0))
                                 .unwrap_or(u64::MAX),
                         );

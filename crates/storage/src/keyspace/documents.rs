@@ -236,6 +236,24 @@ pub(crate) struct Hit {
 }
 
 impl Layout {
+    /// Which search indexes hold of a row written as `doc` what they hold of it stored as `held`
+    /// (its creation time's eight bytes, then its data): each whose creation time and the fields it
+    /// reads stand as they were. Compared on the bytes, so nothing is tokenized or read.
+    fn kept(&self, doc: &Doc, held: &[u8]) -> Result<Vec<bool>, StorageError> {
+        let Some((time, data)) = held.split_at_checked(8) else {
+            return Ok(Vec::new());
+        };
+        if self.search.is_empty() || doc.value().get(..8) != Some(time) {
+            return Ok(Vec::new());
+        }
+        let (old, new) = (self.data.entries(data)?, self.data.entries(doc.data())?);
+        Ok(self
+            .search
+            .iter()
+            .map(|index| index.read(&mut old.clone()) == index.read(&mut new.clone()))
+            .collect())
+    }
+
     pub(crate) fn new(def: &TableDef, document: Option<&value::Value>) -> Self {
         let indexes = def
             .indexes
@@ -761,20 +779,32 @@ impl Documents<'_, '_> {
         clippy::option_option,
         reason = "a row that holds the bytes and one that holds nothing differ"
     )]
+    /// With `unless`, `kept` is set to which search indexes hold of `unless` what they hold of
+    /// the row ([`Layout::kept`]).
     fn fetch_keys(
         &mut self,
         key: &Key,
-        unless: Option<&[u8]>,
+        unless: Option<&Doc>,
+        kept: &mut Vec<bool>,
     ) -> Result<Option<Option<Doc>>, StorageError> {
-        let data = &self.layout.data;
+        let layout = self.layout;
         let mut held = None;
         let mut same = false;
         self.keys.read_with(key.as_bytes(), &mut |value| {
-            if unless == Some(value) {
+            let Some(doc) = unless else {
+                held = Some(layout.data.keys(value));
+                return;
+            };
+            if doc.value() == value {
                 same = true;
                 return;
             }
-            held = Some(data.keys(value));
+            held = Some(
+                layout
+                    .kept(doc, value)
+                    .map(|mask| *kept = mask)
+                    .and_then(|()| layout.data.keys(value)),
+            );
         })?;
         if same {
             return Ok(None);
@@ -827,12 +857,13 @@ impl Documents<'_, '_> {
             .partition(true)?
             .ok_or_else(|| decoded("a partition"))?;
         let row = self.row_key(&prefix, id);
+        let mut kept = Vec::new();
         let old = if insert {
             None
         } else {
             // A write of the bytes the row holds (a collaborative field's edit, which the row
             // does not carry) changes no entry: nothing is written.
-            let Some(old) = self.fetch_keys(&row, Some(doc.value()))? else {
+            let Some(old) = self.fetch_keys(&row, Some(&doc), &mut kept)? else {
                 return Ok(());
             };
             old
@@ -861,7 +892,7 @@ impl Documents<'_, '_> {
             }
             None => self.write_order(&prefix, id, creation_time),
         }
-        self.search_write(&prefix, id, Some(&doc), insert)?;
+        self.search_write(&prefix, id, Some(&doc), &kept, insert)?;
         if old.is_none() {
             self.keys.rows_count_add(self.identity, self.table, 1)?;
         }
@@ -886,7 +917,7 @@ impl Documents<'_, '_> {
             let entry = self.index_key(base, index, id, doc);
             self.keys.write(entry.into_bytes(), Vec::new());
         }
-        self.search_write(&prefix, id, Some(doc), false)
+        self.search_write(&prefix, id, Some(doc), &[], false)
     }
 
     /// Replaces the data of the document `id` holds, keeping its columns; `false` when it holds
@@ -902,7 +933,8 @@ impl Documents<'_, '_> {
             return Ok(true);
         }
         let doc = Doc::of(held.creation_time(), data);
-        self.search_write(&prefix, id, Some(&doc), false)?;
+        let kept = self.layout.kept(&doc, held.value())?;
+        self.search_write(&prefix, id, Some(&doc), &kept, false)?;
         let row = self.row_key(&prefix, id);
         self.keys.write(row.into_bytes(), doc.into_value());
         Ok(true)
@@ -915,7 +947,7 @@ impl Documents<'_, '_> {
             return Ok(false);
         };
         let row = self.row_key(&prefix, id);
-        let Some(old) = self.fetch_keys(&row, None)?.flatten() else {
+        let Some(old) = self.fetch_keys(&row, None, &mut Vec::new())?.flatten() else {
             return Ok(false);
         };
         for index in &self.layout.indexes {
@@ -924,7 +956,7 @@ impl Documents<'_, '_> {
                 self.keys.delete(entry.into_bytes());
             }
         }
-        self.search_write(&prefix, id, None, false)?;
+        self.search_write(&prefix, id, None, &[], false)?;
         let order = self.order_key(&prefix, old.creation_time(), id);
         self.keys.delete(order.into_bytes());
         let row = self.row_key(&prefix, id);
@@ -1179,12 +1211,14 @@ impl Documents<'_, '_> {
     }
 
     /// Makes every search index hold `doc` for `id`, or nothing once it is `None`; an insert's
-    /// row holds no entry to read.
+    /// row holds no entry to read. An index `kept` marks ([`Layout::kept`]) is left as it stands,
+    /// unread.
     fn search_write(
         &mut self,
         prefix: &Key,
         id: &str,
         doc: Option<&Doc>,
+        kept: &[bool],
         insert: bool,
     ) -> Result<(), StorageError> {
         let layout = self.layout;
@@ -1192,7 +1226,10 @@ impl Documents<'_, '_> {
             return Ok(());
         }
         let fields = doc.map(|doc| layout.data.entries(doc.data())).transpose()?;
-        for index in &layout.search {
+        for (at, index) in layout.search.iter().enumerate() {
+            if kept.get(at).copied().unwrap_or(false) {
+                continue;
+            }
             let Some(base) = self.search_base(prefix, index, doc.is_some())? else {
                 continue;
             };

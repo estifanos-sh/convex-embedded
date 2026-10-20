@@ -60,16 +60,21 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   re-ranks a logarithmic number of times, and an iteration that stops at its first match reads
   one body, in a query and a mutation alike. A watch of a search re-runs on every write to its
   table.
-- Cost: a search reads the postings of the terms it scores (the prefix scan stops at the first
-  row of the term past the first `64 − filters` only the last token reaches), the head of each row they name, the index's totals and the rows it
-  returns, never the table; a row's write costs its own terms. It ranks document at a time:
-  each scored term's document frequency is counted first, then the terms' postings are merged in
-  row order, a chunk of each at a time, each row's score summed over its terms in byte order, and
-  only the best 1024 rows (`MAX_CANDIDATE_REVISIONS`) are held, so its memory is the terms and
+- Cost: a search reads one key for each term it may score, the term's document frequency: each
+  spelled term's, then the terms the last token prefixes in byte order until it has the first
+  `64 − spelled − filters` some row holds, never their postings. It then reads the postings of the
+  terms it scores, the head of each row they name, the index's totals and the rows it returns,
+  never the table; a mutation's search also reads the stored terms of each row it staged over,
+  which it counts out of those frequencies. A row's write costs its own terms, and a write that
+  leaves the searched field, every filter field and the creation time as they were reads and
+  writes nothing of the index. It ranks document at a time: the scored terms' postings are merged
+  in row order, a chunk of each at a time, each row's score summed over its terms in byte order,
+  and only the best 1024 rows (`MAX_CANDIDATE_REVISIONS`) are held, so its memory is the terms and
   those rows, never every row it matches.
-  The index keeps postings `[term][row] → frequency`, each row's terms `[row][term] → frequency`
-  and its head (creation time, length, filter values), so a rewrite moves only the terms whose
-  frequency changed.
+  The index keeps postings `[term][row] → frequency`, each row's terms `[row][term] → frequency`,
+  each term's document frequency `[term] → rows`, and each row's head (creation time, length,
+  filter values), frequencies, counts, lengths and widths as varints, so a rewrite moves only the
+  terms whose frequency changed and the frequencies of the terms it adds or drops.
 
 - Collaborative text: a `searchIndex` may name a collaborative text (`e.text()`) as its search
   field; its filter fields stay plain. The device indexes the field's rendered text, the overlay
