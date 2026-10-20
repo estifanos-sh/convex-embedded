@@ -4,7 +4,7 @@
 //! A manifest's bytes, little-endian:
 //!
 //! ```text
-//! engine   32 bytes   the `script` contract the bytecode was compiled under
+//! engine   32 bytes   the `runtime` contract the bytecode was compiled under
 //! graph    32 bytes   the application's module graph hash
 //! schema   32 bytes   the application's store schema hash
 //! count     1 byte    the number of sections

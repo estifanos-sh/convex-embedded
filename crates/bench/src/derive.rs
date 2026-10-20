@@ -6,7 +6,7 @@
 //! - `digests`: every registered domain's digest over fixed parts, `name hex` a line
 //!   (`scripts/contract/digests.ts`);
 //! - `bytecode`: the bytecode the vendored QuickJS-ng writes for a fixed program
-//!   (`derive/bytecode.rs`, the `script` feature).
+//!   (`derive/bytecode.rs`, the `runtime` feature).
 
 #[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
 mod bytecode;

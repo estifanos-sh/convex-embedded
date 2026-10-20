@@ -21,7 +21,7 @@ mod walk;
 
 #[cfg(feature = "compile")]
 pub use compile::Compiler;
-pub use contract::CURRENT_SCRIPT_CONTRACT_ID;
+pub use contract::CURRENT_RUNTIME_CONTRACT_ID;
 pub use engine::{Engine, Memory};
 pub use error::ScriptError;
 pub use modules::{functions, APP, ENGINE, SHIM};

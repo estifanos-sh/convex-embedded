@@ -3,7 +3,7 @@
 A device runs an application's device functions in its own JavaScript engine, QuickJS-ng
 (`crates/runtime`), over the shim (`packages/embedded/src/device`) that defines the globals
 Convex's runtime defines. Convex's runtime is the specification: each global a device defines
-answers as Convex's V8 answers it, and the compatibility gate (`node scripts/build.ts script
+answers as Convex's V8 answers it, and the compatibility gate (`node scripts/build.ts runtime
 --gate`, `scripts/compat/gate.ts`) runs every function of the gate application in both and
 compares their answers row by row.
 
@@ -63,10 +63,10 @@ engine before the device counts as ready. A pack is rooted at its manifest (`cra
 `manifest.rs`), the one small file a host names in `CoreInput::Install`'s `root`, which names the
 engine it was built for, the application's module graph and store schema hashes, and each section
 by its name, its SHA-256 and its length; each section is the file `<digest>.sec` beside the
-manifest. The engine is the `script` contract the bytecode was compiled under and is the
+manifest. The engine is the `runtime` contract the bytecode was compiled under and is the
 manifest's version: QuickJS reads bytecode unchecked, so the core refuses a manifest of any other
 engine, and a pack whose `icu` section is not the ICU data the engine pins (`icu::DATA`), before it
-reads anything else, `EMBEDDED_DEFINITION`. A change to the manifest's layout rotates the `script`
+reads anything else, `EMBEDDED_DEFINITION`. A change to the manifest's layout rotates the `runtime`
 contract (`contracts.md`).
 
 Every section is one file in one container format, ICU's common data file (`udata.cpp`'s offset

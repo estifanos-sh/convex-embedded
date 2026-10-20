@@ -1,6 +1,6 @@
 // Builds a shipped Rust artifact and proves it was built as its profile says: the browser module
 // (`wasm`), the Node addon (`native`), the module the browser benches load (`bench`), the
-// mobile libraries (`mobile`), QuickJS-ng's pack compiler and the bench binary (`script`), the
+// mobile libraries (`mobile`), QuickJS-ng's pack compiler and the bench binary (`runtime`), the
 // pack compiler for linux-x64-gnu built in Docker (`linux`), or
 // everything `npm pack` ships (`all`). Cargo can silently drop a
 // profile setting (it dropped `lto` while the root crate also had an `rlib` crate type), so each
@@ -611,22 +611,22 @@ const bench = (): string => {
   return artifact;
 };
 
-const SCRIPT_PROFILE = "release-native";
+const RUNTIME_PROFILE = "release-native";
 const EXECUTABLE = process.platform === "win32" ? "pack.exe" : "pack";
 
-const scriptBuild = (pkg: string, crate: string, args: string[]): void => {
+const runtimeBuild = (pkg: string, crate: string, args: string[]): void => {
   const log = cargo(
-    `script-${crate}`,
-    ["build", "-p", pkg, ...args, "--profile", SCRIPT_PROFILE, "--locked", "--verbose"],
-    { CARGO_TARGET_DIR: join(TARGET, "script") },
+    `runtime-${crate}`,
+    ["build", "-p", pkg, ...args, "--profile", RUNTIME_PROFILE, "--locked", "--verbose"],
+    { CARGO_TARGET_DIR: join(TARGET, "runtime") },
   );
-  verify(log, pkg, crate, profile(SCRIPT_PROFILE));
+  verify(log, pkg, crate, profile(RUNTIME_PROFILE));
 };
 
-/** The pack compiler (`crates/runtime`, the `compile` feature) in `target/script`. */
+/** The pack compiler (`crates/runtime`, the `compile` feature) in `target/runtime`. */
 const compiler = (): string => {
-  scriptBuild("runtime", "pack", ["--features", "compile", "--bin", "pack"]);
-  return join(TARGET, "script", SCRIPT_PROFILE, EXECUTABLE);
+  runtimeBuild("runtime", "pack", ["--features", "compile", "--bin", "pack"]);
+  return join(TARGET, "runtime", RUNTIME_PROFILE, EXECUTABLE);
 };
 
 /** The ICU data file a device installs (`crates/pack`, `Dat`), into `dist/icu`. */
@@ -695,40 +695,40 @@ const linux = (): string => {
 
 /**
  * QuickJS-ng's pack compiler (`crates/runtime`, the `compile` feature) and the bench binary
- * (`crates/bench`, the `script` feature), through the native profile into `target/script`; then the compatibility gate
+ * (`crates/bench`, the `runtime` feature), through the native profile into `target/runtime`; then the compatibility gate
  * (`scripts/compat/gate.ts`): the gate application's functions in Convex's own runtime and in
  * QuickJS-ng through the device pack, row by row. A row whose answers differ blocks lane Q, which
  * `--gate` fails on. The gate's pack carries ICU's data as its `icu` section, the file a device
  * installs, placed where the gate packs it. The gate imports the bundler and the backend, which an EAS builder never
  * reaches, so it loads only here.
  */
-const script = async (
+const runtime = async (
   gate: boolean,
   only: string[],
   core: boolean,
   smoke: boolean,
 ): Promise<string> => {
-  const target = join(TARGET, "script");
+  const target = join(TARGET, "runtime");
   compiler();
-  scriptBuild("bench", "bench", ["--features", "runtime", "--bin", "bench"]);
-  place(Dataset.file(ROOT), join(TARGET, "script/gate/icu.dat"));
+  runtimeBuild("bench", "bench", ["--features", "runtime", "--bin", "bench"]);
+  place(Dataset.file(ROOT), join(TARGET, "runtime/gate/icu.dat"));
   const compat = await import("./compat/gate.ts");
   const paths = {
     root: ROOT,
     target: TARGET,
-    pack: join(target, SCRIPT_PROFILE, "pack"),
-    bench: join(target, SCRIPT_PROFILE, "bench"),
+    pack: join(target, RUNTIME_PROFILE, "pack"),
+    bench: join(target, RUNTIME_PROFILE, "bench"),
     core,
   };
   if (smoke) {
     await compat.smoke(paths);
-    return join(TARGET, "script/gate/gate.pack");
+    return join(TARGET, "runtime/gate/gate.pack");
   }
   const differ = await compat.gate(paths, only);
   if (gate && differ.length > 0) {
     fail(`${differ.length} rows block lane Q: ${differ.map((row) => row.name).join(", ")}`);
   }
-  return join(TARGET, "script/gate/gate.pack");
+  return join(TARGET, "runtime/gate/gate.pack");
 };
 
 const ANDROID_NDK_VERSION = "28.1.13356709";
@@ -1380,8 +1380,8 @@ const USAGE = `usage: node scripts/build.ts <artifact>
   linux                  the packer step in an amd64 Docker container: the pack compiler into
                          dist/native/linux-x64-gnu
   icu                    the ICU data file every host installs, into dist/icu
-  script [--gate] [--core] [--smoke] [--rows a,b]
-                         QuickJS-ng's pack compiler and the bench binary into target/script, and the
+  runtime [--gate] [--core] [--smoke] [--rows a,b]
+                         QuickJS-ng's pack compiler and the bench binary into target/runtime, and the
                          compatibility gate's rows (--gate: fail while a row blocks lane Q;
                          --rows: only the rows whose names start with these prefixes;
                          --core: run each row in the product's core through the Node host, over
@@ -1405,10 +1405,10 @@ try {
   else if (artifact === "linux") built(linux());
   else if (artifact === "icu") built(icuData());
   else if (artifact === "bench") built(bench());
-  else if (artifact === "script") {
+  else if (artifact === "runtime") {
     const at = rest.indexOf("--rows");
     const only = at >= 0 ? (rest[at + 1] ?? "").split(",").filter((prefix) => prefix !== "") : [];
-    built(await script(flag("--gate"), only, flag("--core"), flag("--smoke")));
+    built(await runtime(flag("--gate"), only, flag("--core"), flag("--smoke")));
   } else if (artifact === "mobile") {
     await mobile(
       rest.find((arg) => !arg.startsWith("--")) ?? "verify",

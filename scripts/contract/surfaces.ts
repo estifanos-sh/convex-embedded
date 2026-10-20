@@ -4,7 +4,7 @@
 // writes for its fixed histories. A byte-format change made alike in both engines keeps every
 // signature and still breaks older deployed peers, so the encoder's output is digested in too; for
 // the same reason the bytecode the vendored QuickJS-ng writes for a fixed program is digested into
-// the `script` identity, since QuickJS reads bytecode unchecked.
+// the `runtime` identity, since QuickJS reads bytecode unchecked.
 import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -54,7 +54,7 @@ export const CRATES: Record<string, Crate[]> = {
     ["host", true, undefined],
   ],
   browser: [],
-  script: [
+  runtime: [
     ["runtime", false, undefined],
     ["pack", false, undefined],
   ],
@@ -78,7 +78,7 @@ const DECLARATIONS: Record<string, string[]> = {
     "src/worker/protocol.ts",
     "src/worker/identity.ts",
   ],
-  script: ["src/device/engine.ts", "src/device/context/port.ts"],
+  runtime: ["src/device/engine.ts", "src/device/context/port.ts"],
 };
 // This script's own outputs; a surface that read them would derive an identity from itself.
 const GENERATED = /(^|\/)(_generated\/|contract\/generated\.d\.ts$|contract\.d\.ts$)/;

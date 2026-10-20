@@ -4,7 +4,7 @@ use std::fmt;
 /// application's handler throws is not one: it settles its run as [`crate::Settled::Threw`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScriptError {
-    /// Bytes that are not a pack this engine reads: another format, or another `script` contract.
+    /// Bytes that are not a pack this engine reads: another format, or another `runtime` contract.
     Pack(String),
     /// The application's modules threw while they loaded, or named a module the pack lacks.
     Load(String),

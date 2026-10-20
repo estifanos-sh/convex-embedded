@@ -5,7 +5,7 @@
 //! - `merge`: the merge trace race and the engine parity the TypeScript port is held to
 //!   (`merge.rs`);
 //! - `memory`: what a device holds resident and peaks at (`memory.rs`);
-//! - `gate <pack>`: the compatibility gate's engine runner (`gate.rs`, the `script` feature);
+//! - `gate <pack>`: the compatibility gate's engine runner (`gate.rs`, the `runtime` feature);
 //! - `derive`: the contract derivations `scripts/generate.ts` digests (`derive.rs`);
 //! - `migrate`: the core's schema migration, its refusal, cut, cost and resumption (`migrate.rs`).
 #![expect(

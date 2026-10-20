@@ -1,6 +1,6 @@
 use ::pack::{Digest, Lease, Name, Pack};
 
-use crate::contract::CURRENT_SCRIPT_CONTRACT_ID;
+use crate::contract::CURRENT_RUNTIME_CONTRACT_ID;
 use crate::ScriptError;
 
 /// The pack section an application's modules are: `app/<module name>` is a module's bytecode,
@@ -11,10 +11,10 @@ pub const APP: &str = "app";
 /// `shim/<item>` is the entry `shim/<item>`, as V8 answers `[native code]` for its own globals.
 pub const SHIM: &str = "shim";
 
-/// The engine a manifest names: this crate's `script` contract, which the bytecode's format and
+/// The engine a manifest names: this crate's `runtime` contract, which the bytecode's format and
 /// the port's surface derive (`scripts/contract/surfaces.ts`). QuickJS reads bytecode unchecked, so
 /// a pack of any other engine is refused before any of it is read.
-pub const ENGINE: Digest = Digest::spelled(CURRENT_SCRIPT_CONTRACT_ID.as_bytes().split_at(7).1);
+pub const ENGINE: Digest = Digest::spelled(CURRENT_RUNTIME_CONTRACT_ID.as_bytes().split_at(7).1);
 
 const ENTRY: &str = "entry";
 

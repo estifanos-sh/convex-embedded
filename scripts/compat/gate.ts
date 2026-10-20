@@ -1,4 +1,4 @@
-// The compatibility gate (`node scripts/build.ts script --gate`, lane Q0b): every function of the
+// The compatibility gate (`node scripts/build.ts runtime --gate`, lane Q0b): every function of the
 // gate application (`crates/runtime/gate/convex`) runs twice, once in Convex's own runtime, a
 // private local backend (`scripts/backend.ts`), and once in QuickJS-ng through the device pack
 // (the bundler's device output over `src/device`, compiled by `pack`) against the bench gate's stub
@@ -128,7 +128,7 @@ export const rows = async (sources: Record<string, string>, js: string): Promise
 };
 
 /** Where the device output's modules are written. */
-export const output = (paths: Paths): string => join(paths.target, "script/gate/js");
+export const output = (paths: Paths): string => join(paths.target, "runtime/gate/js");
 
 /**
  * The device output `js` compiled by `pack` into the installed pack `packed`, with the ICU data
@@ -143,7 +143,7 @@ export const compile = (
   const store = `${packed}.schema`;
   writeFileSync(store, "");
   const none = "0".repeat(64);
-  const icu = join(paths.target, "script/gate/icu.dat");
+  const icu = join(paths.target, "runtime/gate/icu.dat");
   execFileSync(paths.pack, [packed, "entry.js", js, icu, none, none, store], {
     stdio: "inherit",
   });
@@ -152,7 +152,7 @@ export const compile = (
 
 /** The device pack of the gate application, built by the bundler's device output and `pack`. */
 export const pack = async (paths: Paths, sources: Record<string, string>): Promise<string> => {
-  const out = join(paths.target, "script/gate");
+  const out = join(paths.target, "runtime/gate");
   const js = output(paths);
   mkdirSync(out, { recursive: true });
   await new Device(
