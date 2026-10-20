@@ -314,7 +314,10 @@ impl Records {
         &mut self,
         (keys, prefix, staged): (&Keys<'_>, &Prefix, &mut Writes),
     ) -> Result<(), StorageError> {
-        while let Some(counter) = self.next((keys, prefix), Bound::Unbounded, lsm::Order::Asc)? {
+        // Each record dropped is the oldest, so the next walk starts past it rather than seeking
+        // again past every record this operation dropped.
+        let mut from = Bound::Unbounded;
+        while let Some(counter) = self.next((keys, prefix), from, lsm::Order::Asc)? {
             // Every other record is past the oldest, so the oldest pending record without a kept
             // image past it is the tally's, unless that is the oldest itself, which stays.
             let next = self.tally.bare.filter(|next| *next > counter);
@@ -334,6 +337,7 @@ impl Records {
                 return Ok(());
             }
             self.remove((keys, prefix, staged), counter)?;
+            from = Bound::Excluded(counter);
         }
         Ok(())
     }
