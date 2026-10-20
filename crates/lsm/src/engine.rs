@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::cache::Cache;
+use crate::filter;
 use crate::frame::{Framed, Op};
 use crate::log::Log;
 use crate::maintenance::{Maintenance, Phase};
@@ -10,7 +11,7 @@ use crate::manifest::{Manifest, Slots};
 use crate::merge::Merge;
 use crate::range::{Layer, Ranges, Shadow};
 use crate::segment::{self, Builder, Reader, Segment};
-use crate::version::{Mem, Version};
+use crate::version::{Hit, Mem, Version};
 use crate::{Error, Io};
 
 /// Bytes of work one maintenance step does at most: one write of the segment its fold or merge
@@ -455,9 +456,23 @@ impl Engine {
     }
 
     pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        let mut out = None;
-        self.read_with(key, Admit::Cache, &mut |value| out = Some(value.to_vec()))?;
-        Ok(out)
+        Self::owned(&*self.pin()?, key)
+    }
+
+    /// The live value of `key` in `version`, copied once: from the memtable straight into the
+    /// value answered, or from a segment's block.
+    fn owned(version: &Version, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        let mut value = Vec::new();
+        let mut found = None;
+        Ok(
+            match version.lookup(key, Admit::Cache, &mut value, &mut |held| {
+                found = Some(held.to_vec());
+            })? {
+                Hit::Copied => Some(value),
+                Hit::Visited => found,
+                Hit::Missing => None,
+            },
+        )
     }
 
     /// What reads cost so far, as plain integers: lookups and scans asked, entries scans stepped
@@ -476,16 +491,6 @@ impl Engine {
     /// with the deletions it steps over until a merge drops them, counted for the store's gates.
     pub fn steps(&self) -> u64 {
         self.steps.load(Ordering::Relaxed)
-    }
-
-    /// Hands the live value of `key` to `visit`; answers whether there was one.
-    pub(crate) fn read_with(
-        &self,
-        key: &[u8],
-        admit: Admit,
-        visit: &mut dyn FnMut(&[u8]),
-    ) -> Result<bool, Error> {
-        self.pin()?.read_with(key, admit, visit)
     }
 
     /// A transaction over the engine: its reads see its own writes, and its commit is one frame.
@@ -945,9 +950,15 @@ impl Engine {
     }
 
     /// [`Self::slice`]'s writing, outside the state lock: answers the bytes written and whether
-    /// the merge's segment is whole.
+    /// the merge's segment is whole. A merge that keeps its deletions weighs each by what it hides
+    /// in the segments older than its run, as the version it pins names them.
     fn slice_job(&self, job: &mut Job, budget: usize) -> Result<(usize, bool), Error> {
         let members: Vec<&Segment> = job.members.iter().map(|segment| &**segment).collect();
+        let version = if job.oldest { None } else { Some(self.pin()?) };
+        let older = version
+            .as_deref()
+            .map_or(&[][..], |version| Self::older(version, &job.members));
+        let mut held = vec![None; older.len()];
         let mut written: usize = 0;
         let finished = job.exhausted || {
             let resume = job.after.take();
@@ -980,6 +991,9 @@ impl Engine {
                     job.builder.push(key, value)?;
                     self.carry(&mut job.builder, &members)?;
                 }
+                if value.is_none() && !job.oldest {
+                    job.builder.hide(Self::hidden(older, key, &mut held)?);
+                }
                 written += cost;
                 job.read += cost as u64;
                 last.clear();
@@ -988,6 +1002,13 @@ impl Engine {
             drop(merged);
             job.after = if written > 0 { Some(last) } else { resume };
             job.exhausted = exhausted;
+            if exhausted {
+                for (lower, upper) in job.ranges.iter() {
+                    for (segment, block) in older.iter().zip(held.iter_mut()) {
+                        job.builder.hide(segment.spanned(lower, upper, block)?);
+                    }
+                }
+            }
             exhausted
         };
         if !finished {
@@ -999,6 +1020,39 @@ impl Engine {
         written += sealed;
         self.carry(&mut job.builder, &members)?;
         Ok((written, whole))
+    }
+
+    /// The segments of `version` older than a run whose members are `members`: past its oldest,
+    /// or all of them for a fold that takes in none.
+    fn older<'v>(version: &'v Version, members: &[Arc<Segment>]) -> &'v [Arc<Segment>] {
+        let segments = &version.segments[..];
+        match members.last() {
+            None => segments,
+            Some(last) => segments
+                .iter()
+                .position(|segment| segment.id == last.id)
+                .map_or(&[][..], |at| &segments[at + 1..]),
+        }
+    }
+
+    /// What a deletion of `key` hides in `older`: the work of the entry the newest segment
+    /// holding the key holds, and nothing once a range deletion there covers it. `held` keeps
+    /// each segment's block the last lookup read.
+    fn hidden(
+        older: &[Arc<Segment>],
+        key: &[u8],
+        held: &mut [Option<(usize, Arc<segment::Block>)>],
+    ) -> Result<u64, Error> {
+        let hash = filter::hash(key);
+        for (segment, block) in older.iter().zip(held) {
+            if let Some(work) = segment.weigh(key, hash, block)? {
+                return Ok(work);
+            }
+            if segment.ranges().covers(key) {
+                break;
+            }
+        }
+        Ok(0)
     }
 
     /// Caches the block a merge just closed when reads kept hitting a block of its inputs that
@@ -1227,33 +1281,43 @@ impl Engine {
         Ok(retired)
     }
 
-    /// How many of the `older` segments, newest first, a run whose newest work is `work` takes
-    /// in: each joins while the run before it reaches half its work and the run stays within
-    /// `most`. A merge of the newest run leaves every segment holding more than twice the bytes of
-    /// all newer ones together, so a store keeps at most log3(bytes / fold) + 1 segments whatever
-    /// the sizes of its folds, and rewrites each byte about as often. A run must only reach half:
-    /// one that had to reach the whole would never merge a fold slightly smaller than the one
-    /// before, and a store of shrinking folds would keep one segment per fold.
-    fn tier(work: u64, older: &[Arc<Segment>], most: u64) -> usize {
-        let mut total = work;
+    /// How many of the `older` segments, newest first, a run whose newest weight is `weight`
+    /// takes in: each joins while the run before it reaches half its weight and the run stays
+    /// within `most`. A run must only reach half: one that had to reach the whole would never
+    /// merge a fold slightly smaller than the one before, and a store of shrinking folds would
+    /// keep one segment per fold.
+    fn tier(weight: u64, older: &[Arc<Segment>], most: u64) -> usize {
+        let mut total = weight;
         older
             .iter()
             .take_while(|segment| {
-                let joins = total.saturating_mul(2) >= segment.work
-                    && total.saturating_add(segment.work) <= most;
+                let joins = total.saturating_mul(2) >= segment.weight()
+                    && total.saturating_add(segment.weight()) <= most;
                 if joins {
-                    total += segment.work;
+                    total += segment.weight();
                 }
                 joins
             })
             .count()
     }
 
-    /// The end of the newest run of `free` to merge, when it holds two segments at least.
+    /// The end of the newest run of `free` to merge, when it holds two segments at least: through
+    /// the oldest segment all newer ones together reach half the weight of. A merge of it leaves
+    /// every segment weighing more than twice all newer ones together, so a store keeps at most
+    /// log3(bytes / fold) + 1 segments whatever the sizes of its folds, and rewrites each byte
+    /// about as often. A segment's weight counts what its deletions hide, so the bytes newer
+    /// segments hide stay under half the oldest's, and a store at rest holds at most twice the
+    /// work of its live entries.
     fn planned(free: &[Arc<Segment>]) -> Option<usize> {
-        let (newest, older) = free.split_first()?;
-        let joined = Self::tier(newest.work, older, u64::MAX);
-        (joined > 0).then_some(joined + 1)
+        let mut newer: u64 = 0;
+        let mut end = None;
+        for (at, segment) in free.iter().enumerate() {
+            if at > 0 && newer.saturating_mul(2) >= segment.weight() {
+                end = Some(at + 1);
+            }
+            newer = newer.saturating_add(segment.weight());
+        }
+        end
     }
 
     /// Captures the log's end as the close target, makes every commit to it durable, and
@@ -1365,9 +1429,12 @@ impl Transaction {
     }
 
     pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        let mut out = None;
-        self.read_with(key, &mut |value| out = Some(value.to_vec()))?;
-        Ok(out)
+        self.engine.operations.fetch_add(1, Ordering::Relaxed);
+        match self.overlay.points.get(key) {
+            Some(value) => Ok(value.as_deref().map(<[u8]>::to_vec)),
+            None if self.overlay.ranges.covers(key) => Ok(None),
+            None => Engine::owned(&*self.version()?, key),
+        }
     }
 
     /// Hands the live value of `key` to `visit`, borrowed from the transaction, the memtable or

@@ -11,8 +11,9 @@
 //! a key in a block as it lies in the file, by a search of its restarts and a walk of one run,
 //! and the cache keeps blocks as they lie. Then the segment's table, laid out as a read uses it
 //! ([`crate::index`]): its block index, range deletions, Bloom filter over every key it holds,
-//! the work its entries stand for ([`Segment::work`]) and the segment's own id, which an open
-//! checks against the id it was asked for, so a file never stands for another segment; then a
+//! the work its entries stand for ([`Segment::work`]), the bytes its deletions hide in older
+//! segments ([`Segment::hidden`]) and the segment's own id, which an open checks against the id it
+//! was asked for, so a file never stands for another segment; then a
 //! footer `[table offset u64][table length u32][table checksum u32][magic u32]`.
 
 use std::cmp::Ordering;
@@ -44,7 +45,7 @@ const FOOTER: usize = 20;
 /// Blocks of one input a merge's hot check looks at for one block it writes: an output block
 /// holds about one input block's entries, and a few more cover the edges of its range.
 const HOT: usize = 8;
-const MAGIC: u32 = 0x4c53_4d38;
+const MAGIC: u32 = 0x4c53_4d39;
 /// Entries from one restart to the next: a read of a key walks at most this many.
 const RESTART: usize = 16;
 
@@ -56,6 +57,9 @@ pub(crate) struct Segment {
     /// The work its entries stand for: each key, value and nine bytes, as folds and merges count
     /// it, so which runs merge is a function of the entries.
     pub(crate) work: u64,
+    /// The bytes its deletions hide in the segments older than it when it was written: each
+    /// deletion's the entry it hides, and each range's the blocks it spans.
+    pub(crate) hidden: u64,
 }
 
 /// A segment being written, one entry at a time, so a merge can write it across many calls. Its
@@ -83,6 +87,7 @@ pub(crate) struct Builder {
     /// Keys pushed.
     count: usize,
     work: u64,
+    hidden: u64,
     /// Entry bytes the blocks in `out` hold, and those written since the file last synced:
     /// writes and syncs are paced by the entries.
     buffered: usize,
@@ -161,6 +166,7 @@ impl Builder {
             filter: Filter::sized(keys),
             count: 0,
             work: 0,
+            hidden: 0,
             buffered: 0,
             unsynced: 0,
             tail: None,
@@ -191,6 +197,11 @@ impl Builder {
         let block = Arc::new(Block::open(self.last_block.clone(), 0)?);
         cache.warm(self.id, number, &block);
         Ok(())
+    }
+
+    /// Counts `bytes` of older segments its deletions hide.
+    pub(crate) fn hide(&mut self, bytes: u64) {
+        self.hidden = self.hidden.saturating_add(bytes);
     }
 
     /// Appends an entry; entries come sorted and unique by key.
@@ -380,6 +391,7 @@ impl Builder {
                 }
                 Stage::Footer => {
                     tail.table.extend_from_slice(&self.work.to_le_bytes());
+                    tail.table.extend_from_slice(&self.hidden.to_le_bytes());
                     tail.table.extend_from_slice(&self.id.to_le_bytes());
                     self.write(tail)?;
                     let rest = &tail.table[tail.written..];
@@ -434,7 +446,7 @@ impl Builder {
 
     /// Bytes of the table, with `ranges` bytes of range deletions and `filter` of the filter.
     fn table(&self, ranges: usize, filter: usize) -> usize {
-        self.blocks.encoded() + self.last.len() + 4 + ranges + 4 + filter + 8
+        self.blocks.encoded() + self.last.len() + 4 + ranges + 4 + filter + 16
     }
 
     /// Makes the table at the size it will take, and encodes its head: the block count, the
@@ -481,6 +493,7 @@ impl Builder {
         Ok(Segment {
             id: self.id,
             work: table.work,
+            hidden: table.hidden,
             file: self.file,
             table,
             cache: Arc::clone(cache),
@@ -884,10 +897,93 @@ impl Segment {
         Ok(Self {
             id,
             work: table.work,
+            hidden: table.hidden,
             file,
             table,
             cache: Arc::clone(cache),
         })
+    }
+
+    /// What the tier rule weighs it at: its work and the bytes its deletions hide, so a run of
+    /// deletions merges with the segments holding what they deleted.
+    pub(crate) fn weight(&self) -> u64 {
+        self.work.saturating_add(self.hidden)
+    }
+
+    /// The bytes a range deletion of `[lower, upper)` hides here: the blocks wholly within it,
+    /// by the block index, and the entries within it of the two blocks at its edges, by reading
+    /// them, so a range costs a search and two blocks at most. `held` is as [`Self::weigh`]'s.
+    pub(crate) fn spanned(
+        &self,
+        lower: &[u8],
+        upper: &[u8],
+        held: &mut Option<(usize, Arc<Block>)>,
+    ) -> Result<u64, Error> {
+        let table = &self.table;
+        let (first, end) = (table.bound(lower, false), table.bound(upper, false));
+        let mut bytes = match end.checked_sub(1) {
+            Some(last) if last > first => table.at(last) - table.at(first),
+            _ => 0,
+        };
+        let starts = table.bound(lower, true) > first;
+        let edges = [
+            first.checked_sub(1).filter(|_| !starts),
+            end.checked_sub(1).filter(|last| *last >= first),
+        ];
+        for number in edges.into_iter().flatten() {
+            let block = self.passing(number, held)?;
+            let keyed = Keyed::new(block, Bound::Included(lower), Bound::Excluded(upper))?;
+            for at in 0..keyed.len() {
+                bytes += (keyed.key(at).len() + keyed.value(at).map_or(0, <[u8]>::len) + 9) as u64;
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// Block `number`, read past the cache and kept in `held` for the lookups after it.
+    fn passing(
+        &self,
+        number: usize,
+        held: &mut Option<(usize, Arc<Block>)>,
+    ) -> Result<Arc<Block>, Error> {
+        if let Some((_, block)) = held.as_ref().filter(|(at, _)| *at == number) {
+            return Ok(Arc::clone(block));
+        }
+        let block = self.block(&self.table, number, Admit::Pass)?;
+        *held = Some((number, Arc::clone(&block)));
+        Ok(block)
+    }
+
+    /// The work of what the segment holds for `key`, whose filter hash is `hash`: its key, value
+    /// and nine bytes, `None` when it holds nothing. A merge's lookups ascend, so each reuses
+    /// `held`, the block the last one read, while the key lies in it, and reads past the cache.
+    pub(crate) fn weigh(
+        &self,
+        key: &[u8],
+        hash: u64,
+        held: &mut Option<(usize, Arc<Block>)>,
+    ) -> Result<Option<u64>, Error> {
+        let table = &self.table;
+        let near = held
+            .as_ref()
+            .is_some_and(|(number, _)| table.covers(*number, key));
+        if !near {
+            if !table.may_hold(key, hash) {
+                return Ok(None);
+            }
+            let Some(number) = table.containing(key) else {
+                return Ok(None);
+            };
+            self.passing(number, held)?;
+        }
+        let Some((_, block)) = held else {
+            return Ok(None);
+        };
+        let mut work = None;
+        block.find(key, &mut |value| {
+            work = Some((key.len() + value.map_or(0, <[u8]>::len) + 9) as u64);
+        })?;
+        Ok(work)
     }
 
     /// Whether reads keep hitting a cached block of this segment holding keys from `first` to

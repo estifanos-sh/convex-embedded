@@ -301,7 +301,14 @@ memtable: it takes in the newest segments the tier rule would merge it with, whi
 within what the store writes of each of its bytes anyway (once by the fold and once a level), so no
 segment is written only to be merged at once and the commits filling the next log owe no more a
 byte than the store's depth; a deeper run follows as a merge, which the logs an open replays do not
-wait on. The engine sizes the file bound to the store's depth, four
+wait on. The tier rule weighs a segment by its entries' work and the bytes its deletions hide in the
+segments older than it, found as its fold or merge writes it (a deletion, the entry the newest older
+segment holding its key holds; a range deletion, the older blocks whose first key it covers, by
+their block indexes), and a merge takes the newest run through the oldest segment that all newer
+ones together reach half the weight of. So at rest every segment weighs more than twice all newer
+ones together, the bytes they hide are under half the oldest's, and the segments hold at most twice
+the work of the live entries (each key, value and nine bytes), however many were deleted; deletions
+still in the logs are folded at the backlog like any commit. The engine sizes the file bound to the store's depth, four
 segments and merge outputs per level, within what its files hold: every host's store is a pool of 48 files
 (in the browser, OPFS sync access handles), reused rather than created and unlinked by each fold
 and merge, two of them the file arenas (`Options::reserved`), which leaves the engine enough for a

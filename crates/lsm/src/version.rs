@@ -32,6 +32,15 @@ impl Default for Mem {
     }
 }
 
+/// Where a lookup found a key's live value.
+pub(crate) enum Hit {
+    /// In a memtable, copied into the caller's buffer.
+    Copied,
+    /// In a segment, handed to the caller's visitor.
+    Visited,
+    Missing,
+}
+
 /// What a memtable says of one key at a stamp.
 enum Found {
     /// Its value, appended to the caller's buffer.
@@ -219,13 +228,29 @@ impl Version {
         visit: &mut dyn FnMut(&[u8]),
     ) -> Result<bool, Error> {
         let mut value = Vec::new();
+        Ok(match self.lookup(key, admit, &mut value, visit)? {
+            Hit::Copied => {
+                visit(&value);
+                true
+            }
+            Hit::Visited => true,
+            Hit::Missing => false,
+        })
+    }
+
+    /// Finds the live value of `key`: a memtable's is copied into `value`, the one copy a
+    /// memtable's words allow, and a segment's handed to `visit` borrowed from its block.
+    pub(crate) fn lookup(
+        &self,
+        key: &[u8],
+        admit: Admit,
+        value: &mut Vec<u8>,
+        visit: &mut dyn FnMut(&[u8]),
+    ) -> Result<Hit, Error> {
         for mem in self.mems() {
-            match mem.find(key, self.stamp, &mut value) {
-                Found::Value => {
-                    visit(&value);
-                    return Ok(true);
-                }
-                Found::Deleted => return Ok(false),
+            match mem.find(key, self.stamp, value) {
+                Found::Value => return Ok(Hit::Copied),
+                Found::Deleted => return Ok(Hit::Missing),
                 Found::Silent => {}
             }
         }
@@ -239,13 +264,13 @@ impl Version {
                 }
             })?;
             if held {
-                return Ok(live);
+                return Ok(if live { Hit::Visited } else { Hit::Missing });
             }
             if segment.ranges().covers(key) {
-                return Ok(false);
+                return Ok(Hit::Missing);
             }
         }
-        Ok(false)
+        Ok(Hit::Missing)
     }
 
     /// Hands the live value of each of `keys` to `visit` with its position among them. Keys in
