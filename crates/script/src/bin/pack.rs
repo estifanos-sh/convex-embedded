@@ -7,8 +7,9 @@
 //! `.js` module under `dir`, named by its path relative to `dir` and entered at `entry`, into the
 //! installed pack in the directory `out`: the `app` section (the application's modules and, as its
 //! item `schema`, the encoded store schema the file `store` holds), the `shim` section (every
-//! module under `shim/`) and the `icu` section (the data file `icu`, linked rather than copied), each `<digest>.sec`, and the
-//! `manifest` naming them with the module graph and schema hashes `graph` and `schema`.
+//! module under `shim/`) and the `icu` section (the data file `icu`, linked rather than copied),
+//! each `<digest>.sec`, and the `manifest` naming them with the module graph and schema hashes
+//! `graph` and `schema`.
 //!
 //! A section already placed whose bytes hash to its digest is kept and the manifest is written
 //! last, through one rename, so a reader of `out` sees the old pack or the new one whole; the
