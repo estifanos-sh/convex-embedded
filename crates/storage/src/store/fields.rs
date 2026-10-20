@@ -693,7 +693,7 @@ impl Txn<'_> {
                 floors,
                 kept: None,
             };
-            keys.field_record_write(&identity, &unsent)?;
+            keys.field_record_author(&identity, &unsent)?;
             Ok((unsent.record, unsent.places))
         })
     }
@@ -768,6 +768,61 @@ impl Txn<'_> {
                 .field_record_read(&identity, first)?
                 .is_some_and(|unsent| unsent.answered))
         })
+    }
+
+    /// The lowest floor each field of `names` is held at by an unresolved record or a queued
+    /// mutation's read, in their order.
+    pub(crate) fn fields_floors(&self, names: &[String]) -> Result<Vec<Option<u64>>, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| {
+            names
+                .iter()
+                .map(|name| keys.field_floor(&identity, name.as_bytes()))
+                .collect()
+        })
+    }
+
+    /// Whether a record of `counters` is held and its push has not answered it.
+    pub(crate) fn fields_unanswered(&self, counters: &[u64]) -> Result<bool, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| {
+            for &counter in counters {
+                if keys.field_unanswered(&identity, counter)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    }
+
+    /// Whether a record through counter `through` is held and its push has not answered it.
+    pub(crate) fn fields_behind(&self, through: u64) -> Result<bool, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| keys.field_unanswered_through(&identity, through))
+    }
+
+    /// Keeps the floors queued mutation `mutation`'s reads fold (its envelope's `bases`): its run
+    /// read every field it names at the seq its commit found it at, and the deployment's `B` there
+    /// folds the records the field held pending then, each from its own floor, whether or not they
+    /// have resolved on the device since. The field's pin holds at the lowest of those until the
+    /// mutation is answered.
+    pub(crate) fn fields_bases_hold(
+        &self,
+        mutation: &str,
+        bases: &[crate::types::push::Base],
+    ) -> Result<(), StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| keys.field_bases_write(&identity, mutation, bases))
+    }
+
+    /// Queued mutation `mutation` was answered: the floors its reads folded hold nothing.
+    pub(crate) fn fields_bases_release(
+        &self,
+        mutation: &str,
+        bases: &[crate::types::push::Base],
+    ) -> Result<(), StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| keys.field_bases_delete(&identity, mutation, bases))
     }
 
     /// The records the replica's push answered, which await their entries, then the next `limit`
@@ -1110,7 +1165,7 @@ impl Txn<'_> {
         };
         unsent.left = unsent.left.saturating_sub(1);
         if unsent.left == 0 && unsent.answered {
-            keys.field_record_delete(identity, counter)
+            keys.field_record_delete(identity, &unsent)
         } else {
             keys.field_record_write(identity, &unsent)
         }
@@ -1141,8 +1196,9 @@ impl Txn<'_> {
                         unsent.kept = kept.cloned();
                     }
                     if unsent.left == 0 {
-                        keys.field_record_delete(&identity, counter)?;
+                        keys.field_record_delete(&identity, &unsent)?;
                     } else {
+                        keys.field_record_answered(&identity, counter)?;
                         keys.field_record_write(&identity, &unsent)?;
                     }
                     Ok(())
@@ -1186,7 +1242,7 @@ impl Txn<'_> {
                         }
                     }
                     staged.apply(keys);
-                    keys.field_record_delete(&identity, counter)?;
+                    keys.field_record_delete(&identity, &unsent)?;
                     Ok(())
                 }
             }

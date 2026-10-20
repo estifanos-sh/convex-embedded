@@ -298,6 +298,7 @@ impl Txn<'_> {
         {
             self.driver.outbox_stage(self.carried(&record)?)?;
         }
+        self.fields_bases_hold(mutation_id, &record.bases)?;
         let encoded = push_encode(&record);
         self.watermark_write(
             &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"),
@@ -693,6 +694,9 @@ impl Txn<'_> {
     pub(super) fn remote_push_complete(&self, op_id: &str) -> Result<(), StorageError> {
         self.driver
             .outbox_stage(crate::outbox::Frame::Settled(vec![op_id.to_owned()]))?;
+        if let Some(push) = self.queued_push(op_id)? {
+            self.fields_bases_release(op_id, &push.bases)?;
+        }
         let push_watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}");
         self.watermark_delete(&push_watermark)?;
         self.origin_delete(OriginKind::PushEnvelope, op_id.as_bytes())

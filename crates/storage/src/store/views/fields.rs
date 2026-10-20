@@ -133,6 +133,24 @@ impl Fields<'_> {
         self.store.lock().fields_answered()
     }
 
+    /// The lowest floor each field of `names` is held at, in their order: of the device's
+    /// unresolved records there and of the reads its queued mutations fold. None for a field
+    /// neither holds.
+    pub fn floors(&self, names: &[String]) -> Result<Vec<Option<u64>>, StorageError> {
+        self.store.lock().fields_floors(names)
+    }
+
+    /// Whether any record of `counters` is one the replica holds and its push has not answered.
+    pub fn unanswered(&self, counters: &[u64]) -> Result<bool, StorageError> {
+        self.store.lock().fields_unanswered(counters)
+    }
+
+    /// Whether a record through counter `through` is one the replica holds and its push has not
+    /// answered.
+    pub fn behind(&self, through: u64) -> Result<bool, StorageError> {
+        self.store.lock().fields_behind(through)
+    }
+
     /// The records the replica's push answered, then the next `limit` of [`Self::records`], each
     /// not in flight as it goes now, at the seq it was authored on. None is marked sent:
     /// [`Self::send`] marks what the replica sends.

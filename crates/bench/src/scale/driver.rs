@@ -12,6 +12,9 @@
 //!   one, whatever the fields waiting hold (Principle 3: a wait ends on its event).
 //! - `drain-fields`: the turn that settles one push while `n` other fields are held for records no
 //!   push carries: it releases the fields the push resolved, whatever else is held.
+//! - `pins`: the turn that connects and pins one field while `n` records of another, which no
+//!   page follows, are pending: its floor is read from the field's own floors, whatever else the
+//!   replica holds unresolved.
 //! - `scope`: a scope of `n` entries opening: the operations outstanding once its first page is
 //!   asked for are one round trip, whatever the scope holds.
 use std::path::Path;
@@ -286,6 +289,67 @@ fn feeds(dir: &Path, n: usize) -> Result<u64, String> {
     Ok(usage.blocks)
 }
 
+/// The allocations of the turn that connects and carries one field's pin while `n` records of
+/// another field are pending.
+fn pins(dir: &Path, n: usize) -> Result<u64, String> {
+    let (store, mut entropy) = store(dir, &format!("pins-{n}"))?;
+    (|| {
+        store.migration().prepare(&schema())?;
+        let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
+        store.fields().bind(writer)?;
+        let other = field_at(0);
+        store.fields().create(&other)?;
+        for at in 0..n {
+            let next = store.fields().replica()?.next;
+            store.fields().author(
+                next,
+                &format!("m{at}"),
+                &[(other, Value::String(format!("x{at}")))],
+            )?;
+        }
+        let followed = field_at(1);
+        store.fields().create(&followed)?;
+        let next = store.fields().replica()?.next;
+        store.fields().author(
+            next,
+            "followed",
+            &[(followed, Value::String("x".to_owned()))],
+        )?;
+        store.fields().hold(&followed, 5, Some([1; 16]))?;
+        Ok::<_, storage::StorageError>(())
+    })()
+    .map_err(|error| error.to_string())?;
+    let mut driver = open(
+        store,
+        value::Entropy::new(entropy.read()),
+        Operations::default(),
+    )?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Call {
+            call: 1,
+            command: Command::Identity,
+        },
+    );
+    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
+    let (usage, ()) = HEAP.measure(|| {
+        driver.input(
+            value::Time::ZERO,
+            Input::Connected {
+                socket,
+                result: Ok(()),
+            },
+        );
+    });
+    let pinned = requested(&driver.effects()).map_or(0, |(_, pins)| pins);
+    if pinned != 1 {
+        return Err(format!(
+            "the connecting turn carried {pinned} pins, not one"
+        ));
+    }
+    Ok(usage.blocks)
+}
+
 /// The id of the mutation the driver last put on the wire and the pins it carries.
 fn requested(effects: &[Effect]) -> Option<(u64, usize)> {
     effects.iter().rev().find_map(|effect| {
@@ -423,6 +487,43 @@ fn report(
     holds
 }
 
+/// The gates of followed fields: a frame, a settled push and a pin rise, each beside what the
+/// replica holds otherwise.
+fn followed(dir: &Path, n: usize) -> Result<bool, String> {
+    let mut held = true;
+    let (small, large) = (feeds(dir, n)?, feeds(dir, 10 * n)?);
+    held &= report(
+        "feeds: a frame",
+        "allocations",
+        n,
+        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
+        "<= 2x",
+        large <= 2 * small.max(1),
+    );
+    let (small, large) = (settled(dir, n)?, settled(dir, 10 * n)?);
+    held &= report(
+        "drain-fields: a settled push",
+        "allocations",
+        n,
+        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
+        "<= 2x",
+        large <= 2 * small.max(1),
+    );
+    let (small, large) = (pins(dir, 10 * n)?, pins(dir, 100 * n)?);
+    held &= report(
+        "pins: a rise",
+        "allocations",
+        10 * n,
+        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
+        "<= 2x",
+        large <= 2 * small.max(1),
+    );
+    Ok(held)
+}
+
 fn held(dir: &Path) -> Result<bool, String> {
     let n = 100;
     let (ops, live, blocks, stale) = sessions(dir, n)?;
@@ -474,26 +575,7 @@ fn held(dir: &Path) -> Result<bool, String> {
         "equal",
         small == large,
     );
-    let (small, large) = (feeds(dir, n)?, feeds(dir, 10 * n)?);
-    held &= report(
-        "feeds: a frame",
-        "allocations",
-        n,
-        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
-        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
-        "<= 2x",
-        large <= 2 * small.max(1),
-    );
-    let (small, large) = (settled(dir, n)?, settled(dir, 10 * n)?);
-    held &= report(
-        "drain-fields: a settled push",
-        "allocations",
-        n,
-        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
-        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
-        "<= 2x",
-        large <= 2 * small.max(1),
-    );
+    held &= followed(dir, n)?;
     let (ops, live, stale) = owners(dir, n)?;
     let (ops_m, live_m, stale_m) = owners(dir, 10 * n)?;
     held &= report(

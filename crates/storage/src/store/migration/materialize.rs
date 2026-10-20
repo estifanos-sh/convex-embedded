@@ -381,6 +381,7 @@ impl Txn<'_> {
                 local_inserts.contains(document_id.as_str()),
             )?;
         }
+        self.fields_bases_hold(&push.mutation_id, &push.bases)?;
         self.watermark_write_for_identity(
             &record.identity_key,
             &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{}", push.mutation_id),

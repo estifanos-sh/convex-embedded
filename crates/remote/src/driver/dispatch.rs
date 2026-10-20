@@ -436,14 +436,10 @@ impl PushLane {
             return Ok(Reclaim::Behind);
         };
         let reclaim = session.store.write(move |store| {
-            let records = store.fields().records()?;
-            if records
-                .iter()
-                .any(|authored| !authored.answered && authored.record.counter <= through)
-            {
+            if store.fields().behind(through)? {
                 return Ok(Reclaim::Behind);
             }
-            if records.iter().any(|authored| authored.answered) {
+            if store.fields().answered()? {
                 return Ok(Reclaim::Held);
             }
             store.replica().rotate()?;
@@ -533,16 +529,13 @@ impl PushLane {
         if rising.is_empty() {
             return Ok(pins);
         }
-        let lowest = Self::floors(session)?;
-        for (field, held, seq, capability) in rising {
+        let names: Vec<String> = rising.iter().map(|(field, ..)| field.clone()).collect();
+        let lowest = session
+            .store
+            .read(move |store| Ok(store.fields().floors(&names)?))?;
+        for ((field, held, seq, capability), floor) in rising.into_iter().zip(lowest) {
             let ceiling = feeds.ceiling(session, &field)?;
-            let want = lowest
-                .get(&field)
-                .copied()
-                .into_iter()
-                .chain(ceiling)
-                .min()
-                .unwrap_or(seq);
+            let want = floor.into_iter().chain(ceiling).min().unwrap_or(seq);
             match held {
                 Some(held) if want <= held => {
                     self.blocked.insert(field);
@@ -555,35 +548,6 @@ impl PushLane {
             }
         }
         Ok(pins)
-    }
-
-    /// The lowest floor of each field among the device's unresolved records, and among the
-    /// floors its queued mutations' reads fold.
-    fn floors(session: &Session) -> RemoteResult<BTreeMap<String, u64>> {
-        let mut lowest = BTreeMap::<String, u64>::new();
-        for authored in session.store.read(|store| Ok(store.fields().records()?))? {
-            for (write, floor) in authored.record.fields.iter().zip(authored.floors) {
-                let base = lowest
-                    .entry(String::from_utf8_lossy(&write.field).into_owned())
-                    .or_insert(floor);
-                *base = (*base).min(floor);
-            }
-        }
-        // A queued mutation's run read every field it names at the seq its commit found it at,
-        // and the deployment's `B` there folds the records the field held pending then, each from
-        // its own floor, whether or not they have resolved on the device since: the field's pin
-        // holds at the lowest of those until the mutation is answered.
-        for queued in session
-            .store
-            .read(|store| Ok(store.remote().envelope().list(usize::MAX)?))?
-        {
-            for base in queued.push.bases {
-                let seq = u64::try_from(base.floor).unwrap_or(0);
-                let held = lowest.entry(base.r#ref).or_insert(seq);
-                *held = (*held).min(seq);
-            }
-        }
-        Ok(lowest)
     }
 
     /// Whether the socket is up for a call. One that is down leaves the mutations queued and

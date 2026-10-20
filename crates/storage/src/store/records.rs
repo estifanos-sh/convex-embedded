@@ -879,6 +879,15 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::FieldPending
         | Table::FieldPins
         | Table::FieldSteps => crate::fields::Samples::write(keys, table)?,
+        Table::FieldBases => keys.field_bases_write(
+            IDENTITY,
+            "mutation",
+            &[crate::types::push::Base {
+                r#ref: "body".to_owned(),
+                seq: 2,
+                floor: 1,
+            }],
+        )?,
         Table::FileHoldersByFile
         | Table::DocumentCounts
         | Table::ResultDigests
@@ -892,6 +901,8 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::SchedulesByCreated
         | Table::SchedulesByExpiry
         | Table::RemoteEnvelopes
+        | Table::FieldFloors
+        | Table::FieldUnanswered
         | Table::SchedulesByState
         | Table::SchedulesLocalByState => {}
     }

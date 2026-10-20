@@ -12,7 +12,11 @@
 //!
 //! and per identity, the replica's records not yet resolved, `[FieldRecords][counter]`, the
 //! replica itself, `[FieldReplica]`, and each field's pin as the deployment took it,
-//! `[FieldPins][field name]`.
+//! `[FieldPins][field name]`. Three key-only indexes answer what a pin may rise to without
+//! reading the records or the queue: `[FieldFloors][field name][floor][counter]`, each floor an
+//! unresolved record holds a field at; `[FieldBases][field name][floor][mutation]`, each floor a
+//! queued mutation's read folds; and `[FieldUnanswered][counter]`, each record its push has not
+//! answered.
 
 use super::documents::{id_field, read_id};
 use super::key::Key;
@@ -21,6 +25,7 @@ use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
 use crate::fields::{Meta, Pinned, Prefix, Stored, Unsent};
+use crate::types::push::Base;
 
 /// Where a field's records sit: its identity, table, row and field.
 #[derive(Clone, Copy)]
@@ -41,6 +46,22 @@ fn corrupt(what: &'static str, refusal: &value::Refusal) -> StorageError {
         expected: what,
         index: 0,
         got: refusal.to_string(),
+    }
+}
+
+fn be(bytes: &[u8]) -> Result<u64, StorageError> {
+    <[u8; 8]>::try_from(bytes)
+        .map(u64::from_be_bytes)
+        .map_err(|_| short())
+}
+
+#[cold]
+#[inline(never)]
+fn short() -> StorageError {
+    StorageError::Decode {
+        expected: "a field index's counter",
+        index: 0,
+        got: "fewer than eight bytes".to_owned(),
     }
 }
 
@@ -160,14 +181,50 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Deletes record `counter`. The oldest one going moves the replica's `low` past it to the
-    /// next it holds, so no listing walks over the records already gone.
-    pub(crate) fn field_record_delete(
+    /// Keeps record `unsent` as it is authored, unanswered, with each floor it holds its fields
+    /// at. A record's fields and floors never change after.
+    pub(crate) fn field_record_author(
+        &mut self,
+        identity: &str,
+        unsent: &Unsent,
+    ) -> Result<(), StorageError> {
+        self.field_record_write(identity, unsent)?;
+        let counter = unsent.record.counter;
+        for (write, floor) in unsent.record.fields.iter().zip(&unsent.floors) {
+            let key = self.field_floor_key(identity, &write.field, *floor, counter)?;
+            self.write(key, Vec::new());
+        }
+        let key = self.field_unanswered_key(identity, counter)?;
+        self.write(key, Vec::new());
+        Ok(())
+    }
+
+    /// Record `counter`'s push answered it.
+    pub(crate) fn field_record_answered(
         &mut self,
         identity: &str,
         counter: u64,
     ) -> Result<(), StorageError> {
+        let key = self.field_unanswered_key(identity, counter)?;
+        self.delete(key);
+        Ok(())
+    }
+
+    /// Deletes record `unsent`, with its floors. The oldest one going moves the replica's `low`
+    /// past it to the next it holds, so no listing walks over the records already gone.
+    pub(crate) fn field_record_delete(
+        &mut self,
+        identity: &str,
+        unsent: &Unsent,
+    ) -> Result<(), StorageError> {
+        let counter = unsent.record.counter;
         let key = self.field_record_key(identity, counter)?;
+        self.delete(key);
+        for (write, floor) in unsent.record.fields.iter().zip(&unsent.floors) {
+            let key = self.field_floor_key(identity, &write.field, *floor, counter)?;
+            self.delete(key);
+        }
+        let key = self.field_unanswered_key(identity, counter)?;
         self.delete(key);
         let mut replica = self.field_replica_read(identity)?;
         if replica.low == counter {
@@ -175,6 +232,117 @@ impl Keys<'_> {
             self.field_replica_write(identity, &replica)?;
         }
         Ok(())
+    }
+
+    fn field_floor_key(
+        &self,
+        identity: &str,
+        name: &[u8],
+        floor: u64,
+        counter: u64,
+    ) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .scoped(Table::FieldFloors, identity)?
+            .bytes(name)
+            .fixed(&floor.to_be_bytes())
+            .fixed(&counter.to_be_bytes())
+            .into_bytes())
+    }
+
+    fn field_unanswered_key(&self, identity: &str, counter: u64) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .scoped(Table::FieldUnanswered, identity)?
+            .fixed(&counter.to_be_bytes())
+            .into_bytes())
+    }
+
+    fn field_base_key(
+        &self,
+        identity: &str,
+        base: &Base,
+        mutation: &str,
+    ) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .scoped(Table::FieldBases, identity)?
+            .bytes(base.r#ref.as_bytes())
+            .fixed(&u64::try_from(base.floor).unwrap_or(0).to_be_bytes())
+            .text(mutation)
+            .into_bytes())
+    }
+
+    /// Keeps the floors queued mutation `mutation`'s reads fold, until it is answered.
+    pub(crate) fn field_bases_write(
+        &mut self,
+        identity: &str,
+        mutation: &str,
+        bases: &[Base],
+    ) -> Result<(), StorageError> {
+        for base in bases {
+            let key = self.field_base_key(identity, base, mutation)?;
+            self.write(key, Vec::new());
+        }
+        Ok(())
+    }
+
+    /// Queued mutation `mutation` was answered: its reads hold no field any longer.
+    pub(crate) fn field_bases_delete(
+        &mut self,
+        identity: &str,
+        mutation: &str,
+        bases: &[Base],
+    ) -> Result<(), StorageError> {
+        for base in bases {
+            let key = self.field_base_key(identity, base, mutation)?;
+            self.delete(key);
+        }
+        Ok(())
+    }
+
+    /// The lowest floor the field named `name` is held at, by an unresolved record or a queued
+    /// mutation's read: the first key of each index under the name.
+    pub(crate) fn field_floor(
+        &self,
+        identity: &str,
+        name: &[u8],
+    ) -> Result<Option<u64>, StorageError> {
+        let mut lowest: Option<u64> = None;
+        for table in [Table::FieldFloors, Table::FieldBases] {
+            let prefix = self.scoped(table, identity)?.bytes(name);
+            self.range(&prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
+                let floor = be(fields.fixed(8)?)?;
+                lowest = Some(lowest.map_or(floor, |held| held.min(floor)));
+                Ok(false)
+            })?;
+        }
+        Ok(lowest)
+    }
+
+    /// Whether record `counter` is held and its push has not answered it.
+    pub(crate) fn field_unanswered(
+        &self,
+        identity: &str,
+        counter: u64,
+    ) -> Result<bool, StorageError> {
+        let mut found = false;
+        self.read_with(&self.field_unanswered_key(identity, counter)?, &mut |_| {
+            found = true;
+        })?;
+        Ok(found)
+    }
+
+    /// Whether a record through counter `through` is held and its push has not answered it.
+    pub(crate) fn field_unanswered_through(
+        &self,
+        identity: &str,
+        through: u64,
+    ) -> Result<bool, StorageError> {
+        let prefix = self.scoped(Table::FieldUnanswered, identity)?;
+        let mut first = None;
+        self.range(&prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
+            first = Some(be(fields.fixed(8)?)?);
+            Ok(false)
+        })?;
+        Ok(first.is_some_and(|first| first <= through))
     }
 
     /// The counter of the oldest record the replica holds unresolved.

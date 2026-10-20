@@ -79,6 +79,9 @@ pub(crate) enum Table {
     Fronts = 85,
     DocumentCounts = 86,
     SchedulesByExpiry = 87,
+    FieldFloors = 88,
+    FieldUnanswered = 89,
+    FieldBases = 90,
 }
 
 impl Table {
@@ -92,7 +95,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 48] = [
+    pub(crate) const GENERATION: [Self; 51] = [
         Self::Meta,
         Self::MutationsByOwner,
         Self::Mutations,
@@ -141,6 +144,9 @@ impl Table {
         Self::FieldSteps,
         Self::Fronts,
         Self::DocumentCounts,
+        Self::FieldFloors,
+        Self::FieldUnanswered,
+        Self::FieldBases,
     ];
 
     /// What a candidate copies from its source generation entry for entry (its keys name every
@@ -148,8 +154,9 @@ impl Table {
     /// generation in front changes): the field store, the id mappings, scheduled jobs, uploads,
     /// stored files, page memberships, retained results and synced rows' heads; and of `Counts`
     /// and `Meta`, only the upload count and the identity state. Nothing else of a generation
-    /// outlives a schema change.
-    pub(crate) const CARRIED: [Self; 30] = [
+    /// outlives a schema change: the queue's floors (`FieldBases`) are written again with each
+    /// push the candidate keeps queued.
+    pub(crate) const CARRIED: [Self; 32] = [
         Self::FieldMeta,
         Self::FieldOrder,
         Self::FieldView,
@@ -159,6 +166,8 @@ impl Table {
         Self::FieldPending,
         Self::FieldPins,
         Self::FieldSteps,
+        Self::FieldFloors,
+        Self::FieldUnanswered,
         Self::IdMappings,
         Self::IdMappingsByConvex,
         Self::IdMappingsDeletedByConvex,

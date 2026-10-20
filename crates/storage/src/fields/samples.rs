@@ -355,7 +355,7 @@ impl Samples {
     fn record(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         for (counter, status) in [(0, Status::Held), (1, Status::Sent), (2, Status::Again)] {
             let sent = status != Status::Held;
-            keys.field_record_write(
+            keys.field_record_author(
                 IDENTITY,
                 &Unsent {
                     record: Record {
@@ -407,6 +407,9 @@ impl Samples {
                     }),
                 },
             )?;
+            if sent {
+                keys.field_record_answered(IDENTITY, counter)?;
+            }
         }
         Ok(())
     }

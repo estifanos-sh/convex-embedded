@@ -872,13 +872,7 @@ impl Feeds {
         session.store.read(move |store| {
             let fields = store.fields();
             let pending = fields.pending(&place.field())?;
-            if pending.is_empty() {
-                return Ok(false);
-            }
-            Ok(fields
-                .records()?
-                .iter()
-                .any(|authored| !authored.answered && pending.contains(&authored.record.counter)))
+            Ok(fields.unanswered(&pending)?)
         })
     }
 
