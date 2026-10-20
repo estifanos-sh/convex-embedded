@@ -300,6 +300,18 @@ impl Core {
         if let Err(error) = self.schedule.expire(now, &self.store, &self.calls) {
             self.failure.get_or_insert_with(|| error.into());
         }
+        self.jobs_written();
+    }
+
+    /// Tells the watches the scheduler wrote jobs: the same table change a commit of a job makes.
+    fn jobs_written(&mut self) {
+        if self.schedule.take_written() {
+            let change = binding::WatchChange {
+                tables: vec!["_scheduled_jobs".to_owned()],
+                rows: Vec::new(),
+            };
+            self.watches.commit(&change, &mut self.outbox);
+        }
     }
 
     /// Leases the next scheduled job due and runs it.
@@ -314,6 +326,7 @@ impl Core {
                 return;
             }
         };
+        self.jobs_written();
         let Some((job, partition)) = leased else {
             return;
         };
@@ -353,6 +366,7 @@ impl Core {
         {
             self.failure.get_or_insert_with(|| error.into());
         }
+        self.jobs_written();
     }
 }
 

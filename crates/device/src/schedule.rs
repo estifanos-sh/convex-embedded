@@ -41,6 +41,8 @@ pub(crate) struct Schedule {
     leased: Option<Leased>,
     /// The partition `next` was read in.
     seen: Option<String>,
+    /// Whether the scheduler wrote a job since the watches were told.
+    written: bool,
 }
 
 impl Default for Schedule {
@@ -51,6 +53,7 @@ impl Default for Schedule {
             expiry: Next::Stale,
             leased: None,
             seen: None,
+            written: false,
         }
     }
 }
@@ -68,6 +71,12 @@ impl Schedule {
     pub(crate) fn stale(&mut self) {
         self.next = Next::Stale;
         self.expiry = Next::Stale;
+    }
+
+    /// Whether jobs were written by the scheduler since the last call: the `_scheduled_functions`
+    /// rows its leases, settles and expiry change.
+    pub(crate) fn take_written(&mut self) -> bool {
+        std::mem::take(&mut self.written)
     }
 
     /// The store lost its data: what was read of its schedule is gone.
@@ -98,6 +107,7 @@ impl Schedule {
             return Ok(());
         }
         stored(store, &mut |store| store.schedule().expire(now.now_ms()))?;
+        self.written = true;
         self.expiry = Next::Stale;
         Ok(())
     }
@@ -121,6 +131,7 @@ impl Schedule {
             return Ok(None);
         }
         self.stale();
+        self.written = true;
         let leased = stored(store, &mut |store| {
             store.schedule().lease().write(now.now_ms(), local)
         })?;
@@ -150,6 +161,7 @@ impl Schedule {
         if calls.serves(&Stand::Partition {
             key: leased.partition,
         }) {
+            self.written |= !matches!(outcome, Outcome::Committed);
             settle(store, now, job, outcome)?;
         }
         Ok(())
