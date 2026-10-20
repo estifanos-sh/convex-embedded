@@ -151,11 +151,13 @@ the natives resolved values.
 
 The browser's worker places the pack into OPFS under the files' digest names (`opfs.ts`): the
 bundler serves each section and the manifest from a URL of its own, never inside the worker's code,
-and the worker streams each file it does not hold whole into OPFS, sections first and the manifest
-last, never holding a file in memory. A file just streamed is verified once, by the core
-(`pack::verify`, the module's `pack_verify`, over the placed bytes), and removed with the
-`Malformed` refusal when it hashes to another digest; a file held whole under its name is trusted.
-Each store keeps the list of the files its pack names beside its files (`<path>.pack`), written
-before anything is placed; a placed file no store's list names is removed after an install, under
-the one Web Lock that serializes installs, so an application's build that changes a section never
-leaves the old one behind and a section shared by two applications stays while either names it.
+and the worker streams each file it does not hold whole into `<name>.part`, never holding a file in
+memory, sections first and the manifest last. The core verifies the streamed file once
+(`pack::verify`, the module's `pack_verify`, over the placed bytes) and only then is it renamed to
+its digest name, so a file under a digest name is whole and verified, and a file that hashes to
+another digest is removed with the `Malformed` refusal. Each store keeps the list of the files its
+pack names beside its files (`<path>.pack`), written before anything is placed; a placed file or
+`.part` no store's list names is removed at the end of an install, under the one Web Lock that
+serializes installs, so an application's build that changes a section never leaves the old one
+behind and a section shared by two applications stays while either names it. A file a worker still
+holds open cannot be removed and stays until the next install prunes it.

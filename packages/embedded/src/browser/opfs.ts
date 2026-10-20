@@ -14,6 +14,7 @@ interface SyncAccessHandle {
 interface FileHandle {
   getFile(): Promise<{ size: number; text(): Promise<string> }>;
   createSyncAccessHandle(options?: { mode: "readwrite" | "read-only" }): Promise<SyncAccessHandle>;
+  move?(name: string): Promise<void>;
 }
 
 export interface DirectoryHandle {
@@ -51,7 +52,9 @@ const STORE_SUFFIXES = [
   ...Array.from({ length: 47 }, (_, at) => `-${at + 1}`),
 ] as const;
 
-const PLACED_FILE = /\.(?:sec|manifest)$/;
+/** A pack file streams into `<digest-name>.part`, which is renamed to its digest name once verified. */
+const PART_SUFFIX = ".part";
+const PLACED_FILE = /\.(?:sec|manifest)(?:\.part)?$/;
 /** Held while a pack's files are listed, placed and pruned, so no worker prunes what another is placing. */
 const PLACING = "convex-embedded:pack";
 
@@ -183,41 +186,62 @@ export class Opfs {
 
   /**
    * Holds a read-only handle on the placed file under its digest name, which the core opens it
-   * by. A file of another size is a placement that did not finish, and is streamed again; a file
-   * just streamed is verified, and removed when it is not what its name says.
+   * by. A file under that name is whole and verified: it only ever gets that name by the rename
+   * that follows its verification.
    */
   private async place(
+    root: DirectoryHandle,
+    placement: Placement,
+    verify: (file: string) => void,
+  ): Promise<void> {
+    const { file, size } = placement;
+    if (this.byPath.has(file)) return;
+    if (!(await held(root, file, size))) await this.stream(root, placement, verify);
+    const handle = await root.getFileHandle(file, { create: false });
+    this.hold(file, await handle.createSyncAccessHandle({ mode: "read-only" }));
+  }
+
+  /**
+   * Streams the file into a temporary name, has the core verify it there (its name's stem is the
+   * digest either way), and only then renames it to its digest name; a file that is not what its
+   * name says is removed, and a crash leaves only a temporary file, which the next prune removes.
+   */
+  private async stream(
     root: DirectoryHandle,
     { file, size, source }: Placement,
     verify: (file: string) => void,
   ): Promise<void> {
-    if (this.byPath.has(file)) return;
-    const handle = await fileHandle(root, file);
-    const placed = (await handle.getFile()).size === size;
-    if (!placed) {
-      const writer = await exclusive(handle);
-      try {
-        writer.truncate(0);
-        if ((await download(writer, source)) !== size) {
-          throw new EmbeddedError(
-            "EMBEDDED_STORAGE",
-            `The device pack's file ${file} was not whole.`,
-          );
-        }
-        writer.flush();
-      } finally {
-        closeQuietly(writer);
-      }
+    const part = `${file}${PART_SUFFIX}`;
+    const handle = await fileHandle(root, part);
+    if (typeof handle.move !== "function") {
+      throw new StorageUnavailableError(
+        "sync-access-missing",
+        "ConvexEmbeddedClient browser storage requires OPFS FileSystemFileHandle.move support.",
+      );
     }
-    this.hold(file, await handle.createSyncAccessHandle({ mode: "read-only" }));
-    if (placed) return;
+    const writer = await exclusive(handle);
     try {
-      verify(file);
+      writer.truncate(0);
+      if ((await download(writer, source)) !== size) {
+        throw new EmbeddedError(
+          "EMBEDDED_STORAGE",
+          `The device pack's file ${file} was not whole.`,
+        );
+      }
+      writer.flush();
+    } finally {
+      closeQuietly(writer);
+    }
+    this.hold(part, await handle.createSyncAccessHandle({ mode: "read-only" }));
+    try {
+      verify(part);
     } catch (error) {
-      this.release(this.byPath.get(file)?.handle ?? 0);
-      await root.removeEntry?.(file);
+      this.drop(part);
+      await root.removeEntry?.(part);
       throw error;
     }
+    this.drop(part);
+    await handle.move(file);
   }
 
   /** Removes every placed file no store's list names; a file another worker holds stays. */
@@ -300,6 +324,10 @@ export class Opfs {
     return sync;
   }
 
+  private drop(path: string): void {
+    this.release(this.byPath.get(path)?.handle ?? 0);
+  }
+
   private release(handle: number): number {
     const sync = this.byHandle.get(handle);
     if (sync === undefined) return 0;
@@ -359,6 +387,15 @@ async function navigatorRoot(): Promise<DirectoryHandle> {
   }
 }
 
+async function held(root: DirectoryHandle, file: string, size: number): Promise<boolean> {
+  try {
+    return (await (await root.getFileHandle(file, { create: false })).getFile()).size === size;
+  } catch (error) {
+    if (errorName(error) === "NotFoundError") return false;
+    throw error;
+  }
+}
+
 async function fileHandle(root: DirectoryHandle, path: string): Promise<FileHandle> {
   const file = await root.getFileHandle(path, { create: true });
   if (typeof file.createSyncAccessHandle !== "function") {
@@ -382,16 +419,23 @@ async function exclusive(file: FileHandle): Promise<SyncAccessHandle> {
 
 /** Streams what `source` answers into `writer` from its start; answers how many bytes it wrote. */
 async function download(writer: SyncAccessHandle, source: URL): Promise<number> {
-  const response = await fetch(source);
-  if (!response.ok || response.body === null) {
-    throw new EmbeddedError("EMBEDDED_STORAGE", `${source.href} could not be downloaded.`);
+  try {
+    const response = await fetch(source);
+    if (!response.ok || response.body === null) {
+      throw new EmbeddedError("EMBEDDED_STORAGE", `${source.href} could not be downloaded.`);
+    }
+    let at = 0;
+    const reader = response.body.getReader();
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+      at += writer.write(chunk.value, { at });
+    }
+    return at;
+  } catch (cause) {
+    if (cause instanceof EmbeddedError) throw cause;
+    throw new EmbeddedError("EMBEDDED_STORAGE", `${source.href} could not be downloaded.`, {
+      cause,
+    });
   }
-  let at = 0;
-  const reader = response.body.getReader();
-  for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-    at += writer.write(chunk.value, { at });
-  }
-  return at;
 }
 
 function closeQuietly(sync: SyncAccessHandle): void {
