@@ -1,6 +1,6 @@
 import { EmbeddedDefinitionError } from "../lib/error";
 import type { Dirent } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 
 import type { EmbeddedSchemaAnalysis } from "../schema/define";
@@ -70,6 +70,8 @@ export type EmbeddedGeneratedSchema = EmbeddedSchemaAnalysis;
 const SOURCE_EXTENSIONS = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const DECLARATION_EXTENSIONS = /\.d\.(?:ts|mts|cts)$/;
 const TS_EXTENSIONS = /\.(?:ts|tsx|mts|cts)$/;
+const ENTRY_EXTENSIONS = [".js", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".jsx"];
+const MODULE_SYNTAX = /^\s{0,100}(?:import|export)/m;
 const PROJECT_SOURCE_EXTENSIONS = [
   ".ts",
   ".tsx",
@@ -184,6 +186,64 @@ export class Project {
       }),
     );
     return files.flat().sort();
+  }
+
+  /**
+   * The Convex directory's function modules, sorted: exactly the files the Convex CLI's
+   * `entryPoints` (`convex/src/bundler/index.ts`) deploys. It skips a nested component's
+   * directory, top-level `_generated/`, dotfiles, `#` files, `schema.ts`, a name with more than
+   * one dot (`*.test.ts`, `*.d.ts`, `auth.config.ts`), a path with a space, and a TypeScript file
+   * with no `import` or `export`; a file under `_deps/` is refused as Convex refuses it.
+   */
+  async entries(): Promise<string[]> {
+    const files = await walk(this.convexDir);
+    const entries = await Promise.all(
+      files.map(async (file): Promise<string[]> => {
+        const relative = path.relative(this.convexDir, file);
+        const base = path.basename(file);
+        if (relative.startsWith(`_deps${path.sep}`)) {
+          throw new EmbeddedDefinitionError(
+            `The path "${file}" is within the "_deps" directory, which Convex reserves for dependencies.`,
+          );
+        }
+        const skipped =
+          !ENTRY_EXTENSIONS.some((extension) => relative.endsWith(extension)) ||
+          relative.startsWith(`_generated${path.sep}`) ||
+          base.startsWith(".") ||
+          base.startsWith("#") ||
+          base === "schema.ts" ||
+          base === "schema.js" ||
+          (base.match(/\./g) ?? []).length > 1 ||
+          relative.includes(" ");
+        if (skipped) return [];
+        if (!file.endsWith(".ts") && !file.endsWith(".tsx")) return [file];
+        return MODULE_SYNTAX.test(await readFile(file, "utf8")) ? [file] : [];
+      }),
+    );
+    return entries.flat().sort();
+  }
+}
+
+/** Every file under `dir`, skipping a directory that defines a nested component. */
+async function walk(dir: string): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const files = await Promise.all(
+    entries.map(async (entry): Promise<string[]> => {
+      const next = path.join(dir, entry.name);
+      if (entry.isFile()) return [next];
+      if (!entry.isDirectory()) return [];
+      return (await present(path.join(next, "convex.config.ts"))) ? [] : walk(next);
+    }),
+  );
+  return files.flat();
+}
+
+async function present(file: string): Promise<boolean> {
+  try {
+    await stat(file);
+    return true;
+  } catch {
+    return false;
   }
 }
 

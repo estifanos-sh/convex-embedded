@@ -46,9 +46,7 @@ interface Scan {
 }
 
 const LOCAL_ENTRYPOINT = "@estifanos-sh/convex-embedded/local";
-const SYSTEM_MODULE_RE =
-  /^(?:convex\.config|auth\.config|crons|http)\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
-const GENERATED_MODULE_RE = /^embedded\.generated\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+const SYSTEM_MODULE_RE = /^(?:crons|http)\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 
 /**
  * The embedded bundle of one project: its schema and function modules, the device-only modules
@@ -142,31 +140,34 @@ export class Bundle {
     );
     const resolver = new Resolver();
     const graph = new ModuleGraph(project, resolver);
-    const convexFiles = await project.list(project.convexDir);
-    for (const file of convexFiles) await graph.read(file);
+    const convexFiles = await project.entries();
     await graph.read(project.schemaPath);
     const localModules = await localModulesUnder(project, graph);
 
-    for (const file of convexFiles) {
-      for (const { specifier, type } of graph.source(file).imports) {
+    // Set iteration visits what the loop adds: the Convex sources the deployed modules reach.
+    const deployed = new Set(convexFiles);
+    for (const file of deployed) {
+      for (const { specifier, type } of (await graph.read(file)).imports) {
         if (type) continue;
         if (specifier === LOCAL_ENTRYPOINT) {
           throw new EmbeddedDefinitionError(
             `Convex module ${file} must not import ${LOCAL_ENTRYPOINT}; device-only functions live under the bundler local directories`,
           );
         }
-        if (project.localDirs.length === 0) continue;
+        if (project.generated(file, specifier)) continue;
         let target: string | undefined;
         try {
           target = resolver.resolve(file, specifier);
         } catch {
           continue;
         }
-        if (target !== undefined && project.localModuleId(path.normalize(target)) !== undefined) {
+        if (target === undefined) continue;
+        if (project.localModuleId(path.normalize(target)) !== undefined) {
           throw new EmbeddedDefinitionError(
             `Convex module ${file} must not import device-only module ${target}; device-only code never deploys`,
           );
         }
+        if (project.source(target)) deployed.add(target);
       }
     }
 
@@ -175,7 +176,6 @@ export class Bundle {
     for (const file of convexFiles) {
       const name = path.basename(file);
       if (file === project.generatedPath || SYSTEM_MODULE_RE.test(name)) continue;
-      if (GENERATED_MODULE_RE.test(name)) continue;
       if (file === project.schemaPath || file === project.embeddedPath) continue;
       if (file === project.searchPath) continue;
       if (graph.source(file).node) {
@@ -210,11 +210,6 @@ export class Bundle {
       if (moduleId === "local" || moduleId.startsWith("local/")) {
         throw new EmbeddedDefinitionError(
           `Convex module ${moduleId} uses the reserved local/ function namespace; move it outside convex/local`,
-        );
-      }
-      if ((path.basename(file).match(/\./g) ?? []).length > 1) {
-        throw new EmbeddedDefinitionError(
-          `Convex module ${moduleId} in ${file} contains multiple dots, which the Convex CLI silently skips; rename the module`,
         );
       }
       const placement = uniformPlacement(registrations);

@@ -66,6 +66,7 @@ interface Esbuild {
     absWorkingDir: string;
     bundle: true;
     conditions: string[];
+    define: Record<string, string>;
     entryPoints: string[];
     format: "esm";
     logLevel: "silent";
@@ -143,8 +144,9 @@ function workerMain(): void {
 /**
  * The registrations every Convex module exports, read as a deployment reads them: bundled by
  * Convex's own esbuild, so evaluation admits exactly the syntax a deployment admits, then
- * imported in a worker of their own. Project files are compiled into the bundle and every
- * package stays external at the file it resolves to; the generated contract is a stub. Every
+ * imported in a worker of their own. Project files and workspace packages are compiled into the
+ * bundle and every installed package stays external at the file it resolves to; the generated
+ * contract is a stub, and `process.env.NODE_ENV` is `"production"` as Convex defines it. Every
  * project file the modules reach is an entry too: a device module may import a helper that
  * registers a hosted function, and the host cannot see that placement from the outside. It needs
  * no loader hook of the host, so Node and Bun evaluate alike.
@@ -220,6 +222,7 @@ export class Evaluator {
       absWorkingDir: root,
       bundle: true,
       conditions: [],
+      define: { "process.env.NODE_ENV": '"production"' },
       entryPoints: [...entryPoints],
       format: "esm",
       logLevel: "silent",

@@ -234,8 +234,8 @@ export async function withConvexEmbedded<Config extends MetroConfigShape>(
   const bundle = await Bundle.open(
     new Project({ ...options, analysis: options.schema.analysis, root }),
   );
-  await bundle.compile();
   await bundle.generated.write();
+  await bundle.compile();
   const cache = path.join(root, "node_modules", ".cache", "convex-embedded");
   const metro = await Metro.open(bundle, cache, installedResolver(config.resolver?.resolveRequest));
   const resolveRequest: MetroResolveRequest = (context, moduleName, platform) =>

@@ -238,10 +238,9 @@ lives beside its functions, so it names their directories (`convexDir` and `loca
       }),
 ```
 
-`convexDir`, `schemaPath` and `generatedPath` override the conventional paths. The engine needs
-cross-origin isolation: the adapter serves Vite's dev server with
-`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`, and
-production responses must send the same two headers.
+`convexDir`, `schemaPath` and `generatedPath` override the conventional paths. The store runs in
+one dedicated worker and shares no memory with the page, so it needs no cross-origin isolation
+headers.
 
 **8. Open a client.** The demo opens one for the page in `web/src/lib/client.ts` (its `Session`
 signs the demo's users in):

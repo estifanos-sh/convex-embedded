@@ -65,8 +65,9 @@ export class Plugin implements Bundler {
     if (this.state.kind === "ready") return Promise.resolve(this.state.bundle);
     if (this.state.kind === "pending") return this.state.bundle;
     const bundle = Bundle.open(this.project).then(async (opened) => {
-      await opened.compile();
+      // The device bundle the compile builds imports the contract, which a fresh project lacks.
       await opened.generated.write();
+      await opened.compile();
       this.state = { bundle: opened, kind: "ready" };
       return opened;
     });

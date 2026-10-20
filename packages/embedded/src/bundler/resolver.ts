@@ -1,4 +1,5 @@
 import { EmbeddedDefinitionError } from "../lib/error";
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { ResolverFactory, type NapiResolveOptions } from "oxc-resolver";
 
@@ -30,15 +31,18 @@ export class Resolver {
 
   /**
    * The project file `specifier` imports from `importer`, `undefined` for a package or a builtin.
-   * `covered` when the specifier can only name a project file: relative, absolute, or `#`.
+   * `covered` when the specifier can only name a project file: relative, absolute, or `#`. A
+   * package linked from outside every `node_modules` (a workspace package) is a project file at
+   * its real path: Convex's esbuild bundles it, and its sources may be TypeScript Node cannot load.
    */
   locate(importer: string, specifier: string): { covered: boolean; file: string | undefined } {
     const covered =
       specifier.startsWith(".") || specifier.startsWith("#") || path.isAbsolute(specifier);
     const { builtin, path: file } = this.#factory.resolveFileSync(importer, specifier);
     if (builtin !== undefined) return { covered: false, file: undefined };
-    const external = !covered && file?.includes(NODE_MODULES) === true;
-    return { covered, file: external ? undefined : file };
+    if (covered || file === undefined || !file.includes(NODE_MODULES)) return { covered, file };
+    const real = realpathSync.native(file);
+    return { covered, file: real.includes(NODE_MODULES) ? undefined : real };
   }
 
   /**
