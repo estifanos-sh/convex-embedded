@@ -145,40 +145,37 @@ export class CoreRunner implements Runner {
   async route(
     ref: FunctionReference,
     args: Record<string, unknown>,
-    kind: "query" | "mutation" | "action",
+    kind: "query" | "mutation",
     _options: RunOptions = {},
   ): Promise<RunnerRoute> {
     const { functions } = this.core;
     const name = Functions.address(ref);
-    if (kind !== "action") {
-      const local = name.startsWith(LOCAL_FUNCTION_PREFIX);
-      const declared = local ? undefined : functions.declared(name);
-      if (!local && functions.manifest && !declared) {
-        throw new EmbeddedInvalidArgumentError(`unknown embedded function: ${name}`);
-      }
-      if (declared) {
-        if (declared.kind !== kind)
-          throw new EmbeddedInvalidArgumentError(`${Functions.describe(ref)} is not a ${kind}`);
-        if (declared.visibility !== "public") {
-          throw new EmbeddedInvalidArgumentError(
-            `${Functions.describe(ref)} is internal and cannot be called from the public client.`,
-          );
-        }
-        if (declared.placement === "remote") {
-          return CoreRunner.hosted(await functions.hosted(this.store, args));
-        }
-      }
-      const fn = functions.require(name);
-      if (fn.kind !== kind) {
+    const local = name.startsWith(LOCAL_FUNCTION_PREFIX);
+    const declared = local ? undefined : functions.declared(name);
+    if (!local && functions.manifest && !declared) {
+      throw new EmbeddedInvalidArgumentError(`unknown embedded function: ${name}`);
+    }
+    if (declared) {
+      if (declared.kind !== kind)
+        throw new EmbeddedInvalidArgumentError(`${Functions.describe(ref)} is not a ${kind}`);
+      if (declared.visibility !== "public") {
         throw new EmbeddedInvalidArgumentError(
-          fn.placement === "local"
-            ? `${name} is a local ${fn.kind} and cannot be called as a ${kind}.`
-            : `${Functions.describe(ref)} is not a ${kind}`,
+          `${Functions.describe(ref)} is internal and cannot be called from the public client.`,
         );
       }
-      return { execution: "local", placement: fn.placement === "local" ? "local" : "replicated" };
+      if (declared.placement === "remote") {
+        return CoreRunner.hosted(await functions.hosted(this.store, args));
+      }
     }
-    return CoreRunner.hosted(await functions.hosted(this.store, args));
+    const fn = functions.require(name);
+    if (fn.kind !== kind) {
+      throw new EmbeddedInvalidArgumentError(
+        fn.placement === "local"
+          ? `${name} is a local ${fn.kind} and cannot be called as a ${kind}.`
+          : `${Functions.describe(ref)} is not a ${kind}`,
+      );
+    }
+    return { execution: "local", placement: fn.placement === "local" ? "local" : "replicated" };
   }
 
   private static hosted(
@@ -244,7 +241,7 @@ export class CoreRunner implements Runner {
       this.request("action", ref, args, options),
       options.signal,
     );
-    return await this.answers.value(answer);
+    return await this.answers.value(answer, undefined, "A");
   }
 
   async upload(url: string, blob: Blob, _options: RunOptions = {}): Promise<{ storageId: string }> {

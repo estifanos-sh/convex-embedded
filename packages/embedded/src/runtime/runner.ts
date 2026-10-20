@@ -75,7 +75,7 @@ export interface Runner {
   route(
     ref: FunctionReference,
     args: Record<string, unknown>,
-    kind: "query" | "mutation" | "action",
+    kind: "query" | "mutation",
     options?: RunOptions,
   ): Promise<RunnerRoute>;
   query(
@@ -88,7 +88,10 @@ export interface Runner {
     args?: Record<string, unknown>,
     options?: RunMutationOptions,
   ): Promise<unknown>;
-  /** Runs a local action on the device; an action is no transaction, so no new owner replays it. */
+  /**
+   * Runs a local action on the device, or the deployment's on the core's session; an action is no
+   * transaction, so no new owner replays it.
+   */
   action(
     ref: FunctionReference,
     args?: Record<string, unknown>,

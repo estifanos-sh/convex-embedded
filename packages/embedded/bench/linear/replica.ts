@@ -97,6 +97,11 @@ export class Replica implements ReplicaPort {
     return this.client().action(reference, ...args);
   }
 
+  /** Runs the deployment's action `reference`, which the device sends on its session. */
+  deployed(reference: FunctionReference<"action">, args: Record<string, Value>): Promise<unknown> {
+    return this.client().action(reference, args);
+  }
+
   /** Runs `reference` on the device: from its store alone while it is offline. */
   query(reference: FunctionReference<"query">, args: Record<string, Value>): Promise<unknown> {
     return this.client().query(reference, args);

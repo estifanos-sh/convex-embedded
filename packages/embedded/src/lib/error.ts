@@ -141,12 +141,16 @@ export class EmbeddedError extends Error {
  *
  * @internal
  */
-export function embeddedFailure(failure: Failure, cause?: unknown): Error {
+export function embeddedFailure(
+  failure: Failure,
+  cause?: unknown,
+  source: HostedSource = "Q",
+): Error {
   const { message, name, data, path } = failure;
   const code = embeddedErrorCode(failure.code);
   if (code === undefined) {
-    if (data !== undefined)
-      return path === undefined ? new ConvexError(data) : hostedQueryError(path, message, data);
+    if (path !== undefined) return deployedError(source, path, message, data);
+    if (data !== undefined) return new ConvexError(data);
     if (name === undefined) return new EmbeddedError("EMBEDDED_STORAGE", message, { cause });
     // An application's own error is the application's to type; it answers a retry as it was thrown.
     // oxlint-disable-next-line shape/no-untyped-error
@@ -221,18 +225,31 @@ export function causeError(cause: Cause): EmbeddedError {
 }
 
 /**
- * The error a query's watch throws when the deployment refused its page with an application's
- * `ConvexError`: the one convex-js's client throws for the hosted query's failure
- * (`createHybridErrorStacktrace`, `forwardData`), its redacted `message` behind the query's path
- * and its `data` as the handler threw it.
+ * The error a query's watch or an action throws when the deployment failed it: the one convex-js's
+ * client throws (`createHybridErrorStacktrace`, `forwardData`), its redacted `message` behind the
+ * function's path, a `ConvexError` carrying the `data` the handler threw, else a plain `Error`.
  *
  * @internal
  */
-export function hostedQueryError(path: string, message: string, data: Value): ConvexError<Value> {
-  const error = new ConvexError<Value>(`[CONVEX Q(${path})] ${message}\n  Called by client`);
+export function deployedError(
+  source: HostedSource,
+  path: string,
+  message: string,
+  data: Value | undefined,
+): Error {
+  const text = `[CONVEX ${source}(${path})] ${message}\n  Called by client`;
+  if (data === undefined) {
+    // Convex's client throws a deployment's untyped failure as a plain `Error`.
+    // oxlint-disable-next-line shape/no-untyped-error
+    return new Error(text);
+  }
+  const error = new ConvexError<Value>(text);
   error.data = data;
   return error;
 }
+
+/** What failed on the deployment, as Convex's client prefixes its errors: a query or an action. */
+export type HostedSource = "Q" | "A";
 
 /** @internal */
 export class IndeterminateMutationError extends EmbeddedError {

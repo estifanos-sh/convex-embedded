@@ -4,7 +4,7 @@
 //! the supervisor acts on (the turns' ticks, the identity read, the driver's end) is kept for it
 //! as the run's [`Report`].
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
@@ -16,7 +16,7 @@ use remote::{
     RemoteError, RemoteExit, RemoteScope, RemoteTick, Wake,
 };
 use storage::EmbeddedStore;
-use value::{Entropy, Time};
+use value::{Entropy, Time, Value};
 
 use crate::outbox::Outbox;
 use crate::watches::Watches;
@@ -34,6 +34,10 @@ pub(crate) struct Client {
     state: State,
     /// The token provider the session authenticates with.
     provider: Option<u32>,
+    /// The path of each action the session runs, by its call: an error it ends with names it.
+    actions: BTreeMap<u32, String>,
+    /// The store's close stops the driver: an action its socket takes is indeterminate.
+    closing: bool,
     report: Report,
 }
 
@@ -74,6 +78,8 @@ impl Client {
             frames: VecDeque::new(),
             state: State::Running,
             provider,
+            actions: BTreeMap::new(),
+            closing: false,
             report: Report::default(),
         })
     }
@@ -105,8 +111,8 @@ impl Client {
         self.driver.connected()
     }
 
-    /// The mutations in flight, and the wall instant the oldest was requested at.
-    pub(crate) fn inflight(&self) -> (usize, Option<f64>) {
+    /// The mutations and actions in flight, and the wall instant the oldest was requested at.
+    pub(crate) fn inflight(&self) -> (usize, usize, Option<f64>) {
         self.driver.inflight()
     }
 
@@ -134,6 +140,24 @@ impl Client {
         self.wait(Input::Call {
             call,
             command: Command::Close,
+        });
+    }
+
+    /// The store closes: the driver stops, and an action in flight is indeterminate.
+    pub(crate) fn close(&mut self) {
+        self.closing = true;
+        self.stop(NOBODY);
+    }
+
+    /// Runs the deployment's action `path` for the host's call `call`.
+    pub(crate) fn action(&mut self, call: u32, path: String, args: Value) {
+        let Value::Object(args) = args else {
+            return;
+        };
+        self.actions.insert(call, path.clone());
+        self.wait(Input::Call {
+            call: u64::from(call),
+            command: Command::Action { path, args },
         });
     }
 
@@ -346,7 +370,7 @@ impl Client {
             Effect::Answer { call, answer } if call == IDENTITY => {
                 self.report.identity = match answer {
                     Ok(Answered::Identity(accepted)) => Some(Ok(accepted)),
-                    Ok(Answered::Tick(_) | Answered::Done) => None,
+                    Ok(Answered::Tick(_) | Answered::Action(_) | Answered::Done) => None,
                     Err(error) => Some(Err(error)),
                 };
                 return;
@@ -355,7 +379,16 @@ impl Client {
                 let Ok(call) = u32::try_from(call) else {
                     return self.unaddressable(outbox, watches);
                 };
-                outbox.settle(call, answered(answer));
+                let answer = match (self.actions.remove(&call), answer) {
+                    (Some(path), Ok(Answered::Action(end))) => {
+                        crate::hosted::answer(&path, Ok(end), self.closing)
+                    }
+                    (Some(path), Err(error)) => {
+                        crate::hosted::answer(&path, Err(error), self.closing)
+                    }
+                    (_, answer) => answered(answer),
+                };
+                outbox.settle(call, answer);
                 return;
             }
             Effect::Ended(ended) => {

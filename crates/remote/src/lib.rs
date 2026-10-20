@@ -28,7 +28,7 @@ pub mod upload;
 pub use config::{ConvexClientHeader, DeploymentUrl, RemoteConfig};
 pub use driver::clock::{Cause, Wake};
 pub use driver::{
-    AcceptedIdentity, Answered, Command, Effect, Input, Lent, Operations, RemoteCursor,
+    AcceptedIdentity, ActionEnd, Answered, Command, Effect, Input, Lent, Operations, RemoteCursor,
     RemoteDriver, RemoteScope, RemoteSubscription,
 };
 pub use error::{RemoteError, RemoteExit};

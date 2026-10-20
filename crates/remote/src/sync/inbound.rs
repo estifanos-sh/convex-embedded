@@ -31,8 +31,7 @@ pub enum StateModification {
     },
 }
 
-/// The messages a deployment sends. An `ActionResponse` answers a request this client never
-/// makes, so it does not decode.
+/// The messages a deployment sends.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ServerMessage {
     Transition {
@@ -53,6 +52,11 @@ pub enum ServerMessage {
         request_id: SessionRequestSeqNumber,
         result: FunctionResult,
         ts: Option<Timestamp>,
+        log_lines: LogLinesMessage,
+    },
+    ActionResponse {
+        request_id: SessionRequestSeqNumber,
+        result: FunctionResult,
         log_lines: LogLinesMessage,
     },
     AuthError {
@@ -240,6 +244,11 @@ impl ServerMessage {
                 ts: fields.optional_timestamp("ts")?,
                 log_lines: LogLinesMessage::default(),
             },
+            "ActionResponse" => Self::ActionResponse {
+                request_id: fields.u32("requestId")?,
+                result: fields.outcome()?,
+                log_lines: LogLinesMessage::default(),
+            },
             "AuthError" => Self::AuthError {
                 error_message: fields.string("error")?,
                 base_version: fields.optional_u32("baseVersion")?,
@@ -263,6 +272,7 @@ impl ServerMessage {
             Self::Transition { .. } => "Transition",
             Self::TransitionChunk { .. } => "TransitionChunk",
             Self::MutationResponse { .. } => "MutationResponse",
+            Self::ActionResponse { .. } => "ActionResponse",
             Self::AuthError { .. } => "AuthError",
             Self::FatalError { .. } => "FatalError",
             Self::Ping => "Ping",

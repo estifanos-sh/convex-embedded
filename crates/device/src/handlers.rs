@@ -401,6 +401,14 @@ impl Handlers {
         self.registry.described()
     }
 
+    /// Whether the pack registers `name` as a local function, which the device runs; any other
+    /// action is the deployment's.
+    pub(crate) fn local(&self, name: &str) -> bool {
+        self.registry
+            .get(canonical(name))
+            .is_some_and(|function| function.placement == Placement::Local)
+    }
+
     /// The store moved to another identity partition: the ids it mints are minted afresh.
     pub(crate) fn moved(&mut self) {
         let prefix = prefix(&mut self.entropy);

@@ -100,6 +100,7 @@ const CHECKS = [
   "search",
   "files",
   "pins",
+  "actions",
   "parts",
   "nested",
   "ceiling",

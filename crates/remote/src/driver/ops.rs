@@ -30,6 +30,8 @@ pub(crate) enum Waiter {
     Upload,
     /// The push lane's batch.
     Push,
+    /// The action the host's call `call` runs on the deployment.
+    Action { call: u64 },
 }
 
 /// What a host operation's completion continues.

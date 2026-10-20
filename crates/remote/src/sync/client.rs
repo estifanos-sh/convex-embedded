@@ -22,12 +22,18 @@ struct LocalQuery {
     issued: usize,
 }
 
-/// A mutation's answer as the deployment gave it: its request id, its result, and the commit
-/// timestamp it named.
+/// A mutation's or an action's answer as the deployment gave it: its request id, its result, and
+/// the commit timestamp it named (an action names none).
 pub struct Answered {
     pub request_id: SessionRequestSeqNumber,
     pub result: FunctionResult,
     pub ts: Option<Timestamp>,
+}
+
+struct Action {
+    message: ClientMessage,
+    at: f64,
+    sent: bool,
 }
 
 /// The Convex sync protocol as a state machine: it never touches a socket.
@@ -56,6 +62,11 @@ pub struct SyncClient {
     /// wall instant it was requested at: Convex's `Completed` requests, which stay in flight so
     /// the client reads its own writes.
     committed: BTreeMap<SessionRequestSeqNumber, (Timestamp, f64)>,
+    /// Each action requested and not yet answered, with the wall instant it was requested at and
+    /// whether it has been handed to a socket. One never handed over goes on the next connection;
+    /// one handed over is never sent again (Convex's `RequestManager.restart`: an action is not
+    /// idempotent).
+    actions: BTreeMap<SessionRequestSeqNumber, Action>,
     next_request_id: SessionRequestSeqNumber,
     outgoing: VecDeque<ClientMessage>,
     max_observed_timestamp: Option<Timestamp>,
@@ -86,6 +97,7 @@ impl SyncClient {
             version: StateVersion::initial(),
             mutations: BTreeMap::new(),
             committed: BTreeMap::new(),
+            actions: BTreeMap::new(),
             next_request_id: 0,
             outgoing: VecDeque::new(),
             max_observed_timestamp: None,
@@ -223,6 +235,51 @@ impl SyncClient {
         request_id
     }
 
+    /// Queue an action requested at the wall instant `at`, handing back the request id its answer
+    /// will carry. Request ids are one sequence with the mutations', as Convex's client numbers them.
+    pub fn action(
+        &mut self,
+        path: UdfPath,
+        args: SerializedArgs,
+        at: f64,
+    ) -> SessionRequestSeqNumber {
+        let request_id = self.next_request_id;
+        self.next_request_id += 1;
+        let message = ClientMessage::Action {
+            request_id,
+            udf_path: path,
+            args,
+        };
+        self.outgoing.push_back(message.clone());
+        self.actions.insert(
+            request_id,
+            Action {
+                message,
+                at,
+                sent: false,
+            },
+        );
+        request_id
+    }
+
+    /// Lets go of every action unanswered, as the session's socket went: each with whether it was
+    /// handed to that socket, so the deployment may be running it. None is sent again.
+    pub fn abandon(&mut self) -> Vec<(SessionRequestSeqNumber, bool)> {
+        if self.actions.is_empty() {
+            return Vec::new();
+        }
+        let actions = std::mem::take(&mut self.actions);
+        self.outgoing
+            .retain(|message| !matches!(message, ClientMessage::Action { .. }));
+        actions
+            .into_iter()
+            .map(|(request_id, action)| {
+                self.older_mutations.remove(&request_id);
+                (request_id, action.sent)
+            })
+            .collect()
+    }
+
     /// Queue `token` as the session's identity from the next identity version.
     pub fn authenticate(&mut self, token: AuthenticationToken) {
         let base_version = self.identity_version;
@@ -246,7 +303,12 @@ impl SyncClient {
             self.older_auth = true;
         }
         self.older_queries = self.keys.keys().copied().collect();
-        self.older_mutations = self.mutations.keys().copied().collect();
+        self.older_mutations = self
+            .mutations
+            .keys()
+            .chain(self.actions.keys())
+            .copied()
+            .collect();
         let modifications = self
             .queries
             .values()
@@ -265,8 +327,20 @@ impl SyncClient {
         });
         self.query_set_version = 1;
         self.version = StateVersion::initial();
+        let mut requests = self
+            .mutations
+            .iter()
+            .map(|(id, (message, _))| (*id, message))
+            .chain(
+                self.actions
+                    .iter()
+                    .filter(|(_, action)| !action.sent)
+                    .map(|(id, action)| (*id, &action.message)),
+            )
+            .collect::<Vec<_>>();
+        requests.sort_unstable_by_key(|(id, _)| *id);
         self.outgoing
-            .extend(self.mutations.values().map(|(message, _)| message.clone()));
+            .extend(requests.into_iter().map(|(_, message)| message.clone()));
     }
 
     /// Whether the deployment has answered everything the last restart sent again: Convex's client
@@ -283,8 +357,14 @@ impl SyncClient {
         self.mutations.len() + self.committed.len()
     }
 
-    /// The wall instant the oldest of them was requested at: Convex's
-    /// `timeOfOldestInflightRequest`. Request ids rise with time, so it is the first of either.
+    /// The actions requested and not yet answered: Convex's `inflightActions`.
+    #[must_use]
+    pub fn actions(&self) -> usize {
+        self.actions.len()
+    }
+
+    /// The wall instant the oldest mutation or action in flight was requested at: Convex's
+    /// `timeOfOldestInflightRequest`. Request ids rise with time, so it is the first of any.
     #[must_use]
     pub fn oldest(&self) -> Option<f64> {
         let waiting = self
@@ -295,15 +375,26 @@ impl SyncClient {
             .committed
             .first_key_value()
             .map(|(id, (_, at))| (*id, *at));
-        [waiting, committed]
+        let action = self
+            .actions
+            .first_key_value()
+            .map(|(id, action)| (*id, action.at));
+        [waiting, committed, action]
             .into_iter()
             .flatten()
             .min_by_key(|(id, _)| *id)
             .map(|(_, at)| at)
     }
 
+    /// The next message to hand the open socket; an action handed over is marked sent.
     pub fn pop_next_message(&mut self) -> Option<ClientMessage> {
-        self.outgoing.pop_front()
+        let message = self.outgoing.pop_front()?;
+        if let ClientMessage::Action { request_id, .. } = &message {
+            if let Some(action) = self.actions.get_mut(request_id) {
+                action.sent = true;
+            }
+        }
+        Some(message)
     }
 
     #[must_use]
@@ -323,7 +414,7 @@ impl SyncClient {
             Some(self.max_observed_timestamp.map_or(ts, |max| max.max(ts)));
     }
 
-    /// Apply one server message, answering the mutation it answers, if any. An `Err` carries why
+    /// Apply one server message, answering the mutation or action it answers, if any. An `Err` carries why
     /// the connection must be restarted.
     pub fn receive_message(&mut self, message: ServerMessage) -> Result<Option<Answered>, String> {
         match message {
@@ -366,6 +457,19 @@ impl SyncClient {
                     request_id,
                     result,
                     ts,
+                }));
+            }
+            ServerMessage::ActionResponse {
+                request_id, result, ..
+            } => {
+                if self.actions.remove(&request_id).is_none() {
+                    return Err("Invalid request id from server".to_owned());
+                }
+                self.older_mutations.remove(&request_id);
+                return Ok(Some(Answered {
+                    request_id,
+                    result,
+                    ts: None,
                 }));
             }
             ServerMessage::AuthError {

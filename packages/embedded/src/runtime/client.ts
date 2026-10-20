@@ -429,13 +429,15 @@ export class EmbeddedClient {
   }
 
   /**
-   * Executes a local action on the device, otherwise a Convex action on the hosted deployment.
+   * Executes a local action on the device, otherwise a Convex action on the hosted deployment,
+   * sent once on the core's replication session as Convex's client sends it.
    *
    * @typeParam Action Hosted action reference or public local action declaration.
    * @param action Callable action reference.
    * @param args Action arguments when required by `action`.
    * @returns The action's result.
-   * @throws {@link EmbeddedOfflineError} when a hosted action has no deployment to run on.
+   * @throws {@link EmbeddedOfflineError} when a hosted action has no deployment, or none reachable,
+   * to run on.
    */
   action<Action extends Ref<"action">>(
     action: Action,
@@ -453,17 +455,9 @@ export class EmbeddedClient {
     const target = reference(action, runner.local.configured);
     const name = functionName(target);
     const checked = this.args(args[0]);
-    return await this.record("action", name, checked, async (live) => {
-      const route = await this.route(runner, name, checked, "action");
-      live.set({ route: route.execution });
-      if (route.execution === "local") {
-        return runner.action(target, checked, this.madeAs);
-      }
-      return this.runHosted(
-        (client) => client.action(Reference.make<FunctionReference<"action">>(name), route.args),
-        "action",
-      );
-    });
+    return await this.record("action", name, checked, async () =>
+      runner.action(target, checked, this.madeAs),
+    );
   }
 
   /** Stores a blob behind a local upload URL a mutation minted with `generateUploadUrl`. */
@@ -866,7 +860,7 @@ export class EmbeddedClient {
     runner: Runner,
     name: string,
     args: Record<string, unknown>,
-    kind: FunctionKind,
+    kind: "query" | "mutation",
   ): Promise<Extract<RunnerRoute, { execution: "local" | "hosted" }>> {
     // The runtime routes every `local/` name to the device registry, which runs it or refuses it.
     if (name.startsWith(LOCAL_FUNCTION_PREFIX)) return DEVICE_ROUTE;
@@ -897,12 +891,11 @@ export class EmbeddedClient {
   }
 
   // A hosted call waits as Convex's client does: for its reply, which that client resends a
-  // mutation for across reconnects and fails an action with once its connection was lost. Only
-  // this client's close ends it sooner, and a write it ends is indeterminate: the deployment may
-  // have committed it.
+  // mutation for across reconnects. Only this client's close ends it sooner, and a write it ends is
+  // indeterminate: the deployment may have committed it.
   private async runHosted(
     run: (client: ConvexClient) => Promise<unknown>,
-    write?: "mutation" | "action",
+    write?: "mutation",
   ): Promise<unknown> {
     const client = this.requireHostedClient();
     let stop: (() => void) | undefined;

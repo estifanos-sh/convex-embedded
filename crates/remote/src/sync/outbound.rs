@@ -18,7 +18,7 @@ pub enum QuerySetModification {
     Remove { query_id: QueryId },
 }
 
-/// The messages this client sends: only those the driver needs, never an action or an event.
+/// The messages this client sends: only those the driver needs, never an event.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientMessage {
     Connect {
@@ -34,6 +34,11 @@ pub enum ClientMessage {
         modifications: Vec<QuerySetModification>,
     },
     Mutation {
+        request_id: SessionRequestSeqNumber,
+        udf_path: UdfPath,
+        args: SerializedArgs,
+    },
+    Action {
         request_id: SessionRequestSeqNumber,
         udf_path: UdfPath,
         args: SerializedArgs,
@@ -115,14 +120,12 @@ impl ClientMessage {
                 request_id,
                 udf_path,
                 args,
-            } => {
-                out.push_str(r#"{"type":"Mutation","requestId":"#);
-                Self::number(&mut out, u64::from(*request_id));
-                out.push_str(r#","udfPath":"#);
-                Self::string(&mut out, udf_path.get());
-                out.push_str(r#","args":"#);
-                out.push_str(args.get());
-            }
+            } => Self::request(&mut out, "Mutation", *request_id, udf_path, args),
+            Self::Action {
+                request_id,
+                udf_path,
+                args,
+            } => Self::request(&mut out, "Action", *request_id, udf_path, args),
             Self::Authenticate {
                 base_version,
                 token,
@@ -160,12 +163,32 @@ impl ClientMessage {
                         QuerySetModification::Remove { .. } => FIXED,
                     })
                     .sum(),
-                Self::Mutation { udf_path, args, .. } => udf_path.get().len() + args.get().len(),
+                Self::Mutation { udf_path, args, .. } | Self::Action { udf_path, args, .. } => {
+                    udf_path.get().len() + args.get().len()
+                }
                 Self::Authenticate { token, .. } => match token {
                     AuthenticationToken::User(value) => value.len(),
                     AuthenticationToken::None => 0,
                 },
             }
+    }
+
+    /// A request the deployment answers by its id: a mutation or an action.
+    fn request(
+        out: &mut String,
+        kind: &str,
+        request_id: SessionRequestSeqNumber,
+        udf_path: &UdfPath,
+        args: &SerializedArgs,
+    ) {
+        out.push_str(r#"{"type":""#);
+        out.push_str(kind);
+        out.push_str(r#"","requestId":"#);
+        Self::number(out, u64::from(request_id));
+        out.push_str(r#","udfPath":"#);
+        Self::string(out, udf_path.get());
+        out.push_str(r#","args":"#);
+        out.push_str(args.get());
     }
 
     /// A JSON string literal.

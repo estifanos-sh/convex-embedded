@@ -123,6 +123,11 @@ impl Core {
             && (options.provider.is_some() || self.calls.standing().identity.is_none())
     }
 
+    /// Whether the host asked to replicate with a deployment.
+    pub(crate) const fn configured(&self) -> bool {
+        self.replication.options.is_some()
+    }
+
     /// Whether a client should start now, which the host's next turn does.
     pub(crate) fn startable(&mut self, now: Time) -> bool {
         let wanted = self.wanted();
@@ -237,6 +242,7 @@ impl Core {
         let replication = &mut self.replication;
         replication.connections = replication.connections.saturating_add(connections);
         if let Some(tick) = tick {
+            self.hosted.stir();
             if tick.reconnected {
                 replication.owed = true;
             }
@@ -338,11 +344,11 @@ impl Core {
         if replication.options.is_none() && replication.status.is_none() {
             return;
         }
-        let (connected, (inflight, oldest)) = match &self.client {
+        let (connected, (inflight, actions, oldest)) = match &self.client {
             ClientState::Active(client) if !client.ended() => {
                 (client.connected(), client.inflight())
             }
-            ClientState::Active(_) | ClientState::Idle(_) => (false, (0, None)),
+            ClientState::Active(_) | ClientState::Idle(_) => (false, (0, 0, None)),
         };
         let online = self.operations().online();
         let retries = self.operations().retries();
@@ -387,13 +393,13 @@ impl Core {
             }),
             failure: failure.cloned(),
             is_web_socket_connected: connected,
-            has_inflight_requests: inflight > 0,
+            has_inflight_requests: inflight + actions > 0,
             time_of_oldest_inflight_request: oldest,
             has_ever_connected: replication.connections > 0,
             connection_count: replication.connections,
             connection_retries: retries,
             inflight_mutations: u32::try_from(inflight).unwrap_or(u32::MAX),
-            inflight_actions: 0,
+            inflight_actions: u32::try_from(actions).unwrap_or(u32::MAX),
         };
         if replication.status.as_ref() != Some(&status) {
             self.outbox.effect(&CoreEffect::Status {

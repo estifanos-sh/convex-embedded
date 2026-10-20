@@ -21,6 +21,7 @@ import { NestedCheck } from "./nested";
 import { CeilingCheck } from "./ceiling";
 import { PartsCheck } from "./parts";
 import { PinsCheck } from "./pins";
+import { ActionsCheck } from "./actions";
 import { ReclaimCheck } from "./reclaim";
 import { SearchCheck } from "./search";
 import { UnreadCheck } from "./unread";
@@ -71,6 +72,8 @@ import { Verdict } from "./verdict";
  *   inside the field bounds lands whole, on the deployment and a device (`parts.ts`).
  * - `unread`: a field held empty at seq 0 that a hosted write starts and no page reads leaves the
  *   device, so a read of it waits or is refused rather than answering empty (`unread.ts`).
+ * - `actions`: the deployment's actions a device runs on its session: answered, a `ConvexError`,
+ *   refused offline, lost with the socket and never sent again (`actions.ts`).
  * - `pins`: docs/laws/retention.md's pins: a first pin refused for its capability holds nothing and
  *   one taken holds the floor until released, and a cleared device's retired replica releases its
  *   pins (`pins.ts`).
@@ -199,11 +202,12 @@ const SPECS: Record<string, Spec> = {
   offline: { devices: 2, notes: 1, into: one, drain: true, network: true },
   restart: { devices: 2, notes: 1, into: one, restart: true },
   failover: { devices: 2, notes: 1, into: one, failover: FAILOVER },
-  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `parts.ts`, `nested.ts`, `unread.ts`, `held.ts`, `collect.ts`): the rest of this file
+  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`, `nested.ts`, `unread.ts`, `held.ts`, `collect.ts`): the rest of this file
   // never reads them.
   search: { devices: 3, notes: 0, into: one },
   files: { devices: 3, notes: 0, into: one },
   pins: { devices: 1, notes: 0, into: one },
+  actions: { devices: 1, notes: 0, into: one },
   parts: { devices: 1, notes: 0, into: one },
   nested: { devices: 1, notes: 0, into: one },
   ceiling: { devices: 1, notes: 0, into: one },
@@ -374,6 +378,8 @@ if (workload === "search") {
   if (role === undefined)
     await check.parent(fileURLToPath(import.meta.url), linearSizes(env).fileBytes);
   else await check.device(Number(role), env.EMBEDDED_CHECKS_RUN!);
+} else if (workload === "actions") {
+  await new ActionsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "pins") {
   await new PinsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "nested") {

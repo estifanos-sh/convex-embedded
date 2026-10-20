@@ -65,6 +65,12 @@ Two codes name an outcome the caller cannot learn from the call itself:
   before the client closed; the deployment may have committed it, so it is not retried blindly.
   A hosted call otherwise waits as Convex's client does, for its reply (an action whose connection
   was lost fails with Convex's own error), and a hosted query the close ends is `EMBEDDED_CLOSED`.
+  The deployment's action runs on the core's replication session (`crates/device/src/hosted.rs`):
+  it goes once on the session's socket, now or on the connection being opened, and is never sent
+  again. While no deployment is configured, or the session cannot reach it, it is refused
+  `EMBEDDED_OFFLINE`, never queued. A local id among its arguments is sent as the hosted id it
+  maps to, waiting for the commit or settlement that maps it, and refused
+  `EMBEDDED_DEPENDENCY_FAILED` once no pending write can.
 
 A failure crosses the core's wire as a record, never as text a host parses: `Failure` carries the
 code (an application's own error has none), the `refusal`, the words, the application error's

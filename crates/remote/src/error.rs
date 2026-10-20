@@ -15,6 +15,9 @@ pub enum RemoteError {
     Exited(crate::RemoteExit),
     #[error("invalid remote config: {0}")]
     InvalidConfig(String),
+    /// Work that needs the deployment while the session cannot reach it.
+    #[error("{0}")]
+    Offline(String),
     #[error("Convex protocol error: {0}")]
     Protocol(String),
     #[error("storage error: {0}")]
@@ -53,6 +56,7 @@ impl RemoteError {
             Self::Storage(error) => error.code(),
             Self::DeploymentMismatch(_) => "EMBEDDED_PROTOCOL_MISMATCH",
             Self::Closed => "EMBEDDED_CLOSED",
+            Self::Offline(_) => "EMBEDDED_OFFLINE",
             Self::Exited(exit) => exit.code,
             _ => "EMBEDDED_REPLICATION",
         }

@@ -111,8 +111,33 @@ impl Core {
             identity,
             partition,
         } = ready;
+        if request.kind == CallKind::Action
+            && self
+                .handlers
+                .as_ref()
+                .is_some_and(|handlers| !handlers.local(&request.name))
+        {
+            return self.hosted_action(call, request);
+        }
         let advanced = self.start_call(now, call, &request, identity, partition, Pins::default());
         self.absorb(now, advanced);
+    }
+
+    /// An action of the deployment's: its arguments, a Convex object, wait to be sent on the
+    /// session (`hosted.rs`).
+    fn hosted_action(&mut self, call: u32, request: CallRequest) {
+        match Value::decode(&request.args) {
+            Ok(args @ Value::Object(_)) => self.hosted.ask(call, request.name, args),
+            _ => self.outbox.settle(
+                call,
+                CoreAnswer::Failed {
+                    failure: binding::Failure::coded(
+                        "EMBEDDED_INVALID_ARGUMENT",
+                        "The arguments to a Convex function must be an object.",
+                    ),
+                },
+            ),
+        }
     }
 
     /// Starts `request` as call `call` in the engine; an answer that cannot run it is its own.
@@ -160,6 +185,7 @@ impl Core {
             if commit.scheduled {
                 self.schedule.stale();
             }
+            self.hosted.stir();
             self.replication.owe();
             self.watches.commit(&commit.change, &mut self.outbox);
         }
@@ -193,6 +219,7 @@ impl Core {
                 if commit.scheduled {
                     self.schedule.stale();
                 }
+                self.hosted.stir();
                 self.replication.owe();
                 let at = self.watches.commit(&commit.change, &mut self.outbox);
                 self.outbox.settle_at(call, answer, at);

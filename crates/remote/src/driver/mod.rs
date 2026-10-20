@@ -28,9 +28,9 @@ use storage::EmbeddedStore;
 use crate::{
     config::RemoteConfig,
     store::Store,
-    sync::{Answered as Response, FunctionResult, Value},
+    sync::{Answered as Response, FunctionResult, SyncClient, UdfPath, Value},
     upload::{RemoteUploadReply, RemoteUploadRequest},
-    RemoteError, RemoteExit, RemotePending, RemoteResult, RemoteTick,
+    ConvexArgs, RemoteError, RemoteExit, RemotePending, RemoteResult, RemoteTick,
 };
 
 mod backlog;
@@ -141,6 +141,10 @@ pub enum Command {
     Identity,
     /// A change to the scope.
     Scope(RemoteScope),
+    /// Runs the deployment's action `path` once, as Convex's client does: it goes on the session's
+    /// socket, now or on the connection being opened, and is never sent again. Answered by how it
+    /// ended; refused `EMBEDDED_OFFLINE` while the session cannot reach the deployment.
+    Action { path: String, args: ConvexArgs },
     /// Ends the driver: the socket goes, and every call after answers that it closed.
     Close,
 }
@@ -150,7 +154,17 @@ pub enum Command {
 pub enum Answered {
     Tick(RemoteTick),
     Identity(AcceptedIdentity),
+    Action(ActionEnd),
     Done,
+}
+
+/// How an action ended: the deployment answered it, or the socket it was sent on went before an
+/// answer came, so the deployment may have run it (Convex's "Connection lost while action was in
+/// flight").
+#[derive(Debug, Clone, PartialEq)]
+pub enum ActionEnd {
+    Answered(FunctionResult),
+    Lost,
 }
 
 /// What a host hands the driver: its calls, the completions of the effects it performed, each by
@@ -371,11 +385,12 @@ impl RemoteDriver {
         self.session.open()
     }
 
-    /// The session's mutations sent and not yet answered, and the wall instant the oldest was
-    /// requested at.
+    /// The session's mutations and actions sent and not yet answered, and the wall instant the
+    /// oldest was requested at.
     #[must_use]
-    pub fn inflight(&self) -> (usize, Option<f64>) {
-        (self.session.base.inflight(), self.session.base.oldest())
+    pub fn inflight(&self) -> (usize, usize, Option<f64>) {
+        let base = &self.session.base;
+        (base.inflight(), base.actions(), base.oldest())
     }
 
     /// The core's stale-completion count, carried across drivers as operation ids are.
@@ -657,6 +672,32 @@ impl RemoteDriver {
             );
             self.answer(call, Err(RemoteError::Transport(reason)));
         }
+        let reason = self.session.last_close_reason.clone();
+        let offline = || {
+            RemoteError::Offline(format!(
+                "The deployment is not reachable, so the action cannot run: {reason}"
+            ))
+        };
+        let ends = self.abandon_actions(&offline);
+        self.session.effects.extend(ends);
+    }
+
+    /// Ends every action unanswered, as the socket goes: one sent on it is lost, since the
+    /// deployment may be running it, and one never sent ends with `unsent`.
+    fn abandon_actions(&mut self, unsent: &dyn Fn() -> RemoteError) -> Vec<Effect> {
+        let mut ends = Vec::new();
+        for (request, sent) in self.session.base.abandon() {
+            let Some(Waiter::Action { call }) = self.session.ops.answered(request) else {
+                continue;
+            };
+            let answer = if sent {
+                Ok(Answered::Action(ActionEnd::Lost))
+            } else {
+                Err(unsent())
+            };
+            ends.push(Effect::Answer { call, answer });
+        }
+        ends
     }
 
     /// The reconnect clock fired or the network came up: every `Retrying` wait ends.
@@ -686,6 +727,18 @@ impl RemoteDriver {
                 self.scopes.push_back(scope);
                 self.answer(call, Ok(Answered::Done));
             }
+            Command::Action { path, args } => match path.parse::<UdfPath>() {
+                Ok(path) => {
+                    let request = self.session.base.action(
+                        path,
+                        SyncClient::serialize(args),
+                        self.session.clock.wall_ms(),
+                    );
+                    self.session.ops.mutation(request, Waiter::Action { call });
+                    self.session.need()?;
+                }
+                Err(error) => self.answer(call, Err(error)),
+            },
             Command::Close => {
                 "ClientClose".clone_into(&mut self.session.last_close_reason);
                 self.rows.clear(&mut self.session);
@@ -729,6 +782,12 @@ impl RemoteDriver {
             (Ok(()), Err(error)) => Err(RemoteExit::from(&error)),
             (ended, _) => ended,
         };
+        let closed = || match &ended {
+            Ok(()) => RemoteError::Closed,
+            Err(exit) => RemoteError::Exited(exit.clone()),
+        };
+        let ends = self.abandon_actions(&closed);
+        self.session.effects.extend(ends);
         if ended.is_err() {
             // The client started in this one's place waits for the backoff, as a reconnect does.
             let session = &mut self.session;
@@ -821,6 +880,9 @@ impl RemoteDriver {
             Waiter::Upload => {
                 let next = !self.fenced;
                 tick.merge(self.uploads.answered(&mut self.session, result, next)?);
+            }
+            Waiter::Action { call } => {
+                self.answer(call, Ok(Answered::Action(ActionEnd::Answered(result))));
             }
             Waiter::Identity { call } => {
                 let answer = self.session.identity_answered(&result);

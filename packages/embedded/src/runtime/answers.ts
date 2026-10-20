@@ -1,4 +1,9 @@
-import { EmbeddedInvariantError, embeddedFailure, MutationRejectedError } from "../lib/error";
+import {
+  EmbeddedInvariantError,
+  embeddedFailure,
+  MutationRejectedError,
+  type HostedSource,
+} from "../lib/error";
 import { Reader } from "../lib/reader";
 import type { CoreAnswer } from "../storage/call";
 import { CoreCalls } from "../storage/calls";
@@ -14,17 +19,20 @@ export class Answers {
   constructor(private readonly core: Core) {}
 
   /** The value a call returned, or the error it ended with. */
-  async value(answer: CoreAnswer, lease?: Lease): Promise<unknown> {
-    return await this.files(Answers.plain(answer), lease);
+  async value(answer: CoreAnswer, lease?: Lease, source?: HostedSource): Promise<unknown> {
+    return await this.files(Answers.plain(answer, source), lease);
   }
 
-  /** The value a call returned before its file URLs are swapped, or the error it ended with. */
-  static plain(answer: CoreAnswer): unknown {
+  /**
+   * The value a call returned before its file URLs are swapped, or the error it ended with; a
+   * failure of the deployment's names `source` as Convex's client does.
+   */
+  static plain(answer: CoreAnswer, source?: HostedSource): unknown {
     switch (answer.kind) {
       case "returned":
         return Answers.decode(answer.value);
       case "threw":
-        throw embeddedFailure(answer.failure);
+        throw embeddedFailure(answer.failure, undefined, source);
       case "rejected":
         throw new MutationRejectedError(answer.mutationId, answer.error, answer.data);
       case "left":

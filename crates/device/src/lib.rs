@@ -13,6 +13,7 @@ mod client;
 mod dispatch;
 mod files;
 mod handlers;
+mod hosted;
 mod identity;
 mod outbox;
 mod reads;
@@ -38,9 +39,10 @@ pub use value::Time;
 pub use crate::handlers::{place, Placed};
 
 use crate::calls::{Calls, Standing};
-use crate::client::{Client, NOBODY};
+use crate::client::Client;
 use crate::files::Urls;
 use crate::handlers::Handlers;
+use crate::hosted::Hosted;
 use crate::identity::{Identity, Stage};
 use crate::outbox::Outbox;
 use crate::reads::{Reads, Tally};
@@ -70,6 +72,7 @@ pub struct Core {
     posted: VecDeque<CoreInput>,
     outbox: Outbox,
     calls: Calls,
+    hosted: Hosted,
     schedule: Schedule,
     urls: Urls,
     identity: Identity,
@@ -200,6 +203,7 @@ impl Core {
             posted: VecDeque::new(),
             outbox: Outbox::default(),
             calls: Calls::new(Standing { key, identity }),
+            hosted: Hosted::default(),
             identity: Identity::new(default_identity_key.to_owned()),
             schedule: Schedule::default(),
             urls: Urls::default(),
@@ -358,6 +362,7 @@ impl Core {
             IDLE
         } else {
             self.supervise(now);
+            self.send_hosted(now);
             match &mut self.client {
                 ClientState::Idle(operations) => {
                     if let Err(error) = Self::settle(&self.store, now, operations, &mut self.posted)
@@ -389,6 +394,7 @@ impl Core {
             // answer is the event that ends the wait (docs/laws/files.md, Durable).
             if self.phase == Phase::Stopping
                 && self.calls.quiet()
+                && self.hosted.quiet()
                 && !self.handlers.as_ref().is_some_and(Handlers::running)
                 && matches!(&self.client, ClientState::Idle(operations) if !operations.posting())
             {
@@ -582,8 +588,9 @@ impl Core {
                 self.asked.closes.push(call);
                 if self.phase == Phase::Open {
                     self.phase = Phase::Stopping;
+                    self.hosted.stir();
                     if let ClientState::Active(client) = &mut self.client {
-                        client.stop(NOBODY);
+                        client.close();
                     }
                 }
             }
@@ -669,6 +676,9 @@ impl Core {
 
     /// Takes one of the application's calls.
     fn order(&mut self, input: CoreInput) {
+        if let CoreInput::Abandon { call } = &input {
+            self.hosted.abandon(*call);
+        }
         let before = self.calls.moves();
         self.calls
             .take(input, self.phase == Phase::Open, &mut self.outbox);

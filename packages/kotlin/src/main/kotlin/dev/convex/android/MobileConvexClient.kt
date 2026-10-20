@@ -169,19 +169,20 @@ class MobileConvexClient(
         }
     }
 
-    /** A call names a function the pack registers, of the kind it is made as, which is public. */
+    /**
+     * A call names a function the pack registers, of the kind it is made as, which is public; an
+     * action the pack does not register is the deployment's, which the core runs on its session.
+     */
     private fun requireCallable(device: Device, name: String, kind: CallKind) {
         val described = device.described(name)
-            ?: throw coded("EMBEDDED_INVALID_ARGUMENT", "not a registered function: $name")
+        if (described == null && kind == CallKind.Action) return
+        described ?: throw coded("EMBEDDED_INVALID_ARGUMENT", "not a registered function: $name")
         val expected = kind.name.lowercase()
         if (described.kind != expected) {
             throw coded("EMBEDDED_INVALID_ARGUMENT", "$name is not a $expected")
         }
         if (described.internal) {
             throw coded("EMBEDDED_INVALID_ARGUMENT", "$name is internal and cannot be called from the public client.")
-        }
-        if (kind == CallKind.Action && !described.local) {
-            throw coded("EMBEDDED_UNSUPPORTED", "$name is an action of the deployment, which this client does not yet run.")
         }
     }
 

@@ -170,7 +170,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   route(
     ref: FunctionReference,
     args: Record<string, unknown>,
-    kind: "query" | "mutation" | "action",
+    kind: "query" | "mutation",
     options: RunOptions = {},
   ) {
     return this.invoke("route", [functionName(ref), args, kind, provided(options)]);

@@ -7,6 +7,23 @@ import schema from "./schema.js";
 export { schema };
 
 export const embeddedManifest = {
+  actions: {
+    echo: {
+      kind: "action",
+      placement: "remote",
+      visibility: "public",
+    },
+    linger: {
+      kind: "action",
+      placement: "remote",
+      visibility: "public",
+    },
+    refuse: {
+      kind: "action",
+      placement: "remote",
+      visibility: "public",
+    },
+  },
   attachments: {
     attach: {
       kind: "mutation",
@@ -333,7 +350,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "5575ac36394735a047893adbd0fc148e046ea24090510d2303c9226c8bd13067";
+export const moduleGraphHash = "d25a87521252af32f49a3b40dbbea13554a5654bb3761c48fc6bf2651d696b6e";
 
 export const modules = {
   attachments: () => import("./attachments.js"),
