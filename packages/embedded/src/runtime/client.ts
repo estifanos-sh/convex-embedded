@@ -82,14 +82,6 @@ export interface Watch<T> {
   localQueryResult(): T | undefined;
 }
 
-/**
- * Lazily loaded local function modules available to the embedded runtime.
- *
- * @remarks Each loader resolves a device-only module on demand. The map must match the graph hash
- * recorded by the generated embedded artifact.
- */
-export type ConvexLocalModules = Record<string, () => Promise<unknown>>;
-
 /** @internal */
 export type LocalArgs<Fn> =
   LocalFunctionArgs<Fn> extends Record<string, never>
@@ -119,8 +111,6 @@ export interface EmbeddedClientOptions {
   /** The application's `@opentelemetry/api` module; every span is mirrored into its tracer. */
   otel?: OpenTelemetry;
   hosted?: ConvexEmbeddedRemoteOptions;
-  /** The device-only modules the client bundles. */
-  localModules?: ConvexLocalModules;
   /** The module graph local registrations are stamped with, when the platform pins one. */
   moduleGraphHash?: string;
   runner?: EmbeddedRunner;

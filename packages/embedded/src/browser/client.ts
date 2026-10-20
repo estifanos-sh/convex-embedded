@@ -1,6 +1,5 @@
 import { EmbeddedClient } from "../runtime/client";
 import type { BundleIdentity } from "../worker/identity";
-import type { ConvexLocalModules as LocalModuleMap } from "../runtime/client";
 import { WorkerRunner } from "./proxy";
 
 /**
@@ -23,15 +22,10 @@ export interface ConvexEmbeddedClientOptions {
  * entry binds the bundle the adapter compiled in.
  */
 export class BrowserClient extends EmbeddedClient {
-  constructor(
-    options: ConvexEmbeddedClientOptions,
-    bundle: BundleIdentity,
-    localModules: LocalModuleMap | undefined,
-  ) {
+  constructor(options: ConvexEmbeddedClientOptions, bundle: BundleIdentity) {
     const remote = options.url === undefined ? undefined : { url: options.url };
     super({
       hosted: remote,
-      localModules,
       moduleGraphHash: bundle.moduleGraphHash,
       runner: new WorkerRunner({ bundle, remote }),
     });

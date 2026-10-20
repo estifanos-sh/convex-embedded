@@ -1,5 +1,5 @@
 import { makeFunctionReference } from "convex/server";
-import { embeddedManifest, embeddedSchema, localModules, pack } from "virtual:convex-embedded";
+import { embeddedManifest, embeddedSchema, pack } from "virtual:convex-embedded";
 
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
@@ -68,7 +68,6 @@ class AbWorker {
       EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
     );
     const client = new ProcessClient({
-      localModules,
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
       store: {
         manifest: embeddedManifest,

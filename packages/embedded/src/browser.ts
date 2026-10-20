@@ -1,5 +1,4 @@
 import { embeddedIdentity, embeddedShell } from "virtual:convex-embedded/identity";
-import { localModules } from "virtual:convex-embedded";
 import { BundleIdentity } from "./worker/identity";
 import { EmbeddedDefinitionError } from "./lib/error";
 import { BrowserClient, type ConvexEmbeddedClientOptions } from "./browser/client";
@@ -27,7 +26,7 @@ export class ConvexEmbeddedClient extends BrowserClient {
         "ConvexEmbeddedClient received a malformed bundle identity.",
       );
     }
-    super(options, bundle, localModules);
+    super(options, bundle);
     new Shell(embeddedShell).install();
   }
 }

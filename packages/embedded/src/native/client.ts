@@ -1,5 +1,5 @@
 import type { OpenTelemetry } from "../runtime/otel";
-import { embeddedManifest, embeddedSchema, localModules, pack } from "virtual:convex-embedded";
+import { embeddedManifest, embeddedSchema, pack } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
 import { ProcessClient } from "../runtime/process";
@@ -50,7 +50,6 @@ export class ConvexEmbeddedClient extends ProcessClient {
     MobileCrypto.open(globalThis, (bytes) => runtime.random(bytes));
     super({
       hosted: options.url === undefined ? undefined : { url: options.url },
-      localModules,
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
       otel: options.otel,
       store: {
