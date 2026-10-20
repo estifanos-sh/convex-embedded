@@ -3,6 +3,10 @@ import type { ConvexEmbeddedPluginOptions } from "./unplugin";
 
 export type { ConvexEmbeddedPluginOptions };
 
+const PACKAGE = "@estifanos-sh/convex-embedded";
+/** The package's entries that import the plugin's virtual modules, which Node cannot load. */
+const VIRTUAL_IMPORTERS = new Set([`${PACKAGE}/browser`, `${PACKAGE}/native`]);
+
 type VitePlugin = {
   config?: (this: { meta?: { rolldownVersion?: string } }) => Record<string, unknown>;
   generateBundle?: (this: unknown, ...args: unknown[]) => void;
@@ -54,9 +58,17 @@ export function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin
             : { rolldownOptions: { output: { codeSplitting: false } } };
         return {
           optimizeDeps: {
-            exclude: ["@estifanos-sh/convex-embedded", "@estifanos-sh/convex-embedded/browser"],
-            include: ["convex", "convex/server", "convex/values"],
+            exclude: [PACKAGE, `${PACKAGE}/browser`],
+            // Vite resolves a bare `include` entry against the root first, so an app file named
+            // like the package (`convex.ts`) would be served in its place; an entry nested under
+            // this package resolves from the package's own directory.
+            include: ["convex", "convex/server", "convex/values"].map((id) => `${PACKAGE} > ${id}`),
           },
+          // A server render loads an external package through Node, which cannot import a
+          // `virtual:` module. Vite's `noExternal` names a package, never an entry, so the package
+          // is bundled and `external`, which Vite reads first and by the exact specifier, keeps
+          // every entry but the ones importing the virtual modules out of the server bundle.
+          ssr: { external: entries(), noExternal: [PACKAGE] },
           worker: {
             format: "es",
             plugins: () => [worker],
@@ -67,6 +79,20 @@ export function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin
     },
     plugin,
   ];
+}
+
+/** The package's entries Node loads as they are, by the specifiers an application imports. */
+function entries(): string[] {
+  // `node:module` at run time, as `evaluate.ts` reaches it: a static import would land in the
+  // package's shared runtime chunk.
+  const { createRequire } = process.getBuiltinModule("node:module");
+  const manifest: unknown = createRequire(import.meta.url)(`${PACKAGE}/package.json`);
+  if (typeof manifest !== "object" || manifest === null || !("exports" in manifest)) return [];
+  const { exports } = manifest;
+  if (typeof exports !== "object" || exports === null) return [];
+  return Object.keys(exports)
+    .map((key) => `${PACKAGE}${key.slice(1)}`)
+    .filter((id) => !VIRTUAL_IMPORTERS.has(id));
 }
 
 export default convexEmbedded;

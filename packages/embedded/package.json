@@ -220,6 +220,12 @@
     },
     "./package.json": "./package.json"
   },
+  "publishConfig": {
+    "executableFiles": [
+      "./dist/native/darwin-arm64/pack",
+      "./dist/native/linux-x64-gnu/pack"
+    ]
+  },
   "scripts": {
     "prepack": "node ../../scripts/build.ts all"
   },

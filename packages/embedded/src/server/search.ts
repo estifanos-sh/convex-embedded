@@ -1,5 +1,6 @@
 import { createFunctionHandle, makeFunctionReference } from "convex/server";
 
+import type { StoreTables } from "../schema/define";
 import type { Installation } from "./installation";
 import type { Written } from "./writes";
 
@@ -17,6 +18,23 @@ export class SearchCopy {
   #handle: Promise<string> | undefined;
 
   constructor(private readonly installation: Installation) {}
+
+  /** The collaborative texts a search index names, by table: the fields that take a copy. */
+  static searched(this: void, { tables }: StoreTables): Map<string, Set<string>> {
+    return new Map(
+      tables.map((table) => {
+        const merge = new Set(table.mergeFields?.map(({ field }) => field));
+        return [
+          table.name,
+          new Set(
+            (table.searchIndexes ?? []).flatMap(({ fields: [field] }) =>
+              field !== undefined && merge.has(field) ? [field] : [],
+            ),
+          ),
+        ];
+      }),
+    );
+  }
 
   /** The copy of a field `written` starts, when a search index names it. */
   async of({ table, rowId, field, base }: Written) {

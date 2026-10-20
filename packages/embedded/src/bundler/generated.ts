@@ -1,5 +1,7 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+
+import { SearchCopy } from "../server/search";
 
 import type { EmbeddedFunctionManifest } from "./bundle";
 import type { Project } from "./project";
@@ -16,8 +18,8 @@ export interface GeneratedGraph {
 
 /**
  * The checked-in modules the bundler generates for one bundle, beside the application entrypoint:
- * the Embedded contract, rendered from its manifest, and the internal mutation that writes a
- * searched collaborative text's copy into its row (docs/laws/search.md), a Convex module of its own
+ * the Embedded contract, rendered from its manifest, and, when a search index names a
+ * collaborative text, the internal mutation that writes its copy into its row (docs/laws/search.md), a Convex module of its own
  * so the deployment registers it. The contract is also the application a Node or Bun worker
  * imports: its schema, its device-only modules and its module graph hash. The deployment bundles
  * it too, so it names no module a deployment would follow and runs nothing there: a device's
@@ -25,7 +27,10 @@ export interface GeneratedGraph {
  */
 export class Generated {
   constructor(
-    private readonly project: Pick<Project, "generatedPath" | "schemaPath" | "searchPath">,
+    private readonly project: Pick<
+      Project,
+      "analysis" | "generatedPath" | "schemaPath" | "searchPath"
+    >,
     private readonly graph: GeneratedGraph,
   ) {}
 
@@ -112,14 +117,23 @@ export const experimental_reuseContext = true;
 `;
   }
 
+  /** Whether a search index names a collaborative text, the only use of the search copy's module. */
+  get searched(): boolean {
+    return [...SearchCopy.searched(this.project.analysis.storeSchema).values()].some(
+      (fields) => fields.size > 0,
+    );
+  }
+
   /**
-   * Replaces the checked-in modules atomically, leaving an already-current file untouched.
+   * Replaces the checked-in modules atomically, leaving an already-current file untouched; the
+   * search copy's module exists only while a search index needs it.
    *
    * @throws If a generated file cannot be replaced.
    */
   async write(): Promise<void> {
     await Generated.#replace(this.path, this.render());
-    await Generated.#replace(this.project.searchPath, this.search());
+    if (this.searched) await Generated.#replace(this.project.searchPath, this.search());
+    else await rm(this.project.searchPath, { force: true });
   }
 
   static async #replace(this: void, file: string, source: string): Promise<void> {

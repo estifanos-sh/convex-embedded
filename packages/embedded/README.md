@@ -238,7 +238,10 @@ lives beside its functions, so it names their directories (`convexDir` and `loca
       }),
 ```
 
-`convexDir`, `schemaPath` and `generatedPath` override the conventional paths. The store runs in
+`convexDir`, `schemaPath` and `generatedPath` override the conventional paths. `generatedPath` is
+relative to `convexDir` and checked in beside the schema, never inside `_generated/`, which
+Convex's code generator empties of every file it did not write; the adapter refuses it there. The
+store runs in
 one dedicated worker and shares no memory with the page, so it needs no cross-origin isolation
 headers.
 

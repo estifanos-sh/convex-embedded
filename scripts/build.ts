@@ -636,11 +636,28 @@ const icuData = (): string => {
   return destination;
 };
 
+/**
+ * A shipped program made executable where it is written. `pnpm pack` writes every file 0644 but a
+ * `bin` or one `publishConfig.executableFiles` names, so a program the manifest does not name
+ * ships unrunnable (`spawn EACCES`).
+ */
+const executable = (file: string): string => {
+  chmodSync(file, 0o755);
+  if ((statSync(file).mode & 0o111) !== 0o111) fail(`${file} is not executable`);
+  const manifest = JSON.parse(readFileSync(join(PACKAGE, "package.json"), "utf8")) as {
+    publishConfig?: { executableFiles?: string[] };
+  };
+  const shipped = relative(PACKAGE, file);
+  if (!manifest.publishConfig?.executableFiles?.some((entry) => join(entry) === shipped))
+    fail(`package.json's publishConfig.executableFiles does not name ${shipped}`);
+  return file;
+};
+
 /** The pack compiler placed beside the Node addon, where the bundler resolves it from the package. */
 const packer = (): string => {
   const destination = join(PACKAGE, "dist/native", addonTarget(), EXECUTABLE);
   place(compiler(), destination);
-  return destination;
+  return executable(destination);
 };
 
 const LINUX = "linux-x64-gnu";
@@ -690,7 +707,7 @@ const linux = (): string => {
   const header = readFileSync(destination).subarray(0, 20);
   if (header.readUInt32BE(0) !== 0x7f454c46 || header.readUInt16LE(18) !== 62)
     fail(`${destination} is not an x86-64 ELF executable`);
-  return destination;
+  return executable(destination);
 };
 
 /**

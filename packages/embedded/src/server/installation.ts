@@ -4,6 +4,7 @@ import type { FunctionManifest } from "./query";
 import { Walk } from "../schema/id";
 import type { Kind } from "../sequence/schema";
 import { Kinds } from "./kinds";
+import { SearchCopy } from "./search";
 
 /** What an installation derives from its schema, built the first time a function reads any of it. */
 class Derived {
@@ -41,19 +42,7 @@ class Derived {
     this.walks = new Map(
       storeSchema.tables.map((table) => [table.name, Walk.compile(table.document)]),
     );
-    this.searched = new Map(
-      storeSchema.tables.map((table) => {
-        const merge = new Set(table.mergeFields?.map(({ field }) => field));
-        return [
-          table.name,
-          new Set(
-            (table.searchIndexes ?? []).flatMap(({ fields: [field] }) =>
-              field !== undefined && merge.has(field) ? [field] : [],
-            ),
-          ),
-        ];
-      }),
-    );
+    this.searched = SearchCopy.searched(storeSchema);
   }
 }
 

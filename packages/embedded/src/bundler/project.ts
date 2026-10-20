@@ -113,6 +113,11 @@ export class Project {
     this.embeddedPath = under(this.convexDir, "embedded.ts");
     this.generatedPath = under(this.convexDir, input.generatedPath ?? "embedded.generated.ts");
     this.searchPath = under(this.convexDir, `${SearchCopy.MODULE}.ts`);
+    if (path.relative(this.convexDir, this.generatedPath).split(path.sep).includes("_generated")) {
+      throw new EmbeddedDefinitionError(
+        `generatedPath ${this.generatedPath} must live outside Convex's _generated directory, which Convex's code generator empties of files it did not write; place it beside the schema, as the default embedded.generated.ts does`,
+      );
+    }
     const local = input.local === undefined ? [] : [input.local].flat();
     this.localDirs = local.map((dir) => under(this.root, dir));
     for (const [index, localDir] of this.localDirs.entries()) {

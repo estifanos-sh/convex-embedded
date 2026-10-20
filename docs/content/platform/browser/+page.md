@@ -17,8 +17,9 @@ export default defineConfig({
 ```
 
 The adapter discovers device-capable functions, generates
-`convex/embedded.generated.ts` and `convex/embeddedSearch.ts` (the internal
-mutation that keeps a searched collaborative text's copy in its row), builds the
+`convex/embedded.generated.ts` and, when a search index names a collaborative
+text, `convex/embeddedSearch.ts` (the internal mutation that keeps its copy in
+its row), builds the
 dedicated worker, and emits the WASM storage asset. One worker owns one storage instance; the page client sends
 function calls to it.
 
@@ -31,7 +32,9 @@ await client.open();
 
 Pass `local` to the adapter when the application has device-only function
 roots. `convexDir`, `schemaPath`, and `generatedPath` override their conventional
-paths.
+paths. `generatedPath` is relative to `convexDir` and is checked in beside the
+schema; the adapter refuses a path inside `_generated/`, which Convex's code
+generator empties of every file it did not write.
 
 The store runs in one dedicated worker, on its one thread, so the page needs no
 cross-origin isolation headers. Serve worker and WASM assets from the same

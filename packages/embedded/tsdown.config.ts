@@ -66,46 +66,11 @@ const main = defineConfig({
   entry,
   format: "esm",
   dts: false,
-  // Clean only artifacts this config can replace. `dist/wasm` comes from the separate wasm script
-  // and must survive `vp pack`.
-  clean: [
-    "dist/*.mjs",
-    "dist/*.js",
-    "dist/*.mts",
-    "dist/*.d.mts",
-    "dist/*.d.ts",
-    "dist/*.map",
-    "dist/bun/*.mjs",
-    "dist/bun/*.js",
-    "dist/bun/*.d.mts",
-    "dist/bun/*.d.ts",
-    "dist/bun/*.map",
-    "dist/node/*.mjs",
-    "dist/node/*.js",
-    "dist/node/*.d.mts",
-    "dist/node/*.d.ts",
-    "dist/node/*.map",
-    "dist/component/**/*.mjs",
-    "dist/component/**/*.js",
-    "dist/component/**/*.d.mts",
-    "dist/component/**/*.d.ts",
-    "dist/component/**/*.map",
-    "dist/devtools/*.mjs",
-    "dist/devtools/*.js",
-    "dist/devtools/*.d.mts",
-    "dist/devtools/*.d.ts",
-    "dist/devtools/*.map",
-    "dist/native/*.mjs",
-    "dist/native/*.js",
-    "dist/native/*.d.mts",
-    "dist/native/*.d.ts",
-    "dist/native/*.map",
-    "dist/internal/*.mjs",
-    "dist/internal/*.js",
-    "dist/internal/*.d.mts",
-    "dist/internal/*.d.ts",
-    "dist/internal/*.map",
-  ],
+  // tsdown cleans once for every config in this file, before any builds: each script output under
+  // `dist`, so a chunk an earlier build hashed differently never ships. The Rust artifacts
+  // `scripts/build.ts` writes beside them (`.node`, `.wasm`, `pack`, `icu.dat`, `memory.json`)
+  // carry no script extension and survive.
+  clean: ["dist/**/*.{js,mjs,cjs,ts,mts,cts,map}"],
   // A component's modules ship as `.js`, the names Convex deploys its functions from.
   outputOptions: {
     entryFileNames: (chunk) => (COMPONENT.has(chunk.name) ? "[name].js" : "[name].mjs"),
@@ -166,7 +131,7 @@ const bunAddon = defineConfig({
  * evaluates before its importer's first module, which for the shim is `src/device/installed.ts`.
  */
 const device = defineConfig({
-  clean: ["dist/device/**/*.mjs"],
+  clean: false,
   dts: false,
   entry: { "device/root": "src/device/root.ts" },
   format: "esm",
