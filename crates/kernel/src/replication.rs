@@ -318,6 +318,9 @@ impl Core {
                 }
             }
         }
+        if exit.is_some() {
+            self.hosted.ended();
+        }
         if let Some(Err(exit)) = exit {
             let failure = exited(&exit);
             if self.terminal(&failure) {

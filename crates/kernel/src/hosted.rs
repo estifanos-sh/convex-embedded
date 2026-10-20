@@ -97,6 +97,9 @@ pub(crate) struct Hosted {
     /// The actions waiting for an id of theirs to map, by the row, as table and local id, whose
     /// mapping they wait on: only the event that maps or drops that row sends them again.
     awaiting: BTreeMap<(String, String), Vec<Asked>>,
+    /// The actions waiting for a session that is stopping or about to start: only a session's
+    /// start or end sends them again.
+    sessions: Vec<Asked>,
     mutations: Vec<Asked>,
     queries: BTreeMap<u32, Query>,
     /// The watches the running session does not hold: a session started holds none of them.
@@ -204,11 +207,18 @@ impl Hosted {
     /// A session started: it holds none of the watches, and what waited for it may go.
     pub(crate) fn started(&mut self) {
         self.unsent = self.queries.keys().copied().collect();
+        self.ended();
+    }
+
+    /// A session started or its driver ended: the actions waiting for a session are sent again.
+    pub(crate) fn ended(&mut self) {
+        self.waiting.append(&mut self.sessions);
         self.stirred = true;
     }
 
     pub(crate) fn abandon(&mut self, call: u32) {
         self.waiting.retain(|asked| asked.call != call);
+        self.sessions.retain(|asked| asked.call != call);
         self.awaiting.retain(|_, asked| {
             asked.retain(|asked| asked.call != call);
             !asked.is_empty()
@@ -221,7 +231,10 @@ impl Hosted {
     }
 
     pub(crate) fn quiet(&self) -> bool {
-        self.waiting.is_empty() && self.awaiting.is_empty() && self.mutations.is_empty()
+        self.waiting.is_empty()
+            && self.sessions.is_empty()
+            && self.awaiting.is_empty()
+            && self.mutations.is_empty()
     }
 }
 
@@ -249,6 +262,8 @@ impl Core {
             for asked in std::mem::take(&mut self.hosted.awaiting).into_values() {
                 self.hosted.waiting.extend(asked);
             }
+            let sessions = std::mem::take(&mut self.hosted.sessions);
+            self.hosted.waiting.extend(sessions);
         }
         for asked in std::mem::take(&mut self.hosted.waiting) {
             if !open {
@@ -281,8 +296,7 @@ impl Core {
                     client.action(asked.call, asked.path, args);
                 }
                 (_, Deployed::Starting) => {
-                    self.hosted.waiting.push(asked);
-                    self.hosted.stirred = true;
+                    self.hosted.sessions.push(asked);
                 }
                 (_, Deployed::Unreachable) => self.outbox.settle(asked.call, unreachable()),
             }
