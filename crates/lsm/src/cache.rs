@@ -107,6 +107,14 @@ impl Cache {
         self.misses.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Bytes of the blocks it holds.
+    pub(crate) fn bytes(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .bytes
+    }
+
     /// The blocks reads found cached and the blocks they decoded from files.
     pub(crate) fn counts(&self) -> (u64, u64) {
         (

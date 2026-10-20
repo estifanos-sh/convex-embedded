@@ -210,6 +210,10 @@ impl Cursor<'_> {
 }
 
 impl Index {
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes.len()
+    }
+
     /// The table in `bytes`, its offsets checked so every read of it stays within it.
     pub(crate) fn decode(bytes: Vec<u8>) -> Result<Self, Error> {
         let mut cursor = Cursor {

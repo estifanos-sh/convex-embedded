@@ -14,11 +14,11 @@ fn not_run() -> StorageError {
     StorageError::Unsatisfiable("keyspace work did not run".to_owned())
 }
 
-// The device's resident memory is one budget, `CACHE` bytes of what it derives from its files and
-// keeps: the engine's blocks as they lie and the fields its field store holds decoded, evicted by
-// CLOCK, one whose reference bit is clear first (`Driver::charge`, `lsm` `Cache`); beside it the engine's memtables, the keys and values of
-// the current log and of one frozen while it folds, with some 45 bytes an entry beside them, at
-// most about twice `BACKLOG` of them.
+// The engine's blocks as they lie are held within `CACHE` bytes, evicted by CLOCK, one whose
+// reference bit is clear first (`lsm` `Cache`); beside them the engine's memtables, the keys and
+// values of the current log and of one frozen while it folds, with some 45 bytes an entry beside
+// them, at most about twice `BACKLOG` of them. The field store caches no decoded field: each is
+// decoded for the operation that reads it (`store/fields.rs`, `Residents`).
 // Maintenance scales with the backlog and holds its laws at any size: a store of `S` bytes keeps
 // `log3(S / BACKLOG) + 1` levels and rewrites each byte once a level, and a commit accrues the
 // share of the work owed that its bytes take of the room left before the backlog, so each
@@ -293,6 +293,11 @@ impl Driver {
     /// Entries the engine's scans stepped onto so far, deletions included.
     pub(crate) fn steps(&self) -> u64 {
         self.engine.steps()
+    }
+
+    /// Bytes the engine holds in memory: its memtables and its block cache.
+    pub(crate) fn held(&self) -> Result<u64, StorageError> {
+        self.engine.resident().map_err(|error| self.failed(error))
     }
 
     /// What reads cost the engine so far.

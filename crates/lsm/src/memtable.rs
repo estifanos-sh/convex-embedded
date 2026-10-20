@@ -66,6 +66,8 @@ struct Cursor {
     used: usize,
     room: usize,
     chunks: usize,
+    /// Words of the chunks made.
+    words: usize,
     seed: u64,
     finger: [u64; LEVELS],
 }
@@ -93,6 +95,7 @@ impl Default for Memtable {
                 used: 0,
                 room: 0,
                 chunks: 0,
+                words: 0,
                 seed: 0,
                 finger: [HEAD; LEVELS],
             }),
@@ -109,6 +112,11 @@ impl Default for Memtable {
 pub(crate) struct Spot(u64);
 
 impl Memtable {
+    /// Bytes of the chunks it holds its versions in.
+    pub(crate) fn bytes(&self) -> usize {
+        self.writer().words * size_of::<AtomicU64>()
+    }
+
     fn writer(&self) -> MutexGuard<'_, Cursor> {
         self.cursor.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -160,6 +168,7 @@ impl Memtable {
             }
         }
         cursor.chunks += 1;
+        cursor.words += room;
         // The writer fills whichever chunk has more room left, so a record given a chunk of its
         // own leaves the chunk being filled to the records after it.
         if room - words >= cursor.room - cursor.used {

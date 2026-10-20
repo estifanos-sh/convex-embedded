@@ -857,6 +857,11 @@ pub(crate) struct Reach<'a> {
 }
 
 impl Segment {
+    /// Bytes of its table, which stays in memory while the segment is open.
+    pub(crate) fn table(&self) -> usize {
+        self.table.bytes()
+    }
+
     pub(crate) fn name(base: &str, id: u64) -> String {
         format!("{base}.segment.{id}")
     }

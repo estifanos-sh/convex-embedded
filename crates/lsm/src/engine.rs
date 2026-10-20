@@ -487,6 +487,25 @@ impl Engine {
         }
     }
 
+    /// Bytes the engine holds in memory beside its files: its memtables' chunks and the blocks it
+    /// caches, each within its budget (`Options`), and its open segments' tables, which grow with
+    /// the keys stored.
+    pub fn resident(&self) -> Result<u64, Error> {
+        let state = self.state()?;
+        let frozen = state
+            .frozen
+            .as_ref()
+            .map_or(0, |frozen| frozen.mem.memtable.bytes());
+        let tables: usize = state
+            .segments
+            .iter()
+            .chain(&state.retired)
+            .map(|segment| segment.table())
+            .sum();
+        let bytes = state.live.memtable.bytes() + frozen + self.cache.bytes() + tables;
+        Ok(u64::try_from(bytes).unwrap_or(u64::MAX))
+    }
+
     /// Entries every scan so far stepped onto, deletions included: a scan's cost, which grows
     /// with the deletions it steps over until a merge drops them, counted for the store's gates.
     pub fn steps(&self) -> u64 {

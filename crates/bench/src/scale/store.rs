@@ -25,7 +25,14 @@
 //! - `append`: one item appended to a list of `n` as a handler appends it, reading the list whole
 //!   and writing it back with the item after it. The write law costs a write by the value it is
 //!   handed (`docs/laws/fields.md`), so its allocations are held linear, not flat; the record it
-//!   authors, what the store persists and the replica sends, is held flat.
+//!   authors, what the store persists and the replica sends, is held flat. The append reads the
+//!   field again with its `n` records pending, each folded at what its write costs
+//!   (`docs/laws/read-cost.md`), so the peak over the `n` appends before it is the field's, linear.
+//! - `backlog`: `n` rows inserted offline, each a text field with its record pending, then one
+//!   more. What the store holds once they are written and the peak of the one more are flat: a field
+//!   leaves when its operation ends, so memory is what in-flight work reads, never the backlog
+//!   (`docs/laws/read-cost.md`). What is held is counted beside the engine's memtables and block
+//!   cache, which fill to their budgets whatever the store holds.
 
 use std::path::Path;
 
@@ -164,9 +171,16 @@ fn written(dir: &Path, n: usize) -> Result<u64, StorageError> {
 static LIST: std::sync::LazyLock<sequence::Kind> =
     std::sync::LazyLock::new(|| sequence::Kind::List(Box::new(sequence::Kind::Map(Vec::new()))));
 
-/// One append to a list of `n` items held pending: the allocations of the read and the write,
-/// and the bytes of the record the write authors.
-fn append(dir: &Path, n: usize) -> Result<(u64, u64), StorageError> {
+/// What `n` appends to a list held pending, then one more, cost: the allocations of the last one's
+/// read and write, the bytes of the record it authors, and the peak above what was live before
+/// the first.
+struct Appended {
+    blocks: u64,
+    record: u64,
+    peak: u64,
+}
+
+fn append(dir: &Path, n: usize) -> Result<Appended, StorageError> {
     let device = Device::open(&fresh(dir, &format!("scale-append-{n}")))?;
     let fields = device.store.fields();
     let field = Field::new(
@@ -186,14 +200,72 @@ fn append(dir: &Path, n: usize) -> Result<(u64, u64), StorageError> {
         counter += 1;
         Ok(record.encode())
     };
-    for at in 0..n {
-        append(at)?;
-    }
+    let (run, ran) = HEAP.measure(|| -> Result<(), StorageError> {
+        for at in 0..n {
+            append(at)?;
+        }
+        Ok(())
+    });
+    ran?;
     let (usage, record) = HEAP.measure(|| append(n));
-    Ok((
-        usage.blocks,
-        u64::try_from(record?.len()).unwrap_or(u64::MAX),
-    ))
+    Ok(Appended {
+        blocks: usage.blocks,
+        record: u64::try_from(record?.len()).unwrap_or(u64::MAX),
+        peak: run.peak,
+    })
+}
+
+/// What `n` rows inserted offline leave held, each a text field of `TYPED` characters with its
+/// record pending: the bytes still live once they are written and the engine's maintenance has
+/// settled, beside what the engine holds (memtables, block cache, segment tables), and the peak of
+/// one more insert beside what that insert grew the engine's buffers by.
+struct Backlog {
+    resident: u64,
+    peak: u64,
+}
+
+const TYPED: usize = 64;
+
+fn backlog(dir: &Path, n: usize) -> Result<Backlog, StorageError> {
+    let device = Device::open(&fresh(dir, &format!("scale-backlog-{n}")))?;
+    let fields = device.store.fields();
+    let kind = &sequence::Kind::Text;
+    let text = Value::String("k".repeat(TYPED));
+    let mut counter = fields.replica()?.next;
+    let mut insert = |at: usize| -> Result<(), StorageError> {
+        let row = format!("notes|r{at}");
+        let name = format!("notes-r{at}-body").into_bytes();
+        let field = Field::new(FieldAt::new("notes", &row, "body"), &name, kind);
+        fields.create(&field)?;
+        fields.author(counter, "m", &[(field, text.clone())])?;
+        counter += 1;
+        Ok(())
+    };
+    let maintenance = device.store.maintenance();
+    // A merge under way holds the index and filter of the segment it writes; settled, the engine
+    // holds only what `held` counts.
+    let settle = || -> Result<(), StorageError> {
+        while maintenance.idle()? {}
+        Ok(())
+    };
+    settle()?;
+    let engine = maintenance.held()?;
+    let (written, wrote) = HEAP.measure(|| -> Result<(), StorageError> {
+        for at in 0..n {
+            insert(at)?;
+        }
+        settle()
+    });
+    wrote?;
+    let engine = maintenance.held()?.cast_signed() - engine.cast_signed();
+    let before = maintenance.held()?;
+    let (one, inserted) = HEAP.measure(|| insert(n));
+    inserted?;
+    let chunk = maintenance.held()?.saturating_sub(before);
+    Ok(Backlog {
+        resident: (written.live - engine).max(0).cast_unsigned(),
+        peak: one.peak.saturating_sub(chunk),
+    })
 }
 
 const ITEMS: &str = "items";
@@ -533,10 +605,53 @@ fn uploads(dir: &Path, n: usize) -> Result<u64, StorageError> {
     Ok(store.maintenance().steps() - before)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one gate per audit item, so a new one cannot go unrun"
-)]
+/// The `append` gates, at 500 and 5,000 items, and the `backlog` gates, at 5,000 and 50,000 rows.
+fn appends(dir: &Path) -> Result<bool, StorageError> {
+    let (small, large) = (append(dir, 500)?, append(dir, 5_000)?);
+    let mut flat = super::linear(
+        "append",
+        "list append",
+        "allocations a read and write",
+        500,
+        small.blocks,
+        large.blocks,
+    );
+    flat &= super::flat(
+        "append",
+        "list append record",
+        "record bytes",
+        500,
+        small.record,
+        large.record,
+    );
+    flat &= super::linear(
+        "append",
+        "pending appends peak",
+        "peak bytes",
+        500,
+        small.peak,
+        large.peak,
+    );
+    let (small, large) = (backlog(dir, 5_000)?, backlog(dir, 50_000)?);
+    flat &= super::flat(
+        "backlog",
+        "unsynced inserts resident",
+        "bytes held",
+        5_000,
+        small.resident,
+        large.resident,
+    );
+    flat &= super::flat(
+        "backlog",
+        "unsynced insert peak",
+        "peak bytes",
+        5_000,
+        small.peak,
+        large.peak,
+    );
+    Ok(flat)
+}
+
 pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
     let blocks = "allocations";
     let mut flat = true;
@@ -626,23 +741,7 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
         uploads(dir, 2_000)?,
         uploads(dir, 20_000)?,
     );
-    let (small, large) = (append(dir, 500)?, append(dir, 5_000)?);
-    flat &= super::linear(
-        "append",
-        "list append",
-        "allocations a read and write",
-        500,
-        small.0,
-        large.0,
-    );
-    flat &= super::flat(
-        "append",
-        "list append record",
-        "record bytes",
-        500,
-        small.1,
-        large.1,
-    );
+    flat &= appends(dir)?;
     if flat {
         Ok(())
     } else {

@@ -49,6 +49,12 @@ impl Maintenance<'_> {
         self.store.driver.steps()
     }
 
+    /// Bytes the engine holds in memory, each within its budget: its memtables and its block
+    /// cache. What the store holds beside them is what grows with the work it holds.
+    pub fn held(&self) -> Result<u64, StorageError> {
+        self.store.driver.held()
+    }
+
     /// What reads cost the engine so far: lookups and scans, entries stepped, blocks cached or decoded.
     pub fn counters(&self) -> lsm::Counters {
         self.store.driver.counters()
