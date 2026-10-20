@@ -90,11 +90,23 @@ export interface EmbeddedConnectionError {
   readonly message: string;
 }
 
-/** One runtime-produced connection transition; a frame names only the halves that moved. */
+/** A replicated write the deployment settled without applying it, kept as a `rejected` revision. */
+export interface Refused {
+  readonly mutationId: string;
+  readonly functionName: string;
+  readonly code: string;
+  readonly message: string;
+}
+
+/**
+ * One runtime-produced connection transition; a frame names only the halves that moved, and the
+ * writes a turn settled refused, which every client logs as Convex's logs a failed mutation.
+ */
 export interface ConnectionFrame {
   readonly local?: EmbeddedLocalConnectionState;
   readonly replication?: EmbeddedReplicationConnectionState;
   readonly session?: SessionState;
+  readonly refused?: readonly Refused[];
 }
 
 /** The frame that reports the local runtime failed with `error`. */

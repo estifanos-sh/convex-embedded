@@ -114,11 +114,27 @@ export class CoreRunner implements Runner {
     core.trace.change("local", [...core.tables]);
   }
 
-  /** A replication turn: its count moves, and the tables it changed reach the trace. */
+  /**
+   * A replication turn: its count moves, the tables it changed reach the trace, and the writes it
+   * settled refused reach every client.
+   */
   private turn(tick: RemoteTick): void {
     this.turns.write(this.turns.get() + 1);
     if (tick.tables.length > 0) this.trace.change("remote", tick.tables);
     describe(this.trace, tick);
+    const refused = tick.events.flatMap((event) =>
+      event.kind === "settlement" && event.settlement.outcome === "rejected"
+        ? [
+            {
+              mutationId: event.settlement.mutationId,
+              functionName: event.settlement.functionName,
+              code: event.settlement.code,
+              message: event.settlement.cause?.message ?? event.settlement.code,
+            },
+          ]
+        : [],
+    );
+    if (refused.length > 0) this.connection.write({ refused });
   }
 
   readonly identity: Runner["identity"] = {

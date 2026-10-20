@@ -55,6 +55,8 @@
     "dist/internal/device.mjs",
     "dist/internal/local.d.mts",
     "dist/internal/local.mjs",
+    "dist/internal/transport.d.mts",
+    "dist/internal/transport.mjs",
     "dist/local.d.mts",
     "dist/local.mjs",
     "dist/icu/icu.dat",
@@ -209,6 +211,10 @@
     "./internal/local": {
       "types": "./dist/internal/local.d.mts",
       "import": "./dist/internal/local.mjs"
+    },
+    "./internal/transport": {
+      "types": "./dist/internal/transport.d.mts",
+      "import": "./dist/internal/transport.mjs"
     },
     "./unplugin": {
       "types": "./dist/unplugin.d.mts",

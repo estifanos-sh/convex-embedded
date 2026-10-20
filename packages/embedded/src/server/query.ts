@@ -612,7 +612,9 @@ function transported(value: unknown): QueryTransportResult {
 /**
  * Refuses a call from a replicated function to an app function the manifest does not place as a
  * replicated one of `kind`. A name the manifest omits is refused when it arrived as a reference
- * from a handler, and allowed when it is the wire's own target, which the deployment resolves.
+ * from a handler; as the wire's own target, a device's record or page naming a function this
+ * deployment was not deployed with, it is refused with Convex's text for a call of a function a
+ * deployment lacks, so the record settles refused and its page is refused, typed.
  */
 export function assertReplicated(
   manifest: FunctionManifest | undefined,
@@ -625,7 +627,13 @@ export function assertReplicated(
   const exportName = separator < 0 ? "default" : name.slice(separator + 1);
   const declared = manifest?.[moduleId]?.[exportName];
   if (declared === undefined) {
-    if (typeof target === "string") return;
+    if (typeof target === "string") {
+      if (manifest === undefined) return;
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        `Could not find public function for '${name}'. Did you forget to run \`npx convex dev\` or \`npx convex deploy\`?`,
+      );
+    }
     throw hostedError(
       "EMBEDDED_UNSUPPORTED",
       `Embedded replicated functions cannot call app function ${name} without trusted placement metadata.`,

@@ -933,8 +933,15 @@ export class EmbeddedClient implements QuerySource {
     forwarding.stop ??= forwarding.runner.trace.subscribe((span) => this.tracer.publish(span));
   }
 
-  /** Applies one ordered connection frame; a closed client accepts only its closing frame. */
+  /**
+   * Applies one ordered connection frame; a closed client accepts only its closing frame. A write
+   * the deployment refused is logged as Convex's client logs a failed mutation (convex-js
+   * `RequestManager.onResponse`, `logForFunction`): its call resolved at its local commit
+   * (docs/laws/settlement.md), so the log is where its caller learns of it.
+   */
   protected apply(frame: ConnectionFrame): void {
+    for (const { functionName, code, message, mutationId } of frame.refused ?? [])
+      this.log.error(`[CONVEX M(${functionName})] ${code}: ${message} (mutation ${mutationId})`);
     const current = this.state.get();
     const local = frame.local ?? current.local;
     let replication = frame.replication ?? current.replication;

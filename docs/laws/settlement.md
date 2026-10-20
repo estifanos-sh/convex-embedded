@@ -42,7 +42,12 @@ queries' transports, `pages.md`), which takes the mutation's own arguments and t
 mutation's own function registers exactly the arguments and return value its definition declares,
 and a call of it from a client or a function no replicated mutation runs is a hosted run. A record
 naming an internal mutation is refused `EMBEDDED_UNSUPPORTED`, as a device calls only public
-functions. A record applies or is
+functions, and one naming a function the deployment's manifest does not hold (a deployment older
+or newer than the device's bundle) `EMBEDDED_INVALID_ARGUMENT` with Convex's text for a call of a
+function a deployment lacks; either settles the record `rejected`, kept on its device. A
+transport module refuses, as Convex analyzes a deploy, an application module the bundler did not
+generate it from (`Transport.complete`), so a deploy made before the bundler regenerated it fails
+instead of leaving a replicated function no record reaches. A record applies or is
 refused alone, and the batch commits as if its records ran back to back, in the order the device
 committed them. A handler that throws settles its record `rejected` (`sequencer.refuse`), which
 spends its counter so the records behind it are admitted; a record after the first that the call's
@@ -161,7 +166,9 @@ the embedded component draws nothing. A hosted run joins its nested calls the sa
 local mutation's nested call of another stages into its run as a replicated one's does; a call
 across placements is refused `EMBEDDED_INVALID_ARGUMENT`.
 Mutations resolve locally;
-nothing waits on a verdict. When a write resolves, every subscribed watch it changed has already
+nothing waits on a verdict. A write its settlement refuses is logged by every client of its store
+through the client's `logger`, as Convex's client logs a failed mutation (`[CONVEX M(<function>)]`,
+its code and reason), so a refusal is never silent. When a write resolves, every subscribed watch it changed has already
 answered at or after it, and no answer read before it follows, on every runner: in process, and
 across a browser worker's leader and its followers. The core holds the order (`outbox.rs`): a commit
 reaches the watches whose reads it hits, each reruns pinned at the commit or later, and a run a

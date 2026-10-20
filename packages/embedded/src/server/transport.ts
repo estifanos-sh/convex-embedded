@@ -1,5 +1,7 @@
 import { makeFunctionReference, type FunctionReference } from "convex/server";
 
+import { EmbeddedDefinitionError } from "../lib/error";
+
 /**
  * Where a replicated function's transport lives (docs/laws/pages.md, docs/laws/settlement.md): the
  * internal function the bundler generates for it, which runs the same handler and answers what the
@@ -32,5 +34,32 @@ export class Transport {
   /** The replicated function the transport named `name` (its function metadata's) runs. */
   static target(this: void, name: string): string {
     return name.slice(Transport.MODULE.length + 1);
+  }
+
+  /**
+   * Refuses the generated transport module of `module` when the bundler generated it from another
+   * version of `app`: each of `names`, and no other export, must be a replicated function carrying
+   * its transport. Convex evaluates the module as it analyzes a deploy, so a deploy made before
+   * the bundler regenerated the module fails there, naming the functions, instead of leaving a
+   * replicated function no device's record or page reaches.
+   */
+  static complete(
+    this: void,
+    app: Readonly<Record<string, unknown>>,
+    module: string,
+    names: readonly string[],
+  ): void {
+    const generated = new Set(names);
+    const stale = [...new Set([...Object.keys(app), ...names])].filter((name) => {
+      const value: unknown = app[name];
+      const carried =
+        (typeof value === "function" || (typeof value === "object" && value !== null)) &&
+        Reflect.get(value, Transport.KEY) !== undefined;
+      return carried !== generated.has(name);
+    });
+    if (stale.length > 0)
+      throw new EmbeddedDefinitionError(
+        `${Transport.MODULE}/${module} was generated for another version of ${module} (${stale.map((name) => `${module}:${name}`).join(", ")}): run the Convex Embedded bundler (\`vite build\`, or the Metro or unplugin build) before deploying.`,
+      );
   }
 }
