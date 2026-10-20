@@ -385,9 +385,12 @@ export interface Placed {
 export interface FunctionsSurface {
   /**
    * Installs the application's pack, whose manifest is `root`, beside the sections it names: the
-   * QuickJS bytecode the core runs every handler from.
+   * QuickJS bytecode the core runs every handler from. The store is set up for the schema the pack
+   * holds first, migrated to it when it changed.
    */
   install(pack: Placed): Promise<void>;
+  /** Calls `listener` with each unit of a migration an install runs: its phase, and what it moved. */
+  migrated(listener: (phase: string, records: number) => void): () => void;
   /** Every function of the pack: its path, kind, visibility, placement and validators. */
   read(): Promise<unknown[]>;
 }

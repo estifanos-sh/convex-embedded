@@ -40,6 +40,11 @@ pub enum StorageError {
     #[error("unsatisfiable: {0}")]
     Unsatisfiable(String),
 
+    /// A row of a candidate generation the target schema refuses, named with its table and the
+    /// remedy: the migration stops before its cutover, and the active generation is kept.
+    #[error("{0}")]
+    Rejected(String),
+
     /// A field whose row this replica holds while it holds only the manifest a pull disclosed,
     /// not the field's state: a read or a write of it would see the empty field, never its value.
     #[error("merge field {0} is held as a manifest; its state has not been loaded")]
@@ -147,7 +152,8 @@ impl StorageError {
             | Self::InvalidIdent(_)
             | Self::FieldPending(_)
             | Self::ReservedColumn(_)
-            | Self::Unsatisfiable(_) => false,
+            | Self::Unsatisfiable(_)
+            | Self::Rejected(_) => false,
         }
     }
 

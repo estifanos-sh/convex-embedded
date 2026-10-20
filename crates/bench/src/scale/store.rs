@@ -330,7 +330,7 @@ fn staged(dir: &Path, staged: Staged, n: usize) -> Result<u64, StorageError> {
         inputs.entropy,
         inputs.now,
     )?;
-    store.setup(&items())?;
+    store.migration().prepare(&items())?;
     if let Staged::Patches = staged {
         start(&store)?;
         for at in 0..n {
@@ -393,7 +393,7 @@ fn count(dir: &Path, n: usize, staged: usize) -> Result<u64, StorageError> {
         inputs.entropy,
         inputs.now,
     )?;
-    store.setup(&items())?;
+    store.migration().prepare(&items())?;
     commit(&store, n)?;
     if staged > 0 {
         start(&store)?;
@@ -462,7 +462,7 @@ fn queue(dir: &Path, n: usize) -> Result<u64, StorageError> {
         inputs.entropy,
         inputs.now,
     )?;
-    store.setup(&schema())?;
+    store.migration().prepare(&schema())?;
     for at in 0..=n {
         store.schedule().write(&job(at))?;
     }
@@ -520,7 +520,7 @@ fn uploads(dir: &Path, n: usize) -> Result<u64, StorageError> {
         inputs.entropy,
         inputs.now,
     )?;
-    store.setup(&schema())?;
+    store.migration().prepare(&schema())?;
     for at in 0..=n {
         upload(&store, at)?;
     }

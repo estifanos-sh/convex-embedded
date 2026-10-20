@@ -122,24 +122,6 @@ data class Schema(val hash: String, val tables: List<dev.convex.embedded.wire.Ta
 
 data class IdentityState(val identityKey: String, val identity: dev.convex.embedded.wire.Value? = null)
 
-data class MigrationCandidate(val activeGeneration: Long, val candidateGeneration: Long, val deletedGenerations: List<Long>, val required: Boolean, val resumed: Boolean, val cleanupGeneration: Long? = null)
-
-data class MigrationStep(val done: Boolean, val records: Long)
-
-data class DispositionWrite(val generation: Long, val identityKey: String, val kind: Long, val recordKey: ByteArray, val migrationId: String, val reason: String, val discard: Boolean)
-
-data class OriginCursor(val identityKey: String, val kind: Long, val recordKey: ByteArray)
-
-data class OriginRecord(val identityKey: String, val kind: Long, val recordKey: ByteArray, val flags: Long, val payload: ByteArray, val payloadHash: ByteArray)
-
-data class OriginPage(val records: List<dev.convex.embedded.wire.OriginRecord>, val cursor: dev.convex.embedded.wire.OriginCursor? = null)
-
-data class QueueThreshold(val identityKey: String, val commitSeq: Long)
-
-data class QueuePolicy(val collectComplete: Boolean, val thresholds: List<dev.convex.embedded.wire.QueueThreshold>, val cursor: dev.convex.embedded.wire.OriginCursor? = null)
-
-data class QueuePolicyState(val done: Boolean, val state: String, val cursor: dev.convex.embedded.wire.OriginCursor? = null)
-
 data class FieldPlace(val table: String, val id: String, val field: String)
 
 data class FileMetadata(val storageId: String, val sha256: String, val size: Long, val createdTime: Long, val updatedTime: Long, val contentType: String? = null, val source: String? = null)
@@ -323,6 +305,7 @@ sealed interface CoreEffect {
   data class Fetch(val op: Long, val request: dev.convex.embedded.wire.FetchRequest) : CoreEffect
   data class Tick(val tick: dev.convex.embedded.wire.Tick) : CoreEffect
   data class Status(val status: dev.convex.embedded.wire.Status) : CoreEffect
+  data class Migrated(val phase: String, val records: Long) : CoreEffect
   data class Ended(val failure: dev.convex.embedded.wire.Failure) : CoreEffect
 }
 
@@ -906,137 +889,6 @@ internal fun readIdentityState(input: Reader): IdentityState {
   val f_identityKey = input.str()
   val f_identity = input.option { input.value() }
   return IdentityState(identityKey = f_identityKey, identity = f_identity)
-}
-
-internal fun writeMigrationCandidate(out: Writer, value: MigrationCandidate) {
-  out.i64(value.activeGeneration)
-  out.i64(value.candidateGeneration)
-  out.option(value.cleanupGeneration) { o0 -> out.i64(o0) }
-  out.list(value.deletedGenerations) { v0 -> out.i64(v0) }
-  out.bool(value.required)
-  out.bool(value.resumed)
-}
-
-internal fun readMigrationCandidate(input: Reader): MigrationCandidate {
-  val f_activeGeneration = input.i64()
-  val f_candidateGeneration = input.i64()
-  val f_cleanupGeneration = input.option { input.i64() }
-  val f_deletedGenerations = input.list { input.i64() }
-  val f_required = input.bool()
-  val f_resumed = input.bool()
-  return MigrationCandidate(activeGeneration = f_activeGeneration, candidateGeneration = f_candidateGeneration, cleanupGeneration = f_cleanupGeneration, deletedGenerations = f_deletedGenerations, required = f_required, resumed = f_resumed)
-}
-
-internal fun writeMigrationStep(out: Writer, value: MigrationStep) {
-  out.bool(value.done)
-  out.i64(value.records)
-}
-
-internal fun readMigrationStep(input: Reader): MigrationStep {
-  val f_done = input.bool()
-  val f_records = input.i64()
-  return MigrationStep(done = f_done, records = f_records)
-}
-
-internal fun writeDispositionWrite(out: Writer, value: DispositionWrite) {
-  out.i64(value.generation)
-  out.str(value.identityKey)
-  out.i64(value.kind)
-  out.bytes(value.recordKey)
-  out.str(value.migrationId)
-  out.str(value.reason)
-  out.bool(value.discard)
-}
-
-internal fun readDispositionWrite(input: Reader): DispositionWrite {
-  val f_generation = input.i64()
-  val f_identityKey = input.str()
-  val f_kind = input.i64()
-  val f_recordKey = input.bytes()
-  val f_migrationId = input.str()
-  val f_reason = input.str()
-  val f_discard = input.bool()
-  return DispositionWrite(generation = f_generation, identityKey = f_identityKey, kind = f_kind, recordKey = f_recordKey, migrationId = f_migrationId, reason = f_reason, discard = f_discard)
-}
-
-internal fun writeOriginCursor(out: Writer, value: OriginCursor) {
-  out.str(value.identityKey)
-  out.i64(value.kind)
-  out.bytes(value.recordKey)
-}
-
-internal fun readOriginCursor(input: Reader): OriginCursor {
-  val f_identityKey = input.str()
-  val f_kind = input.i64()
-  val f_recordKey = input.bytes()
-  return OriginCursor(identityKey = f_identityKey, kind = f_kind, recordKey = f_recordKey)
-}
-
-internal fun writeOriginRecord(out: Writer, value: OriginRecord) {
-  out.str(value.identityKey)
-  out.i64(value.kind)
-  out.bytes(value.recordKey)
-  out.i64(value.flags)
-  out.bytes(value.payload)
-  out.bytes(value.payloadHash)
-}
-
-internal fun readOriginRecord(input: Reader): OriginRecord {
-  val f_identityKey = input.str()
-  val f_kind = input.i64()
-  val f_recordKey = input.bytes()
-  val f_flags = input.i64()
-  val f_payload = input.bytes()
-  val f_payloadHash = input.bytes()
-  return OriginRecord(identityKey = f_identityKey, kind = f_kind, recordKey = f_recordKey, flags = f_flags, payload = f_payload, payloadHash = f_payloadHash)
-}
-
-internal fun writeOriginPage(out: Writer, value: OriginPage) {
-  out.list(value.records) { v0 -> writeOriginRecord(out, v0) }
-  out.option(value.cursor) { o0 -> writeOriginCursor(out, o0) }
-}
-
-internal fun readOriginPage(input: Reader): OriginPage {
-  val f_records = input.list { readOriginRecord(input) }
-  val f_cursor = input.option { readOriginCursor(input) }
-  return OriginPage(records = f_records, cursor = f_cursor)
-}
-
-internal fun writeQueueThreshold(out: Writer, value: QueueThreshold) {
-  out.str(value.identityKey)
-  out.i64(value.commitSeq)
-}
-
-internal fun readQueueThreshold(input: Reader): QueueThreshold {
-  val f_identityKey = input.str()
-  val f_commitSeq = input.i64()
-  return QueueThreshold(identityKey = f_identityKey, commitSeq = f_commitSeq)
-}
-
-internal fun writeQueuePolicy(out: Writer, value: QueuePolicy) {
-  out.bool(value.collectComplete)
-  out.option(value.cursor) { o0 -> writeOriginCursor(out, o0) }
-  out.list(value.thresholds) { v0 -> writeQueueThreshold(out, v0) }
-}
-
-internal fun readQueuePolicy(input: Reader): QueuePolicy {
-  val f_collectComplete = input.bool()
-  val f_cursor = input.option { readOriginCursor(input) }
-  val f_thresholds = input.list { readQueueThreshold(input) }
-  return QueuePolicy(collectComplete = f_collectComplete, cursor = f_cursor, thresholds = f_thresholds)
-}
-
-internal fun writeQueuePolicyState(out: Writer, value: QueuePolicyState) {
-  out.bool(value.done)
-  out.str(value.state)
-  out.option(value.cursor) { o0 -> writeOriginCursor(out, o0) }
-}
-
-internal fun readQueuePolicyState(input: Reader): QueuePolicyState {
-  val f_done = input.bool()
-  val f_state = input.str()
-  val f_cursor = input.option { readOriginCursor(input) }
-  return QueuePolicyState(done = f_done, state = f_state, cursor = f_cursor)
 }
 
 internal fun writeFieldPlace(out: Writer, value: FieldPlace) {
@@ -2121,15 +1973,20 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
       out.u32(15L)
       writeStatus(out, value.status)
     }
-    is CoreEffect.Ended -> {
+    is CoreEffect.Migrated -> {
       out.u32(16L)
+      out.str(value.phase)
+      out.u32(value.records)
+    }
+    is CoreEffect.Ended -> {
+      out.u32(17L)
       writeFailure(out, value.failure)
     }
   }
 }
 
 internal fun readCoreEffect(input: Reader): CoreEffect {
-  return when (input.tag(17)) {
+  return when (input.tag(18)) {
     0 -> {
       val f_call = input.u32()
       val f_answer = readCoreAnswer(input)
@@ -2208,6 +2065,11 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       val f_status = readStatus(input)
       CoreEffect.Status(status = f_status)
     }
+    16 -> {
+      val f_phase = input.str()
+      val f_records = input.u32()
+      CoreEffect.Migrated(phase = f_phase, records = f_records)
+    }
     else -> {
       val f_failure = readFailure(input)
       CoreEffect.Ended(failure = f_failure)
@@ -2225,127 +2087,57 @@ internal fun readEffect(input: Reader): dev.convex.embedded.wire.CoreEffect {
   return readCoreEffect(input)
 }
 
-internal fun requestSetup(out: Writer, schema: dev.convex.embedded.wire.Schema) {
-  out.u32(0L)
-  writeSchema(out, schema)
-}
-
 internal fun requestIdentityRead(out: Writer) {
-  out.u32(1L)
-}
-
-internal fun requestMigrationPrepare(out: Writer, schema: dev.convex.embedded.wire.Schema) {
-  out.u32(2L)
-  writeSchema(out, schema)
-}
-
-internal fun requestMigrationCopy(out: Writer, generation: Long) {
-  out.u32(3L)
-  out.i64(generation)
-}
-
-internal fun requestMigrationBind(out: Writer, schema: dev.convex.embedded.wire.Schema, generation: Long) {
-  out.u32(4L)
-  writeSchema(out, schema)
-  out.i64(generation)
-}
-
-internal fun requestMigrationMaterialize(out: Writer, generation: Long) {
-  out.u32(5L)
-  out.i64(generation)
-}
-
-internal fun requestMigrationUnbind(out: Writer) {
-  out.u32(6L)
-}
-
-internal fun requestMigrationFinalize(out: Writer, schema: dev.convex.embedded.wire.Schema, generation: Long) {
-  out.u32(7L)
-  writeSchema(out, schema)
-  out.i64(generation)
-}
-
-internal fun requestMigrationCutover(out: Writer, schema: dev.convex.embedded.wire.Schema, generation: Long) {
-  out.u32(8L)
-  writeSchema(out, schema)
-  out.i64(generation)
-}
-
-internal fun requestMigrationDelete(out: Writer, generation: Long) {
-  out.u32(9L)
-  out.i64(generation)
-}
-
-internal fun requestMigrationPolicyRead(out: Writer, generation: Long) {
-  out.u32(10L)
-  out.i64(generation)
-}
-
-internal fun requestMigrationPolicyWrite(out: Writer, generation: Long, policy: dev.convex.embedded.wire.QueuePolicy) {
-  out.u32(11L)
-  out.i64(generation)
-  writeQueuePolicy(out, policy)
-}
-
-internal fun requestMigrationDispositionWrite(out: Writer, write: dev.convex.embedded.wire.DispositionWrite) {
-  out.u32(12L)
-  writeDispositionWrite(out, write)
-}
-
-internal fun requestOriginPageRead(out: Writer, generation: Long, cursor: dev.convex.embedded.wire.OriginCursor?, pageSize: Long) {
-  out.u32(13L)
-  out.i64(generation)
-  out.option(cursor) { o0 -> writeOriginCursor(out, o0) }
-  out.u32(pageSize)
+  out.u32(0L)
 }
 
 internal fun requestMutationReceiptDelete(out: Writer, owner: String, mutationIds: List<String>) {
-  out.u32(14L)
+  out.u32(1L)
   out.str(owner)
   out.list(mutationIds) { v0 -> out.str(v0) }
 }
 
 internal fun requestMutationReceiptClear(out: Writer, owner: String) {
-  out.u32(15L)
+  out.u32(2L)
   out.str(owner)
 }
 
 internal fun requestMutationOwnersRead(out: Writer) {
-  out.u32(16L)
+  out.u32(3L)
 }
 
 internal fun requestRead(out: Writer, reads: List<dev.convex.embedded.wire.Read>) {
-  out.u32(17L)
+  out.u32(4L)
   out.list(reads) { v0 -> writeRead(out, v0) }
 }
 
 internal fun requestIdRead(out: Writer, table: String, localId: String) {
-  out.u32(18L)
+  out.u32(5L)
   out.str(table)
   out.str(localId)
 }
 
 internal fun requestIdPending(out: Writer, table: String, localId: String) {
-  out.u32(19L)
+  out.u32(6L)
   out.str(table)
   out.str(localId)
 }
 
 internal fun requestIdList(out: Writer, table: String, after: String?, limit: Long) {
-  out.u32(20L)
+  out.u32(7L)
   out.str(table)
   out.option(after) { o0 -> out.str(o0) }
   out.u32(limit)
 }
 
 internal fun requestTransferChunk(out: Writer, op: Long, index: Long) {
-  out.u32(21L)
+  out.u32(8L)
   out.u32(op)
   out.u32(index)
 }
 
 internal fun requestTransferAppend(out: Writer, op: Long, piece: ByteArray) {
-  out.u32(22L)
+  out.u32(9L)
   out.u32(op)
   out.bytes(piece)
 }
@@ -2355,82 +2147,6 @@ class IdentityCalls internal constructor(private val transport: Transport) {
     val out = Writer()
     requestIdentityRead(out)
     return Reply.read(transport.call(out.finish()), { input -> readIdentityState(input) })
-  }
-}
-
-class MigrationCalls internal constructor(private val transport: Transport) {
-  suspend fun prepare(schema: dev.convex.embedded.wire.Schema): dev.convex.embedded.wire.MigrationCandidate {
-    val out = Writer()
-    requestMigrationPrepare(out, schema)
-    return Reply.read(transport.call(out.finish()), { input -> readMigrationCandidate(input) })
-  }
-
-  suspend fun copy(generation: Long): dev.convex.embedded.wire.MigrationStep {
-    val out = Writer()
-    requestMigrationCopy(out, generation)
-    return Reply.read(transport.call(out.finish()), { input -> readMigrationStep(input) })
-  }
-
-  suspend fun bind(schema: dev.convex.embedded.wire.Schema, generation: Long) {
-    val out = Writer()
-    requestMigrationBind(out, schema, generation)
-    return Reply.read(transport.call(out.finish()), { })
-  }
-
-  suspend fun materialize(generation: Long): dev.convex.embedded.wire.MigrationStep {
-    val out = Writer()
-    requestMigrationMaterialize(out, generation)
-    return Reply.read(transport.call(out.finish()), { input -> readMigrationStep(input) })
-  }
-
-  suspend fun unbind() {
-    val out = Writer()
-    requestMigrationUnbind(out)
-    return Reply.read(transport.call(out.finish()), { })
-  }
-
-  suspend fun finalize(schema: dev.convex.embedded.wire.Schema, generation: Long) {
-    val out = Writer()
-    requestMigrationFinalize(out, schema, generation)
-    return Reply.read(transport.call(out.finish()), { })
-  }
-
-  suspend fun cutover(schema: dev.convex.embedded.wire.Schema, generation: Long) {
-    val out = Writer()
-    requestMigrationCutover(out, schema, generation)
-    return Reply.read(transport.call(out.finish()), { })
-  }
-
-  suspend fun delete(generation: Long): dev.convex.embedded.wire.MigrationStep {
-    val out = Writer()
-    requestMigrationDelete(out, generation)
-    return Reply.read(transport.call(out.finish()), { input -> readMigrationStep(input) })
-  }
-
-  suspend fun policyRead(generation: Long): dev.convex.embedded.wire.QueuePolicyState {
-    val out = Writer()
-    requestMigrationPolicyRead(out, generation)
-    return Reply.read(transport.call(out.finish()), { input -> readQueuePolicyState(input) })
-  }
-
-  suspend fun policyWrite(generation: Long, policy: dev.convex.embedded.wire.QueuePolicy): Boolean {
-    val out = Writer()
-    requestMigrationPolicyWrite(out, generation, policy)
-    return Reply.read(transport.call(out.finish()), { input -> input.bool() })
-  }
-
-  suspend fun dispositionWrite(write: dev.convex.embedded.wire.DispositionWrite) {
-    val out = Writer()
-    requestMigrationDispositionWrite(out, write)
-    return Reply.read(transport.call(out.finish()), { })
-  }
-}
-
-class OriginCalls internal constructor(private val transport: Transport) {
-  suspend fun pageRead(generation: Long, cursor: dev.convex.embedded.wire.OriginCursor?, pageSize: Long): dev.convex.embedded.wire.OriginPage {
-    val out = Writer()
-    requestOriginPageRead(out, generation, cursor, pageSize)
-    return Reply.read(transport.call(out.finish()), { input -> readOriginPage(input) })
   }
 }
 
@@ -2491,17 +2207,9 @@ class TransferCalls internal constructor(private val transport: Transport) {
 /** The receiver table over any transport: each call encoded, sent, answered. */
 class Calls(private val transport: Transport) {
   val identity = IdentityCalls(transport)
-  val migration = MigrationCalls(transport)
-  val origin = OriginCalls(transport)
   val mutation = MutationCalls(transport)
   val id = IdCalls(transport)
   val transfer = TransferCalls(transport)
-
-  suspend fun setup(schema: dev.convex.embedded.wire.Schema) {
-    val out = Writer()
-    requestSetup(out, schema)
-    return Reply.read(transport.call(out.finish()), { })
-  }
 
   suspend fun read(reads: List<dev.convex.embedded.wire.Read>): List<dev.convex.embedded.wire.ReadAnswer> {
     val out = Writer()

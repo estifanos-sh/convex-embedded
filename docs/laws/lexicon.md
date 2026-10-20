@@ -10,7 +10,7 @@ protocols, and tool configuration keep their native spelling.
   functions with them: `review.get`, `review.update`, `documents.list`, `files.remove`.
 - Storage verbs, as the binding's receivers use them: `read`, `write`, `delete`, `clear`, `list`,
   `pull`, `setup`, `commit`, `close`, `wake`, `step`; a migration's `prepare`, `copy`, `bind`,
-  `materialize`, `unbind`, `finalize`, `cutover`; and the reads named by the subset they answer,
+  `materialize`, `check`, `unbind`, `finalize`, `cutover`; and the reads named by the subset they answer,
   `ahead`, `held`, `pending`, `since` (`Read::Ahead`, `Read::Held`, `id.pending`, `result.since`);
   the handler port's `read`, `write`, `sync` and `effect` (`src/device/context/port.ts`), and the
   store run's `start`, `finish`, and a nested call's `mark` and `rewind` (`run.start`,

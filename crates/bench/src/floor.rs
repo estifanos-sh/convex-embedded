@@ -17,7 +17,6 @@ use std::process::{Command, ExitCode};
 
 use binding::{CallKind, CallRequest, CoreInput, Stand};
 use device::{Core, Time};
-use pack::{Name, Pack};
 use value::{Object, Value};
 
 const WALL_MS: f64 = 1_792_238_400_000.0;
@@ -240,16 +239,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
 
 /// The device's core over the pack whose manifest is `manifest`, its store at `path`.
 fn device(stages: &mut Stages, manifest: &str, path: &Path) {
-    let schema = {
-        let (folder, root) = pack::Folder::of(manifest);
-        let mut installed = pack::Installed::open(std::rc::Rc::new(folder), &root, &script::ENGINE)
-            .unwrap_or_else(|error| fail("pack", &error.to_string()));
-        let name = Name::decode("app/schema").unwrap_or_else(|| fail("pack", "name"));
-        let lease = installed
-            .read(&name)
-            .unwrap_or_else(|error| fail("schema", &error.to_string()));
-        lease.to_vec()
-    };
     stages.mark("before");
     let mut step = 1;
     let mut core = Core::open(
@@ -261,21 +250,6 @@ fn device(stages: &mut Stages, manifest: &str, path: &Path) {
     )
     .unwrap_or_else(|error| fail("open", &error.to_string()));
     stages.mark("store");
-    let schema_len = schema.len();
-    let mut setup = vec![0];
-    setup.extend_from_slice(&schema);
-    drop(schema);
-    // A pack whose application declares no table carries an empty schema, and sets nothing up.
-    let reply = if schema_len > 0 {
-        core.call(now(step), &setup).join()
-    } else {
-        vec![0]
-    };
-    if reply.first() != Some(&0) {
-        fail("setup", &String::from_utf8_lossy(&reply));
-    }
-    drop(setup);
-    stages.mark("setup");
     drive(
         &mut core,
         &mut step,

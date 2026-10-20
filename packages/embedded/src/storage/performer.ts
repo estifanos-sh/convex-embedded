@@ -196,6 +196,9 @@ export class Performer {
         if (delivery !== undefined) this.deliver(delivery);
         return;
       }
+      case "migrated":
+        this.host.migrate(effect.phase, effect.records);
+        return;
       case "ended":
         this.host.end(embeddedFailure(effect.failure));
         return;

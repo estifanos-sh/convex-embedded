@@ -266,6 +266,7 @@ internal class Device private constructor(
       is CoreEffect.Moved -> Unit
       is CoreEffect.Trace -> Unit
       is CoreEffect.Tick -> Unit
+      is CoreEffect.Migrated -> Unit
       is CoreEffect.Status -> onStatus?.invoke(effect.status)
       is CoreEffect.Publish -> watches[effect.watch]?.publish(effect.answer)
       is CoreEffect.Fetch -> transfers.fetch(effect.op, effect.request)
@@ -335,19 +336,10 @@ internal class Device private constructor(
   }
 
   private suspend fun start() {
-    setup()
     ask { CoreInput.Install(it, app.root, emptyList()) }
     functions = describe(calls.read(listOf(Read.Functions)))
     give(CoreInput.Jobs(local = deployment != null))
     replicate()
-  }
-
-  /** Sets the store up with the application's schema, its encoding passed through as the pack holds it. */
-  private suspend fun setup() {
-    val out = Writer()
-    out.u32(SETUP)
-    out.raw(app.schema)
-    Reply.read(call(out.finish())) { }
   }
 
   private fun describe(answers: List<ReadAnswer>): Map<String, Described> {
@@ -397,9 +389,6 @@ internal class Device private constructor(
       }
       device
     }
-
-    /** The index of the store's `setup` call, as the generated `requestSetup` writes it. */
-    private const val SETUP = 0L
 
     private const val UNAUTHENTICATED = "unauthenticated"
     private val ENDED = Failure(code = "EMBEDDED_STORE_ENDED", message = "the store was closed")

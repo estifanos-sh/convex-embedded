@@ -177,49 +177,6 @@ export const BINDING_DECLARATION = {
     },
     Schema: { fields: { hash: "str", tables: "TableDef[]" } },
     IdentityState: { fields: { identityKey: "str", identity: "value?" } },
-    MigrationCandidate: {
-      fields: {
-        activeGeneration: "i64",
-        candidateGeneration: "i64",
-        cleanupGeneration: "i64?",
-        deletedGenerations: "i64[]",
-        required: "bool",
-        resumed: "bool",
-      },
-    },
-    MigrationStep: { fields: { done: "bool", records: "i64" } },
-    DispositionWrite: {
-      fields: {
-        generation: "i64",
-        identityKey: "str",
-        kind: "i64",
-        recordKey: "bytes",
-        migrationId: "str",
-        reason: "str",
-        discard: "bool",
-      },
-    },
-    OriginCursor: { fields: { identityKey: "str", kind: "i64", recordKey: "bytes" } },
-    OriginRecord: {
-      fields: {
-        identityKey: "str",
-        kind: "i64",
-        recordKey: "bytes",
-        flags: "i64",
-        payload: "bytes",
-        payloadHash: "bytes",
-      },
-    },
-    OriginPage: { fields: { records: "OriginRecord[]", cursor: "OriginCursor?" } },
-    QueueThreshold: { fields: { identityKey: "str", commitSeq: "i64" } },
-    QueuePolicy: {
-      fields: {
-        collectComplete: "bool",
-        cursor: "OriginCursor?",
-        thresholds: "QueueThreshold[]",
-      },
-    },
-    QueuePolicyState: { fields: { done: "bool", state: "str", cursor: "OriginCursor?" } },
     FieldPlace: { fields: { table: "str", id: "str", field: "str" } },
     FileMetadata: {
       fields: {
@@ -488,7 +445,9 @@ export const BINDING_DECLARATION = {
         // manifest, a path natively and the OPFS file's name in a browser, beside the sections it
         // names. The manifest's hashes are the ones its calls' pushes name. \`files\`, from a
         // development server, are placed beside \`root\` first, the manifest last, each it does not
-        // hold yet streamed by a \`download\` effect and verified against its digest name.
+        // hold yet streamed by a \`download\` effect and verified against its digest name. The
+        // store is set up for the schema the pack holds first, migrating it in bounded units when
+        // that schema changed, and the install is answered once the store stands on it.
         install: { call: "u32", root: "str", files: "PackFile[]" },
         // What the host's fetch answered for the action effect \`op\`.
         fetched: { op: "u32", reply: "FetchReply?", failure: "HostFailure?" },
@@ -581,38 +540,24 @@ export const BINDING_DECLARATION = {
         tick: { tick: "Tick" },
         // Where replication stands, each time it moves.
         status: { status: "Status" },
+        // A bounded unit of the store's migration to the installed pack's schema ran: \`phase\`
+        // names it and \`records\` counts what it moved, for the host's trace.
+        migrated: { phase: "str", records: "u32" },
         // Replication ended by a failure no restart outlives: a deployment this build cannot
         // speak to, or a store its owner must reopen. It stays ended until the next \`start\`.
         ended: { failure: "Failure" },
       },
     },
   },
-  core: { input: "CoreInput", effect: "CoreEffect" },
+  // \`pack\`: the store's schema, as the packer writes it into a pack (\`app/schema\`) and the core
+  // reads it back to set the store up when the pack is installed.
+  core: { input: "CoreInput", effect: "CoreEffect", pack: "Schema" },
   performer: {
     effects: ["connect", "send", "close", "auth", "upload", "download", "cancel", "fetch"],
     completions: ["connected", "closed", "token", "uploaded", "downloaded", "fetched", "network"],
   },
   operations: {
-    setup: { args: { schema: "Schema" } },
     "identity.read": { returns: "IdentityState" },
-    "migration.prepare": { args: { schema: "Schema" }, returns: "MigrationCandidate" },
-    "migration.copy": { args: { generation: "i64" }, returns: "MigrationStep" },
-    "migration.bind": { args: { schema: "Schema", generation: "i64" } },
-    "migration.materialize": { args: { generation: "i64" }, returns: "MigrationStep" },
-    "migration.unbind": {},
-    "migration.finalize": { args: { schema: "Schema", generation: "i64" } },
-    "migration.cutover": { args: { schema: "Schema", generation: "i64" } },
-    "migration.delete": { args: { generation: "i64" }, returns: "MigrationStep" },
-    "migration.policyRead": { args: { generation: "i64" }, returns: "QueuePolicyState" },
-    "migration.policyWrite": {
-      args: { generation: "i64", policy: "QueuePolicy" },
-      returns: "bool",
-    },
-    "migration.dispositionWrite": { args: { write: "DispositionWrite" } },
-    "origin.pageRead": {
-      args: { generation: "i64", cursor: "OriginCursor?", pageSize: "u32" },
-      returns: "OriginPage",
-    },
     "mutation.receiptDelete": { args: { owner: "str", mutationIds: "str[]" } },
     "mutation.receiptClear": { args: { owner: "str" } },
     "mutation.ownersRead": { returns: "str[]" },

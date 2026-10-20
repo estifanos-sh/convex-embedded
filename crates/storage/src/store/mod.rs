@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 
@@ -55,6 +54,7 @@ mod upload;
 pub(crate) mod views;
 pub mod walk;
 
+pub use migration::target::{Check, Target};
 pub use records::Samples;
 pub use remote::remote_doc_id_encode;
 pub(crate) use txn::Txn;

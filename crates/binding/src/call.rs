@@ -904,179 +904,6 @@ impl IdentityState {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct MigrationCandidate {
-    pub active_generation: i64,
-    pub candidate_generation: i64,
-    pub cleanup_generation: Option<i64>,
-    pub deleted_generations: Vec<i64>,
-    pub required: bool,
-    pub resumed: bool,
-}
-
-impl MigrationCandidate {
-    pub fn encode(&self, out: &mut Writer) {
-        out.i64(self.active_generation);
-        out.i64(self.candidate_generation);
-        out.option(self.cleanup_generation.as_ref(), &mut |out, v0| {
-            out.i64(*v0);
-        });
-        out.list(&self.deleted_generations, &mut |out, v0| {
-            out.i64(*v0);
-        });
-        out.bool(self.required);
-        out.bool(self.resumed);
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MigrationStep {
-    pub done: bool,
-    pub records: i64,
-}
-
-impl MigrationStep {
-    pub fn encode(&self, out: &mut Writer) {
-        out.bool(self.done);
-        out.i64(self.records);
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct DispositionWrite {
-    pub generation: i64,
-    pub identity_key: String,
-    pub kind: i64,
-    pub record_key: Vec<u8>,
-    pub migration_id: String,
-    pub reason: String,
-    pub discard: bool,
-}
-
-impl DispositionWrite {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            generation: input.i64()?,
-            identity_key: input.str()?,
-            kind: input.i64()?,
-            record_key: input.bytes()?,
-            migration_id: input.str()?,
-            reason: input.str()?,
-            discard: input.bool()?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct OriginCursor {
-    pub identity_key: String,
-    pub kind: i64,
-    pub record_key: Vec<u8>,
-}
-
-impl OriginCursor {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.identity_key);
-        out.i64(self.kind);
-        out.bytes(&self.record_key);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            identity_key: input.str()?,
-            kind: input.i64()?,
-            record_key: input.bytes()?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct OriginRecord {
-    pub identity_key: String,
-    pub kind: i64,
-    pub record_key: Vec<u8>,
-    pub flags: i64,
-    pub payload: Vec<u8>,
-    pub payload_hash: Vec<u8>,
-}
-
-impl OriginRecord {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.identity_key);
-        out.i64(self.kind);
-        out.bytes(&self.record_key);
-        out.i64(self.flags);
-        out.bytes(&self.payload);
-        out.bytes(&self.payload_hash);
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct OriginPage {
-    pub records: Vec<OriginRecord>,
-    pub cursor: Option<OriginCursor>,
-}
-
-impl OriginPage {
-    pub fn encode(&self, out: &mut Writer) {
-        out.list(&self.records, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.option(self.cursor.as_ref(), &mut |out, v0| {
-            v0.encode(out);
-        });
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct QueueThreshold {
-    pub identity_key: String,
-    pub commit_seq: i64,
-}
-
-impl QueueThreshold {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            identity_key: input.str()?,
-            commit_seq: input.i64()?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct QueuePolicy {
-    pub collect_complete: bool,
-    pub cursor: Option<OriginCursor>,
-    pub thresholds: Vec<QueueThreshold>,
-}
-
-impl QueuePolicy {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            collect_complete: input.bool()?,
-            cursor: input.option(&mut |input| OriginCursor::decode(input))?,
-            thresholds: input.list(&mut |input| QueueThreshold::decode(input))?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct QueuePolicyState {
-    pub done: bool,
-    pub state: String,
-    pub cursor: Option<OriginCursor>,
-}
-
-impl QueuePolicyState {
-    pub fn encode(&self, out: &mut Writer) {
-        out.bool(self.done);
-        out.str(&self.state);
-        out.option(self.cursor.as_ref(), &mut |out, v0| {
-            v0.encode(out);
-        });
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct FieldPlace {
     pub table: String,
     pub id: String,
@@ -2821,6 +2648,10 @@ pub enum CoreEffect {
     Status {
         status: Status,
     },
+    Migrated {
+        phase: String,
+        records: u32,
+    },
     Ended {
         failure: Failure,
     },
@@ -2920,15 +2751,20 @@ impl CoreEffect {
                 out.u64(15);
                 status.encode(out);
             }
-            Self::Ended { failure } => {
+            Self::Migrated { phase, records } => {
                 out.u64(16);
+                out.str(phase);
+                out.u32(*records);
+            }
+            Self::Ended { failure } => {
+                out.u64(17);
                 failure.encode(out);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(17)? {
+        Ok(match input.tag(18)? {
             0 => Self::Settle {
                 call: input.u32()?,
                 answer: CoreAnswer::decode(input)?,
@@ -2987,6 +2823,10 @@ impl CoreEffect {
             15 => Self::Status {
                 status: Status::decode(input)?,
             },
+            16 => Self::Migrated {
+                phase: input.str()?,
+                records: input.u32()?,
+            },
             _ => Self::Ended {
                 failure: Failure::decode(input)?,
             },
@@ -2998,35 +2838,16 @@ impl CoreEffect {
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
-        0..=16 | 18..=20 => Mode::Store,
-        17 => Mode::Read,
-        21..=22 => Mode::Core,
+        0..=3 | 5..=7 => Mode::Store,
+        4 => Mode::Read,
+        8..=9 => Mode::Core,
         _ => return None,
     })
 }
 
 /// What answers the store calls: one method per operation, its arguments decoded.
 pub trait Handler {
-    fn setup(&self, schema: Schema) -> Result<(), Failure>;
     fn identity_read(&self) -> Result<IdentityState, Failure>;
-    fn migration_prepare(&self, schema: Schema) -> Result<MigrationCandidate, Failure>;
-    fn migration_copy(&self, generation: i64) -> Result<MigrationStep, Failure>;
-    fn migration_bind(&self, schema: Schema, generation: i64) -> Result<(), Failure>;
-    fn migration_materialize(&self, generation: i64) -> Result<MigrationStep, Failure>;
-    fn migration_unbind(&self) -> Result<(), Failure>;
-    fn migration_finalize(&self, schema: Schema, generation: i64) -> Result<(), Failure>;
-    fn migration_cutover(&self, schema: Schema, generation: i64) -> Result<(), Failure>;
-    fn migration_delete(&self, generation: i64) -> Result<MigrationStep, Failure>;
-    fn migration_policy_read(&self, generation: i64) -> Result<QueuePolicyState, Failure>;
-    fn migration_policy_write(&self, generation: i64, policy: QueuePolicy)
-        -> Result<bool, Failure>;
-    fn migration_disposition_write(&self, write: DispositionWrite) -> Result<(), Failure>;
-    fn origin_page_read(
-        &self,
-        generation: i64,
-        cursor: Option<OriginCursor>,
-        page_size: u32,
-    ) -> Result<OriginPage, Failure>;
     fn mutation_receipt_delete(
         &self,
         owner: String,
@@ -3050,37 +2871,17 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Message {
     let answered = match input.u64() {
         Err(refusal) => Err(refusal),
         Ok(op) => match op {
-            0 => answer_setup(handler, &mut input),
-            1 => answer_identity_read(handler, &mut input),
-            2 => answer_migration_prepare(handler, &mut input),
-            3 => answer_migration_copy(handler, &mut input),
-            4 => answer_migration_bind(handler, &mut input),
-            5 => answer_migration_materialize(handler, &mut input),
-            6 => answer_migration_unbind(handler, &mut input),
-            7 => answer_migration_finalize(handler, &mut input),
-            8 => answer_migration_cutover(handler, &mut input),
-            9 => answer_migration_delete(handler, &mut input),
-            10 => answer_migration_policy_read(handler, &mut input),
-            11 => answer_migration_policy_write(handler, &mut input),
-            12 => answer_migration_disposition_write(handler, &mut input),
-            13 => answer_origin_page_read(handler, &mut input),
-            14 => answer_mutation_receipt_delete(handler, &mut input),
-            15 => answer_mutation_receipt_clear(handler, &mut input),
-            16 => answer_mutation_owners_read(handler, &mut input),
-            18 => answer_id_read(handler, &mut input),
-            19 => answer_id_pending(handler, &mut input),
-            20 => answer_id_list(handler, &mut input),
+            0 => answer_identity_read(handler, &mut input),
+            1 => answer_mutation_receipt_delete(handler, &mut input),
+            2 => answer_mutation_receipt_clear(handler, &mut input),
+            3 => answer_mutation_owners_read(handler, &mut input),
+            5 => answer_id_read(handler, &mut input),
+            6 => answer_id_pending(handler, &mut input),
+            7 => answer_id_list(handler, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
     answered.unwrap_or_else(|refusal| Reply::refused(refusal).into())
-}
-
-#[inline(never)]
-fn answer_setup<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let schema = Schema::decode(input)?;
-    input.finish()?;
-    Ok(Reply::done(handler.setup(schema)).into())
 }
 
 #[inline(never)]
@@ -3102,217 +2903,6 @@ fn answer_identity_read<H: Handler>(
         }
         Err(failure) => Reply::failed(&failure).into(),
     })
-}
-
-#[inline(never)]
-fn answer_migration_prepare<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let schema = Schema::decode(input)?;
-    input.finish()?;
-    Ok(match handler.migration_prepare(schema) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(&failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_migration_copy<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let generation = input.i64()?;
-    input.finish()?;
-    Ok(match handler.migration_copy(generation) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(&failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_migration_bind<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let schema = Schema::decode(input)?;
-    let generation = input.i64()?;
-    input.finish()?;
-    Ok(Reply::done(handler.migration_bind(schema, generation)).into())
-}
-
-#[inline(never)]
-fn answer_migration_materialize<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let generation = input.i64()?;
-    input.finish()?;
-    Ok(match handler.migration_materialize(generation) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(&failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_migration_unbind<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    input.finish()?;
-    Ok(Reply::done(handler.migration_unbind()).into())
-}
-
-#[inline(never)]
-fn answer_migration_finalize<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let schema = Schema::decode(input)?;
-    let generation = input.i64()?;
-    input.finish()?;
-    Ok(Reply::done(handler.migration_finalize(schema, generation)).into())
-}
-
-#[inline(never)]
-fn answer_migration_cutover<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let schema = Schema::decode(input)?;
-    let generation = input.i64()?;
-    input.finish()?;
-    Ok(Reply::done(handler.migration_cutover(schema, generation)).into())
-}
-
-#[inline(never)]
-fn answer_migration_delete<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let generation = input.i64()?;
-    input.finish()?;
-    Ok(match handler.migration_delete(generation) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(&failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_migration_policy_read<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let generation = input.i64()?;
-    input.finish()?;
-    Ok(match handler.migration_policy_read(generation) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(&failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_migration_policy_write<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let generation = input.i64()?;
-    let policy = QueuePolicy::decode(input)?;
-    input.finish()?;
-    Ok(match handler.migration_policy_write(generation, policy) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.bool(value);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(&failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_migration_disposition_write<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let write = DispositionWrite::decode(input)?;
-    input.finish()?;
-    Ok(Reply::done(handler.migration_disposition_write(write)).into())
-}
-
-#[inline(never)]
-fn answer_origin_page_read<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let generation = input.i64()?;
-    let cursor = input.option(&mut |input| OriginCursor::decode(input))?;
-    let page_size = input.u32()?;
-    input.finish()?;
-    Ok(
-        match handler.origin_page_read(generation, cursor, page_size) {
-            Ok(value) => {
-                let encode = |out: &mut Writer| {
-                    value.encode(out);
-                };
-                let mut size = Writer::measure();
-                encode(&mut size);
-                let mut reply = Reply::sized(&size);
-                encode(&mut reply);
-                reply.message()
-            }
-            Err(failure) => Reply::failed(&failure).into(),
-        },
-    )
 }
 
 #[inline(never)]
@@ -3441,7 +3031,7 @@ pub fn answer_reads<H: Readings>(
     let answered = match input.u64() {
         Err(refusal) => Err(refusal),
         Ok(op) => match op {
-            17 => answer_read(handler, answers, &mut input),
+            4 => answer_read(handler, answers, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -3484,11 +3074,11 @@ impl CoreCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            21 => Self::TransferChunk {
+            8 => Self::TransferChunk {
                 op: input.u32()?,
                 index: input.u32()?,
             },
-            22 => Self::TransferAppend {
+            9 => Self::TransferAppend {
                 op: input.u32()?,
                 piece: input.bytes()?,
             },
@@ -3503,7 +3093,7 @@ impl CoreCall {
 #[must_use]
 pub fn store_read(reads: &[Read]) -> Vec<u8> {
     let encode = |out: &mut Writer| {
-        out.u64(17);
+        out.u64(4);
         out.list(reads, &mut |out, v0| {
             v0.encode(out);
         });
@@ -3526,7 +3116,7 @@ pub fn read_store_read(reply: &[u8]) -> Result<Vec<ReadAnswer>, Failure> {
 #[must_use]
 pub fn store_transfer_chunk(op: u32, index: u32) -> Vec<u8> {
     let encode = |out: &mut Writer| {
-        out.u64(21);
+        out.u64(8);
         out.u32(op);
         out.u32(index);
     };
@@ -3546,7 +3136,7 @@ pub fn read_store_transfer_chunk(reply: &[u8]) -> Result<Option<Vec<u8>>, Failur
 #[must_use]
 pub fn store_transfer_append(op: u32, piece: &[u8]) -> Vec<u8> {
     let encode = |out: &mut Writer| {
-        out.u64(22);
+        out.u64(9);
         out.u32(op);
         out.bytes(piece);
     };

@@ -4,7 +4,6 @@ import { type Value as ConvexValue } from "convex/values";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
 import { ADMISSION_CODES } from "../lib/refusal";
 import { Value as RuntimeValue } from "../runtime/value";
-import type { StoreSetupCandidate } from "./setup";
 import type * as Call from "./call";
 import type {
   Bound,
@@ -198,19 +197,6 @@ export function encodeSchema(schema: StoreSchema): Call.Schema {
     }),
   };
   return encoded;
-}
-
-export function decodeCandidate(candidate: Call.MigrationCandidate): StoreSetupCandidate {
-  return {
-    activeGeneration: candidate.activeGeneration,
-    generation: candidate.candidateGeneration,
-    ...(candidate.cleanupGeneration === undefined
-      ? {}
-      : { cleanupGeneration: candidate.cleanupGeneration }),
-    required: candidate.required,
-    resumed: candidate.resumed,
-    deletedGenerations: candidate.deletedGenerations,
-  };
 }
 
 function settlement(value: Call.Settlement): RemoteMutationSettlement {

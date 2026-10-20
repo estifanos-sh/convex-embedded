@@ -28,7 +28,7 @@ export class MobileBinding extends CallBinding {
     this.watches = new CoreWatches(native.client, host);
     this.calls = new CoreCalls(native.client, new StoreReads(this), host);
     this.schedule = new CoreSchedule(native.client, new StoreReads(this));
-    this.functions = new CoreFunctions(native.client, new StoreReads(this));
+    this.functions = new CoreFunctions(native.client, new StoreReads(this), host);
     this.files = new CoreFiles(native.client);
     this.installs = new CoreIdentity(native.client, host);
   }

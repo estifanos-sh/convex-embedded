@@ -17,17 +17,9 @@ import { StoreReads } from "./reads";
 import { Host } from "./host";
 import { type Dialer, SocketTransport } from "./socket";
 import type { Transfer } from "./transfer";
-import {
-  decodeCandidate,
-  decodeRows,
-  decodeIdentity,
-  decodeMapping,
-  decodePage,
-  encodeSchema,
-  encodeSpec,
-} from "./shape";
+import { decodeRows, decodeIdentity, decodeMapping, decodePage, encodeSpec } from "./shape";
 import { WebBlobs } from "./blobs";
-import type { BlobSurface, RemoteStartOptions, RemoteTransportIngress, StoreSchema } from "./types";
+import type { BlobSurface, RemoteStartOptions, RemoteTransportIngress } from "./types";
 
 export type * from "./call";
 
@@ -49,8 +41,6 @@ const maybe = <T>(value: T | null): T | undefined => value ?? undefined;
 /** The port over any artifact: the nested receiver tree composed once over the call table. */
 export class NativeStore implements StoreBinding {
   readonly identity: StoreBinding["identity"];
-  readonly migration: StoreBinding["migration"];
-  readonly origin: StoreBinding["origin"];
   readonly mutation: StoreBinding["mutation"];
   readonly doc: StoreBinding["doc"];
   readonly blob: StoreBinding["blob"];
@@ -97,8 +87,6 @@ export class NativeStore implements StoreBinding {
     blob?: BlobSurface,
   ) {
     const identity = native.identity();
-    const migration = native.migration();
-    const origin = native.origin();
     const mutation = native.mutation();
     const reads = new StoreReads(native);
     const shapes = new Shapes(decoder, reads);
@@ -116,26 +104,6 @@ export class NativeStore implements StoreBinding {
       install: (provider, source, replaces, hosted) =>
         installs.install(provider, source, replaces, hosted),
       retire: (provider) => installs.retire(provider),
-    };
-    this.migration = {
-      prepare: async (schema) => decodeCandidate(await migration.prepare(encodeSchema(schema))),
-      copy: async (generation) => migration.copy(generation),
-      bind: async (schema, generation) => migration.bind(encodeSchema(schema), generation),
-      materialize: async (generation) => migration.materialize(generation),
-      unbind: async () => migration.unbind(),
-      finalize: async (schema, generation) => migration.finalize(encodeSchema(schema), generation),
-      cutover: async (schema, generation) => migration.cutover(encodeSchema(schema), generation),
-      delete: async (generation) => migration.delete(generation),
-      policy: {
-        read: async (generation) => migration.policyRead(generation),
-        write: async (generation, policy) => migration.policyWrite(generation, policy),
-      },
-      disposition: { write: async (write) => migration.dispositionWrite(write) },
-    };
-    this.origin = {
-      page: {
-        read: async (generation, cursor, pageSize) => origin.pageRead(generation, cursor, pageSize),
-      },
     };
     this.mutation = {
       receipt: {
@@ -286,7 +254,7 @@ export class NativeStore implements StoreBinding {
         new CoreWatches(loop.client, host),
         new CoreCalls(loop.client, new StoreReads(binding), host),
         new CoreSchedule(loop.client, new StoreReads(binding)),
-        new CoreFunctions(loop.client, new StoreReads(binding)),
+        new CoreFunctions(loop.client, new StoreReads(binding), host),
         new CoreFiles(loop.client),
         new CoreIdentity(loop.client, host),
       );
@@ -312,10 +280,6 @@ export class NativeStore implements StoreBinding {
     this.host.stop();
     this.socket?.stop();
     this.socket = undefined;
-  }
-
-  async setup(schema: StoreSchema): Promise<void> {
-    await this.native.setup(encodeSchema(schema));
   }
 
   async clear(): Promise<void> {

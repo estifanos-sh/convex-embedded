@@ -9,20 +9,17 @@ use crate::keyspace::bootstrap::{
 };
 use crate::store::documents::TableRuntime;
 use crate::store::migration::phases::{ActiveStore, MigrationSource};
-use crate::store::migration::policy::{Disposition, QUEUE_POLICY_PAGE_SIZE};
+use crate::store::migration::target::{Check, Target};
 use crate::store::{
-    BTreeMap, MigrationCandidate, MigrationStep, OriginCursor, OriginKind, StorageError,
-    StoreContract, StoreSchema, Txn,
+    MigrationCandidate, MigrationStep, StorageError, StoreContract, StoreSchema, Txn,
 };
-use crate::types::{QueuePolicy, QueuePolicyState};
 
-scoped! { Migration, CopyPhase, MaterializePhase, DeletePhase, RecordDisposition, Policy }
+scoped! { Migration, CopyPhase, MaterializePhase, DeletePhase, Policy }
 
 subviews!(Migration {
     copy: CopyPhase,
     materialize: MaterializePhase,
     delete: DeletePhase,
-    disposition: RecordDisposition,
     policy: Policy,
 });
 
@@ -129,6 +126,25 @@ impl Migration<'_> {
             txn.driver.generation_write(previous_generation);
             *txn.store().tables.lock() = previous_tables;
             reset
+        })
+    }
+
+    /// One page of the check that every row the bound candidate `generation` hydrates holds
+    /// `target`, resuming where `at` stands.
+    pub fn check(
+        &self,
+        target: &Target,
+        generation: i64,
+        at: &mut Check,
+    ) -> Result<MigrationStep, StorageError> {
+        self.store.read(|txn| {
+            txn.ensure_candidate(generation)?;
+            if txn.driver.generation() != generation {
+                return Err(StorageError::Unsatisfiable(
+                    "a candidate's check requires that generation to be bound".to_owned(),
+                ));
+            }
+            txn.migration_check_page(target, generation, at)
         })
     }
 
@@ -295,117 +311,11 @@ impl DeletePhase<'_> {
     }
 }
 
-impl RecordDisposition<'_> {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one argument per column of the disposition row the binding passes flat"
-    )]
-    pub fn write(
-        &self,
-        generation: i64,
-        identity_key: &str,
-        kind: i64,
-        record_key: &[u8],
-        migration_id: &str,
-        reason: &str,
-        discard: bool,
-    ) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            txn.ensure_candidate(generation)?;
-            let disposition = Disposition {
-                migration_id,
-                reason,
-                discard,
-            };
-            txn.atomic(|| {
-                txn.migration_record_disposition_write(
-                    generation,
-                    identity_key,
-                    kind,
-                    record_key,
-                    disposition,
-                )
-            })
-        })
-    }
-}
-
 impl Policy<'_> {
-    pub fn write(&self, generation: i64, policy: &QueuePolicy) -> Result<bool, StorageError> {
-        self.store.read(|txn| {
-        txn.ensure_candidate(generation)?;
-        if policy.thresholds.len() > QUEUE_POLICY_PAGE_SIZE {
-            return Err(StorageError::Unsatisfiable(format!(
-                "candidate queue policy accepts at most {QUEUE_POLICY_PAGE_SIZE} thresholds per call"
-            )));
-        }
-        let thresholds = policy.thresholds.iter().cloned().collect::<BTreeMap<_, _>>();
-        let collect_complete = policy.collect_complete;
-        let collection_cursor = &policy.cursor;
-        let state = match txn
-            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
-        {
-            None => PolicyState::Collecting,
-            Some(bytes) => PolicyState::decode(&bytes).ok_or_else(|| {
-                StorageError::IncompatibleStore(format!(
-                    "candidate queue policy phase is invalid: {}",
-                    String::from_utf8_lossy(&bytes)
-                ))
-            })?,
-        };
-        match state {
-            PolicyState::Complete => Ok(true),
-            PolicyState::Collecting => txn.atomic(|| {
-                for (identity, commit_seq) in &thresholds {
-                    txn.queue_policy_threshold_write(generation, identity, *commit_seq)?;
-                }
-                if let Some(cursor) = &collection_cursor {
-                    txn.queue_policy_cursor_write(cursor, None)?;
-                }
-                if !collect_complete {
-                    return Ok(false);
-                }
-                let complete = !txn.driver.keys(&mut |keys| {
-                    keys.origin_kind_has(generation, OriginKind::CandidatePolicy as i64)
-                })?;
-                txn.write_bootstrap(
-                    crate::keyspace::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY,
-                    if complete {
-                        PolicyState::Complete
-                    } else {
-                        PolicyState::Associate
-                    }
-                    .bytes(),
-                )?;
-                Ok(complete)
-            }),
-            _ if !thresholds.is_empty() || collection_cursor.is_some() => {
-                Err(StorageError::IncompatibleStore(
-                    "candidate queue policy received collection data after collection completed"
-                        .to_owned(),
-                ))
-            }
-            PolicyState::Associate => txn.queue_policy_association_page(generation),
-            PolicyState::Apply => txn.queue_policy_apply_page(generation),
-            PolicyState::Cleanup => txn.queue_policy_cleanup_page(generation),
-        }
-        })
-    }
-
-    pub fn read(&self, generation: i64) -> Result<QueuePolicyState, StorageError> {
-        self.store.read(|txn| {
-            txn.ensure_candidate(generation)?;
-            let state = txn
-                .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
-                .and_then(|value| String::from_utf8(value).ok())
-                .unwrap_or_else(|| PolicyState::Collecting.text().to_owned());
-            let cursor = txn.queue_policy_cursor_read()?;
-            Ok(QueuePolicyState {
-                done: state == PolicyState::Complete.text(),
-                cursor: (cursor.origin != OriginCursor::default()).then_some(cursor.origin),
-                state,
-            })
-        })
+    /// One bounded step of the candidate's queue policy against `target`.
+    pub fn step(&self, target: &Target, generation: i64) -> Result<MigrationStep, StorageError> {
+        self.store
+            .read(|txn| txn.queue_policy_step(target, generation))
     }
 }
 

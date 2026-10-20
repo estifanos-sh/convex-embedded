@@ -178,13 +178,13 @@ export class Operation {
 export class Binding {
   readonly shapes: Shape[];
   readonly operations: Operation[];
-  readonly core: { input?: Expression; effect?: Expression };
+  readonly core: { input?: Expression; effect?: Expression; pack?: Expression };
   readonly performer: Performed;
 
   constructor(
     shapes: Shape[],
     operations: Operation[],
-    core: { input?: Expression; effect?: Expression } = {},
+    core: { input?: Expression; effect?: Expression; pack?: Expression } = {},
     performer: Performed = { effects: [], completions: [] },
   ) {
     this.shapes = shapes;
@@ -205,7 +205,7 @@ export class Binding {
     const binding = new Binding(
       types.flatMap(([name, declared]) => Shape.decode(name, declared as Json) ?? []),
       operations.flatMap(([path, declared]) => Operation.decode(path, declared as Json) ?? []),
-      { input: named("input"), effect: named("effect") },
+      { input: named("input"), effect: named("effect"), pack: named("pack") },
       { effects: listed("effects"), completions: listed("completions") },
     );
     const counts = [binding.shapes.length, binding.operations.length];
@@ -242,11 +242,15 @@ export class Binding {
     return names.every((name) => variants.has(name));
   }
 
-  /** What the host writes: every operation's arguments, host answer and core input. */
+  /**
+   * What the host writes: every operation's arguments, host answer and core input, and what its
+   * packer writes into the pack the core installs from.
+   */
   get inputs(): Expression[] {
     return [
       ...this.operations.flatMap((op) => op.args.map(([, e]) => e)),
       ...(this.core.input === undefined ? [] : [this.core.input]),
+      ...(this.core.pack === undefined ? [] : [this.core.pack]),
     ];
   }
 

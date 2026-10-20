@@ -105,7 +105,7 @@ impl Device {
     pub(crate) fn open(path: &str) -> Result<Self, StorageError> {
         let inputs = crate::fixture::inputs::Inputs::open()?;
         let store = EmbeddedStore::open(path, "selector", "identity", inputs.entropy, inputs.now)?;
-        store.setup(&schema())?;
+        store.migration().prepare(&schema())?;
         let writer = writer(&store)?;
         store.fields().bind(writer)?;
         store.fields().hold(&field(), 0, Some([1; 16]))?;
@@ -127,7 +127,7 @@ impl Device {
     pub(crate) fn reopened(path: &str) -> Result<Self, StorageError> {
         let inputs = crate::fixture::inputs::Inputs::open()?;
         let store = EmbeddedStore::open(path, "selector", "identity", inputs.entropy, inputs.now)?;
-        store.setup(&schema())?;
+        store.migration().prepare(&schema())?;
         let writer = writer(&store)?;
         Ok(Self {
             path: path.to_owned(),

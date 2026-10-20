@@ -1,9 +1,13 @@
-use crate::keyspace::bootstrap::{DeleteState, PolicyState};
+use std::collections::BTreeMap;
+
+use super::target::Target;
+use crate::keyspace::bootstrap::{DeleteState, PolicyState, CANDIDATE_QUEUE_POLICY_STATE_KEY};
 use crate::keyspace::record::{Record, Values};
 use crate::push::{Image, Push};
 use crate::store::{
-    json_decode, origin_hash, origin_key, push_decode, OriginCursor, OriginKind, OriginRecord,
-    StorageError, Txn, ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    json_decode, origin_hash, origin_key, push_decode, MigrationStep, OriginCursor, OriginKind,
+    OriginRecord, StorageError, Txn, ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED,
+    ORIGIN_FLAG_QUARANTINED,
 };
 use crate::types::{Origin, OriginDisposition};
 
@@ -224,6 +228,103 @@ impl Txn<'_> {
         })
     }
 
+    /// One bounded step of the queue policy for the candidate `generation`, `done` once every
+    /// queued mutation is classified: those `target` cannot accept are cut at the first
+    /// incompatible one per identity, with what each depends on.
+    pub(crate) fn queue_policy_step(
+        &self,
+        target: &Target,
+        generation: i64,
+    ) -> Result<MigrationStep, StorageError> {
+        self.ensure_candidate(generation)?;
+        let state = match self.bootstrap_read(CANDIDATE_QUEUE_POLICY_STATE_KEY)? {
+            None => PolicyState::Collecting,
+            Some(bytes) => PolicyState::decode(&bytes).ok_or_else(|| phase_invalid(&bytes))?,
+        };
+        let done = match state {
+            PolicyState::Complete => true,
+            PolicyState::Collecting => return self.queue_policy_collect_page(target, generation),
+            PolicyState::Associate => self.queue_policy_association_page(generation)?,
+            PolicyState::Apply => self.queue_policy_apply_page(generation)?,
+            PolicyState::Cleanup => self.queue_policy_cleanup_page(generation)?,
+        };
+        Ok(MigrationStep { done, records: 0 })
+    }
+
+    /// One page of the queued pushes, each identity's first one `target` refuses recorded as its
+    /// threshold; past the last page, the pass moves on to the association of what the cut
+    /// pushes depend on, or completes when nothing is cut.
+    fn queue_policy_collect_page(
+        &self,
+        target: &Target,
+        generation: i64,
+    ) -> Result<MigrationStep, StorageError> {
+        let cursor = self.queue_policy_cursor_read()?;
+        let page = self.origin_page_read(generation, &cursor.origin, QUEUE_POLICY_PAGE_SIZE)?;
+        let mut thresholds = BTreeMap::new();
+        for record in &page {
+            if record.kind != OriginKind::PushEnvelope as i64
+                || record.flags & (ORIGIN_FLAG_QUARANTINED | ORIGIN_FLAG_DISCARDED) != 0
+            {
+                continue;
+            }
+            let expected = origin_hash(
+                &record.identity_key,
+                record.kind,
+                &record.record_key,
+                record.flags,
+                &record.payload,
+            );
+            if record.payload_hash != expected {
+                return Err(StorageError::IncompatibleStore(
+                    "originated record checksum mismatch; the store was preserved".to_owned(),
+                ));
+            }
+            let push = envelope_decode(record)?;
+            if !target.admits(&push) {
+                thresholds
+                    .entry(record.identity_key.as_str())
+                    .and_modify(|seq: &mut i64| *seq = (*seq).min(push.commit_seq))
+                    .or_insert(push.commit_seq);
+            }
+        }
+        let next = page.last().map(|record| OriginCursor {
+            identity_key: record.identity_key.clone(),
+            kind: record.kind,
+            record_key: record.record_key.clone(),
+        });
+        self.atomic(|| {
+            for (identity, commit_seq) in &thresholds {
+                self.queue_policy_threshold_write(generation, identity, *commit_seq)?;
+            }
+            if let Some(next) = &next {
+                self.queue_policy_cursor_write(next, None)?;
+                return Ok(MigrationStep {
+                    done: false,
+                    records: page.len(),
+                });
+            }
+            let complete = !self.driver.keys(&mut |keys| {
+                keys.origin_kind_has(generation, OriginKind::CandidatePolicy as i64)
+            })?;
+            self.write_bootstrap(
+                CANDIDATE_QUEUE_POLICY_STATE_KEY,
+                if complete {
+                    PolicyState::Complete
+                } else {
+                    PolicyState::Associate
+                }
+                .bytes(),
+            )?;
+            // The association pass reads the pushes from the first, as the apply pass does.
+            self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY)?;
+            Ok(MigrationStep {
+                done: complete,
+                records: 0,
+            })
+        })
+    }
+
     pub(crate) fn queue_policy_association_page(
         &self,
         generation: i64,
@@ -346,7 +447,18 @@ impl Txn<'_> {
                 };
                 let selected = match Origin::decode(record.kind, &record.payload)? {
                     Origin::PushEnvelope(envelope) => {
-                        push_decode(&envelope)?.commit_seq >= threshold
+                        let push = push_decode(&envelope)?;
+                        let cut = push.commit_seq >= threshold;
+                        // The cut push stays on the device as a rejected revision, so its call
+                        // must not be replayed. A migration that fails leaves the push queued
+                        // in the active generation, and `outbox().carry` appends it again.
+                        if cut {
+                            self.driver
+                                .outbox_stage(crate::outbox::Frame::Settled(vec![
+                                    push.mutation_id,
+                                ]))?;
+                        }
+                        cut
                     }
                     Origin::Marker => {
                         self.queue_policy_forget(
@@ -450,4 +562,13 @@ fn envelope_decode(record: &OriginRecord) -> Result<Push, StorageError> {
         Origin::PushEnvelope(envelope) => push_decode(&envelope),
         _ => Err(json_decode("push envelope")),
     }
+}
+
+#[cold]
+#[inline(never)]
+fn phase_invalid(bytes: &[u8]) -> StorageError {
+    StorageError::IncompatibleStore(format!(
+        "candidate queue policy phase is invalid: {}",
+        String::from_utf8_lossy(bytes)
+    ))
 }

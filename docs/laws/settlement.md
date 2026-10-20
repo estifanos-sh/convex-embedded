@@ -347,6 +347,22 @@ every such cut after every file operation, reopened:
 | Ownership | A fold or merge owns its output until a manifest names it: a step that fails, or a close or discard that abandons it, retires the output, unless the publish naming it may have landed (`Indeterminate`); an open deletes every segment and log its manifest does not name.                                                                                                                                                                                                              |
 | Outbox    | A transaction's outbox frames are written before its commit reaches the log, and every fence syncs the outbox before the log, so every push the store holds durably the outbox holds; a compaction of the outbox overwrites its older file only once the current one is synced, or when no call is live ("Contracts", The outbox).                                                                                                                                                       |
 
+A schema change migrates the store in the core, the same on every host
+(`crates/device/src/setup.rs`): `install` reads the schema its pack holds and answers only once the
+store stands on it. The preparation finds that schema active, or prepares a candidate generation;
+the units then copy the active generation into it, run the queue policy (each identity's queued
+mutations are cut at the first the schema refuses, by its tables' placement and its after-images
+against the document validator with collaborative fields free to be absent, and what they depend on
+with it; each cut push's call is settled in the outbox as it is cut, so it stays a rejected revision
+and is never replayed), finalize, bind and hydrate it (a table the schema drops keeps none of its
+rows), check every hydrated row against the document validator whole, and cut over in the FULL
+commit the Fence law names. Each unit is one bounded store transaction, a core turn's unit behind
+the maintenance its commits owe, and a crash resumes from the candidate the units left. Any failure
+leaves the active generation in place, the candidate released; a row the schema refuses is
+`EMBEDDED_STORAGE`, naming the generation, the table, the row and the remedy. The generations a
+cutover replaced are deleted after `install` is answered, a unit at a time; a deletion that fails is
+traced, and the next install's preparation names them again.
+
 A browser leader's fence is visible to the origin's peers once written and need not survive a
 power cut: only in-browser peers read it and a power cut ends every one of them, so its write
 syncs nothing.

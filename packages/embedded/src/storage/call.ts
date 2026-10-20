@@ -141,58 +141,6 @@ export interface IdentityState {
   identityKey: string;
   identity?: ConvexValue;
 }
-export interface MigrationCandidate {
-  activeGeneration: number;
-  candidateGeneration: number;
-  cleanupGeneration?: number;
-  deletedGenerations: number[];
-  required: boolean;
-  resumed: boolean;
-}
-export interface MigrationStep {
-  done: boolean;
-  records: number;
-}
-export interface DispositionWrite {
-  generation: number;
-  identityKey: string;
-  kind: number;
-  recordKey: Uint8Array;
-  migrationId: string;
-  reason: string;
-  discard: boolean;
-}
-export interface OriginCursor {
-  identityKey: string;
-  kind: number;
-  recordKey: Uint8Array;
-}
-export interface OriginRecord {
-  identityKey: string;
-  kind: number;
-  recordKey: Uint8Array;
-  flags: number;
-  payload: Uint8Array;
-  payloadHash: Uint8Array;
-}
-export interface OriginPage {
-  records: OriginRecord[];
-  cursor?: OriginCursor;
-}
-export interface QueueThreshold {
-  identityKey: string;
-  commitSeq: number;
-}
-export interface QueuePolicy {
-  collectComplete: boolean;
-  cursor?: OriginCursor;
-  thresholds: QueueThreshold[];
-}
-export interface QueuePolicyState {
-  done: boolean;
-  state: string;
-  cursor?: OriginCursor;
-}
 export interface FieldPlace {
   table: string;
   id: string;
@@ -455,6 +403,7 @@ export type CoreEffect =
   | { kind: "fetch"; op: number; request: FetchRequest }
   | { kind: "tick"; tick: Tick }
   | { kind: "status"; status: Status }
+  | { kind: "migrated"; phase: string; records: number }
   | { kind: "ended"; failure: Failure };
 
 function writeScalar(out: Writer, value: Scalar): void {
@@ -961,98 +910,6 @@ function readIdentityState(input: Reader): IdentityState {
   const $identity = input.bool() ? input.value() : undefined;
   const result: IdentityState = { identityKey: $identityKey };
   if ($identity !== undefined) result.identity = $identity;
-  return result;
-}
-function readMigrationCandidate(input: Reader): MigrationCandidate {
-  const $activeGeneration = input.i64();
-  const $candidateGeneration = input.i64();
-  const $cleanupGeneration = input.bool() ? input.i64() : undefined;
-  const $deletedGenerations = input.list(() => input.i64());
-  const $required = input.bool();
-  const $resumed = input.bool();
-  const result: MigrationCandidate = {
-    activeGeneration: $activeGeneration,
-    candidateGeneration: $candidateGeneration,
-    deletedGenerations: $deletedGenerations,
-    required: $required,
-    resumed: $resumed,
-  };
-  if ($cleanupGeneration !== undefined) result.cleanupGeneration = $cleanupGeneration;
-  return result;
-}
-function readMigrationStep(input: Reader): MigrationStep {
-  const $done = input.bool();
-  const $records = input.i64();
-  const result: MigrationStep = { done: $done, records: $records };
-  return result;
-}
-function writeDispositionWrite(out: Writer, value: DispositionWrite): void {
-  out.i64(value.generation);
-  out.str(value.identityKey);
-  out.i64(value.kind);
-  out.bytes(value.recordKey);
-  out.str(value.migrationId);
-  out.str(value.reason);
-  out.bool(value.discard);
-}
-function writeOriginCursor(out: Writer, value: OriginCursor): void {
-  out.str(value.identityKey);
-  out.i64(value.kind);
-  out.bytes(value.recordKey);
-}
-function readOriginCursor(input: Reader): OriginCursor {
-  const $identityKey = input.str();
-  const $kind = input.i64();
-  const $recordKey = input.bytes();
-  const result: OriginCursor = { identityKey: $identityKey, kind: $kind, recordKey: $recordKey };
-  return result;
-}
-function readOriginRecord(input: Reader): OriginRecord {
-  const $identityKey = input.str();
-  const $kind = input.i64();
-  const $recordKey = input.bytes();
-  const $flags = input.i64();
-  const $payload = input.bytes();
-  const $payloadHash = input.bytes();
-  const result: OriginRecord = {
-    identityKey: $identityKey,
-    kind: $kind,
-    recordKey: $recordKey,
-    flags: $flags,
-    payload: $payload,
-    payloadHash: $payloadHash,
-  };
-  return result;
-}
-function readOriginPage(input: Reader): OriginPage {
-  const $records = input.list(() => readOriginRecord(input));
-  const $cursor = input.bool() ? readOriginCursor(input) : undefined;
-  const result: OriginPage = { records: $records };
-  if ($cursor !== undefined) result.cursor = $cursor;
-  return result;
-}
-function writeQueueThreshold(out: Writer, value: QueueThreshold): void {
-  out.str(value.identityKey);
-  out.i64(value.commitSeq);
-}
-function writeQueuePolicy(out: Writer, value: QueuePolicy): void {
-  out.bool(value.collectComplete);
-  if (value.cursor === undefined || value.cursor === null) out.byte(0);
-  else {
-    out.byte(1);
-    writeOriginCursor(out, value.cursor);
-  }
-  out.count(value.thresholds.length);
-  for (const v0 of value.thresholds) {
-    writeQueueThreshold(out, v0);
-  }
-}
-function readQueuePolicyState(input: Reader): QueuePolicyState {
-  const $done = input.bool();
-  const $state = input.str();
-  const $cursor = input.bool() ? readOriginCursor(input) : undefined;
-  const result: QueuePolicyState = { done: $done, state: $state };
-  if ($cursor !== undefined) result.cursor = $cursor;
   return result;
 }
 function writeFieldPlace(out: Writer, value: FieldPlace): void {
@@ -1797,7 +1654,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(17)) {
+  switch (input.tag(18)) {
     case 0: {
       const $call = input.u32();
       const $answer = readCoreAnswer(input);
@@ -1936,6 +1793,16 @@ function readCoreEffect(input: Reader): CoreEffect {
       const result: Extract<CoreEffect, { kind: "status" }> = { kind: "status", status: $status };
       return result;
     }
+    case 16: {
+      const $phase = input.str();
+      const $records = input.u32();
+      const result: Extract<CoreEffect, { kind: "migrated" }> = {
+        kind: "migrated",
+        phase: $phase,
+        records: $records,
+      };
+      return result;
+    }
     default: {
       const $failure = readFailure(input);
       const result: Extract<CoreEffect, { kind: "ended" }> = { kind: "ended", failure: $failure };
@@ -1954,81 +1821,15 @@ export function readEffect(input: Reader): CoreEffect {
   return readCoreEffect(input);
 }
 
-function requestSetup(out: Writer, schema: Schema): void {
-  out.u32(0);
-  writeSchema(out, schema);
-}
 function requestIdentityRead(out: Writer): void {
-  out.u32(1);
-}
-function requestMigrationPrepare(out: Writer, schema: Schema): void {
-  out.u32(2);
-  writeSchema(out, schema);
-}
-function requestMigrationCopy(out: Writer, generation: number): void {
-  out.u32(3);
-  out.i64(generation);
-}
-function requestMigrationBind(out: Writer, schema: Schema, generation: number): void {
-  out.u32(4);
-  writeSchema(out, schema);
-  out.i64(generation);
-}
-function requestMigrationMaterialize(out: Writer, generation: number): void {
-  out.u32(5);
-  out.i64(generation);
-}
-function requestMigrationUnbind(out: Writer): void {
-  out.u32(6);
-}
-function requestMigrationFinalize(out: Writer, schema: Schema, generation: number): void {
-  out.u32(7);
-  writeSchema(out, schema);
-  out.i64(generation);
-}
-function requestMigrationCutover(out: Writer, schema: Schema, generation: number): void {
-  out.u32(8);
-  writeSchema(out, schema);
-  out.i64(generation);
-}
-function requestMigrationDelete(out: Writer, generation: number): void {
-  out.u32(9);
-  out.i64(generation);
-}
-function requestMigrationPolicyRead(out: Writer, generation: number): void {
-  out.u32(10);
-  out.i64(generation);
-}
-function requestMigrationPolicyWrite(out: Writer, generation: number, policy: QueuePolicy): void {
-  out.u32(11);
-  out.i64(generation);
-  writeQueuePolicy(out, policy);
-}
-function requestMigrationDispositionWrite(out: Writer, write: DispositionWrite): void {
-  out.u32(12);
-  writeDispositionWrite(out, write);
-}
-function requestOriginPageRead(
-  out: Writer,
-  generation: number,
-  cursor: OriginCursor | undefined,
-  pageSize: number,
-): void {
-  out.u32(13);
-  out.i64(generation);
-  if (cursor === undefined || cursor === null) out.byte(0);
-  else {
-    out.byte(1);
-    writeOriginCursor(out, cursor);
-  }
-  out.u32(pageSize);
+  out.u32(0);
 }
 function requestMutationReceiptDelete(
   out: Writer,
   owner: string,
   mutationIds: readonly string[],
 ): void {
-  out.u32(14);
+  out.u32(1);
   out.str(owner);
   out.count(mutationIds.length);
   for (const v0 of mutationIds) {
@@ -2036,31 +1837,31 @@ function requestMutationReceiptDelete(
   }
 }
 function requestMutationReceiptClear(out: Writer, owner: string): void {
-  out.u32(15);
+  out.u32(2);
   out.str(owner);
 }
 function requestMutationOwnersRead(out: Writer): void {
-  out.u32(16);
+  out.u32(3);
 }
 function requestRead(out: Writer, reads: readonly Read[]): void {
-  out.u32(17);
+  out.u32(4);
   out.count(reads.length);
   for (const v0 of reads) {
     writeRead(out, v0);
   }
 }
 function requestIdRead(out: Writer, table: string, localId: string): void {
-  out.u32(18);
+  out.u32(5);
   out.str(table);
   out.str(localId);
 }
 function requestIdPending(out: Writer, table: string, localId: string): void {
-  out.u32(19);
+  out.u32(6);
   out.str(table);
   out.str(localId);
 }
 function requestIdList(out: Writer, table: string, after: string | undefined, limit: number): void {
-  out.u32(20);
+  out.u32(7);
   out.str(table);
   if (after === undefined || after === null) out.byte(0);
   else {
@@ -2070,12 +1871,12 @@ function requestIdList(out: Writer, table: string, after: string | undefined, li
   out.u32(limit);
 }
 function requestTransferChunk(out: Writer, op: number, index: number): void {
-  out.u32(21);
+  out.u32(8);
   out.u32(op);
   out.u32(index);
 }
 function requestTransferAppend(out: Writer, op: number, piece: Uint8Array): void {
-  out.u32(22);
+  out.u32(9);
   out.u32(op);
   out.count(piece.length);
 }
@@ -2099,100 +1900,6 @@ class IdentityCalls implements NativeIdentity {
     const out = new Writer();
     requestIdentityRead(out);
     return reply(await this.transport.call(out.finish()), (input) => readIdentityState(input));
-  }
-}
-
-export interface NativeMigration {
-  prepare(schema: Schema): Promise<MigrationCandidate>;
-  copy(generation: number): Promise<MigrationStep>;
-  bind(schema: Schema, generation: number): Promise<void>;
-  materialize(generation: number): Promise<MigrationStep>;
-  unbind(): Promise<void>;
-  finalize(schema: Schema, generation: number): Promise<void>;
-  cutover(schema: Schema, generation: number): Promise<void>;
-  delete(generation: number): Promise<MigrationStep>;
-  policyRead(generation: number): Promise<QueuePolicyState>;
-  policyWrite(generation: number, policy: QueuePolicy): Promise<boolean>;
-  dispositionWrite(write: DispositionWrite): Promise<void>;
-}
-
-class MigrationCalls implements NativeMigration {
-  constructor(private readonly transport: Transport) {}
-  async prepare(schema: Schema): Promise<MigrationCandidate> {
-    const out = new Writer();
-    requestMigrationPrepare(out, schema);
-    return reply(await this.transport.call(out.finish()), (input) => readMigrationCandidate(input));
-  }
-  async copy(generation: number): Promise<MigrationStep> {
-    const out = new Writer();
-    requestMigrationCopy(out, generation);
-    return reply(await this.transport.call(out.finish()), (input) => readMigrationStep(input));
-  }
-  async bind(schema: Schema, generation: number): Promise<void> {
-    const out = new Writer();
-    requestMigrationBind(out, schema, generation);
-    return reply(await this.transport.call(out.finish()), () => undefined);
-  }
-  async materialize(generation: number): Promise<MigrationStep> {
-    const out = new Writer();
-    requestMigrationMaterialize(out, generation);
-    return reply(await this.transport.call(out.finish()), (input) => readMigrationStep(input));
-  }
-  async unbind(): Promise<void> {
-    const out = new Writer();
-    requestMigrationUnbind(out);
-    return reply(await this.transport.call(out.finish()), () => undefined);
-  }
-  async finalize(schema: Schema, generation: number): Promise<void> {
-    const out = new Writer();
-    requestMigrationFinalize(out, schema, generation);
-    return reply(await this.transport.call(out.finish()), () => undefined);
-  }
-  async cutover(schema: Schema, generation: number): Promise<void> {
-    const out = new Writer();
-    requestMigrationCutover(out, schema, generation);
-    return reply(await this.transport.call(out.finish()), () => undefined);
-  }
-  async delete(generation: number): Promise<MigrationStep> {
-    const out = new Writer();
-    requestMigrationDelete(out, generation);
-    return reply(await this.transport.call(out.finish()), (input) => readMigrationStep(input));
-  }
-  async policyRead(generation: number): Promise<QueuePolicyState> {
-    const out = new Writer();
-    requestMigrationPolicyRead(out, generation);
-    return reply(await this.transport.call(out.finish()), (input) => readQueuePolicyState(input));
-  }
-  async policyWrite(generation: number, policy: QueuePolicy): Promise<boolean> {
-    const out = new Writer();
-    requestMigrationPolicyWrite(out, generation, policy);
-    return reply(await this.transport.call(out.finish()), (input) => input.bool());
-  }
-  async dispositionWrite(write: DispositionWrite): Promise<void> {
-    const out = new Writer();
-    requestMigrationDispositionWrite(out, write);
-    return reply(await this.transport.call(out.finish()), () => undefined);
-  }
-}
-
-export interface NativeOrigin {
-  pageRead(
-    generation: number,
-    cursor: OriginCursor | undefined,
-    pageSize: number,
-  ): Promise<OriginPage>;
-}
-
-class OriginCalls implements NativeOrigin {
-  constructor(private readonly transport: Transport) {}
-  async pageRead(
-    generation: number,
-    cursor: OriginCursor | undefined,
-    pageSize: number,
-  ): Promise<OriginPage> {
-    const out = new Writer();
-    requestOriginPageRead(out, generation, cursor, pageSize);
-    return reply(await this.transport.call(out.finish()), (input) => readOriginPage(input));
   }
 }
 
@@ -2273,12 +1980,9 @@ class TransferCalls implements NativeTransfer {
 
 /** The receiver table an artifact answers: one receiver per port noun. */
 export interface NativeBinding {
-  setup(schema: Schema): Promise<void>;
   read(reads: readonly Read[]): Promise<ReadAnswer[]>;
   close(): Promise<void>;
   identity(): NativeIdentity;
-  migration(): NativeMigration;
-  origin(): NativeOrigin;
   mutation(): NativeMutation;
   id(): NativeId;
   transfer(): NativeTransfer;
@@ -2287,11 +1991,6 @@ export interface NativeBinding {
 /** The receiver table over any transport: each call encoded, sent, answered. */
 export class CallBinding implements NativeBinding {
   constructor(private readonly transport: Transport) {}
-  async setup(schema: Schema): Promise<void> {
-    const out = new Writer();
-    requestSetup(out, schema);
-    return reply(await this.transport.call(out.finish()), () => undefined);
-  }
   async read(reads: readonly Read[]): Promise<ReadAnswer[]> {
     const out = new Writer();
     requestRead(out, reads);
@@ -2304,12 +2003,6 @@ export class CallBinding implements NativeBinding {
   }
   identity(): NativeIdentity {
     return new IdentityCalls(this.transport);
-  }
-  migration(): NativeMigration {
-    return new MigrationCalls(this.transport);
-  }
-  origin(): NativeOrigin {
-    return new OriginCalls(this.transport);
   }
   mutation(): NativeMutation {
     return new MutationCalls(this.transport);

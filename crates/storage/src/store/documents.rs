@@ -301,6 +301,18 @@ pub(super) fn doc_scan_run(
 
 impl Txn<'_> {
     pub(super) fn read_page(&self, spec: &ReadSpec) -> Result<Page, StorageError> {
+        let mut rows = Records::default();
+        let (runtime, next) = self.scan_page(spec, &mut rows)?;
+        Ok(self.page_of(&runtime, rows, next))
+    }
+
+    /// The rows of one page `spec` reads, written to `rows`, with the table they belong to and
+    /// the key the next page resumes after.
+    pub(super) fn scan_page(
+        &self,
+        spec: &ReadSpec,
+        rows: &mut dyn Sink,
+    ) -> Result<(Arc<TableRuntime>, Option<Vec<ColValue>>), StorageError> {
         let runtime = self.store().runtime(&spec.table)?;
         let page_size = spec.page_size.unwrap_or(DEFAULT_READ_PAGE);
         if page_size == 0 || page_size > READ_CAP {
@@ -320,8 +332,7 @@ impl Txn<'_> {
         // more follow, so its body is never read.
         scan.budget = lsm::STEP;
         let (fields, reader) = reading(&runtime.def, spec.merge.as_deref());
-        let mut rows = Records::default();
-        let found = self.page_rows(&runtime, &fields, reader, &mut rows, &mut |visit| {
+        let found = self.page_rows(&runtime, &fields, reader, rows, &mut |visit| {
             doc_scan_run(
                 self,
                 &runtime,
@@ -338,7 +349,7 @@ impl Txn<'_> {
             Some(last) if more => Some(found.columns(last)?),
             _ => None,
         };
-        Ok(self.page_of(&runtime, rows, next))
+        Ok((runtime, next))
     }
 
     /// The rows `read` reads, written to `rows` as it reads them, each as it is stored or, with

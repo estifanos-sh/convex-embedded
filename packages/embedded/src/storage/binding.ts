@@ -1,13 +1,5 @@
 import type { UserIdentity } from "convex/server";
 
-import type { CandidateStep, StoreSetupCandidate } from "./setup";
-import type {
-  DispositionWrite,
-  OriginCursor,
-  OriginPage,
-  QueuePolicy,
-  QueuePolicyState,
-} from "./call";
 import type {
   AuthSource,
   BlobSurface,
@@ -20,7 +12,6 @@ import type {
   RemoteSurface,
   FieldSurface,
   ScheduleSurface,
-  StoreSchema,
   TransferSurface,
   UploadSurface,
   WatchSurface,
@@ -31,15 +22,12 @@ import type {
  * the lexicon's storage verbs.
  */
 export interface StoreBinding {
-  setup(schema: StoreSchema): Promise<void>;
   /** Deletes the active partition's data. */
   clear(): Promise<void>;
   /** Answers once every commit before it is synced. */
   flush(): Promise<void>;
   close(): Promise<void>;
   readonly identity: IdentitySurface;
-  readonly migration: MigrationSurface;
-  readonly origin: OriginSurface;
   readonly mutation: MutationSurface;
   readonly doc: DocSurface;
   readonly blob: BlobSurface;
@@ -72,32 +60,6 @@ export interface IdentitySurface {
   ): void;
   /** Drops the provider numbered `provider`, whose page is gone. */
   retire(provider: number): void;
-}
-
-export interface MigrationSurface {
-  prepare(schema: StoreSchema): Promise<StoreSetupCandidate>;
-  copy(generation: number): Promise<CandidateStep>;
-  bind(schema: StoreSchema, generation: number): Promise<void>;
-  materialize(generation: number): Promise<CandidateStep>;
-  unbind(): Promise<void>;
-  finalize(schema: StoreSchema, generation: number): Promise<void>;
-  cutover(schema: StoreSchema, generation: number): Promise<void>;
-  delete(generation: number): Promise<CandidateStep>;
-  policy: {
-    read(generation: number): Promise<QueuePolicyState>;
-    write(generation: number, policy: QueuePolicy): Promise<boolean>;
-  };
-  disposition: { write(write: DispositionWrite): Promise<void> };
-}
-
-export interface OriginSurface {
-  page: {
-    read(
-      generation: number,
-      cursor: OriginCursor | undefined,
-      pageSize: number,
-    ): Promise<OriginPage>;
-  };
 }
 
 export interface LeaderSurface {

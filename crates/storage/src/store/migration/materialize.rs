@@ -152,7 +152,7 @@ impl Txn<'_> {
     }
 
     /// Copies one page of the source generation's documents into the candidate, table by table
-    /// in name order, each row read under its codec and written under the candidate's; answers
+    /// in name order (a table the candidate's schema drops keeps none of its rows), each row read under its codec and written under the candidate's; answers
     /// `done` once every table is copied. A row is kept once, in its generation's documents, so
     /// the source generation is its only copy: a device row's, and a synced row's no pending
     /// write stands on. A synced row's own origin records rebuilt it otherwise, and a row only a
@@ -229,11 +229,14 @@ impl Txn<'_> {
                 "the source generation has no stored schema manifest".to_owned(),
             )
         })?;
+        let held = self.store().tables.lock();
         let mut tables: Vec<&str> = schema
             .tables
             .iter()
             .map(|table| table.name.as_str())
+            .filter(|table| held.contains_key(*table))
             .collect();
+        drop(held);
         tables.sort_unstable();
         let budget = lsm::STEP;
         for table in tables {

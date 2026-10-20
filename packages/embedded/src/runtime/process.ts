@@ -1,6 +1,5 @@
 import type { Value } from "convex/values";
 import type { StoreBinding } from "../storage/binding";
-import { Setup } from "../storage/setup";
 import type { Placed, StoreSchema } from "../storage/types";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { storeReopen } from "../lib/error";
@@ -67,25 +66,22 @@ export class ProcessClient extends EmbeddedClient {
     const hosted = this.hosted;
     const opening = this.tracer.open("runtime.open", { runner: "local", durable: true });
     let runner: Runner;
+    const migrated = store.functions.migrated(() => opening.event("store-setup"));
     try {
       opening.event("store-open");
-      runner = await new Setup<CoreRunner>(store, {
-        runner: async ({ schema: runnerSchema, remote }) =>
-          await CoreRunner.open(store, runnerSchema, {
-            pack,
-            trace: this.tracer,
-            manifest: source.manifest,
-            moduleGraphHash,
-            remote,
-          }),
-        progress: () => opening.event("store-setup"),
+      runner = await CoreRunner.open(store, schema, {
+        pack,
+        trace: this.tracer,
+        manifest: source.manifest,
+        moduleGraphHash,
         remote: hosted !== undefined,
-        schema,
-      }).open();
+      });
     } catch (error) {
       this.tracer.close(opening, error);
       await store.close();
       throw error;
+    } finally {
+      migrated();
     }
     let stops: Array<(() => void) | undefined> = [];
     let restart: (() => void) | undefined;

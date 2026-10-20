@@ -1,3 +1,4 @@
+import type { Host } from "./host";
 import type { Performer } from "./performer";
 import type { StoreReads } from "./reads";
 import type { FunctionsSurface, Placed } from "./types";
@@ -7,10 +8,15 @@ export class CoreFunctions implements FunctionsSurface {
   constructor(
     private readonly loop: Performer,
     private readonly reads: StoreReads,
+    private readonly host: Host,
   ) {}
 
   async install(pack: Placed): Promise<void> {
     await this.loop.ask({ kind: "install", ...pack });
+  }
+
+  migrated(listener: (phase: string, records: number) => void): () => void {
+    return this.host.migrated(listener);
   }
 
   async read(): Promise<unknown[]> {

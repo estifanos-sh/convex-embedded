@@ -21,6 +21,7 @@ export class Host {
   private readonly faults = new Set<(span: string, error: string) => void>();
   private readonly reports = new Set<(status: Status) => void>();
   private readonly turns = new Set<(tick: RemoteTick) => void>();
+  private readonly migrations = new Set<(phase: string, records: number) => void>();
   private readonly ends = new Set<(error: Error) => void>();
   /** The providers not replaced: a cleared one has no source, and its token is none. */
   private readonly sources = new Map<number, AuthSource | undefined>();
@@ -78,6 +79,11 @@ export class Host {
     return () => this.turns.delete(listener);
   }
 
+  migrated(listener: (phase: string, records: number) => void): () => void {
+    this.migrations.add(listener);
+    return () => this.migrations.delete(listener);
+  }
+
   ended(listener: (error: Error) => void): () => void {
     this.ends.add(listener);
     return () => this.ends.delete(listener);
@@ -91,6 +97,11 @@ export class Host {
   /** What a replication turn did. */
   turn(tick: RemoteTick): void {
     for (const listener of this.turns) listener(tick);
+  }
+
+  /** A unit of the store's migration to the installed schema ran. */
+  migrate(phase: string, records: number): void {
+    for (const listener of this.migrations) listener(phase, records);
   }
 
   /** Replication ended by `error`, which no restart outlives. */

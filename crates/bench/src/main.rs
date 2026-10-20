@@ -6,7 +6,8 @@
 //!   (`merge.rs`);
 //! - `memory`: what a device holds resident and peaks at (`memory.rs`);
 //! - `gate <pack>`: the compatibility gate's engine runner (`gate.rs`, the `script` feature);
-//! - `derive`: the contract derivations `scripts/generate.ts` digests (`derive.rs`).
+//! - `derive`: the contract derivations `scripts/generate.ts` digests (`derive.rs`);
+//! - `migrate`: the core's schema migration, its refusal, cut, cost and resumption (`migrate.rs`).
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -23,6 +24,8 @@ mod gate;
 #[cfg(not(target_arch = "wasm32"))]
 mod memory;
 mod merge;
+#[cfg(all(feature = "floor", not(target_arch = "wasm32")))]
+mod migrate;
 mod scale;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -45,6 +48,8 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "derive" => derive::run(rest),
         #[cfg(all(feature = "floor", target_os = "macos"))]
         Some((measure, rest)) if measure == "floor" => floor::run(rest),
+        #[cfg(all(feature = "floor", not(target_arch = "wasm32")))]
+        Some((measure, rest)) if measure == "migrate" => migrate::run(rest),
         #[cfg(all(feature = "script", not(target_arch = "wasm32")))]
         Some((measure, rest)) if measure == "gate" && !rest.is_empty() => {
             gate::serve(std::path::Path::new(&rest[0]));

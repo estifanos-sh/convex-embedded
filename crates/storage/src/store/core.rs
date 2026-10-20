@@ -242,41 +242,6 @@ impl EmbeddedStore {
         StorageError::Invariant(format!("a store job panicked: {message}"))
     }
 
-    pub fn setup(&self, schema: &StoreSchema) -> Result<(), StorageError> {
-        StoreSchema::decode(schema)?;
-        let current_signature = schema.hash.clone();
-        let schema_manifest = schema.encode();
-        let txn = self.lock();
-        let layout = txn.store().layout()?;
-        if layout == Layout::Bootstrapped {
-            txn.driver.generation_write(txn.active_generation()?);
-        }
-        if layout == Layout::Empty {
-            txn.replace_store(schema, &current_signature, &schema_manifest)?;
-            txn.activate_schema(schema)?;
-            txn.replica_id()?;
-            return Ok(());
-        }
-        if layout != Layout::Bootstrapped {
-            return Err(StorageError::IncompatibleStore(
-                "the store has no current bootstrap layout; the existing store was preserved"
-                    .to_owned(),
-            ));
-        }
-        let active = txn.active_contract()?;
-        let requested = StoreContract::for_schema(schema);
-        txn.leader_fence_read()?;
-        if !active.has_same_candidate_identity(&requested) {
-            return Err(StorageError::IncompatibleStore(
-                "the store contract changed; use the device migration runner instead of direct setup"
-                    .to_owned(),
-            ));
-        }
-        txn.activate_schema(schema)?;
-        txn.replica_id()?;
-        Ok(())
-    }
-
     pub(super) fn layout(&self) -> Result<Layout, StorageError> {
         self.driver.keys(&mut |keys| keys.layout())
     }

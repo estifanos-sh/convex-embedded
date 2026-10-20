@@ -21,6 +21,7 @@ mod replication;
 mod schedule;
 #[cfg(unix)]
 mod served;
+mod setup;
 mod watches;
 
 use std::collections::VecDeque;
@@ -48,6 +49,7 @@ use crate::outbox::Outbox;
 use crate::reads::{Reads, Tally};
 use crate::replication::Replication;
 use crate::schedule::Schedule;
+pub use crate::setup::{Setup, Unit};
 use crate::watches::Watches;
 
 /// Whether the core owes more work: the host continues a `Busy` core on an event it posts itself.
@@ -79,6 +81,9 @@ pub struct Core {
     watches: Watches,
     /// The application's functions, once the host installed its pack.
     handlers: Option<Handlers>,
+    /// The store's setup for the schema of the pack being installed, then the deletion of the
+    /// generations it replaced.
+    setup: Option<Setup>,
     /// The pack a development server serves, while the core places it.
     #[cfg(unix)]
     served: Option<served::Served>,
@@ -191,6 +196,7 @@ impl Core {
             owner: PhantomData,
             watches: Watches::new(Arc::clone(&store)),
             handlers: None,
+            setup: None,
             #[cfg(unix)]
             served: None,
             awaiting: BTreeMap::new(),
@@ -433,7 +439,7 @@ impl Core {
             || matches!(&self.client, ClientState::Active(client) if client.owed() || !client.ended()
                 && self.watches.unwritten())
             || self.startable(now);
-        match self.advance() {
+        match self.advance(now) {
             Ok(Step::Idle { .. }) if unwritten => Step::Busy,
             Ok(Step::Idle { .. }) if self.phase == Phase::Open => match self.wake(now) {
                 Ok(wake) => Step::Idle { wake },
@@ -537,7 +543,7 @@ impl Core {
                 self.order(input);
             }
             CoreInput::Install { call, root, files } if files.is_empty() => {
-                self.install(now, call, &root);
+                self.install(now, call, root);
             }
             #[cfg(unix)]
             CoreInput::Install { call, root, files } => self.pack(now, call, root, files),
@@ -583,6 +589,7 @@ impl Core {
             CoreInput::Close { call } => {
                 #[cfg(unix)]
                 self.pack_close();
+                self.setup_close();
                 self.asked.closes.push(call);
                 if self.phase == Phase::Open {
                     self.phase = Phase::Stopping;
@@ -699,14 +706,6 @@ impl Core {
         }
     }
 
-    /// Installs the application's functions from the pack whose manifest is `root`.
-    fn install(&mut self, now: Time, call: u32, root: &str) {
-        let answer = Handlers::open(root, &mut self.entropy, now)
-            .map(|handlers| self.handlers = Some(handlers));
-        self.carry();
-        self.outbox.settle(call, done(answer));
-    }
-
     /// Queues again the calls the outbox carried for the partition the store is in: those a
     /// store that was reset left, or a commit that did not reach the store
     /// (docs/laws/contracts.md, "The outbox").
@@ -802,8 +801,9 @@ impl Core {
     /// One bounded unit: a step of the store's close while it closes, else of its maintenance,
     /// the step its commits owe or the step an idle wake asks for. `Busy` while more is owed, so
     /// the host comes back for the next.
-    fn advance(&mut self) -> Result<Step, StorageError> {
+    fn advance(&mut self, now: Time) -> Result<Step, StorageError> {
         match self.phase {
+            Phase::Open | Phase::Stopping if self.setup.is_some() => self.migrate(now),
             Phase::Open | Phase::Stopping => self.maintain(),
             Phase::Closing => {
                 let closed = self.store.close_step();
@@ -843,6 +843,94 @@ impl Core {
         Ok(())
     }
 
+    /// Sets the store up for the schema the pack at `root` holds, which the install `call` is
+    /// answered after; a pack that holds none installs at once.
+    pub(crate) fn install(&mut self, now: Time, call: u32, root: String) {
+        if self.setup.as_ref().is_some_and(|setup| !setup.answered()) {
+            return self.outbox.settle(call, failed(&installing()));
+        }
+        match handlers::schema(&root) {
+            Ok(Some(schema)) => match Setup::new(call, root, schema) {
+                Ok(setup) => self.setup = Some(setup),
+                Err(error) => self.outbox.settle(call, failed(&error.into())),
+            },
+            Ok(None) => self.installed(now, call, &root),
+            Err(failure) => self.outbox.settle(call, failed(&failure)),
+        }
+    }
+
+    /// Installs the application's functions from the pack whose manifest is `root`.
+    fn installed(&mut self, now: Time, call: u32, root: &str) {
+        let answer = Handlers::open(root, &mut self.entropy, now)
+            .map(|handlers| self.handlers = Some(handlers));
+        self.carry();
+        self.outbox.settle(call, done(answer));
+    }
+
+    /// One unit of the setup, behind any maintenance the store's commits owe, so the migration's
+    /// writes are folded as they land rather than held until it ends.
+    fn migrate(&mut self, now: Time) -> Result<Step, StorageError> {
+        let mut due = 0;
+        self.store
+            .job(&mut |store| due = store.maintenance().due())?;
+        if due > 0 {
+            return self.maintain();
+        }
+        let Some(setup) = &mut self.setup else {
+            return Ok(IDLE);
+        };
+        let mut unit = Err(StorageError::Ended);
+        let ran = self.store.job(&mut |store| unit = setup.step(store));
+        match ran.and(unit) {
+            Ok(Unit::Ran { phase, records }) => {
+                self.outbox.effect(&binding::CoreEffect::Migrated {
+                    phase: phase.to_owned(),
+                    records: u32::try_from(records).unwrap_or(u32::MAX),
+                });
+            }
+            Ok(Unit::Ready) => {
+                setup.delete();
+                let (call, root) = (setup.call, setup.root.clone());
+                self.installed(now, call, &root);
+            }
+            Ok(Unit::Done) => self.setup = None,
+            Err(error) => {
+                let Some(setup) = self.setup.take() else {
+                    return Ok(IDLE);
+                };
+                if setup.answered() {
+                    // The replaced generations are deleted again by the next install's setup.
+                    self.outbox.effect(&binding::CoreEffect::Trace {
+                        span: "store.migration".to_owned(),
+                        error: error.message(),
+                    });
+                } else {
+                    self.outbox.settle(setup.call, failed(&error.into()));
+                }
+            }
+        }
+        Ok(Step::Busy)
+    }
+
+    /// The store closes: a setup not yet answered is refused as the store's other calls are,
+    /// its candidate released, and the deletions after one are left for the next install.
+    fn setup_close(&mut self) {
+        let Some(mut setup) = self.setup.take() else {
+            return;
+        };
+        if setup.answered() {
+            return;
+        }
+        let mut released = Ok(());
+        let error = self
+            .store
+            .job(&mut |store| released = setup.release(store))
+            .and(released)
+            .err()
+            .unwrap_or(StorageError::Ended);
+        self.outbox.settle(setup.call, failed(&error.into()));
+    }
+
     fn maintain(&self) -> Result<Step, StorageError> {
         let mut stepped = Ok(false);
         self.store.job(&mut |store| {
@@ -875,6 +963,12 @@ fn failed(failure: &Failure) -> CoreAnswer {
     CoreAnswer::Failed {
         failure: failure.clone(),
     }
+}
+
+#[cold]
+#[inline(never)]
+fn installing() -> Failure {
+    Failure::coded("EMBEDDED_INVARIANT", "a pack is already being installed")
 }
 
 #[cold]

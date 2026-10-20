@@ -249,8 +249,24 @@ pub fn place(origin: &dyn pack::Origin, dir: &str) -> Result<Placed, Failure> {
 }
 
 /// The `app` section's item the packer writes the store's encoded schema to.
-#[cfg(unix)]
 const STORE_SCHEMA: &str = "app/schema";
+
+/// The store's schema the installed pack at `root` holds, `None` for a pack whose application
+/// declares no table, which carries it empty.
+pub(crate) fn schema(root: &str) -> Result<Option<storage::StoreSchema>, Failure> {
+    let name = pack::Name::decode(STORE_SCHEMA)
+        .ok_or_else(|| definition(&pack::Error::Malformed(STORE_SCHEMA.to_owned()).to_string()))?;
+    let mut pack = installed(root).map_err(|error| definition(&error.to_string()))?;
+    let lease =
+        pack::Pack::read(&mut pack, &name).map_err(|error| definition(&error.to_string()))?;
+    if lease.is_empty() {
+        return Ok(None);
+    }
+    let mut reader = value::Reader::new(&lease);
+    let schema = binding::Schema::decode(&mut reader).map_err(Failure::from)?;
+    reader.finish().map_err(Failure::from)?;
+    schema.try_into().map(Some)
+}
 
 #[cfg(unix)]
 #[cold]

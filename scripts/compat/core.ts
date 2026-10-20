@@ -35,10 +35,6 @@ export const core = async (
   const { CoreRunner } = await load<
     typeof import("../../packages/embedded/src/runtime/core-runner.ts")
   >("runtime/core-runner.ts", root);
-  const { Setup } = await load<typeof import("../../packages/embedded/src/storage/setup.ts")>(
-    "storage/setup.ts",
-    root,
-  );
   const directory = mkdtempSync(join(tmpdir(), "convex-embedded-gate-"));
   const path = join(directory, "store");
   const host = new NativeHost(NativeHost.artifact(), { application: "", path });
@@ -59,16 +55,11 @@ export const core = async (
       undefined,
       "replicated",
     );
-    const runner = await new Setup(store, {
+    const runner = await CoreRunner.open(store, schema, {
+      pack: { root: packed, files: [] },
+      moduleGraphHash: "gate",
       remote: false,
-      schema,
-      runner: async ({ schema: target, remote }) =>
-        await CoreRunner.open(store, target, {
-          pack: { root: packed, files: [] },
-          moduleGraphHash: "gate",
-          remote,
-        }),
-    }).open();
+    });
     const answers = new Map<string, Answer>();
     for (const row of rows) answers.set(row.name, await answer(runner, row, canonical));
     runner.close?.();

@@ -4,9 +4,8 @@
 use storage::{EmbeddedStore, StorageError};
 
 use crate::{
-    Bound, DispositionWrite, Failure, FieldPlace, FileMetadata, FileStoreInput, Handler, IdMapping,
-    IdentityState, MigrationCandidate, MigrationStep, OriginCursor, OriginPage, Page,
-    PendingUpload, QueuePolicy, QueuePolicyState, ReadSpec, Scalar, ScheduledJob, Schema, Walk,
+    Bound, Failure, FieldPlace, FileMetadata, FileStoreInput, Handler, IdMapping, IdentityState,
+    Page, PendingUpload, ReadSpec, Scalar, ScheduledJob, Schema, Walk,
 };
 
 impl From<StorageError> for Failure {
@@ -316,13 +315,6 @@ fn merge_field(
     }
 }
 
-fn step(step: storage::MigrationStep) -> MigrationStep {
-    MigrationStep {
-        done: step.done,
-        records: i64::try_from(step.records).unwrap_or(i64::MAX),
-    }
-}
-
 impl From<storage::FileMetadata> for FileMetadata {
     fn from(metadata: storage::FileMetadata) -> Self {
         Self {
@@ -350,143 +342,12 @@ impl From<FileStoreInput> for storage::FileStoreInput {
     }
 }
 
-impl From<OriginCursor> for storage::OriginCursor {
-    fn from(cursor: OriginCursor) -> Self {
-        Self {
-            identity_key: cursor.identity_key,
-            kind: cursor.kind,
-            record_key: cursor.record_key,
-        }
-    }
-}
-
-impl From<storage::OriginCursor> for OriginCursor {
-    fn from(cursor: storage::OriginCursor) -> Self {
-        Self {
-            identity_key: cursor.identity_key,
-            kind: cursor.kind,
-            record_key: cursor.record_key,
-        }
-    }
-}
-
 impl Handler for EmbeddedStore {
-    fn setup(&self, schema: Schema) -> Result<(), Failure> {
-        Ok(EmbeddedStore::setup(self, &schema.try_into()?)?)
-    }
-
     fn identity_read(&self) -> Result<IdentityState, Failure> {
         let (identity_key, identity) = self.identity().read()?;
         Ok(IdentityState {
             identity_key,
             identity,
-        })
-    }
-
-    fn migration_prepare(&self, schema: Schema) -> Result<MigrationCandidate, Failure> {
-        let candidate = self.migration().prepare(&schema.try_into()?)?;
-        Ok(MigrationCandidate {
-            active_generation: candidate.active_generation,
-            candidate_generation: candidate.candidate_generation,
-            cleanup_generation: candidate.cleanup_generation,
-            deleted_generations: candidate.deleted_generations,
-            required: candidate.required,
-            resumed: candidate.resumed,
-        })
-    }
-
-    fn migration_copy(&self, generation: i64) -> Result<MigrationStep, Failure> {
-        Ok(step(self.migration().copy().step(generation)?))
-    }
-
-    fn migration_bind(&self, schema: Schema, generation: i64) -> Result<(), Failure> {
-        Ok(self.migration().bind(&schema.try_into()?, generation)?)
-    }
-
-    fn migration_materialize(&self, generation: i64) -> Result<MigrationStep, Failure> {
-        Ok(step(self.migration().materialize().step(generation)?))
-    }
-
-    fn migration_unbind(&self) -> Result<(), Failure> {
-        Ok(self.migration().unbind()?)
-    }
-
-    fn migration_finalize(&self, schema: Schema, generation: i64) -> Result<(), Failure> {
-        Ok(self.migration().finalize(&schema.try_into()?, generation)?)
-    }
-
-    fn migration_cutover(&self, schema: Schema, generation: i64) -> Result<(), Failure> {
-        Ok(self.migration().cutover(&schema.try_into()?, generation)?)
-    }
-
-    fn migration_delete(&self, generation: i64) -> Result<MigrationStep, Failure> {
-        Ok(step(self.migration().delete().step(generation)?))
-    }
-
-    fn migration_policy_read(&self, generation: i64) -> Result<QueuePolicyState, Failure> {
-        let state = self.migration().policy().read(generation)?;
-        Ok(QueuePolicyState {
-            done: state.done,
-            state: state.state,
-            cursor: state.cursor.map(Into::into),
-        })
-    }
-
-    fn migration_policy_write(
-        &self,
-        generation: i64,
-        policy: QueuePolicy,
-    ) -> Result<bool, Failure> {
-        let policy = storage::QueuePolicy {
-            collect_complete: policy.collect_complete,
-            cursor: policy.cursor.map(Into::into),
-            thresholds: policy
-                .thresholds
-                .into_iter()
-                .map(|threshold| (threshold.identity_key, threshold.commit_seq))
-                .collect(),
-        };
-        Ok(self.migration().policy().write(generation, &policy)?)
-    }
-
-    fn migration_disposition_write(&self, write: DispositionWrite) -> Result<(), Failure> {
-        Ok(self.migration().disposition().write(
-            write.generation,
-            &write.identity_key,
-            write.kind,
-            &write.record_key,
-            &write.migration_id,
-            &write.reason,
-            write.discard,
-        )?)
-    }
-
-    fn origin_page_read(
-        &self,
-        generation: i64,
-        cursor: Option<OriginCursor>,
-        page_size: u32,
-    ) -> Result<OriginPage, Failure> {
-        let cursor = cursor.map(storage::OriginCursor::from);
-        let page_size = usize::try_from(page_size).map_err(|_| invalid("origin page size"))?;
-        let page = self
-            .origin()
-            .page()
-            .read(generation, cursor.as_ref(), page_size)?;
-        Ok(OriginPage {
-            records: page
-                .records
-                .into_iter()
-                .map(|record| crate::OriginRecord {
-                    identity_key: record.identity_key,
-                    kind: record.kind,
-                    record_key: record.record_key,
-                    flags: record.flags,
-                    payload: record.payload,
-                    payload_hash: record.payload_hash,
-                })
-                .collect(),
-            cursor: page.cursor.map(Into::into),
         })
     }
 

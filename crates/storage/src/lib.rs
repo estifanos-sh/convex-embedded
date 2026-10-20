@@ -33,7 +33,7 @@ pub use store::views::fields::Fields;
 pub use store::views::file::{FileBody, CHUNK_ROOM};
 pub use store::views::outbox::Replayed;
 pub use store::walk;
-pub use store::{EmbeddedStore, FieldAt, MaintenanceStep, MaintenanceWake, Samples};
+pub use store::{Check, EmbeddedStore, FieldAt, MaintenanceStep, MaintenanceWake, Samples, Target};
 pub use types::push;
 pub use types::{
     AuthoritativeApplyResult, AuthoritativeRow, Bound, Budget, ColValue, ColumnDef, CommitOptions,

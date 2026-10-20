@@ -3,7 +3,6 @@ import { CoreRunner } from "../runtime/core-runner";
 import type { RuntimeFunctionManifest } from "../runtime/described";
 import type { Runner } from "../runtime/runner";
 import type { Span, Trace } from "../runtime/trace";
-import { Setup } from "../storage/setup";
 import type { Dialer } from "../storage/socket";
 import type { NativeStore } from "../storage/native";
 import type { Transfer } from "../storage/transfer";
@@ -80,8 +79,8 @@ export class Worker {
   }
 
   /**
-   * The runner over an opened store: the store's setup against the bundle's schema, reporting each
-   * step through `progress`, and the application's functions over it.
+   * The runner over an opened store: the application's functions, whose install sets the store up
+   * for the bundle's schema, reporting each unit of a migration through `progress`.
    */
   static async runner(
     store: NativeStore,
@@ -90,19 +89,18 @@ export class Worker {
     remote: boolean,
     progress: () => void,
   ): Promise<CoreRunner> {
-    return await new Setup<CoreRunner>(store, {
-      runner: async ({ schema, remote: attached }) =>
-        await CoreRunner.open(store, schema, {
-          pack: { root: bundle.root, files: [] },
-          moduleGraphHash: bundle.moduleGraphHash,
-          manifest: bundle.manifest,
-          remote: attached,
-          trace,
-        }),
-      progress,
-      remote,
-      schema: bundle.storeSchema,
-    }).open();
+    const migrated = store.functions.migrated(progress);
+    try {
+      return await CoreRunner.open(store, bundle.storeSchema, {
+        pack: { root: bundle.root, files: [] },
+        moduleGraphHash: bundle.moduleGraphHash,
+        manifest: bundle.manifest,
+        remote,
+        trace,
+      });
+    } finally {
+      migrated();
+    }
   }
 
   get closed(): boolean {

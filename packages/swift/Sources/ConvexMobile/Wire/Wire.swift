@@ -251,128 +251,6 @@ extension Wire {
     }
   }
 
-  struct MigrationCandidate {
-    var activeGeneration: Int64
-    var candidateGeneration: Int64
-    var cleanupGeneration: Int64?
-    var deletedGenerations: [Int64]
-    var required: Bool
-    var resumed: Bool
-
-    init(activeGeneration: Int64, candidateGeneration: Int64, cleanupGeneration: Int64? = nil, deletedGenerations: [Int64], required: Bool, resumed: Bool) {
-      self.activeGeneration = activeGeneration
-      self.candidateGeneration = candidateGeneration
-      self.cleanupGeneration = cleanupGeneration
-      self.deletedGenerations = deletedGenerations
-      self.required = required
-      self.resumed = resumed
-    }
-  }
-
-  struct MigrationStep {
-    var done: Bool
-    var records: Int64
-
-    init(done: Bool, records: Int64) {
-      self.done = done
-      self.records = records
-    }
-  }
-
-  struct DispositionWrite {
-    var generation: Int64
-    var identityKey: String
-    var kind: Int64
-    var recordKey: [UInt8]
-    var migrationId: String
-    var reason: String
-    var discard: Bool
-
-    init(generation: Int64, identityKey: String, kind: Int64, recordKey: [UInt8], migrationId: String, reason: String, discard: Bool) {
-      self.generation = generation
-      self.identityKey = identityKey
-      self.kind = kind
-      self.recordKey = recordKey
-      self.migrationId = migrationId
-      self.reason = reason
-      self.discard = discard
-    }
-  }
-
-  struct OriginCursor {
-    var identityKey: String
-    var kind: Int64
-    var recordKey: [UInt8]
-
-    init(identityKey: String, kind: Int64, recordKey: [UInt8]) {
-      self.identityKey = identityKey
-      self.kind = kind
-      self.recordKey = recordKey
-    }
-  }
-
-  struct OriginRecord {
-    var identityKey: String
-    var kind: Int64
-    var recordKey: [UInt8]
-    var flags: Int64
-    var payload: [UInt8]
-    var payloadHash: [UInt8]
-
-    init(identityKey: String, kind: Int64, recordKey: [UInt8], flags: Int64, payload: [UInt8], payloadHash: [UInt8]) {
-      self.identityKey = identityKey
-      self.kind = kind
-      self.recordKey = recordKey
-      self.flags = flags
-      self.payload = payload
-      self.payloadHash = payloadHash
-    }
-  }
-
-  struct OriginPage {
-    var records: [OriginRecord]
-    var cursor: OriginCursor?
-
-    init(records: [OriginRecord], cursor: OriginCursor? = nil) {
-      self.records = records
-      self.cursor = cursor
-    }
-  }
-
-  struct QueueThreshold {
-    var identityKey: String
-    var commitSeq: Int64
-
-    init(identityKey: String, commitSeq: Int64) {
-      self.identityKey = identityKey
-      self.commitSeq = commitSeq
-    }
-  }
-
-  struct QueuePolicy {
-    var collectComplete: Bool
-    var cursor: OriginCursor?
-    var thresholds: [QueueThreshold]
-
-    init(collectComplete: Bool, cursor: OriginCursor? = nil, thresholds: [QueueThreshold]) {
-      self.collectComplete = collectComplete
-      self.cursor = cursor
-      self.thresholds = thresholds
-    }
-  }
-
-  struct QueuePolicyState {
-    var done: Bool
-    var state: String
-    var cursor: OriginCursor?
-
-    init(done: Bool, state: String, cursor: OriginCursor? = nil) {
-      self.done = done
-      self.state = state
-      self.cursor = cursor
-    }
-  }
-
   struct FieldPlace {
     var table: String
     var id: String
@@ -910,6 +788,7 @@ extension Wire {
     case fetch(op: UInt32, request: FetchRequest)
     case tick(tick: Tick)
     case status(status: Status)
+    case migrated(phase: String, records: UInt32)
     case ended(failure: Failure)
   }
 
@@ -1446,137 +1325,6 @@ extension Wire {
     let f_identityKey = try input.str()
     let f_identity = try input.option { try input.value() }
     return IdentityState(identityKey: f_identityKey, identity: f_identity)
-  }
-
-  static func writeMigrationCandidate(_ out: Writer, _ value: MigrationCandidate) throws {
-    out.i64(value.activeGeneration)
-    out.i64(value.candidateGeneration)
-    try out.option(value.cleanupGeneration) { o0 in out.i64(o0) }
-    try out.list(value.deletedGenerations) { v0 in out.i64(v0) }
-    out.bool(value.required)
-    out.bool(value.resumed)
-  }
-
-  static func readMigrationCandidate(_ input: Reader) throws -> MigrationCandidate {
-    let f_activeGeneration = try input.i64()
-    let f_candidateGeneration = try input.i64()
-    let f_cleanupGeneration = try input.option { try input.i64() }
-    let f_deletedGenerations = try input.list { try input.i64() }
-    let f_required = try input.bool()
-    let f_resumed = try input.bool()
-    return MigrationCandidate(activeGeneration: f_activeGeneration, candidateGeneration: f_candidateGeneration, cleanupGeneration: f_cleanupGeneration, deletedGenerations: f_deletedGenerations, required: f_required, resumed: f_resumed)
-  }
-
-  static func writeMigrationStep(_ out: Writer, _ value: MigrationStep) throws {
-    out.bool(value.done)
-    out.i64(value.records)
-  }
-
-  static func readMigrationStep(_ input: Reader) throws -> MigrationStep {
-    let f_done = try input.bool()
-    let f_records = try input.i64()
-    return MigrationStep(done: f_done, records: f_records)
-  }
-
-  static func writeDispositionWrite(_ out: Writer, _ value: DispositionWrite) throws {
-    out.i64(value.generation)
-    out.str(value.identityKey)
-    out.i64(value.kind)
-    out.bytes(value.recordKey)
-    out.str(value.migrationId)
-    out.str(value.reason)
-    out.bool(value.discard)
-  }
-
-  static func readDispositionWrite(_ input: Reader) throws -> DispositionWrite {
-    let f_generation = try input.i64()
-    let f_identityKey = try input.str()
-    let f_kind = try input.i64()
-    let f_recordKey = try input.bytes()
-    let f_migrationId = try input.str()
-    let f_reason = try input.str()
-    let f_discard = try input.bool()
-    return DispositionWrite(generation: f_generation, identityKey: f_identityKey, kind: f_kind, recordKey: f_recordKey, migrationId: f_migrationId, reason: f_reason, discard: f_discard)
-  }
-
-  static func writeOriginCursor(_ out: Writer, _ value: OriginCursor) throws {
-    out.str(value.identityKey)
-    out.i64(value.kind)
-    out.bytes(value.recordKey)
-  }
-
-  static func readOriginCursor(_ input: Reader) throws -> OriginCursor {
-    let f_identityKey = try input.str()
-    let f_kind = try input.i64()
-    let f_recordKey = try input.bytes()
-    return OriginCursor(identityKey: f_identityKey, kind: f_kind, recordKey: f_recordKey)
-  }
-
-  static func writeOriginRecord(_ out: Writer, _ value: OriginRecord) throws {
-    out.str(value.identityKey)
-    out.i64(value.kind)
-    out.bytes(value.recordKey)
-    out.i64(value.flags)
-    out.bytes(value.payload)
-    out.bytes(value.payloadHash)
-  }
-
-  static func readOriginRecord(_ input: Reader) throws -> OriginRecord {
-    let f_identityKey = try input.str()
-    let f_kind = try input.i64()
-    let f_recordKey = try input.bytes()
-    let f_flags = try input.i64()
-    let f_payload = try input.bytes()
-    let f_payloadHash = try input.bytes()
-    return OriginRecord(identityKey: f_identityKey, kind: f_kind, recordKey: f_recordKey, flags: f_flags, payload: f_payload, payloadHash: f_payloadHash)
-  }
-
-  static func writeOriginPage(_ out: Writer, _ value: OriginPage) throws {
-    try out.list(value.records) { v0 in try Wire.writeOriginRecord(out, v0) }
-    try out.option(value.cursor) { o0 in try Wire.writeOriginCursor(out, o0) }
-  }
-
-  static func readOriginPage(_ input: Reader) throws -> OriginPage {
-    let f_records = try input.list { try Wire.readOriginRecord(input) }
-    let f_cursor = try input.option { try Wire.readOriginCursor(input) }
-    return OriginPage(records: f_records, cursor: f_cursor)
-  }
-
-  static func writeQueueThreshold(_ out: Writer, _ value: QueueThreshold) throws {
-    out.str(value.identityKey)
-    out.i64(value.commitSeq)
-  }
-
-  static func readQueueThreshold(_ input: Reader) throws -> QueueThreshold {
-    let f_identityKey = try input.str()
-    let f_commitSeq = try input.i64()
-    return QueueThreshold(identityKey: f_identityKey, commitSeq: f_commitSeq)
-  }
-
-  static func writeQueuePolicy(_ out: Writer, _ value: QueuePolicy) throws {
-    out.bool(value.collectComplete)
-    try out.option(value.cursor) { o0 in try Wire.writeOriginCursor(out, o0) }
-    try out.list(value.thresholds) { v0 in try Wire.writeQueueThreshold(out, v0) }
-  }
-
-  static func readQueuePolicy(_ input: Reader) throws -> QueuePolicy {
-    let f_collectComplete = try input.bool()
-    let f_cursor = try input.option { try Wire.readOriginCursor(input) }
-    let f_thresholds = try input.list { try Wire.readQueueThreshold(input) }
-    return QueuePolicy(collectComplete: f_collectComplete, cursor: f_cursor, thresholds: f_thresholds)
-  }
-
-  static func writeQueuePolicyState(_ out: Writer, _ value: QueuePolicyState) throws {
-    out.bool(value.done)
-    out.str(value.state)
-    try out.option(value.cursor) { o0 in try Wire.writeOriginCursor(out, o0) }
-  }
-
-  static func readQueuePolicyState(_ input: Reader) throws -> QueuePolicyState {
-    let f_done = try input.bool()
-    let f_state = try input.str()
-    let f_cursor = try input.option { try Wire.readOriginCursor(input) }
-    return QueuePolicyState(done: f_done, state: f_state, cursor: f_cursor)
   }
 
   static func writeFieldPlace(_ out: Writer, _ value: FieldPlace) throws {
@@ -2568,14 +2316,18 @@ extension Wire {
       case .status(let f_status):
       out.u32(15)
       try Wire.writeStatus(out, f_status)
-      case .ended(let f_failure):
+      case .migrated(let f_phase, let f_records):
       out.u32(16)
+      out.str(f_phase)
+      out.u32(f_records)
+      case .ended(let f_failure):
+      out.u32(17)
       try Wire.writeFailure(out, f_failure)
     }
   }
 
   static func readCoreEffect(_ input: Reader) throws -> CoreEffect {
-    switch try input.tag(17) {
+    switch try input.tag(18) {
       case 0:
       let f_call = try input.u32()
       let f_answer = try Wire.readCoreAnswer(input)
@@ -2638,6 +2390,10 @@ extension Wire {
       case 15:
       let f_status = try Wire.readStatus(input)
       return .status(status: f_status)
+      case 16:
+      let f_phase = try input.str()
+      let f_records = try input.u32()
+      return .migrated(phase: f_phase, records: f_records)
       default:
       let f_failure = try Wire.readFailure(input)
       return .ended(failure: f_failure)
@@ -2654,127 +2410,57 @@ extension Wire {
     return try Wire.readCoreEffect(input)
   }
 
-  static func requestSetup(_ out: Writer, schema: Schema) throws {
-    out.u32(0)
-    try Wire.writeSchema(out, schema)
-  }
-
   static func requestIdentityRead(_ out: Writer) throws {
-    out.u32(1)
-  }
-
-  static func requestMigrationPrepare(_ out: Writer, schema: Schema) throws {
-    out.u32(2)
-    try Wire.writeSchema(out, schema)
-  }
-
-  static func requestMigrationCopy(_ out: Writer, generation: Int64) throws {
-    out.u32(3)
-    out.i64(generation)
-  }
-
-  static func requestMigrationBind(_ out: Writer, schema: Schema, generation: Int64) throws {
-    out.u32(4)
-    try Wire.writeSchema(out, schema)
-    out.i64(generation)
-  }
-
-  static func requestMigrationMaterialize(_ out: Writer, generation: Int64) throws {
-    out.u32(5)
-    out.i64(generation)
-  }
-
-  static func requestMigrationUnbind(_ out: Writer) throws {
-    out.u32(6)
-  }
-
-  static func requestMigrationFinalize(_ out: Writer, schema: Schema, generation: Int64) throws {
-    out.u32(7)
-    try Wire.writeSchema(out, schema)
-    out.i64(generation)
-  }
-
-  static func requestMigrationCutover(_ out: Writer, schema: Schema, generation: Int64) throws {
-    out.u32(8)
-    try Wire.writeSchema(out, schema)
-    out.i64(generation)
-  }
-
-  static func requestMigrationDelete(_ out: Writer, generation: Int64) throws {
-    out.u32(9)
-    out.i64(generation)
-  }
-
-  static func requestMigrationPolicyRead(_ out: Writer, generation: Int64) throws {
-    out.u32(10)
-    out.i64(generation)
-  }
-
-  static func requestMigrationPolicyWrite(_ out: Writer, generation: Int64, policy: QueuePolicy) throws {
-    out.u32(11)
-    out.i64(generation)
-    try Wire.writeQueuePolicy(out, policy)
-  }
-
-  static func requestMigrationDispositionWrite(_ out: Writer, write: DispositionWrite) throws {
-    out.u32(12)
-    try Wire.writeDispositionWrite(out, write)
-  }
-
-  static func requestOriginPageRead(_ out: Writer, generation: Int64, cursor: OriginCursor?, pageSize: UInt32) throws {
-    out.u32(13)
-    out.i64(generation)
-    try out.option(cursor) { o0 in try Wire.writeOriginCursor(out, o0) }
-    out.u32(pageSize)
+    out.u32(0)
   }
 
   static func requestMutationReceiptDelete(_ out: Writer, owner: String, mutationIds: [String]) throws {
-    out.u32(14)
+    out.u32(1)
     out.str(owner)
     try out.list(mutationIds) { v0 in out.str(v0) }
   }
 
   static func requestMutationReceiptClear(_ out: Writer, owner: String) throws {
-    out.u32(15)
+    out.u32(2)
     out.str(owner)
   }
 
   static func requestMutationOwnersRead(_ out: Writer) throws {
-    out.u32(16)
+    out.u32(3)
   }
 
   static func requestRead(_ out: Writer, reads: [Read]) throws {
-    out.u32(17)
+    out.u32(4)
     try out.list(reads) { v0 in try Wire.writeRead(out, v0) }
   }
 
   static func requestIdRead(_ out: Writer, table: String, localId: String) throws {
-    out.u32(18)
+    out.u32(5)
     out.str(table)
     out.str(localId)
   }
 
   static func requestIdPending(_ out: Writer, table: String, localId: String) throws {
-    out.u32(19)
+    out.u32(6)
     out.str(table)
     out.str(localId)
   }
 
   static func requestIdList(_ out: Writer, table: String, after: String?, limit: UInt32) throws {
-    out.u32(20)
+    out.u32(7)
     out.str(table)
     try out.option(after) { o0 in out.str(o0) }
     out.u32(limit)
   }
 
   static func requestTransferChunk(_ out: Writer, op: UInt32, index: UInt32) throws {
-    out.u32(21)
+    out.u32(8)
     out.u32(op)
     out.u32(index)
   }
 
   static func requestTransferAppend(_ out: Writer, op: UInt32, piece: [UInt8]) throws {
-    out.u32(22)
+    out.u32(9)
     out.u32(op)
     out.bytes(piece)
   }
@@ -2786,86 +2472,6 @@ extension Wire {
       let out = Writer()
       try Wire.requestIdentityRead(out)
       return try Reply.read(try await transport.call(out.finish()), { input in try Wire.readIdentityState(input) })
-    }
-  }
-
-  struct MigrationCalls {
-    let transport: Transport
-
-    func prepare(schema: Schema) async throws -> MigrationCandidate {
-      let out = Writer()
-      try Wire.requestMigrationPrepare(out, schema: schema)
-      return try Reply.read(try await transport.call(out.finish()), { input in try Wire.readMigrationCandidate(input) })
-    }
-
-    func copy(generation: Int64) async throws -> MigrationStep {
-      let out = Writer()
-      try Wire.requestMigrationCopy(out, generation: generation)
-      return try Reply.read(try await transport.call(out.finish()), { input in try Wire.readMigrationStep(input) })
-    }
-
-    func bind(schema: Schema, generation: Int64) async throws {
-      let out = Writer()
-      try Wire.requestMigrationBind(out, schema: schema, generation: generation)
-      return try Reply.read(try await transport.call(out.finish()), { _ in })
-    }
-
-    func materialize(generation: Int64) async throws -> MigrationStep {
-      let out = Writer()
-      try Wire.requestMigrationMaterialize(out, generation: generation)
-      return try Reply.read(try await transport.call(out.finish()), { input in try Wire.readMigrationStep(input) })
-    }
-
-    func unbind() async throws {
-      let out = Writer()
-      try Wire.requestMigrationUnbind(out)
-      return try Reply.read(try await transport.call(out.finish()), { _ in })
-    }
-
-    func finalize(schema: Schema, generation: Int64) async throws {
-      let out = Writer()
-      try Wire.requestMigrationFinalize(out, schema: schema, generation: generation)
-      return try Reply.read(try await transport.call(out.finish()), { _ in })
-    }
-
-    func cutover(schema: Schema, generation: Int64) async throws {
-      let out = Writer()
-      try Wire.requestMigrationCutover(out, schema: schema, generation: generation)
-      return try Reply.read(try await transport.call(out.finish()), { _ in })
-    }
-
-    func delete(generation: Int64) async throws -> MigrationStep {
-      let out = Writer()
-      try Wire.requestMigrationDelete(out, generation: generation)
-      return try Reply.read(try await transport.call(out.finish()), { input in try Wire.readMigrationStep(input) })
-    }
-
-    func policyRead(generation: Int64) async throws -> QueuePolicyState {
-      let out = Writer()
-      try Wire.requestMigrationPolicyRead(out, generation: generation)
-      return try Reply.read(try await transport.call(out.finish()), { input in try Wire.readQueuePolicyState(input) })
-    }
-
-    func policyWrite(generation: Int64, policy: QueuePolicy) async throws -> Bool {
-      let out = Writer()
-      try Wire.requestMigrationPolicyWrite(out, generation: generation, policy: policy)
-      return try Reply.read(try await transport.call(out.finish()), { input in try input.bool() })
-    }
-
-    func dispositionWrite(write: DispositionWrite) async throws {
-      let out = Writer()
-      try Wire.requestMigrationDispositionWrite(out, write: write)
-      return try Reply.read(try await transport.call(out.finish()), { _ in })
-    }
-  }
-
-  struct OriginCalls {
-    let transport: Transport
-
-    func pageRead(generation: Int64, cursor: OriginCursor?, pageSize: UInt32) async throws -> OriginPage {
-      let out = Writer()
-      try Wire.requestOriginPageRead(out, generation: generation, cursor: cursor, pageSize: pageSize)
-      return try Reply.read(try await transport.call(out.finish()), { input in try Wire.readOriginPage(input) })
     }
   }
 
@@ -2934,17 +2540,9 @@ extension Wire {
     let transport: Transport
 
     var identity: IdentityCalls { IdentityCalls(transport: transport) }
-    var migration: MigrationCalls { MigrationCalls(transport: transport) }
-    var origin: OriginCalls { OriginCalls(transport: transport) }
     var mutation: MutationCalls { MutationCalls(transport: transport) }
     var id: IdCalls { IdCalls(transport: transport) }
     var transfer: TransferCalls { TransferCalls(transport: transport) }
-
-    func setup(schema: Schema) async throws {
-      let out = Writer()
-      try Wire.requestSetup(out, schema: schema)
-      return try Reply.read(try await transport.call(out.finish()), { _ in })
-    }
 
     func read(reads: [Read]) async throws -> [ReadAnswer] {
       let out = Writer()

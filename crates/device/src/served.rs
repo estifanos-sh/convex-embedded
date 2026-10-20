@@ -9,8 +9,8 @@ use std::collections::VecDeque;
 use binding::{CoreEffect, Failure, PackFile};
 use remote::Lent;
 
-use crate::handlers::{refused, Handlers};
-use crate::{done, failed, operations, Core, Time};
+use crate::handlers::refused;
+use crate::{failed, operations, Core, Time};
 
 /// The store's unit a download fills without a copy; a part takes any piece it is handed.
 const CHUNK: u32 = 64 * 1024;
@@ -152,12 +152,10 @@ impl Core {
         let Some(served) = self.served.take() else {
             return;
         };
-        let answer = placed.and_then(|()| {
-            Handlers::open(&served.root, &mut self.entropy, now)
-                .map(|handlers| self.handlers = Some(handlers))
-        });
-        self.carry();
-        self.outbox.settle(served.call, done(answer));
+        match placed {
+            Ok(()) => self.install(now, served.call, served.root),
+            Err(failure) => self.outbox.settle(served.call, failed(&failure)),
+        }
     }
 
     /// The store closes: a placing in flight is refused as the store's other calls are.

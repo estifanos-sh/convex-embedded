@@ -193,7 +193,7 @@ fn crowded(
 ) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
     let (store, entropy) = store(dir, name)?;
     (|| {
-        store.setup(&schema())?;
+        store.migration().prepare(&schema())?;
         let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
         store.fields().bind(writer)?;
         if push {
