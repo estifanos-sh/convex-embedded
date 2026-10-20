@@ -1,33 +1,37 @@
 --- a/source/common/udata.cpp
 +++ b/source/common/udata.cpp
-@@ -81,6 +81,14 @@
+@@ -81,6 +81,15 @@
   *  Forward declarations
   */
  static UDataMemory *udata_findCachedData(const char *path, UErrorCode &err);
 +
 +#if U_CONVEX_EMBEDDED
-+/* The item of Convex's dataset named `name` (`icudt77l/coll/de.res`), resident from its first
-+ * open on; nullptr when the dataset has no such item. */
++/* The item of Convex's dataset named `name` (`icudt77l/coll/de.res`) and in `length` its size,
++ * resident from its first open on (crates/icu/src/data.rs); nullptr with a length of 0 when the
++ * dataset has no such item, and of -1 when the device's pack failed to answer it. */
 +U_CDECL_BEGIN
-+const DataHeader *convex_icu_item(const char *name, int32_t *length, UErrorCode *status);
++const void *convex_icu_read(const char *name, int32_t *length);
 +U_CDECL_END
 +#endif
  
  /***********************************************************************
  *
-@@ -1289,6 +1297,31 @@
+@@ -1288,6 +1297,33 @@
+ 
      /* End of dealing with a null basename */
      dataPath = u_getDataDirectory();
- 
++
 +#if U_CONVEX_EMBEDDED
 +    /* Convex Embedded: ICU's own data is read only through the device's pack, an item at a
-+     * time, from the section the device installed (crates/icu, glue/data.cpp). An item the
-+     * section's table lacks is missing as ICU expects; one the pack cannot answer fails the
-+     * open, never a silent fallback. */
++     * time, from the section the device installed (crates/icu). An item the section's table
++     * lacks is missing as ICU expects; one the pack cannot answer fails the open, never a
++     * silent fallback. */
 +    if (isICUData) {
 +        int32_t length = 0;
-+        const DataHeader *pHeader = convex_icu_item(tocEntryName.data(), &length, pErrorCode);
-+        if (U_FAILURE(*pErrorCode)) {
++        const DataHeader *pHeader =
++            static_cast<const DataHeader *>(convex_icu_read(tocEntryName.data(), &length));
++        if (pHeader == nullptr && length < 0) {
++            *pErrorCode = U_MISSING_RESOURCE_ERROR;
 +            return nullptr;
 +        }
 +        if (pHeader != nullptr) {
@@ -43,7 +47,6 @@
 +        return nullptr;
 +    }
 +#endif
-+
+ 
      /****    Time zone individual files override  */
      if (isICUData && isTimeZoneFile(name, type)) {
-         const char *tzFilesDir = u_getTimeZoneFilesDirectory(pErrorCode);

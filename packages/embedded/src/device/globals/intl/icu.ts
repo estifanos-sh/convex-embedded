@@ -1,7 +1,7 @@
 import type { IntlNatives } from "./natives";
 import { Options } from "./options";
 
-/** A service whose available locales `IntlNatives.available` resolves against, by its name in the glue (`crates/icu/glue/locale.cpp`). */
+/** A service whose available locales `IntlNatives.available` resolves against, by its name in `crates/icu/src/locale.rs`. */
 export const enum Service {
   Collator = "collator",
   Number = "number",

@@ -406,15 +406,15 @@ const ICU_DEFINES = [
   "U_COMMON_IMPLEMENTATION",
   "U_I18N_IMPLEMENTATION",
   "NDEBUG",
-  // wasi-libc has no tzset, timezone or tzname; the glue names every zone, so none is detected.
+  // wasi-libc has no tzset, timezone or tzname; every call names its zone, so none is detected.
   "U_HAVE_TZSET=1",
   "U_HAVE_TIMEZONE=1",
   "U_HAVE_TZNAME=1",
 ];
 
 /**
- * ICU4C and its glue, with wasi-libc and libc++, as a WebAssembly module of its own that imports
- * the engine's memory and exports what `crates/icu` imports from the `icu` module. wasi-sdk ships
+ * ICU4C, with wasi-libc and libc++, as a WebAssembly module of its own that imports the engine's
+ * memory and exports what `crates/icu` imports from the `icu` module. wasi-sdk ships
  * no position-independent libc, so its data starts at `base`, the page just past the engine's
  * initial memory. The host creates the shared memory with the ICU module's pages already in it,
  * since the engine's allocator takes whatever `memory.grow` answers from its first allocation on,
@@ -425,7 +425,6 @@ const ICU_DEFINES = [
 const icu = async (output: string, base: number): Promise<string> => {
   const bin = await wasiSdk();
   const icu4c = await source("icu4c");
-  const glue = join(ROOT, "crates/icu/glue");
   const objects = join(TARGET, "icu-wasm");
   mkdirSync(objects, { recursive: true });
   const files: string[] = [];
@@ -436,7 +435,7 @@ const icu = async (output: string, base: number): Promise<string> => {
       else if (entry.name.endsWith(".cpp")) files.push(path);
     }
   };
-  for (const dir of [join(icu4c, "source/common"), join(icu4c, "source/i18n"), glue]) collect(dir);
+  for (const dir of [join(icu4c, "source/common"), join(icu4c, "source/i18n")]) collect(dir);
   files.push(join(icu4c, "source/stubdata/stubdata.cpp"));
   const flags = [
     "--target=wasm32-wasip1",
@@ -453,7 +452,6 @@ const icu = async (output: string, base: number): Promise<string> => {
     ...ICU_DEFINES.map((define) => `-D${define}`),
     `-I${join(icu4c, "source/common")}`,
     `-I${join(icu4c, "source/i18n")}`,
-    `-I${glue}`,
   ];
   const compile = (file: string): Promise<string> =>
     new Promise((resolve, reject) => {
@@ -474,13 +472,14 @@ const icu = async (output: string, base: number): Promise<string> => {
       built.push(await compile(file));
   });
   await Promise.all(workers);
+  // Every function an `extern "C"` block of `crates/icu` declares, which the engine imports.
   const exported = new Set<string>();
   const crate = join(ROOT, "crates/icu/src");
   for (const name of readdirSync(crate)) {
-    for (const match of readFileSync(join(crate, name), "utf8").matchAll(
-      /\bfn (icu_[a-z0-9_]+)/g,
+    for (const block of readFileSync(join(crate, name), "utf8").matchAll(
+      /extern "C" \{([^}]*)\}/g,
     )) {
-      exported.add(match[1]);
+      for (const declared of block[1].matchAll(/\bfn (\w+)\s*\(/g)) exported.add(declared[1]);
     }
   }
   mkdirSync(dirname(output), { recursive: true });

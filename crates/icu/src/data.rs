@@ -1,10 +1,10 @@
 //! ICU's data, read through the host's [`Pack`] at an item's first open.
 //!
-//! The patched loader (`glue/data.cpp`) calls [`convex_icu_read`] on the thread whose call into
+//! The patched loader (`udata.cpp`, `convex-embedded.patch`) calls [`convex_icu_read`] on the thread whose call into
 //! ICU needed the item, so every call into ICU runs inside [`Reader::with`], which names the pack
 //! that thread reads for the call's length. The bytes a read answers stay resident, process-wide,
 //! until the last [`crate::Icu`] closes: ICU's caches keep pointers into them for as long as ICU
-//! lives, so only its teardown (`u_cleanup`, `glue/data.cpp`'s `icu_close`) lets them go.
+//! lives, so only its teardown (`u_cleanup`) lets them go.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -49,7 +49,9 @@ impl Drop for Current {
     }
 }
 
-/// One [`crate::Icu`]'s pack, and the first read that failed during the call in flight.
+/// One [`crate::Icu`]'s pack, and the first read that failed during the call in flight. Every
+/// service holding one declares it last, so the ICU objects it holds close before the last
+/// `Reader`'s drop ends ICU.
 pub(crate) struct Reader {
     pack: RefCell<Box<dyn Pack>>,
     failed: RefCell<Option<pack::Error>>,
@@ -141,7 +143,7 @@ impl Drop for Reader {
             // SAFETY: no `Icu` is open, so no thread is inside ICU or holds an object of it; the
             // lock keeps one from opening until ICU's caches are gone, after which nothing points
             // into the leases dropped below.
-            unsafe { icu_close() };
+            unsafe { u_cleanup() };
             held.leases.clear();
         }
     }
@@ -149,7 +151,7 @@ impl Drop for Reader {
 
 #[cfg_attr(target_family = "wasm", link(wasm_import_module = "icu"))]
 unsafe extern "C" {
-    fn icu_close();
+    fn u_cleanup();
 }
 
 /// The patched loader's read of the item ICU opens as `name`, which answers its bytes and in

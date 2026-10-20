@@ -12,17 +12,17 @@ with a Convex deployment. Only what the code cannot tell you lives here. The pro
 [`docs/laws`](docs/laws/README.md); patterns and procedures are skills (`.agents/skills`, linked for
 Claude Code under `.claude/skills`), loaded when relevant:
 
-| Skill                  | Load it                                                                                                                                                                         |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `embedded-laws`        | before changing or reviewing behaviour in `packages/embedded/src` or `crates/`: which law file governs which code                                                               |
-| `code-patterns`        | before writing or reviewing TypeScript in `packages/`, `scripts/` or `demos/`: the Shape rules by example, and the review checklist                                             |
-| `rust-patterns`        | before writing or reviewing Rust in `crates/`: views and `Txn`, generic shells, errors, async, codec, memory; overrides `rust-best-practices`                                   |
-| `cpp-coding-standards` | before writing or reviewing C++, ObjC++ or JNI C++: the C++ Core Guidelines (upstream, verbatim); `cpp-patterns` overrides it                                                   |
-| `cpp-patterns`         | before writing or reviewing C++, ObjC++ or JNI C++ in `crates/icu/glue`, `packages/embedded/cpp`, `ios`, `android`: boundaries, FFI ownership; overrides `cpp-coding-standards` |
-| `spike-method`         | before measuring, benchmarking or settling a design question, and for the decisions already closed                                                                              |
-| `lanes-and-landing`    | when starting, finishing or landing a lane, or resolving a jj conflict                                                                                                          |
-| `web-frontend`         | before writing or reviewing React in `demos/notes/web`                                                                                                                          |
-| `convex`, `convex-*`   | Convex itself; read `demos/notes/convex/_generated/ai/guidelines.md` first                                                                                                      |
+| Skill                  | Load it                                                                                                                                                      |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `embedded-laws`        | before changing or reviewing behaviour in `packages/embedded/src` or `crates/`: which law file governs which code                                            |
+| `code-patterns`        | before writing or reviewing TypeScript in `packages/`, `scripts/` or `demos/`: the Shape rules by example, and the review checklist                          |
+| `rust-patterns`        | before writing or reviewing Rust in `crates/`: views and `Txn`, generic shells, errors, async, codec, memory; overrides `rust-best-practices`                |
+| `cpp-coding-standards` | before writing or reviewing C++, ObjC++ or JNI C++: the C++ Core Guidelines (upstream, verbatim); `cpp-patterns` overrides it                                |
+| `cpp-patterns`         | before writing or reviewing C++, ObjC++ or JNI C++ in `packages/embedded/cpp`, `ios`, `android`: boundaries, FFI ownership; overrides `cpp-coding-standards` |
+| `spike-method`         | before measuring, benchmarking or settling a design question, and for the decisions already closed                                                           |
+| `lanes-and-landing`    | when starting, finishing or landing a lane, or resolving a jj conflict                                                                                       |
+| `web-frontend`         | before writing or reviewing React in `demos/notes/web`                                                                                                       |
+| `convex`, `convex-*`   | Convex itself; read `demos/notes/convex/_generated/ai/guidelines.md` first                                                                                   |
 
 A rule marked **enforced** fails a check below, and the per-edit hook
 (`scripts/hooks/conventions.ts`, wired in `.claude/settings.json` and `.codex/hooks.json`) reports

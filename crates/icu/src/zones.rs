@@ -29,8 +29,8 @@ struct Held {
 
 /// The time zone rules of one engine.
 pub struct Zones {
-    reader: Rc<Reader>,
     held: Option<Held>,
+    reader: Rc<Reader>,
 }
 
 impl Zones {
@@ -39,6 +39,7 @@ impl Zones {
     }
 
     /// The provider, reading the rules at the first call.
+    #[inline(never)]
     pub fn provider(&mut self) -> Result<&Provider, Error> {
         let held = match self.held.take() {
             Some(held) => held,

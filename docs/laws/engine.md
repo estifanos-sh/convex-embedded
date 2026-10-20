@@ -137,8 +137,9 @@ store to hold the files in, and its open is refused as any store's is.
 `Intl` is ICU4C 77.1 (`crates/icu`: the release archive, fetched by its digest, with
 `convex-embedded.patch` applied) over the data Convex's runtime hands V8:
 `deno_core_icudata` 0.77.0's `icudtl.dat` (Chromium's filter, tz 2025b), whose every item is the pack
-entry `icu/<name>`. The glue (`crates/icu/glue`) makes ICU's
-calls as V8 14.9's `src/objects/js-*.cc` make them; the shim reads options as V8 does and hands
+entry `icu/<name>`. `crates/icu` makes ICU's calls through ICU4C's C API as V8 14.9's
+`src/objects/js-*.cc` make them through its C++ API (the one step only C++ has, a locale's alias
+replacement, ported over the same `metadata` bundle); the shim reads options as V8 does and hands
 the natives resolved values.
 
 - Nothing of ICU's data occupies memory until a run touches it. ICU's loader is patched below
@@ -151,7 +152,7 @@ the natives resolved values.
   (`u_cleanup`): ICU's process-wide caches keep pointers into it, so no item is released sooner.
 - A formatter is built once per locale and options and kept for the engine's life.
 - Natively ICU4C links into the engine; in the browser it is a WebAssembly module of its own,
-  sharing the engine's memory and function table, instantiated at the first call into it, so the
+  sharing the engine's memory, instantiated at the first call into it, so the
   engine module is as small as one without `Intl`. Its data and stack lie in pages just past the
   engine's own, which the memory holds from its creation, so the engine's heap never grows into
   them; an engine that read no item of ICU's data closes without calling into ICU.

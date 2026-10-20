@@ -1,5 +1,4 @@
-//! Checks the pinned data against its digest, then compiles ICU4C and the glue for a native
-//! target.
+//! Checks the pinned data against its digest, then compiles ICU4C for a native target.
 //!
 //! ICU4C 77.1's `common`, `i18n` and `stubdata` sources, with `convex-embedded.patch` applied,
 //! are fetched by `scripts/build.ts sources` (`scripts/sources.ts` pins the release's digest). The
@@ -22,7 +21,6 @@ include!("../sources.rs");
 const DATA: &str = "1cf67874b5a87a8363a86fb3f81e3cbbed54d389062dab8fb52308d5cf8c8612";
 
 fn main() -> Result<(), String> {
-    println!("cargo:rerun-if-changed=glue");
     println!("cargo:rustc-env=CONVEX_ICU_DATA={DATA}");
     data()?;
     if std::env::var("CARGO_CFG_TARGET_FAMILY").is_ok_and(|family| family == "wasm") {
@@ -54,7 +52,7 @@ fn data() -> Result<(), String> {
 }
 
 /// ICU4C as V8 configures it where it changes behaviour, and without what no service of `Intl`
-/// reaches: conversion, transliteration and file access (`glue/data.cpp` reads every item).
+/// reaches: conversion, transliteration and file access (`src/data.rs` reads every item).
 fn compile(icu: &Path) {
     let mut build = cc::Build::new();
     build
@@ -62,7 +60,6 @@ fn compile(icu: &Path) {
         .std("c++17")
         .include(icu.join("source/common"))
         .include(icu.join("source/i18n"))
-        .include("glue")
         .define("U_CONVEX_EMBEDDED", "1")
         .define("U_STATIC_IMPLEMENTATION", None)
         .define("U_CHARSET_IS_UTF8", "1")
@@ -91,8 +88,6 @@ fn compile(icu: &Path) {
         part.files(sources(&icu.join("source").join(dir)));
         if dir == "common" {
             part.file(icu.join("source/stubdata/stubdata.cpp"));
-        } else {
-            part.files(sources(Path::new("glue")));
         }
         part.compile(&format!("icu{dir}"));
     }

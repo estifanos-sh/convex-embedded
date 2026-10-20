@@ -7,7 +7,7 @@ const MEMORY = 2;
 
 /**
  * ICU4C as the module of its own `scripts/build.ts wasm` builds (`engine.md`, "Intl"): it imports
- * the engine's memory and `convex_icu_read` from it, and the engine imports its `icu_*` exports, so
+ * the engine's memory and `convex_icu_read` from it, and the engine imports the ICU4C C API it exports, so
  * the module is instantiated by the first call into it, and no sooner, over pages the memory held
  * for it from its creation.
  */
