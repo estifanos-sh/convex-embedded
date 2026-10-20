@@ -43,8 +43,9 @@ const PACK_SUFFIX = ".pack";
 
 /**
  * Every file either store artifact keeps beside its storage path: the SQL database's log and
- * shared memory, or the log-structured engine's pool, and the list of pack files the store's
- * application names. A reset removes all of them, whichever artifact wrote them.
+ * shared memory, or the log-structured engine's pool, the outbox's two files, and the list of
+ * pack files the store's application names. A reset removes all of them, whichever artifact
+ * wrote them.
  */
 const STORE_SUFFIXES = [
   "",
@@ -52,6 +53,8 @@ const STORE_SUFFIXES = [
   "-wal",
   "-shm",
   ...Array.from({ length: 47 }, (_, at) => `-${at + 1}`),
+  "-outbox-0",
+  "-outbox-1",
 ] as const;
 
 /** A pack file streams into `<digest-name>.part`, which is renamed to its digest name once verified. */

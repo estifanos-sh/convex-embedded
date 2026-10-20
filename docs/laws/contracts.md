@@ -5,13 +5,14 @@ derives every identity from what a compiler, the encoder, or the declaration (`p
 comments, formatting and body-only refactors never rotate one, and an edit to a signature or a
 declaration cannot fail to. There is no hand-kept version number to forget.
 
-| Contract  | Guards                                                                                  | Digest of                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| --------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `wire`    | a device's artifact against a deployment (`EMBEDDED_PROTOCOL_MISMATCH`)                 | `WIRE_DECLARATION`'s transport surface (with the digest of each endpoint's exported validators, `scripts/contract/validators.ts`), `LIMITS_DECLARATION` and `DIGEST_DECLARATION`; the sha256 of the records and entries the Rust codec writes for its fixed histories (`crates/bench/src/derive/frames.rs`, run at derivation time); rustdoc JSON of the `sequence` crate's record, entry and answer items and the `remote` crate's push, pull, page and upload shapes; the declarations `tsc` emits for the TypeScript codec (`src/sequence/op.ts`)                                                                                       |
-| `storage` | the package's JavaScript against its native or WASM artifact                            | rustdoc JSON of `binding`, `device`, `node`, `storage` and `value` (public item paths and signatures), the declarations `tsc` emits for the binding's boundary (`src/storage/call.ts`, `native.ts`, `loop.ts`, `artifact.ts`), and `BINDING_DECLARATION`, `PUSH_DECLARATION`, `LIMITS_DECLARATION` and `DIGEST_DECLARATION`                                                                                                                                                                                                                                                                                                                |
-| `mobile`  | the React Native JavaScript against the mobile library                                  | rustdoc JSON of `mobile` and `host` (private items too: the crates are the bridge), the React Native side's emitted declarations (`specs/NativeConvexEmbedded.ts`, `src/native/runtime.ts`, `handle.ts`, `store.ts`, `loop.ts`), and `BINDING_DECLARATION`, `PUSH_DECLARATION`, `LIMITS_DECLARATION` and `DIGEST_DECLARATION`, as `storage` does                                                                                                                                                                                                                                                                                           |
-| `browser` | tabs and workers of different bundles coordinating one store                            | the emitted declarations of the coordinator protocol's boundary (`src/browser/coordinator/protocol.ts`, `src/worker/protocol.ts`, `src/worker/identity.ts`): its frames and its `Channel` layout                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `script`  | an application's bytecode pack against the engine that loads it (`EMBEDDED_DEFINITION`) | rustdoc JSON of `script` (the handler port's engine half) and `pack` (the manifest's reader); the sha256 of the version and bytecode the vendored QuickJS-ng writes for a fixed program (`crates/bench/src/derive/bytecode.rs`, run at derivation time), since QuickJS reads bytecode unchecked; the declarations `tsc` emits for the shim's side (`src/device/engine.ts`, the natives and entry the engine and the shim agree on, and `src/device/context/port.ts`, the port's operations). A pack's manifest names the identity it was compiled under as its engine, the manifest format's version, and `Engine::open` refuses any other |
+| Contract  | Guards                                                                                    | Digest of                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| --------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `wire`    | a device's artifact against a deployment (`EMBEDDED_PROTOCOL_MISMATCH`)                   | `WIRE_DECLARATION`'s transport surface (with the digest of each endpoint's exported validators, `scripts/contract/validators.ts`), `LIMITS_DECLARATION` and `DIGEST_DECLARATION`; the sha256 of the records and entries the Rust codec writes for its fixed histories (`crates/bench/src/derive/frames.rs`, run at derivation time); rustdoc JSON of the `sequence` crate's record, entry and answer items and the `remote` crate's push, pull, page and upload shapes; the declarations `tsc` emits for the TypeScript codec (`src/sequence/op.ts`)                                                                                       |
+| `storage` | the package's JavaScript against its native or WASM artifact                              | rustdoc JSON of `binding`, `device`, `node`, `storage` and `value` (public item paths and signatures), the declarations `tsc` emits for the binding's boundary (`src/storage/call.ts`, `native.ts`, `loop.ts`, `artifact.ts`), and `BINDING_DECLARATION`, `PUSH_DECLARATION`, `LIMITS_DECLARATION` and `DIGEST_DECLARATION`                                                                                                                                                                                                                                                                                                                |
+| `mobile`  | the React Native JavaScript against the mobile library                                    | rustdoc JSON of `mobile` and `host` (private items too: the crates are the bridge), the React Native side's emitted declarations (`specs/NativeConvexEmbedded.ts`, `src/native/runtime.ts`, `handle.ts`, `store.ts`, `loop.ts`), and `BINDING_DECLARATION`, `PUSH_DECLARATION`, `LIMITS_DECLARATION` and `DIGEST_DECLARATION`, as `storage` does                                                                                                                                                                                                                                                                                           |
+| `browser` | tabs and workers of different bundles coordinating one store                              | the emitted declarations of the coordinator protocol's boundary (`src/browser/coordinator/protocol.ts`, `src/worker/protocol.ts`, `src/worker/identity.ts`): its frames and its `Channel` layout                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `script`  | an application's bytecode pack against the engine that loads it (`EMBEDDED_DEFINITION`)   | rustdoc JSON of `script` (the handler port's engine half) and `pack` (the manifest's reader); the sha256 of the version and bytecode the vendored QuickJS-ng writes for a fixed program (`crates/bench/src/derive/bytecode.rs`, run at derivation time), since QuickJS reads bytecode unchecked; the declarations `tsc` emits for the shim's side (`src/device/engine.ts`, the natives and entry the engine and the shim agree on, and `src/device/context/port.ts`, the port's operations). A pack's manifest names the identity it was compiled under as its engine, the manifest format's version, and `Engine::open` refuses any other |
+| `outbox`  | a store's unsent writes against every later version of the device (frozen, never rotates) | nothing: its format is version 1 below, outside every digest, and no derivation moves it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 The rustdoc projection drops docs, spans, source order and rustdoc's numeric ids and names every
 type by its canonical path. Declarations are emitted with comments removed, and a side's boundary is only what its roots export and those declarations name, transitively (`scripts/contract/reach.ts`): tsc emits every module a root imports, a body's imports too, and a module the boundary never names moves no identity. A generated identity that appears
@@ -39,9 +40,10 @@ writes differently, is written from fixed values by the product's own writers
 match over its variants, each bootstrap state key's values an enum, so a new one does not compile
 unsampled). `scripts/generate.ts` writes their bytes to `crates/storage/src/keyspace/records.txt`, which
 `PINNED` digests at compile time, so a codec change moves the identity at the next generate and
-`node scripts/generate.ts --check` refuses a stale file. It refuses a store written under
-another as `incompatible`: `EMBEDDED_STORE_INCOMPATIBLE`, with the store preserved until the application resets
-it. Writes the old store never sent cannot be offered across a layout change.
+`node scripts/generate.ts --check` refuses a stale file. A store written under
+another layout, or whose bytes hold no store, is emptied at open and opened afresh: its outbox
+("The outbox") carries every write it had not sent across the change, and nothing else of it
+survives.
 
 The mobile C header (`crates/mobile/include/convex_embedded_mobile.h`) is generated by cbindgen
 from the Rust ABI, whose performer table and completion functions
@@ -54,4 +56,87 @@ digested on the build host too. Shipped mobile builds disable default features a
 that reflection feature.
 
 Do not add compatibility aliases, numeric identity forms, hand-maintained protocol versions, or
-translation paths for retired layouts; an incompatible artifact or store is rebuilt.
+translation paths for retired layouts; an incompatible artifact or store is rebuilt. The outbox
+is the one exception (Principle 9 names it): its version 1 is read by every later version, and a
+change to what it holds is a version 2 that every later version also reads.
+
+## The outbox
+
+A replicated write is kept until the deployment answers it (Principle 5), and a store's layout
+rotates freely, so the writes a store had not sent live outside the store, in a format frozen for
+good (`crates/storage/src/outbox.rs`, the only reader and writer). Each is the plain Convex call
+it was: the mutation's id, the identity partition it was written in, the function's path, its
+arguments as Convex JSON, and the device ids of the rows its run inserted. No layout, engine,
+wire, pack or contract change can make it unreadable.
+
+Files. Two files beside the store's pool, the storage path with `-outbox-0` and `-outbox-1`
+appended (in the same directory natively; in a browser two more OPFS files the worker opens with
+the pool). A memory store keeps them in memory. A reset (`client.reset`, deleting the store)
+deletes them with the store; an open that empties an unreadable store leaves them.
+
+Format, version 1. Integers are big-endian; a checksum is the low 32 bits of XXH64 with seed 0.
+A file is a 36-byte header and then frames:
+
+| Bytes | Header field                                                       |
+| ----- | ------------------------------------------------------------------ |
+| 0–7   | `CEOUTBOX`                                                         |
+| 8     | the version, `0x01`                                                |
+| 9–11  | zero                                                               |
+| 12–19 | the file's epoch, `u64`                                            |
+| 20–27 | the region's length in bytes, `u64`: the frames a compaction wrote |
+| 28–31 | the region's checksum, `u32`                                       |
+| 32–35 | the checksum of bytes 0–31, `u32`                                  |
+
+A frame is its payload's length (`u32`, never 0), the payload's checksum (`u32`), and the payload:
+one UTF-8 JSON object of exactly one of three kinds:
+
+- `{"call":ID,"identity":KEY,"path":PATH,"args":ARGS,"inserts":[[TABLE,ID],...]}`: a write the
+  store committed. `ARGS` is the arguments as Convex JSON (`convexToJson`), each argument the
+  store already mapped to a hosted id written as that id; `inserts` the rows its run inserted, in
+  order.
+- `{"settled":[ID,...]}`: calls no replay may apply again, answered by the deployment, cancelled
+  by a commit that failed, or dropped with their partition.
+- `{"bound":[[FROM,TO],...]}`: renames of ids calls name, a row's device id to the hosted id its
+  answered insert got, or a replayed call's recorded insert id to the id its replay minted. An id
+  is read through every rename that chains from it.
+
+Reading. The current file is the one of the higher epoch whose header checksum and region
+checksum hold; a file whose header does not hold is not one. Its frames are read from the header
+on, through the region, until the first whose length or checksum does not hold: a power cut's torn
+tail. A call is live from its frame until a `settled` names it; a second frame for a call already
+live is dead. A version byte other than 1 in a header that holds, or a frame that holds and is of
+another kind, refuses the open `EMBEDDED_STORE_INCOMPATIBLE` and leaves every byte.
+
+Cost. A commit appends its frames in one write: O(1) a call, never a rewrite of the file. Once
+the dead bytes (settled calls, `settled` and `bound` frames) weigh as much as the live calls, the
+next append compacts: the live calls, renames applied, become the region of the other file under
+the next epoch, written region first and header last. A compaction overwrites the file a power
+cut falls back to, so when a call is live it runs only after a sync made the current file
+durable; the file it leaves keeps everything until the next compaction. So the outbox holds at
+most about twice its live calls, and each byte is copied a constant number of times.
+
+Order. The frames a transaction stages are written just before its commit, a call's in the
+commit that queues its push, a `settled` in the transaction that settles it, a `bound` with the
+settlement that maps its rows; a rolled-back transaction writes none. Every fence of the store
+(a flush, a close, a FULL commit) syncs the outbox before the log. So, after any power cut:
+
+- Invariant: every push the store holds queued is live in the outbox, and a call live in the
+  outbox that the store does not hold queued is one whose commit did not reach the store (its
+  caller was answered a failure or nothing) or whose store was emptied.
+
+Recovery. The outbox is read before the store. When the store cannot be read under this
+version's layout, its pool is emptied and opened afresh, once. When the core has the
+application's functions and the store is in a partition, it reconciles both ways: a queued push
+the outbox lacks is appended, and each live call of the partition the store does not hold is
+queued again in written order, through this version, as a push of no device run. Its arguments
+are read through every rename; each row its call inserted gets an id this partition mints, which
+a rename records and every later call reads; its id paths come from the function's current
+validator (none when the function is gone); its seed is fresh. The deployment's run decides what
+it writes, as for a record of no field (Head, "Fields"); a refusal settles it `rejected` with its
+typed code like any push, and since no device row carried its write, no revision holds one.
+Offline after such an open, the device shows none of the replayed writes until the deployment
+answers them, and a write sent before the change and answered after it may run twice, since the
+deployment does not deduplicate by mutation id ("Admission laws").
+
+Not carried: a local table, a device-only mutation, a revision only the device held, a file not
+yet uploaded (an argument naming it is refused at replay), and the read state the store had.

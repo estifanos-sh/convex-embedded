@@ -113,6 +113,13 @@ impl Identity<'_> {
             // The partition keeps its root, so the prefixes its runtime mints under stay its own.
             let root = left.map_or(replica_id, |left| left.root);
             txn.atomic(|| {
+                let unsent = txn
+                    .driver
+                    .outbox_read(&mut |outbox| outbox.ids(&identity_key));
+                if !unsent.is_empty() {
+                    txn.driver
+                        .outbox_stage(crate::outbox::Frame::Settled(unsent))?;
+                }
                 let mut retired = txn
                     .driver
                     .keys(&mut |keys| keys.retired(&identity_key, usize::MAX))?;

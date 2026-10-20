@@ -6,6 +6,7 @@ use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::keyspace::names::Names;
 use crate::keyspace::{engine, Keys};
+use crate::outbox::{Frame, Outbox};
 
 #[cold]
 #[inline(never)]
@@ -71,21 +72,105 @@ pub(crate) struct Driver {
     /// The budget in frames of the step the last commit's wake handed out, until a host takes it:
     /// every commit wakes the machine, so whatever committed, its debt is owed a queued step.
     due: AtomicU64,
+    outbox: Guarded<Outbox>,
 }
 
 struct Open {
     txn: Option<lsm::Transaction>,
+    /// What the open transaction writes to the outbox, before its own commit.
+    frames: Vec<Frame>,
 }
 
 impl Driver {
-    pub(crate) fn open(path: &str) -> Result<Self, StorageError> {
+    pub(crate) fn open(path: &str, outbox: Outbox) -> Result<Self, StorageError> {
         let io = Self::io(path)?;
         if path.starts_with(":memory:") {
-            return Self::open_on(path, &io);
+            return Self::open_on(path, &io, outbox);
         }
         // The pool is the store's alone, so its files are named for no path: a store's pool
         // copied to another path, as a crash image is, opens as the same store.
-        Self::named(&io, "store")
+        Self::named(&io, "store", outbox)
+    }
+
+    /// The outbox's two files beside the store at `path`, read from `io` when it holds the
+    /// store's files; they lie outside the pool, so nothing the engine writes can reach them.
+    pub(crate) fn outbox(
+        path: &str,
+        io: Option<&Arc<dyn lsm::Io>>,
+    ) -> Result<Outbox, StorageError> {
+        let [first, second] = crate::outbox::names(Self::name(path));
+        let open = |io: &dyn lsm::Io| -> Result<[Arc<dyn lsm::File>; 2], StorageError> {
+            Ok([
+                io.open(&first).map_err(engine)?,
+                io.open(&second).map_err(engine)?,
+            ])
+        };
+        let files = match io {
+            Some(io) => open(io.as_ref())?,
+            None if path.starts_with(":memory:") => open(&lsm::MemoryIo::new())?,
+            None => Self::outbox_files(path)?,
+        };
+        Outbox::open(files)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn outbox_files(path: &str) -> Result<[Arc<dyn lsm::File>; 2], StorageError> {
+        let [first, second] = crate::outbox::names(path);
+        Ok([crate::opfs::file(&first)?, crate::opfs::file(&second)?])
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn outbox_files(path: &str) -> Result<[Arc<dyn lsm::File>; 2], StorageError> {
+        let files = lsm::FsIo::open(Self::dir(path)).map_err(engine)?;
+        let [first, second] = crate::outbox::names(Self::name(path));
+        Ok([
+            lsm::Io::open(&files, &first).map_err(engine)?,
+            lsm::Io::open(&files, &second).map_err(engine)?,
+        ])
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn dir(path: &str) -> &std::path::Path {
+        std::path::Path::new(path)
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."))
+    }
+
+    /// Empties the store's pool at `path`, whatever wrote it, and leaves the outbox beside it:
+    /// what a version that cannot read the store does before it opens one empty.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn wipe(path: &str) -> Result<(), StorageError> {
+        if path.starts_with(":memory:") {
+            return Ok(());
+        }
+        Self::remove(
+            Self::slots(path).chain(["-wal", "-shm"].map(|suffix| format!("{path}{suffix}"))),
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn wipe(path: &str) -> Result<(), StorageError> {
+        if path.starts_with(":memory:") {
+            return Ok(());
+        }
+        crate::opfs::wipe(path)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn remove(files: impl Iterator<Item = String>) -> Result<(), StorageError> {
+        for file in files {
+            match std::fs::remove_file(&file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(engine(lsm::Error::Io {
+                        file,
+                        detail: error.to_string(),
+                    }));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     fn io(path: &str) -> Result<Arc<dyn lsm::Io>, StorageError> {
@@ -107,12 +192,7 @@ impl Driver {
     /// no file. A slot another format wrote, a SQL database among them, refuses the open.
     #[cfg(not(target_arch = "wasm32"))]
     fn pool(path: &str) -> Result<Arc<dyn lsm::Io>, StorageError> {
-        let at = std::path::Path::new(path);
-        let dir = at
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| std::path::Path::new("."));
-        let files = lsm::FsIo::open(dir).map_err(engine)?;
+        let files = lsm::FsIo::open(Self::dir(path)).map_err(engine)?;
         let slots = Self::slots(path)
             .map(|slot| lsm::Io::open(&files, Self::name(&slot)))
             .collect::<Result<Vec<_>, _>>()
@@ -138,28 +218,19 @@ impl Driver {
         })
     }
 
-    /// Deletes the store at `path`: the engine's files, and a SQL database an earlier layout left
-    /// at the path itself with its log and shared memory.
+    /// Deletes the store at `path`: the engine's files, the outbox, and a SQL database an earlier
+    /// layout left at the path itself with its log and shared memory.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn delete(path: &str) -> Result<(), StorageError> {
         // The manifest goes first, so a delete cut short leaves a pool that opens empty.
         if let Ok(io) = Self::pool(path) {
             lsm::Engine::delete(io.as_ref(), "store").map_err(engine)?;
         }
-        let files =
-            Self::slots(path).chain(["-wal", "-shm"].map(|suffix| format!("{path}{suffix}")));
-        for file in files {
-            match std::fs::remove_file(&file) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(engine(lsm::Error::Io {
-                        file,
-                        detail: error.to_string(),
-                    }));
-                }
-                _ => {}
-            }
-        }
-        Ok(())
+        Self::remove(
+            Self::slots(path)
+                .chain(["-wal", "-shm"].map(|suffix| format!("{path}{suffix}")))
+                .chain(crate::outbox::names(path)),
+        )
     }
 
     /// The store's files are named after the path's last component.
@@ -167,11 +238,15 @@ impl Driver {
         path.rsplit(['/', '\\']).next().unwrap_or(path)
     }
 
-    pub(crate) fn open_on(path: &str, io: &Arc<dyn lsm::Io>) -> Result<Self, StorageError> {
-        Self::named(io, Self::name(path))
+    pub(crate) fn open_on(
+        path: &str,
+        io: &Arc<dyn lsm::Io>,
+        outbox: Outbox,
+    ) -> Result<Self, StorageError> {
+        Self::named(io, Self::name(path), outbox)
     }
 
-    fn named(io: &Arc<dyn lsm::Io>, name: &str) -> Result<Self, StorageError> {
+    fn named(io: &Arc<dyn lsm::Io>, name: &str, outbox: Outbox) -> Result<Self, StorageError> {
         // The engine's open frees the slots of files a crash left before the arenas take theirs.
         let opened =
             lsm::Engine::open_with(Arc::clone(io), name, Self::options()).map_err(|error| {
@@ -186,12 +261,16 @@ impl Driver {
         Ok(Self {
             engine: Arc::new(opened),
             arenas,
-            open: Guarded::new(Open { txn: None }),
+            open: Guarded::new(Open {
+                txn: None,
+                frames: Vec::new(),
+            }),
             names: Guarded::new(Names::default()),
             generation: AtomicI64::new(0),
             ended: AtomicBool::new(false),
             full: AtomicBool::new(false),
             due: AtomicU64::new(0),
+            outbox: Guarded::new(outbox),
         })
     }
 
@@ -322,6 +401,7 @@ impl Driver {
                 "WAL durability fence requires no active transaction".into(),
             ));
         }
+        self.outbox.lock().sync()?;
         self.engine.flush().map_err(|error| self.failed(error))
     }
 
@@ -353,6 +433,7 @@ impl Driver {
         {
             let mut open = self.open.lock();
             open.txn = None;
+            open.frames.clear();
             self.names.lock().rollback();
         }
         self.live()?;
@@ -369,10 +450,13 @@ impl Driver {
             .map_err(|error| self.failed(error))?
             .phase;
         match phase {
-            lsm::Phase::Open => maintenance
-                .close()
-                .map(|_| false)
-                .map_err(|error| self.failed(error)),
+            lsm::Phase::Open => {
+                self.outbox.lock().sync()?;
+                maintenance
+                    .close()
+                    .map(|_| false)
+                    .map_err(|error| self.failed(error))
+            }
             lsm::Phase::Closing { .. } => {
                 maintenance
                     .step(lsm::STEP)
@@ -417,9 +501,17 @@ impl Driver {
         let staged = open.txn.take().ok_or_else(|| {
             StorageError::Unsatisfiable("cannot commit - no transaction is active".into())
         })?;
+        let frames = std::mem::take(&mut open.frames);
+        // The outbox takes the transaction's calls before the log does, and is synced first by
+        // every fence, so a write the log holds durably the outbox holds too.
+        if let Err(error) = self.outbox_write(&frames) {
+            self.names.lock().rollback();
+            return Err(error);
+        }
         let wrote = staged.staged();
         if let Err(error) = staged.commit(self.durable()) {
             self.names.lock().rollback();
+            self.outbox_cancel(&frames);
             return Err(self.failed(error));
         }
         self.names.lock().commit();
@@ -432,6 +524,7 @@ impl Driver {
     pub(crate) fn rollback(&self) -> Result<(), StorageError> {
         self.live()?;
         let mut open = self.open.lock();
+        open.frames.clear();
         if open.txn.take().is_none() {
             return Err(StorageError::Unsatisfiable(
                 "cannot rollback - no transaction is active".into(),
@@ -439,6 +532,55 @@ impl Driver {
         }
         self.names.lock().rollback();
         Ok(())
+    }
+
+    /// Stages `frame` for the outbox: in the open transaction, written just before it commits,
+    /// or at once outside one. A frame that settles or binds joins the one staged before it.
+    pub(crate) fn outbox_stage(&self, frame: Frame) -> Result<(), StorageError> {
+        let mut open = self.open.lock();
+        if open.txn.is_none() {
+            drop(open);
+            return self.outbox_write(std::slice::from_ref(&frame));
+        }
+        match (open.frames.last_mut(), frame) {
+            (Some(Frame::Settled(ids)), Frame::Settled(more)) => ids.extend(more),
+            (Some(Frame::Bound(pairs)), Frame::Bound(more)) => pairs.extend(more),
+            (_, frame) => open.frames.push(frame),
+        }
+        Ok(())
+    }
+
+    /// Runs `work` on the outbox as it stands.
+    pub(crate) fn outbox_read<T>(&self, work: &mut dyn FnMut(&Outbox) -> T) -> T {
+        work(&self.outbox.lock())
+    }
+
+    fn outbox_write(&self, frames: &[Frame]) -> Result<(), StorageError> {
+        if frames.is_empty() {
+            return Ok(());
+        }
+        let mut outbox = self.outbox.lock();
+        outbox.append(frames)?;
+        if self.durable() {
+            outbox.sync()?;
+        }
+        Ok(())
+    }
+
+    /// Settles the calls of a transaction whose commit failed, whose callers are answered that
+    /// failure: no later replay may apply them. A store whose commit failed has ended, so a
+    /// failure here leaves nothing more to answer.
+    fn outbox_cancel(&self, frames: &[Frame]) {
+        let calls: Vec<String> = frames
+            .iter()
+            .filter_map(|frame| match frame {
+                Frame::Call { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        if !calls.is_empty() {
+            self.outbox.lock().append(&[Frame::Settled(calls)]).ok();
+        }
     }
 
     /// Runs `work` on the store's keyspaces in the open transaction, or in one committed when
@@ -473,6 +615,12 @@ impl Driver {
         let done = work(&mut keys);
         keys.names_flush();
         let wrote = alone.staged();
+        let done = done.and_then(|()| {
+            if wrote && self.durable() {
+                self.outbox.lock().sync()?;
+            }
+            Ok(())
+        });
         let committed = done.and_then(|()| {
             alone
                 .commit(self.durable())

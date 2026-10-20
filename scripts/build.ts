@@ -549,8 +549,14 @@ const wasm = async (names: boolean, heap: boolean): Promise<string> => {
   const bench = WebAssembly.Module.exports(module).filter(({ name }) => name.startsWith("lsm_"));
   if (bench.length > 0) fail("the shipped browser module exports the LSM benchmark ABI");
   // The files the store keeps beside its storage path, which the worker opens before it
-  // instantiates the module: the engine's pool of manifest, logs and segments.
-  const files = ["", ...Array.from({ length: POOL - 1 }, (_, at) => `-${at + 1}`)];
+  // instantiates the module: the engine's pool of manifest, logs and segments, and the outbox's
+  // two files (docs/laws/contracts.md, "The outbox").
+  const files = [
+    "",
+    ...Array.from({ length: POOL - 1 }, (_, at) => `-${at + 1}`),
+    "-outbox-0",
+    "-outbox-1",
+  ];
   writeFileSync(
     join(output, "memory.json"),
     `${JSON.stringify({ initialMemoryPages: memory(readFileSync(artifact)), files })}\n`,

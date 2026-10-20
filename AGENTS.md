@@ -109,7 +109,9 @@ existing one fits, a paid service or credential, or shared infrastructure goes t
    reading the paths and by cross-model review; there are no test suites. Size is reported, never
    gated.
 9. **Nothing ships for compatibility before release.** A protocol or layout change rotates its
-   contract and deletes the old path; no aliases or translation paths.
+   contract and deletes the old path; no aliases or translation paths. The one exception is the
+   outbox (`docs/laws/contracts.md`, "The outbox"): the writes a store has not sent, kept in a
+   format frozen for good, which a later version that cannot read the store replays after emptying it.
 
 ## Commands
 

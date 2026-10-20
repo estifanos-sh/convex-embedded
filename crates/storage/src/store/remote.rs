@@ -292,6 +292,12 @@ impl Txn<'_> {
         record.after_images = after_images;
         record.replay_id.clone_from(&mutation_id);
         let mutation_id = mutation_id.as_str();
+        if !self
+            .driver
+            .outbox_read(&mut |outbox| outbox.holds(mutation_id))
+        {
+            self.driver.outbox_stage(self.carried(&record)?)?;
+        }
         let encoded = push_encode(&record);
         self.watermark_write(
             &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"),
@@ -302,6 +308,41 @@ impl Txn<'_> {
             mutation_id.as_bytes(),
             &crate::types::Origin::PushEnvelope(encoded),
         )
+    }
+
+    /// The outbox's record of the queued `push`: the call as Convex receives it, each id its
+    /// arguments name bound to the hosted id the store maps it to, so it reads the same once the
+    /// store is gone; an id no hosted id maps yet is a row a write still queued inserts, which
+    /// the outbox binds when that write settles.
+    pub(super) fn carried(&self, push: &Push) -> Result<crate::outbox::Frame, StorageError> {
+        let mut args = push.args.clone();
+        for path in &push.id_paths {
+            let Some(value::Value::String(id)) = args.pointer_mut(path) else {
+                continue;
+            };
+            let Some((table, _)) = id.split_once('|') else {
+                continue;
+            };
+            if let Some(hosted) = self
+                .id_read(table, id)?
+                .and_then(|mapping| mapping.convex_id().map(str::to_owned))
+            {
+                *id = hosted;
+            }
+        }
+        let mut text = String::new();
+        crate::json::write(&args, &mut text);
+        Ok(crate::outbox::Frame::Call {
+            id: push.mutation_id.clone(),
+            identity: self.identity_key.read().as_ref().to_owned(),
+            path: push.function_name.clone(),
+            args: text,
+            inserts: push
+                .inserts
+                .iter()
+                .map(|insert| (insert.table.clone(), insert.local_id.clone()))
+                .collect(),
+        })
     }
 
     /// The push `mutation_id` queued, as the store holds it.
@@ -443,6 +484,18 @@ impl Txn<'_> {
             RemoteSettlementOutcome::Applied { committed_at, .. } => *committed_at,
             RemoteSettlementOutcome::Rejected { .. } => None,
         };
+        if !ids.is_empty() {
+            self.driver.outbox_stage(crate::outbox::Frame::Bound(
+                ids.iter()
+                    .map(|mapping| {
+                        (
+                            mapping.local_document_id.clone(),
+                            mapping.server_document_id.clone(),
+                        )
+                    })
+                    .collect(),
+            ))?;
+        }
         for mapping in ids {
             self.projection_map_remote_id(
                 &mapping.table,
@@ -603,7 +656,10 @@ impl Txn<'_> {
         Ok(AuthoritativeApplyResult { committed, reroots })
     }
 
+    /// Lets the push `op_id` go once its answer is in hand, the outbox's call with it.
     pub(super) fn remote_push_complete(&self, op_id: &str) -> Result<(), StorageError> {
+        self.driver
+            .outbox_stage(crate::outbox::Frame::Settled(vec![op_id.to_owned()]))?;
         let push_watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}");
         self.watermark_delete(&push_watermark)?;
         self.origin_delete(OriginKind::PushEnvelope, op_id.as_bytes())

@@ -14,6 +14,7 @@ pub(crate) mod maintenance;
 pub(crate) mod migration;
 pub(crate) mod mutation;
 pub(crate) mod origin;
+pub(crate) mod outbox;
 pub(crate) mod remote;
 pub(crate) mod replica;
 pub(crate) mod result;
@@ -79,6 +80,7 @@ receivers! {
     wal: wal::Wal,
     maintenance: maintenance::Maintenance,
     replica: replica::Replica,
+    outbox: outbox::Outbox,
 }
 
 /// Views over one store, each a borrowing handle with no state of its own.

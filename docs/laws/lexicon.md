@@ -23,7 +23,9 @@ protocols, and tool configuration keep their native spelling.
   (`server/run.ts`); and the core's `read`, which answers many `Read`s to a call, in order,
   at one state, a failing read answering `failed` alone (`crates/device/src/reads.rs`); and the application's file calls (`crates/device/src/files.rs`): `url` mints an upload URL's
   token, `stage` opens a transfer to write a file's bytes, `open` one to read them, `write` publishes
-  a stage, `release` lets a transfer go.
+  a stage, `release` lets a transfer go; and the store's outbox (`store.outbox`,
+  `docs/laws/contracts.md`): `carry` reconciles the queue with the outbox and answers the calls the
+  store does not hold, `replay` queues one again.
   Native Convex primitives (`ctx.db.patch`, `ctx.db.delete`, `query`, `mutation`, `action`) keep
   their names.
 - Receivers are one-word nouns and compose as `noun.noun.verb` (`watch.open`, `query.run`,

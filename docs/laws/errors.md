@@ -58,9 +58,11 @@ committed. A query that reads the field (online) loads it, after which both succ
 
 Two codes name an outcome the caller cannot learn from the call itself:
 
-- `EMBEDDED_STORE_INCOMPATIBLE`: the path holds a store another physical layout wrote, or bytes
-  no engine store holds. Open refuses it and leaves every byte as it was, and it opens only after
-  the application resets it.
+- `EMBEDDED_STORE_INCOMPATIBLE`: the path holds an outbox this version cannot read ("Contracts",
+  The outbox): a header of another version, or a frame of another kind. Open refuses it and leaves
+  every byte as it was, and it opens only after the application resets it. A store another
+  physical layout wrote, or bytes no engine store holds, is not refused: it is emptied at open and
+  its outbox replayed.
 - `EMBEDDED_HOSTED_INDETERMINATE`: a hosted mutation or action returned no definitive result
   before the client closed; the deployment may have committed it, so it is not retried blindly.
   A hosted call otherwise waits as Convex's client does, for its reply (an action whose connection

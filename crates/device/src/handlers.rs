@@ -10,6 +10,7 @@
     reason = "a Convex number is an f64: counts, sizes and times cross to it and back at the port"
 )]
 
+mod carry;
 pub(crate) mod convert;
 pub(crate) mod cursor;
 pub(crate) mod ids;

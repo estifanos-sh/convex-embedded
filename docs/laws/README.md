@@ -33,6 +33,6 @@ updates the law in the same change; a law the code no longer holds is a bug in o
 | [Offline shell](offline-shell.md)            | the service worker every web build emits                                                                  |
 | [Retention and recovery](retention.md)       | the sequencer driver, versions, floors, pins, collection, reclaim                                         |
 | [Identities](identities.md)                  | `runnerId`, `replicaId`, writer, `mutationId`                                                             |
-| [Contracts](contracts.md)                    | the derived contract identities and the store's layout identity                                           |
+| [Contracts](contracts.md)                    | the derived contract identities, the store's layout identity, and the frozen outbox                       |
 | [Shape](shape.md)                            | the design system both languages hold (by example: the `code-patterns` and `rust-patterns` skills)        |
 | [Size](size.md)                              | how shipped artifacts are built and kept small (by example: the `rust-patterns` skill)                    |

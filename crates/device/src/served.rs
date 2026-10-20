@@ -156,6 +156,7 @@ impl Core {
             Handlers::open(&served.root, &mut self.entropy, now)
                 .map(|handlers| self.handlers = Some(handlers))
         });
+        self.carry();
         self.outbox.settle(served.call, done(answer));
     }
 

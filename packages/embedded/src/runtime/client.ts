@@ -588,11 +588,12 @@ export class EmbeddedClient {
   }
 
   /**
-   * Deletes this client's whole local store, and opens it again empty with the same options: every
-   * write not yet synced, every local table, every revision only this device holds, and every file
-   * not yet uploaded is gone. Meant for a store the client cannot open
-   * (`EMBEDDED_STORE_INCOMPATIBLE`), it works whenever it is called; calls made while it runs wait
-   * for the fresh store.
+   * Deletes this client's whole local store, its outbox of unsent writes with it, and opens it
+   * again empty with the same options: every write not yet synced, every local table, every
+   * revision only this device holds, and every file not yet uploaded is gone. Meant for a store
+   * whose outbox the client cannot read (`EMBEDDED_STORE_INCOMPATIBLE`); a store of another layout
+   * needs none, since open empties it and replays its outbox. It works whenever it is called; calls
+   * made while it runs wait for the fresh store.
    *
    * @returns Resolves once the empty store is open. Concurrent calls share one reset.
    * @throws {@link EmbeddedClosedError} after `close`.

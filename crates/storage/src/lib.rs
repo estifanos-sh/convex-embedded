@@ -12,6 +12,7 @@ mod keyspace;
 mod objects;
 #[cfg(target_arch = "wasm32")]
 pub mod opfs;
+mod outbox;
 pub mod query;
 mod store;
 mod types;
@@ -26,9 +27,11 @@ pub use fields::{Authored, Disclosed, Fed, Field, Kinds, Pinned, Replica};
 /// what one maintenance step of the engine does.
 pub use lsm::STEP;
 pub use objects::{Document, Objects};
+pub use outbox::Carried;
 pub use store::remote_doc_id_encode;
 pub use store::views::fields::Fields;
 pub use store::views::file::{FileBody, CHUNK_ROOM};
+pub use store::views::outbox::Replayed;
 pub use store::walk;
 pub use store::{EmbeddedStore, FieldAt, MaintenanceStep, MaintenanceWake, Samples};
 pub use types::push;

@@ -537,9 +537,7 @@ impl Core {
                 self.order(input);
             }
             CoreInput::Install { call, root, files } if files.is_empty() => {
-                let answer = Handlers::open(&root, &mut self.entropy, now)
-                    .map(|handlers| self.handlers = Some(handlers));
-                self.outbox.settle(call, done(answer));
+                self.install(now, call, &root);
             }
             #[cfg(unix)]
             CoreInput::Install { call, root, files } => self.pack(now, call, root, files),
@@ -696,6 +694,31 @@ impl Core {
             self.drop_stages();
             if let Some(handlers) = &mut self.handlers {
                 handlers.moved();
+            }
+            self.carry();
+        }
+    }
+
+    /// Installs the application's functions from the pack whose manifest is `root`.
+    fn install(&mut self, now: Time, call: u32, root: &str) {
+        let answer = Handlers::open(root, &mut self.entropy, now)
+            .map(|handlers| self.handlers = Some(handlers));
+        self.carry();
+        self.outbox.settle(call, done(answer));
+    }
+
+    /// Queues again the calls the outbox carried for the partition the store is in: those a
+    /// store that was reset left, or a commit that did not reach the store
+    /// (docs/laws/contracts.md, "The outbox").
+    fn carry(&mut self) {
+        let Some(handlers) = &mut self.handlers else {
+            return;
+        };
+        match handlers.carry(&self.store) {
+            Ok(true) => self.replication.owe(),
+            Ok(false) => {}
+            Err(error) => {
+                self.failure.get_or_insert_with(|| error.into());
             }
         }
     }

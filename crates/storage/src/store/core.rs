@@ -44,6 +44,15 @@ pub(super) fn lock_key(path: &str) -> String {
     path.to_owned()
 }
 
+/// Whether `error` says the store holds what this build cannot read: another layout's bytes, or
+/// none an engine store holds. The outbox's own refusal is not one: it never reaches the store.
+fn unreadable(error: &StorageError) -> bool {
+    matches!(
+        error,
+        StorageError::Layout(_) | StorageError::IncompatibleStore(_)
+    )
+}
+
 pub(super) fn commit_seq_key(path_key: &str, identity_key: &str) -> String {
     format!("{path_key}\0{identity_key}")
 }
@@ -74,66 +83,88 @@ impl EmbeddedStore {
 
     /// [`Self::open`] over the files `io` holds instead of the pool at `path`, which still names
     /// the store's lease; `None` opens the pool.
+    ///
+    /// A store this build cannot read (another layout wrote it, or its bytes hold no store) is
+    /// emptied and opened afresh: its outbox, which lies outside it in a format no version
+    /// changes, keeps every write it had not sent, and the core replays them
+    /// (docs/laws/contracts.md, "The outbox"). An outbox this build cannot read refuses the open
+    /// and leaves every byte.
     pub fn open_on(
         path: &str,
         selector_key: &str,
         identity_key: &str,
-        io: Option<Arc<dyn lsm::Io>>,
-        entropy: [u8; 32],
+        io: Option<&Arc<dyn lsm::Io>>,
+        seed: [u8; 32],
         now: value::Time,
     ) -> Result<Self, StorageError> {
         let path_key = lock_key(path);
         let operation_lock = path_lock(path);
         #[cfg(not(target_arch = "wasm32"))]
         let owner_lease = owner_lease(path, &path_key)?;
-        let driver = {
-            let _guard = operation_lock.lock();
-            match io {
-                Some(io) => Driver::open_on(path, &io)?,
-                None => Driver::open(path)?,
+        let mut wiped = false;
+        loop {
+            let mut entropy = value::Entropy::new(seed);
+            let opened = {
+                let _guard = operation_lock.lock();
+                let outbox = Driver::outbox(path, io)?;
+                match io {
+                    Some(io) => Driver::open_on(path, io, outbox),
+                    None => Driver::open(path, outbox),
+                }
+            };
+            let store = opened.map(|driver| Self {
+                lease: Guarded::new(entropy.uuid()),
+                entropy: Guarded::new(entropy),
+                driver,
+                identity_key: Guarded::new(identity_key.into()),
+                selector_key: selector_key.to_owned(),
+                commit_seq_key: Guarded::new(commit_seq_key(&path_key, identity_key)),
+                path_key: path_key.clone(),
+                operation_lock: Arc::clone(&operation_lock),
+                #[cfg(not(target_arch = "wasm32"))]
+                owner_lease: Guarded::new(owner_lease.clone()),
+                tables: Guarded::new(FxHashMap::default()),
+                clock: Guarded::new(Clock::new(now)),
+                creation_time_pending: Guarded::new(0.0),
+                commit_seq_pending: Guarded::new(0),
+                replica_id: Guarded::new(None),
+                absent_mutations: Guarded::new(FxHashMap::default()),
+                fields: Guarded::new(super::fields::Residents::default()),
+                gate: Guarded::new(super::views::gate::Held::default()),
+                run: Guarded::new(None),
+                closed: super::AtomicBool::new(false),
+                stages: Guarded::new(super::content::Stages::default()),
+                shapes: Guarded::new(FxHashMap::default()),
+            });
+            match store.and_then(|store| store.admitted(selector_key).map(|()| store)) {
+                Err(error) if !wiped && unreadable(&error) && io.is_none() => {
+                    let _guard = operation_lock.lock();
+                    Driver::wipe(path)?;
+                    wiped = true;
+                }
+                opened => return opened,
             }
-        };
-        let mut entropy = value::Entropy::new(entropy);
-        let store = Self {
-            lease: Guarded::new(entropy.uuid()),
-            entropy: Guarded::new(entropy),
-            driver,
-            identity_key: Guarded::new(identity_key.into()),
-            selector_key: selector_key.to_owned(),
-            commit_seq_key: Guarded::new(commit_seq_key(&path_key, identity_key)),
-            path_key,
-            operation_lock,
-            #[cfg(not(target_arch = "wasm32"))]
-            owner_lease: Guarded::new(owner_lease),
-            tables: Guarded::new(FxHashMap::default()),
-            clock: Guarded::new(Clock::new(now)),
-            creation_time_pending: Guarded::new(0.0),
-            commit_seq_pending: Guarded::new(0),
-            replica_id: Guarded::new(None),
-            absent_mutations: Guarded::new(FxHashMap::default()),
-            fields: Guarded::new(super::fields::Residents::default()),
-            gate: Guarded::new(super::views::gate::Held::default()),
-            run: Guarded::new(None),
-            closed: super::AtomicBool::new(false),
-            stages: Guarded::new(super::content::Stages::default()),
-            shapes: Guarded::new(FxHashMap::default()),
-        };
-        store.lock().validate_layout()?;
-        if store.layout()? == Layout::Bootstrapped {
+        }
+    }
+
+    /// Checks the layout the store was written under and moves to the identity its selector
+    /// caches.
+    fn admitted(&self, selector_key: &str) -> Result<(), StorageError> {
+        self.lock().validate_layout()?;
+        if self.layout()? == Layout::Bootstrapped {
             if let Some(state) =
-                store.read(|txn| txn.read_meta_for_identity(selector_key, IDENTITY_STATE_META))?
+                self.read(|txn| txn.read_meta_for_identity(selector_key, IDENTITY_STATE_META))?
             {
                 let state = IdentityState::decode(&state).map_err(|error| {
                     StorageError::IncompatibleStore(format!(
                         "the cached identity state is corrupt: {error}"
                     ))
                 })?;
-                store
-                    .identity()
+                self.identity()
                     .write(&state.identity_key, state.identity.as_ref())?;
             }
         }
-        Ok(store)
+        Ok(())
     }
 
     /// Closes the store to its end: [`Self::close_step`] until it answers closed.

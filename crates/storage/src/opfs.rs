@@ -117,6 +117,38 @@ pub(crate) fn pool(path: &str) -> Result<Arc<dyn lsm::Io>, StorageError> {
     Ok(Arc::new(pool))
 }
 
+/// The file the worker registered under `name` beside the store's pool: an outbox file.
+pub(crate) fn file(name: &str) -> Result<Arc<dyn lsm::File>, StorageError> {
+    // SAFETY: the name is valid for its length for this call; the import copies it.
+    let handle = unsafe { opfs_get_file(name.as_ptr(), name.len()) };
+    if handle < 0 {
+        return Err(StorageError::Unsatisfiable(format!(
+            "the worker registered no OPFS file {name}"
+        )));
+    }
+    Ok(Arc::new(Handle(handle)))
+}
+
+/// Truncates every file of the store's pool at `path` to nothing, so it opens empty whatever
+/// format its bytes were in.
+pub(crate) fn wipe(path: &str) -> Result<(), StorageError> {
+    let mut slot = 0;
+    loop {
+        let name = if slot == 0 {
+            path.to_owned()
+        } else {
+            format!("{path}-{slot}")
+        };
+        // SAFETY: the name is valid for its length for this call; the import copies it.
+        let handle = unsafe { opfs_get_file(name.as_ptr(), name.len()) };
+        if handle < 0 {
+            return Ok(());
+        }
+        lsm::File::truncate(&Handle(handle), 0).map_err(StorageError::Engine)?;
+        slot += 1;
+    }
+}
+
 /// The files the worker placed and registered by name, which an installed pack's root and sections
 /// are: each read by range from its handle.
 pub struct Folder;
