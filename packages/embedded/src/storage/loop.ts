@@ -24,6 +24,7 @@ export class Loop implements Transport {
   private readonly channel = new MessageChannel();
   private closing: Promise<void> | undefined;
   private wake: (ReturnType<typeof setTimeout> & { unref?(): void }) | undefined;
+  private readonly idle: () => void;
 
   constructor(
     private readonly addon: CoreAddon,
@@ -33,7 +34,8 @@ export class Loop implements Transport {
     // A started port is rooted by the runtime: a strong handler would pin the store past its
     // finalizer, which closes a store the application dropped.
     const weak = new WeakRef(this);
-    this.channel.port1.onmessage = () => weak.deref()?.turn();
+    this.idle = () => weak.deref()?.turn();
+    this.channel.port1.onmessage = this.idle;
     const unref: unknown = Reflect.get(this.channel.port1, "unref");
     if (typeof unref === "function") Reflect.apply(unref, this.channel.port1, []);
   }
@@ -67,10 +69,14 @@ export class Loop implements Transport {
   private schedule(): void {
     if (this.phase.kind !== "idle" || this.client.state.kind === "closed") return;
     this.phase = { kind: "queued" };
+    // The queued message holds nothing, so a store whose open only awaits this turn would be
+    // collected with it: the handler holds the loop until the turn runs.
+    this.channel.port1.onmessage = () => this.turn();
     this.channel.port2.postMessage(null);
   }
 
   private turn(): void {
+    this.channel.port1.onmessage = this.idle;
     if (this.phase.kind !== "queued") return;
     this.phase = { kind: "idle" };
     if (this.client.state.kind === "closed") return;
