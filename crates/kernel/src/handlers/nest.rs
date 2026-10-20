@@ -258,8 +258,11 @@ impl Session<'_, '_> {
             self.state.meter.restore(limits);
         }
         self.leave(frame.stale);
-        if frame.mark.is_some() {
+        if let Some((store, ..)) = frame.mark {
             self.state.meter.answered().map_err(typed)?;
+            if self.state.frames.iter().all(|held| held.mark.is_none()) {
+                self.env.store.run().release(store).map_err(typed)?;
+            }
         }
         if let Some(function) = self.env.registry.get(&frame.name) {
             if let Some((validator, _)) = &function.returns {

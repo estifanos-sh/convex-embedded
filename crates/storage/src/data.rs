@@ -202,15 +202,38 @@ impl Data {
         bytes: &[u8],
         set: &[(String, Value)],
     ) -> Result<(Vec<u8>, usize), StorageError> {
+        let stored = self.shape.fields(bytes).map_err(refused)?;
+        Self::object_of(stored, self.shape.names().len(), id, creation_time, set)
+    }
+
+    /// [`Self::object`] of the object `document` encodes, whose fields are read as they stand.
+    pub(crate) fn object_in(
+        id: &str,
+        creation_time: f64,
+        document: &[u8],
+        set: &[(String, Value)],
+    ) -> Result<(Vec<u8>, usize), StorageError> {
+        let fields = Entries::new(document).map_err(refused)?;
+        let width = fields.size_hint().1.unwrap_or_default();
+        Self::object_of(fields, width, id, creation_time, set)
+    }
+
+    fn object_of<'f>(
+        stored: impl Iterator<Item = (&'f str, &'f [u8])>,
+        width: usize,
+        id: &str,
+        creation_time: f64,
+        set: &[(String, Value)],
+    ) -> Result<(Vec<u8>, usize), StorageError> {
         enum Held<'a> {
             Stored(&'a [u8]),
             Set(&'a Value),
             Id,
             Time,
         }
-        let mut fields: Vec<(&str, Held<'_>)> = Vec::with_capacity(self.shape.names().len() + 2);
+        let mut fields: Vec<(&str, Held<'_>)> = Vec::with_capacity(width + set.len() + 2);
         let mut size = 2;
-        for (name, value) in self.shape.fields(bytes).map_err(refused)? {
+        for (name, value) in stored {
             if !set.iter().any(|(given, _)| given == name) {
                 size += name.len() + 1 + Value::measure(value).map_err(refused)?;
                 fields.push((name, Held::Stored(value)));

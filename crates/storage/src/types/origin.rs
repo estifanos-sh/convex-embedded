@@ -99,14 +99,27 @@ impl Origin {
     /// The payload of a row's projection record, written from the head and row as they are.
     #[must_use]
     pub(crate) fn projection_payload(head: &RowHead, row: Option<&value::Value>) -> Vec<u8> {
-        Record::default()
+        Self::projection_record(head, |record| record.opt_value(row))
+    }
+
+    /// [`Self::projection_payload`] of a row already encoded as the value encoding writes it.
+    #[must_use]
+    pub(crate) fn projection_payload_encoded(head: &RowHead, row: Option<&[u8]>) -> Vec<u8> {
+        Self::projection_record(head, |record| match row {
+            Some(row) => record.flag(true).bytes(row),
+            None => record.flag(false),
+        })
+    }
+
+    fn projection_record(head: &RowHead, row: impl FnOnce(Record) -> Record) -> Vec<u8> {
+        let record = Record::default()
             .text(&head.table)
             .text(&head.local_document_id)
             .text(&head.current_rev_id)
             .packed(&head.server_document_id)
             .flag(head.held)
-            .opt_packed(head.server_base.as_deref())
-            .opt_value(row)
+            .opt_packed(head.server_base.as_deref());
+        row(record)
             .real(head.logical_clock)
             .int(head.updated_time)
             .into_bytes()

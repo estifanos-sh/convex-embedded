@@ -18,6 +18,8 @@
 //! derives the old ones from the stored data, so an entry the write leaves unchanged is not
 //! rewritten.
 
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -143,6 +145,27 @@ impl Found {
             .collect()
     }
 
+    /// Writes the hit's columns into `out` as [`ColValue::encode_key`] encodes them, one entry
+    /// each, reusing the entries it holds.
+    pub(crate) fn write_keys(&self, hit: &Hit, out: &mut Vec<Vec<u8>>) -> Result<(), StorageError> {
+        out.resize_with(self.columns.len(), Vec::new);
+        let mut fields = Fields::new(self.key(hit), 0);
+        for (column, key) in self.columns.iter().zip(out.iter_mut()) {
+            key.clear();
+            match column {
+                Column::Time => ColValue::Real(read_time(&mut fields)?).write_key(key),
+                Column::Id => {
+                    read_id(&mut fields, "")?;
+                    ColValue::write_text_in(key, self.id(hit).as_bytes(), None);
+                }
+                Column::Value(ids) => ColValue::decode_key_in(&fields.bytes()?, ids.as_deref())
+                    .ok_or_else(|| decoded("a document order key"))?
+                    .write_key(key),
+            }
+        }
+        Ok(())
+    }
+
     /// Keeps the document whose key's fields are `key`'s parts, created at `creation_time`, its id
     /// the text after `id` in the ids.
     fn keep(&mut self, key: &[&[u8]], creation_time: f64, id: usize) -> Hit {
@@ -224,6 +247,46 @@ pub(crate) struct Scan {
     /// The bytes of documents a scan reads before it stops reading bodies: it reads at least one,
     /// and the hit past the last body it read tells there are more.
     pub(crate) budget: usize,
+}
+
+/// A hit of an `_id`-bounded scan by its key in creation order, ranked in the scan's direction.
+struct Ranked {
+    key: Vec<u8>,
+    at: usize,
+    descending: bool,
+}
+
+impl Ord for Ranked {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let order = self.key.cmp(&other.key);
+        if self.descending {
+            order.reverse()
+        } else {
+            order
+        }
+    }
+}
+
+impl PartialOrd for Ranked {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Ranked {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+
+impl Eq for Ranked {}
+
+/// How the key of `created` then `id` orders against `other`, without joining them.
+fn cmp_created(created: &[u8], id: &[u8], other: &[u8]) -> Ordering {
+    let head = other.get(..created.len()).unwrap_or(other);
+    created
+        .cmp(head)
+        .then_with(|| id.cmp(other.get(created.len()..).unwrap_or_default()))
 }
 
 /// One document a scan found: its creation time, and where its key and its id lie in the scan's
@@ -405,10 +468,13 @@ pub(crate) fn read_id(fields: &mut Fields<'_>, table: &str) -> Result<String, St
 
 /// A creation time's eight order-key bytes.
 fn time(creation_time: f64) -> [u8; 8] {
-    let key = ColValue::Real(creation_time).encode_key();
-    let mut out = [0u8; 8];
-    out.copy_from_slice(&key[1..9]);
-    out
+    let bits = creation_time.to_bits();
+    let key = if bits & 0x8000_0000_0000_0000 != 0 {
+        !bits
+    } else {
+        bits ^ 0x8000_0000_0000_0000
+    };
+    key.to_be_bytes()
 }
 
 fn read_time(fields: &mut Fields<'_>) -> Result<f64, StorageError> {
@@ -1143,22 +1209,6 @@ impl Documents<'_, '_> {
                 return Err(error);
             }
         }
-        // Each id's key in creation order: its creation time's bytes, which its hit's key ends
-        // with, then its id's.
-        let mut keyed: Vec<(Vec<u8>, &Hit)> = found
-            .hits
-            .iter()
-            .filter(|hit| admits(found.id(hit)))
-            .map(|hit| {
-                let key = found.key(hit);
-                let (id, created) = key.split_at(key.len() - 8);
-                ([created, id].concat(), hit)
-            })
-            .collect();
-        keyed.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-        if scan.descending {
-            keyed.reverse();
-        }
         let after = scan.after.as_ref().map(|after| {
             after
                 .iter()
@@ -1168,23 +1218,46 @@ impl Documents<'_, '_> {
                 })
                 .into_bytes()
         });
+        // A hit's key in creation order is its creation time's bytes, which its hit's key ends
+        // with, then its id's. The page's rows are the `limit` first of them past the cursor, so
+        // a heap of that many holds the worst kept at its top and a hit no better than it is
+        // never keyed.
+        let mut kept: BinaryHeap<Ranked> = BinaryHeap::new();
+        for (at, hit) in found.hits.iter().enumerate() {
+            if scan.limit == 0 {
+                break;
+            }
+            let hit_key = found.key(hit);
+            let (id, created) = hit_key.split_at(hit_key.len() - 8);
+            let rank = |other: &[u8]| {
+                let order = cmp_created(created, id, other);
+                if scan.descending {
+                    order.reverse()
+                } else {
+                    order
+                }
+            };
+            if after.as_ref().is_some_and(|after| rank(after).is_le()) || !admits(found.id(hit)) {
+                continue;
+            }
+            if kept.len() == scan.limit {
+                if kept.peek().is_none_or(|worst| rank(&worst.key).is_ge()) {
+                    continue;
+                }
+                kept.pop();
+            }
+            kept.push(Ranked {
+                key: [created, id].concat(),
+                at,
+                descending: scan.descending,
+            });
+        }
         let mut out = Found::new(&[Column::Time, Column::Id]);
-        for (key, hit) in keyed
-            .iter()
-            .filter(|(key, _)| {
-                after.as_ref().is_none_or(|after| {
-                    if scan.descending {
-                        key < after
-                    } else {
-                        key > after
-                    }
-                })
-            })
-            .take(scan.limit)
-        {
+        for ranked in kept.into_sorted_vec() {
+            let hit = &found.hits[ranked.at];
             let id = out.ids.len();
             out.ids.push_str(found.id(hit));
-            out.keep(&[key], hit.creation_time, id);
+            out.keep(&[&ranked.key], hit.creation_time, id);
         }
         self.page_bodies(&prefix, &mut out, bodies, scan.budget, visit)?;
         Ok(out)

@@ -61,7 +61,7 @@ impl Reads<'_> {
                 ReadAnswer::Page { page }
             }
             Read::Names { shape } => ReadAnswer::Names {
-                names: store.doc().names(shape)?,
+                names: store.doc().names(shape)?.to_vec(),
             },
             Read::Page { spec } => {
                 let page: binding::Page = store.doc().page().read(&spec.try_into()?)?.try_into()?;

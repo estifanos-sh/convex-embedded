@@ -18,6 +18,13 @@
 //! - `staged` (8, 9): a mutation's write and then its read of one table, once it staged `n` rows
 //!   there and read them in that order before: rows it inserted read by position
 //!   (`order("desc").first()`), stored rows it patched read by one key (`withIndex` `eq`, `first`).
+//! - `page ids` (S9): a 32-row page read in creation order of the rows whose `_id` lies in a bound
+//!   holding all `n` of a table's rows, counted in allocations: a page costs the rows it holds,
+//!   never the heads the bound admits.
+//! - `staged window` (S11): the first 32 of `n` rows a mutation staged, read inside an end key,
+//!   counted in allocations: a row costs what it is compared with, not its keys re-encoded.
+//! - `nested undo` (S12): `n` nested mutations each patching one row, counted in the bytes the run
+//!   holds once they are released: a released call leaves no undo behind.
 //! - `count` (S1, S2): a table's rows counted with `n` committed, and in a mutation that staged
 //!   as many inserts as it deleted stored rows, counted in the entries stepped onto and the
 //!   allocations.
@@ -376,6 +383,7 @@ const ROOM: RunRoom = RunRoom {
 enum Staged {
     Inserts,
     Patches,
+    Window,
 }
 
 /// A device table of rows each holding a `rank`, which `by_rank` orders.
@@ -457,6 +465,7 @@ fn start(store: &EmbeddedStore) -> Result<(), StorageError> {
 fn read(store: &EmbeddedStore, staged: Staged, n: usize) -> Result<(), StorageError> {
     let (index, bounds, order, fields) = match staged {
         Staged::Inserts => (None, None, Order::Desc, vec!["_creationTime", "_id"]),
+        Staged::Window => (None, None, Order::Asc, vec!["_creationTime", "_id"]),
         Staged::Patches => (
             Some("by_rank".to_owned()),
             Some(vec![Bound::Eq {
@@ -476,9 +485,10 @@ fn read(store: &EmbeddedStore, staged: Staged, n: usize) -> Result<(), StorageEr
         filters: Vec::new(),
         declared: Vec::new(),
         run: Some(fields.into_iter().map(str::to_owned).collect()),
-        take: 1,
+        take: if let Staged::Window = staged { 32 } else { 1 },
         page: None,
-        end: None,
+        end: matches!(staged, Staged::Window)
+            .then(|| vec![ColValue::Real(f64::MAX), ColValue::Text("~".to_owned())]),
         budget: Budget::default(),
         hosted: 0,
     })?;
@@ -489,6 +499,7 @@ fn staged(dir: &Path, staged: Staged, n: usize) -> Result<u64, StorageError> {
     let label = match staged {
         Staged::Inserts => "inserts",
         Staged::Patches => "patches",
+        Staged::Window => "window",
     };
     let inputs = crate::fixture::inputs::Inputs::open()?;
     let store = EmbeddedStore::open(
@@ -513,7 +524,7 @@ fn staged(dir: &Path, staged: Staged, n: usize) -> Result<u64, StorageError> {
     }
     start(&store)?;
     let write = |at: usize| match staged {
-        Staged::Inserts => insert(&store, at),
+        Staged::Inserts | Staged::Window => insert(&store, at),
         Staged::Patches => patch(&store, at),
     };
     for at in 0..n {
@@ -522,7 +533,7 @@ fn staged(dir: &Path, staged: Staged, n: usize) -> Result<u64, StorageError> {
     read(&store, staged, n)?;
     let (usage, ran) = HEAP.measure(|| {
         write(match staged {
-            Staged::Inserts => n,
+            Staged::Inserts | Staged::Window => n,
             Staged::Patches => n / 2,
         })?;
         read(&store, staged, n)
@@ -530,6 +541,79 @@ fn staged(dir: &Path, staged: Staged, n: usize) -> Result<u64, StorageError> {
     ran?;
     store.run().finish(RunFinish::Threw { error: None })?;
     Ok(usage.blocks)
+}
+
+/// A 32-row page of the rows whose `_id` a bound holding all `n` admits.
+fn ids(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let inputs = crate::fixture::inputs::Inputs::open()?;
+    let store = EmbeddedStore::open(
+        &fresh(dir, &format!("scale-ids-{n}")),
+        "selector",
+        "identity",
+        inputs.entropy,
+        inputs.now,
+    )?;
+    store.migration().prepare(&items())?;
+    start(&store)?;
+    for at in 0..n {
+        insert(&store, at)?;
+    }
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    let plan = Plan {
+        table: ITEMS.to_owned(),
+        index: None,
+        bounds: Some(vec![Bound::Range {
+            lower: Some(ColValue::Text(item(0))),
+            lower_inclusive: true,
+            upper: Some(ColValue::Text(format!("{ITEMS}|~"))),
+            upper_inclusive: false,
+        }]),
+        order: Order::Asc,
+        after: None,
+        merge: None,
+        filters: Vec::new(),
+        declared: Vec::new(),
+        run: None,
+        take: 32,
+        page: None,
+        end: None,
+        budget: Budget::default(),
+        hosted: 0,
+    };
+    let (usage, read) = HEAP.measure(|| store.doc().plan().read(&plan));
+    read?;
+    Ok(usage.blocks)
+}
+
+/// The bytes a run holds after `n` nested mutations each patched one row and were released.
+fn nested(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let inputs = crate::fixture::inputs::Inputs::open()?;
+    let store = EmbeddedStore::open(
+        &fresh(dir, &format!("scale-nested-{n}")),
+        "selector",
+        "identity",
+        inputs.entropy,
+        inputs.now,
+    )?;
+    store.migration().prepare(&items())?;
+    start(&store)?;
+    insert(&store, 0)?;
+    let (usage, ran) = HEAP.measure(|| -> Result<(), StorageError> {
+        for _ in 0..n {
+            let mark = store.run().mark()?;
+            patch(&store, 0)?;
+            store.run().release(mark)?;
+        }
+        Ok(())
+    });
+    ran?;
+    store.run().finish(RunFinish::Threw { error: None })?;
+    Ok(u64::try_from(usage.live).unwrap_or_default())
 }
 
 const NOTES: &str = "notes";
@@ -1265,6 +1349,50 @@ fn settles(dir: &Path) -> Result<bool, StorageError> {
     Ok(flat)
 }
 
+/// The gates of the plan walk and the run behind it: the staged reads, the `_id` page and the
+/// undo log.
+fn plans(dir: &Path) -> Result<bool, StorageError> {
+    let mut flat = true;
+    for (item, shape, name) in [
+        (9, Staged::Inserts, "staged inserts"),
+        (8, Staged::Patches, "staged patches"),
+    ] {
+        flat &= super::flat(
+            item,
+            name,
+            "allocations a write and read",
+            1_000,
+            staged(dir, shape, 1_000)?,
+            staged(dir, shape, 10_000)?,
+        );
+    }
+    flat &= super::flat(
+        "S11",
+        "staged window",
+        "allocations a write and read",
+        1_000,
+        staged(dir, Staged::Window, 1_000)?,
+        staged(dir, Staged::Window, 10_000)?,
+    );
+    flat &= super::flat(
+        "S9",
+        "page ids",
+        "allocations a page",
+        1_000,
+        ids(dir, 1_000)?,
+        ids(dir, 10_000)?,
+    );
+    flat &= super::flat(
+        "S12",
+        "nested undo",
+        "bytes held",
+        1_000,
+        nested(dir, 1_000)?,
+        nested(dir, 10_000)?,
+    );
+    Ok(flat)
+}
+
 pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
     let blocks = "allocations";
     let mut flat = true;
@@ -1305,19 +1433,7 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
         refusal(dir, 1_000, 200)?,
         refusal(dir, 10_000, 200)?,
     );
-    for (item, shape, name) in [
-        (9, Staged::Inserts, "staged inserts"),
-        (8, Staged::Patches, "staged patches"),
-    ] {
-        flat &= super::flat(
-            item,
-            name,
-            "allocations a write and read",
-            1_000,
-            staged(dir, shape, 1_000)?,
-            staged(dir, shape, 10_000)?,
-        );
-    }
+    flat &= plans(dir)?;
     flat &= super::flat(
         "S1",
         "count",

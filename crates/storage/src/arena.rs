@@ -28,44 +28,55 @@ const HEADER: u64 = SUM as u64;
 const STRIDE: u64 = HEADER + CHUNK as u64;
 
 /// Where a content's records lie in its arena: runs of records one after another, each its
-/// first record's offset and how many there are.
+/// first record's offset and how many there are, and how many records the runs up to and with
+/// each hold, which finds the run of a chunk by search.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Runs(Vec<(u64, u32)>);
+pub(crate) struct Runs {
+    runs: Vec<(u64, u32)>,
+    ends: Vec<u32>,
+}
 
 impl Runs {
-    pub(crate) const fn new(runs: Vec<(u64, u32)>) -> Self {
-        Self(runs)
+    pub(crate) fn new(runs: Vec<(u64, u32)>) -> Self {
+        let ends = runs
+            .iter()
+            .scan(0u32, |held, (_, count)| {
+                *held += count;
+                Some(*held)
+            })
+            .collect();
+        Self { runs, ends }
     }
 
     pub(crate) fn runs(&self) -> &[(u64, u32)] {
-        &self.0
+        &self.runs
     }
 
     /// Adds the record at `at`, after every one already held.
     pub(crate) fn push(&mut self, at: u64) {
-        if let Some((start, count)) = self.0.last_mut() {
+        if let (Some((start, count)), Some(end)) = (self.runs.last_mut(), self.ends.last_mut()) {
             if *start + u64::from(*count) * STRIDE == at {
                 *count += 1;
+                *end += 1;
                 return;
             }
         }
-        self.0.push((at, 1));
+        let held = self.count();
+        self.runs.push((at, 1));
+        self.ends.push(held + 1);
     }
 
     /// How many records it holds.
     pub(crate) fn count(&self) -> u32 {
-        self.0.iter().map(|(_, count)| count).sum()
+        self.ends.last().copied().unwrap_or(0)
     }
 
     /// The offset of the record of chunk `index`.
-    pub(crate) fn at(&self, mut index: u32) -> Option<u64> {
-        for &(start, count) in &self.0 {
-            if index < count {
-                return Some(start + u64::from(index) * STRIDE);
-            }
-            index -= count;
-        }
-        None
+    pub(crate) fn at(&self, index: u32) -> Option<u64> {
+        let run = self.ends.partition_point(|&end| end <= index);
+        let &(start, _) = self.runs.get(run)?;
+        let before = run.checked_sub(1).map_or(0, |run| self.ends[run]);
+        Some(start + u64::from(index - before) * STRIDE)
     }
 }
 

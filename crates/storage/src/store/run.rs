@@ -258,15 +258,21 @@ fn pending<'v>(values: impl Iterator<Item = &'v Value>) -> bool {
     false
 }
 
-/// `fields` with each top-level field `skip` names left out.
-fn without(fields: &Object, skip: &[Arc<str>]) -> Object {
+/// `fields` with each top-level field `skip` names left out; borrowed when it names none.
+fn without<'o>(fields: &'o Object, skip: &[Arc<str>]) -> Cow<'o, Object> {
+    if fields
+        .entries()
+        .all(|(name, _)| skip.binary_search(name).is_err())
+    {
+        return Cow::Borrowed(fields);
+    }
     let mut kept = Object::with_capacity(fields.len());
     for (name, value) in fields.entries() {
         if skip.binary_search(name).is_err() {
             kept.insert(Arc::clone(name), value.clone());
         }
     }
-    kept
+    Cow::Owned(kept)
 }
 
 /// The encoding of `fields` as an object, each top-level field `skip` names left out.
@@ -444,6 +450,17 @@ impl Run {
     fn mark(&mut self) -> u32 {
         let undo = self.undo.get_or_insert_with(Vec::new);
         u32::try_from(undo.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Drops the undo log back to `mark`, which no enclosing call can roll back to any longer.
+    fn release(&mut self, mark: u32) {
+        let Some(undo) = &mut self.undo else {
+            return;
+        };
+        undo.truncate(usize::try_from(mark).unwrap_or(usize::MAX));
+        if undo.is_empty() {
+            self.undo = None;
+        }
     }
 
     fn rewind(&mut self, mark: u32) {
@@ -633,6 +650,13 @@ impl Txn<'_> {
         self.with_run(&mut |run| Ok(run.mark()))
     }
 
+    pub(super) fn run_release(&self, mark: u32) -> Result<(), StorageError> {
+        self.with_run(&mut |run| {
+            run.release(mark);
+            Ok(())
+        })
+    }
+
     pub(super) fn run_rewind(&self, mark: u32) -> Result<(), StorageError> {
         self.with_run(&mut |run| {
             run.rewind(mark);
@@ -702,8 +726,12 @@ impl Txn<'_> {
                 set.extend(written);
                 set
             };
-            let doc = data.stored(&encode_without(&write.data, &[]), write.creation_time, &[])?;
-            data.object(id, write.creation_time, &doc.bytes[8..], &set)?
+            Data::object_in(
+                id,
+                write.creation_time,
+                &encode_without(&write.data, &[]),
+                &set,
+            )?
         } else {
             let Some(doc) = self.documents(&runtime, |documents| documents.read(id))? else {
                 return Ok(None);
@@ -728,12 +756,12 @@ impl Txn<'_> {
     /// The plain fields of the row a write of `id` stands on, its creation time, and its size as
     /// Convex counts the document: the run's staged row, or the stored one with each
     /// collaborative field held inside a plain value rendered; `None` when neither holds it.
-    fn run_current(
+    fn run_current<'r>(
         &self,
-        run: &Run,
+        run: &'r Run,
         runtime: &TableRuntime,
         id: &str,
-    ) -> Result<Option<(Object, f64)>, StorageError> {
+    ) -> Result<Option<(Cow<'r, Object>, f64)>, StorageError> {
         if let Some(touched) = run.touched(&runtime.def.name, id) {
             return Ok(match (&touched.write, touched.deleted) {
                 (Some(write), false) => {
@@ -757,7 +785,7 @@ impl Txn<'_> {
             let set = self.rendered(&runtime.def, &nested, id, super::dirty::Reader::Caller)?;
             Data::set(&mut fields, set);
         }
-        Ok(Some((fields, doc.creation_time())))
+        Ok(Some((Cow::Owned(fields), doc.creation_time())))
     }
 
     /// Stages one write of the run's handler, its value encoded as `value`, unless it costs more
@@ -894,7 +922,7 @@ impl Txn<'_> {
         let stored = !fresh && previous.is_none_or(|previous| previous.data_only);
         let merge_only = merge_only && previous.is_none_or(|previous| previous.merge_only);
         let set = sized(&written, &partial);
-        let mut merged = current.clone();
+        let mut merged = Object::clone(&current);
         for (name, value) in partial {
             merged.insert(name, value);
         }
@@ -1327,7 +1355,7 @@ impl Txn<'_> {
         if imaged || edited.is_some() {
             let plain = without(&write.data, &runtime.merged);
             if let Some(edited) = edited {
-                let mut after = plain.clone();
+                let mut after = Object::clone(&plain);
                 after.insert("_id", Value::String(row.id.clone()));
                 after.insert("_creationTime", Value::Float64(write.creation_time));
                 built.changed.push(RunChange {
@@ -1344,7 +1372,7 @@ impl Txn<'_> {
                 built.images.push(crate::push::Image::Value {
                     table: row.table.clone(),
                     row_id: row.id.clone(),
-                    value: Value::Object(plain),
+                    value: Value::Object(plain.into_owned()),
                     collaborative: Vec::new(),
                     creation_time: write.creation_time,
                 });

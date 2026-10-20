@@ -60,6 +60,12 @@ impl Run<'_> {
         self.store.read(|txn| txn.run_mark())
     }
 
+    /// Forgets the point `mark` named once no enclosing call can roll back to one: what the run
+    /// staged since is final.
+    pub fn release(&self, mark: u32) -> Result<(), StorageError> {
+        self.store.read(|txn| txn.run_release(mark))
+    }
+
     pub fn rewind(&self, mark: u32) -> Result<(), StorageError> {
         self.store.read(|txn| txn.run_rewind(mark))
     }

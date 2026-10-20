@@ -80,7 +80,7 @@ impl Doc<'_> {
     }
 
     /// The names of the shape a page named by `shape`, in the order its rows hold them.
-    pub fn names(&self, shape: u32) -> Result<Vec<String>, StorageError> {
+    pub fn names(&self, shape: u32) -> Result<std::sync::Arc<[String]>, StorageError> {
         self.store.shape_names(shape)
     }
 

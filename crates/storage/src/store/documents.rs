@@ -224,33 +224,65 @@ fn id_text(value: &ColValue) -> Option<&str> {
     }
 }
 
-/// Whether `id` lies within an id bound.
-fn id_admits(bound: &Bound, id: &str) -> bool {
-    let id = ColValue::Text(id.to_owned()).encode_key();
-    match bound {
-        Bound::Eq { value } => value.encode_key() == id,
-        Bound::Range {
-            lower,
-            lower_inclusive,
-            upper,
-            upper_inclusive,
-        } => {
-            lower.as_ref().is_none_or(|lower| {
-                let lower = lower.encode_key();
-                if *lower_inclusive {
-                    id >= lower
-                } else {
-                    id > lower
-                }
-            }) && upper.as_ref().is_none_or(|upper| {
-                let upper = upper.encode_key();
-                if *upper_inclusive {
-                    id <= upper
-                } else {
-                    id < upper
-                }
-            })
-        }
+/// The id bounds of a read, each side encoded once as the order keys it.
+struct IdBounds(Vec<Edges>);
+
+enum Edges {
+    Eq(Vec<u8>),
+    Range {
+        lower: Option<(Vec<u8>, bool)>,
+        upper: Option<(Vec<u8>, bool)>,
+    },
+}
+
+impl IdBounds {
+    fn new(bounds: &[Bound]) -> Self {
+        Self(
+            bounds
+                .iter()
+                .map(|bound| match bound {
+                    Bound::Eq { value } => Edges::Eq(value.encode_key()),
+                    Bound::Range {
+                        lower,
+                        lower_inclusive,
+                        upper,
+                        upper_inclusive,
+                    } => Edges::Range {
+                        lower: lower
+                            .as_ref()
+                            .map(|lower| (lower.encode_key(), *lower_inclusive)),
+                        upper: upper
+                            .as_ref()
+                            .map(|upper| (upper.encode_key(), *upper_inclusive)),
+                    },
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether `id` lies within every bound; `key` is a buffer its key is written into.
+    fn admits(&self, key: &mut Vec<u8>, id: &str) -> bool {
+        key.clear();
+        ColValue::write_text_in(key, id.as_bytes(), None);
+        let key: &[u8] = key;
+        self.0.iter().all(|edges| match edges {
+            Edges::Eq(equal) => equal == key,
+            Edges::Range { lower, upper } => {
+                lower.as_ref().is_none_or(|(lower, inclusive)| {
+                    if *inclusive {
+                        key >= lower
+                    } else {
+                        key > lower
+                    }
+                }) && upper.as_ref().is_none_or(|(upper, inclusive)| {
+                    if *inclusive {
+                        key <= upper
+                    } else {
+                        key < upper
+                    }
+                })
+            }
+        })
     }
 }
 
@@ -285,7 +317,9 @@ pub(super) fn doc_scan_run(
         ),
         _ => (None, None),
     };
-    let admits = |id: &str| bounds.iter().all(|bound| id_admits(bound, id));
+    let edges = IdBounds::new(bounds);
+    let key = std::cell::RefCell::new(Vec::new());
+    let admits = |id: &str| edges.admits(&mut key.borrow_mut(), id);
     txn.driver.keys(&mut |keys| {
         keys.documents(&runtime.def.name, &identity, &runtime.layout)
             .scan_id_bounded(

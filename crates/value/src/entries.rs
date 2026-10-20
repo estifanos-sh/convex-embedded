@@ -35,4 +35,8 @@ impl<'a> Iterator for Entries<'a> {
         Value::skip(&mut self.input).ok()?;
         Some((name, self.input.since(start)))
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, Some(self.left))
+    }
 }

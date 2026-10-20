@@ -289,28 +289,25 @@ impl EmbeddedStore {
     /// a reader asks for a shape's names after the page that named it, whatever the schema has
     /// moved to since.
     pub(super) fn shape_id(&self, data: &crate::data::Data) -> u32 {
-        self.shapes
-            .lock()
-            .entry(data.id())
-            .or_insert_with(|| Arc::clone(data.shape()));
+        self.shapes.lock().entry(data.id()).or_insert_with(|| {
+            data.shape()
+                .names()
+                .iter()
+                .map(|name| (**name).to_owned())
+                .collect()
+        });
         data.id()
     }
 
     /// The names of the shape a page named by `id`.
-    pub(super) fn shape_names(&self, id: u32) -> Result<Vec<String>, StorageError> {
+    pub(super) fn shape_names(&self, id: u32) -> Result<Arc<[String]>, StorageError> {
         if id == 0 {
-            return Ok(Vec::new());
+            return Ok(Arc::default());
         }
         self.shapes
             .lock()
             .get(&id)
-            .map(|shape| {
-                shape
-                    .names()
-                    .iter()
-                    .map(|name| (**name).to_owned())
-                    .collect()
-            })
+            .map(Arc::clone)
             .ok_or_else(|| StorageError::Invariant(format!("no page named the shape {id}")))
     }
 

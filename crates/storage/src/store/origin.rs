@@ -121,11 +121,22 @@ impl Txn<'_> {
         let Some(head) = self.remote_doc_read(table, local_id)? else {
             return Ok(());
         };
-        let row = self.documents_accepted_row(&head)?;
+        let table_runtime = self.store().runtime(table)?;
+        let row = self
+            .documents(&table_runtime, |documents| documents.read(local_id))?
+            .map(|doc| {
+                table_runtime.layout.data.object(
+                    &head.server_document_id,
+                    doc.creation_time(),
+                    doc.data(),
+                    &[],
+                )
+            })
+            .transpose()?;
         self.origin_write(
             OriginKind::RemoteProjection,
             &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
-            Origin::projection_payload(&head, row.as_ref()),
+            Origin::projection_payload_encoded(&head, row.as_ref().map(|(row, _)| row.as_slice())),
         )
     }
 
