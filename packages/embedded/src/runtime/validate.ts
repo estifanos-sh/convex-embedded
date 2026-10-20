@@ -79,7 +79,7 @@ function check(value: unknown, validator: ValidatorJSON, path: Trail): string | 
       if (typeof value !== "string") return `${path.at} must be an id${received(value)}`;
       return owner(value) === validator.tableName
         ? undefined
-        : `${path.at} must be an id for table ${validator.tableName}; received ${JSON.stringify(value)}. If this came from stale local browser data, clear local data for this origin, including OPFS/storage buckets. Clearing only localStorage does not reset the embedded database.`;
+        : `${path.at} must be an id for table ${validator.tableName}; received ${JSON.stringify(value)}. If this id came from stale local data, clear this application's local embedded data.`;
     case "literal":
       return Value.equal(
         value === commitTsPlaceholder ? MAX_COMMIT_TS : value,

@@ -412,7 +412,7 @@ fn received(value: &Value) -> &'static str {
 #[inline(never)]
 fn foreign(at: &str, table: &str, text: &str) -> String {
     format!(
-        "{at} must be an id for table {table}; received {}. If this came from stale local browser data, clear local data for this origin, including OPFS/storage buckets. Clearing only localStorage does not reset the embedded database.",
+        "{at} must be an id for table {table}; received {}. If this id came from stale local data, clear this application's local embedded data.",
         json(text)
     )
 }
