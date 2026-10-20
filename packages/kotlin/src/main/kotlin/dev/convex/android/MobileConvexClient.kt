@@ -6,23 +6,21 @@ import dev.convex.embedded.Device
 import dev.convex.embedded.StoreFailure
 import dev.convex.embedded.TokenSource
 import dev.convex.embedded.Watching
+import dev.convex.embedded.mobile.Native
 import dev.convex.embedded.wire.CallKind
-import dev.convex.embedded.wire.ConvexJson
 import dev.convex.embedded.wire.CoreAnswer
 import dev.convex.embedded.wire.CoreInput
 import dev.convex.embedded.wire.Failure
-import dev.convex.embedded.wire.Reader
 import dev.convex.embedded.wire.Value
 import dev.convex.embedded.wire.WireException
 import dev.convex.embedded.wire.WireFailure
 import dev.convex.embedded.wire.Writer
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * The client [ConvexClient] marshals to, over this device's store: queries, mutations and actions
@@ -213,20 +211,20 @@ class MobileConvexClient(
     }
 
     private companion object {
-        val parser = Json
-
+        /** The arguments' value encoding: one object of the JSON text of each, read by the core. */
         fun encode(args: Map<String, String>): ByteArray {
-            val fields = LinkedHashMap<String, Value>(args.size)
-            for ((name, text) in args) fields[name] = ConvexJson.value(parser.parseToJsonElement(text))
-            return Writer().also { it.value(Value.Obj(fields)) }.finish()
+            val text = StringBuilder("{")
+            for ((name, json) in args) {
+                if (text.length > 1) text.append(',')
+                text.append(JsonPrimitive(name)).append(':').append(json)
+            }
+            return Native.jsonRead(text.append('}').toString())
         }
 
-        fun json(bytes: ByteArray): String {
-            val input = Reader(bytes)
-            val value = input.value()
-            input.finish()
-            return ConvexJson.json(value).toString()
-        }
+        /** The Convex JSON of the value `bytes` encodes, written by the core. */
+        fun json(bytes: ByteArray): String = Native.jsonWrite(bytes)
+
+        fun json(value: Value): String = json(Writer().also { it.value(value) }.finish())
 
         /** The exception for `message` under `code`: the typed one a coded failure is, plain for none. */
         fun coded(code: String, message: String, refusal: String? = null): ClientException =
@@ -238,8 +236,8 @@ class MobileConvexClient(
         /** What a handler threw: a `ConvexError`'s data, or a typed error's message. */
         fun failed(failure: Failure): Held {
             val data = failure.data ?: return Held.Error(text(failure), null, failure.code, failure.refusal)
-            val json = ConvexJson.json(data)
-            return Held.Error((json as? JsonPrimitive)?.takeIf { it.isString }?.content ?: json.toString(), json.toString())
+            val json = json(data)
+            return Held.Error((data as? Value.Str)?.value ?: json, json)
         }
 
         fun value(answer: CoreAnswer): String =
@@ -247,7 +245,7 @@ class MobileConvexClient(
                 is CoreAnswer.Returned -> json(answer.value)
                 is CoreAnswer.Threw -> throw exception(failed(answer.failure))
                 is CoreAnswer.Rejected ->
-                    throw answer.data?.let { ClientException.ConvexException(ConvexJson.json(it).toString()) }
+                    throw answer.data?.let { ClientException.ConvexException(json(it)) }
                         ?: coded("EMBEDDED_REJECTED", answer.error ?: "the mutation ${answer.mutationId} was rejected")
                 is CoreAnswer.Left ->
                     throw coded("EMBEDDED_RUNTIME", "The store moved to another identity partition while this work ran; it was not applied.")
@@ -274,6 +272,7 @@ class MobileConvexClient(
                 is StoreFailure -> internal(error.failure)
                 is WireFailure -> internal(error.failure)
                 is WireException -> coded("EMBEDDED_INVALID_ARGUMENT", error.message ?: "invalid value")
+                is IllegalStateException -> internal(StoreFailure.bridge(error.message ?: "the native call failed").failure)
                 else -> ClientException.InternalException(error.message ?: error.javaClass.simpleName)
             }
     }

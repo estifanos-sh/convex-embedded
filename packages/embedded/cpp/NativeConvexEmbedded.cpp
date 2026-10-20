@@ -471,7 +471,7 @@ struct Placing {
   std::string root;
 };
 
-void placed(void *context, CemBuffer buffer) noexcept {
+void placed(void *context, const CemPlacement *, CemBuffer buffer) noexcept {
   std::unique_ptr<Placing> placing(static_cast<Placing *>(context));
   placing->settle.end(consume(buffer, ""), [root = placing->root](jsi::Runtime &rt) -> jsi::Value {
     return jsi::String::createFromUtf8(rt, root);

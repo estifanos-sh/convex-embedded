@@ -110,6 +110,14 @@ typedef struct CemFile {
   const char *from;
 } CemFile;
 
+typedef struct CemPlacement {
+  struct CemSlice graph;
+  struct CemSlice schema;
+  struct CemSlice store;
+} CemPlacement;
+
+typedef void (*CemPlaced)(void*, const struct CemPlacement*, struct CemBuffer);
+
 typedef struct CemRowSink {
   void *context;
   void (*row)(void*);
@@ -211,7 +219,7 @@ void cem_place(const char *dir,
                const char *origin,
                void *assets,
                void *context,
-               CemSettle settle);
+               CemPlaced settle);
 
 void cem_close(uint64_t handle, void *context, CemSettle settle);
 
@@ -245,6 +253,10 @@ struct CemBuffer cem_transfer_append(uint64_t handle,
                                      uint32_t op,
                                      const uint8_t *bytes,
                                      uintptr_t len);
+
+struct CemBuffer cem_json_read(const uint8_t *bytes, uintptr_t len, struct CemBuffer *error);
+
+struct CemBuffer cem_json_write(const uint8_t *bytes, uintptr_t len, struct CemBuffer *error);
 
 void cem_buffer_free(struct CemBuffer buffer);
 

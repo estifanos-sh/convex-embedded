@@ -52,6 +52,12 @@ object Native {
 
   external fun storageBindingContractId(): String
 
+  /** The value encoding of the Convex value the Convex JSON `text` spells. */
+  external fun jsonRead(text: String): ByteArray
+
+  /** The Convex JSON text of the value `bytes` encodes. */
+  external fun jsonWrite(bytes: ByteArray): String
+
   /** Opens the store at `path`, its effects reaching `performer`; `settled` receives its handle. */
   external fun open(
     path: String,

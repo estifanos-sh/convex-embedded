@@ -20,8 +20,8 @@ use binding::{CoreInput, Failure, Reply};
 use host::{Answer, Once, Performer, Settled, Turn};
 
 use crate::{
-    close_handle_with, delete_path_with, export_file, frame, give, give_encoded, open_path_with,
-    post_bytes, transfer_append, transfer_chunk, BridgeError,
+    close_handle_with, delete_path_with, export_file, frame, give, give_encoded, json_read,
+    json_write, open_path_with, post_bytes, transfer_append, transfer_chunk, BridgeError,
 };
 
 #[unsafe(no_mangle)]
@@ -53,6 +53,44 @@ fn contract(mut env: EnvUnowned<'_>, id: &str) -> jstring {
         env.new_string(id)
             .map(JString::into_raw)
             .map_err(|error| format!("contract id allocation failed: {error}"))
+    })
+}
+
+/// The value encoding of the Convex value the Convex JSON `text` spells.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_mobile_Native_jsonRead<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    text: JString<'local>,
+) -> jobject {
+    bridge(&mut env, "JSON read", &mut |env| {
+        let text = java_string(env, &text, "text")
+            .and_then(|text| {
+                text.ok_or_else(|| BridgeError::Protocol("text must not be null".to_owned()))
+            })
+            .and_then(|text| json_read(&text))
+            .map_err(|error| error.marker())?;
+        env.byte_array_from_slice(&text)
+            .map(JByteArray::into_raw)
+            .map_err(|error| host_error(format!("value allocation failed: {error}")).marker())
+    })
+}
+
+/// The Convex JSON text of the value `bytes` encodes.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_mobile_Native_jsonWrite<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    bytes: JByteArray<'local>,
+) -> jstring {
+    bridge(&mut env, "JSON write", &mut |env| {
+        let bytes = env.convert_byte_array(&bytes).map_err(|error| {
+            BridgeError::Protocol(format!("bytes are invalid: {error}")).marker()
+        })?;
+        let text = json_write(&bytes).map_err(|error| error.marker())?;
+        env.new_string(text)
+            .map(JString::into_raw)
+            .map_err(|error| host_error(format!("text allocation failed: {error}")).marker())
     })
 }
 

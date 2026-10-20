@@ -7,7 +7,8 @@ use std::{
 use host::{Answer, Settled as Settle};
 
 use crate::{
-    close_handle_with, delete_path_with, export_file, frame, give_encoded, open_path_with,
+    close_handle_with, delete_path_with, export_file, frame, give_encoded, json_read, json_write,
+    open_path_with,
     performer::CemPerformer,
     place::Renamed,
     place_with, post_bytes,
@@ -101,14 +102,6 @@ impl Settled {
 }
 
 impl Settled {
-    /// Settles with the placing's outcome alone: its root is `<dir>/manifest`.
-    fn into_placed(self) -> Settle<host::Placed> {
-        Settle::new(
-            Box::new(move |result: Result<host::Placed, _>| self.finish(result.map(drop))),
-            closed,
-        )
-    }
-
     fn finish(self, result: Result<(), binding::Failure>) {
         let reply = match result {
             Ok(()) => CemBuffer::empty(),
@@ -242,12 +235,59 @@ pub struct CemFile {
     pub from: *const c_char,
 }
 
+/// What a placing answers beside its root, `<dir>/manifest`: the hashes of the application's
+/// module graph and schema the manifest records, and its store's schema as the core's binding
+/// encodes it, which the store's `setup` takes. Each is borrowed for the call alone.
+#[repr(C)]
+pub struct CemPlacement {
+    pub graph: CemSlice,
+    pub schema: CemSlice,
+    pub store: CemSlice,
+}
+
+/// Where a placing's outcome goes: `settle(context, placement, error)`, called once from a thread
+/// the library owns. On success `placement` points to the placing and `error` is empty; on failure
+/// `placement` is null and `error` holds a UTF-8 error, the host's to free with `cem_buffer_free`.
+pub type CemPlaced = extern "C" fn(*mut c_void, *const CemPlacement, CemBuffer);
+
+struct Placing {
+    context: *mut c_void,
+    settle: CemPlaced,
+}
+
+// SAFETY: `cem_place`'s contract requires `context` to be usable by `settle` on any thread.
+unsafe impl Send for Placing {}
+
+impl Placing {
+    fn finish(self, result: Result<host::Placed, binding::Failure>) {
+        match result {
+            Ok(placed) => {
+                let placement = CemPlacement {
+                    graph: CemSlice::of(placed.graph.as_bytes()),
+                    schema: CemSlice::of(placed.schema.as_bytes()),
+                    store: CemSlice::of(&placed.store),
+                };
+                (self.settle)(self.context, &raw const placement, CemBuffer::empty());
+            }
+            Err(failure) => (self.settle)(
+                self.context,
+                ptr::null(),
+                CemBuffer::from_vec(failure.bridge().into_bytes()),
+            ),
+        }
+    }
+
+    fn once(self) -> Settle<host::Placed> {
+        Settle::new(Box::new(move |result| self.finish(result)), closed)
+    }
+}
+
 /// Place an application's pack in the directory `dir` without waiting, each section verified as
 /// it is copied, once: the build put its files in `origin`, those `files` renames (`count` of them)
 /// under names of their own and every other under its name in the packer's output, a directory, or on Android with a non-null `assets`, an `AAssetManager *`, a
-/// directory of the package's assets (the root when empty). A thread the library owns answers through `settle(context, error)`
-/// exactly once; `error` is empty on success, when `<dir>/manifest` is the root to install, and
-/// holds a UTF-8 error otherwise.
+/// directory of the package's assets (the root when empty). A thread the library owns answers through
+/// `settle(context, placement, error)` exactly once (`CemPlaced`); on success `<dir>/manifest` is
+/// the root to install.
 ///
 /// # Safety
 ///
@@ -262,9 +302,9 @@ pub unsafe extern "C" fn cem_place(
     origin: *const c_char,
     assets: *mut c_void,
     context: *mut c_void,
-    settle: CemSettle,
+    settle: CemPlaced,
 ) {
-    let placed = Settled { context, settle }.into_placed();
+    let placed = Placing { context, settle }.once();
     catch_unwind(AssertUnwindSafe(move || {
         let parsed = (|| {
             // SAFETY: this exported function's contract requires each to be a valid,
@@ -521,6 +561,54 @@ pub unsafe extern "C" fn cem_transfer_append(
     }
 }
 
+/// The value encoding of the Convex value the Convex JSON text `bytes` spells (`len` bytes of
+/// UTF-8), in a buffer the host frees with `cem_buffer_free`.
+///
+/// On failure this returns an empty buffer whose `ptr` is null and writes a UTF-8 error into
+/// `error` when it is non-null.
+///
+/// # Safety
+///
+/// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes for this
+/// synchronous call. A non-null `error` must point to writable `CemBuffer` storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_json_read(
+    bytes: *const u8,
+    len: usize,
+    error: *mut CemBuffer,
+) -> CemBuffer {
+    ffi_result(error, || {
+        // SAFETY: the caller's contract above.
+        let text = unsafe { borrowed_text(bytes, len) }?;
+        json_read(text)
+    })
+    .map_or_else(CemBuffer::empty, CemBuffer::from_vec)
+}
+
+/// The Convex JSON text of the value the `len` bytes at `bytes` encode, in a buffer the host frees
+/// with `cem_buffer_free`.
+///
+/// On failure this returns an empty buffer whose `ptr` is null and writes a UTF-8 error into
+/// `error` when it is non-null.
+///
+/// # Safety
+///
+/// As `cem_json_read`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_json_write(
+    bytes: *const u8,
+    len: usize,
+    error: *mut CemBuffer,
+) -> CemBuffer {
+    ffi_result(error, || {
+        // SAFETY: the caller's contract above.
+        json_write(unsafe { borrowed(bytes, len) }?)
+    })
+    .map_or_else(CemBuffer::empty, |text| {
+        CemBuffer::from_vec(text.into_bytes())
+    })
+}
+
 /// Release a buffer returned by this library.
 ///
 /// # Safety
@@ -746,7 +834,7 @@ unsafe fn borrowed<'a>(bytes: *const u8, len: usize) -> Result<&'a [u8], BridgeE
 unsafe fn borrowed_text<'a>(bytes: *const u8, len: usize) -> Result<&'a str, BridgeError> {
     // SAFETY: the caller's contract above.
     std::str::from_utf8(unsafe { borrowed(bytes, len)? })
-        .map_err(|_| BridgeError::Protocol("names are not UTF-8".to_owned()))
+        .map_err(|_| BridgeError::Protocol("text is not UTF-8".to_owned()))
 }
 
 #[cold]

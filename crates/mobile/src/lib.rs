@@ -13,9 +13,9 @@ mod rows;
 
 pub use ffi::{
     cem_bridge_contract_id, cem_buffer_free, cem_call, cem_close, cem_delete_path, cem_export_file,
-    cem_frame, cem_give, cem_open_path, cem_place, cem_rows_walk, cem_storage_binding_contract_id,
-    cem_transfer_append, cem_transfer_chunk, cem_wire_contract_id, CemBuffer, CemFile, CemOpened,
-    CemRowSink, CemSettle, CemSlice,
+    cem_frame, cem_give, cem_json_read, cem_json_write, cem_open_path, cem_place, cem_rows_walk,
+    cem_storage_binding_contract_id, cem_transfer_append, cem_transfer_chunk, cem_wire_contract_id,
+    CemBuffer, CemFile, CemOpened, CemPlaced, CemPlacement, CemRowSink, CemSettle, CemSlice,
 };
 pub use performer::*;
 
@@ -136,6 +136,21 @@ pub(crate) fn transfer_append(handle: u64, op: u32, piece: &[u8]) -> BridgeResul
 
 pub(crate) fn close_handle_with(handle: u64, stopped: Settled<()>) {
     store(handle).close(stopped);
+}
+
+/// The value encoding of the Convex value the Convex JSON `text` spells: how a native SDK's
+/// arguments, JSON text as Convex's own clients hand them over, reach a call.
+pub(crate) fn json_read(text: &str) -> BridgeResult<Vec<u8>> {
+    Ok(storage::json::value(text).map_err(Failure::from)?.encode())
+}
+
+/// The Convex JSON of the value `bytes` encodes: how a native SDK hands an answer to the
+/// application's decoder, as Convex's own clients do.
+pub(crate) fn json_write(bytes: &[u8]) -> BridgeResult<String> {
+    let value = value::Value::decode(bytes).map_err(Failure::from)?;
+    let mut out = String::new();
+    storage::json::write(&value, &mut out);
+    Ok(out)
 }
 
 /// Answers the call `bytes` encodes through `answer`.
