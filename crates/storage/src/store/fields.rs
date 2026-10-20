@@ -997,7 +997,7 @@ impl Txn<'_> {
             })?;
             if let Fed::Applied { archived, .. } = &mut fed {
                 for (unsent, image) in &late {
-                    *archived = self.archive_late(unsent, (place, image), archived)?;
+                    self.archive_late(unsent, (place, image), archived)?;
                 }
             }
             Ok(fed)
@@ -1051,10 +1051,10 @@ impl Txn<'_> {
         &self,
         unsent: &Unsent,
         (place, image): ((&str, &str, &str), &Option<Value>),
-        archived: &AuthoritativeApplyResult,
-    ) -> Result<AuthoritativeApplyResult, StorageError> {
+        archived: &mut AuthoritativeApplyResult,
+    ) -> Result<(), StorageError> {
         let Some(kept) = &unsent.kept else {
-            return Ok(archived.clone());
+            return Ok(());
         };
         let left: Vec<((String, String, String), Value)> = image
             .iter()
@@ -1068,23 +1068,29 @@ impl Txn<'_> {
         let archive = super::revision::Archive {
             mutation_id: &unsent.mutation,
             time: kept.time,
-            images: &kept.images,
             counter: Some(unsent.record.counter),
             left: &left,
             refused: None,
         };
         let now = super::millis(self.store().clock.lock().next());
-        let mut out = archived.clone();
+        let images = super::revision::Images::new(&kept.images);
         let mut retained = Vec::new();
         for image in &kept.images {
             if let Image::Value { table, row_id, .. } = image {
-                retained.extend(self.archive_image(&archive, table, row_id, now)?);
+                retained.extend(self.archive_row_image(
+                    archive.mutation_id,
+                    images.get(table, row_id),
+                    table,
+                    row_id,
+                    now,
+                )?);
             }
         }
-        out.committed
-            .extend(self.rev_list_archived(&archive, &retained, now)?);
-        out.reroots.extend(retained);
-        Ok(out)
+        archived
+            .committed
+            .extend(self.rev_list_archived(&archive, &images, &retained, now)?);
+        archived.reroots.extend(retained);
+        Ok(())
     }
 
     /// The page's entries and Head records with this replica's writer's counters as the device

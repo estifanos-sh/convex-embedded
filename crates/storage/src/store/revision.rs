@@ -12,14 +12,13 @@ pub(super) const REVISIONS: &str = "__e_revisions";
 /// The sequence a revision's settled write waits under: below every commit, so no push holds it.
 const SETTLED: i64 = 0;
 
-/// A write a revision is archived from: its mutation, when it ran, its rows' after-images, the
+/// A write a revision is archived from: its mutation, when it ran, the
 /// field store's record of it (`counter`), whose collaborative after-images it reads while the
 /// record is pending there, those it read before the record left (`left`), and, for a write the
 /// deployment refused, why (`refused`).
 pub(super) struct Archive<'a> {
     pub(super) mutation_id: &'a str,
     pub(super) time: f64,
-    pub(super) images: &'a [Image],
     pub(super) counter: Option<u64>,
     pub(super) left: &'a [((String, String, String), value::Value)],
     pub(super) refused: Option<Refused<'a>>,
@@ -30,7 +29,6 @@ impl<'a> Archive<'a> {
         Self {
             mutation_id: &push.mutation_id,
             time: push.mutation_time,
-            images: &push.after_images,
             counter,
             left: &[],
             refused: None,
@@ -56,22 +54,6 @@ impl<'a> Images<'a> {
     pub(super) fn get(&self, table: &str, row: &str) -> Option<&'a Image> {
         self.0.get(&(table, row)).copied()
     }
-}
-
-/// The after-image of `table`'s row `row` among `images`, found by walking them.
-pub(super) fn image_of<'a>(images: &'a [Image], table: &str, row: &str) -> Option<&'a Image> {
-    images.iter().find(|image| {
-        let (Image::Value {
-            table: named,
-            row_id,
-            ..
-        }
-        | Image::Deleted {
-            table: named,
-            row_id,
-        }) = image;
-        named == table && row_id == row
-    })
 }
 
 /// The queued push a settlement settles, decoded once, its after-images indexed by row.
@@ -154,13 +136,14 @@ impl Txn<'_> {
     pub(super) fn rev_list_archived(
         &self,
         archive: &Archive<'_>,
+        images: &Images<'_>,
         retained: &[crate::types::RetainedRevision],
         now_ms: i64,
     ) -> Result<Option<CommitResult>, StorageError> {
         if retained.is_empty() {
             return Ok(None);
         }
-        self.rev_list_indexed(archive, &Images::new(archive.images), retained, now_ms)
+        self.rev_list_indexed(archive, images, retained, now_ms)
     }
 
     fn rev_list_indexed(

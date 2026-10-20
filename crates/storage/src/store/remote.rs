@@ -872,28 +872,9 @@ impl Txn<'_> {
         )
     }
 
-    /// Archive the row as `archive`'s write left it, from its after-image.
     #[cold]
     #[inline(never)]
-    pub(super) fn archive_image(
-        &self,
-        archive: &super::revision::Archive<'_>,
-        table: &str,
-        local_id: &str,
-        now_ms: i64,
-    ) -> Result<Option<crate::types::RetainedRevision>, StorageError> {
-        self.archive_row_image(
-            archive.mutation_id,
-            super::revision::image_of(archive.images, table, local_id),
-            table,
-            local_id,
-            now_ms,
-        )
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn archive_row_image(
+    pub(super) fn archive_row_image(
         &self,
         mutation_id: &str,
         image: Option<&Image>,

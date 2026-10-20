@@ -31,6 +31,10 @@
 //! - `settle-k` (S8): one push of `n` inserted rows, each then patched by a later push, refused,
 //!   counted in allocations: a settlement decodes the queued push and finds each row's image once,
 //!   so it costs `n` times what a row costs (held linear, not flat).
+//! - `settle-late` (S8e): a feed page landing the Heads of `n` records answered merged, each archived
+//!   from the after-image the store kept, counted in allocations beside the same page for records
+//!   answered Head, which archive none: the archive costs `n` times what a record costs (held
+//!   linear, not flat).
 //! - `pull-known` (S4, S10): a settlement answering 16 rows the replica already holds as they are
 //!   pulled, each of `n` fields, counted in allocations: a known row is probed, not rendered, so
 //!   it is flat in the row.
@@ -79,7 +83,7 @@ use storage::{
 use value::Object;
 
 use crate::fixture::deployment::{Deployment, Intent};
-use crate::fixture::device::{schema, Device};
+use crate::fixture::device::{schema, Device, FIELD, ROW, TABLE};
 use crate::fixture::{catch_up, fresh, Run};
 use crate::HEAP;
 
@@ -847,6 +851,147 @@ fn keystrokes(dir: &Path) -> Result<bool, StorageError> {
     Ok(pass)
 }
 
+/// `n` pushed mutations, each writing the harness's field of one row, as (mutation id, commit
+/// sequence).
+fn pushed(device: &Device, n: usize) -> Result<Vec<(String, i64)>, StorageError> {
+    (0..n)
+        .map(|at| {
+            let mutation = format!("late-{at}");
+            device.store.run().start(RunStart {
+                device: false,
+                args: Some(Value::Object(Object::new())),
+                call: None,
+                push: Some(RunPush {
+                    mutation_id: mutation.clone(),
+                    function: "notes:put".to_owned(),
+                    seed: "0".to_owned(),
+                    id_paths: Vec::new(),
+                    schema_hash: "0".repeat(64),
+                    module_graph_hash: "0".repeat(64),
+                }),
+            })?;
+            let (table, id, root) = (TABLE.to_owned(), ROW.to_owned(), true);
+            let write = if at == 0 {
+                RunWrite::Insert { table, id, root }
+            } else {
+                RunWrite::Patch {
+                    table,
+                    id,
+                    unset: Vec::new(),
+                    time: None,
+                    root,
+                }
+            };
+            let mut row = Object::new();
+            row.insert(FIELD, Value::String(format!("{at}")));
+            device
+                .store
+                .run()
+                .write(&write, ROOM, &Value::Object(row).encode())?;
+            let finished = device.store.run().finish(RunFinish::Returned {
+                result: None,
+                commit_ts: false,
+                effects: RunEffects::default(),
+                changes: false,
+            })?;
+            Ok((mutation, finished.commit_seq))
+        })
+        .collect()
+}
+
+/// The allocations of the feed page that lands the Heads of `n` records, each sent by its own
+/// pushed mutation. Answered merged, the store keeps each record's after-image and the page
+/// archives `n` late records; answered Head, nothing is kept and the page archives none.
+fn late(dir: &Path, n: usize, merged: bool) -> Result<u64, StorageError> {
+    let mut deployment = Deployment::new();
+    let mut device = Device::open(&fresh(dir, &format!("scale-late-{merged}-{n}")))?;
+    let mut run = Run::default();
+    catch_up(&mut device, &mut deployment, &mut run, 64)?;
+    let mutations = pushed(&device, n)?;
+    device.empty = 1;
+    let replica = device.store.fields().replica()?;
+    for (held, (mutation, commit_seq)) in device
+        .store
+        .fields()
+        .batch(0, n)?
+        .into_iter()
+        .zip(&mutations)
+    {
+        let counter = held.record.counter;
+        device.intents.insert(
+            counter,
+            Intent {
+                rank: usize::try_from(counter).unwrap_or(0),
+                text: "k".to_owned(),
+                empty: true,
+                ..Intent::default()
+            },
+        );
+        device.store.fields().send(&[&held.record])?;
+        let Some(write) = held.record.fields.first() else {
+            continue;
+        };
+        deployment.push(
+            device.writer,
+            counter - replica.base,
+            (write.base, write.base),
+            held.record.clock,
+            match &write.edits {
+                sequence::Edits::Resolved(edits) => edits,
+                sequence::Edits::Positional { .. } => &[],
+            },
+            &device.intents[&counter],
+            true,
+        );
+        device
+            .store
+            .remote()
+            .settlement()
+            .write(&RemoteSettlementWrite {
+                mutation_id: mutation.clone(),
+                expected_commit_seq: *commit_seq,
+                now_ms: 1,
+                outcome: RemoteSettlementOutcome::Applied {
+                    ids: Vec::new(),
+                    dropped: Vec::new(),
+                    schedules: Vec::new(),
+                    projections: Vec::new(),
+                    revisions: std::sync::Arc::from([]),
+                    committed_at: None,
+                },
+                record: Some(if merged {
+                    sequence::Answer::Merge { counter }
+                } else {
+                    sequence::Answer::Head { counter }
+                }),
+                observed: None,
+            })?;
+    }
+    let seq = usize::try_from(device.seq()?).unwrap_or(usize::MAX);
+    let entries = &deployment.log[seq.min(deployment.log.len())..];
+    let heads: std::collections::BTreeMap<u64, sequence::Own> = entries
+        .iter()
+        .filter_map(|entry| {
+            deployment
+                .heads
+                .get(&entry.seq)
+                .map(|head| (entry.seq, head.clone()))
+        })
+        .collect();
+    let (usage, fed) =
+        HEAP.measure(|| device.store.fields().answer(&device.field, entries, &heads));
+    let fed = fed?;
+    if let storage::Fed::Applied { archived, .. } = &fed {
+        if merged && archived.reroots.len() < n {
+            return Err(StorageError::Invariant(format!(
+                "late archived {} of {n}",
+                archived.reroots.len()
+            )));
+        }
+    }
+    Ok(usage.blocks)
+}
+
 const KNOWN: usize = 16;
 
 fn pulled(at: usize, fields: usize) -> AuthoritativeRow {
@@ -1337,6 +1482,14 @@ fn settles(dir: &Path) -> Result<bool, StorageError> {
         200,
         settled(dir, 200)?,
         settled(dir, 2_000)?,
+    );
+    flat &= super::linear(
+        "S8e",
+        "settle-late",
+        "allocations a late archive",
+        100,
+        late(dir, 100, true)?.saturating_sub(late(dir, 100, false)?),
+        late(dir, 1_000, true)?.saturating_sub(late(dir, 1_000, false)?),
     );
     flat &= super::flat(
         "S4",
