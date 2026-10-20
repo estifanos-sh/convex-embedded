@@ -337,6 +337,9 @@ impl Core {
 
     /// Deletes the finished jobs whose retention ended.
     pub(crate) fn expire_jobs(&mut self, now: Time) {
+        if self.handlers.is_none() {
+            return;
+        }
         if let Err(error) = self.schedule.expire(now, &self.store, &self.calls) {
             self.failure.get_or_insert_with(|| error.into());
         }

@@ -749,8 +749,9 @@ impl Core {
     }
 
     /// Notices a move of the store and writes the identity a provider that names no one moves it
-    /// to.
+    /// to, once an install has set the store up: the setup's is the first write a store takes.
     fn admit(&mut self) -> Result<(), StorageError> {
+        let installed = self.handlers.is_some();
         let before = self.calls.moves();
         let mut stage = stage(
             &self.store,
@@ -760,10 +761,13 @@ impl Core {
             &mut self.watches,
             &self.tally,
         );
-        let admitted = self
-            .identity
-            .sync(false, &mut stage)
-            .and_then(|()| self.identity.progress(&mut stage));
+        let admitted = self.identity.sync(false, &mut stage).and_then(|()| {
+            if installed {
+                self.identity.progress(&mut stage)
+            } else {
+                Ok(())
+            }
+        });
         self.entered(before);
         admitted
     }
