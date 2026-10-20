@@ -181,14 +181,15 @@ export function DocumentsScreen() {
     }
   }, []);
 
+  const documentOpened = editorVisible || openingDocumentId !== null;
   React.useEffect(() => {
-    if (!editorVisible) return;
+    if (!documentOpened) return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
       requestCloseDocument();
       return true;
     });
     return () => subscription.remove();
-  }, [editorVisible, requestCloseDocument]);
+  }, [documentOpened, requestCloseDocument]);
 
   const documentRows: DocumentListItem[] = React.useMemo(() => {
     const shown =
@@ -288,6 +289,12 @@ export function DocumentsScreen() {
                     <Text style={styles.pinnedCount}>
                       {pinnedDocumentIds.size} pinned on this device
                     </Text>
+                  ) : null}
+                  {openingDocumentId !== null && !documentRows.some((row) => row.opening) ? (
+                    <View style={styles.openingLink}>
+                      <ActivityIndicator color={colors.accent} size="small" />
+                      <Text style={styles.pinnedCount}>Opening document…</Text>
+                    </View>
                   ) : null}
                   {createError ? (
                     <View accessibilityRole="alert" style={styles.errorBanner}>
@@ -599,6 +606,11 @@ const styles = StyleSheet.create({
     fontSize: fontSize.caption,
     lineHeight: 18,
   },
+  openingLink: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+  },
   pinnedCount: {
     color: colors.content.tertiary,
     fontSize: fontSize.caption,
@@ -612,6 +624,7 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.xxxl,
   },
   stateTitle: {
+    width: "100%",
     maxWidth: 320,
     color: colors.content.primary,
     fontSize: fontSize.title,
@@ -620,6 +633,7 @@ const styles = StyleSheet.create({
     textAlign: "center",
   },
   stateCopy: {
+    width: "100%",
     maxWidth: 340,
     color: colors.content.secondary,
     fontSize: fontSize.body,

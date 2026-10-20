@@ -64,7 +64,6 @@
     "binaryen",
     "@estifanos-sh/convex-embedded-*",
     "expo-dev-client",
-    "react-native-web",
     "~convex"
   ],
   "ignorePatterns": ["dist/**", "**/_generated/**"],

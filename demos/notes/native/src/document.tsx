@@ -49,7 +49,7 @@ function documentOpen(
     api.documents.read,
     { id: id as Id<"documents"> },
     {
-      accept: (value) => value[0] !== undefined && value[0]._id.startsWith(materializedIdPrefix),
+      accept: (value) => value[0] === undefined || value[0]._id.startsWith(materializedIdPrefix),
       onUpdate: (value) => onUpdate(value[0] ? documentSnapshot(value[0]) : null),
       signal,
     },
