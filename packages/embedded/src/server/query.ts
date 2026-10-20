@@ -49,7 +49,6 @@ import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { REPLICA_TABLE, Revisions } from "../component/revision";
 
-const TRANSPORT_FIELD = "embeddedTransport";
 type TransactionLimits = { bytesRead: number; databaseQueries: number; documentsRead: number };
 
 type EmbeddedComponent = ComponentApi<string | undefined>;
@@ -203,8 +202,8 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   if (args.kind !== "object") {
     throw new EmbeddedDefinitionError("Embedded query arguments must be an object validator.");
   }
-  if (Object.hasOwn(args.fields, TRANSPORT_FIELD)) {
-    throw new EmbeddedDefinitionError(`Embedded query argument ${TRANSPORT_FIELD} is reserved.`);
+  if (Object.hasOwn(args.fields, Transport.FIELD)) {
+    throw new EmbeddedDefinitionError(`Embedded query argument ${Transport.FIELD} is reserved.`);
   }
   // The overload typed the handler's context by the application's data model; the projected
   // context built here is dynamic, so the handler takes it as the generic one.
@@ -219,14 +218,14 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
     },
   });
   const transport = internalQueryGeneric({
-    args: args.extend({ [TRANSPORT_FIELD]: transportValidator }),
+    args: args.extend({ [Transport.FIELD]: transportValidator }),
     returns: transportResultValidator,
     handler: async (
       called: GenericQueryCtx<GenericDataModel>,
       {
-        [TRANSPORT_FIELD]: transport,
+        [Transport.FIELD]: transport,
         ...authored
-      }: Record<string, unknown> & { [TRANSPORT_FIELD]: QueryTransport },
+      }: Record<string, unknown> & { [Transport.FIELD]: QueryTransport },
     ): Promise<QueryTransportResult> => {
       const ctx = Meter.guard(called);
       const name = Transport.target((await ctx.meta.getFunctionMetadata()).name);
@@ -338,7 +337,7 @@ class QueryRun {
                 const nested = transported(
                   await runQuery(
                     ctx,
-                    Transport.reference(getFunctionName(reference)),
+                    Transport.reference<"query">(getFunctionName(reference)),
                     withTransport(args, {
                       installation: transport.installation,
                       stack,
@@ -433,7 +432,7 @@ export async function invokeQueryCapture(
   const result = transported(
     await runQuery(
       ctx,
-      Transport.reference(functionName),
+      Transport.reference<"query">(functionName),
       withTransport(args, {
         installation,
         stack: [],
@@ -511,13 +510,13 @@ function withTransport(args: unknown, transport: QueryTransport): Record<string,
   if (typeof args !== "object" || args === null || Array.isArray(args)) {
     throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Embedded query arguments must be an object.");
   }
-  if (Object.hasOwn(args, TRANSPORT_FIELD)) {
+  if (Object.hasOwn(args, Transport.FIELD)) {
     throw hostedError(
       "EMBEDDED_INVALID_ARGUMENT",
-      `Embedded query argument ${TRANSPORT_FIELD} is reserved.`,
+      `Embedded query argument ${Transport.FIELD} is reserved.`,
     );
   }
-  return { ...args, [TRANSPORT_FIELD]: transport };
+  return { ...args, [Transport.FIELD]: transport };
 }
 
 function componentIdentity(component: EmbeddedComponent): string {

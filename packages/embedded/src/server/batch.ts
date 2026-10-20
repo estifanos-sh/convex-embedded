@@ -1,6 +1,6 @@
 import { type Infer, v } from "convex/values";
 
-import { checkpointValidator } from "../component/joins";
+import { checkpointValidator, countersValidator } from "../component/joins";
 import { answerValidator } from "../component/sequenced/answers";
 import type { Envelope } from "../component/sequenced/claim";
 import { pinAnswerValidator, pinValidator } from "../component/sequenced/pins";
@@ -103,7 +103,7 @@ export const batchAnswerValidator = v.object({
 });
 export type BatchAnswer = Infer<typeof batchAnswerValidator>;
 
-/** What a replicated mutation's replay carries under its reserved argument. */
+/** What a device's record of a replicated mutation carries to the mutation's transport. */
 export const replayValidator = v.object({
   deployment: v.string(),
   replicaId: v.string(),
@@ -122,12 +122,33 @@ export const replayValidator = v.object({
 export type Replay = Infer<typeof replayValidator>;
 
 /**
- * What a replicated mutation's nested call of another carries under its reserved argument: the
+ * What a replicated mutation's nested call of another carries to the callee's transport: the
  * join its caller's transaction holds (`component/joins.ts`), and the state the nested call's
  * generator starts from, the caller's next draw.
  */
 export const joinValidator = v.object({ id: v.string(), entropy: v.optional(v.number()) });
 export type Join = Infer<typeof joinValidator>;
+
+/**
+ * A nested call's answer to the run it joined: how far the join counted once it returned, its
+ * handler's value, and the refusal of that value by the call's return validator.
+ */
+export const joinedValidator = v.object({
+  embeddedJoined: countersValidator,
+  value: v.any(),
+  refused: v.optional(v.string()),
+});
+export type Joined = Infer<typeof joinedValidator>;
+
+/**
+ * What a replicated mutation's transport takes under `Transport.FIELD`: a device's record to
+ * replay, which it answers with a `RecordAnswer`, or a nested call's join, which it answers with a
+ * `Joined`.
+ */
+export const mutationTransportValidator = v.union(
+  v.object({ replay: replayValidator }),
+  v.object({ join: joinValidator }),
+);
 
 /**
  * What a record's claim names (docs/laws/admission.md, Claim): the mutation, as the record (its

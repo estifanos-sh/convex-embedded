@@ -112,7 +112,10 @@ export class Bundle {
       if (module === undefined) continue;
       this.localExports[moduleId] = [...graph.source(module.file).exports];
     }
-    const modules = [...graph.files].sort().map((file) => {
+    // Convex writes `_generated/` from the modules this hashes, after the bundler writes its own
+    // (the transports), so hashing it too would take a second pass to settle.
+    const hashed = [...graph.files].filter((file) => !Project.codegen(file));
+    const modules = hashed.sort().map((file) => {
       const localModuleId = this.local(file);
       const id = localModuleId ?? `app/${project.relative(file)}`;
       const exports = (

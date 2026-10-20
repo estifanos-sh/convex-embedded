@@ -104,7 +104,7 @@ export class Project {
   readonly generatedPath: string;
   /** The generated Convex module that writes a searched collaborative text's copy. */
   readonly searchPath: string;
-  /** The generated Convex modules holding each replicated query's transport (`Transport`). */
+  /** The generated Convex modules holding each replicated function's transport (`Transport`). */
   readonly transportDir: string;
   readonly localDirs: readonly string[];
 
@@ -172,6 +172,14 @@ export class Project {
     return PROJECT_SOURCE_EXTENSIONS.some(
       (extension) => `${base}${extension}` === this.generatedPath,
     );
+  }
+
+  /**
+   * Whether `file` is one Convex's code generator writes (a `_generated/` directory, this
+   * application's or another it imports), from the modules beside it and Convex's own version.
+   */
+  static codegen(this: void, file: string): boolean {
+    return path.resolve(file).split(path.sep).includes("_generated");
   }
 
   /** Whether `file` is a generated transport module, which the bundler writes and never scans. */

@@ -1,4 +1,4 @@
-import { getFunctionName, makeFunctionReference } from "convex/server";
+import { getFunctionName } from "convex/server";
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
 import type { GenericId } from "convex/values";
 
@@ -13,7 +13,7 @@ import type { Counters } from "../component/joins";
 import type { Rows } from "../component/sequenced/reads";
 import { Bases } from "./bases";
 import { Deltas } from "./delta";
-import type { Join, Replay } from "./batch";
+import type { Join, Joined, Replay } from "./batch";
 import { Capture } from "./capture";
 import { Heads } from "./heads";
 import type { Head } from "./ledger";
@@ -22,6 +22,7 @@ import type { Installation } from "./installation";
 import { assertReplicated, mutationCall, queryCall, replicatedRunQuery } from "./query";
 import type { MutationCtx } from "./replicated";
 import { type MutationRef, RevisionCapture } from "./revision";
+import { Transport } from "./transport";
 
 /** Every counter a join holds, which a run hands it again once any moved. */
 const COUNTERS = [
@@ -34,9 +35,6 @@ const COUNTERS = [
   "flushes",
 ] as const;
 
-/** The argument a replicated mutation's nested call of another travels under; reserved. */
-export const JOIN_FIELD = "embeddedJoin";
-
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unknown;
 
@@ -44,16 +42,6 @@ type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unkn
 export interface Replayed {
   readonly replay: Replay;
   readonly record: SequencedRecord;
-}
-
-/**
- * A nested call's answer to the run it joined: how far the join counted once it returned, its
- * handler's value, and the refusal of that value by the call's return validator.
- */
-export interface Joined {
-  readonly embeddedJoined: Counters;
-  readonly value: unknown;
-  readonly refused?: string;
 }
 
 /** What a nested call starts from: its caller's join, as the join answered it. */
@@ -400,14 +388,16 @@ export class Run {
     assertReplicated(this.installation.manifest, reference, "mutation");
     this.#join ??= await this.#open();
     await this.#flush();
-    const joined = makeFunctionReference<"mutation", Record<string, unknown>, Joined>(
-      getFunctionName(reference),
-    );
     try {
-      const { embeddedJoined, value, refused } = await this.ctx.runMutation(joined, {
-        ...args,
-        [JOIN_FIELD]: { id: this.#join, ...(entropy === undefined ? {} : { entropy }) },
-      });
+      const { embeddedJoined, value, refused }: Joined = await this.ctx.runMutation(
+        Transport.reference<"mutation">(getFunctionName(reference)),
+        {
+          ...args,
+          [Transport.FIELD]: {
+            join: { id: this.#join, ...(entropy === undefined ? {} : { entropy }) },
+          },
+        },
+      );
       this.#hold(embeddedJoined);
       if (refused !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
       return value;
@@ -452,7 +442,7 @@ export class Run {
     if (held !== null) return { ...join, ...held };
     throw hostedError(
       "EMBEDDED_INVALID_ARGUMENT",
-      `${JOIN_FIELD} is reserved for a replicated mutation's nested call.`,
+      `${Transport.FIELD} names a join no replicated mutation's run holds.`,
     );
   }
 }

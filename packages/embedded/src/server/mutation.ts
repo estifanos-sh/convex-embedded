@@ -1,5 +1,6 @@
 import { asObjectValidator, v } from "convex/values";
-import type { GenericValidator, PropertyValidators, ValidatorJSON } from "convex/values";
+import type { GenericValidator, Infer, PropertyValidators, ValidatorJSON } from "convex/values";
+import { internalMutationGeneric } from "convex/server";
 import type {
   FunctionVisibility,
   GenericDataModel,
@@ -11,33 +12,31 @@ import type {
 import { Meter } from "../component/meter";
 import { Reads } from "../component/sequenced/reads";
 import { currentRuntime } from "../contract/wire";
-import { EmbeddedDefinitionError, errorMessage } from "../lib/error";
+import { EmbeddedDefinitionError, errorMessage, hostedError } from "../lib/error";
 import { validateJson } from "../runtime/validate";
 import { validatorJson } from "../schema/meta";
 import { Writer } from "../sequence/id";
 import { decodeRecord } from "../sequence/op";
-import { countersValidator } from "../component/joins";
 import { Identities } from "./identities";
 import {
   Envelopes,
   type Join,
-  joinValidator,
+  type Joined,
+  joinedValidator,
+  mutationTransportValidator,
   type RecordAnswer,
   recordAnswerValidator,
   type Replay,
-  replayValidator,
 } from "./batch";
 import type { Capture } from "./capture";
 import type { Installation } from "./installation";
 import { Inserts } from "./inserts";
 import { assertReplicated } from "./query";
 import type { MutationCtx } from "./replicated";
-import { JOIN_FIELD, type Joined, Run } from "./run";
+import { Run } from "./run";
 import { SearchCopy } from "./search";
+import { Transport } from "./transport";
 import { Writes, type Written } from "./writes";
-
-/** The argument a replicated mutation's replay travels under; reserved from applications. */
-export const REPLAY_FIELD = "embeddedReplay";
 
 /**
  * A replicated mutation as its builder's implementation receives it: the typed overload has
@@ -51,8 +50,14 @@ export type MutationDefinition<Ctx> = {
 
 type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unknown;
 type Ctx = GenericMutationCtx<GenericDataModel>;
+type MutationTransport = Infer<typeof mutationTransportValidator>;
 
-/** Registers one replicated mutation: a hosted function, and the run of a device's record. */
+/**
+ * Registers one replicated mutation: the application's function, a hosted run with exactly the
+ * arguments and return value it declared, and beside it, for the generated module to export
+ * (`Transport`), the internal mutation that runs the same handler for a device's record or a
+ * nested call inside another replicated mutation's run.
+ */
 export function replicatedMutation<Visibility extends FunctionVisibility, Definition>(
   base: MutationBuilder<GenericDataModel, Visibility>,
   installation: Installation,
@@ -65,53 +70,46 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
   if (args.kind !== "object") {
     throw new EmbeddedDefinitionError("Embedded mutation arguments must be an object validator.");
   }
-  if (Object.hasOwn(args.fields, REPLAY_FIELD)) {
-    throw new EmbeddedDefinitionError(`Embedded mutation argument ${REPLAY_FIELD} is reserved.`);
-  }
-  if (Object.hasOwn(args.fields, JOIN_FIELD)) {
-    throw new EmbeddedDefinitionError(`Embedded mutation argument ${JOIN_FIELD} is reserved.`);
+  if (Object.hasOwn(args.fields, Transport.FIELD)) {
+    throw new EmbeddedDefinitionError(`Embedded mutation argument ${Transport.FIELD} is reserved.`);
   }
   const returns =
     definition.returns === undefined ? undefined : asObjectValidator(definition.returns);
   const run = new Mutation(installation, handler, returns && validatorJson(returns));
   const registered = base({
-    args: args.extend({
-      [REPLAY_FIELD]: replayValidator.optional(),
-      [JOIN_FIELD]: joinValidator.optional(),
-    }),
-    ...(returns === undefined
-      ? {}
-      : {
-          returns: v.union(
-            returns,
-            recordAnswerValidator,
-            v.object({
-              embeddedJoined: countersValidator,
-              value: v.any(),
-              refused: v.optional(v.string()),
-            }),
-          ),
-        }),
+    args,
+    ...(returns === undefined ? {} : { returns }),
+    handler: (ctx: Ctx, authored: Record<string, unknown>) =>
+      run.hosted(Meter.guard(ctx), authored),
+  });
+  const replayable = "isPublic" in registered && registered.isPublic === true;
+  const transport = internalMutationGeneric({
+    args: args.extend({ [Transport.FIELD]: mutationTransportValidator }),
+    returns: v.union(recordAnswerValidator, joinedValidator),
     handler: async (
       ctx: Ctx,
       {
-        [REPLAY_FIELD]: replay,
-        [JOIN_FIELD]: join,
+        [Transport.FIELD]: transport,
         ...authored
-      }: Record<string, unknown> & { [REPLAY_FIELD]?: Replay; [JOIN_FIELD]?: Join },
-    ) => {
+      }: Record<string, unknown> & { [Transport.FIELD]: MutationTransport },
+    ): Promise<RecordAnswer | Joined> => {
       const guarded = Meter.guard(ctx);
-      if (join !== undefined) return await run.joined(guarded, authored, join);
-      if (replay === undefined) return await run.hosted(guarded, authored);
-      const metadata = await ctx.meta.getFunctionMetadata();
-      if (metadata.visibility !== "public") return await run.hosted(guarded, authored);
-      assertReplicated(installation.manifest, metadata.name, "mutation");
-      return await run.replay(guarded, metadata.name, authored, replay);
+      if ("join" in transport) return await run.joined(guarded, authored, transport.join);
+      const name = Transport.target((await ctx.meta.getFunctionMetadata()).name);
+      // A device calls only public functions, so its record names no internal one.
+      if (!replayable)
+        throw hostedError(
+          "EMBEDDED_UNSUPPORTED",
+          `Embedded mutation replication cannot invoke internal mutation ${name}.`,
+        );
+      assertReplicated(installation.manifest, name, "mutation");
+      return await run.replay(guarded, name, authored, transport.replay);
     },
   });
   return Object.assign(registered, {
     __embeddedHandler: definition.handler,
     __embeddedPlacement: "replicated" as const,
+    [Transport.KEY]: transport,
   });
 }
 

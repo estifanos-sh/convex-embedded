@@ -33,9 +33,16 @@ sequencer batch of records, `LIMITS.sequencerBatch`, under half of what the call
 the call reaches the end of the last, so no query folds more records than one batch; the first on
 the push's own snapshot, outside its conflicts, and the rest, which read what the call's records
 wrote, in its transaction); then each
-admitted record runs its replicated mutation once,
-under the reserved argument `embeddedReplay`, in a nested `ctx.runMutation` of its own, under what
-the call has left less what settling a refusal spends (`Meter.SETTLE`). A record applies or is
+admitted record runs its replicated mutation once, through the mutation's transport, in a nested
+`ctx.runMutation` of its own, under what
+the call has left less what settling a refusal spends (`Meter.SETTLE`). A mutation's transport is an internal mutation
+the bundler generates for each replicated mutation (`embeddedTransport/<module>`, beside its
+queries' transports, `pages.md`), which takes the mutation's own arguments and the reserved
+`embeddedTransport` (a record's replay, or a nested call's join) and runs the same handler: so the
+mutation's own function registers exactly the arguments and return value its definition declares,
+and a call of it from a client or a function no replicated mutation runs is a hosted run. A record
+naming an internal mutation is refused `EMBEDDED_UNSUPPORTED`, as a device calls only public
+functions. A record applies or is
 refused alone, and the batch commits as if its records ran back to back, in the order the device
 committed them. A handler that throws settles its record `rejected` (`sequencer.refuse`), which
 spends its counter so the records behind it are admitted; a record after the first that the call's
@@ -125,8 +132,8 @@ ledger (the rows written and inserted, each collaborative value written last, th
 functions, upload URLs and revisions named for checkpoints) lives in the join: a run hands it what
 it wrote since its last nested call before each one starts, a nested call reads only the rows it
 reads (a row's values, a field's base, a checkpoint, by point lookup) and hands it what it wrote as
-it returns, and the call carries under the reserved argument `embeddedJoin` only the join's id and
-its generator's state, and answers only how far the join's counters went. A value the join holds
+it returns, and the call, through the callee's transport, carries only the join's id and its
+generator's state, and answers only how far the join's counters went. A value the join holds
 names the flush that wrote it last, and a run keeps every value it wrote or read with the flush it
 came from, so it reads one again only once another flush wrote it. So a nested call costs what it
 writes and reads, never the record or the ledger before it, and the run takes the whole ledger

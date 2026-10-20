@@ -1,6 +1,5 @@
 import { ConvexError, v, type Infer } from "convex/values";
 import {
-  makeFunctionReference,
   mutationGeneric,
   type GenericDataModel,
   type GenericMutationCtx,
@@ -36,9 +35,8 @@ import {
 import { Heads } from "./heads";
 import { Identities } from "./identities";
 import type { Installation } from "./installation";
-import { REPLAY_FIELD } from "./mutation";
 import { assertReplicated } from "./query";
-import { JOIN_FIELD } from "./run";
+import { Transport } from "./transport";
 
 const pushRequestValidator = v.union(
   batchValidator,
@@ -273,29 +271,28 @@ export class Push {
       try {
         assertReplicated(manifest, pushed.functionName, "mutation");
         const authored = recordOf(args) ?? {};
-        for (const reserved of [REPLAY_FIELD, JOIN_FIELD])
-          if (Object.hasOwn(authored, reserved))
-            throw hostedError(
-              "EMBEDDED_INVALID_ARGUMENT",
-              `Embedded mutation argument ${reserved} is reserved.`,
-            );
+        if (Object.hasOwn(authored, Transport.FIELD))
+          throw hostedError(
+            "EMBEDDED_INVALID_ARGUMENT",
+            `Embedded mutation argument ${Transport.FIELD} is reserved.`,
+          );
         const answer = Push.#answer(
           await ctx.runMutation(
-            makeFunctionReference<"mutation", Record<string, unknown>, unknown>(
-              pushed.functionName,
-            ),
+            Transport.reference<"mutation">(pushed.functionName),
             {
               ...authored,
-              [REPLAY_FIELD]: {
-                deployment,
-                replicaId,
-                replicaRoot,
-                contractId: runtime.contractId,
-                acked,
-                pushed: rest,
-                pending: request.pending,
-                wake: !woken,
-                ...(ahead === undefined ? {} : { ahead }),
+              [Transport.FIELD]: {
+                replay: {
+                  deployment,
+                  replicaId,
+                  replicaRoot,
+                  contractId: runtime.contractId,
+                  acked,
+                  pushed: rest,
+                  pending: request.pending,
+                  wake: !woken,
+                  ...(ahead === undefined ? {} : { ahead }),
+                },
               },
             },
             { transactionLimits: limits },
@@ -530,10 +527,10 @@ export class Push {
     const answered = recordOf(value);
     if (typeof answered?.outcome !== "string" || !Array.isArray(answered.rows))
       throw hostedError(
-        "EMBEDDED_DEFINITION",
-        "Only mutations created by defineEmbedded can be replayed.",
+        "EMBEDDED_INVARIANT",
+        "An Embedded mutation transport answered a replay with no record answer.",
       );
-    // The replicated mutation's own return, which its validator checked.
+    // The transport's own return, which its validator checked.
     return answered as RecordAnswer;
   }
 
