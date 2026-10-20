@@ -2,8 +2,8 @@
 //! visible scalars, leaves `0x01 ‖ scalar(first) ‖ u16be(n) ‖ lp(utf8)` of 1–256 id-consecutive
 //! scalars cut at every clock that is a multiple of 256.
 //!
-//! - A record's insert names its origins and its first id; its delete is a framed range.
-//! - The sequencer places an insert by `FugueMax` on its writer's branch and writes it right after
+//! - A record's insert names its left origin and its first id; its delete is a framed range.
+//! - The sequencer places an insert by `integrate` on its writer's branch and writes it right after
 //!   its visible left, with an override when its author's branch holds it after a tombstone the
 //!   shared order puts after it; a delete becomes one op per head interval.
 //! - Every other replica applies an insert right after its left, as the left's newest child, and
@@ -30,6 +30,7 @@ use super::aliases::Aliases;
 use super::codec;
 use super::frame::{Frame, Override};
 use super::held::{Held, Track};
+use super::integrate::FOLD;
 use super::lane::Lane;
 use super::marks::{MarkEdit, MarkOp, Marks};
 use super::mint::Mint;
@@ -38,7 +39,7 @@ use super::order::{Child, Order, Spot};
 use super::resolve::{Interval, Range, Resolve};
 use super::rope::Rope;
 use super::run::Run;
-use super::store::{Nodes, Tree};
+use super::store::{Key, Nodes, Tree};
 use super::summary::Lazy;
 use super::tag::Tag;
 use super::view::{Hashes, Item, Leaf, View};
@@ -56,7 +57,6 @@ const NEAR: u64 = 2 * LEAF + 1;
 pub enum TextEdit {
     Insert {
         left: Option<Id>,
-        right: Option<Id>,
         first: Id,
         text: String,
     },
@@ -552,6 +552,16 @@ impl Text {
         })
     }
 
+    /// Forget the pages standing in rows `gone` names, which the next persist writes again
+    /// (`Order::unshare`, `View::unshare`).
+    pub fn unshare(&mut self, gone: &dyn Fn(&Key) -> bool) {
+        self.order.unshare(gone);
+        self.view.unshare(gone);
+        if let Some(rich) = &mut self.rich {
+            rich.view.unshare(gone);
+        }
+    }
+
     /// The text a version's tops name, read whole from its pages, with the container's
     /// overrides and marks; with `rich`, its mark view too.
     pub fn open(
@@ -592,7 +602,7 @@ impl Text {
     pub fn apply(&mut self, op: &OpForm, tag: Tag, owner: Option<Writer>) -> Result<(), Error> {
         let op = match op {
             OpForm::Text(op) => op,
-            OpForm::Mark(op) => return self.mark(&op.interval, &op.key, op.value.as_ref()),
+            OpForm::Mark(op) => return self.marked(op, tag),
             OpForm::Drop(runs) => {
                 for (first, len) in runs {
                     self.order.drop_run(first, *len, tag.seq)?;
@@ -610,7 +620,7 @@ impl Text {
                         let spot = self.order.locate(id)?.ok_or_else(|| {
                             Error::mismatch("an insert after an id the text does not hold")
                         })?;
-                        if !spot.run.visible() {
+                        if !Self::renders(&spot, tag) {
                             return Err(Error::mismatch(
                                 "an insert after a scalar that does not render",
                             ));
@@ -619,9 +629,12 @@ impl Text {
                     }
                     None => None,
                 };
-                let (depth, rank) = spot
-                    .as_ref()
-                    .map_or((0, 0), |spot| (spot.depth() + 1, spot.visible + 1));
+                let (depth, rank) = spot.as_ref().map_or((0, 0), |spot| {
+                    (
+                        spot.depth() + 1,
+                        spot.visible + u64::from(spot.run.visible()),
+                    )
+                });
                 let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
                 let mut run = Run::new(*first, len, *left, depth, tag);
                 if let Some(owner) = owner.filter(|owner| *owner != first.writer) {
@@ -655,9 +668,190 @@ impl Text {
             }
             TextOp::Delete(interval) => {
                 let (low, high) = self.ends(&interval.first, &interval.last)?;
-                self.delete(&low, &high, tag).map(|_| ())
+                for (from, to) in self.placed_before(&low, &high, tag)?.into_iter().rev() {
+                    let ends = (
+                        self.order.seek_visible(from)?,
+                        self.order.seek_visible(to - 1)?,
+                    );
+                    let (Some(low), Some(high)) = ends else {
+                        return Err(Error::mismatch("a visible rank past the order"));
+                    };
+                    self.delete(&low, &high, tag)?;
+                }
+                Ok(())
             }
         }
+    }
+
+    /// A pending record of `writer` folded at `fold` that its entry placed at `seq` as `ops`:
+    /// what it inserted and took out takes the entry's tags, as the record placed there would
+    /// have, its overrides and own-authored-delete marks are placed at `seq`, and the marks it
+    /// claimed are an entry's. Its placements stand where the fold put them, which is where the
+    /// head put them.
+    pub fn promote(
+        &mut self,
+        ops: &[OpForm],
+        writer: Writer,
+        fold: u64,
+        seq: u64,
+    ) -> Result<(), Error> {
+        for (index, op) in (0u32..).zip(ops) {
+            let tag = Tag::new(seq, index);
+            match op {
+                OpForm::Mark(mark) => {
+                    let (low, high) = self.ends(&mark.interval.first, &mark.interval.last)?;
+                    let to = high.visible + u64::from(high.run.visible());
+                    if let Some(rich) = &mut self.rich {
+                        rich.release(&self.order, (low.visible, to), &mark.key, fold)?;
+                    }
+                }
+                OpForm::Text(TextOp::Insert { first, text, .. }) => {
+                    let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+                    self.placed(*first, len, fold, tag)?;
+                }
+                OpForm::Text(TextOp::Delete(interval)) => self.taken(interval, fold, tag)?,
+                _ => {}
+            }
+        }
+        for held in self.overrides.take_at(writer, fold) {
+            let spot = self
+                .order
+                .locate(&held.first)?
+                .ok_or_else(|| Error::mismatch("an override the overlay does not hold"))?;
+            self.overrides.push(Override {
+                placed: spot.run.placed,
+                ..held
+            });
+        }
+        for mark in self.marks.take_at(writer, fold) {
+            let (low, high) = self.ends(&mark.first, &mark.last)?;
+            let aliases = self.order.aliases.clone();
+            self.order
+                .update(low.total, high.total + 1, &mut |run: &mut Run| {
+                    if let Some(extra) = run.extra.as_mut().map(Arc::make_mut) {
+                        for authored in &mut extra.authored {
+                            if aliases.of(authored.0) == writer && authored.1 == fold {
+                                authored.1 = seq;
+                            }
+                        }
+                    }
+                    run.settle();
+                })?;
+            self.marks.push(Mark { seq, ..mark });
+        }
+        Ok(())
+    }
+
+    /// The `len` items from `first`, which the fold at `fold` placed, placed at `tag`.
+    fn placed(&mut self, first: Id, len: u32, fold: u64, tag: Tag) -> Result<(), Error> {
+        let mut left = len;
+        let mut id = first;
+        while left > 0 {
+            let spot = self
+                .order
+                .locate(&id)?
+                .ok_or_else(|| Error::mismatch("a promoted item the overlay does not hold"))?;
+            let piece = (spot.run.len - spot.offset).min(left);
+            if spot.run.tag(spot.offset).seq != fold {
+                return Err(Error::mismatch("a promoted item its fold did not place"));
+            }
+            self.order.update(
+                spot.total,
+                spot.total + u64::from(piece),
+                &mut |run: &mut Run| {
+                    run.placed = tag;
+                    run.stride = false;
+                },
+            )?;
+            id = id.add(piece);
+            left -= piece;
+        }
+        Ok(())
+    }
+
+    /// The items in `interval` the fold at `fold` took out, taken out at `tag`.
+    fn taken(&mut self, interval: &Interval, fold: u64, tag: Tag) -> Result<(), Error> {
+        let (low, high) = self.ends(&interval.first, &interval.last)?;
+        let end = high.total + 1;
+        let mut stretches: Vec<(u64, u64)> = Vec::new();
+        let mut at = low.total;
+        while at < end {
+            let spot = self
+                .order
+                .seek(at)?
+                .ok_or_else(|| Error::mismatch("a taken item past the order"))?;
+            let stop = (at + u64::from(spot.run.len - spot.offset)).min(end);
+            let mut take = |from: u64, to: u64| match stretches.last_mut() {
+                Some((_, last)) if *last == from => *last = to,
+                _ => stretches.push((from, to)),
+            };
+            let folded = |position: u64| {
+                let offset = spot.offset + u32::try_from(position - at).unwrap_or(u32::MAX);
+                spot.run
+                    .deleted_at(offset)
+                    .is_some_and(|deleted| deleted.seq == fold)
+            };
+            if spot.run.slope == 0 {
+                if folded(at) {
+                    take(at, stop);
+                }
+            } else {
+                for position in (at..stop).filter(|position| folded(*position)) {
+                    take(position, position + 1);
+                }
+            }
+            at = stop;
+        }
+        for (from, to) in stretches {
+            self.order.update(from, to, &mut |run: &mut Run| {
+                run.deleted = Some(tag);
+                run.slope = 0;
+                run.settle();
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Whether the item at `spot` rendered when the entry at `tag` was placed: a pending record
+    /// folded on after it may have taken it out since.
+    fn renders(spot: &Spot, tag: Tag) -> bool {
+        spot.run.visible() || spot.run.deleted.is_some_and(|deleted| deleted > tag)
+    }
+
+    /// The visible ranks from `low` through `high` holding what was placed before the entry at
+    /// `tag`, as maximal intervals cut at whatever was placed after it: an entry takes out only
+    /// what it was placed among, never what a pending record folded on after it put between its
+    /// ends, rendering or taken out by that record.
+    fn placed_before(&self, low: &Spot, high: &Spot, tag: Tag) -> Result<Vec<(u64, u64)>, Error> {
+        let from = low.visible;
+        let to = high.visible + u64::from(high.run.visible());
+        let mut out = Vec::new();
+        let mut open = from;
+        let mut at = low.total;
+        let end = high.total + 1;
+        let seq = tag.seq;
+        while let Some(found) = self.order.find(
+            at,
+            end,
+            &|summary| summary.latest > seq,
+            &|run| run.tag(run.len - 1).seq > seq,
+            false,
+        )? {
+            let spot = self
+                .order
+                .seek(found)?
+                .ok_or_else(|| Error::mismatch("a found item past the order"))?;
+            let stop = (found + u64::from(spot.run.len - spot.offset)).min(end);
+            if spot.visible > open {
+                out.push((open, spot.visible));
+            }
+            open = spot.visible + if spot.run.visible() { stop - found } else { 0 };
+            at = stop;
+        }
+        if to > open {
+            out.push((open, to));
+        }
+        Ok(out)
     }
 
     fn ends(&self, first: &Id, last: &Id) -> Result<(Spot, Spot), Error> {
@@ -680,8 +874,15 @@ impl Text {
         Ok((from, to - from))
     }
 
-    /// Mark the visible scalars `interval` names with `value` under `key`.
-    fn mark(&mut self, interval: &Interval, key: &str, value: Option<&Value>) -> Result<(), Error> {
+    /// Mark the visible scalars `interval` names with `value` under `key`, as a fold with its
+    /// `claim` (`Marks::assign`).
+    fn mark(
+        &mut self,
+        interval: &Interval,
+        key: &str,
+        value: Option<&Value>,
+        claim: u64,
+    ) -> Result<(), Error> {
         let (low, high) = self.ends(&interval.first, &interval.last)?;
         if !low.run.visible() || !high.run.visible() || high.visible < low.visible {
             return Err(Error::mismatch("a mark interval whose ends do not render"));
@@ -690,7 +891,31 @@ impl Text {
             .rich
             .as_mut()
             .ok_or_else(|| Error::mismatch("a mark on a plain text"))?;
-        rich.assign(&self.order, (low.visible, high.visible + 1), key, value)
+        rich.assign(
+            &self.order,
+            (low.visible, high.visible + 1),
+            key,
+            value,
+            claim,
+        )
+    }
+
+    /// An entry's mark: the scalars between its ends that were placed before it and still
+    /// render, but where an unsequenced record folded on after it claimed the key.
+    fn marked(&mut self, op: &MarkOp, tag: Tag) -> Result<(), Error> {
+        let (low, high) = self.ends(&op.interval.first, &op.interval.last)?;
+        if !Self::renders(&low, tag) || !Self::renders(&high, tag) || high.total < low.total {
+            return Err(Error::mismatch("a mark interval whose ends do not render"));
+        }
+        let covered = self.placed_before(&low, &high, tag)?;
+        let rich = self
+            .rich
+            .as_mut()
+            .ok_or_else(|| Error::mismatch("a mark on a plain text"))?;
+        for range in covered {
+            rich.assign(&self.order, range, &op.key, op.value.as_ref(), 0)?;
+        }
+        Ok(())
     }
 
     /// Place a record's edit on `placing.writer`'s branch at the head (or on a `B` it folds into):
@@ -712,24 +937,17 @@ impl Text {
             }
         };
         match edit {
-            TextEdit::Insert {
-                left,
-                right,
-                first,
-                text,
-            } => {
+            TextEdit::Insert { left, first, text } => {
                 let frame = self.lane().frame(placing)?;
-                let spot =
-                    |id: &Option<Id>| -> Result<Option<Spot>, Error> {
-                        match id {
-                            Some(id) => self.order.locate(id)?.map(Some).ok_or_else(|| {
-                                Error::mismatch("an origin the order does not hold")
-                            }),
-                            None => Ok(None),
-                        }
-                    };
-                let ends = (spot(left)?, spot(right)?);
-                self.insert(&frame, ends, *first, text, placing, op)
+                let left = match left {
+                    Some(id) => Some(
+                        self.order
+                            .locate(id)?
+                            .ok_or_else(|| Error::mismatch("an origin the order does not hold"))?,
+                    ),
+                    None => None,
+                };
+                self.insert(&frame, left, *first, text, placing, op)
             }
             TextEdit::Delete(range) => {
                 let ends = self.ends(&range.first, &range.last)?;
@@ -746,20 +964,18 @@ impl Text {
         }
     }
 
-    /// Place an insert whose origins stand at `left` and `right`: the cursors a read of this
-    /// version took, which integration and the insert both work from.
+    /// Place an insert whose left origin stands at `left`: the cursor a read of this version
+    /// took, which integration and the insert both work from.
     fn insert(
         &mut self,
         frame: &Frame,
-        (left, right): (Option<Spot>, Option<Spot>),
+        left: Option<Spot>,
         first: Id,
         text: &str,
         placing: &Placing,
         op: &mut u32,
     ) -> Result<Vec<Placed>, Error> {
-        let placement = self
-            .lane()
-            .integrate(frame, (left.as_ref(), right.as_ref()), placing)?;
+        let placement = self.lane().integrate(frame, left.as_ref(), placing)?;
         let tag = Tag::new(placing.seq, *op);
         *op += 1;
         let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
@@ -769,8 +985,8 @@ impl Text {
             Some(rich) => rich.inserting(&self.order, placement.rank)?,
             None => Vec::new(),
         };
-        let origins = [left.map(|spot| spot.id()), right.map(|spot| spot.id())];
-        self.lane().insert(&placement, run, origins, placing)?;
+        self.lane()
+            .insert(&placement, run, left.map(|spot| spot.id()), placing)?;
         if let Some(rich) = &mut self.rich {
             rich.inserted(&self.order, placement.rank, u64::from(len), cut)?;
         }
@@ -817,7 +1033,8 @@ impl Text {
                 .locate(&interval.last)?
                 .ok_or_else(|| Error::mismatch("a mark interval the text does not hold"))?
                 .visible;
-            self.mark(&interval, &edit.key, edit.value.as_ref())?;
+            let claim = if placing.seq >= FOLD { placing.seq } else { 0 };
+            self.mark(&interval, &edit.key, edit.value.as_ref(), claim)?;
             out.push(Placed {
                 scanned: 0,
                 op: OpForm::Mark(MarkOp {
@@ -897,22 +1114,17 @@ impl Text {
                     return Ok(None);
                 }
                 let frame = self.lane().frame(placing)?;
-                let ends = Resolve {
+                let spot = Resolve {
                     order: &self.order,
                     writer: placing.writer,
                     base: placing.base,
                 }
-                .gap(&frame, u64::from(rank))?;
+                .gap(u64::from(rank))?;
                 let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
                 let first = mint.take(len);
-                let (left, right) = (ends.0.as_ref().map(Spot::id), ends.1.as_ref().map(Spot::id));
-                self.insert(&frame, ends, first, &text, placing, op)?;
-                Ok(Some(EditForm::Text(TextEdit::Insert {
-                    left,
-                    right,
-                    first,
-                    text,
-                })))
+                let left = spot.as_ref().map(Spot::id);
+                self.insert(&frame, spot, first, &text, placing, op)?;
+                Ok(Some(EditForm::Text(TextEdit::Insert { left, first, text })))
             }
             Change::Delete { rank, len } => {
                 if len == 0 {
@@ -969,18 +1181,12 @@ impl TextEdit {
     pub const INSERT: u8 = 0x01;
     pub const DELETE: u8 = 0x02;
 
-    /// `0x01 opt(left) opt(right) first lp(utf8)` or `0x02 range`.
+    /// `0x01 opt(left) first lp(utf8)` or `0x02 range`.
     pub fn write(&self, out: &mut value::Writer) {
         match self {
-            Self::Insert {
-                left,
-                right,
-                first,
-                text,
-            } => {
+            Self::Insert { left, first, text } => {
                 out.byte(Self::INSERT);
                 codec::opt_id(out, left.as_ref());
-                codec::opt_id(out, right.as_ref());
                 codec::id(out, first);
                 out.str(text);
             }
@@ -995,7 +1201,6 @@ impl TextEdit {
         if tag == Self::INSERT {
             Ok(Self::Insert {
                 left: codec::read_opt_id(reader)?,
-                right: codec::read_opt_id(reader)?,
                 first: codec::read_id(reader)?,
                 text: reader.str()?,
             })

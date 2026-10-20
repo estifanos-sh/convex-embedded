@@ -43,23 +43,21 @@ use super::view::{Hashes, Leaf, View};
 /// A list or tree edit as a record carries it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ListEdit {
-    /// `0x04 opt(parent) opt(leftKey) opt(rightKey) count value*`: items minted in order.
+    /// `0x04 opt(parent) opt(leftKey) count value*`: items minted in order.
     Place {
         parent: Option<Id>,
         left: Option<Id>,
-        right: Option<Id>,
         values: Vec<Value>,
     },
     /// `0x05 range`: the placements rendering between its ends.
     Retract(Range),
-    /// `0x07 item leaves opt(parent) opt(leftKey) opt(rightKey)`: its new placement's key is
-    /// minted, never written.
+    /// `0x07 item leaves opt(parent) opt(leftKey)`: its new placement's key is minted, never
+    /// written.
     Move {
         item: Id,
         leaves: Id,
         parent: Option<Id>,
         left: Option<Id>,
-        right: Option<Id>,
     },
 }
 
@@ -102,13 +100,11 @@ impl ListEdit {
             Self::Place {
                 parent,
                 left,
-                right,
                 values,
             } => {
                 out.byte(Self::PLACE);
                 codec::opt_id(out, parent.as_ref());
                 codec::opt_id(out, left.as_ref());
-                codec::opt_id(out, right.as_ref());
                 out.count(values.len());
                 for value in values {
                     value.write(out);
@@ -123,14 +119,12 @@ impl ListEdit {
                 leaves,
                 parent,
                 left,
-                right,
             } => {
                 out.byte(Self::MOVE);
                 codec::id(out, item);
                 codec::id(out, leaves);
                 codec::opt_id(out, parent.as_ref());
                 codec::opt_id(out, left.as_ref());
-                codec::opt_id(out, right.as_ref());
             }
         }
     }
@@ -140,7 +134,6 @@ impl ListEdit {
             Self::PLACE => {
                 let parent = codec::read_opt_id(reader)?;
                 let left = codec::read_opt_id(reader)?;
-                let right = codec::read_opt_id(reader)?;
                 let count = reader.count()?;
                 let mut values = Vec::with_capacity(count.min(256));
                 for _ in 0..count {
@@ -149,7 +142,6 @@ impl ListEdit {
                 Ok(Self::Place {
                     parent,
                     left,
-                    right,
                     values,
                 })
             }
@@ -159,7 +151,6 @@ impl ListEdit {
                 leaves: codec::read_id(reader)?,
                 parent: codec::read_opt_id(reader)?,
                 left: codec::read_opt_id(reader)?,
-                right: codec::read_opt_id(reader)?,
             }),
         }
     }
@@ -676,29 +667,23 @@ impl List {
         }
     }
 
-    /// Place a run on `placing.writer`'s branch of list `parent` whose origins are `left` and
-    /// `right`: fresh items `first..` with `values`, or (`item`) one placement of an existing
-    /// item keyed `first`.
+    /// Place a run on `placing.writer`'s branch of list `parent` whose left origin is `left`:
+    /// fresh items `first..` with `values`, or (`item`) one placement of an existing item keyed
+    /// `first`.
     fn arrive(
         &mut self,
         parent: Option<Id>,
-        (left, right): (Option<Id>, Option<Id>),
+        left: Option<Id>,
         first: Id,
         content: Arrival<'_>,
         placing: &Placing,
         op: &mut u32,
     ) -> Result<Placed, Error> {
         self.sibling(parent);
-        let ends = (
-            self.origin(parent, left.as_ref())?,
-            self.origin(parent, right.as_ref())?,
-        );
+        let origin = self.origin(parent, left.as_ref())?;
         let sibling = self.sibling(parent);
         let frame = sibling.lane().frame(placing)?;
-        let placement =
-            sibling
-                .lane()
-                .integrate(&frame, (ends.0.as_ref(), ends.1.as_ref()), placing)?;
+        let placement = sibling.lane().integrate(&frame, origin.as_ref(), placing)?;
         let tag = Tag::new(placing.seq, *op);
         *op += 1;
         let canon = placement.cursor.as_ref().map(Spot::id);
@@ -710,9 +695,7 @@ impl List {
         if let Arrival::Item(item) = content {
             run.extra().item = Some(item);
         }
-        sibling
-            .lane()
-            .insert(&placement, run, [left, right], placing)?;
+        sibling.lane().insert(&placement, run, left, placing)?;
         self.keys.insert(first, (len, parent));
         let (items, op) = match content {
             Arrival::Values(values) => {
@@ -1051,18 +1034,11 @@ impl List {
             ListEdit::Place {
                 parent,
                 left,
-                right,
                 values,
             } => {
                 let first = mint.take(u32::try_from(values.len()).unwrap_or(u32::MAX));
-                let placed = self.arrive(
-                    *parent,
-                    (*left, *right),
-                    first,
-                    Arrival::Values(values),
-                    placing,
-                    op,
-                )?;
+                let placed =
+                    self.arrive(*parent, *left, first, Arrival::Values(values), placing, op)?;
                 let fresh: Fresh = (0u32..)
                     .zip(values)
                     .map(|(offset, value)| (first.add(offset), value.clone()))
@@ -1076,21 +1052,13 @@ impl List {
                 leaves,
                 parent,
                 left,
-                right,
             } => {
                 let key = mint.take(1);
                 let mut out: Vec<Placed> = self
                     .leave(item, leaves, placing, op, settle)?
                     .into_iter()
                     .collect();
-                out.push(self.arrive(
-                    *parent,
-                    (*left, *right),
-                    key,
-                    Arrival::Item(*item),
-                    placing,
-                    op,
-                )?);
+                out.push(self.arrive(*parent, *left, key, Arrival::Item(*item), placing, op)?);
                 settle.placed.push(*item);
                 Ok((out, Vec::new()))
             }
@@ -1116,11 +1084,10 @@ impl List {
                 if values.is_empty() {
                     return Ok(None);
                 }
-                let (left, right) = self.gap(*parent, u64::from(*rank), placing)?;
+                let left = self.gap(*parent, u64::from(*rank), placing)?;
                 ListEdit::Place {
                     parent: *parent,
                     left,
-                    right,
                     values: values.clone(),
                 }
             }
@@ -1149,8 +1116,8 @@ impl List {
                 let leaves = spot.id();
                 let key = mint.take(1);
                 self.leave(id, &leaves, placing, op, settle)?;
-                let (left, right) = self.gap(*to, u64::from(*rank), placing)?;
-                self.arrive(*to, (left, right), key, Arrival::Item(*id), placing, op)?;
+                let left = self.gap(*to, u64::from(*rank), placing)?;
+                self.arrive(*to, left, key, Arrival::Item(*id), placing, op)?;
                 settle.placed.push(*id);
                 return Ok(Some((
                     ListEdit::Move {
@@ -1158,7 +1125,6 @@ impl List {
                         leaves,
                         parent: *to,
                         left,
-                        right,
                     },
                     Vec::new(),
                 )));
@@ -1177,23 +1143,21 @@ impl List {
             .ok_or_else(|| Error::invalid("a rank past the list's end"))
     }
 
-    /// The origins of a placement at visible rank `rank` of list `parent` on the writer's
-    /// branch.
+    /// The left origin of a placement at visible rank `rank` of list `parent`.
     fn gap(
         &mut self,
         parent: Option<Id>,
         rank: u64,
         placing: &Placing,
-    ) -> Result<(Option<Id>, Option<Id>), Error> {
+    ) -> Result<Option<Id>, Error> {
         let sibling = self.sibling(parent);
-        let frame = sibling.lane().frame(placing)?;
-        let ends = Resolve {
+        let left = Resolve {
             order: &sibling.order,
             writer: placing.writer,
             base: placing.base,
         }
-        .gap(&frame, rank)?;
-        Ok((ends.0.map(|spot| spot.id()), ends.1.map(|spot| spot.id())))
+        .gap(rank)?;
+        Ok(left.map(|spot| spot.id()))
     }
 
     /// Apply another writer's canonical op. `owner` is the writer a Head entry was written for,

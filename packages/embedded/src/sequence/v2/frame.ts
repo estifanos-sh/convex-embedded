@@ -18,9 +18,6 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Id, Writer } from "../id";
 import { Integrate } from "./integrate";
 import type { Order, Spot } from "./order";
-import type { Run } from "./run";
-import type { Summary } from "./summary";
-import { DEEPEST } from "./summary";
 import type { Held } from "./held";
 import { Tag, type Under } from "./tag";
 
@@ -257,19 +254,6 @@ export class Frame {
     return segment === undefined ? this.total : segment.at + (segment.to - segment.from);
   }
 
-  /** A right origin's read-through past drops (docs/laws/retention.md), in branch order. */
-  undropped(order: Order, from: number): number {
-    return this.#first(from, (start, end) =>
-      order.find(
-        start,
-        end,
-        (summary) => summary.undropped > 0,
-        (run) => run.dropped === undefined,
-        false,
-      ),
-    );
-  }
-
   /**
    * The first branch position at or after `from` that a record at `base` holds: one no drop at or
    * before `base` took out.
@@ -284,64 +268,6 @@ export class Frame {
         false,
       ),
     );
-  }
-
-  /**
-   * `present` from the item after `left` in the branch: the search starts at `left`'s cursor where
-   * the branch continues it in the shared order.
-   */
-  presentAfter(order: Order, left: Spot, base: number): number {
-    const test = (summary: Summary): boolean =>
-      summary.undropped > 0 || !Integrate.absent(summary.dropped, base);
-    const hit = (run: Run): boolean => !Integrate.absent(run.dropped, base);
-    let cursor: Spot | undefined = left;
-    return this.#first(this.branch(left.total) + 1, (start, end) => {
-      const held = cursor;
-      cursor = undefined;
-      return held !== undefined && held.total + 1 === start
-        ? order.findFrom(held, end, test, hit)
-        : order.find(start, end, test, hit, false);
-    });
-  }
-
-  /** `seek` of a branch position past `left`, read off `left`'s cursor where it can be. */
-  seekAfter(order: Order, position: number, left: Spot): Spot | undefined {
-    const index = this.#byBranch(position);
-    const segment = index === undefined ? undefined : this.segments[index];
-    if (segment === undefined) return undefined;
-    const shared = segment.from + position - segment.at;
-    const spot = shared > left.total ? order.seekFrom(left, shared) : order.seek(shared);
-    return spot?.shift(segment.shift);
-  }
-
-  /**
-   * The end of the branch subtree of the item at branch position `from`, at branch depth `depth`:
-   * the first item after it no deeper.
-   */
-  end(order: Order, from: number, depth: number): number {
-    if (from + 1 >= this.total) return this.total;
-    return this.#first(from + 1, (start, end, shift) => {
-      const limit = depth - shift;
-      if (limit < 0 || limit > DEEPEST) return undefined;
-      const spot = order.seek(start);
-      if (spot !== undefined && spot.offset > 0) {
-        if (spot.depth <= limit) return start;
-        return order.find(
-          start + 1,
-          end,
-          (summary) => summary.depth <= limit,
-          (run) => run.depth <= limit,
-          true,
-        );
-      }
-      return order.find(
-        start,
-        end,
-        (summary) => summary.depth <= limit,
-        (run) => run.depth <= limit,
-        true,
-      );
-    });
   }
 
   /**

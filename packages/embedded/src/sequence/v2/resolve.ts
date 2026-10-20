@@ -38,21 +38,13 @@ export class Resolve {
     readonly base: number,
   ) {}
 
-  /**
-   * The origins of an insert at visible rank `rank` on `frame`: the visible item before it, and the
-   * item after that in the branch, tombstones included, that the base holds.
-   */
-  gap(frame: Frame, rank: number): readonly [Spot | undefined, Spot | undefined] {
-    // The right origin's depth is its branch's; only its place and drop are read.
-    if (rank === 0) {
-      const at = frame.present(this.order, 0, this.base);
-      return [undefined, frame.seek(this.order, at)];
-    }
+  /** The left origin of an insert at visible rank `rank`: the visible item before it. */
+  gap(rank: number): Spot | undefined {
+    if (rank === 0) return undefined;
     const left = this.order.seekVisible(rank - 1);
     if (left === undefined)
       throw new EmbeddedInvariantError("sequence: an insert past the visible end");
-    const at = frame.presentAfter(this.order, left, this.base);
-    return [left, frame.seekAfter(this.order, at, left)];
+    return left;
   }
 
   /** The items visible ranks `from..from + len` begin and end at. */

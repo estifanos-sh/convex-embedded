@@ -31,7 +31,7 @@ import { Tag } from "../../src/sequence/v2/tag";
 import { Text } from "../../src/sequence/v2/text";
 import { Values } from "../../src/sequence/values";
 import { Hashes } from "../../src/sequence/v2/view";
-import { Collector, type Dropped, type Gap } from "./collect";
+import { Collector, type Dropped } from "./collect";
 import { Shadow } from "./lazy";
 
 /** When a replay reads the head's root: after every placement, at batch ends drawn from a seed, or only at the end. */
@@ -279,25 +279,17 @@ export class Race {
   #collect(): void {
     let floor = Number.MAX_SAFE_INTEGER;
     const held: Id[] = [];
-    const gaps: Gap[] = [];
-    const order = this.text.order;
     for (const device of this.devices) {
       floor = Math.min(floor, device.pin);
       for (const rec of device.inflight)
         for (const form of rec.edits) {
           if (form.kind !== "text") continue;
           const edit = form.edit;
-          if (edit.kind === "insert") {
-            if (edit.left !== undefined) held.push(edit.left);
-            if (edit.right !== undefined) held.push(edit.right);
-            // The tombstones after its left, up to the next visible item, where its placement's
-            // derived right origin can lie.
-            const from = edit.left === undefined ? 0 : (order.locate(edit.left)?.total ?? -1) + 1;
-            gaps.push([from, order.seekVisible(order.visibleBefore(from))?.total ?? order.total]);
-          } else held.push(edit.range.first, edit.range.last);
+          if (edit.kind !== "insert") held.push(edit.range.first, edit.range.last);
+          else if (edit.left !== undefined) held.push(edit.left);
         }
     }
-    const drops = Collector.drops(this.text, floor, held, gaps);
+    const drops = Collector.drops(this.text, floor, held);
     if (drops.length > 0) {
       const seq = this.entries.length + 1;
       Collector.drop(this.text.order, drops, seq);

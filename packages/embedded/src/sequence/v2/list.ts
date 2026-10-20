@@ -431,31 +431,29 @@ export class List {
   }
 
   /**
-   * Place a run on `placing.writer`'s branch of list `parent` whose origins are `left` and `right`:
-   * fresh items `first..` with their values, or one placement of an existing item keyed `first`.
+   * Place a run on `placing.writer`'s branch of list `parent` whose left origin is `left`: fresh
+   * items `first..` with their values, or one placement of an existing item keyed `first`.
    */
   #arrive(
     parent: Id | undefined,
     left: Id | undefined,
-    right: Id | undefined,
     first: Id,
     content: Arrival,
     placing: Placing,
     op: { next: number },
   ): Placed {
     this.#sibling(parent);
-    const low = this.#origin(parent, left);
-    const high = this.#origin(parent, right);
+    const origin = this.#origin(parent, left);
     const lane = this.#sibling(parent).lane();
     const frame = lane.frame(placing);
-    const placement = lane.integrate(frame, low, high, placing);
+    const placement = lane.integrate(frame, origin, placing);
     const tag = new Tag(placing.seq, op.next);
     op.next += 1;
     const canon = placement.cursor?.id;
     const len = content.kind === "values" ? content.values.length : 1;
     const run = new Run(first, len, canon, placement.depth, tag);
     if (content.kind === "item") run.held().item = content.item;
-    lane.insert(placement, run, [left, right], placing);
+    lane.insert(placement, run, left, placing);
     this.#file(first, len, parent);
     let items: Id[];
     let placed: (readonly [Id, Content])[];
@@ -720,7 +718,6 @@ export class List {
       const placed = this.#arrive(
         edit.parent,
         edit.left,
-        edit.right,
         first,
         { kind: "values", values: edit.values },
         placing,
@@ -736,15 +733,7 @@ export class List {
     const left = this.#leave(edit.item, edit.leaves, placing, op, settle);
     if (left !== undefined) out.push(left);
     out.push(
-      this.#arrive(
-        edit.parent,
-        edit.left,
-        edit.right,
-        key,
-        { kind: "item", item: edit.item },
-        placing,
-        op,
-      ),
+      this.#arrive(edit.parent, edit.left, key, { kind: "item", item: edit.item }, placing, op),
     );
     settle.placed.push(edit.item);
     return [out, []];
@@ -765,8 +754,8 @@ export class List {
     let edit: ListEdit;
     if (change.kind === "place") {
       if (change.values.length === 0) return undefined;
-      const [left, right] = this.#gap(change.parent, change.rank, placing);
-      edit = { kind: "place", parent: change.parent, left, right, values: change.values };
+      const left = this.#gap(change.parent, change.rank, placing);
+      edit = { kind: "place", parent: change.parent, left, values: change.values };
     } else if (change.kind === "retract") {
       const spot = this.#at(change.parent, change.rank);
       if (!List.item(spot).equals(change.id))
@@ -779,10 +768,10 @@ export class List {
       const leaves = spot.id;
       const key = mint.take(1);
       this.#leave(change.id, leaves, placing, op, settle);
-      const [left, right] = this.#gap(change.to, change.rank, placing);
-      this.#arrive(change.to, left, right, key, { kind: "item", item: change.id }, placing, op);
+      const left = this.#gap(change.to, change.rank, placing);
+      this.#arrive(change.to, left, key, { kind: "item", item: change.id }, placing, op);
       settle.placed.push(change.id);
-      return [{ kind: "move", item: change.id, leaves, parent: change.to, left, right }, []];
+      return [{ kind: "move", item: change.id, leaves, parent: change.to, left }, []];
     } else throw new EmbeddedInvalidArgumentError("a change a list does not take");
     const [, fresh] = this.place(edit, placing, mint, op, settle);
     return [edit, fresh];
@@ -795,16 +784,10 @@ export class List {
     return spot;
   }
 
-  /** The origins of a placement at visible rank `rank` of list `parent` on the writer's branch. */
-  #gap(
-    parent: Id | undefined,
-    rank: number,
-    placing: Placing,
-  ): readonly [Id | undefined, Id | undefined] {
+  /** The left origin of a placement at visible rank `rank` of list `parent`. */
+  #gap(parent: Id | undefined, rank: number, placing: Placing): Id | undefined {
     const sibling = this.#sibling(parent);
-    const frame = sibling.lane().frame(placing);
-    const [left, right] = new Resolve(sibling.order, placing.writer, placing.base).gap(frame, rank);
-    return [left?.id, right?.id];
+    return new Resolve(sibling.order, placing.writer, placing.base).gap(rank)?.id;
   }
 
   /**

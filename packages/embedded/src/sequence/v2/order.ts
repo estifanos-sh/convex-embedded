@@ -360,77 +360,6 @@ export class Order {
     );
   }
 
-  /**
-   * The first position in `cursor.total + 1..to` whose run `hit` accepts: a scan of the cursor's
-   * leaf, then a descent from where it ends.
-   */
-  findFrom(
-    cursor: Spot,
-    to: number,
-    test: (summary: Summary) => boolean,
-    hit: (run: Run) => boolean,
-  ): number | undefined {
-    const units = this.#tree.leaf(cursor.leaf);
-    let position = cursor.total + 1;
-    let first = cursor.offset + 1;
-    for (let index = cursor.span; index < units.length; index++) {
-      const unit = units[index] as Run;
-      if (position >= to) return undefined;
-      if (first < unit.len) {
-        let found: boolean;
-        if (cursor.lazy.empty) found = hit(unit);
-        else {
-          const run = unit.clone();
-          cursor.lazy.apply(run);
-          found = hit(run);
-        }
-        if (found) return position;
-        position += unit.len - first;
-      }
-      first = 0;
-    }
-    return this.find(position, to, test, hit, false);
-  }
-
-  /** The item at `total`, past the cursor: read off the cursor's leaf when it holds it. */
-  seekFrom(cursor: Spot, total: number): Spot | undefined {
-    const units = this.#tree.leaf(cursor.leaf);
-    let position = cursor.total - cursor.offset;
-    let visible = cursor.visible - (cursor.run.visible ? cursor.offset : 0);
-    for (let index = cursor.span; index < units.length; index++) {
-      const unit = units[index] as Run;
-      const len = unit.len;
-      if (total < position + len) {
-        if (total <= cursor.total) break;
-        let run = unit;
-        if (!cursor.lazy.empty) {
-          run = unit.clone();
-          cursor.lazy.apply(run);
-        }
-        const offset = total - position;
-        return new Spot(
-          total,
-          visible + (run.visible ? offset : 0),
-          run,
-          offset,
-          cursor.leaf,
-          index,
-          cursor.lazy,
-        );
-      }
-      let shown: boolean;
-      if (cursor.lazy.empty) shown = unit.visible;
-      else {
-        const run = unit.clone();
-        cursor.lazy.apply(run);
-        shown = run.visible;
-      }
-      if (shown) visible += len;
-      position += len;
-    }
-    return this.seek(total);
-  }
-
   /** The item at `total`. */
   seek(total: number): Spot | undefined {
     const found = this.#tree.seek(totalOf, total);
@@ -550,21 +479,6 @@ export class Order {
         (summary) => summary.depth <= depth,
         (run) => run.depth <= depth,
         true,
-      ) ?? this.total
-    );
-  }
-
-  /**
-   * The first position at or after `from` that no drop took out (a right origin's read-through).
-   */
-  undropped(from: number): number {
-    return (
-      this.find(
-        from,
-        this.total,
-        (summary) => summary.undropped > 0,
-        (run) => run.dropped === undefined,
-        false,
       ) ?? this.total
     );
   }

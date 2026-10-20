@@ -259,7 +259,6 @@ fn scans(n: u64) -> Result<Cost, String> {
                 ListEdit::Place {
                     parent: None,
                     left: last,
-                    right: None,
                     values: vec![item.clone()],
                 },
             ),

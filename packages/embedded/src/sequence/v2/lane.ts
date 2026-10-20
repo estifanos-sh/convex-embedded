@@ -1,7 +1,7 @@
 /**
  * One sequence's placements, whatever they place (docs/laws/conflicts.md): the order tree with its
  * writers' overrides and own-authored-delete marks. A text's scalars and a list's or tree's
- * placements are each placed here the one way, by `FugueMax` on the writer's branch, and a range of
+ * placements are each placed here the one way, by `integrate` on the writer's branch, and a range of
  * them selected the one way, by head intervals; what a placement renders is its container's.
  * `crates/sequence/src/v2/lane.rs` is the same.
  */
@@ -75,26 +75,16 @@ export class Lane {
     return Frame.standing(held.order, placing.writer, held.overrides, placing.pin);
   }
 
-  /** The placement of a run whose origins stand at `left` and `right`, on `frame`: nothing is written. */
-  integrate(
-    frame: Frame,
-    left: Spot | undefined,
-    right: Spot | undefined,
-    placing: Placing,
-  ): Placement {
-    return new Integrate(this.held.order, frame, placing.base).place(left, right);
+  /** The placement of a run whose left origin stands at `left`, on `frame`: nothing is written. */
+  integrate(frame: Frame, left: Spot | undefined, placing: Placing): Placement {
+    return new Integrate(this.held.order, frame, placing.base).place(left);
   }
 
   /**
    * Insert `run` where `placement` puts it, with its owner and its author's override when it is the
    * writer's own, then raise `named` over what it can be read through (docs/laws/retention.md).
    */
-  insert(
-    placement: Placement,
-    run: Run,
-    origins: readonly (Id | undefined)[],
-    placing: Placing,
-  ): Landed {
+  insert(placement: Placement, run: Run, origin: Id | undefined, placing: Placing): Landed {
     const held = this.held;
     const canon = placement.cursor?.id;
     const first = run.first;
@@ -112,20 +102,20 @@ export class Lane {
     const len = run.len;
     const at = placement.cursor === undefined ? 0 : placement.cursor.total + 1;
     held.order.insertAfter(placement.cursor, run);
-    if (placing.names) this.#name(at, len, placement.rank, origins, under, placing.seq);
+    if (placing.names) this.#name(at, len, placement.rank, origin, under, placing.seq);
     return { at, rank: placement.rank, canon };
   }
 
   /**
    * Raise `named` to `seq` (docs/laws/retention.md) on what the placement at `at` can be read
-   * through: its resolved origins, the tombstones between it and the next visible item, and its
+   * through: its left origin, the tombstones between it and the next visible item, and its
    * override's target. Each is one lazy raise.
    */
   #name(
     at: number,
     len: number,
     rank: number,
-    origins: readonly (Id | undefined)[],
+    origin: Id | undefined,
     under: Under | undefined,
     seq: number,
   ): void {
@@ -135,7 +125,7 @@ export class Lane {
     const next = order.seekVisible(rank + len)?.total ?? order.total;
     if (next > gap) order.tag(gap, next, raise);
     const named: Id[] = [];
-    for (const id of origins) if (id !== undefined) named.push(id);
+    if (origin !== undefined) named.push(origin);
     if (under?.kind === "after") named.push(under.id);
     for (const id of named) {
       const spot = order.locate(id);

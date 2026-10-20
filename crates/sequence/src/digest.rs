@@ -18,6 +18,8 @@ const LEVEL_CAP: u8 = 51;
 pub(crate) const TEXT: u8 = 0x01;
 pub(crate) const RICH: u8 = 0x02;
 pub(crate) const MARK: u8 = 0x0A;
+/// A rich text's mark an unsequenced record claims, held only by a device's overlay.
+pub(crate) const CLAIM: u8 = 0x0B;
 
 /// A leaf's or a page's bytes, framed as the grammar frames them.
 #[derive(Default)]

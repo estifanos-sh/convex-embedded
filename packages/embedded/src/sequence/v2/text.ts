@@ -3,8 +3,8 @@
  * tree of its visible scalars, leaves `0x01 ‖ scalar(first) ‖ u16be(n) ‖ lp(utf8)` of 1–256
  * id-consecutive scalars cut at every clock that is a multiple of 256.
  *
- * - A record's insert names its origins and its first id; its delete is a framed range.
- * - The sequencer places an insert by `FugueMax` on its writer's branch and writes it right after
+ * - A record's insert names its left origin and its first id; its delete is a framed range.
+ * - The sequencer places an insert by `integrate` on its writer's branch and writes it right after
  *   its visible left, with an override when its author's branch holds it after a tombstone the
  *   shared order puts after it; a delete becomes one op per head interval.
  * - Every other replica applies an insert right after its left, as the left's newest child, and a
@@ -30,6 +30,7 @@ import type { Aliases } from "./aliases";
 import { Collect } from "./collect";
 import { Frame, type Override } from "./frame";
 import { Held, MARK, OVERRIDE } from "./held";
+import { FOLD } from "./integrate";
 import { Lane } from "./lane";
 import { Marks } from "./marks";
 import type { Mint } from "./mint";
@@ -552,7 +553,7 @@ export class Text {
    */
   apply(form: OpForm, tag: Tag, owner: Writer | undefined): void {
     if (form.kind === "mark") {
-      this.#mark(form.op.interval, form.op.key, form.op.value);
+      this.#mark(form.op.interval, form.op.key, form.op.value, 0);
       return;
     }
     if (form.kind === "drop") {
@@ -607,14 +608,14 @@ export class Text {
     return [from, to - from];
   }
 
-  /** Mark the visible scalars `interval` names with `value` under `key`. */
-  #mark(interval: Interval, key: string, value: Value | undefined): void {
+  /** Mark the visible scalars `interval` names with `value` under `key`, as a fold with its `claim`. */
+  #mark(interval: Interval, key: string, value: Value | undefined, claim: number): void {
     const [low, high] = this.#ends(interval.first, interval.last);
     if (!low.run.visible || !high.run.visible || high.visible < low.visible)
       throw new EmbeddedInvariantError("sequence: a mark interval whose ends do not render");
     const rich = this.rich;
     if (rich === undefined) throw new EmbeddedInvariantError("sequence: a mark on a plain text");
-    rich.assign(this.order, low.visible, high.visible + 1, key, value);
+    rich.assign(this.order, low.visible, high.visible + 1, key, value, claim);
   }
 
   /**
@@ -634,40 +635,33 @@ export class Text {
       return this.#select(edit.range, ends, placing, op);
     }
     const frame = new Lane(this).frame(placing);
-    const spot = (id: Id | undefined): Spot | undefined => {
-      if (id === undefined) return undefined;
-      const found = this.order.locate(id);
-      if (found === undefined)
-        throw new EmbeddedInvariantError("sequence: an origin the order does not hold");
-      return found;
-    };
-    const left = spot(edit.left);
-    const right = spot(edit.right);
-    return this.#insert(frame, left, right, edit.first, edit.text, placing, op);
+    const left = edit.left === undefined ? undefined : this.order.locate(edit.left);
+    if (edit.left !== undefined && left === undefined)
+      throw new EmbeddedInvariantError("sequence: an origin the order does not hold");
+    return this.#insert(frame, left, edit.first, edit.text, placing, op);
   }
 
   /**
-   * Place an insert whose origins stand at `left` and `right`: the cursors a read of this version
-   * took, which integration and the insert both work from.
+   * Place an insert whose left origin stands at `left`: the cursor a read of this version took,
+   * which integration and the insert both work from.
    */
   #insert(
     frame: Frame,
     left: Spot | undefined,
-    right: Spot | undefined,
     first: Id,
     text: string,
     placing: Placing,
     op: { next: number },
   ): Placed[] {
     const lane = new Lane(this);
-    const placement = lane.integrate(frame, left, right, placing);
+    const placement = lane.integrate(frame, left, placing);
     const tag = new Tag(placing.seq, op.next);
     op.next += 1;
     const len = scalars(text);
     const canon = placement.cursor?.id;
     const run = new Run(first, len, canon, placement.depth, tag);
     const cut = this.rich?.inserting(this.order, placement.rank) ?? [];
-    lane.insert(placement, run, [left?.id, right?.id], placing);
+    lane.insert(placement, run, left?.id, placing);
     this.rich?.inserted(this.order, placement.rank, len, cut);
     this.#splice(placement.rank, 0, new Chars(first, text, len));
     return [
@@ -701,7 +695,7 @@ export class Text {
       op.next += 1;
       const rank = this.#visible(interval.first);
       const last = this.#visible(interval.last);
-      this.#mark(interval, edit.key, edit.value);
+      this.#mark(interval, edit.key, edit.value, placing.seq >= FOLD ? placing.seq : 0);
       out.push({
         op: { kind: "mark", op: new MarkOp(interval, edit.key, edit.value) },
         rank,
@@ -782,16 +776,10 @@ export class Text {
     if (change.kind === "insert") {
       if (change.text === "") return undefined;
       const frame = new Lane(this).frame(placing);
-      const [left, right] = new Resolve(this.order, placing.writer, placing.base).gap(
-        frame,
-        change.rank,
-      );
+      const left = new Resolve(this.order, placing.writer, placing.base).gap(change.rank);
       const first = mint.take(scalars(change.text));
-      this.#insert(frame, left, right, first, change.text, placing, op);
-      return {
-        kind: "text",
-        edit: { kind: "insert", left: left?.id, right: right?.id, first, text: change.text },
-      };
+      this.#insert(frame, left, first, change.text, placing, op);
+      return { kind: "text", edit: { kind: "insert", left: left?.id, first, text: change.text } };
     }
     if (change.kind === "delete") {
       if (change.len === 0) return undefined;

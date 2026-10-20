@@ -21,6 +21,11 @@ export class Summary {
     public undropped = 0,
     /** The newest placement seq among the visible items, 0 when none. */
     public newest = 0,
+    /**
+     * The newest placement seq among all items, 0 when none: what an entry placed before it may not
+     * take (`Text.apply`).
+     */
+    public latest = 0,
     /** The least depth of a run's first item, `DEEPEST` when empty. */
     public depth = DEEPEST,
     /** The newest drop seq among the dropped items, 0 when none. */
@@ -53,7 +58,9 @@ export class Summary {
     this.total = len;
     this.visible = visible ? len : 0;
     this.undropped = run.dropped === undefined ? len : 0;
-    this.newest = visible ? run.placed.seq + (run.stride ? len - 1 : 0) : 0;
+    const last = run.placed.seq + (run.stride ? len - 1 : 0);
+    this.newest = visible ? last : 0;
+    this.latest = last;
     this.depth = run.depth;
     this.dropped = run.dropped ?? 0;
     this.removed = run.removed;
@@ -73,6 +80,7 @@ export class Summary {
     this.visible = other.visible;
     this.undropped = other.undropped;
     this.newest = other.newest;
+    this.latest = other.latest;
     this.depth = other.depth;
     this.dropped = other.dropped;
     this.removed = other.removed;
@@ -86,6 +94,7 @@ export class Summary {
       this.visible,
       this.undropped,
       this.newest,
+      this.latest,
       this.depth,
       this.dropped,
       this.removed,
@@ -99,6 +108,7 @@ export class Summary {
     this.visible += other.visible;
     this.undropped += other.undropped;
     this.newest = Math.max(this.newest, other.newest);
+    this.latest = Math.max(this.latest, other.latest);
     this.depth = Math.min(this.depth, other.depth);
     this.dropped = Math.max(this.dropped, other.dropped);
     this.removed = Math.max(this.removed, other.removed);
@@ -111,6 +121,7 @@ export class Summary {
     out.count(this.visible);
     out.count(this.undropped);
     out.count(this.newest);
+    out.count(this.latest);
     out.u32(this.depth);
     out.count(this.dropped);
     out.count(this.removed);
@@ -124,6 +135,7 @@ export class Summary {
     const visible = number();
     const undropped = number();
     const newest = number();
+    const latest = number();
     const depth = reader.u32();
     const dropped = number();
     const removed = number();
@@ -134,6 +146,7 @@ export class Summary {
       visible,
       undropped,
       newest,
+      latest,
       depth,
       dropped,
       removed,

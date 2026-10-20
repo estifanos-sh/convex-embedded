@@ -205,6 +205,21 @@ impl<T: Track> Held<T> {
         out
     }
 
+    /// Take out `writer`'s placed at exactly `seq`, in the order they came.
+    pub fn take_at(&mut self, writer: Writer, seq: u64) -> Vec<T> {
+        let (low, high) = ((writer, seq, 0), (writer, seq, u64::MAX));
+        let out: Vec<T> = self.entries.range(low, high).map(|entry| entry.1).collect();
+        if !out.is_empty() {
+            self.entries.remove(&low, &high);
+            self.len -= out.len();
+            for held in &out {
+                self.name(held, -1);
+            }
+            self.minimize(writer);
+        }
+        out
+    }
+
     /// Every entry of `from` becomes `to`'s, in the order they held.
     pub fn rename(&mut self, from: Writer, to: Writer) {
         let moved = self.take(from, u64::MAX);

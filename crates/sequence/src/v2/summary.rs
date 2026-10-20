@@ -14,6 +14,9 @@ pub struct Summary {
     pub undropped: u64,
     /// The newest placement seq among the visible items, 0 when none.
     pub newest: u64,
+    /// The newest placement seq among all items, 0 when none: what an entry placed before it may
+    /// not take (`Text::apply`).
+    pub latest: u64,
     /// The least depth of a run's first item, `u32::MAX` when empty.
     pub depth: u32,
     /// The newest drop seq among the dropped items, 0 when none.
@@ -49,6 +52,7 @@ impl Summary {
         visible: 0,
         undropped: 0,
         newest: 0,
+        latest: 0,
         depth: u32::MAX,
         dropped: 0,
         removed: 0,
@@ -65,6 +69,7 @@ impl Summary {
             visible: if visible { len } else { 0 },
             undropped: if run.dropped.is_some() { 0 } else { len },
             newest: if visible { run.tag(run.len - 1).seq } else { 0 },
+            latest: run.tag(run.len - 1).seq,
             depth: run.depth,
             dropped: run.dropped.unwrap_or(0),
             removed: run.removed(),
@@ -83,6 +88,7 @@ impl Summary {
         self.visible += other.visible;
         self.undropped += other.undropped;
         self.newest = self.newest.max(other.newest);
+        self.latest = self.latest.max(other.latest);
         self.depth = self.depth.min(other.depth);
         self.dropped = self.dropped.max(other.dropped);
         self.removed = self.removed.max(other.removed);
@@ -180,6 +186,7 @@ impl Summary {
         out.u64(self.visible);
         out.u64(self.undropped);
         out.u64(self.newest);
+        out.u64(self.latest);
         out.u32(self.depth);
         out.u64(self.dropped);
         out.u64(self.removed);
@@ -197,6 +204,7 @@ impl Summary {
             visible: reader.u64()?,
             undropped: reader.u64()?,
             newest: reader.u64()?,
+            latest: reader.u64()?,
             depth: reader.u32()?,
             dropped: reader.u64()?,
             removed: reader.u64()?,

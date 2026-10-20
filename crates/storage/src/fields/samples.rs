@@ -266,7 +266,6 @@ impl Samples {
                             leaves: Self::id(2),
                             parent: None,
                             left: Some(Self::id(1)),
-                            right: None,
                         }),
                     },
                     v2::Edit {
@@ -336,7 +335,6 @@ impl Samples {
                 path: Vec::new(),
                 form: EditForm::Text(TextEdit::Insert {
                     left: Some(Self::id(1)),
-                    right: None,
                     first: Self::id(4),
                     text: "é".to_owned(),
                 }),

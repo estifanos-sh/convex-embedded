@@ -103,6 +103,11 @@ impl<'a, 'k> Paged<'a, 'k> {
         self.fresh.insert(key, Arc::new(page));
     }
 
+    /// The rows this persist retired, which the next step deletes.
+    pub(crate) fn retired(&self) -> &[Key] {
+        &self.gone
+    }
+
     /// Stages what an overlay's persist wrote and deleted.
     pub(crate) fn close(self, staged: &mut Writes) {
         self.writes.append(staged);

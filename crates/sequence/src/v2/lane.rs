@@ -1,6 +1,6 @@
 //! One sequence's placements, whatever they place: the order
 //! tree with its writers' overrides and own-authored-delete marks. A text's scalars and a list's or
-//! tree's placements are each placed here the one way, by `FugueMax` on the writer's branch, and a
+//! tree's placements are each placed here the one way, by `integrate` on the writer's branch, and a
 //! range of them selected the one way, by head intervals; what a placement renders is its
 //! container's.
 
@@ -70,12 +70,12 @@ impl Lane<'_> {
         Frame::standing(self.order, placing.writer, self.overrides, placing.pin)
     }
 
-    /// The placement of a run whose origins stand at `left` and `right`, on `frame`: nothing is
+    /// The placement of a run whose left origin stands at `left`, on `frame`: nothing is
     /// written.
     pub fn integrate(
         &self,
         frame: &Frame,
-        (left, right): (Option<&Spot>, Option<&Spot>),
+        left: Option<&Spot>,
         placing: &Placing,
     ) -> Result<Placement, Error> {
         Integrate {
@@ -83,7 +83,7 @@ impl Lane<'_> {
             frame,
             base: placing.base,
         }
-        .place(left, right)
+        .place(left)
     }
 
     /// Insert `run` where `placement` puts it, with its owner and its author's override when it
@@ -92,7 +92,7 @@ impl Lane<'_> {
         &mut self,
         placement: &Placement,
         mut run: Run,
-        origins: [Option<Id>; 2],
+        origin: Option<Id>,
         placing: &Placing,
     ) -> Result<Landed, Error> {
         let canon = placement.cursor.as_ref().map(Spot::id);
@@ -118,7 +118,7 @@ impl Lane<'_> {
         let at = placement.cursor.as_ref().map_or(0, |spot| spot.total + 1);
         self.order.insert_after(placement.cursor.as_ref(), run)?;
         if placing.names {
-            self.name(at, len, placement.rank, &origins, under, placing.seq)?;
+            self.name(at, len, placement.rank, origin, under, placing.seq)?;
         }
         Ok(Landed {
             at,
@@ -128,14 +128,14 @@ impl Lane<'_> {
     }
 
     /// Raise `named` to `seq` on what the placement at `at` can be read through: its
-    /// resolved origins, the tombstones between it and the next visible item, and its override's
+    /// left origin, the tombstones between it and the next visible item, and its override's
     /// target. Each is one lazy raise.
     fn name(
         &mut self,
         at: u64,
         len: u64,
         rank: u64,
-        origins: &[Option<Id>],
+        origin: Option<Id>,
         under: Option<Under>,
         seq: u64,
     ) -> Result<(), Error> {
@@ -155,7 +155,7 @@ impl Lane<'_> {
             Some(Under::After(id)) => Some(id),
             _ => None,
         };
-        for id in origins.iter().flatten().chain(target.iter()) {
+        for id in origin.iter().chain(target.iter()) {
             if let Some(spot) = self.order.locate(id)? {
                 self.order.tag(spot.total, spot.total + 1, raise)?;
             }

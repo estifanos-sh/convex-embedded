@@ -36,21 +36,15 @@ pub struct Resolve<'a> {
 }
 
 impl Resolve<'_> {
-    /// The origins of an insert at visible rank `rank` on `frame`: the visible item before it,
-    /// and the item after that in the branch, tombstones included, that the base holds.
-    pub fn gap(&self, frame: &Frame, rank: u64) -> Result<(Option<Spot>, Option<Spot>), Error> {
-        // The right origin's depth is its branch's; only its place and drop are read.
+    /// The left origin of an insert at visible rank `rank`: the visible item before it.
+    pub fn gap(&self, rank: u64) -> Result<Option<Spot>, Error> {
         if rank == 0 {
-            let at = frame.present(self.order, 0, self.base)?;
-            return Ok((None, frame.seek(self.order, at)?));
+            return Ok(None);
         }
-        let left = self
-            .order
+        self.order
             .seek_visible(rank - 1)?
-            .ok_or_else(|| Error::mismatch("an insert past the visible end"))?;
-        let at = frame.present_after(self.order, &left, self.base)?;
-        let right = frame.seek_after(self.order, at, &left)?;
-        Ok((Some(left), right))
+            .map(Some)
+            .ok_or_else(|| Error::mismatch("an insert past the visible end"))
     }
 
     /// The items visible ranks `from..from + len` begin and end at.

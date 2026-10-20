@@ -11,13 +11,19 @@
 //! (key, rank) place, so the view changes O(h) pages an interval. Ordered by key first, a key's
 //! stretches lie together in rank order, so the stretch holding a rank is found by one search of
 //! the view, which is what a lazily loaded view (`v2/marks.ts`) reads instead of every stretch.
+//!
+//! A replica's own unsequenced record folds its marks on with a claim (its fold seq) beside each
+//! key it assigned, `0x0B ‖ scalar(first) ‖ scalar(last) ‖ lp(key) ‖ u64(claim) ‖ opt(value)`, a
+//! retraction too: a canonical entry applied after it is earlier in canonical order, so its
+//! assignment leaves a claimed scalar as the record set it, and the claim is released once the
+//! record's own entry lands. Only a device's overlay holds claims.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
-use crate::digest::{Grammar, MARK};
+use crate::digest::{Grammar, CLAIM, MARK};
 use crate::error::Error;
 use crate::id::{Id, ID};
 use crate::shared::{btree, ARC};
@@ -101,8 +107,22 @@ impl Total for Scalars {
     }
 }
 
-/// The marks one scalar renders: each key's value, by key.
-type Set = BTreeMap<String, Arc<Value>>;
+/// What one key holds at a scalar: the value it renders, none when it is retracted, and the fold
+/// seq of the unsequenced record that assigned it, 0 when an entry did.
+#[derive(Clone, Debug)]
+struct Assigned {
+    value: Option<Arc<Value>>,
+    claim: u64,
+}
+
+impl Assigned {
+    fn same(&self, other: &Self) -> bool {
+        self.claim == other.claim && same(self.value.as_deref(), other.value.as_deref())
+    }
+}
+
+/// The marks one scalar holds, by key.
+type Set = BTreeMap<String, Assigned>;
 
 /// Visible scalars in a row that render one set of marks, or none.
 #[derive(Clone, Debug)]
@@ -127,7 +147,7 @@ fn alike(left: Option<&Set>, right: Option<&Set>) -> bool {
                 && left
                     .iter()
                     .zip(right)
-                    .all(|((a, held), (b, other))| a == b && Values::same(held, other))
+                    .all(|((a, held), (b, other))| a == b && held.same(other))
         }
         _ => false,
     }
@@ -180,16 +200,17 @@ impl Unit for Segment {
     }
 }
 
-/// A stretch: visible ranks `from..to` rendering `value` under its key.
+/// A stretch: visible ranks `from..to` holding `held` under its key.
 #[derive(Clone, Debug)]
 pub struct Stretch {
     from: u64,
     to: u64,
-    value: Arc<Value>,
+    held: Assigned,
 }
 
-/// A key's stretches a change rewrites, by visible rank: each `from..to` and a value or none.
-type Piece = (u64, u64, Option<Arc<Value>>);
+/// A key's stretches a change rewrites, by visible rank: each `from..to` and what it holds, if
+/// anything.
+type Piece = (u64, u64, Option<Assigned>);
 
 /// A key's stretches an insert cuts, or a removal leaves, to land once the order holds the change.
 pub type Landing = Vec<(String, Vec<Stretch>)>;
@@ -232,7 +253,7 @@ impl Marks {
         let stretches = usize::try_from(self.view.leaves()).unwrap_or(usize::MAX);
         let set = ARC
             + size_of::<Set>()
-            + btree::<String, Arc<Value>>(1)
+            + btree::<String, Assigned>(1)
             + size_of::<String>()
             + ARC
             + size_of::<Value>();
@@ -242,31 +263,26 @@ impl Marks {
     /// The marks a version's mark view holds, what renders at each scalar rebuilt from its
     /// stretches, which `order` places.
     pub fn open(view: View, order: &Order) -> Result<Self, Error> {
-        let mut ends: Vec<(u64, bool, String, Arc<Value>)> = Vec::new();
+        let mut ends: Vec<(u64, bool, String, Assigned)> = Vec::new();
         for leaf in view.all() {
             let (first, last, key) = Self::decode(&leaf)?;
-            let value = Arc::new(Self::value(&leaf)?);
-            ends.push((
-                Self::rank(order, &first)?,
-                true,
-                key.clone(),
-                Arc::clone(&value),
-            ));
-            ends.push((Self::rank(order, &last)? + 1, false, key, value));
+            let held = Self::held(&leaf)?;
+            ends.push((Self::rank(order, &first)?, true, key.clone(), held.clone()));
+            ends.push((Self::rank(order, &last)? + 1, false, key, held));
         }
         // At one rank, the stretches ending there leave before those starting there arrive.
         ends.sort_by_key(|end| (end.0, end.1));
         let mut runs = Runs::new();
         let mut open = Set::new();
         let mut at = 0;
-        for (rank, start, key, value) in ends {
+        for (rank, start, key, held) in ends {
             if rank > at {
                 let marks = (!open.is_empty()).then(|| Arc::new(open.clone()));
                 Self::append(&mut runs, rank - at, marks);
                 at = rank;
             }
             if start {
-                open.insert(key, value);
+                open.insert(key, held);
             } else {
                 open.remove(&key);
             }
@@ -341,12 +357,31 @@ impl Marks {
         Ok((first, last, key.to_owned()))
     }
 
-    fn value(leaf: &Leaf) -> Result<Value, Error> {
-        let data = leaf
-            .data
-            .as_deref()
-            .ok_or_else(|| Error::mismatch("a mark leaf with no value"))?;
-        Value::decode(data).map_err(Error::Decode)
+    /// What a leaf's stretch holds: a value, or (a claimed leaf) a value or none, and its claim.
+    fn held(leaf: &Leaf) -> Result<Assigned, Error> {
+        let value = match leaf.data.as_deref() {
+            Some(data) => Some(Arc::new(Value::decode(data).map_err(Error::Decode)?)),
+            None => None,
+        };
+        let claim = if leaf.bytes.first() == Some(&CLAIM) {
+            let at = 1 + 2 * ID;
+            let len = leaf
+                .bytes
+                .get(at..at + 4)
+                .and_then(|len| <[u8; 4]>::try_from(len).ok())
+                .map_or(0, |len| u32::from_be_bytes(len) as usize);
+            leaf.bytes
+                .get(at + 4 + len..at + 12 + len)
+                .and_then(|claim| <[u8; 8]>::try_from(claim).ok())
+                .map(u64::from_be_bytes)
+                .ok_or_else(|| Error::mismatch("a claimed mark leaf with no claim"))?
+        } else {
+            0
+        };
+        if claim == 0 && value.is_none() {
+            return Err(Error::mismatch("a mark leaf with no value"));
+        }
+        Ok(Assigned { value, claim })
     }
 
     fn rank(order: &Order, id: &Id) -> Result<u64, Error> {
@@ -368,17 +403,26 @@ impl Marks {
         let mut name = Grammar::default();
         name.id(&first).lp(key.as_bytes());
         let mut bytes = Grammar::default();
-        bytes
-            .byte(MARK)
-            .id(&first)
-            .id(&last)
-            .lp(key.as_bytes())
-            .value(&stretch.value);
+        let held = &stretch.held;
+        if held.claim == 0 {
+            bytes.byte(MARK).id(&first).id(&last).lp(key.as_bytes());
+        } else {
+            bytes
+                .byte(CLAIM)
+                .id(&first)
+                .id(&last)
+                .lp(key.as_bytes())
+                .raw(&held.claim.to_be_bytes())
+                .byte(u8::from(held.value.is_some()));
+        }
+        if let Some(value) = &held.value {
+            bytes.value(value);
+        }
         Ok(Leaf {
             key: Arc::from(name.0),
             weight: 1,
             bytes: Arc::from(bytes.0),
-            data: Some(Arc::from(stretch.value.encode())),
+            data: held.value.as_ref().map(|value| Arc::from(value.encode())),
         })
     }
 
@@ -449,11 +493,11 @@ impl Marks {
         Ok(Some(Stretch {
             from: Self::rank(order, &first)?,
             to: Self::rank(order, &last)? + 1,
-            value: Arc::new(Self::value(&leaf)?),
+            held: Self::held(&leaf)?,
         }))
     }
 
-    /// `pieces` in rank order with neighbours of one value joined, the unmarked ones left out.
+    /// `pieces` in rank order with neighbours holding the same joined, the empty ones left out.
     fn stretches(mut pieces: Vec<Piece>) -> Vec<Stretch> {
         pieces.sort_by_key(|piece| piece.0);
         let mut joined: Vec<Piece> = Vec::new();
@@ -462,7 +506,14 @@ impl Marks {
                 continue;
             }
             match joined.last_mut() {
-                Some(last) if last.1 == piece.0 && same(last.2.as_deref(), piece.2.as_deref()) => {
+                Some(last)
+                    if last.1 == piece.0
+                        && match (&last.2, &piece.2) {
+                            (None, None) => true,
+                            (Some(a), Some(b)) => a.same(b),
+                            _ => false,
+                        } =>
+                {
                     last.1 = piece.1;
                 }
                 _ => joined.push(piece),
@@ -470,7 +521,7 @@ impl Marks {
         }
         joined
             .into_iter()
-            .filter_map(|(from, to, value)| value.map(|value| Stretch { from, to, value }))
+            .filter_map(|(from, to, held)| held.map(|held| Stretch { from, to, held }))
             .collect()
     }
 
@@ -494,11 +545,7 @@ impl Marks {
         let keys: Vec<String> = match (self.at(rank - 1), self.at(rank)) {
             (Some(before), Some(after)) => before
                 .iter()
-                .filter(|(key, value)| {
-                    after
-                        .get(*key)
-                        .is_some_and(|held| Values::same(held, value))
-                })
+                .filter(|(key, value)| after.get(*key).is_some_and(|held| held.same(value)))
                 .map(|(key, _)| key.clone())
                 .collect(),
             _ => Vec::new(),
@@ -535,12 +582,12 @@ impl Marks {
                 halves.push(Stretch {
                     from: stretch.from,
                     to: rank,
-                    value: Arc::clone(&stretch.value),
+                    held: stretch.held.clone(),
                 });
                 halves.push(Stretch {
                     from: rank + len,
                     to: stretch.to + len,
-                    value: stretch.value,
+                    held: stretch.held,
                 });
             }
             self.land(order, &key, &halves)?;
@@ -567,13 +614,13 @@ impl Marks {
                 pieces.push((
                     stretch.from,
                     stretch.to.min(from),
-                    Some(Arc::clone(&stretch.value)),
+                    Some(stretch.held.clone()),
                 ));
                 if stretch.to > to {
                     pieces.push((
                         stretch.from.max(to) - gone,
                         stretch.to - gone,
-                        Some(stretch.value),
+                        Some(stretch.held),
                     ));
                 }
             }
@@ -597,32 +644,110 @@ impl Marks {
         Ok(())
     }
 
-    /// Visible ranks `from..to` of `order` take `value` under `key` (none retracts it).
+    /// Visible ranks `from..to` of `order` take `value` under `key` (none retracts it): by an
+    /// entry (`claim` 0) where no unsequenced record's claim stands, else as record `claim`'s
+    /// fold, claimed.
     pub fn assign(
         &mut self,
         order: &Order,
         (from, to): (u64, u64),
         key: &str,
         value: Option<&Value>,
+        claim: u64,
+    ) -> Result<(), Error> {
+        let value = value.map(|value| Arc::new(value.clone()));
+        if claim != 0 {
+            return self.set(order, (from, to), key, Some(&Assigned { value, claim }));
+        }
+        let held = value.map(|value| Assigned {
+            value: Some(value),
+            claim: 0,
+        });
+        for (low, high) in self.unclaimed(from, to, key) {
+            self.set(order, (low, high), key, held.as_ref())?;
+        }
+        Ok(())
+    }
+
+    /// Record `claim`'s entry landed: what it claimed under `key` in visible ranks `from..to` is
+    /// an entry's.
+    pub fn release(
+        &mut self,
+        order: &Order,
+        (from, to): (u64, u64),
+        key: &str,
+        claim: u64,
+    ) -> Result<(), Error> {
+        let mut claimed: Vec<(u64, u64, Option<Arc<Value>>)> = Vec::new();
+        let mut at = from;
+        self.runs
+            .each(&|sum| sum.0, (from, to), &mut |unit, (), _, count| {
+                let held = unit.marks.as_deref().and_then(|marks| marks.get(key));
+                if let Some(held) = held.filter(|held| held.claim == claim) {
+                    match claimed.last_mut() {
+                        Some((_, last, value))
+                            if *last == at && same(value.as_deref(), held.value.as_deref()) =>
+                        {
+                            *last = at + u64::from(count);
+                        }
+                        _ => claimed.push((at, at + u64::from(count), held.value.clone())),
+                    }
+                }
+                at += u64::from(count);
+            });
+        for (low, high, value) in claimed {
+            let held = value.map(|value| Assigned {
+                value: Some(value),
+                claim: 0,
+            });
+            self.set(order, (low, high), key, held.as_ref())?;
+        }
+        Ok(())
+    }
+
+    /// The parts of visible ranks `from..to` where no claim stands under `key`.
+    fn unclaimed(&self, from: u64, to: u64, key: &str) -> Vec<(u64, u64)> {
+        let mut out: Vec<(u64, u64)> = Vec::new();
+        let mut at = from;
+        self.runs
+            .each(&|sum| sum.0, (from, to), &mut |unit, (), _, count| {
+                let claimed = unit
+                    .marks
+                    .as_deref()
+                    .and_then(|marks| marks.get(key))
+                    .is_some_and(|held| held.claim != 0);
+                if !claimed {
+                    match out.last_mut() {
+                        Some((_, last)) if *last == at => *last = at + u64::from(count),
+                        _ => out.push((at, at + u64::from(count))),
+                    }
+                }
+                at += u64::from(count);
+            });
+        out
+    }
+
+    /// Visible ranks `from..to` of `order` hold `held` under `key` (nothing when none).
+    fn set(
+        &mut self,
+        order: &Order,
+        (from, to): (u64, u64),
+        key: &str,
+        held: Option<&Assigned>,
     ) -> Result<(), Error> {
         if from >= to {
             return Ok(());
         }
-        let value = value.map(|value| Arc::new(value.clone()));
         let (start, touched) = self.touching(order, key, from.saturating_sub(1), to + 1)?;
         let mut pieces = Vec::with_capacity(1 + 2 * touched.len());
-        pieces.push((from, to, value.clone()));
+        pieces.push((from, to, held.cloned()));
         for stretch in &touched {
             pieces.push((
                 stretch.from,
                 stretch.to.min(from),
-                Some(Arc::clone(&stretch.value)),
+                Some(stretch.held.clone()),
             ));
-            pieces.push((
-                stretch.from.max(to),
-                stretch.to,
-                Some(Arc::clone(&stretch.value)),
-            ));
+            pieces.push((stretch.from.max(to), stretch.to, Some(stretch.held.clone())));
         }
         let leaves = Self::stretches(pieces)
             .iter()
@@ -635,9 +760,9 @@ impl Marks {
             to,
             &mut Write::Change(&mut |segment: &mut Segment| {
                 let mut marks = segment.marks.as_deref().cloned().unwrap_or_default();
-                match &value {
-                    Some(value) => {
-                        marks.insert(key.to_owned(), Arc::clone(value));
+                match held {
+                    Some(held) => {
+                        marks.insert(key.to_owned(), held.clone());
                     }
                     None => {
                         marks.remove(key);
@@ -657,12 +782,15 @@ impl Marks {
         Ok(out)
     }
 
-    /// Every stretch in the view's (key, rank) order.
+    /// Every stretch that renders, in the view's (key, rank) order.
     fn stretched(&self, order: &Order) -> Result<Vec<(u64, u64, String, Value)>, Error> {
         let mut out = Vec::new();
         for leaf in self.view.all() {
             let (first, last, key) = Self::decode(&leaf)?;
-            let value = Self::value(&leaf)?;
+            let Some(value) = Self::held(&leaf)?.value else {
+                continue;
+            };
+            let value = Arc::unwrap_or_clone(value);
             out.push((
                 Self::rank(order, &first)?,
                 Self::rank(order, &last)? + 1,

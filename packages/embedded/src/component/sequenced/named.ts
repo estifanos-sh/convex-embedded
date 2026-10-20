@@ -1,7 +1,6 @@
 import type { Id as Ident } from "../../sequence/id";
 import type { Edit } from "../../sequence/v2/ops";
 import type { MutationCtx } from "../server";
-import type { Due } from "./drops";
 
 /** An id a queued text record names: its writer, in hex, and clock. */
 export interface Name {
@@ -10,10 +9,9 @@ export interface Name {
 }
 
 /**
- * The ids queued text records name (docs/laws/retention.md): a tombstone an unresolved
- * record names as an origin or a range's end is never dropped, since a drop would move what the
- * record reads through it and so where it lands. Each record's ride on its queue row, so
- * they leave with it when it is placed, and a batch reads them only for the runs it would drop.
+ * The ids queued text records name (docs/laws/retention.md): a tombstone an unresolved record names
+ * as its left origin or a range's end is never dropped. Each record's ride on its queue row, so they
+ * leave with it when it is placed, and a batch reads them only for the runs it would drop.
  */
 export class Named {
   /** The ids a text record's `edits` name, each once. */
@@ -25,22 +23,18 @@ export class Named {
     for (const { form } of edits) {
       if (form.kind === "mark") [form.edit.range.first, form.edit.range.last].forEach(name);
       if (form.kind !== "text") continue;
-      if (form.edit.kind === "insert") [form.edit.left, form.edit.right].forEach(name);
+      if (form.edit.kind === "insert") name(form.edit.left);
       else [form.edit.range.first, form.edit.range.last].forEach(name);
     }
     return [...ids.values()];
   }
 
-  /**
-   * The runs of `due` no queued record names an id of, nor names as an origin an item of the gap
-   * before it (the gap rule): a queued insert's left origin there may place it
-   * reading through the run, so it stays until that record is placed.
-   */
+  /** The runs of `due` no queued record names an id of. */
   static async free(
     this: void,
     db: MutationCtx["db"],
     field: string,
-    due: readonly Due[],
+    due: readonly [Ident, number][],
   ): Promise<[Ident, number][]> {
     if (due.length === 0) return [];
     // What the queued records name, read once: one range, a row a queued record.
@@ -64,16 +58,6 @@ export class Named {
       }
       return low < clocks.length && (clocks[low] as number) < first.clock + len;
     };
-    const out: [Ident, number][] = [];
-    /** Whether a queued record names an item of the gap so far: every run after it there stays. */
-    let held = false;
-    for (const { run, gap, fresh } of due) {
-      if (fresh) held = false;
-      held ||= gap.some(names);
-      // The run itself, named, is a left origin the runs after it in the gap stand behind too.
-      held ||= names(run);
-      if (!held) out.push(run);
-    }
-    return out;
+    return due.filter((run) => !names(run));
   }
 }

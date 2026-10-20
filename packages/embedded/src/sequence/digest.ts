@@ -21,6 +21,8 @@ const LEVEL_CAP = 51;
 export const TEXT = 0x01;
 export const RICH = 0x02;
 export const MARK = 0x0a;
+/** A rich text's mark an unsequenced record claims, held only by a device's overlay. */
+export const CLAIM = 0x0b;
 
 /** A leaf's or a page's bytes, framed as the grammar frames them. */
 export class Grammar {

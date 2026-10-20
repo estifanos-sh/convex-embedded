@@ -13,30 +13,12 @@ import type { Text } from "../../sequence/v2/text";
  * was swept at (`heads.swept`), and the runs retained then, which the floor keeps few, bound
  * the work.
  */
-/**
- * A run a drop may take, and the gap before it a queued insert may read through: from the visible
- * item it follows (`fresh`), or carried on from the due run before it in the same gap.
- */
-export interface Due {
-  readonly run: [Id, number];
-  readonly gap: [Id, number][];
-  readonly fresh: boolean;
-}
-
 export class Drops {
-  /**
-   * The tombstones the floor has passed, which a drop may take: each run's first id and length,
-   * with the stretch before it back to the visible item it follows (that item, then every
-   * tombstone between), where a queued insert's left origin would put the run in the gap its
-   * placement reads through.
-   */
-  static due(this: void, text: Text, floor: number): Due[] {
+  /** The tombstones the floor has passed, which a drop may take: each run's first id and length. */
+  static due(this: void, text: Text, floor: number): [Id, number][] {
     const order = text.order;
-    const out: Due[] = [];
+    const out: [Id, number][] = [];
     let at = 0;
-    /** The visible items before the last due run, and where it ended. */
-    let rank = -1;
-    let end = 0;
     for (;;) {
       const found = order.find(
         at,
@@ -54,36 +36,10 @@ export class Drops {
       const spot = order.seek(found);
       if (spot === undefined) break;
       const len = spot.run.len - spot.offset;
-      // A run in the gap the last one stood in carries that gap on from where the last ended, so
-      // each item between is read once however many due runs share the gap.
-      const before = order.visibleBefore(found);
-      const fresh = before !== rank;
-      let from = end;
-      const gap: [Id, number][] = [];
-      if (fresh) {
-        const visible = before > 0 ? order.seekVisible(before - 1) : undefined;
-        if (visible !== undefined) gap.push([visible.id, 1]);
-        from = visible === undefined ? 0 : visible.total + 1;
-      }
-      Drops.#items(text, from, found, gap);
-      out.push({ run: [spot.id, len], gap, fresh });
-      rank = before;
-      end = found + len;
-      at = end;
+      out.push([spot.id, len]);
+      at = found + len;
     }
     return out;
-  }
-
-  /** The items from position `from` up to `to`, as runs of ids, onto `out`. */
-  static #items(this: void, text: Text, from: number, to: number, out: [Id, number][]): void {
-    const order = text.order;
-    for (let at = from; at < to;) {
-      const spot = order.seek(at);
-      if (spot === undefined) return;
-      const len = Math.min(spot.run.len - spot.offset, to - at);
-      out.push([spot.id, len]);
-      at += len;
-    }
   }
 
   /**

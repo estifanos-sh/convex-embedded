@@ -1,14 +1,15 @@
-//! Placement by `FugueMax` (`YjsMod`)
-//! on a writer's branch: the scan from the item after the left origin up to the right origin
-//! passes only what the record could not know (placed after its base by another writer), and
-//! stops at the first item it knows. An item a drop at or before the base took out is absent
-//! from the record and passed over; a right origin reads through every drop
-//! (docs/laws/retention.md). An item of another writer reads its origins from the branch's tree:
-//! its left is its parent, its right the first item placed before it that follows its subtree.
+//! Placement on a writer's branch (docs/laws/conflicts.md, Positions): two writes into one gap
+//! render in the order they were placed. The scan from the item after the left origin passes
+//! every item the record could not know (placed after its base by another writer, so before the
+//! record) that stands in the left origin's subtree, and stops at the first item it knows or at an
+//! item outside that subtree. An item a drop at or before the base took out is absent from the
+//! record and passed over (docs/laws/retention.md). The first item the record knew past its left
+//! is the one its author saw there, so a record names only its left origin.
 //!
-//! The scan's tie-break on placement order never decides here: a record is integrated after every
-//! entry its scan can meet, and its own earlier items are known, so the item being placed always
-//! sorts after the item it is compared with.
+//! A placement reads only what its record knew and the parents of what it passes, never a later
+//! item's origins, so an entry placed before a record and applied after it lands where the record
+//! would have passed it: a fold is transparent to the entries that move its base, and what a
+//! record resolves never depends on where a tombstone stands.
 
 use crate::error::Error;
 use crate::id::Id;
@@ -60,62 +61,22 @@ impl Integrate<'_> {
         Ok(self.frame.branch(self.spot(id)?.total))
     }
 
-    /// The right origin, in the branch, of the item at branch position `at`: the first item
-    /// placed before it that follows its subtree, read through drops.
-    fn right(&self, at: u64, spot: &Spot) -> Result<u64, Error> {
-        let total = self.frame.total();
-        let mut end = self.frame.end(self.order, at, spot.depth())?;
-        while end < total {
-            let next = self
-                .frame
-                .seek(self.order, end)?
-                .ok_or_else(|| Error::mismatch("a branch position past the order"))?;
-            if next.tag() <= spot.tag() {
-                break;
-            }
-            end = self.frame.end(self.order, end, next.depth())?;
-        }
-        self.frame.undropped(self.order, end)
-    }
-
-    /// Integrate an insert whose record resolved origins stand at `left` and `right`.
-    pub fn place(&self, left: Option<&Spot>, right: Option<&Spot>) -> Result<Placement, Error> {
+    /// Integrate an insert whose record resolved its left origin at `left`.
+    pub fn place(&self, left: Option<&Spot>) -> Result<Placement, Error> {
         let total = self.frame.total();
         let my_left = left.map(|spot| self.frame.branch(spot.total));
         let start = my_left.map_or(0, |at| at + 1);
-        let right_at = match right {
-            Some(spot) => {
-                let raw = self.frame.branch(spot.total);
-                if spot.run.dropped.is_some() {
-                    self.frame.undropped(self.order, raw)?
-                } else {
-                    raw
-                }
-            }
-            None => total,
-        };
         let mine = my_left.map_or(-1, signed);
         let mut dest = start;
-        let mut passed = start;
-        let mut scanning = false;
         let mut at = start;
         let mut scanned = 0u64;
-        loop {
-            if !scanning {
-                dest = passed;
-            }
-            if at >= total || at == right_at {
-                break;
-            }
+        while at < total {
             let spot = self
                 .frame
                 .seek(self.order, at)?
                 .ok_or_else(|| Error::mismatch("a branch position past the order"))?;
             if self.absent(&spot) {
-                at = self
-                    .frame
-                    .present(self.order, at, self.base)?
-                    .min(right_at.max(at + 1));
+                at = self.frame.present(self.order, at, self.base)?;
                 continue;
             }
             if self.known(&spot) {
@@ -129,17 +90,9 @@ impl Integrate<'_> {
             if theirs < mine {
                 break;
             }
-            if theirs == mine {
-                let right = self.right(at, &spot)?;
-                scanning = right < right_at;
-            }
             let rest = u64::from(spot.run.len - spot.offset);
-            let mut next = (at + rest).min(self.frame.span(at));
-            if right_at > at {
-                next = next.min(right_at);
-            }
-            at = next;
-            passed = at;
+            at = (at + rest).min(self.frame.span(at));
+            dest = at;
         }
         // The item before the destination in the branch, as a shared spot: the left origin
         // when nothing was passed.

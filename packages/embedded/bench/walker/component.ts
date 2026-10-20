@@ -364,7 +364,6 @@ export class Simulation {
         ? {
             kind: "insert",
             left: edit.left === undefined ? undefined : rename(edit.left),
-            right: edit.right === undefined ? undefined : rename(edit.right),
             first: rename(edit.first),
             text: edit.text,
           }

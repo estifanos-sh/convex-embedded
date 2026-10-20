@@ -7,13 +7,19 @@
 //! deployment folds a writer's in-flight records for `B`, kept while records are pending as the
 //! pages it does not share with the canonical version (`Meta::overlay`): an edit writes its
 //! pending record and the overlay's pages it changed, and a reopen reads the overlay's pages.
-//! What moves the canonical version or takes a record out folds the overlay again.
+//! An answer page applies each entry to the overlay as to the canonical version, and lands the
+//! replica's own record where its fold already stands (`Text::promote`): a placement never reads
+//! a later item's origins (docs/laws/conflicts.md, Positions), so a fold is the same whichever of
+//! it and an entry came first. What takes a record out otherwise (a refusal, a Head, a snapshot,
+//! a reclaim) folds the overlay again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rustc_hash::FxHashSet;
+
 use sequence::v2::lane::Lane;
 use sequence::v2::rope::Rope;
-use sequence::v2::{Hashes, Mint, OpForm, Placing, Roots, Tag, Text, FOLD};
+use sequence::v2::{Hashes, Key, Mint, OpForm, Placing, Roots, Tag, Text, FOLD};
 use sequence::{v2, Diff, Entry, Kind, Own, Writer};
 use value::Value;
 
@@ -84,6 +90,9 @@ pub(crate) struct Shared {
     folding: Folding,
     standing: Standing,
     replay: Option<Replay>,
+    /// The canonical version's rows this operation's checkpoint retired: the overlay drawn now
+    /// stops reading them, since the next step deletes them.
+    retired: FxHashSet<Key>,
 }
 
 /// The overrides and own-authored-delete marks a text's order holds, which its container index
@@ -130,6 +139,7 @@ impl Shared {
             folding: Folding::Folded,
             standing: Standing::Stored,
             replay: None,
+            retired: FxHashSet::default(),
         };
         match writer {
             Some(writer) if kept => field.folding = Folding::Kept(writer),
@@ -593,16 +603,19 @@ impl Shared {
 
     /// Writes the overlay's pages it does not share with the canonical version once it moved
     /// apart from the one the store keeps, or once the records past that one weigh as much as its
-    /// pages did, while a record is pending; else clears the kept one.
+    /// pages did, while a record is pending; else clears the kept one. One an answer moved a
+    /// version on is written again at once, past every row the canonical version retired.
     fn keep_overlay(
         &mut self,
         (keys, prefix): (&Keys<'_>, &Prefix),
         staged: &mut Writes,
     ) -> Result<(), StorageError> {
+        let retired = std::mem::take(&mut self.retired);
         if self.standing == Standing::Stored {
             return Ok(());
         }
         let held = self.records.count() > 0 && matches!(self.folding, Folding::Folded);
+        let moved = self.standing == Standing::Moved && self.meta.overlay.is_some();
         if (!held || self.standing == Standing::Apart) && self.meta.overlay.take().is_some() {
             prefix.clear(Prefix::overlay(self.meta.generation), staged);
         }
@@ -611,21 +624,35 @@ impl Shared {
             self.meta.past = 0;
             return Ok(());
         }
-        if self.meta.past < self.meta.weight {
+        if !moved && self.meta.past < self.meta.weight {
             return Ok(());
         }
         let stamp = self.meta.overlay.as_ref().map_or(0, |drawn| drawn.stamp) + 1;
         let mut paged = Paged::overlay(keys, prefix, self.meta.generation, stamp);
-        let mut overlay = self.overlay.clone();
-        let roots = overlay
-            .persist(&mut paged, &mut Hashes::default())
-            .map_err(engine)?;
+        let roots = if moved {
+            if !retired.is_empty() {
+                self.overlay.unshare(&|key| retired.contains(key));
+            }
+            self.overlay
+                .persist(&mut paged, &mut Hashes::default())
+                .map_err(engine)?
+        } else {
+            let mut overlay = self.overlay.clone();
+            if !retired.is_empty() {
+                overlay.unshare(&|key| retired.contains(key));
+            }
+            let roots = overlay
+                .persist(&mut paged, &mut Hashes::default())
+                .map_err(engine)?;
+            if self.meta.past < paged.weight() {
+                self.meta.weight = paged.weight();
+                return Ok(());
+            }
+            self.overlay = overlay;
+            roots
+        };
         self.meta.weight = paged.weight();
-        if self.meta.past < self.meta.weight {
-            return Ok(());
-        }
         paged.close(staged);
-        self.overlay = overlay;
         self.meta.overlay = Some(Drawn {
             version: self.meta.version,
             stamp,
@@ -879,6 +906,7 @@ impl Shared {
         self.meta.checkpoint = self.meta.version;
         self.meta.logged = 0;
         self.meta.cost = paged.weight();
+        self.retired.extend(paged.retired().iter().cloned());
         let retained = self.retained((keys, prefix))?;
         Step::clear(prefix, staged, retained.unwrap_or(self.meta.version));
         paged.finish(staged, retained)
@@ -904,10 +932,11 @@ impl Shared {
     /// Install one answer page of canonical entries: this replica's own records placed as
     /// its sequencer placed them, on its branch, which leaves its overrides; a Head entry for one
     /// of them as the deployment wrote it, as its own; every other entry applied by its ids;
-    /// drops taken out at their seq. The root after the last entry is checked, the overrides
-    /// this replica's pin has passed expire, and the version is written as one step. A page
-    /// that does not continue the field, or whose ids or root do not hold, writes nothing, and
-    /// the caller drops this resident copy.
+    /// drops taken out at their seq. The overlay takes each entry as well: another writer's
+    /// applied, an own record's landed where its fold stands. The root after the last entry is
+    /// checked, the overrides this replica's pin has passed expire on both, and the version is
+    /// written as one step. A page that does not continue the field, or whose ids or root do not
+    /// hold, writes nothing, and the caller drops this resident copy.
     pub(crate) fn answer(
         &mut self,
         keys: &Keys<'_>,
@@ -919,13 +948,15 @@ impl Shared {
     ) -> Result<Fed, StorageError> {
         let mut own = Vec::new();
         let mut root = None;
+        if author.is_some() && self.records.count() > 0 {
+            self.ready((keys, prefix))?;
+        }
         // Another writer's entry moves what the overlay renders; only a page of the replica's
         // own records is compared, root against root, before and after it.
         let shown = if self
             .records
             .echoes((keys, prefix), author, entries, self.meta.seq)?
         {
-            self.ready((keys, prefix))?;
             Some(self.overlay.root(&mut Hashes::default()).map_err(engine)?)
         } else {
             None
@@ -994,15 +1025,9 @@ impl Shared {
                     held.settled = Some(version);
                 })?;
         }
-        let pin = self.pin();
-        if let Some(writer) = author {
-            self.canonical.expire(writer, pin).map_err(engine)?;
-        }
-        Self::purge(&mut self.canonical, pin)?;
-        step.pin = pin;
+        step.pin = self.raise(author)?;
         self.step(keys, prefix, staged, &step)?;
         self.prune((keys, prefix, staged))?;
-        self.fold(author);
         let moved = match shown {
             Some(shown) => {
                 self.ready((keys, prefix))?;
@@ -1051,6 +1076,7 @@ impl Shared {
                 };
                 let (edits, clock) = (held.resolved()?, held.clock);
                 self.own(&edits, &placing, entry)?;
+                self.promote(entry, author);
                 items.push(Item::Place {
                     placing,
                     minter: writer,
@@ -1065,6 +1091,7 @@ impl Shared {
             if floor.is_some() {
                 own.push(counter);
             }
+            self.fold(author);
             if let Some(head) = heads
                 .get(&entry.seq)
                 .filter(|head| !head.resolved.is_empty())
@@ -1112,17 +1139,62 @@ impl Shared {
         }
     }
 
+    /// The pin an answer page leaves the field at: the overrides it has passed expire and the drops
+    /// it has passed are purged, on the overlay as well while it stands folded, which then stands a
+    /// version on; an overlay not folded is folded again.
+    fn raise(&mut self, author: Option<Writer>) -> Result<u64, StorageError> {
+        let pin = self.pin();
+        let kept = matches!(self.folding, Folding::Folded);
+        if let Some(writer) = author {
+            self.canonical.expire(writer, pin).map_err(engine)?;
+            if kept {
+                self.overlay.expire(writer, pin).map_err(engine)?;
+            }
+        }
+        Self::purge(&mut self.canonical, pin)?;
+        if kept {
+            Self::purge(&mut self.overlay, pin)?;
+            self.tip = None;
+            if self.standing != Standing::Apart {
+                self.standing = Standing::Moved;
+            }
+        } else {
+            self.fold(author);
+        }
+        Ok(pin)
+    }
+
+    /// This replica's own record `entry` placed: the overlay lands it where its fold stands,
+    /// and folds again when it does not hold it, a record whose fold stayed out.
+    fn promote(&mut self, entry: &Entry, author: Option<Writer>) {
+        if !matches!(self.folding, Folding::Folded) {
+            return;
+        }
+        let ops: Vec<OpForm> = entry.resolved.iter().map(|op| op.form.clone()).collect();
+        if self
+            .overlay
+            .promote(&ops, entry.writer, FOLD + entry.counter, entry.seq)
+            .is_err()
+        {
+            self.fold(author);
+        }
+    }
+
     /// Another writer's entry by its ids: inserts right after their left, deletes as intervals,
-    /// drops out of every view from its seq on.
+    /// drops out of every view from its seq on; on the overlay as well while it stands folded.
     fn apply(
         &mut self,
         entry: &Entry,
         owner: Option<Writer>,
         items: &mut Vec<Item>,
     ) -> Result<(), sequence::Error> {
+        let kept = matches!(self.folding, Folding::Folded);
         for (index, op) in entry.resolved.iter().enumerate() {
             let tag = Tag::new(entry.seq, u32::try_from(index).unwrap_or(u32::MAX));
             self.canonical.apply(&op.form, tag, owner)?;
+            if kept {
+                self.overlay.apply(&op.form, tag, owner)?;
+            }
         }
         items.push(Item::Apply {
             seq: entry.seq,

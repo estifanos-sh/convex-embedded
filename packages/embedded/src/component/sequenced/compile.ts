@@ -208,7 +208,7 @@ export class Compile {
     const start = mint.clock;
     return await descent.run((resolved) => {
       for (const mark of rendered ?? [])
-        resolved.rich?.assign(resolved.order, mark.from, mark.to, mark.key, mark.value);
+        resolved.rich?.assign(resolved.order, mark.from, mark.to, mark.key, mark.value, 0);
       const walk = new Mint(mint.writer, start);
       const edits = resolved.resolve(changes, placing, walk).map((form) => new Edit2([], form));
       mint.clock = walk.clock;

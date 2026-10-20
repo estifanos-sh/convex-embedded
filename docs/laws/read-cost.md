@@ -15,11 +15,15 @@ placed on: a read or an edit with `n` records pending costs the value, the recor
 pages and a logarithmic factor, never the `n` records. The overlay's pages are written again as the
 canonical version is checkpointed, once the records past them weigh as much as their pages did, so
 the records placed on them and the pages written stay a constant share of what is written; each
-page the new overlay stops reaching is deleted in the same step, since only the newest is read. What
-moves the canonical version (an answer page, a reclaim, a snapshot) or takes a record out of the
-overlay (a refusal) folds the pending records on again in counter order, once, at what their writes
-cost, and the next step writes the pages that fold changed; with none pending the overlay is the
-canonical version and its pages are cleared. A pending record holds its write as its key stores
+page the new overlay stops reaching is deleted in the same step, since only the newest is read. An
+answer page moves the overlay as it moves the canonical version, entry by entry: another writer's
+entry is applied to both, and the replica's own placed record lands where its fold already stands,
+taking the entry's tags ("Conflicts", Positions), so an answer costs its entries and a logarithmic
+factor, never the `n` records; the kept overlay it moved is written again in the same step, past
+every canonical page that step's checkpoint retired. What takes a record out of the overlay other
+than by its own entry (a Head, a refusal, a reclaim, a snapshot) folds the pending records on again
+in counter order, once, at what their writes cost, and the next step writes the pages that fold
+changed; with none pending the overlay is the canonical version and its pages are cleared. A pending record holds its write as its key stores
 it, decoded only where it is placed. The engine's blocks are a cache of their own, within the block cache's budget, evicted by
 CLOCK (`crates/lsm/src/cache.rs`), and hold no decoded field. On the
 deployment a hosted read reads a text's view pages at the head and any other kind's rendered value

@@ -1492,6 +1492,23 @@ impl<U: Unit> Tree<U> {
         }
     }
 
+    /// Mark `slot` changed, and every node above it, so its owner writes them out again.
+    pub fn soil(&mut self, slot: Slot) {
+        let mut node = match slot {
+            Slot::Leaf(leaf) => {
+                let held = &mut self.leaves[wide(leaf)];
+                held.dirty = true;
+                held.parent
+            }
+            Slot::Node(node) => node,
+        };
+        while node != NIL {
+            let held = &mut self.nodes[wide(node)];
+            held.dirty = true;
+            node = held.parent;
+        }
+    }
+
     pub fn clean(&mut self, slot: Slot) {
         match slot {
             Slot::Leaf(leaf) => self.leaves[wide(leaf)].dirty = false,

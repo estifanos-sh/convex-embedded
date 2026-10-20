@@ -38,7 +38,6 @@ fn logged(writer: Writer) {
                 path: Vec::new(),
                 form: EditForm::Text(TextEdit::Insert {
                     left: None,
-                    right: None,
                     first: Id { writer, clock: 1 },
                     text: ch.repeat(usize::try_from(count).unwrap_or(usize::MAX)),
                 }),
@@ -408,13 +407,12 @@ pub(crate) fn run() {
             change: Change::Clear,
         },
     ];
-    // A text's edits in the v2 record form: an insert by its origins, a framed range.
+    // A text's edits in the v2 record form: an insert by its left origin, a framed range.
     let resolved = vec![
         v2::Edit {
             path: Vec::new(),
             form: EditForm::Text(TextEdit::Insert {
                 left: Some(id(1)),
-                right: Some(id(4)),
                 first: id(100),
                 text: "hé".to_owned(),
             }),
@@ -540,7 +538,6 @@ pub(crate) fn run() {
         EditForm::List(ListEdit::Place {
             parent: Some(item),
             left: Some(id(5)),
-            right: None,
             values: vec![object(vec![("type", string("p"))]), Value::Int64(2)],
         }),
         EditForm::List(ListEdit::Retract(Range {
@@ -553,7 +550,6 @@ pub(crate) fn run() {
             leaves: id(5),
             parent: None,
             left: None,
-            right: Some(id(6)),
         }),
         EditForm::Keyed(KeyedEdit::Assign {
             key: "k".to_owned(),

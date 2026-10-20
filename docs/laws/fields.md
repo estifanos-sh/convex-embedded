@@ -98,8 +98,8 @@ records unresolved when it was authored), and for each field it writes its `fiel
 its edits stand on and its edits; the batch it is pushed in (`embedded:push`) runs its replicated
 mutation once on the deployment, and the run decides it (model A, `component/sequenced/compile.ts`). Edits are
 in resolved-identity form (`crates/sequence/src/v2/ops.rs`, `sequence/v2/ops.ts`), resolved on the
-view they were authored on: an insert names its left and right origins and mints its ids, a list
-or tree placement names its origins by placement key and a move mints its new placement's key in
+view they were authored on: an insert names its left origin and mints its ids, a list
+or tree placement names its left origin by placement key and a move mints its new placement's key in
 the same walk, and a delete, mark or retraction is a framed range, exactly the identities visible
 in that view between its first and last, two ids however fragmented what lies between. An id names
 one place on every state, so a record carries no view root, and the same bytes on another `B` are

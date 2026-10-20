@@ -1,20 +1,20 @@
 /**
- * Placement by `FugueMax` (YjsMod) on a writer's branch: the scan from the item after the left
- * origin up to the right origin passes only what the record could not know (placed after its base
- * by another writer), and stops at the first item it knows. An item a drop at or before the base
- * took out is absent from the record and passed over; a right origin reads through every drop
- * (docs/laws/retention.md). An item of another writer reads its origins from the branch's tree: its
- * left is its parent, its right the first item placed before it that follows its subtree.
+ * Placement on a writer's branch (docs/laws/conflicts.md, Positions): two writes into one gap
+ * render in the order they were placed. The scan from the item after the left origin passes every
+ * item the record could not know (placed after its base by another writer, so before the record)
+ * that stands in the left origin's subtree, and stops at the first item it knows or at an item
+ * outside that subtree. An item a drop at or before the base took out is absent from the record
+ * and passed over (docs/laws/retention.md). The first item the record knew past its left is the
+ * one its author saw there, so a record names only its left origin.
  *
- * The scan's tie-break on placement order never decides here: a record is integrated after every
- * entry its scan can meet, and its own earlier items are known, so the item being placed always
- * sorts after the item it is compared with. `crates/sequence/src/v2/integrate.rs` is the same.
+ * A placement reads only what its record knew and the parents of what it passes, never a later
+ * item's origins, so an entry placed before a record and applied after it lands where the record
+ * would have passed it. `crates/sequence/src/v2/integrate.rs` is the same.
  */
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Id, Writer } from "../id";
 import type { Frame } from "./frame";
 import type { Order, Spot } from "./order";
-import { Tag } from "./tag";
 
 /**
  * Where an insert lands: right after its visible left (`cursor`, its shared parent, where the
@@ -74,48 +74,21 @@ export class Integrate {
     return this.frame.branch(this.#spot(id).total);
   }
 
-  /**
-   * The right origin, in the branch, of the item at branch position `at`: the first item placed
-   * before it that follows its subtree, read through drops.
-   */
-  #right(at: number, spot: Spot): number {
-    const total = this.frame.total;
-    let end = this.frame.end(this.order, at, spot.depth);
-    while (end < total) {
-      const next = this.frame.seek(this.order, end);
-      if (next === undefined)
-        throw new EmbeddedInvariantError("sequence: a branch position past the order");
-      if (Tag.compare(next.tag, spot.tag) <= 0) break;
-      end = this.frame.end(this.order, end, next.depth);
-    }
-    return this.frame.undropped(this.order, end);
-  }
-
-  /** Integrate an insert whose record resolved origins stand at `left` and `right`. */
-  place(leftSpot: Spot | undefined, right: Spot | undefined): Placement {
+  /** Integrate an insert whose record resolved its left origin at `leftSpot`. */
+  place(leftSpot: Spot | undefined): Placement {
     const total = this.frame.total;
     const myLeft = leftSpot === undefined ? undefined : this.frame.branch(leftSpot.total);
     const start = myLeft === undefined ? 0 : myLeft + 1;
-    let rightAt = total;
-    if (right !== undefined) {
-      const spot = right;
-      const raw = this.frame.branch(spot.total);
-      rightAt = spot.run.dropped === undefined ? raw : this.frame.undropped(this.order, raw);
-    }
     const mine = myLeft ?? -1;
     let dest = start;
-    let passed = start;
-    let scanning = false;
     let at = start;
     let scanned = 0;
-    for (;;) {
-      if (!scanning) dest = passed;
-      if (at >= total || at === rightAt) break;
+    while (at < total) {
       const spot = this.frame.seek(this.order, at);
       if (spot === undefined)
         throw new EmbeddedInvariantError("sequence: a branch position past the order");
       if (this.#absent(spot)) {
-        at = Math.min(this.frame.present(this.order, at, this.base), Math.max(rightAt, at + 1));
+        at = this.frame.present(this.order, at, this.base);
         continue;
       }
       if (this.#known(spot)) break;
@@ -123,12 +96,8 @@ export class Integrate {
       const parent = spot.parent;
       const theirs = parent === undefined ? -1 : this.#position(parent);
       if (theirs < mine) break;
-      if (theirs === mine) scanning = this.#right(at, spot) < rightAt;
-      const rest = spot.run.len - spot.offset;
-      let next = Math.min(at + rest, this.frame.span(at));
-      if (rightAt > at) next = Math.min(next, rightAt);
-      at = next;
-      passed = at;
+      at = Math.min(at + spot.run.len - spot.offset, this.frame.span(at));
+      dest = at;
     }
     // The item before the destination in the branch, as a shared spot: the left origin when
     // nothing was passed.

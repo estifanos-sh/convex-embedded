@@ -4,13 +4,11 @@
  * by position, one descent, however many keys the text holds. `crates/sequence/src/v2/marks.rs`
  * keeps the same runs (`Marks::runs`).
  */
-import type { Value } from "convex/values";
-
 import { type At, type Index, type Kind, Tree } from "../tree";
-import { Values } from "../values";
+import { Assigned } from "./assigned";
 
-/** The marks a run of scalars renders: each key's value. */
-type Marked = ReadonlyMap<string, Value>;
+/** The marks a run of scalars holds, by key. */
+type Marked = ReadonlyMap<string, Assigned>;
 
 interface Segment {
   len: number;
@@ -41,7 +39,10 @@ class Unfiled implements Index<number> {
 const alike = (a: Marked | undefined, b: Marked | undefined): boolean => {
   if (a === undefined || b === undefined) return a === b;
   if (a.size !== b.size) return false;
-  for (const [key, value] of a) if (!b.has(key) || !Values.equal(value, b.get(key))) return false;
+  for (const [key, held] of a) {
+    const other = b.get(key);
+    if (other === undefined || !held.same(other)) return false;
+  }
   return true;
 };
 
@@ -91,13 +92,13 @@ export class Shown {
     this.#runs = runs;
   }
 
-  /** The runs `stretches` (each `[from, to, key, value]`) render over `total` scalars. */
+  /** The runs `stretches` (each `[from, to, key, held]`) hold over `total` scalars. */
   static of(
     this: void,
     total: number,
-    stretches: readonly (readonly [number, number, string, Value])[],
+    stretches: readonly (readonly [number, number, string, Assigned])[],
   ): Shown {
-    const ends: (readonly [number, boolean, string, Value])[] = [];
+    const ends: (readonly [number, boolean, string, Assigned])[] = [];
     for (const [from, to, key, value] of stretches) {
       ends.push([from, true, key, value]);
       ends.push([to, false, key, value]);
@@ -105,7 +106,7 @@ export class Shown {
     // At one rank, the stretches ending there leave before those starting there arrive.
     ends.sort((a, b) => a[0] - b[0] || Number(a[1]) - Number(b[1]));
     const shown = new Shown(new Tree(SEGMENTS));
-    const open = new Map<string, Value>();
+    const open = new Map<string, Assigned>();
     let at = 0;
     for (const [rank, start, key, value] of ends) {
       if (rank > at) {
@@ -138,13 +139,13 @@ export class Shown {
     return found === undefined ? this.#runs.start() : this.#runs.after(found);
   }
 
-  /** The marks visible rank `rank` renders. */
+  /** The marks visible rank `rank` holds. */
   at(rank: number): Marked | undefined {
     const found = this.#runs.seek(scalars, rank);
     return found === undefined ? undefined : this.#runs.span(found).marks;
   }
 
-  /** The keys rendering anywhere in visible ranks `from..to`, in no order. */
+  /** The keys held anywhere in visible ranks `from..to`, in no order. */
   keys(from: number, to: number): Set<string> {
     const out = new Set<string>();
     if (from >= to) return out;
@@ -161,6 +162,30 @@ export class Shown {
     return out;
   }
 
+  /** The parts of visible ranks `from..to` where no claim stands under `key`. */
+  unclaimed(from: number, to: number, key: string): [number, number][] {
+    const out: [number, number][] = [];
+    if (from >= to) return out;
+    const found = this.#runs.seek(scalars, from);
+    if (found === undefined) return out;
+    let start = found.before.n;
+    let at: At | undefined = { leaf: found.leaf, span: found.span, item: 0 };
+    while (at !== undefined && start < to) {
+      const segment = this.#runs.span(at);
+      const low = Math.max(start, from);
+      const high = Math.min(start + segment.len, to);
+      const claim = segment.marks?.get(key)?.claim ?? 0;
+      const last = out.at(-1);
+      if (claim === 0) {
+        if (last !== undefined && last[1] === low) last[1] = high;
+        else out.push([low, high]);
+      }
+      start += segment.len;
+      at = this.#runs.item(this.#runs.past(at));
+    }
+    return out;
+  }
+
   /** `len` unmarked scalars inserted at visible rank `rank`. */
   insert(rank: number, len: number): void {
     if (len > 0) this.#runs.insert(this.#place(rank), { len, marks: undefined });
@@ -171,15 +196,15 @@ export class Shown {
     if (from < to) this.#runs.write(from, to, { kind: "remove" });
   }
 
-  /** Visible ranks `from..to` take `value` under `key` (none retracts it). */
-  assign(from: number, to: number, key: string, value: Value | undefined): void {
+  /** Visible ranks `from..to` hold `held` under `key` (nothing when none). */
+  assign(from: number, to: number, key: string, held: Assigned | undefined): void {
     if (from >= to) return;
     this.#runs.write(from, to, {
       kind: "change",
       change(segment) {
         const marks = new Map(segment.marks ?? []);
-        if (value === undefined) marks.delete(key);
-        else marks.set(key, value);
+        if (held === undefined) marks.delete(key);
+        else marks.set(key, held);
         segment.marks = marks.size === 0 ? undefined : marks;
       },
     });

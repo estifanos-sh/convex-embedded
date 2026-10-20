@@ -242,7 +242,7 @@ fn list(dir: &Path, steps: usize) -> Result<Tally, StorageError> {
 
 pub(super) fn run(dir: &Path) -> Result<bool, StorageError> {
     let mut pass = text(dir, 600, ("short", 3, 12))?.report("overlay parity text");
-    pass &= text(dir, 600, ("wide", 48, 12))?.report("overlay parity wide text");
+    pass &= text(dir, 1200, ("wide", 48, 12))?.report("overlay parity wide text");
     pass &= text(dir, 600, ("long", 200, 36))?.report("overlay parity long text");
     pass &= list(dir, 400)?.report("overlay parity list");
     Ok(pass)

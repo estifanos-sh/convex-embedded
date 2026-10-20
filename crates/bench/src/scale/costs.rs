@@ -155,7 +155,6 @@ fn appends(kind: &Kind, value: &Value) -> Result<([Append; 2], u64), String> {
                 ListEdit::Place {
                     parent: None,
                     left: last,
-                    right: None,
                     values: vec![value.clone()],
                 },
             ),
@@ -290,7 +289,6 @@ impl Forest {
                 ListEdit::Place {
                     parent,
                     left: None,
-                    right: None,
                     values: vec![Value::Object(Object::new())],
                 },
             ),
@@ -325,7 +323,6 @@ impl Forest {
                     leaves,
                     parent: Some(self.c),
                     left: None,
-                    right: None,
                 },
             ),
         )?;
@@ -421,7 +418,6 @@ pub(crate) fn trees() -> Result<Vec<String>, String> {
                     leaves: forest.b,
                     parent: Some(bottom),
                     left: None,
-                    right: None,
                 },
             ),
             &placing,

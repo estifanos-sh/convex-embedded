@@ -897,6 +897,45 @@ impl View {
         Ok(top)
     }
 
+    /// Copy every page standing in a row `gone` names, and the pages above it, written nowhere,
+    /// so the next persist writes them: a version sharing rows another version retired stops
+    /// reading them. A lean tree reads its leaves' data back from those rows (`loose`).
+    pub fn unshare(&mut self, gone: &dyn Fn(&Key) -> bool) {
+        fn reaches(block: &Block, gone: &dyn Fn(&Key) -> bool) -> bool {
+            block.stored().is_some_and(|stored| gone(&stored.key))
+                || (block.level > 0
+                    && block.slots.iter().any(|slot| match &slot.held {
+                        Held::Page(block) => reaches(block, gone),
+                        Held::Leaf(_) => false,
+                    }))
+        }
+        fn walk(slot: &mut Slot, gone: &dyn Fn(&Key) -> bool, loose: &mut Vec<Key>) {
+            let Held::Page(block) = &mut slot.held else {
+                return;
+            };
+            if !reaches(block, gone) {
+                return;
+            }
+            let block = Arc::make_mut(block);
+            let stored = block
+                .stored
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(stored) = stored {
+                loose.push(stored.key);
+            }
+            if block.level > 0 {
+                for child in &mut block.slots {
+                    walk(child, gone, loose);
+                }
+            }
+        }
+        if let Some(top) = &mut self.top {
+            walk(top, gone, &mut self.loose);
+        }
+    }
+
     /// The tree as a directory entry holds it in place of its pages: `opt(digest) count leaf*`,
     /// its top page's digest and its leaves packed as a page packs them. Its pages are a function
     /// of its leaves, so `read_leaves` builds them again, and the digest spares hashing them.

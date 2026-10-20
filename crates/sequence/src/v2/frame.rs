@@ -333,19 +333,6 @@ impl Frame {
         })
     }
 
-    /// A right origin's read-through of drops, in branch order.
-    pub fn undropped(&self, order: &Order, from: u64) -> Result<u64, Error> {
-        self.first(order, from, &mut |order, start, end, _| {
-            order.find(
-                start,
-                end,
-                &|summary| summary.undropped > 0,
-                &|run| run.dropped.is_none(),
-                false,
-            )
-        })
-    }
-
     /// The first branch position at or after `from` that a record at `base` holds: one no drop at
     /// or before `base` took out.
     pub fn present(&self, order: &Order, from: u64, base: u64) -> Result<u64, Error> {
@@ -356,82 +343,6 @@ impl Frame {
                 &|summary| summary.undropped > 0 || !absent(Some(summary.dropped), base),
                 &|run| !absent(run.dropped, base),
                 false,
-            )
-        })
-    }
-
-    /// `present` from the item after `left` in the branch: the search starts at `left`'s cursor
-    /// where the branch continues it in the shared order.
-    pub fn present_after(&self, order: &Order, left: &Spot, base: u64) -> Result<u64, Error> {
-        let test = |summary: &super::summary::Summary| {
-            summary.undropped > 0 || !absent(Some(summary.dropped), base)
-        };
-        let hit = |run: &super::run::Run| !absent(run.dropped, base);
-        let mut cursor = Some(left);
-        self.first(
-            order,
-            self.branch(left.total) + 1,
-            &mut |order, start, end, _| match cursor.take() {
-                Some(left) if left.total + 1 == start => order.find_from(left, end, &test, &hit),
-                _ => order.find(start, end, &test, &hit, false),
-            },
-        )
-    }
-
-    /// `seek` of a branch position past `left`, read off `left`'s cursor where it can be.
-    pub fn seek_after(
-        &self,
-        order: &Order,
-        position: u64,
-        left: &Spot,
-    ) -> Result<Option<Spot>, Error> {
-        let Some(index) = self.by_branch(position) else {
-            return Ok(None);
-        };
-        let segment = self.all()[index];
-        let shared = segment.from + position - segment.at;
-        let mut spot = if shared > left.total {
-            order.seek_from(left, shared)?
-        } else {
-            order.seek(shared)?
-        };
-        if let Some(spot) = &mut spot {
-            spot.run.depth = shifted(spot.run.depth, segment.shift);
-        }
-        Ok(spot)
-    }
-
-    /// The end of the branch subtree of the item at branch position `from`, at branch depth
-    /// `depth`: the first item after it no deeper.
-    pub fn end(&self, order: &Order, from: u64, depth: u32) -> Result<u64, Error> {
-        if from + 1 >= self.total {
-            return Ok(self.total);
-        }
-        let depth = i64::from(depth);
-        self.first(order, from + 1, &mut |order, start, end, shift| {
-            let Ok(limit) = u32::try_from(depth - shift) else {
-                return Ok(None);
-            };
-            if let Some(spot) = order.seek(start)? {
-                if spot.offset > 0 {
-                    if spot.depth() <= limit {
-                        return Ok(Some(start));
-                    }
-                    return order.find(
-                        start + 1,
-                        end,
-                        &|summary| summary.depth <= limit,
-                        &|run| run.depth <= limit,
-                        true,
-                    );
-                }
-            }
-            order.find(
-                start,
-                end,
-                &|summary| summary.depth <= limit,
-                &|run| run.depth <= limit,
-                true,
             )
         })
     }

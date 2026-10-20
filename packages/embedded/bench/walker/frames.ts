@@ -70,7 +70,6 @@ function logged(writer: Writer, line: (name: string, bytes: Uint8Array) => void)
             edit: {
               kind: "insert",
               left: undefined,
-              right: undefined,
               first: new Id(writer, 1),
               text: ch.repeat(count),
             },
@@ -318,11 +317,11 @@ export async function frames(): Promise<string[]> {
     { path: [], change: { kind: "cell", value: null } },
     { path: [], change: { kind: "clear" } },
   ];
-  // A text's edits in the v2 record form: an insert by its origins, a framed range.
+  // A text's edits in the v2 record form: an insert by its left origin, a framed range.
   const resolved = [
     new Resolved([], {
       kind: "text",
-      edit: { kind: "insert", left: id(1), right: id(4), first: id(100), text: "hé" },
+      edit: { kind: "insert", left: id(1), first: id(100), text: "hé" },
     }),
     new Resolved([], {
       kind: "text",
@@ -393,7 +392,6 @@ export async function frames(): Promise<string[]> {
         kind: "place",
         parent: item,
         left: id(5),
-        right: undefined,
         values: [{ type: "p" }, 2n],
       },
     },
@@ -406,7 +404,6 @@ export async function frames(): Promise<string[]> {
         leaves: id(5),
         parent: undefined,
         left: undefined,
-        right: id(6),
       },
     },
     { kind: "keyed", edit: { kind: "assign", key: "k", value: 1n } },

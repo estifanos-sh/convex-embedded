@@ -12,7 +12,8 @@
 //!   floor under `remote`; its peak is held linear, since each record grows the text it reads.
 //! - `remote` (2): an answer page and the field's next read with `n` records pending: another
 //!   writer's 32 entries apart from them (`remote apply`), or the device's own oldest record placed
-//!   (`own apply`), each in allocations and peak bytes.
+//!   (`own apply`), each in allocations and peak bytes; the peak is held linear as the read's is,
+//!   since the answer opens the same overlay.
 //! - `refusal` (3): one record refused with `n` records pending, and on a text `n` long.
 //! - `staged` (8, 9): a mutation's write and then its read of one table, once it staged `n` rows
 //!   there and read them in that order before: rows it inserted read by position
@@ -1168,11 +1169,7 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
         let (large, large_peak) = measure(5_000)?;
         flat &= super::flat(2, name, blocks, 500, small, large);
         let peak = format!("{name} peak");
-        flat &= if own.is_some() {
-            super::flat(2, &peak, "peak bytes", 500, small_peak, large_peak)
-        } else {
-            super::linear(2, &peak, "peak bytes", 500, small_peak, large_peak)
-        };
+        flat &= super::linear(2, &peak, "peak bytes", 500, small_peak, large_peak);
     }
     flat &= super::flat(
         3,

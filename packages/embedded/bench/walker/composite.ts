@@ -397,7 +397,6 @@ export class Kinds3 {
               ? {
                   ...held.edit,
                   left: optional(held.edit.left),
-                  right: optional(held.edit.right),
                   first: rename(held.edit.first),
                 }
               : { kind: "delete", range: range(held.edit.range) },
@@ -414,7 +413,6 @@ export class Kinds3 {
                     ...edit,
                     parent: optional(edit.parent),
                     left: optional(edit.left),
-                    right: optional(edit.right),
                   }
                 : {
                     kind: "move",
@@ -422,7 +420,6 @@ export class Kinds3 {
                     leaves: rename(edit.leaves),
                     parent: optional(edit.parent),
                     left: optional(edit.left),
-                    right: optional(edit.right),
                   },
         };
       }

@@ -239,88 +239,6 @@ impl Order {
         }
     }
 
-    /// The first position in `cursor.total + 1..to` whose run `hit` accepts: a scan of the
-    /// cursor's leaf, then a descent from where it ends.
-    pub fn find_from(
-        &self,
-        cursor: &Spot,
-        to: u64,
-        test: &dyn Fn(&Summary) -> bool,
-        hit: &dyn Fn(&Run) -> bool,
-    ) -> Result<Option<u64>, Error> {
-        let units = self.tree.leaf(cursor.at.leaf);
-        let mut position = cursor.total + 1;
-        let mut first = cursor.offset + 1;
-        for unit in &units[cursor.at.span as usize..] {
-            if position >= to {
-                return Ok(None);
-            }
-            if first < unit.len {
-                let found = if cursor.lazy.empty() {
-                    hit(unit)
-                } else {
-                    let mut run = unit.clone();
-                    cursor.lazy.apply(&mut run);
-                    hit(&run)
-                };
-                if found {
-                    return Ok(Some(position));
-                }
-                position += u64::from(unit.len - first);
-            }
-            first = 0;
-        }
-        self.find(position, to, test, hit, false)
-    }
-
-    /// The item at `total`, past the cursor: read off the cursor's leaf when it holds it.
-    pub fn seek_from(&self, cursor: &Spot, total: u64) -> Result<Option<Spot>, Error> {
-        let units = self.tree.leaf(cursor.at.leaf);
-        let mut position = cursor.total - u64::from(cursor.offset);
-        let mut visible = cursor.visible
-            - if cursor.run.visible() {
-                u64::from(cursor.offset)
-            } else {
-                0
-            };
-        for (index, unit) in units.iter().enumerate().skip(cursor.at.span as usize) {
-            let len = u64::from(unit.len);
-            if total < position + len {
-                if total <= cursor.total {
-                    break;
-                }
-                let mut run = unit.clone();
-                cursor.lazy.apply(&mut run);
-                let offset = total - position;
-                let shown = run.visible();
-                return Ok(Some(Spot {
-                    total,
-                    visible: visible + if shown { offset } else { 0 },
-                    run,
-                    offset: u32::try_from(offset).unwrap_or(u32::MAX),
-                    at: At {
-                        leaf: cursor.at.leaf,
-                        span: u32::try_from(index).unwrap_or(u32::MAX),
-                        item: u32::try_from(offset).unwrap_or(u32::MAX),
-                    },
-                    lazy: cursor.lazy,
-                }));
-            }
-            let shown = if cursor.lazy.empty() {
-                unit.visible()
-            } else {
-                let mut run = unit.clone();
-                cursor.lazy.apply(&mut run);
-                run.visible()
-            };
-            if shown {
-                visible += len;
-            }
-            position += len;
-        }
-        self.seek(total)
-    }
-
     /// The item at `total`.
     pub fn seek(&self, total: u64) -> Result<Option<Spot>, Error> {
         Ok(self
@@ -378,19 +296,6 @@ impl Order {
                 &|summary| summary.depth <= depth,
                 &|run| run.depth <= depth,
                 true,
-            )?
-            .unwrap_or_else(|| self.total()))
-    }
-
-    /// The first position at or after `from` that no drop took out (a right origin's read-through).
-    pub fn undropped(&self, from: u64) -> Result<u64, Error> {
-        Ok(self
-            .find(
-                from,
-                self.total(),
-                &|summary| summary.undropped > 0,
-                &|run| run.dropped.is_none(),
-                false,
             )?
             .unwrap_or_else(|| self.total()))
     }
@@ -543,6 +448,40 @@ impl Order {
             }
         }
         Ok(top)
+    }
+
+    /// Forget the page of every node standing in a row `gone` names, so the next persist writes
+    /// it and the nodes above it again: a version sharing rows another version retired stops
+    /// reading them.
+    pub fn unshare(&mut self, gone: &dyn Fn(&Key) -> bool) {
+        if self.total() == 0 {
+            return;
+        }
+        let mut hit = Vec::new();
+        let mut stack = vec![self.tree.root()];
+        while let Some(node) = stack.pop() {
+            if self
+                .stored(Slot::Node(node))
+                .is_some_and(|stored| gone(&stored.key))
+            {
+                hit.push(Slot::Node(node));
+            }
+            let branch = self.tree.node(node);
+            if branch.leaves {
+                for leaf in branch.children {
+                    let slot = Slot::Leaf(*leaf);
+                    if self.stored(slot).is_some_and(|stored| gone(&stored.key)) {
+                        hit.push(slot);
+                    }
+                }
+            } else {
+                stack.extend_from_slice(branch.children);
+            }
+        }
+        for slot in hit {
+            self.keep(slot, None);
+            self.tree.soil(slot);
+        }
     }
 
     /// The bytes its leaves' pages encode to, counted until they pass `limit`.

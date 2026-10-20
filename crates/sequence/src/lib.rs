@@ -1,6 +1,6 @@
 //! The sequenced protocol's engine, apart from the store: the v2 engine
-//! (`v2`: one persistent state per collaborative field, placement by `FugueMax` with the log
-//! sequence as the tie-break); model A's write law for every collaborative kind over Convex values
+//! (`v2`: one persistent state per collaborative field, placement from the left origin with
+//! the log sequence ordering one gap); model A's write law for every collaborative kind over Convex values
 //! (`diff`); the digest grammar; the wire messages in the one strict codec; and a record's claim.
 //! Pages are read and written through a port (`v2::Nodes`), which the device's store and the
 //! deployment's component adapt.

@@ -3,7 +3,7 @@
 //! placement in the shared order, tombstones included, with each writer's few overrides), and
 //! every container a view tree (its visible leaves and their content, hashed content-defined).
 //! Records carry resolved identities, so a record's `B` is a version root and its writer's
-//! in-flight records folded once each, and placement is one integrate (`FugueMax`) per insert.
+//! in-flight records folded once each, and placement is one integrate per insert.
 //!
 //! - `tag`, `run`, `summary`: an order entry, its tags, and what a node knows of its subtree.
 //! - `store`: the page store's port, the persistence boundary: rows by position and version.
@@ -11,7 +11,7 @@
 //! - `pack`: a stored order page's runs, spelled against each other.
 //! - `order`, `view`: the two trees.
 //! - `frame`: a writer's branch, the shared order with its overrides spliced in.
-//! - `integrate`, `resolve`: placement by `FugueMax`, and positions on `B` to identities
+//! - `integrate`, `resolve`: placement from the left origin, and positions on `B` to identities
 //!   (framed ranges), expanded at the head into intervals.
 //! - `ops`, `mint`: the record and canonical forms, and the one mint walk.
 //! - `collect`: drop, purge with contraction, and expiry by pin.

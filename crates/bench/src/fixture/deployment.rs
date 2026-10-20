@@ -182,9 +182,7 @@ fn text_edits(edits: &[v2::Edit]) -> Vec<EditForm> {
 
 fn named(edit: &EditForm) -> Vec<Id> {
     match edit {
-        EditForm::Text(TextEdit::Insert { left, right, .. }) => {
-            left.iter().chain(right.iter()).copied().collect()
-        }
+        EditForm::Text(TextEdit::Insert { left, .. }) => left.iter().copied().collect(),
         EditForm::Text(TextEdit::Delete(range)) => vec![range.first, range.last],
         _ => Vec::new(),
     }

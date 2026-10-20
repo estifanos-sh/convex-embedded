@@ -1,12 +1,13 @@
 /**
  * G9 (docs/laws/retention.md), the TypeScript half of `crates/bench/src/scale/chains.rs`
- * `chains`: a pinned chain of 0, 10², 10³ and 10⁴ dropped tombstone runs after one item. The
- * read-through of a right origin into it and the `named` raise over its gap each walk a number of
- * nodes flat in the chain's length, at most two a level of height.
+ * `chains`: a pinned chain of 0, 10², 10³ and 10⁴ dropped tombstone runs after one item. A
+ * placement's pass over it (absent from a record standing past the drop) and the `named` raise over
+ * its gap each walk a number of nodes flat in the chain's length, at most two a level of height.
  */
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Id, Writer } from "../../src/sequence/id";
 import { Collect } from "../../src/sequence/v2/collect";
+import { Frame } from "../../src/sequence/v2/frame";
 import { Lazy } from "../../src/sequence/v2/summary";
 import { Tag } from "../../src/sequence/v2/tag";
 import type { TextOp } from "../../src/sequence/v2/ops";
@@ -43,8 +44,9 @@ export class Chains {
     const spot = order.locate(anchor);
     if (spot === undefined) throw new EmbeddedInvariantError("g9: no anchor");
     const from = spot.total + 1;
+    const frame = Frame.of(order, writer(0), chains.#text.overrides);
     let before = order.reads;
-    const through = order.undropped(from);
+    const through = frame.present(order, from, chains.#seq);
     const read = order.reads - before;
     if (through !== from + len)
       throw new EmbeddedInvariantError(`g9: read-through landed at ${through}, not ${from + len}`);

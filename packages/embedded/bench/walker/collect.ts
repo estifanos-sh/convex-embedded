@@ -2,10 +2,9 @@
  * Collection in the v2 parity race (docs/laws/retention.md), as `walker/v2.ts` and
  * `crates/bench/src/merge/v2.rs` run it at the head: a tombstone whose delete and `named`
  * watermark the floor (every device's pin) has passed is dropped by an entry of its own, which
- * every device applies, unless a record still in flight names it (an origin or a delete's end) or
- * it lies in the gap after an in-flight insert's left, where that insert's derived right origin can
- * lie once placed, and a dropped run the floor and its `named` watermark have passed is purged at
- * the head unless an override carries it or names it. Devices never purge.
+ * every device applies, unless a record still in flight names it (a left origin or a delete's end),
+ * and a dropped run the floor and its `named` watermark have passed is purged at the head unless an
+ * override carries it or names it. Devices never purge.
  */
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import type { Id } from "../../src/sequence/id";
@@ -17,22 +16,12 @@ import type { Text } from "../../src/sequence/v2/text";
 /** A dropped stretch: its first id and its length. */
 export type Dropped = readonly [Id, number];
 
-/** Positions `from..to` of the order. */
-export type Gap = readonly [number, number];
-
 export class Collector {
   /**
    * The tombstones the head may drop at `floor`, a run's rest at a time: none in a run that holds
-   * an id a record in flight names (`held`), or that meets the gap after an in-flight insert's left
-   * (`gaps`), where its placement's derived right origin can lie.
+   * an id a record in flight names (`held`).
    */
-  static drops(
-    this: void,
-    text: Text,
-    floor: number,
-    held: readonly Id[],
-    gaps: readonly Gap[],
-  ): Dropped[] {
+  static drops(this: void, text: Text, floor: number, held: readonly Id[]): Dropped[] {
     const order = text.order;
     const out: Dropped[] = [];
     let at = 0;
@@ -55,7 +44,7 @@ export class Collector {
       if (spot === undefined)
         throw new EmbeddedInvariantError("collect: a found run past the order");
       const len = spot.run.len - spot.offset;
-      if (!gaps.some(([from, to]) => found < to && found + len > from)) out.push([spot.id, len]);
+      out.push([spot.id, len]);
       at = found + len;
     }
     return out;

@@ -37,7 +37,7 @@ interface Placed {
 
 /**
  * The sequencer's placement of a text's records at its head (docs/laws/fields.md, Merge): each
- * record's edits placed by FugueMax on its writer's branch, the writer's own, as one entry a
+ * record's edits placed by `integrate` on its writer's branch, the writer's own, as one entry a
  * record; then, once for the transaction, the pages the placements changed written as rows of the
  * new version, the replaced rows stamped, one `versions` row, one log page and the head row. A
  * Head's edits are placed as its writer's own (the Head law), minted under its Head writer.

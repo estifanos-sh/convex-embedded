@@ -23,7 +23,6 @@ export type TextEdit =
   | {
       readonly kind: "insert";
       readonly left: Id | undefined;
-      readonly right: Id | undefined;
       readonly first: Id;
       readonly text: string;
     }
@@ -92,27 +91,22 @@ export const MOVE = 0x07;
 
 /** A list or tree edit as a record carries it. */
 export type ListEdit =
-  /** `0x04 opt(parent) opt(leftKey) opt(rightKey) count value*`: items minted in order. */
+  /** `0x04 opt(parent) opt(leftKey) count value*`: items minted in order. */
   | {
       readonly kind: "place";
       readonly parent: Id | undefined;
       readonly left: Id | undefined;
-      readonly right: Id | undefined;
       readonly values: readonly Value[];
     }
   /** `0x05 range`: the placements rendering between its ends. */
   | { readonly kind: "retract"; readonly range: Range }
-  /**
-   * `0x07 item leaves opt(parent) opt(leftKey) opt(rightKey)`: its new placement's key is minted,
-   * never written.
-   */
+  /** `0x07 item leaves opt(parent) opt(leftKey)`: its new placement's key is minted, never written. */
   | {
       readonly kind: "move";
       readonly item: Id;
       readonly leaves: Id;
       readonly parent: Id | undefined;
       readonly left: Id | undefined;
-      readonly right: Id | undefined;
     };
 
 /**
@@ -300,12 +294,11 @@ export function scalars(text: string): number {
   return count;
 }
 
-/** `0x01 opt(left) opt(right) first lp(utf8)` or `0x02 range`. */
+/** `0x01 opt(left) first lp(utf8)` or `0x02 range`. */
 function writeTextEdit(edit: TextEdit, out: Bytes): void {
   if (edit.kind === "insert") {
     out.byte(INSERT);
     Codec.optId(out, edit.left);
-    Codec.optId(out, edit.right);
     Codec.id(out, edit.first);
     out.str(edit.text);
   } else {
@@ -317,9 +310,8 @@ function writeTextEdit(edit: TextEdit, out: Bytes): void {
 function readTextEdit(tag: number, reader: Reader): TextEdit {
   if (tag === INSERT) {
     const left = Codec.readOptId(reader);
-    const right = Codec.readOptId(reader);
     const first = Codec.readId(reader);
-    return { kind: "insert", left, right, first, text: reader.str() };
+    return { kind: "insert", left, first, text: reader.str() };
   }
   return { kind: "delete", range: Codec.readRange(reader) };
 }
@@ -357,7 +349,6 @@ function writeListEdit(edit: ListEdit, out: Bytes): void {
       out.byte(PLACE);
       Codec.optId(out, edit.parent);
       Codec.optId(out, edit.left);
-      Codec.optId(out, edit.right);
       out.count(edit.values.length);
       for (const value of edit.values) out.value(value);
       return;
@@ -371,7 +362,6 @@ function writeListEdit(edit: ListEdit, out: Bytes): void {
       Codec.id(out, edit.leaves);
       Codec.optId(out, edit.parent);
       Codec.optId(out, edit.left);
-      Codec.optId(out, edit.right);
   }
 }
 
@@ -380,11 +370,10 @@ function readListEdit(tag: number, reader: Reader): ListEdit {
     case PLACE: {
       const parent = Codec.readOptId(reader);
       const left = Codec.readOptId(reader);
-      const right = Codec.readOptId(reader);
       const count = reader.count();
       const values: Value[] = [];
       for (let at = 0; at < count; at++) values.push(reader.value());
-      return { kind: "place", parent, left, right, values };
+      return { kind: "place", parent, left, values };
     }
     case RETRACT:
       return { kind: "retract", range: Codec.readRange(reader) };
@@ -392,8 +381,7 @@ function readListEdit(tag: number, reader: Reader): ListEdit {
       const item = Codec.readId(reader);
       const leaves = Codec.readId(reader);
       const parent = Codec.readOptId(reader);
-      const left = Codec.readOptId(reader);
-      return { kind: "move", item, leaves, parent, left, right: Codec.readOptId(reader) };
+      return { kind: "move", item, leaves, parent, left: Codec.readOptId(reader) };
     }
   }
 }

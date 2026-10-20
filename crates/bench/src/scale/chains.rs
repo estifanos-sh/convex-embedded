@@ -1,8 +1,9 @@
 //! G9, counted on the v2 engine: a pinned chain of 0, 10², 10³ and 10⁴ dropped tombstone runs
-//! after one item; the read-through of a right origin into it and the `named` raise over its gap
-//! each walk a number of nodes flat in the chain's length, at most two a level of height.
+//! after one item; a placement's pass over it (absent from a record standing past the drop) and the
+//! `named` raise over its gap each walk a number of nodes flat in the chain's length, at most two a
+//! level of height.
 
-use sequence::v2::{Lazy, OpForm, Tag, Text, TextOp};
+use sequence::v2::{Frame, Lazy, OpForm, Tag, Text, TextOp};
 use sequence::{Id, Writer};
 
 fn writer(index: u64) -> Writer {
@@ -74,10 +75,11 @@ fn chain(len: u64) -> Result<(u64, u64, u64), String> {
         .map_err(|error| error.to_string())?
         .ok_or("no anchor")?;
     let from = spot.total + 1;
+    let frame =
+        Frame::new(&text.order, base, &text.overrides).map_err(|error| error.to_string())?;
     let before = text.order.reads();
-    let through = text
-        .order
-        .undropped(from)
+    let through = frame
+        .present(&text.order, from, seq)
         .map_err(|error| error.to_string())?;
     let read = text.order.reads() - before;
     if through != from + len {

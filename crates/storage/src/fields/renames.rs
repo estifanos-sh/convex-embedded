@@ -73,11 +73,8 @@ impl Renames {
         for edit in edits {
             self.path(&mut edit.path);
             match &mut edit.form {
-                EditForm::Text(TextEdit::Insert {
-                    left, right, first, ..
-                }) => {
+                EditForm::Text(TextEdit::Insert { left, first, .. }) => {
                     self.parent(left);
-                    self.parent(right);
                     self.id(first);
                 }
                 EditForm::Text(TextEdit::Delete(range))
@@ -86,28 +83,20 @@ impl Renames {
                     self.id(&mut range.first);
                     self.id(&mut range.last);
                 }
-                EditForm::List(ListEdit::Place {
-                    parent,
-                    left,
-                    right,
-                    ..
-                }) => {
+                EditForm::List(ListEdit::Place { parent, left, .. }) => {
                     self.parent(parent);
                     self.parent(left);
-                    self.parent(right);
                 }
                 EditForm::List(ListEdit::Move {
                     item,
                     leaves,
                     parent,
                     left,
-                    right,
                 }) => {
                     self.id(item);
                     self.id(leaves);
                     self.parent(parent);
                     self.parent(left);
-                    self.parent(right);
                 }
                 EditForm::Keyed(_) => {}
             }

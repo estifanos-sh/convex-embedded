@@ -12,33 +12,38 @@
  * meets, never every key. A rich text is held whole (docs/laws/fields.md), so the positions are
  * read off its stretches once, the first time an insert or a removal asks.
  * `crates/sequence/src/v2/marks.rs` writes the same leaves in the same order.
+ *
+ * A fold of an unsequenced record (placed at `FOLD` or past it) assigns with a claim, its fold seq,
+ * beside each key, `0x0B ‖ scalar(first) ‖ scalar(last) ‖ lp(key) ‖ u64(claim) ‖ opt(value)`, a
+ * retraction too, and an entry's assignment leaves a claimed scalar as the record set it.
  */
 import type { Value } from "convex/values";
 
 import type { Hasher } from "../../lib/digest";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Reader } from "../../lib/reader";
-import { Digest, Grammar, MARK as LEAF } from "../digest";
+import { CLAIM, Digest, Grammar, MARK as LEAF } from "../digest";
 import { ID, Id } from "../id";
 import { Values } from "../values";
 import type { Order } from "./order";
+import { Assigned } from "./assigned";
 import { Shown } from "./shown";
 import type { Leaf } from "./view";
 import { View } from "./view";
 
-/** A stretch: visible ranks `from..to` rendering `value` under its key. */
+/** A stretch: visible ranks `from..to` holding `held` under its key. */
 interface Stretch {
   readonly from: number;
   readonly to: number;
-  readonly value: Value;
+  readonly held: Assigned;
 }
 
-/** A stretch a leaf holds: its key, ends and value. */
+/** A stretch a leaf holds: its key, ends and what it holds. */
 interface Held {
   readonly key: string;
   readonly first: Id;
   readonly last: Id;
-  readonly value: Value;
+  readonly held: Assigned;
 }
 
 /** A key's stretches a change touches: where in the view they start, and each, ranked. */
@@ -53,13 +58,13 @@ export interface Cut {
   readonly held: Held;
 }
 
-/** A segment of a key's marks as a change rewrites it: ranks `from..to` and a value, or none. */
-type Piece = [number, number, Value | undefined];
+/** A segment of a key's marks as a change rewrites it: ranks `from..to` and what it holds, if anything. */
+type Piece = [number, number, Assigned | undefined];
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
-const same = (a: Value | undefined, b: Value | undefined): boolean =>
-  a === undefined ? b === undefined : b !== undefined && Values.equal(a, b);
+const same = (a: Assigned | undefined, b: Assigned | undefined): boolean =>
+  a === undefined ? b === undefined : b !== undefined && a.same(b);
 
 /** Keys in byte order. */
 const compare = (a: string, b: string): number => Values.bytes(Values.utf8(a), Values.utf8(b));
@@ -119,12 +124,23 @@ export class Marks {
     const len = new DataView(bytes.buffer, bytes.byteOffset + at, 4).getUint32(0);
     const key = bytes.subarray(at + 4, at + 4 + len);
     if (key.length !== len) throw new EmbeddedInvariantError("sequence: a mark leaf with no key");
-    const data = leaf.data;
-    if (data === undefined) throw new EmbeddedInvariantError("sequence: a mark leaf with no value");
-    const reader = new Reader(data);
-    const value = reader.value();
-    reader.finish();
-    return { key: decoder.decode(key), first, last, value };
+    let value: Value | undefined;
+    if (leaf.data !== undefined) {
+      const reader = new Reader(leaf.data);
+      value = reader.value();
+      reader.finish();
+    }
+    let claim = 0;
+    if (bytes[0] === CLAIM) {
+      if (bytes.length < at + 4 + len + 8)
+        throw new EmbeddedInvariantError("sequence: a claimed mark leaf with no claim");
+      claim = Number(
+        new DataView(bytes.buffer, bytes.byteOffset + at + 4 + len, 8).getBigUint64(0),
+      );
+    }
+    if (claim === 0 && value === undefined)
+      throw new EmbeddedInvariantError("sequence: a mark leaf with no value");
+    return { key: decoder.decode(key), first, last, held: new Assigned(value, claim) };
   }
 
   static #rank(this: void, order: Order, id: Id): number {
@@ -139,7 +155,7 @@ export class Marks {
     return {
       from: Marks.#rank(order, held.first),
       to: Marks.#rank(order, held.last) + 1,
-      value: held.value,
+      held: held.held,
     };
   }
 
@@ -152,11 +168,26 @@ export class Marks {
     const first = at(stretch.from);
     const last = at(stretch.to - 1);
     const name = Values.utf8(key);
+    const { value, claim } = stretch.held;
+    const bytes = new Grammar();
+    if (claim === 0) bytes.byte(LEAF).id(first).id(last).lp(name);
+    else {
+      const seq = new Uint8Array(8);
+      new DataView(seq.buffer).setBigUint64(0, BigInt(claim));
+      bytes
+        .byte(CLAIM)
+        .id(first)
+        .id(last)
+        .lp(name)
+        .raw(seq)
+        .byte(value === undefined ? 0 : 1);
+    }
+    if (value !== undefined) bytes.value(value);
     return new Marked(
       new Grammar().id(first).lp(name).bytes,
       1,
-      new Grammar().byte(LEAF).id(first).id(last).lp(name).value(stretch.value).bytes,
-      Values.encode(stretch.value),
+      bytes.bytes,
+      value === undefined ? undefined : Values.encode(value),
     );
   }
 
@@ -187,10 +218,19 @@ export class Marks {
     });
   }
 
-  /** What renders at each visible scalar of `order`, read off the stretches the first time. */
+  /** What each visible scalar of `order` holds, read off the stretches the first time. */
   #positions(order: Order): Shown {
-    this.#shown ??= Shown.of(order.visible, this.render(order));
+    this.#shown ??= Shown.of(order.visible, this.#all(order));
     return this.#shown;
+  }
+
+  /** Every stretch as `[from, to, key, held]`, claimed retractions too. */
+  #all(order: Order): [number, number, string, Assigned][] {
+    return this.view.all().map((leaf) => {
+      const held = Marks.#held(leaf);
+      const stretch = Marks.#ranked(order, held);
+      return [stretch.from, stretch.to, held.key, held.held];
+    });
   }
 
   /** `key`'s stretches meeting visible ranks `low..high`, and where in the view they start. */
@@ -217,7 +257,7 @@ export class Marks {
     return { key, start, stretches };
   }
 
-  /** `pieces` in rank order with neighbours of one value joined, the unmarked ones left out. */
+  /** `pieces` in rank order with neighbours holding the same joined, the empty ones left out. */
   static #stretches(this: void, pieces: Piece[]): Stretch[] {
     pieces.sort((a, b) => a[0] - b[0]);
     const joined: Piece[] = [];
@@ -228,7 +268,7 @@ export class Marks {
       else joined.push([...piece]);
     }
     const out: Stretch[] = [];
-    for (const [from, to, value] of joined) if (value !== undefined) out.push({ from, to, value });
+    for (const [from, to, held] of joined) if (held !== undefined) out.push({ from, to, held });
     return out;
   }
 
@@ -243,8 +283,8 @@ export class Marks {
     const before = shown.at(rank - 1);
     const after = shown.at(rank);
     if (before === undefined || after === undefined) return cut;
-    for (const [key, value] of before) {
-      if (!after.has(key) || !Values.equal(value, after.get(key))) continue;
+    for (const [key, assigned] of before) {
+      if (!same(assigned, after.get(key))) continue;
       const at = this.#find(order, key, rank);
       if (at === 0) continue;
       const held = this.#at(at - 1);
@@ -261,8 +301,8 @@ export class Marks {
       const to = Marks.#rank(order, held.last) + 1;
       const at = this.#find(order, held.key, from);
       this.view.replace(at, at + 1, [
-        Marks.#leaf(order, held.key, { from, to: rank, value: held.value }),
-        Marks.#leaf(order, held.key, { from: rank + len, to, value: held.value }),
+        Marks.#leaf(order, held.key, { from, to: rank, held: held.held }),
+        Marks.#leaf(order, held.key, { from: rank + len, to, held: held.held }),
       ]);
     }
   }
@@ -290,8 +330,8 @@ export class Marks {
     for (const { key, stretches } of lifted) {
       const pieces: Piece[] = [];
       for (const stretch of stretches) {
-        pieces.push([stretch.from, Math.min(stretch.to, from), stretch.value]);
-        pieces.push([Math.max(stretch.from, to) - gone, stretch.to - gone, stretch.value]);
+        pieces.push([stretch.from, Math.min(stretch.to, from), stretch.held]);
+        pieces.push([Math.max(stretch.from, to) - gone, stretch.to - gone, stretch.held]);
       }
       const left = Marks.#stretches(pieces);
       const first = left[0];
@@ -305,15 +345,36 @@ export class Marks {
     }
   }
 
-  /** Visible ranks `from..to` of `order` take `value` under `key` (none retracts it). */
-  assign(order: Order, from: number, to: number, key: string, value: Value | undefined): void {
+  /**
+   * Visible ranks `from..to` of `order` take `value` under `key` (none retracts it): by an entry
+   * (`claim` 0) where no unsequenced record's claim stands, else as record `claim`'s fold, claimed.
+   */
+  assign(
+    order: Order,
+    from: number,
+    to: number,
+    key: string,
+    value: Value | undefined,
+    claim: number,
+  ): void {
+    if (claim !== 0) {
+      this.#set(order, from, to, key, new Assigned(value, claim));
+      return;
+    }
+    const held = value === undefined ? undefined : new Assigned(value, 0);
+    for (const [low, high] of this.#positions(order).unclaimed(from, to, key))
+      this.#set(order, low, high, key, held);
+  }
+
+  /** Visible ranks `from..to` of `order` hold `held` under `key` (nothing when none). */
+  #set(order: Order, from: number, to: number, key: string, held: Assigned | undefined): void {
     if (from >= to) return;
-    this.#shown?.assign(from, to, key, value);
+    this.#shown?.assign(from, to, key, held);
     const touched = this.#touching(order, key, Math.max(from - 1, 0), to + 1);
-    const pieces: Piece[] = [[from, to, value]];
+    const pieces: Piece[] = [[from, to, held]];
     for (const stretch of touched.stretches) {
-      pieces.push([stretch.from, Math.min(stretch.to, from), stretch.value]);
-      pieces.push([Math.max(stretch.from, to), stretch.to, stretch.value]);
+      pieces.push([stretch.from, Math.min(stretch.to, from), stretch.held]);
+      pieces.push([Math.max(stretch.from, to), stretch.to, stretch.held]);
     }
     this.view.replace(
       touched.start,
@@ -333,11 +394,8 @@ export class Marks {
 
   render(order: Order): [number, number, string, Value][] {
     const out: [number, number, string, Value][] = [];
-    for (const leaf of this.view.all()) {
-      const held = Marks.#held(leaf);
-      const stretch = Marks.#ranked(order, held);
-      out.push([stretch.from, stretch.to, held.key, held.value]);
-    }
+    for (const [from, to, key, held] of this.#all(order))
+      if (held.value !== undefined) out.push([from, to, key, held.value]);
     return out.sort((a, b) => a[0] - b[0] || compare(a[2], b[2]));
   }
 }
