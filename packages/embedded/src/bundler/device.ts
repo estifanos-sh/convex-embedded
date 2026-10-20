@@ -1,7 +1,7 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { build, type Plugin } from "esbuild";
+import { build, type BuildOptions, type Plugin } from "esbuild";
 import { parseSync } from "oxc-parser";
 
 import { EmbeddedDefinitionError } from "../lib/error";
@@ -13,6 +13,12 @@ export const DEVICE_ENTRY = "entry.js";
  * compiler places in its own section and compiles without its source (`crates/script`).
  */
 const SHIM = "shim/root";
+/**
+ * The shim's chunks, each in `chunks/` beside its root (`dist/device/chunks/<name>.mjs`) and
+ * bundled apart from it: the engine evaluates one when the shim first reaches it
+ * (`crates/script/src/native/shim.rs`).
+ */
+const CHUNKS = ["streams", "inspect"];
 const APP = "app";
 
 /**
@@ -116,8 +122,7 @@ export class Device {
         );
       }
     }
-    const shim = await build({
-      entryPoints: { [SHIM]: this.root },
+    const options = {
       bundle: true,
       platform: "browser",
       format: "esm",
@@ -127,8 +132,23 @@ export class Device {
       minifySyntax: true,
       minifyWhitespace: true,
       logLevel: "warning",
+    } satisfies BuildOptions;
+    const shim = await build({ ...options, entryPoints: { [SHIM]: this.root } });
+    // Convex's runtime evaluates these packages as it starts, before its shim defines a global,
+    // and each probes a global once as it evaluates (`web-streams-polyfill` `AbortController`,
+    // `object-inspect` `WeakRef`, which the device's engine leaves to the shim): a chunk that
+    // evaluates later finds what the probe found then.
+    const chunks = await build({
+      ...options,
+      define: { AbortController: "undefined", WeakRef: "undefined" },
+      entryPoints: Object.fromEntries(
+        CHUNKS.map((name) => [
+          `shim/${name}`,
+          path.join(path.dirname(this.root), "chunks", `${name}${path.extname(this.root)}`),
+        ]),
+      ),
     });
-    for (const file of [...app.outputFiles, ...shim.outputFiles]) {
+    for (const file of [...app.outputFiles, ...shim.outputFiles, ...chunks.outputFiles]) {
       await mkdir(path.dirname(file.path), { recursive: true });
       await writeFile(file.path, file.contents);
       files.push(path.relative(out, file.path));

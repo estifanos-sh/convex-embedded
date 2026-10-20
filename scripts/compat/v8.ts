@@ -179,9 +179,13 @@ const nodeText = (): Record<string, unknown> => {
  * The engine's globals in Node: the replaying port, and the natives the engine computes for the
  * shim, given as the engine gives them (`crates/script/src/engine.rs`, `src/native/`): `Date`
  * and `Math.random` replaced as the engine replaces them (frozen at the run's wall clock; the
- * run's xorshift128+ over its seed), `performance.now()` the run's monotonic clock.
+ * run's xorshift128+ over its seed), `performance.now()` the run's monotonic clock, and the shim's
+ * chunks (`chunks`, each module under `shim/` but the root) evaluated before the shim.
  */
-const installEngine = (port: Replay): { begin(): void } => {
+const installEngine = (
+  port: Replay,
+  chunks: Record<string, Record<string, unknown>>,
+): { begin(): void } => {
   const wall = 1_792_238_400_000;
   // The bench gate opens the engine at a monotonic 0 and runs every step at 1234.5 (`crates/bench/src/gate.rs`).
   let mono = 0;
@@ -260,6 +264,19 @@ const installEngine = (port: Replay): { begin(): void } => {
       url: absent("url"),
       crypto: absent("crypto"),
       intl: absent("intl"),
+      shim: {
+        chunk: (name: string) => chunks[name],
+        held: (name: string) => chunks[name],
+        lazy: (object: object, chunk: string, names: string[]) => {
+          for (const name of names) {
+            Object.defineProperty(object, name, {
+              value: chunks[chunk]?.[name],
+              writable: true,
+              configurable: true,
+            });
+          }
+        },
+      },
     },
   });
   return {
@@ -272,10 +289,17 @@ const installEngine = (port: Replay): { begin(): void } => {
 
 const write = process.stdout.write.bind(process.stdout);
 const [js, file] = process.argv.slice(2);
-const { readFileSync } = await import("node:fs");
+const { readFileSync, readdirSync } = await import("node:fs");
 const runs: unknown = JSON.parse(readFileSync(String(file), "utf8"));
 const port = new Replay();
-const engine = installEngine(port);
+const chunks: Record<string, Record<string, unknown>> = {};
+for (const module of readdirSync(join(String(js), "shim"))) {
+  if (module === "root.js") continue;
+  chunks[module.replace(/\.js$/, "")] = {
+    ...(await import(pathToFileURL(join(String(js), "shim", module)).href)),
+  };
+}
+const engine = installEngine(port, chunks);
 await import(pathToFileURL(join(String(js), "entry.js")).href);
 const script = record(Reflect.get(globalThis, "__script"));
 const run = script?.run;

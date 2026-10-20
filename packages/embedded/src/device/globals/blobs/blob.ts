@@ -1,4 +1,6 @@
-import { ReadableStream } from "web-streams-polyfill";
+import type { ReadableStream } from "web-streams-polyfill";
+
+import { streams } from "../../chunks";
 
 import { stringOf } from "./string";
 import { named } from "../events/name";
@@ -48,7 +50,7 @@ class BlobStreamReference {
     this._stream = original;
     const reader = cut.getReader();
     let read = 0;
-    const sliced = new ReadableStream<Uint8Array>({
+    const sliced = new (streams().ReadableStream)<Uint8Array>({
       type: "bytes",
       async pull(controller) {
         for (;;) {
@@ -88,7 +90,7 @@ async function* chunks(parts: Part[]): AsyncGenerator<Uint8Array> {
 }
 
 const readable = (iterator: AsyncIterator<Uint8Array>): ReadableStream<Uint8Array> =>
-  new ReadableStream<Uint8Array>({
+  new (streams().ReadableStream)<Uint8Array>({
     type: "bytes",
     async pull(controller) {
       for (;;) {

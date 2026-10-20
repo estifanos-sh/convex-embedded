@@ -4,6 +4,7 @@
  * them from the global object before any application module runs, so only the shim reaches them.
  */
 
+import type { NativeShim } from "./chunks";
 import type { IntlNatives } from "./globals/intl/natives";
 
 /** The handler port's engine half: each operation a number, its argument a Convex value. */
@@ -287,6 +288,7 @@ export interface Natives {
   url: NativeUrl;
   crypto: NativeCrypto;
   intl: IntlNatives;
+  shim: NativeShim;
 }
 
 /** `__script`: how the engine enters the pack. */

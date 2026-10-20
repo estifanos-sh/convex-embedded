@@ -115,6 +115,7 @@ mod crypto;
 mod intl;
 mod random;
 mod run;
+mod shim;
 mod text;
 mod url;
 
@@ -152,6 +153,10 @@ const MODULES: &[Module] = &[
         name: c"intl",
         entries: intl::ENTRIES,
     },
+    Module {
+        name: c"shim",
+        entries: shim::ENTRIES,
+    },
 ];
 
 /// What the natives keep for the engine's life, one field a module.
@@ -159,15 +164,18 @@ pub(crate) struct Natives {
     pub(crate) text: text::State,
     pub(crate) intl: Icu,
     pub(crate) temporal: intl::TemporalState,
+    pub(crate) shim: shim::State,
 }
 
 impl Natives {
-    /// The natives' state, `Intl`'s reading ICU's data from `entries`.
-    pub(crate) fn open(entries: Box<dyn ::pack::Pack>) -> Self {
+    /// The natives' state, `Intl`'s reading ICU's data from `entries` and the shim's chunks
+    /// read from `chunks`.
+    pub(crate) fn open(entries: Box<dyn ::pack::Pack>, chunks: Box<dyn ::pack::Pack>) -> Self {
         Self {
             text: text::State::default(),
             intl: Icu::open(entries),
             temporal: intl::TemporalState::default(),
+            shim: shim::State::open(chunks),
         }
     }
 }

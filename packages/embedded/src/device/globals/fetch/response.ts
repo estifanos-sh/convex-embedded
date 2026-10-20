@@ -1,5 +1,6 @@
-import inspect from "object-inspect";
-import { ReadableStream } from "web-streams-polyfill";
+import type { ReadableStream } from "web-streams-polyfill";
+
+import { inspect } from "../../chunks";
 
 import type { Blob } from "../blobs/blob";
 import type { FormData } from "../blobs/form";

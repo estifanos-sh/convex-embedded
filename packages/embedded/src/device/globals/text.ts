@@ -1,5 +1,6 @@
-import inspect from "object-inspect";
-import { type ReadableStream, TransformStream, type WritableStream } from "web-streams-polyfill";
+import type { ReadableStream, TransformStream, WritableStream } from "web-streams-polyfill";
+
+import { inspect, streams } from "../chunks";
 
 import type { NativeText } from "../engine";
 import type { Globals } from "./globals";
@@ -122,7 +123,7 @@ export class Encoding {
 
       constructor(label: unknown = "utf-8", options: TextDecoderOptions = {}) {
         this.#decoder = new TextDecoder(String(label), options);
-        this.#transform = new TransformStream<unknown, string>({
+        this.#transform = new (streams().TransformStream)<unknown, string>({
           transform: (chunk, controller) => {
             try {
               const decoded = this.#decoder.decode(chunk, { stream: true });
@@ -191,7 +192,7 @@ export class Encoding {
       #transform: TransformStream<string, Uint8Array>;
 
       constructor() {
-        this.#transform = new TransformStream<string, Uint8Array>({
+        this.#transform = new (streams().TransformStream)<string, Uint8Array>({
           transform: (chunk, controller) => {
             try {
               if (chunk === "") return Promise.resolve();

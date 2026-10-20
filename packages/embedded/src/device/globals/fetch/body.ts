@@ -1,4 +1,6 @@
-import { ReadableStream } from "web-streams-polyfill";
+import type { ReadableStream } from "web-streams-polyfill";
+
+import { readable, streams } from "../../chunks";
 
 import { Blob, type BlobPart, decodeBlobPart } from "../blobs/blob";
 import { FormData } from "../blobs/form";
@@ -37,7 +39,7 @@ export const used = (method: string, owner: string): TypeError =>
 /** `bytes` as the byte stream Convex's `extractStream` makes of a body the deployment holds. */
 export const extract = (bytes: Uint8Array): ReadableStream<Uint8Array> => {
   let pending = bytes.byteLength > 0;
-  return new ReadableStream<Uint8Array>({
+  return new (streams().ReadableStream)<Uint8Array>({
     type: "bytes",
     async pull(controller) {
       if (pending) {
@@ -60,9 +62,9 @@ const decodeSearchParams = (input: unknown): object | undefined => {
 
 /** `input` as Convex's `convertBodyInit` (`udf-runtime/src/22_body.ts`) converts a body. */
 export const decodeBody = (input: unknown): BodyInit =>
-  input instanceof FormData || input instanceof ReadableStream
+  input instanceof FormData
     ? input
-    : (decodeSearchParams(input) ?? decodeBlobPart(input));
+    : (readable(input) ?? decodeSearchParams(input) ?? decodeBlobPart(input));
 
 /** A body's stream, content type and length, as Convex's `extractBody` makes them. */
 export interface Extracted {
@@ -72,8 +74,8 @@ export interface Extracted {
 }
 
 export const extractBody = (body: BodyInit, forms: Forms): Extracted => {
-  if (body instanceof ReadableStream)
-    return { stream: body, contentType: null, contentLength: null };
+  const stream = readable(body);
+  if (stream !== undefined) return { stream, contentType: null, contentLength: null };
   let blob: Blob;
   let contentType: string | null = null;
   if (body instanceof FormData) {

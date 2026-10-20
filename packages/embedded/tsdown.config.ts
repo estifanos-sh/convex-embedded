@@ -166,14 +166,21 @@ const bunAddon = defineConfig({
  * evaluates before its importer's first module, which for the shim is `src/device/installed.ts`.
  */
 const device = defineConfig({
-  // The polyfill's ES2018 build: its default entry is an ES5 UMD that QuickJS-ng runs slower and
-  // compiles larger, and every class it defines behaves alike in both.
-  alias: { "web-streams-polyfill": "web-streams-polyfill/dist/polyfill.es2018.mjs" },
-  clean: ["dist/device/*.mjs"],
+  clean: ["dist/device/**/*.mjs"],
   dts: false,
   entry: { "device/root": "src/device/root.ts" },
   format: "esm",
 });
+
+/** The shim's chunks (`src/device/chunks.ts`), each its own module the engine evaluates on first use. */
+const chunks = ["streams", "inspect"].map((name) =>
+  defineConfig({
+    clean: false,
+    dts: false,
+    entry: { [`device/chunks/${name}`]: `src/device/chunks/${name}.ts` },
+    format: "esm",
+  }),
+);
 
 const rev = defineConfig({
   clean: false,
@@ -204,4 +211,4 @@ const config = defineConfig({
   target: "node20.19",
 });
 
-export default defineConfig([main, types, bunAddon, config, metro, device, rev]);
+export default defineConfig([main, types, bunAddon, config, metro, device, ...chunks, rev]);

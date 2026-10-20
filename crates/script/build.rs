@@ -1,8 +1,8 @@
 //! Compiles the QuickJS-ng amalgamation (the v0.17.0 release with `quickjs/convex-embedded.patch`
 //! applied, fetched by `scripts/build.ts sources`: V8's error texts and callee names, UTC, code generation
 //! refused, dynamic import refused, the interrupt counter, continuation data, the await path,
-//! resolving functions' shape, the shape handles `walk.rs` builds and encodes objects through, and
-//! each size class keeping its last emptied arena) with `JSValue` the 16-byte struct on every
+//! resolving functions' shape, the shape handles `walk.rs` builds and encodes objects through,
+//! each size class keeping its last emptied arena, and an embedder's lazy property) with `JSValue` the 16-byte struct on every
 //! target (`sys.rs` declares that one layout) at the profile's own optimization level. Without the
 //! `compile` feature it is built without its parser: a shipped engine only reads the bytecode the
 //! pack compiler wrote.

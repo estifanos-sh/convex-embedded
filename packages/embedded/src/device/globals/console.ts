@@ -1,4 +1,4 @@
-import inspect from "object-inspect";
+import { inspect } from "../chunks";
 
 import type { NativeClock } from "../engine";
 import { Op } from "../context/port";

@@ -1,4 +1,4 @@
-import inspect from "object-inspect";
+import { inspect } from "../../chunks";
 
 import { opString } from "../text/serde";
 import { named } from "../events/name";

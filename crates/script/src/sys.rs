@@ -182,6 +182,18 @@ pub(crate) type JSClassID = u32;
 pub(crate) type JSClassFinalizer = unsafe extern "C" fn(*mut JSRuntime, JSValue);
 
 /// `JSClassDef`: a class's name and finalizer; the engine's classes set no other hook.
+/// What a lazy property's first read calls (`JS_DefineLazyProperty`, the patch's): `init`, handed
+/// the object, the property and this `JSLazy`, answers the property's value.
+#[repr(C)]
+pub(crate) struct JSLazy {
+    pub(crate) init: unsafe extern "C" fn(
+        ctx: *mut JSContext,
+        obj: JSValue,
+        prop: JSAtom,
+        lazy: *mut JSLazy,
+    ) -> JSValue,
+}
+
 #[repr(C)]
 pub(crate) struct JSClassDef {
     pub(crate) class_name: *const c_char,
@@ -402,6 +414,14 @@ unsafe extern "C" {
     ) -> JSValue;
     pub(crate) fn JS_EvalFunction(ctx: *mut JSContext, v: JSValue) -> JSValue;
     pub(crate) fn JS_ResolveModule(ctx: *mut JSContext, v: JSValue) -> c_int;
+    pub(crate) fn JS_GetModuleNamespace(ctx: *mut JSContext, m: *mut JSModuleDef) -> JSValue;
+    pub(crate) fn JS_DefineLazyProperty(
+        ctx: *mut JSContext,
+        obj: JSValue,
+        prop: JSAtom,
+        lazy: *mut JSLazy,
+        flags: c_int,
+    ) -> c_int;
     #[cfg(feature = "compile")]
     pub(crate) fn JS_Eval(
         ctx: *mut JSContext,

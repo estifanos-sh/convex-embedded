@@ -218,6 +218,7 @@ impl Engine {
             return Err(ScriptError::pack("a pack whose ICU data is not Convex's"));
         }
         let entries: Box<dyn ::pack::Pack> = Box::new(pack.fork());
+        let chunks: Box<dyn ::pack::Pack> = Box::new(pack.fork());
         let mut pack: Box<dyn ::pack::Pack> = Box::new(pack);
         let entry = modules::entry(&mut *pack)?;
         let runtime = NonNull::new(runtime()).ok_or_else(|| ScriptError::engine("no runtime"))?;
@@ -251,7 +252,7 @@ impl Engine {
             pending: Vec::new(),
             deferred: Vec::new(),
             rejected: Vec::new(),
-            natives: Natives::open(entries),
+            natives: Natives::open(entries, chunks),
         })));
         // SAFETY: `runtime` is live; a context that fails to create is freed with it below.
         let context = unsafe { context(runtime.as_ptr()) };
@@ -1076,6 +1077,7 @@ impl Drop for Engine {
                 sys::JS_FreeValue(ctx, promise);
                 sys::JS_FreeValue(ctx, reason);
             }
+            state.natives.shim.close(ctx);
             sys::JS_FreeContext(ctx);
             sys::JS_FreeRuntime(self.rt());
             drop(Box::from_raw(self.state.as_ptr()));
