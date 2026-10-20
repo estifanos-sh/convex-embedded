@@ -1,8 +1,8 @@
 //! The device's field store run inside the store's transactions (`crate::fields`): each operation
 //! is one store transaction under the operation lock, its writes gathered while the engine reads
-//! and staged once it succeeds. A field is resident from its first use until an operation on it
-//! fails or a page it answers does not hold, which drops it, so the next use reads it again from
-//! what the store committed.
+//! and staged once it succeeds. A field is decoded for the operation that reads it and leaves when
+//! the operation ends, so the next use reads it again from what the store committed; only a field
+//! a snapshot is being installed into stays between its answer pages.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -14,7 +14,6 @@ use sequence::{Answer, Edits, Entry, Kind, Own, Record, Write, Writer};
 use value::{Limits, Value};
 
 use super::Txn;
-use crate::driver::Driver;
 use crate::error::StorageError;
 use crate::fields::{
     Authored, Disclosed, Fed, Field, Held, Meta, Pinned, Prefix, Renames, Replica, Status, Unsent,
@@ -28,87 +27,39 @@ use crate::types::AuthoritativeApplyResult;
 /// A resident field's key: its identity, table, row and field.
 pub(crate) type Resident = (Arc<str>, String, String, String);
 
-/// The fields resident in one store instance: a cache over the fields its pages hold, each
-/// charged to the block cache's budget (`Driver::charge`) under a key of its own, never reused, so
-/// a field that left and is read again is a new charge. A field the budget evicts leaves at the
-/// end of the operation that pushed it out, unless an operation holds it; one with a snapshot
-/// installing is pinned, and never leaves. A field with records pending leaves like any other and
-/// folds them again when it is read.
+/// The fields resident in one store instance between operations: only those a snapshot is being
+/// installed into, whose staged pages stand on the stage the field holds (docs/laws/read-cost.md).
+/// Every other field, its pending records included, leaves when its operation ends, so what is
+/// resident is what in-flight work reads, never the backlog. A field leaves early when an
+/// operation on it failed, and all of them when the store closes or its partition moves.
 #[derive(Default)]
 pub(crate) struct Residents {
-    held: FxHashMap<Resident, (usize, Held)>,
-    keys: FxHashMap<usize, Resident>,
-    next: usize,
+    held: FxHashMap<Resident, Held>,
 }
 
 impl Residents {
-    pub(crate) fn get(&mut self, key: &Resident) -> Option<&mut Held> {
-        self.held.get_mut(key).map(|(_, field)| field)
+    pub(crate) fn holds(&self, key: &Resident) -> bool {
+        self.held.contains_key(key)
     }
 
-    /// What the field at `key` is charged: what it holds and what its entry in the maps holds.
-    fn charged(&mut self, key: &Resident) -> Option<usize> {
-        let entry = self.entry(key);
-        self.held
-            .get_mut(key)
-            .map(|(_, field)| field.weight() + entry)
-    }
-
-    /// What the maps hold for the field at `key` beside the field: its entry in each, in tables
-    /// that are full to between a half and seven eighths, and the strings its key owns, once in
-    /// each.
-    fn entry(&self, key: &Resident) -> usize {
-        let buckets = size_of::<(Resident, (usize, Held))>() + size_of::<(usize, Resident)>() + 2;
-        let strings = key.1.capacity() + key.2.capacity() + key.3.capacity();
-        buckets * self.held.capacity() * 8 / (7 * self.held.len().max(1)) + 2 * strings
-    }
-
-    /// Takes the field at `key` out for an operation, its charge kept.
-    fn take(&mut self, key: &Resident) -> Option<(usize, Held)> {
+    /// Takes the field at `key` out for an operation.
+    fn take(&mut self, key: &Resident) -> Option<Held> {
         self.held.remove(key)
     }
 
-    /// Puts a field an operation used back, charged at its weight as just used.
-    fn put(&mut self, driver: &Driver, key: Resident, charge: Option<usize>, mut field: Held) {
-        let charge = charge.unwrap_or_else(|| {
-            self.next += 1;
-            self.next
-        });
-        let weight = field.weight() + self.entry(&key);
-        driver.charge(charge, weight, field.installing());
-        self.keys.insert(charge, key.clone());
-        self.held.insert(key, (charge, field));
+    /// Puts a field an operation used back.
+    fn put(&mut self, key: Resident, field: Held) {
+        self.held.insert(key, field);
     }
 
-    /// Drops the resident fields the budget evicted. One an operation holds out is not among
-    /// them, and its charge comes back when it is put back.
-    fn evict(&mut self, driver: &Driver) {
-        for charge in driver.evicted() {
-            let Some(key) = self.keys.get(&charge) else {
-                continue;
-            };
-            if self.held.get(key).is_some_and(|(held, _)| *held == charge) {
-                self.held.remove(key);
-                self.keys.remove(&charge);
-            }
-        }
-    }
-
-    /// Drops the field at `key`, its charge with it.
-    fn remove(&mut self, driver: &Driver, key: &Resident) {
-        if let Some((charge, _)) = self.held.remove(key) {
-            self.keys.remove(&charge);
-            driver.release(charge);
-        }
+    /// Drops the field at `key`.
+    fn remove(&mut self, key: &Resident) {
+        self.held.remove(key);
     }
 
     /// Drops every field.
-    pub(crate) fn clear(&mut self, driver: &Driver) {
-        for (charge, _) in self.held.values() {
-            driver.release(*charge);
-        }
+    pub(crate) fn clear(&mut self) {
         self.held.clear();
-        self.keys.clear();
     }
 }
 
@@ -178,14 +129,14 @@ fn advance(at: u64, by: u64) -> Result<u64, StorageError> {
         .ok_or_else(exhausted)
 }
 
-/// What one operation touched: the fields it took from the residents, each with its charge
-/// when it was resident, put back once its transaction commits.
+/// What one operation touched: the fields it took from the residents or read, those still
+/// installing put back once its transaction commits.
 #[derive(Default)]
-struct Touched(FxHashMap<Resident, (Option<usize>, Held)>);
+struct Touched(FxHashMap<Resident, Held>);
 
 impl Touched {
     fn held(&mut self, key: &Resident) -> Option<&mut Held> {
-        self.0.get_mut(key).map(|(_, field)| field)
+        self.0.get_mut(key)
     }
 }
 
@@ -225,37 +176,35 @@ impl Txn<'_> {
         let key = Self::resident(identity, place);
         if touched.held(&key).is_none() {
             let held = self.store().fields.lock().take(&key);
-            let (charge, field) = if let Some((charge, field)) = held {
-                (Some(charge), field)
+            let field = if let Some(field) = held {
+                field
             } else {
                 let Some(bytes) = keys.read(&prefix.meta)? else {
                     return Ok(None);
                 };
                 let meta = stored(&bytes)?;
                 let writer = keys.field_replica_read(identity)?.writer;
-                (None, Held::open(keys, prefix, meta, writer)?)
+                Held::open(keys, prefix, meta, writer)?
             };
-            touched.0.insert(key.clone(), (charge, field));
+            touched.0.insert(key.clone(), field);
         }
         Ok(touched.held(&key))
     }
 
     /// Runs `work` as one store transaction over the fields' keyspaces, then puts the fields it
-    /// touched back among the residents once the transaction commits.
+    /// touched that are still installing back among the residents once the transaction commits.
     fn fields_run<T>(
         &self,
         work: &mut dyn FnMut(&Self, &mut Keys<'_>, &mut Touched) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
         let mut touched = Touched::default();
         let out = self.atomic(|| self.driver.keys(&mut |keys| work(self, keys, &mut touched)))?;
-        let driver = &self.store().driver;
         let mut residents = self.store().fields.lock();
-        // What the operation's reads pushed out leaves first; a field it held is charged again.
-        residents.evict(driver);
-        for (key, (charge, field)) in touched.0 {
-            residents.put(driver, key, charge, field);
+        for (key, field) in touched.0 {
+            if field.installing() {
+                residents.put(key, field);
+            }
         }
-        residents.evict(driver);
         Ok(out)
     }
 
@@ -276,6 +225,7 @@ impl Txn<'_> {
     /// operation's `index` compares against.
     fn searched(
         &self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
         held: &mut Held,
         table: &str,
         field: &str,
@@ -290,20 +240,27 @@ impl Txn<'_> {
             .search
             .iter()
             .any(|index| index.merged && index.field == field);
-        Ok((searched, if searched { held.text()? } else { None }))
+        Ok((
+            searched,
+            if searched {
+                held.text((keys, prefix))?
+            } else {
+                None
+            },
+        ))
     }
 
     /// Indexes, in the transaction that moved it, what the field at `place` did to its rendered
     /// text, for the search indexes over it (docs/laws/search.md).
     fn index(
         &self,
-        keys: &mut Keys<'_>,
+        (keys, prefix): (&mut Keys<'_>, &Prefix),
         identity: &str,
         place: (&str, &str, &str),
         held: &mut Held,
         searched: &(bool, Option<Rope>),
     ) -> Result<(), StorageError> {
-        let Some(moved) = held.moved(searched.0, searched.1.as_ref())? else {
+        let Some(moved) = held.moved((&*keys, prefix), searched.0, searched.1.as_ref())? else {
             return Ok(());
         };
         let runtime = self.store().runtime(place.0)?;
@@ -433,9 +390,9 @@ impl Txn<'_> {
             let prefix = Self::prefix(keys, &identity, place)?;
             let mut staged = Writes::default();
             let key = Self::resident(&identity, place);
-            // A field held but not resident takes the disclosure in its meta alone: nothing
-            // else of it moves, so it is not read.
-            if txn.store().fields.lock().get(&key).is_none() {
+            // A field not installing takes the disclosure in its meta alone: nothing else of it
+            // moves, so it is not read.
+            if !txn.store().fields.lock().holds(&key) {
                 if let Some(bytes) = keys.read(&prefix.meta)? {
                     let mut meta = stored(&bytes)?;
                     meta.disclose(seq, cap);
@@ -453,10 +410,9 @@ impl Txn<'_> {
             {
                 let meta = Meta::new(field.kind.clone(), field.name.to_vec());
                 let writer = keys.field_replica_read(&identity)?.writer;
-                touched.0.insert(
-                    key.clone(),
-                    (None, Held::open(keys, &prefix, meta, writer)?),
-                );
+                touched
+                    .0
+                    .insert(key.clone(), Held::open(keys, &prefix, meta, writer)?);
             }
             let held = touched
                 .held(&key)
@@ -468,16 +424,6 @@ impl Txn<'_> {
             staged.apply(keys);
             Ok(at)
         })
-    }
-
-    pub(crate) fn fields_charged(&self, field: &Field<'_>) -> Option<usize> {
-        let key = Self::resident(&self.identity(), Self::place(field));
-        self.store().fields.lock().charged(&key)
-    }
-
-    pub(crate) fn fields_resident(&self, field: &Field<'_>) -> bool {
-        let key = Self::resident(&self.identity(), Self::place(field));
-        self.store().fields.lock().get(&key).is_some()
     }
 
     /// A collaborative field's canonical value at exactly `seq`, as the deployment renders it there:
@@ -511,7 +457,7 @@ impl Txn<'_> {
                 .take(keys, touched, &identity, place, &prefix)?
                 .filter(|held| held.meta().ready)
                 .ok_or_else(|| pending(field))?;
-            held.overlay()
+            held.overlay((keys, &prefix))
         })
     }
 
@@ -580,12 +526,12 @@ impl Txn<'_> {
     ) -> Result<Option<(Vec<u8>, u64, u64)>, StorageError> {
         let prefix = Self::prefix(keys, identity, place)?;
         let key = Self::resident(identity, place);
-        if touched.held(&key).is_none() && self.store().fields.lock().get(&key).is_none() {
+        if touched.held(&key).is_none() && !self.store().fields.lock().holds(&key) {
             let Some(bytes) = keys.read(&prefix.meta)? else {
                 return Ok(None);
             };
             let meta = stored(&bytes)?;
-            let pin = Held::pin_stored(keys, &prefix, meta.seq)?;
+            let pin = Held::pin_stored(&meta);
             return Ok(Some((meta.name, meta.seq, pin)));
         }
         Ok(self
@@ -618,7 +564,7 @@ impl Txn<'_> {
                 let prefix = Self::prefix(keys, &identity, place)?;
                 if txn
                     .take(keys, touched, &identity, place, &prefix)?
-                    .is_some_and(|held| held.records().count() > 0)
+                    .is_some_and(|held| held.pending() > 0)
                 {
                     return Ok(true);
                 }
@@ -632,9 +578,8 @@ impl Txn<'_> {
         let place = Self::place(field);
         self.fields_run(&mut |txn, keys, touched| {
             let prefix = Self::prefix(keys, &identity, place)?;
-            Ok(txn
-                .take(keys, touched, &identity, place, &prefix)?
-                .map_or_else(Vec::new, |held| held.records().counters()))
+            txn.take(keys, touched, &identity, place, &prefix)?
+                .map_or_else(|| Ok(Vec::new()), |held| held.counters((keys, &prefix)))
         })
     }
 
@@ -683,10 +628,11 @@ impl Txn<'_> {
                     .take(keys, touched, &identity, place, &prefix)?
                     .filter(|held| held.meta().ready)
                     .ok_or_else(|| pending(field))?;
-                let searched = txn.searched(held, place.0, place.2)?;
+                let searched = txn.searched((keys, &prefix), held, place.0, place.2)?;
                 let text = matches!(held, Held::Text(_));
-                let edited = held.edit(&prefix, &mut staged, counter, value, writer, clock)?;
-                txn.index(keys, &identity, place, held, &searched)?;
+                let edited =
+                    held.edit((keys, &prefix, &mut staged), counter, value, writer, clock)?;
+                txn.index((keys, &prefix), &identity, place, held, &searched)?;
                 let Some(edits) = edited else {
                     continue;
                 };
@@ -706,7 +652,7 @@ impl Txn<'_> {
                     sig: None,
                 };
                 clock = advance(clock, write.minted())?;
-                floors.push(held.floor(counter).unwrap_or(write.base));
+                floors.push(held.floor((keys, &prefix), counter)?.unwrap_or(write.base));
                 record.fields.push(write);
                 places.push(owned);
                 held.finish(&prefix, &mut staged);
@@ -786,7 +732,7 @@ impl Txn<'_> {
     /// Forgets every resident field: a transaction that settled a record inside a larger one
     /// rolled back, so what it put back among the residents may be ahead of the store.
     pub(crate) fn fields_forget(&self) {
-        self.store().fields.lock().clear(&self.store().driver);
+        self.store().fields.lock().clear();
     }
 
     /// Whether a record of the replica its push answered awaits its entries through the feed.
@@ -902,7 +848,7 @@ impl Txn<'_> {
             let Some(held) = txn.take(keys, touched, &identity, place, &prefix)? else {
                 return Ok(true);
             };
-            if held.records().count() > 0 {
+            if held.pending() > 0 {
                 return Ok(false);
             }
             touched.0.clear();
@@ -944,14 +890,14 @@ impl Txn<'_> {
                     return Ok((Fed::Wait(counter), Vec::new()));
                 }
                 let mut late = Self::late((keys, &prefix), &identity, author, held, &entries)?;
-                let searched = txn.searched(held, place.0, place.2)?;
+                let searched = txn.searched((keys, &prefix), held, place.0, place.2)?;
                 let mut fed = held.answer(keys, &prefix, &mut staged, author, &entries, &heads)?;
                 let Fed::Applied { own, moved, .. } = &mut fed else {
                     touched.0.clear();
                     dropped = true;
                     return Ok((fed, Vec::new()));
                 };
-                txn.index(keys, &identity, place, held, &searched)?;
+                txn.index((keys, &prefix), &identity, place, held, &searched)?;
                 let meta = held.meta_mut();
                 // A field becoming ready to read is a change every read of it waits for.
                 *moved |= !meta.ready && meta.seq >= meta.due;
@@ -980,7 +926,7 @@ impl Txn<'_> {
             self.store()
                 .fields
                 .lock()
-                .remove(&self.store().driver, &Self::resident(&identity, place));
+                .remove(&Self::resident(&identity, place));
         }
         Ok(fed)
     }
@@ -1204,10 +1150,17 @@ impl Txn<'_> {
                         if let Some(held) =
                             txn.take(keys, touched, &identity, Self::borrowed(place), &prefix)?
                         {
-                            let searched = txn.searched(held, &place.0, &place.2)?;
-                            held.refuse(&prefix, &mut staged, writer, counter);
+                            let searched =
+                                txn.searched((keys, &prefix), held, &place.0, &place.2)?;
+                            held.refuse((keys, &prefix, &mut staged), writer, counter)?;
                             held.finish(&prefix, &mut staged);
-                            txn.index(keys, &identity, Self::borrowed(place), held, &searched)?;
+                            txn.index(
+                                (keys, &prefix),
+                                &identity,
+                                Self::borrowed(place),
+                                held,
+                                &searched,
+                            )?;
                         }
                     }
                     staged.apply(keys);
@@ -1304,8 +1257,7 @@ impl Txn<'_> {
             let held_field = txn
                 .take(keys, touched, &identity, place, &prefix)?
                 .ok_or_else(|| pending(field))?;
-            let searched = txn.searched(held_field, place.0, place.2)?;
-            let before = held_field.records().counters();
+            let searched = txn.searched((keys, &prefix), held_field, place.0, place.2)?;
             let answered = match held_field {
                 Held::Text(text) => text.stage(
                     keys,
@@ -1339,9 +1291,11 @@ impl Txn<'_> {
             let held_field = txn
                 .take(keys, touched, &identity, place, &prefix)?
                 .ok_or_else(|| pending(field))?;
-            txn.index(keys, &identity, place, held_field, &searched)?;
-            let mut left = before;
-            left.retain(|counter| held_field.records().pending(*counter).is_none());
+            txn.index((keys, &prefix), &identity, place, held_field, &searched)?;
+            let left = match &answered {
+                Ok(Some(left)) => left.clone(),
+                _ => Vec::new(),
+            };
             let meta = held_field.meta_mut();
             meta.ready |= meta.seq >= meta.due;
             held_field.finish(&prefix, &mut staged);
@@ -1355,7 +1309,7 @@ impl Txn<'_> {
             self.store()
                 .fields
                 .lock()
-                .remove(&self.store().driver, &Self::resident(&identity, place));
+                .remove(&Self::resident(&identity, place));
         }
         Ok(staged)
     }

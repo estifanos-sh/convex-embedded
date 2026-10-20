@@ -142,13 +142,6 @@ impl Rope {
         self.tree.total().bytes
     }
 
-    /// The heap one write to the rope copies while a clone still holds it: the chunk it changes
-    /// besides the tree's path.
-    #[must_use]
-    pub fn fork(&self) -> usize {
-        self.tree.fork() + ARC + size_of::<String>() + BYTES
-    }
-
     /// The heap the rope holds beside its own size: its tree and its chunks' strings.
     #[must_use]
     pub fn heap(&self) -> usize {

@@ -285,22 +285,6 @@ impl Driver {
     }
 
     /// The engine's version, which every commit moves: two reads under one read one state.
-    /// Holds `bytes` the store derived from its pages and keeps resident under `key`, in the
-    /// block cache's budget: the one budget for every derived byte the device holds, blocks and
-    /// resident fields alike. `pinned` while it cannot leave.
-    pub(crate) fn charge(&self, key: usize, bytes: usize, pinned: bool) {
-        self.engine.charge(key, bytes, pinned);
-    }
-
-    pub(crate) fn release(&self, key: usize) {
-        self.engine.release(key);
-    }
-
-    /// The keys of the charges the budget evicted since the last call.
-    pub(crate) fn evicted(&self) -> Vec<usize> {
-        self.engine.evicted()
-    }
-
     pub(crate) fn version(&self) -> Result<u64, StorageError> {
         self.live()?;
         self.engine.version().map_err(|error| self.failed(error))

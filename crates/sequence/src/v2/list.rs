@@ -378,12 +378,6 @@ fn pending(item: &Id) -> Leaf {
 }
 
 impl List {
-    /// The entries `heap` walks: its values and its sibling lists.
-    #[must_use]
-    pub fn walk(&self) -> usize {
-        self.values.len() + self.lists.len()
-    }
-
     /// The heap the list holds beside its own size: its sibling lists with their orders, views
     /// and held entries, the tables that find them and the items in them, and a plain list's
     /// values. An item's leaf names it and holds its slot's bytes, and a plain value's too.

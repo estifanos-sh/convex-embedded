@@ -13,7 +13,7 @@ use storage::{Fed, StorageError};
 
 use crate::fixture::deployment::{Deployment, Intent};
 use crate::fixture::device::{field_at, Device};
-use crate::fixture::{catch_up, fresh, Random, Run};
+use crate::fixture::{catch_up, fresh, Run};
 use crate::HEAP;
 
 /// `bytes` in MiB, for a report.
@@ -123,7 +123,6 @@ fn text(dir: &Path, (chars, marks): (usize, usize)) -> Result<(), StorageError> 
     device.value()?;
     let open = start.elapsed();
     let peak = i64::try_from(HEAP.process().peak).unwrap_or(i64::MAX) - before;
-    let open_charge = device.store.fields().charged(&device.field).unwrap_or(0);
     let opened = held(device.store);
 
     let (_, mut deployment, device) = seeded(dir, &format!("{name}-typed"), (chars, marks))?;
@@ -158,30 +157,25 @@ fn text(dir: &Path, (chars, marks): (usize, usize)) -> Result<(), StorageError> 
     })?;
 
     let mut pending = Vec::new();
-    let mut pending_charges = Vec::new();
     for keep in [8, 64] {
         let (_, _, device) = seeded(dir, &format!("{name}-pending-{keep}"), (chars, marks))?;
         let mut device = reopened(device)?;
         for at in 0..keep {
             keystroke(&mut device, at)?;
         }
-        pending_charges.push(device.store.fields().charged(&device.field).unwrap_or(0));
         pending.push(held(device.store));
     }
 
     let entries = entries.max(1);
     println!(
         "text chars={chars} marks={marks}: resident {:.2} MiB open, {:.2} MiB after {keys} keys, \
-         {:.2} / {:.2} MiB at 8 / 64 pending, charged {:.2} / {:.2} / {:.2} MiB; open {:.1} ms, \
+         {:.2} / {:.2} MiB at 8 / 64 pending; open {:.1} ms, \
          peak {:.2} MiB; open after the keys {:.1} ms, peak {:.2} MiB; feed {} µs, {} blocks, {} \
          bytes an entry",
         mib(opened),
         mib(typed),
         mib(pending[0]),
         mib(pending[1]),
-        mib(open_charge),
-        mib(pending_charges[0]),
-        mib(pending_charges[1]),
         open.as_secs_f64() * 1e3,
         mib(peak),
         again.as_secs_f64() * 1e3,
@@ -298,8 +292,7 @@ fn many(dir: &Path, count: usize, chars: usize) -> Result<(Device, Vec<Deploymen
 }
 
 /// `count` rows each holding one text with one record pending, none pushed: what the store holds
-/// resident and its peak while they are written, how many fields are still resident, and what
-/// reading a field the budget let go costs.
+/// resident and its peak while they are written, and what reading the first field again costs.
 pub(crate) fn unsynced(dir: &Path, count: usize) -> Result<(), StorageError> {
     let path = fresh(dir, &format!("memory-unsynced-{count}"));
     let mut device = Device::open(&path)?;
@@ -321,82 +314,32 @@ pub(crate) fn unsynced(dir: &Path, count: usize) -> Result<(), StorageError> {
         }
     }
     let peak = i64::try_from(HEAP.process().peak).unwrap_or(i64::MAX) - before;
-    let resident = fields
-        .iter()
-        .filter(|field| device.store.fields().resident(field))
-        .count();
     device.field = fields[0];
-    let left = !device.store.fields().resident(&device.field);
-    let charge = fields
-        .iter()
-        .find_map(|field| device.store.fields().charged(field))
-        .unwrap_or(0);
     let (usage, read) = HEAP.measure(|| device.value());
     read?;
     let held = held(device.store);
     println!(
-        "unsynced fields={count}: resident {:.2} MiB, peak {:.2} MiB, {resident} fields resident, \
-         each charged {charge} bytes; the first field {} the budget: its read {} blocks, {} bytes \
-         allocated",
+        "unsynced fields={count}: resident {:.2} MiB, peak {:.2} MiB; the first field's read {} \
+         blocks, {} bytes allocated",
         mib(held),
         mib(peak),
-        if left { "left" } else { "stayed in" },
         usage.blocks,
         usage.allocated,
     );
     Ok(())
 }
 
-/// The one budget over resident fields: `count` texts read in turn stay within it; a read-heavy
-/// mix's reopens (reads of a field the budget let go); and a field typed into while other fields
-/// are read, which never leaves while it is typed in.
-fn budget(dir: &Path, count: usize, chars: usize) -> Result<(), StorageError> {
-    let (mut device, mut deployments) = many(dir, count, chars)?;
+/// What `count` texts read in turn leave resident: none, a field leaving when its read ends.
+fn residency(dir: &Path, count: usize, chars: usize) -> Result<(), StorageError> {
+    let (mut device, _) = many(dir, count, chars)?;
     let before = live();
     for row in 0..count {
         device.field = field_at(row);
         device.value()?;
     }
-    let read = live() - before;
-    let mut random = Random(41);
-    let (mut reads, mut reopens) = (0u64, 0u64);
-    for _ in 0..10_000 {
-        // Nine reads in ten go to a twentieth of the fields.
-        let row = if random.below(10) < 9 {
-            random.below(count / 20)
-        } else {
-            random.below(count)
-        };
-        device.field = field_at(row);
-        reads += 1;
-        reopens += u64::from(!device.store.fields().resident(&device.field));
-        device.value()?;
-    }
-    let typed = count / 2;
-    let mut run = Run::default();
-    let mut left = 0;
-    for at in 0..200 {
-        device.field = field_at(typed);
-        if at > 0 && !device.store.fields().resident(&device.field) {
-            left += 1;
-        }
-        keystroke(&mut device, at)?;
-        device.push(&mut deployments[typed], usize::MAX)?;
-        catch_up(&mut device, &mut deployments[typed], &mut run, 64)?;
-        for _ in 0..5 {
-            device.field = field_at(random.below(count));
-            device.value()?;
-        }
-    }
-    let resident = held(device.store);
     println!(
-        "budget fields={count} chars={chars}: every field read leaves {:.2} MiB resident; a \
-         read-heavy mix reopens {reopens} of {reads} reads ({:.1}%); a field typed into while \
-         others are read left {left} times in 200 keystrokes; {:.2} MiB resident at the end",
-        mib(read),
-        100.0 * f64::from(u32::try_from(reopens).unwrap_or(u32::MAX))
-            / f64::from(u32::try_from(reads).unwrap_or(u32::MAX)),
-        mib(resident),
+        "residency fields={count} chars={chars}: every field read leaves {:.2} MiB resident",
+        mib(live() - before),
     );
     Ok(())
 }
@@ -426,7 +369,7 @@ fn rows(dir: &Path) -> Result<(), StorageError> {
             store(dir, count, 10_000)?;
         }
         snapshot(dir, 1_000_000)?;
-        budget(dir, 1_000, 10_000)?;
+        residency(dir, 1_000, 10_000)?;
         kinds::memory(dir)?;
     }
     Ok(())

@@ -23,10 +23,6 @@ impl Random {
         self.0 ^= self.0 << 17;
         self.0
     }
-
-    pub(crate) fn below(&mut self, bound: usize) -> usize {
-        usize::try_from(self.next() % (bound.max(1) as u64)).unwrap_or(0)
-    }
 }
 
 /// What a feed met while a device caught up.

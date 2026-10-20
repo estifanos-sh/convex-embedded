@@ -21,7 +21,7 @@ updates the law in the same change; a law the code no longer holds is a bug in o
 | [App tables and the component](component.md) | what the component stores: heads, versions, pages, `rendered`, search copies, hosted reads                |
 | [Search](search.md)                          | `withSearchIndex` on the device as Convex runs it, and where the two can part                             |
 | [Disclosure](disclosure.md)                  | fields built on first read, capabilities, manifests, `EMBEDDED_FIELD_PENDING`                             |
-| [Read cost laws](read-cost.md)               | a read costs what it returns; the field cache                                                             |
+| [Read cost laws](read-cost.md)               | a read costs what it returns; no field cached                                                             |
 | [Errors](errors.md)                          | typed codes, refusals, redaction, `ConvexError` data                                                      |
 | [Settlement and durability](settlement.md)   | pushes, settlement, revisions and restore, `flush` and `close`, maintenance, power-cut laws               |
 | [Commit timestamps](commit-timestamps.md)    | `commitTs` and `getSnapshotTs` on the device                                                              |

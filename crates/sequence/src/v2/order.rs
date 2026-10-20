@@ -191,12 +191,6 @@ impl Order {
         self.tree.units()
     }
 
-    /// The heap one write to the order copies while a clone still holds it.
-    #[must_use]
-    pub fn fork(&self) -> usize {
-        self.tree.fork()
-    }
-
     /// The heap the order holds beside its own size: its tree, and the page each slot last
     /// stood in, named by an anchor of its own.
     #[must_use]

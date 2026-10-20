@@ -53,23 +53,36 @@ impl Held {
         }
     }
 
-    pub(crate) fn records(&self) -> &Records {
+    fn records(&self) -> &Records {
         match self {
             Self::Text(text) => &text.records,
             Self::Composite(field) => &field.records,
         }
     }
 
-    /// What the field holds resident, as the store's one budget weighs it.
-    pub(crate) fn weight(&mut self) -> usize {
+    fn records_mut(&mut self) -> &mut Records {
         match self {
-            Self::Text(text) => text.weight(),
-            Self::Composite(field) => field.weight(),
+            Self::Text(text) => &mut text.records,
+            Self::Composite(field) => &mut field.records,
         }
     }
 
-    /// Whether a snapshot of the field is being installed, which only the field resident holds;
-    /// every other field, its pending records included, is read again from the store.
+    /// How many of this replica's records are pending in the field.
+    pub(crate) fn pending(&self) -> u64 {
+        self.records().count()
+    }
+
+    /// The counters of this replica's records pending in the field, oldest first: a walk of
+    /// all of them.
+    pub(crate) fn counters(
+        &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
+    ) -> Result<Vec<u64>, StorageError> {
+        self.records_mut().counters(keys, prefix)
+    }
+
+    /// Whether a snapshot of the field is being installed: its staged pages stand on the stage
+    /// the field holds between answer pages.
     pub(crate) const fn installing(&self) -> bool {
         match self {
             Self::Text(text) => text.installing(),
@@ -86,10 +99,13 @@ impl Held {
     }
 
     /// The overlay as a handler reads it.
-    pub(crate) fn overlay(&mut self) -> Result<Value, StorageError> {
+    pub(crate) fn overlay(
+        &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
+    ) -> Result<Value, StorageError> {
         match self {
-            Self::Text(text) => text.overlay(),
-            Self::Composite(field) => field.overlay(),
+            Self::Text(text) => text.overlay((keys, prefix)),
+            Self::Composite(field) => field.overlay((keys, prefix)),
         }
     }
 
@@ -106,8 +122,7 @@ impl Held {
     /// answers its resolved edits (docs/laws/fields.md), none when it equals the overlay.
     pub(crate) fn edit(
         &mut self,
-        prefix: &Prefix,
-        staged: &mut Writes,
+        place: (&Keys<'_>, &Prefix, &mut Writes),
         counter: u64,
         written: &Value,
         writer: Writer,
@@ -115,23 +130,19 @@ impl Held {
     ) -> Result<Option<Edits>, StorageError> {
         match self {
             Self::Text(text) => Ok(text
-                .edit(prefix, staged, counter, written, writer, clock)?
+                .edit(place, counter, written, writer, clock)?
                 .map(Edits::Resolved)),
             Self::Composite(field) => Ok(field
-                .edit(prefix, staged, counter, written, writer, clock)?
+                .edit(place, counter, written, writer, clock)?
                 .map(Edits::Resolved)),
         }
     }
 
-    /// [`Self::pin`] of a field not resident, from the seq its meta holds and its records alone.
-    pub(crate) fn pin_stored(
-        keys: &Keys<'_>,
-        prefix: &Prefix,
-        seq: u64,
-    ) -> Result<u64, StorageError> {
-        Ok(Records::open(keys, prefix)?
-            .floor()
-            .map_or(seq, |pin| pin.min(seq)))
+    /// [`Self::pin`] of a field not opened, from its meta alone.
+    pub(crate) fn pin_stored(meta: &Meta) -> u64 {
+        meta.tally
+            .newest
+            .map_or(meta.seq, |(_, pin)| pin.min(meta.seq))
     }
 
     /// The seq the replica's pin may hold the field at: the lowest floor of its pending records,
@@ -142,8 +153,15 @@ impl Held {
     }
 
     /// The seq pending record `counter` holds the field's pin at: its floor.
-    pub(crate) fn floor(&self, counter: u64) -> Option<u64> {
-        self.records().pending(counter).map(|held| held.pin)
+    pub(crate) fn floor(
+        &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
+        counter: u64,
+    ) -> Result<Option<u64>, StorageError> {
+        Ok(self
+            .records_mut()
+            .pending(keys, prefix, counter)?
+            .map(|held| held.pin))
     }
 
     /// Each pending record of `counters`' after-image, oldest first, as the device rendered the
@@ -164,14 +182,13 @@ impl Held {
     /// was pending here.
     pub(crate) fn refuse(
         &mut self,
-        prefix: &Prefix,
-        staged: &mut Writes,
+        place: (&Keys<'_>, &Prefix, &mut Writes),
         writer: Option<Writer>,
         counter: u64,
-    ) -> bool {
+    ) -> Result<bool, StorageError> {
         match self {
-            Self::Text(text) => text.refuse(prefix, staged, writer, counter),
-            Self::Composite(field) => field.refuse(prefix, staged, writer, counter),
+            Self::Text(text) => text.refuse(place, writer, counter),
+            Self::Composite(field) => field.refuse(place, writer, counter),
         }
     }
 
@@ -218,9 +235,12 @@ impl Held {
 
     /// The rendered text of a plain text or a text with marks, which a search index over it
     /// reads.
-    pub(crate) fn text(&mut self) -> Result<Option<Rope>, StorageError> {
+    pub(crate) fn text(
+        &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
+    ) -> Result<Option<Rope>, StorageError> {
         match self {
-            Self::Text(text) => text.rendered().map(Some),
+            Self::Text(text) => text.rendered((keys, prefix)).map(Some),
             Self::Composite(_) => Ok(None),
         }
     }
@@ -229,11 +249,12 @@ impl Held {
     /// `searched`: the window the edit changed.
     pub(crate) fn moved(
         &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
         searched: bool,
         before: Option<&Rope>,
     ) -> Result<Option<Moved>, StorageError> {
         match self {
-            Self::Text(text) if searched => text.moved(before),
+            Self::Text(text) if searched => text.moved((keys, prefix), before),
             _ => Ok(None),
         }
     }

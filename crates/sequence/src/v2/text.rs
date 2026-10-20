@@ -1061,22 +1061,6 @@ impl Text {
             + self.stretches.capacity() * size_of::<Stretch>()
             + self.rich.as_ref().map_or(0, Marks::heap)
     }
-
-    /// The heap this text holds that `base`, the text it was cloned from, does not: what it grew
-    /// by and the paths `edits` records copied while `base` held them, one for every two runs it
-    /// gained, since an edit at a place a run ends in splits it in two and one that continues a run
-    /// gains none. The rest it shares with `base`, whose heap counts it.
-    #[must_use]
-    pub fn forked(&self, base: &Self, edits: usize) -> usize {
-        let grown = self.heap().saturating_sub(base.heap());
-        let places = self
-            .order
-            .units()
-            .saturating_sub(base.order.units())
-            .div_ceil(2);
-        let copied = places.clamp(1, edits.max(1)) * (self.order.fork() + self.content.fork());
-        self.heap().min(grown.saturating_add(copied))
-    }
 }
 
 impl super::inline::Trees for Text {

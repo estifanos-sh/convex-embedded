@@ -1584,49 +1584,6 @@ impl Field {
         self.nodes.len()
     }
 
-    /// The heap this field holds that `base`, the field it was cloned from, does not: for each
-    /// container changed since, the path to it in the slots, its own size, and what its body
-    /// copies. The rest it shares with `base`, whose heap counts it.
-    #[must_use]
-    pub fn forked(&self, base: &Self) -> usize {
-        self.changed
-            .all()
-            .filter(|(handle, ())| base.changed.below(handle) != Some((*handle, ())))
-            .map(|(handle, ())| {
-                let node = &self.nodes[*handle as usize];
-                self.nodes.fork()
-                    + match &node.body {
-                        Container::Text(text) => {
-                            size_of::<Text>() + text.order.fork() + text.content().fork()
-                        }
-                        Container::List(list) => {
-                            size_of::<List>()
-                                + list
-                                    .siblings()
-                                    .next()
-                                    .map_or(0, |sibling| sibling.order.fork())
-                        }
-                        Container::Map(_) => size_of::<Map>(),
-                        Container::Set(_) => size_of::<Set>(),
-                        Container::Cell(value) => value.as_ref().map_or(0, Value::size),
-                        Container::Count(_) => 0,
-                    }
-            })
-            .sum()
-    }
-
-    /// The entries `heap` walks: each container and what a list holds in it.
-    #[must_use]
-    pub fn walk(&self) -> usize {
-        self.nodes
-            .all()
-            .map(|node| match &node.body {
-                Container::List(list) => 1 + list.walk(),
-                _ => 1,
-            })
-            .sum()
-    }
-
     /// The heap the field holds beside its own size, counted from the containers it holds and the
     /// tables that find them: each container with its keys, its body and what the body owns.
     #[must_use]

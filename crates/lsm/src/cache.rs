@@ -5,9 +5,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::segment::Block;
 
-/// Segment blocks as they lie in their files, and what the engine's owner derives from them and
-/// keeps resident (`charge`), shared by every segment of one engine, bounded together by the bytes
-/// they hold, evicted by CLOCK: the ring's front is next to go, a block hit since it was
+/// Segment blocks as they lie in their files, shared by every segment of one engine, bounded
+/// together by the bytes they hold, evicted by CLOCK: the ring's front is next to go, a block hit since it was
 /// last passed goes to the back instead, and a block a long scan read goes in at the front. With room, a scan's blocks
 /// stay for a scan that repeats; when full, a scan evicts only what it read itself, never the
 /// blocks that point reads keep hitting. A read of bytes read once and in sequence passes the cache by
@@ -51,26 +50,10 @@ impl Hasher for Numbers {
 
 type Numbered<K, V> = HashMap<K, V, BuildHasherDefault<Numbers>>;
 
-/// The segment id the ring names a charge under: segment ids count up from 1 and never reach it.
-const CHARGED: u64 = u64::MAX;
-
-/// Bytes the owner holds resident beside the blocks, under its own key.
-struct Charge {
-    bytes: usize,
-    referenced: bool,
-    /// Held until released: in the budget, never evicted.
-    pinned: bool,
-    /// Whether the ring names it.
-    ringed: bool,
-}
-
 #[derive(Default)]
 struct Held {
     /// By segment, then block, so a segment's blocks leave together.
     blocks: Numbered<u64, Numbered<usize, Entry>>,
-    charges: Numbered<usize, Charge>,
-    /// Charges the ring evicted, until the owner takes them (`evicted`).
-    evicted: Vec<usize>,
     /// Holds the key of every cached block once, and the keys of deleted segments' blocks until
     /// the ring passes them or they outnumber the live ones; segment ids are never reused, so
     /// such a key never names a block again.
@@ -177,44 +160,15 @@ impl Cache {
             held.ring.push_back(key);
         }
         held.bytes += decoded.size();
-        self.room(&mut held, None);
+        self.room(&mut held);
     }
 
-    /// Evicts by CLOCK until the bytes held fit the budget: a block, or a charge the owner then
-    /// drops (`evicted`). A pinned charge leaves the ring and stays held. The charge `using` is
-    /// what the owner is using now, so it goes last: alone past the budget it stays, and the next
-    /// thing held pushes it out.
-    fn room(&self, held: &mut Held, using: Option<usize>) {
+    /// Evicts blocks by CLOCK until the bytes held fit the budget.
+    fn room(&self, held: &mut Held) {
         while held.bytes > self.budget {
             let Some(oldest) = held.ring.pop_front() else {
                 break;
             };
-            if oldest.0 == CHARGED && Some(oldest.1) == using {
-                let alone = held.ring.is_empty();
-                held.ring.push_back(oldest);
-                if alone {
-                    break;
-                }
-                continue;
-            }
-            if oldest.0 == CHARGED {
-                let Some(charge) = held.charges.get_mut(&oldest.1) else {
-                    held.stale = held.stale.saturating_sub(1);
-                    continue;
-                };
-                if charge.pinned {
-                    charge.ringed = false;
-                    continue;
-                }
-                if charge.referenced {
-                    charge.referenced = false;
-                    held.ring.push_back(oldest);
-                } else if let Some(dropped) = held.charges.remove(&oldest.1) {
-                    held.bytes -= dropped.bytes;
-                    held.evicted.push(oldest.1);
-                }
-                continue;
-            }
             let Some(entry) = held.entry(oldest) else {
                 held.stale = held.stale.saturating_sub(1);
                 continue;
@@ -226,52 +180,6 @@ impl Cache {
                 held.bytes -= dropped.block.size();
             }
         }
-    }
-
-    /// Holds `bytes` of the owner's under `key`, in place of what it held there, as just used:
-    /// `pinned` while the owner cannot let them go. What the charge pushes past the budget is
-    /// evicted, other charges included; the owner takes their keys from `evicted`.
-    pub(crate) fn charge(&self, key: usize, bytes: usize, pinned: bool) {
-        let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = held.charges.get(&key).map(|charge| charge.bytes);
-        let charge = held.charges.entry(key).or_insert(Charge {
-            bytes: 0,
-            referenced: false,
-            pinned,
-            ringed: false,
-        });
-        charge.referenced = before.is_some();
-        charge.bytes = bytes;
-        charge.pinned = pinned;
-        let ring = !pinned && !charge.ringed;
-        if ring {
-            charge.ringed = true;
-            held.ring.push_back((CHARGED, key));
-        }
-        held.bytes = held.bytes - before.unwrap_or(0) + bytes;
-        self.room(&mut held, Some(key));
-    }
-
-    /// Drops the charge under `key`, which the owner no longer holds.
-    pub(crate) fn release(&self, key: usize) {
-        let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(charge) = held.charges.remove(&key) {
-            held.bytes -= charge.bytes;
-            if charge.ringed {
-                held.stale += 1;
-            }
-        }
-    }
-
-    /// The keys of the charges evicted since the last call.
-    pub(crate) fn evicted(&self) -> Vec<usize> {
-        std::mem::take(
-            &mut self
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .evicted,
-        )
     }
 
     /// Drops every block, for an engine that closed.
@@ -291,16 +199,8 @@ impl Cache {
             .sum::<usize>();
         held.stale += blocks.len();
         if held.stale * 2 > held.ring.len() {
-            let Held {
-                blocks,
-                charges,
-                ring,
-                ..
-            } = &mut *held;
+            let Held { blocks, ring, .. } = &mut *held;
             ring.retain(|(segment, block)| {
-                if *segment == CHARGED {
-                    return charges.get(block).is_some_and(|charge| charge.ringed);
-                }
                 blocks
                     .get(segment)
                     .is_some_and(|blocks| blocks.contains_key(block))

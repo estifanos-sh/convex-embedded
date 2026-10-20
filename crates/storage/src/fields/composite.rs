@@ -69,35 +69,6 @@ pub(crate) struct Composite {
     /// left it to fold.
     folding: Folding,
     replay: Option<Replay>,
-    weighed: Weighed,
-}
-
-/// The canonical version's heap as it was last counted, the entries that count walked
-/// (`Field::walk`), and the operations weighed since. The field is counted again once as many
-/// operations have passed as that count walked, so an operation pays for one entry of the count, and a count is never
-/// more than one count's operations old.
-struct Weighed {
-    heap: usize,
-    walk: usize,
-    ops: usize,
-}
-
-impl Weighed {
-    fn new(field: &Field) -> Self {
-        Self {
-            heap: field.heap(),
-            walk: field.walk(),
-            ops: 0,
-        }
-    }
-
-    fn of(&mut self, field: &Field) -> usize {
-        self.ops += 1;
-        if self.ops > self.walk {
-            *self = Self::new(field);
-        }
-        self.heap
-    }
 }
 
 impl Composite {
@@ -116,9 +87,8 @@ impl Composite {
             meta.checkpoint,
             meta.version,
         )?;
-        let records = Records::open(keys, prefix)?;
+        let records = Records::new(meta.tally);
         let saved = meta.encode();
-        let weighed = Weighed::new(&canonical);
         let mut field = Self {
             meta,
             records,
@@ -130,7 +100,6 @@ impl Composite {
             tip: None,
             folding: Folding::Folded,
             replay: None,
-            weighed,
         };
         field.fold(writer);
         Ok(field)
@@ -192,9 +161,9 @@ impl Composite {
     }
 
     /// Folds the overlay a step left to fold.
-    fn ready(&mut self) -> Result<(), StorageError> {
+    fn ready(&mut self, (keys, prefix): (&Keys<'_>, &Prefix)) -> Result<(), StorageError> {
         match std::mem::replace(&mut self.folding, Folding::Folded) {
-            Folding::Due(writer) => self.refold(writer),
+            Folding::Due(writer) => self.refold((keys, prefix), writer),
             Folding::Folded => Ok(()),
         }
     }
@@ -203,7 +172,11 @@ impl Composite {
     /// order, each on its writer's branch at its own floor, as the deployment folds them for a
     /// later record's `B`. A record whose edits name what the overlay does not hold stood on a
     /// record that left; it stays out.
-    fn refold(&mut self, writer: Option<Writer>) -> Result<(), StorageError> {
+    fn refold(
+        &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
+        writer: Option<Writer>,
+    ) -> Result<(), StorageError> {
         // A clone keeps the digests its source holds, so the canonical version is hashed before
         // it is cloned: an answer's root check and the overlay then hash each page once, where a
         // clone of an unhashed version left the overlay and the canonical version to hash the same
@@ -219,21 +192,23 @@ impl Composite {
         // As a text's fold: on the overlay itself until a record does not hold, then on copies.
         let mut placed = Vec::new();
         let mut careful = false;
-        for (counter, held) in self.records.all() {
+        self.records.whole(keys, prefix)?;
+        for (counter, held) in self.records.held() {
             if !held.pending() {
                 continue;
             }
             let placing = Self::placing(writer, counter, held);
             let mut mint = Mint::new(writer, held.clock);
+            let resolved = held.resolved().map_err(engine)?;
             let outcome = if careful {
                 let mut next = self.overlay.clone();
-                let outcome = next.place(&held.resolved, &placing, &mut mint);
+                let outcome = next.place(&resolved, &placing, &mut mint);
                 if outcome.is_ok() {
                     self.overlay = next;
                 }
                 outcome
             } else {
-                self.overlay.place(&held.resolved, &placing, &mut mint)
+                self.overlay.place(&resolved, &placing, &mut mint)
             };
             match outcome {
                 Ok(_) => {
@@ -244,11 +219,11 @@ impl Composite {
                         careful = true;
                         self.overlay = self.canonical.clone();
                         for at in &placed {
-                            if let Some(held) = self.records.pending(*at) {
+                            if let Some(held) = self.records.holding(*at) {
                                 let placing = Self::placing(writer, *at, held);
                                 self.overlay
                                     .place(
-                                        &held.resolved,
+                                        &held.resolved().map_err(engine)?,
                                         &placing,
                                         &mut Mint::new(writer, held.clock),
                                     )
@@ -286,7 +261,7 @@ impl Composite {
     ) -> Result<Vec<Option<Value>>, StorageError> {
         let mut out = Vec::with_capacity(counters.len());
         for &wanted in counters {
-            let Some(first) = self.records.pending(wanted) else {
+            let Some(first) = self.records.pending(keys, prefix, wanted)? else {
                 out.push(None);
                 continue;
             };
@@ -316,7 +291,7 @@ impl Composite {
             };
             let mut image = None;
             let start = replay.through.map_or(0, |through| through + 1);
-            for (at, held) in self.records.range(start, wanted) {
+            for (at, held) in self.records.range(keys, prefix, start, wanted)? {
                 if held.settled.is_some_and(|settled| settled <= on) {
                     continue;
                 }
@@ -328,7 +303,8 @@ impl Composite {
                 }
                 let mut placed = replay.field.clone();
                 let placing = Self::placing(writer, at, held);
-                match placed.place(&held.resolved, &placing, &mut Mint::new(writer, held.clock)) {
+                let resolved = held.resolved().map_err(engine)?;
+                match placed.place(&resolved, &placing, &mut Mint::new(writer, held.clock)) {
                     Ok(_) => {
                         replay.field = placed;
                         if at == wanted {
@@ -360,16 +336,17 @@ impl Composite {
         };
         let lacking: Vec<u64> = self
             .records
-            .all()
+            .all(keys, prefix)?
             .filter(|(counter, held)| held.pending() && held.image.is_none() && !gone(*counter))
             .map(|(counter, _)| counter)
             .collect();
         self.render((keys, prefix), writer, &lacking)?;
         for counter in lacking {
             if let Some(Some(image)) = self.shown.remove(&counter) {
-                self.records.update(prefix, staged, counter, &mut |held| {
-                    held.image = Some(image.clone());
-                });
+                self.records
+                    .update((keys, prefix, staged), counter, &mut |held| {
+                        held.image = Some(image.clone());
+                    })?;
             }
         }
         Ok(())
@@ -377,44 +354,35 @@ impl Composite {
 
     /// The oldest checkpoint a pending record without a kept after-image stands on: its pages
     /// stay, and so do the steps logged past it.
-    fn retained(&self) -> Option<u64> {
-        self.records
-            .all()
-            .filter(|(_, held)| held.pending() && held.image.is_none())
-            .map(|(_, held)| held.from)
-            .min()
+    fn retained(
+        &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
+    ) -> Result<Option<u64>, StorageError> {
+        // The checkpoints records stand on only rise with their counters: the oldest pending
+        // record without a kept after-image stands on the oldest of them.
+        let Some(bare) = self.records.tally().bare else {
+            return Ok(None);
+        };
+        Ok(self.records.get(keys, prefix, bare)?.map(|held| held.from))
     }
 
     /// Drop every record no pending record's after-image replays (`Records::prune`).
-    fn prune(&mut self, prefix: &Prefix, staged: &mut Writes) {
-        self.records.prune(prefix, staged);
-        let records = &self.records;
-        self.shown.retain(|counter, _| {
-            records
-                .pending(*counter)
-                .is_some_and(|held| held.image.is_none())
-        });
-    }
-
-    /// What the field holds resident, as the store's one budget weighs it: the field itself, its
-    /// canonical version, what its overlay holds that the canonical version does not share, its
-    /// records, and what the meta and the rendered images own.
-    pub(crate) fn weight(&mut self) -> usize {
-        let overlay = if self.records.count() == 0 {
-            0
-        } else {
-            self.overlay.forked(&self.canonical)
-        };
-        size_of::<Self>()
-            + self.weighed.of(&self.canonical)
-            + overlay
-            + self.records.weight()
-            + self.meta.heap()
-            + self.saved.capacity()
-    }
-
-    pub(crate) const fn installing(&self) -> bool {
-        self.stage.is_some()
+    fn prune(
+        &mut self,
+        (keys, prefix, staged): (&Keys<'_>, &Prefix, &mut Writes),
+    ) -> Result<(), StorageError> {
+        self.records.prune((keys, prefix, staged))?;
+        let shown: Vec<u64> = self.shown.keys().copied().collect();
+        for counter in shown {
+            if self
+                .records
+                .pending(keys, prefix, counter)?
+                .is_none_or(|held| held.image.is_some())
+            {
+                self.shown.remove(&counter);
+            }
+        }
+        Ok(())
     }
 
     /// The placements and scalars the canonical version holds that no longer render.
@@ -422,9 +390,16 @@ impl Composite {
         self.canonical.tombstones()
     }
 
+    pub(crate) const fn installing(&self) -> bool {
+        self.stage.is_some()
+    }
+
     /// The overlay: what a handler reads.
-    pub(crate) fn overlay(&mut self) -> Result<Value, StorageError> {
-        self.ready()?;
+    pub(crate) fn overlay(
+        &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
+    ) -> Result<Value, StorageError> {
+        self.ready((keys, prefix))?;
         self.overlay.value().map_err(engine)
     }
 
@@ -434,6 +409,7 @@ impl Composite {
 
     /// The writes an operation leaves once it succeeds: its meta, when it changed.
     pub(crate) fn finish(&mut self, prefix: &Prefix, staged: &mut Writes) {
+        self.meta.tally = self.records.tally();
         let meta = self.meta.encode();
         if meta != self.saved {
             staged.put(prefix.meta.clone(), meta.clone());
@@ -447,14 +423,13 @@ impl Composite {
     /// is the overlay.
     pub(crate) fn edit(
         &mut self,
-        prefix: &Prefix,
-        staged: &mut Writes,
+        (keys, prefix, staged): (&Keys<'_>, &Prefix, &mut Writes),
         counter: u64,
         written: &Value,
         writer: Writer,
         clock: u64,
     ) -> Result<Option<Vec<v2::Edit>>, StorageError> {
-        self.ready()?;
+        self.ready((keys, prefix))?;
         let mut changes = Diff::edits(&self.overlay, written, writer, clock).map_err(engine)?;
         if changes.is_empty() {
             return Ok(None);
@@ -478,20 +453,19 @@ impl Composite {
             return Ok(None);
         }
         self.records.put(
-            prefix,
-            staged,
+            (keys, prefix, staged),
             counter,
             Pending {
                 base: self.meta.seq,
                 pin,
                 clock,
-                resolved: resolved.clone(),
+                edits: Pending::encoded(&resolved),
                 authored: self.meta.version,
                 tops: self.meta.tops.clone(),
                 from: self.meta.checkpoint,
                 ..Pending::default()
             },
-        );
+        )?;
         self.tip = Some(counter);
         Ok(Some(resolved))
     }
@@ -508,16 +482,17 @@ impl Composite {
         if let Some(writer) = writer {
             self.render((keys, prefix), writer, counters)?;
         }
-        Ok(counters
-            .iter()
-            .map(|counter| match self.records.pending(*counter) {
+        let mut out = Vec::with_capacity(counters.len());
+        for counter in counters {
+            out.push(match self.records.pending(keys, prefix, *counter)? {
                 Some(Pending {
                     image: Some(image), ..
                 }) => Some(image.clone()),
                 Some(_) => self.shown.get(counter).cloned().flatten(),
                 None => None,
-            })
-            .collect())
+            });
+        }
+        Ok(out)
     }
 
     /// Renders into `shown` the after-image of each pending record of `counters` that has none
@@ -528,20 +503,18 @@ impl Composite {
         writer: Writer,
         counters: &[u64],
     ) -> Result<(), StorageError> {
-        let lacking: Vec<u64> = counters
-            .iter()
-            .copied()
-            .filter(|counter| {
-                !self.shown.contains_key(counter)
-                    && self
-                        .records
-                        .pending(*counter)
-                        .is_some_and(|held| held.image.is_none())
-            })
-            .collect::<BTreeSet<u64>>()
-            .into_iter()
-            .collect();
-        let mut lacking = lacking;
+        let mut lacking = BTreeSet::new();
+        for counter in counters {
+            if !self.shown.contains_key(counter)
+                && self
+                    .records
+                    .pending(keys, prefix, *counter)?
+                    .is_some_and(|held| held.image.is_none())
+            {
+                lacking.insert(*counter);
+            }
+        }
+        let mut lacking: Vec<u64> = lacking.into_iter().collect();
         if let Some(tip) = self.tip.filter(|tip| lacking.last() == Some(tip)) {
             lacking.pop();
             self.shown.insert(tip, Self::rendered(&self.overlay)?);
@@ -567,17 +540,16 @@ impl Composite {
     /// was pending here.
     pub(crate) fn refuse(
         &mut self,
-        prefix: &Prefix,
-        staged: &mut Writes,
+        (keys, prefix, staged): (&Keys<'_>, &Prefix, &mut Writes),
         writer: Option<Writer>,
         counter: u64,
-    ) -> bool {
-        if !self.records.refuse(prefix, staged, counter) {
-            return false;
+    ) -> Result<bool, StorageError> {
+        if !self.records.refuse((keys, prefix, staged), counter)? {
+            return Ok(false);
         }
-        self.prune(prefix, staged);
+        self.prune((keys, prefix, staged))?;
         self.fold(writer);
-        true
+        Ok(true)
     }
 
     /// Records `moved` mint from new clocks (each counter with its first clock), and every id
@@ -598,15 +570,24 @@ impl Composite {
         let showed = renames.writers().map_or(writer, |(from, _)| Some(from));
         self.keep((keys, prefix, staged), showed, &|_| false)?;
         self.replay = None;
-        self.prune(prefix, staged);
+        self.prune((keys, prefix, staged))?;
         let clocks: BTreeMap<u64, u64> = moved.iter().copied().collect();
-        for counter in self.records.counters() {
-            self.records.update(prefix, staged, counter, &mut |held| {
-                renames.resolved(&mut held.resolved);
-                if let Some(clock) = clocks.get(&counter) {
-                    held.clock = *clock;
-                }
-            });
+        for counter in self.records.counters(keys, prefix)? {
+            let Some(held) = self.records.pending(keys, prefix, counter)? else {
+                continue;
+            };
+            let mut resolved = held.resolved().map_err(engine)?;
+            renames.resolved(&mut resolved);
+            let mut edits = Some(Pending::encoded(&resolved));
+            self.records
+                .update((keys, prefix, staged), counter, &mut |held| {
+                    if let Some(edits) = edits.take() {
+                        held.edits = edits;
+                    }
+                    if let Some(clock) = clocks.get(&counter) {
+                        held.clock = *clock;
+                    }
+                })?;
         }
         if let Some((from, to)) = renames.writers() {
             self.canonical.reclaim(from, to);
@@ -650,7 +631,7 @@ impl Composite {
         self.meta.checkpoint = self.meta.version;
         self.meta.logged = 0;
         self.meta.cost = paged.weight();
-        let retained = self.retained();
+        let retained = self.retained((keys, prefix))?;
         Step::clear(prefix, staged, retained.unwrap_or(self.meta.version));
         paged.finish(staged, retained)
     }
@@ -690,8 +671,11 @@ impl Composite {
         let mut root = None;
         // Another writer's entry moves what the overlay renders; only a page of the replica's
         // own records is compared, root against root, before and after it.
-        let shown = if self.records.echoes(author, entries, self.meta.seq) {
-            self.ready()?;
+        let shown = if self
+            .records
+            .echoes((keys, prefix), author, entries, self.meta.seq)?
+        {
+            self.ready((keys, prefix))?;
             Some(self.overlay.root(&mut Hashes::default()).map_err(engine)?)
         } else {
             None
@@ -700,6 +684,17 @@ impl Composite {
             author,
             ..Step::default()
         };
+        // The records this replica's own entries and Heads name, held for `entry` to read.
+        if let Some(writer) = author {
+            for entry in entries.iter().filter(|entry| entry.seq > self.meta.seq) {
+                if entry.writer == writer {
+                    self.records.get(keys, prefix, entry.counter)?;
+                }
+                if let Some((_, counter)) = entry.head_of.filter(|(of, _)| *of == writer) {
+                    self.records.get(keys, prefix, counter)?;
+                }
+            }
+        }
         for entry in entries {
             if entry.seq <= self.meta.seq {
                 continue;
@@ -745,9 +740,10 @@ impl Composite {
         // Placed at the version this step writes: kept while an after-image folds it.
         let version = self.meta.version + 1;
         for counter in &own {
-            self.records.update(prefix, staged, *counter, &mut |held| {
-                held.settled = Some(version);
-            });
+            self.records
+                .update((keys, prefix, staged), *counter, &mut |held| {
+                    held.settled = Some(version);
+                })?;
         }
         let pin = self.pin();
         if let Some(writer) = author {
@@ -756,11 +752,11 @@ impl Composite {
         self.canonical.purge(pin).map_err(engine)?;
         step.pin = pin;
         self.step(keys, prefix, staged, &step)?;
-        self.prune(prefix, staged);
+        self.prune((keys, prefix, staged))?;
         self.fold(author);
         let moved = match shown {
             Some(shown) => {
-                self.ready()?;
+                self.ready((keys, prefix))?;
                 self.overlay.root(&mut Hashes::default()).map_err(engine)? != shown
             }
             None => true,
@@ -780,7 +776,7 @@ impl Composite {
             return self.apply(entry, entry.head_of.map(|(of, _)| of), items);
         };
         if entry.writer == writer {
-            if let Some(held) = self.records.pending(entry.counter) {
+            if let Some(held) = self.records.holding(entry.counter) {
                 own.push(entry.counter);
                 let placing = Placing {
                     writer,
@@ -790,7 +786,7 @@ impl Composite {
                     own: true,
                     names: true,
                 };
-                let (edits, clock) = (held.resolved.clone(), held.clock);
+                let (edits, clock) = (held.resolved()?, held.clock);
                 self.own(&edits, &placing, Mint::new(writer, clock), entry)?;
                 items.push(Item::Place {
                     placing,
@@ -802,7 +798,7 @@ impl Composite {
             }
         }
         if let Some((of, counter)) = entry.head_of.filter(|(of, _)| *of == writer) {
-            let floor = self.records.pending(counter).map(|held| held.pin);
+            let floor = self.records.holding(counter).map(|held| held.pin);
             if floor.is_some() {
                 own.push(counter);
             }
@@ -956,15 +952,14 @@ impl Composite {
         staging.drop_generation(old);
         staging.finish(staged, None)?;
         self.canonical = field;
-        self.weighed = Weighed::new(&self.canonical);
         let mut out = Vec::new();
         for counter in held {
-            if self.records.pending(*counter).is_some() {
-                self.records.remove(prefix, staged, *counter);
+            if self.records.pending(keys, prefix, *counter)?.is_some() {
+                self.records.remove((keys, prefix, staged), *counter)?;
                 out.push(*counter);
             }
         }
-        self.prune(prefix, staged);
+        self.prune((keys, prefix, staged))?;
         self.fold(writer);
         Ok(Ok(Some(out)))
     }

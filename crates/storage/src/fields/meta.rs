@@ -2,10 +2,11 @@ use sequence::{v2, Kind, Record, Writer, WRITER};
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use super::kinds::Kinds;
+use super::records::Tally;
 use crate::types::push::Image;
 
 /// One of this replica's records as one field it writes keeps it, under its own key: the seq it
-/// stands on, its floor, its first clock and its write in the v2 record form (`resolved`, ids
+/// stands on, its floor, its first clock and its write in the v2 record form (`edits`, ids
 /// standing on that seq and the records before it), and the after-image it was authored with once
 /// a step moved what its after-image is read from (docs/laws/settlement.md, Archive). A placed
 /// record is kept while a later pending record's after-image folds it.
@@ -17,7 +18,9 @@ pub(crate) struct Pending {
     /// where they sit, and the replica's pin holds the field there until it resolves.
     pub(crate) pin: u64,
     pub(crate) clock: u64,
-    pub(crate) resolved: Vec<v2::Edit>,
+    /// Its write as its key stores it, held so: decoded only where it is placed, so a record
+    /// costs its bytes once, and its open costs a copy of them.
+    pub(crate) edits: Box<[u8]>,
     /// The canonical version it was authored on, and the tops of the checkpoint that version
     /// stood on and that checkpoint's version: its after-image is read from those pages and the
     /// steps logged past them through `authored`, until one is kept.
@@ -37,11 +40,27 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
-    /// The heap the record owns beside its own size: its edits, its tops and its after-image.
-    pub(crate) fn heap(&self) -> usize {
-        self.resolved.capacity() * size_of::<v2::Edit>()
-            + self.tops.capacity()
-            + self.image.as_ref().map_or(0, Value::size)
+    /// `resolved` as a record holds it.
+    pub(crate) fn encoded(resolved: &[v2::Edit]) -> Box<[u8]> {
+        let mut out = Bytes::new();
+        out.count(resolved.len());
+        for edit in resolved {
+            edit.write(&mut out);
+        }
+        out.finish().into_boxed_slice()
+    }
+
+    /// Its write's edits.
+    pub(crate) fn resolved(&self) -> Result<Vec<v2::Edit>, sequence::Error> {
+        let mut reader = Reader::new(&self.edits);
+        let count = reader.count()?;
+        // Each edit takes a byte at least, so the bytes left bound what a count may reserve.
+        let mut resolved = Vec::with_capacity(count.min(reader.rest().len()));
+        for _ in 0..count {
+            resolved.push(v2::Edit::read(&mut reader)?);
+        }
+        reader.finish()?;
+        Ok(resolved)
     }
 
     pub(crate) const fn pending(&self) -> bool {
@@ -53,10 +72,7 @@ impl Pending {
         out.u64(self.base);
         out.u64(self.pin);
         out.u64(self.clock);
-        out.count(self.resolved.len());
-        for edit in &self.resolved {
-            edit.write(&mut out);
-        }
+        out.bytes(&self.edits);
         out.u64(self.authored);
         out.bytes(&self.tops);
         out.u64(self.from);
@@ -71,12 +87,7 @@ impl Pending {
         let base = reader.u64()?;
         let pin = reader.u64()?;
         let clock = reader.u64()?;
-        let count = reader.count()?;
-        // Each edit takes a byte at least, so the bytes left bound what a count may reserve.
-        let mut resolved = Vec::with_capacity(count.min(reader.rest().len()));
-        for _ in 0..count {
-            resolved.push(v2::Edit::read(&mut reader)?);
-        }
+        let edits = reader.bytes()?.into_boxed_slice();
         let authored = reader.u64()?;
         let tops = reader.bytes()?;
         let from = reader.u64()?;
@@ -88,7 +99,7 @@ impl Pending {
             base,
             pin,
             clock,
-            resolved,
+            edits,
             authored,
             tops,
             from,
@@ -126,14 +137,11 @@ pub(crate) struct Meta {
     /// the next is written once the first weighs as much as the second.
     pub(crate) logged: u64,
     pub(crate) cost: u64,
+    /// What its records of this replica come to (`Records`).
+    pub(crate) tally: Tally,
 }
 
 impl Meta {
-    /// The heap the meta owns beside its own size.
-    pub(crate) fn heap(&self) -> usize {
-        self.name.capacity() + self.tops.capacity()
-    }
-
     /// A page disclosed the field at `seq` with `cap`. The capability kept is the one of the
     /// newest seq disclosed, which a feed reads under after a restart.
     pub(crate) fn disclose(&mut self, seq: u64, cap: Option<[u8; 16]>) {
@@ -158,6 +166,7 @@ impl Meta {
             checkpoint: 0,
             logged: 0,
             cost: 0,
+            tally: Tally::default(),
         }
     }
 
@@ -175,6 +184,7 @@ impl Meta {
         out.u64(self.checkpoint);
         out.u64(self.logged);
         out.u64(self.cost);
+        self.tally.write(&mut out);
         out.finish()
     }
 
@@ -192,6 +202,7 @@ impl Meta {
         let checkpoint = reader.u64()?;
         let logged = reader.u64()?;
         let cost = reader.u64()?;
+        let tally = Tally::read(&mut reader)?;
         reader.finish()?;
         Ok(Self {
             kind,
@@ -206,6 +217,7 @@ impl Meta {
             checkpoint,
             logged,
             cost,
+            tally,
         })
     }
 }

@@ -266,20 +266,6 @@ impl<U: Unit> Tree<U> {
             + self.freed.capacity() * size_of::<Slot>()
     }
 
-    /// The heap one write copies while a clone still holds the tree: the run's leaf with its
-    /// runs, the nodes above it with their child lists, and the index's chunk.
-    #[must_use]
-    pub fn fork(&self) -> usize {
-        let leaves = (self.leaves.len() - self.free_leaves.len()).max(1);
-        let nodes = (self.nodes.len() - self.free_nodes.len()).max(1);
-        let fan = (leaves + nodes - 1).div_ceil(nodes);
-        let per = size_of::<u32>() + size_of::<U::Sum>() + size_of::<U::Tag>();
-        self.leaves.fork()
-            + self.units.div_ceil(leaves) * size_of::<U>()
-            + usize::from(self.height() - 1) * (self.nodes.fork() + fan * per)
-            + self.index.fork()
-    }
-
     /// Nodes and leaves descents and walks have stepped onto so far.
     #[must_use]
     pub fn steps(&self) -> u64 {

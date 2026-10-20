@@ -216,26 +216,24 @@ impl Samples {
         let mut staged = Writes::default();
         let mut records = Records::default();
         records.put(
-            &prefix,
-            &mut staged,
+            (keys, &prefix, &mut staged),
             1,
             Pending {
                 base: 3,
                 pin: 2,
                 clock: 4,
-                resolved: Self::resolved(),
+                edits: Pending::encoded(&Self::resolved()),
                 ..Pending::default()
             },
-        );
+        )?;
         records.put(
-            &prefix,
-            &mut staged,
+            (keys, &prefix, &mut staged),
             2,
             Pending {
                 base: 3,
                 pin: 3,
                 clock: 6,
-                resolved: Self::resolved(),
+                edits: Pending::encoded(&Self::resolved()),
                 authored: 2,
                 tops: vec![1, 2, 3],
                 from: 1,
@@ -243,17 +241,16 @@ impl Samples {
                 refused: Some(7),
                 image: Some(Value::String("ab".to_owned())),
             },
-        );
+        )?;
         let prefix = Self::prefix(keys, "doc")?;
         records.put(
-            &prefix,
-            &mut staged,
+            (keys, &prefix, &mut staged),
             3,
             Pending {
                 base: 6,
                 pin: 6,
                 clock: 11,
-                resolved: vec![
+                edits: Pending::encoded(&[
                     v2::Edit {
                         path: vec![Step::Key("items".to_owned())],
                         form: EditForm::List(v2::ListEdit::Move {
@@ -270,14 +267,14 @@ impl Samples {
                             value: Value::Int64(1),
                         }),
                     },
-                ],
+                ]),
                 image: Some(Value::Object(Object::from([(
                     "items",
                     Value::Array(Vec::new()),
                 )]))),
                 ..Pending::default()
             },
-        );
+        )?;
         staged.apply(keys);
         Ok(())
     }

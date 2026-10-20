@@ -209,29 +209,12 @@ impl Txn<'_> {
                 row,
                 field,
             };
-            // A resident field answers from its meta alone; only a field opened from the version
-            // read needs the prefixes of its other records.
             let bytes = keys
                 .read(
                     keys.place(crate::keyspace::table::Table::FieldMeta, place)?
                         .as_bytes(),
                 )?
                 .ok_or_else(|| pending(table, row, field))?;
-            let resident = (
-                std::sync::Arc::clone(&identity),
-                table.to_owned(),
-                row.to_owned(),
-                field.to_owned(),
-            );
-            if let Some(held) = self.store().fields.lock().get(&resident) {
-                if held.meta().encode() == bytes {
-                    return if held.meta().ready {
-                        held.overlay()
-                    } else {
-                        Err(pending(table, row, field))
-                    };
-                }
-            }
             let meta = Meta::decode(&bytes)
                 .map_err(|refusal| StorageError::Decode {
                     expected: "a field's meta",
@@ -242,7 +225,8 @@ impl Txn<'_> {
                 .filter(|meta| meta.ready)
                 .ok_or_else(|| pending(table, row, field))?;
             let writer = keys.field_replica_read(&identity)?.writer;
-            Held::open(keys, &keys.field_prefix(place)?, meta, writer)?.overlay()
+            let prefix = keys.field_prefix(place)?;
+            Held::open(keys, &prefix, meta, writer)?.overlay((keys, &prefix))
         })
     }
 }

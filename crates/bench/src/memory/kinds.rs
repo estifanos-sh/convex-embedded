@@ -934,7 +934,6 @@ pub(crate) fn memory(dir: &Path) -> Result<(), StorageError> {
         device.value()?;
         let open = start.elapsed();
         let peak = i64::try_from(HEAP.process().peak).unwrap_or(i64::MAX) - before;
-        let charged = device.store.fields().charged(&device.field()).unwrap_or(0);
         let opened = held(device.store);
 
         let (mut deployment, device) = grown_to(dir, &format!("{label}-typed"), name, items)?;
@@ -1019,12 +1018,11 @@ pub(crate) fn memory(dir: &Path) -> Result<(), StorageError> {
 
         let entries = entries.max(1);
         println!(
-            "{name} items={items}: resident {:.2} MiB open (charged {:.2} MiB), {:.2} MiB after 100 \
+            "{name} items={items}: resident {:.2} MiB open, {:.2} MiB after 100 \
              writes, {:.2} / {:.2} MiB at 8 / 64 pending; open {:.1} ms, peak {:.2} MiB; open after the writes \
              {:.1} ms, peak {:.2} MiB; feed {} µs, {} blocks, {} bytes an entry; snapshot {} \
              pages, install {:.1} ms, peak {:.2} MiB ({})",
             mib(opened),
-            mib(charged),
             mib(typed),
             mib(pending[0]),
             mib(pending[1]),

@@ -31,9 +31,6 @@ pub trait Slab<T>: Clone + Default + Index<usize, Output = T> + IndexMut<usize> 
     }
     /// The heap the slots hold beside what each owns.
     fn heap(&self) -> usize;
-    /// The heap a write to one element copies while a clone holds the slots, beside what the
-    /// element owns.
-    fn fork(&self) -> usize;
     fn set(&mut self, index: usize, value: T);
     /// Append `value`; answers its index.
     fn push(&mut self, value: T) -> usize;
@@ -47,8 +44,6 @@ pub trait Slab<T>: Clone + Default + Index<usize, Output = T> + IndexMut<usize> 
 pub trait Map<K, V>: Clone + Default {
     /// The heap the map holds.
     fn heap(&self) -> usize;
-    /// The heap an insert copies while a clone holds the map.
-    fn fork(&self) -> usize;
     /// The entry with the greatest key at or below `key`.
     fn below(&self, key: &K) -> Option<(K, V)>;
     fn insert(&mut self, key: K, value: V);
@@ -122,15 +117,6 @@ impl<T: Clone> Slab<T> for Slots<T> {
         self.len * (ARC + size_of::<T>() + size_of::<Arc<T>>())
             + self.len.div_ceil(CHUNK) * (ARC + size_of::<Vec<Arc<T>>>())
             + self.chunks.heap()
-    }
-
-    fn fork(&self) -> usize {
-        self.chunks.fork()
-            + ARC
-            + size_of::<Vec<Arc<T>>>()
-            + self.len.min(CHUNK) * size_of::<Arc<T>>()
-            + ARC
-            + size_of::<T>()
     }
 
     fn set(&mut self, index: usize, value: T) {
@@ -241,13 +227,6 @@ impl<K: Ord + Copy, V: Copy> Map<K, V> for Sorted<K, V> {
         self.len * size_of::<(K, V)>()
             + self.chunks.len() * (ARC + size_of::<Vec<(K, V)>>())
             + self.chunks.heap()
-    }
-
-    fn fork(&self) -> usize {
-        self.chunks.fork()
-            + ARC
-            + size_of::<Vec<(K, V)>>()
-            + self.len.min(2 * CHUNK) * size_of::<(K, V)>()
     }
 
     fn below(&self, key: &K) -> Option<(K, V)> {
