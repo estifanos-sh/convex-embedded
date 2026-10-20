@@ -1553,13 +1553,16 @@ impl RowsLane {
         if pulls.writes.holds(PAGE_KEY) {
             return Ok(None);
         }
-        let (watched, results) = self.watch_answers(session)?;
+        let ((watched, results), fault) = self.watch_answers(session);
         if !watched.is_empty() {
             let taken = Self::taken(&watched);
             tick.merge(self.apply(session, pulls, watched)?);
             self.stage_acks(taken);
             self.took(session, results);
-            return Ok(None);
+            return fault.map_or(Ok(None), Err);
+        }
+        if let Some(fault) = fault {
+            return Err(fault);
         }
         while let Some((page_id, members)) = self.acks.pop_first() {
             if self.pages.contains_key(&page_id) {
@@ -1588,16 +1591,18 @@ impl RowsLane {
             else {
                 return Ok(None);
             };
-            let value = match results.get(subscriber_id) {
-                Some(FunctionResult::Value(value)) => value,
+            match results.get(subscriber_id) {
+                Some(FunctionResult::Value(_)) => {}
                 Some(result) => {
                     return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, result))
                 }
                 None => return Ok(None),
-            };
-            let inbox = Inbox::decode(value.clone())?;
+            }
             *observed = Some(latest);
-            match inbox {
+            let Some(FunctionResult::Value(value)) = session.base.lift(*subscriber_id) else {
+                return Ok(None);
+            };
+            match Inbox::decode(value)? {
                 Answered::Pages(inbox) => {
                     for page_id in inbox.page_ids {
                         self.backlog.push_back(page_id);
@@ -1861,7 +1866,8 @@ impl RowsLane {
         let mut parent = String::new();
         let mut pieces = 0;
         let mut owned = Vec::with_capacity(answers.len());
-        for answer in answers {
+        let mut answers = answers.into_iter().peekable();
+        while let Some(answer) = answers.next() {
             if batch.iter().any(|id| id == answer.page_id()) {
                 held = self.pages.get(answer.page_id()).map(HeldPage::asked);
                 parent = held
@@ -1872,7 +1878,10 @@ impl RowsLane {
                 pieces += 1;
                 page.position = self.piece(&page.scope, &parent, pieces);
             }
-            let Some(page) = held.clone() else {
+            let more = answers
+                .peek()
+                .is_some_and(|next| !batch.iter().any(|id| id == next.page_id()));
+            let Some(page) = (if more { held.clone() } else { held.take() }) else {
                 return Err(RemoteError::protocol(
                     "embedded:page answered a page the replica does not hold",
                 ));
@@ -2037,11 +2046,12 @@ impl RowsLane {
 
     /// The answers held pages' watches gave since this lane last took them up: a page to re-run
     /// when its watch split, and a rebase when the deployment left the epoch. A page's answer is
-    /// returned with the result it came from, and counts as taken up only once `took` records it:
-    /// a turn whose history read the socket lost leaves it to the next. It looks through the
+    /// returned with the stamp of the result it came from, whose value is moved into it and
+    /// which counts as taken up once `took` records it. A page whose answer is refused is
+    /// reported after the answers of the others are applied. It looks through the
     /// results newer than the last it looked through, and the answers not yet taken up, never
     /// every watch.
-    fn watch_answers(&mut self, session: &mut Session) -> RemoteResult<Answers> {
+    fn watch_answers(&mut self, session: &mut Session) -> (Answers, Option<RemoteError>) {
         let results = session.base.latest_results();
         for query in results.since(self.seen) {
             if let Some(page_id) = self.watching.get(&query) {
@@ -2052,6 +2062,7 @@ impl RowsLane {
         let mut answers = (Vec::new(), Vec::new());
         let mut rebase = None;
         let mut settled = Vec::new();
+        let mut fault = None;
         let mut pending = std::mem::take(&mut self.untaken).into_iter();
         while let Some(page_id) = pending.next() {
             // A take-up holds one batch of answers and the history they need; the rest wait,
@@ -2069,7 +2080,8 @@ impl RowsLane {
                 Err(error) => {
                     self.untaken.insert(page_id);
                     self.untaken.extend(pending);
-                    return Err(error);
+                    fault = Some(error);
+                    break;
                 }
             }
         }
@@ -2078,16 +2090,16 @@ impl RowsLane {
         }
         if let Some(epoch) = rebase {
             self.rebase(session, epoch);
-            return Ok((Vec::new(), Vec::new()));
+            return ((Vec::new(), Vec::new()), None);
         }
-        Ok(answers)
+        (answers, fault)
     }
 
     /// Takes up the latest answer of `page_id`'s watch into `answers` or `rebase`; whether it
     /// stays to be recorded as taken. A watch whose answer is taken here joins `settled`.
     fn watch_answer(
         &mut self,
-        session: &Session,
+        session: &mut Session,
         page_id: &str,
         answers: &mut Answers,
         rebase: &mut Option<i64>,
@@ -2113,10 +2125,13 @@ impl RowsLane {
         else {
             return Ok(false);
         };
-        let value = match results.get(&watch.subscriber_id) {
-            Some(FunctionResult::Value(value)) => value,
+        match results.get(&watch.subscriber_id) {
+            Some(FunctionResult::Value(_)) => {}
             Some(result) => return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, result)),
             None => return Ok(false),
+        }
+        let Some(FunctionResult::Value(value)) = session.base.lift(watch.subscriber_id) else {
+            return Ok(false);
         };
         match Watch::decode(value)? {
             Watched::Rebase(epoch) => *rebase = Some(epoch),
@@ -2233,7 +2248,12 @@ impl RowsLane {
     /// is gone.
     fn untold(&mut self, page_id: &str) {
         self.acks.remove(page_id);
-        self.staged.retain(|(staged, _), _| staged != page_id);
+        self.staged
+            .extract_if(
+                (page_id.to_owned(), 0)..=(page_id.to_owned(), u64::MAX),
+                |_, _| true,
+            )
+            .for_each(drop);
     }
 
     /// Records each watch result as taken up, by its page, and lets go of the value: the store
@@ -2385,12 +2405,12 @@ impl RowsLane {
         let mut parts = BTreeMap::<String, Vec<Part>>::new();
         for (index, (page_id, scope, page, _)) in pages.iter().enumerate() {
             firsts.entry(scope.clone()).or_insert(index);
-            let Some(held) = self.pages.get(page_id) else {
+            let Some(held) = self.pages.get_mut(page_id) else {
                 continue;
             };
             parts.entry(scope.clone()).or_default().push(Part {
                 position: held.position.clone(),
-                result: held.fresh.as_ref().and_then(|fresh| fresh.result.clone()),
+                result: held.fresh.as_mut().and_then(|fresh| fresh.result.take()),
                 members: page
                     .members
                     .iter()

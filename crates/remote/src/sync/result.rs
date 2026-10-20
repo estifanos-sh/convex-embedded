@@ -44,12 +44,12 @@ impl FunctionResult {
     fn digest(&self) -> [u8; 32] {
         let mut hash = value::Hasher::new(value::Domain::FUNCTION_RESULT);
         match self {
-            Self::Value(value) => hash.fixed(&[0]).fixed(&value.encode()),
+            Self::Value(value) => hash.fixed(&[0]).value(value),
             Self::ErrorMessage(message) => hash.fixed(&[1]).fixed(message.as_bytes()),
             Self::ConvexError(error) => hash
                 .fixed(&[2])
                 .bytes(error.message.as_bytes())
-                .fixed(&error.data.encode()),
+                .value(&error.data),
         };
         hash.finish()
     }
@@ -145,6 +145,16 @@ impl QueryResults {
     pub(crate) fn settle(&mut self, query: QueryId) {
         if let Some((_, held)) = self.results.get_mut(&query) {
             *held = Held::Taken(*held.digest());
+        }
+    }
+
+    /// Hands over the query's result while it is whole, keeping only its digest.
+    pub(crate) fn lift(&mut self, query: QueryId) -> Option<FunctionResult> {
+        let (_, held) = self.results.get_mut(&query)?;
+        let digest = *held.digest();
+        match std::mem::replace(held, Held::Taken(digest)) {
+            Held::Whole(result, _) => Some(result),
+            Held::Taken(_) => None,
         }
     }
 

@@ -15,12 +15,19 @@
 //! - `pins`: the turn that connects and pins one field while `n` records of another, which no
 //!   page follows, are pending: its floor is read from the field's own floors, whatever else the
 //!   replica holds unresolved.
+//! - `answers`: a retained query's result of `n` rows arriving and its reader taking it up, as the
+//!   rows lane takes a page's watch answer: the allocations of the transition that holds it, and
+//!   of the take-up that reads the page out of it, stay those of one row whatever `n` is.
 //! - `scope`: a scope of `n` entries opening: the operations outstanding once its first page is
 //!   asked for are one round trip, whatever the scope holds.
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use remote::sync::{
+    FunctionResult, LogLinesMessage, ServerMessage, StateModification, StateVersion, SyncClient,
+    Timestamp, UdfPath,
+};
 use remote::{
     Command, DeploymentUrl, Effect, Input, Operations, RemoteConfig, RemoteDriver, RemoteScope,
     RemoteSubscription,
@@ -524,6 +531,57 @@ fn followed(dir: &Path, n: usize) -> Result<bool, String> {
     Ok(held)
 }
 
+/// The allocations of a transition that holds a result of `n` rows, and of taking that result up
+/// as a watch answer.
+fn answer(n: usize) -> Result<(u64, u64), String> {
+    let mut client = SyncClient::new();
+    let path: UdfPath = "embedded:pull".parse().map_err(|_| "a function path")?;
+    let subscriber = client.subscribe(path, Object::new());
+    let members = (0..n)
+        .map(|at| {
+            let mut member = Object::new();
+            member.insert("table", Value::String("notes".to_owned()));
+            member.insert("rowId", Value::String(format!("notes|{at:032x}")));
+            Value::Object(member)
+        })
+        .collect();
+    let mut page = Object::new();
+    page.insert("pageId", Value::String("page".to_owned()));
+    page.insert("members", Value::Array(members));
+    page.insert("changes", Value::Array(Vec::new()));
+    page.insert("merge", Value::Array(Vec::new()));
+    page.insert("files", Value::Array(Vec::new()));
+    let end = StateVersion {
+        query_set: 1,
+        identity: 0,
+        ts: Timestamp::decode(1).map_err(|error| error.to_string())?,
+    };
+    let transition = ServerMessage::Transition {
+        start_version: StateVersion {
+            query_set: 0,
+            identity: 0,
+            ts: Timestamp::MIN,
+        },
+        end_version: end,
+        modifications: vec![StateModification::QueryUpdated {
+            query_id: subscriber.query(),
+            value: Value::Object(page),
+            log_lines: LogLinesMessage(Vec::new()),
+            journal: None,
+        }],
+        client_clock_skew: None,
+        server_ts: None,
+    };
+    let (received, applied) = HEAP.measure(|| client.receive_message(transition));
+    applied?;
+    let (taken, watched) = HEAP.measure(|| match client.lift(subscriber) {
+        Some(FunctionResult::Value(value)) => remote::page::Watch::decode(value).map(drop),
+        _ => Ok(()),
+    });
+    watched.map_err(|error| error.to_string())?;
+    Ok((received.blocks, taken.blocks))
+}
+
 fn held(dir: &Path) -> Result<bool, String> {
     let n = 100;
     let (ops, live, blocks, stale) = sessions(dir, n)?;
@@ -576,6 +634,25 @@ fn held(dir: &Path) -> Result<bool, String> {
         small == large,
     );
     held &= followed(dir, n)?;
+    let ((received, taken), (received_m, taken_m)) = (answer(1_000)?, answer(10_000)?);
+    held &= report(
+        "answers: a transition",
+        "allocations",
+        1_000,
+        as_i64(usize::try_from(received).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(received_m).unwrap_or(usize::MAX)),
+        "<= 2x",
+        received_m <= 2 * received.max(1),
+    );
+    held &= report(
+        "answers: a take-up",
+        "allocations",
+        1_000,
+        as_i64(usize::try_from(taken).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(taken_m).unwrap_or(usize::MAX)),
+        "<= 2x",
+        taken_m <= 2 * taken.max(1),
+    );
     let (ops, live, stale) = owners(dir, n)?;
     let (ops_m, live_m, stale_m) = owners(dir, 10 * n)?;
     held &= report(

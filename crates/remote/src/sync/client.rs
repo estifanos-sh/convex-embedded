@@ -64,6 +64,8 @@ pub struct SyncClient {
     /// wall instant it was requested at: Convex's `Completed` requests, which stay in flight so
     /// the client reads its own writes.
     committed: BTreeMap<SessionRequestSeqNumber, (Timestamp, f64)>,
+    /// The committed mutations by the timestamp a transition must reach to read them back.
+    landing: BTreeSet<(Timestamp, SessionRequestSeqNumber)>,
     /// Each action requested and not yet answered, with the wall instant it was requested at and
     /// whether it has been handed to a socket. One never handed over goes on the next connection;
     /// one handed over is never sent again (Convex's `RequestManager.restart`: an action is not
@@ -100,6 +102,7 @@ impl SyncClient {
             mutations: BTreeMap::new(),
             handed: BTreeSet::new(),
             committed: BTreeMap::new(),
+            landing: BTreeSet::new(),
             actions: BTreeMap::new(),
             next_request_id: 0,
             outgoing: VecDeque::new(),
@@ -174,6 +177,24 @@ impl SyncClient {
             .is_some_and(|query| query.subscribers == 1);
         if alone && self.results.subscribers.contains(&subscriber) {
             self.results.settle(subscriber.0);
+        }
+    }
+
+    /// The subscriber's latest result, handed over and kept only as its digest: moved out while
+    /// the subscriber is the query's only one, copied while another still reads it.
+    pub fn lift(&mut self, subscriber: SubscriberId) -> Option<FunctionResult> {
+        let alone = self
+            .keys
+            .get(&subscriber.0)
+            .and_then(|key| self.queries.get(key))
+            .is_some_and(|query| query.subscribers == 1);
+        if !self.results.subscribers.contains(&subscriber) {
+            return None;
+        }
+        if alone {
+            self.results.lift(subscriber.0)
+        } else {
+            self.results.get(&subscriber).cloned()
         }
     }
 
@@ -354,20 +375,28 @@ impl SyncClient {
         });
         self.query_set_version = 1;
         self.version = StateVersion::initial();
-        let mut requests = self
+        let mut mutations = self
             .mutations
             .iter()
             .map(|(id, (message, _))| (*id, message))
-            .chain(
-                self.actions
-                    .iter()
-                    .filter(|(_, action)| !action.sent)
-                    .map(|(id, action)| (*id, &action.message)),
-            )
-            .collect::<Vec<_>>();
-        requests.sort_unstable_by_key(|(id, _)| *id);
-        self.outgoing
-            .extend(requests.into_iter().map(|(_, message)| message.clone()));
+            .peekable();
+        let mut actions = self
+            .actions
+            .iter()
+            .filter(|(_, action)| !action.sent)
+            .map(|(id, action)| (*id, &action.message))
+            .peekable();
+        loop {
+            let next = match (mutations.peek(), actions.peek()) {
+                (Some((mutation, _)), Some((action, _))) if mutation > action => actions.next(),
+                (Some(_), _) => mutations.next(),
+                (None, Some(_)) => actions.next(),
+                (None, None) => break,
+            };
+            if let Some((_, message)) = next {
+                self.outgoing.push_back(message.clone());
+            }
+        }
     }
 
     /// Whether the deployment has answered everything the last restart sent again: Convex's client
@@ -476,7 +505,13 @@ impl SyncClient {
                     self.apply(modification);
                 }
                 self.version = end_version;
-                self.committed.retain(|_, (ts, _)| *ts > end_version.ts);
+                while let Some(&(ts, request_id)) = self.landing.first() {
+                    if ts > end_version.ts {
+                        break;
+                    }
+                    self.landing.pop_first();
+                    self.committed.remove(&request_id);
+                }
             }
             ServerMessage::MutationResponse {
                 request_id,
@@ -493,6 +528,7 @@ impl SyncClient {
                 self.handed.remove(&request_id);
                 if let Some(ts) = ts {
                     self.committed.insert(request_id, (ts, at));
+                    self.landing.insert((ts, request_id));
                 }
                 self.older_mutations.remove(&request_id);
                 return Ok(Some(Answered {

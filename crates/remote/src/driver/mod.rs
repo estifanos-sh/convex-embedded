@@ -115,23 +115,20 @@ pub struct RemoteScope {
     pub release: Vec<RemoteSubscription>,
 }
 
-/// A subscription's identity: its function, arguments and cursor, as the hex of their one binary
-/// encoding, which orders an object's fields by name.
+/// A subscription's identity: the digest of its function, arguments and cursor, whose binary
+/// encoding orders an object's fields by name.
 fn remote_subscription_key(subscription: &RemoteSubscription) -> String {
-    let cursor = subscription.cursor.as_ref().map_or(Value::Null, |cursor| {
-        Value::Array(vec![
-            Value::String(cursor.path.clone()),
-            cursor.boundary.clone(),
-        ])
-    });
-    value::Hex::encode(
-        &Value::Array(vec![
-            Value::String(subscription.pull_fn.clone()),
-            subscription.pull_args.clone(),
-            cursor,
-        ])
-        .encode(),
-    )
+    let mut hash = value::Hasher::new(value::Domain::SUBSCRIPTION_KEY);
+    hash.bytes(subscription.pull_fn.as_bytes())
+        .value(&subscription.pull_args);
+    match &subscription.cursor {
+        None => hash.fixed(&[0]),
+        Some(cursor) => hash
+            .fixed(&[1])
+            .bytes(cursor.path.as_bytes())
+            .value(&cursor.boundary),
+    };
+    value::Hex::encode(&hash.finish())
 }
 
 /// A host's call to the driver, answered by `Effect::Answer` under the call's id.

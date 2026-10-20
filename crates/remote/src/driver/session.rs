@@ -223,13 +223,13 @@ impl Session {
     }
 
     pub(crate) fn replica(&self) -> RemoteResult<ReplicaId> {
-        ReplicaId::decode(self.store.read(|store| Ok(store.replica().id()?))?)
+        ReplicaId::decode(self.store.replica()?)
             .ok_or_else(|| RemoteError::protocol("the store has no replica identity"))
     }
 
     /// The root the replica was first minted as, which a reclaim's fresh replica keeps.
     pub(crate) fn root(&self) -> RemoteResult<ReplicaId> {
-        ReplicaId::decode(self.store.read(|store| Ok(store.replica().root()?))?)
+        ReplicaId::decode(self.store.root()?)
             .ok_or_else(|| RemoteError::protocol("the store has no replica root"))
     }
 

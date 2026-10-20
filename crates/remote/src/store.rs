@@ -15,6 +15,9 @@ pub(crate) struct Store {
     held: Arc<EmbeddedStore>,
     jobs: Cell<usize>,
     partition: RefCell<Option<String>>,
+    /// The root of the partition it was read in, which every rotation and clear of that
+    /// partition keeps.
+    root: RefCell<Option<(String, [u8; 16])>>,
 }
 
 #[cold]
@@ -37,6 +40,7 @@ impl Store {
             held: store,
             jobs: Cell::new(0),
             partition: RefCell::new(None),
+            root: RefCell::new(None),
         }
     }
 
@@ -64,18 +68,47 @@ impl Store {
         work: &mut dyn FnMut(&EmbeddedStore),
     ) -> Result<(), StorageError> {
         if !unfenced {
-            let key = self.held.identity().key();
-            if self
-                .partition
-                .borrow_mut()
-                .get_or_insert_with(|| key.clone())
-                != &key
-            {
-                return Err(left());
-            }
+            self.fence()?;
         }
         self.jobs.set(self.jobs.get() + 1);
         self.held.job(work)
+    }
+
+    /// Refuses while the store stands outside the partition the session is bound to.
+    fn fence(&self) -> Result<String, StorageError> {
+        let key = self.held.identity().key();
+        if self
+            .partition
+            .borrow_mut()
+            .get_or_insert_with(|| key.clone())
+            != &key
+        {
+            return Err(left());
+        }
+        Ok(key)
+    }
+
+    /// The store's replica id, read from the store's own memory once the fence admits the
+    /// session, and by a job only before the store holds it.
+    pub(crate) fn replica(&self) -> RemoteResult<[u8; 16]> {
+        self.fence()?;
+        match self.held.replica_held() {
+            Some(id) => Ok(id),
+            None => self.read(|store| Ok(store.replica().id()?)),
+        }
+    }
+
+    /// The root of the store's replica, read by a job once for each partition.
+    pub(crate) fn root(&self) -> RemoteResult<[u8; 16]> {
+        let key = self.fence()?;
+        if let Some((held, root)) = &*self.root.borrow() {
+            if *held == key {
+                return Ok(*root);
+            }
+        }
+        let root = self.read(|store| Ok(store.replica().root()?))?;
+        *self.root.borrow_mut() = Some((key, root));
+        Ok(root)
     }
 
     fn exec<T, E: From<StorageError>>(

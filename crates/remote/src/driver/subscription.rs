@@ -172,6 +172,14 @@ impl PullLane {
         (write, pull_changes, page.merge)
     }
 
+    /// `value`'s encoding as a length-prefixed part of `hash`, streamed rather than built.
+    fn frame(hash: &mut value::Hasher, value: &Value) {
+        let mut size = value::Writer::measure();
+        value.write(&mut size);
+        let length = u32::try_from(size.size()).unwrap_or(u32::MAX);
+        hash.fixed(&length.to_be_bytes()).value(value);
+    }
+
     /// One page's part of the retained result `descriptor` names, at `position` among its
     /// query's pages: its skeleton, the rows it splices in, and the rows the page holds, with
     /// `skeleton_hash` covering the skeleton and its rows so a change to the rows alone still
@@ -183,7 +191,7 @@ impl PullLane {
         mut members: Vec<storage::RemoteMember>,
     ) -> storage::ResultEntry {
         let mut hash = value::Hasher::new(value::Domain::SKELETON);
-        hash.bytes(&payload.skeleton.encode());
+        Self::frame(&mut hash, &payload.skeleton);
         let addresses = Value::Array(
             payload
                 .rows
@@ -197,7 +205,7 @@ impl PullLane {
                 })
                 .collect(),
         );
-        hash.bytes(&addresses.encode());
+        Self::frame(&mut hash, &addresses);
         drop(addresses);
         for field in &payload.fields {
             for text in [

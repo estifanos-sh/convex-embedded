@@ -336,19 +336,18 @@ impl Watch {
         .args(runtime, replica_id, epoch)
     }
 
-    /// The watch's answer, read from the result the subscription holds: a page answer is copied
-    /// out of it once, and only a rebase or a split, which are a few fields, is read whole.
-    pub fn decode(value: &Value) -> RemoteResult<Watched> {
+    /// The watch's answer, read from the result the subscription held.
+    pub fn decode(value: Value) -> RemoteResult<Watched> {
         let rebase = matches!(value.get("kind"), Some(Value::String(kind)) if kind == "epoch");
         if rebase || matches!(value.get("split"), Some(Value::Boolean(true))) {
-            let fields = Fields::open(value.clone(), "embedded:pull watch")?;
+            let fields = Fields::open(value, "embedded:pull watch")?;
             if let Some(Answered::Rebase(epoch)) = Answered::<()>::rebase(&fields)? {
                 return Ok(Watched::Rebase(epoch));
             }
             fields.only(&["split", "pageId"])?;
             return Ok(Watched::Split);
         }
-        PageAnswer::decode_one(value.clone()).map(|answer| Watched::Page(Box::new(answer)))
+        PageAnswer::decode_one(value).map(|answer| Watched::Page(Box::new(answer)))
     }
 }
 

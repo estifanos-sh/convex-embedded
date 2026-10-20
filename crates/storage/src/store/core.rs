@@ -58,6 +58,13 @@ pub(super) fn commit_seq_key(path_key: &str, identity_key: &str) -> String {
 }
 
 impl EmbeddedStore {
+    /// The replica id the store holds in memory for the active partition, which a rotation, a
+    /// clear and a partition move each replace as they commit; none until it is first read.
+    #[must_use]
+    pub fn replica_held(&self) -> Option<[u8; 16]> {
+        self.replica_id.read()
+    }
+
     /// Deletes the store at `path`, whatever layout wrote it, so the next open starts empty:
     /// every row, pending write, revision and blob it held. Refused while any store holds the
     /// path open, in this process or another.
