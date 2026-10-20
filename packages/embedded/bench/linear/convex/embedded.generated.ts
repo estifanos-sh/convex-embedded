@@ -350,20 +350,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "2fbf182b97c9fa09458dc87a99a4e4880822826221565e9172e82378b38ee710";
-
-export const modules = {
-  attachments: () => import("./attachments.js"),
-  cards: () => import("./cards.js"),
-  ceilings: () => import("./ceilings.js"),
-  history: () => import("./history.js"),
-  kinds: () => import("./kinds.js"),
-  nests: () => import("./nests.js"),
-  notes: () => import("./notes.js"),
-  parts: () => import("./parts.js"),
-  titles: () => import("./titles.js"),
-  watch: () => import("./watch.js"),
-};
+export const moduleGraphHash = "8eb6c51cb971c36f7ac9e7599baffdb033e1bde4dbb760186bb049b2ad788585";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the
@@ -373,4 +360,6 @@ export const localModules = {
   "local/linear": "../local/linear.js",
 };
 
-export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal(schema);
+// Pure, so a deployment module that imports only the manifest leaves the device's builders out.
+export const local: ReturnType<typeof defineLocal<typeof schema>> =
+  /* @__PURE__ */ defineLocal(schema);

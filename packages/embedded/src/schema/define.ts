@@ -35,9 +35,6 @@ import type {
   VObject,
 } from "convex/values";
 import { Annotated, fieldMeta, validatorJson, type EmbeddedMergeValidator } from "./meta";
-import { Hasher, Hex } from "../lib/digest";
-import { Domain } from "../lib/domain";
-import { canonicalText, omitFields } from "../lib/hash";
 import type { StoreSchema, TableDef } from "../storage/types";
 
 /** Placement assigned to a table materialized by an embedded client. */
@@ -179,10 +176,16 @@ export interface EmbeddedSchemaPlacements {
   validators: Record<string, Record<string, ValidatorJSON>>;
 }
 
+/**
+ * The application's tables as the device store lays them out; `RuntimeSchema.join` adds the
+ * component's and the hash, so defining a schema never reaches the hasher.
+ */
+export type StoreTables = Pick<StoreSchema, "tables">;
+
 /** Complete placement and storage interpretation of an embedded application schema. */
 export interface EmbeddedSchemaAnalysis {
   placements: EmbeddedSchemaPlacements;
-  storeSchema: StoreSchema;
+  storeSchema: StoreTables;
   tables: string[];
 }
 
@@ -255,11 +258,13 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
 
   // `doc` and `id` are Convex's own `SchemaDefinition` members; a name outside the schema refuses
   // as Convex's would.
-  doc<Name extends string>(name: Name): DocValidator<Name, TableDefinition["validator"]> {
+  doc<Name extends string>(
+    name: Name & keyof HostedTables<Tables>,
+  ): DocValidator<Name, HostedTables<Tables>[Name & keyof HostedTables<Tables>]["validator"]> {
     return docValidator(name, hostedTable(this.tables, name));
   }
 
-  id<Name extends string>(name: Name): VId<GenericId<Name>> {
+  id<Name extends string>(name: Name & keyof HostedTables<Tables>): VId<GenericId<Name>> {
     hostedTable(this.tables, name);
     return v.id(name);
   }
@@ -283,8 +288,11 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
   }
 }
 
-function hostedTable(tables: GenericSchema, name: string): TableDefinition {
-  const table = tables[name];
+function hostedTable<Schema extends GenericSchema, Name extends keyof Schema & string>(
+  tables: Schema,
+  name: Name,
+): Schema[Name] {
+  const table: Schema[Name] | undefined = tables[name];
   if (table === undefined) {
     throw new EmbeddedDefinitionError(
       `Table "${name}" is not in this schema. Tables in this schema: ${Object.keys(tables).join(", ")}`,
@@ -299,7 +307,7 @@ const schemaMark = new Annotated<EmbeddedSchema>("convex-embedded:schema");
 interface SchemaLayout {
   hosted: GenericSchema;
   placements: EmbeddedSchemaPlacements;
-  store: StoreSchema;
+  store: StoreTables;
 }
 
 /**
@@ -323,7 +331,7 @@ class Layout {
     return this.derived.placements;
   }
 
-  get store(): StoreSchema {
+  get store(): StoreTables {
     return this.derived.store;
   }
 
@@ -382,19 +390,7 @@ function derive(tables: GenericSchema, unmarked: "remote" | "replicated"): Schem
   ]) {
     list.sort();
   }
-  // A device's store never reads the hash (its core takes the pack manifest's), and spelling it is
-  // a SHA-256 in the interpreted engine, so it is spelled at its first read.
-  let hash: string | undefined;
-  return {
-    hosted,
-    placements,
-    store: {
-      get hash() {
-        return (hash ??= schemaFingerprint({ tables: stored }));
-      },
-      tables: stored,
-    },
-  };
+  return { hosted, placements, store: { tables: stored } };
 }
 
 const layoutMark = new Annotated<Layout>("convex-embedded:schema-layout");
@@ -446,16 +442,6 @@ export function assertReplicatedIndex(
       `Replicated functions cannot access remote index ${table}.${index}.`,
     );
   }
-}
-
-/** @internal */
-export function projectWireDoc<T extends Record<string, unknown>>(
-  placements: EmbeddedSchemaPlacements,
-  table: string,
-  document: T,
-): T {
-  const merge = placements.merge[table];
-  return merge === undefined ? document : omitFields(document, merge);
 }
 
 type IndexShape = { indexDescriptor: string; fields: string[] };
@@ -644,10 +630,6 @@ function exportDefinition<Shape>(definition: object): Shape {
   const method: unknown = Reflect.get(definition, "export");
   if (typeof method !== "function") throw new EmbeddedDefinitionError("definition has no export()");
   return method.call(definition);
-}
-
-export function schemaFingerprint(schema: unknown): string {
-  return Hex.encode(new Hasher(Domain.SCHEMA).text(canonicalText(schema)).finish());
 }
 
 /** The device store's layout of one table: its indexed columns and the indexes over them. */

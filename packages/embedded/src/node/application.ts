@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 
 import type { RuntimeFunctionManifest } from "../runtime/described";
 
-type ModuleMap = Record<string, () => Promise<Record<string, unknown>>>;
 type LocalModuleMap = Record<string, () => Promise<unknown>>;
 import { EmbeddedSchema } from "../schema/define";
 import { RuntimeSchema } from "../schema/runtime";
@@ -23,10 +22,10 @@ const VISIBILITIES: readonly Visibility[] = ["public", "internal"];
 
 /**
  * The application a Node or Bun worker runs: what the bundler's generated contract
- * (`embedded.generated.ts`) exports, its schema, its modules' loaders, its device-only modules and
- * its module graph hash, as one bundle. Both realms load it: the worker runs it, and the main
- * thread names its device-only functions with it, since a call names a local function by the
- * reference its module was stamped with in the realm that holds it.
+ * (`embedded.generated.ts`) exports, its schema, its device-only modules and its module graph hash,
+ * as one bundle. Both realms load it: the worker runs it, and the main thread names its device-only
+ * functions with it, since a call names a local function by the reference its module was stamped
+ * with in the realm that holds it.
  */
 export class Application {
   constructor(
@@ -34,7 +33,6 @@ export class Application {
       readonly moduleGraphHash: string;
       /** The application's device-only modules, which the main thread names its functions by. */
       readonly localModules?: LocalModuleMap;
-      readonly modules?: ModuleMap;
     },
     readonly schemaHash: string,
   ) {}
@@ -73,13 +71,11 @@ export class Application {
     const exports = record(input);
     const schema = EmbeddedSchema.decode(exports?.schema);
     const moduleGraphHash = text(exports?.moduleGraphHash);
-    const modules = decodeModules(exports?.modules);
     const localModules = decodeLocalModules(exports?.localModules, url);
     const manifest = decodeManifest(exports?.embeddedManifest);
     if (
       schema === undefined ||
       moduleGraphHash === undefined ||
-      modules === undefined ||
       localModules === undefined ||
       manifest === undefined
     )
@@ -92,7 +88,6 @@ export class Application {
         localModules,
         manifest,
         moduleGraphHash,
-        modules,
         root: "",
         storeSchema,
       },
@@ -113,22 +108,6 @@ export class Application {
       ),
     );
   }
-}
-
-function decodeModules(input: unknown): ModuleMap | undefined {
-  const entries = record(input);
-  if (entries === undefined) return undefined;
-  const modules: ModuleMap = {};
-  for (const [moduleId, load] of Object.entries(entries)) {
-    if (typeof load !== "function") return undefined;
-    modules[moduleId] = async () => {
-      const exports = record(await Reflect.apply(load, undefined, []));
-      if (exports === undefined)
-        throw new EmbeddedDefinitionError(`Convex module ${moduleId} exports nothing.`);
-      return exports;
-    };
-  }
-  return modules;
 }
 
 /** Each device-only module's specifier, resolved from the generated module's own URL. */

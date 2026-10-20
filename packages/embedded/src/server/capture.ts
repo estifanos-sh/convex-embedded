@@ -10,10 +10,10 @@ import type {
 } from "convex/server";
 
 import type { ChangedRow } from "../component/fan";
-import { hashDocument, hashValue } from "../lib/hash";
+import { hashDocument, hashValue, omitFields } from "../lib/hash";
 import { Domain } from "../lib/domain";
 import { record } from "../lib/record";
-import { assertReplicatedTable, projectWireDoc } from "../schema/define";
+import { assertReplicatedTable, type EmbeddedSchemaPlacements } from "../schema/define";
 import type { Disclosure } from "../schema/disclosure";
 import { fieldValue } from "../schema/field";
 import { ProjectedQuery } from "./hosted";
@@ -604,4 +604,13 @@ function assignFieldPath(value: Record<string, unknown>, path: string, written: 
   }
   if (written === DELETE_FIELD) delete current[last];
   else own(current, last, written);
+}
+
+function projectWireDoc<T extends Record<string, unknown>>(
+  placements: EmbeddedSchemaPlacements,
+  table: string,
+  document: T,
+): T {
+  const merge = placements.merge[table];
+  return merge === undefined ? document : omitFields(document, merge);
 }

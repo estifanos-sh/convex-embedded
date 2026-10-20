@@ -31,19 +31,14 @@ export class Virtual {
   }
 
   /**
-   * The registry module: schema, manifest, and lazy module thunks. A browser build names each file
-   * of the device pack by the URL its bundler serves it from (`files: "url"`); a Metro build names
-   * each by its name alone (`files: "name"`), which the app's build puts beside its JavaScript
-   * bundle and a development server serves under `PACK_SERVED`.
+   * The registry module: schema, manifest, pack, and device-only module thunks; a device runs its
+   * Convex modules from the pack, so the registry names none of them. A browser build names each
+   * file of the device pack by the URL its bundler serves it from (`files: "url"`); a Metro build
+   * names each by its name alone (`files: "name"`), which the app's build puts beside its
+   * JavaScript bundle and a development server serves under `PACK_SERVED`.
    */
   registry(files: "url" | "name" = "url"): string {
     const { bundle } = this;
-    const moduleEntries = Object.entries(bundle.modules)
-      .map(
-        ([moduleId, filePath]) =>
-          `  ${key(moduleId)}: () => import(${JSON.stringify(Virtual.source.encode(filePath))}),`,
-      )
-      .join("\n");
     const localEntries = Object.entries(bundle.localModules)
       .map(
         ([moduleId, module]) =>
@@ -60,9 +55,6 @@ export class Virtual {
     })};
 export const embeddedManifest = ${JSON.stringify(bundle.manifest)};
 export const pack = ${pack.literal};
-export const modules = {
-${moduleEntries}
-};
 export const localModules = {
 ${localEntries}
 };

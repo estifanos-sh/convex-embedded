@@ -1,10 +1,4 @@
-import {
-  embeddedManifest,
-  embeddedSchema,
-  localModules,
-  modules,
-  pack,
-} from "virtual:convex-embedded";
+import { embeddedManifest, embeddedSchema, localModules, pack } from "virtual:convex-embedded";
 
 import { join } from "node:path";
 
@@ -30,7 +24,6 @@ export function benchApplication(): Application {
       localModules,
       manifest: embeddedManifest,
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
-      modules,
       root: join(dir, pack.root),
       storeSchema: runtimeStoreSchema,
     },

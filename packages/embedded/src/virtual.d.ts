@@ -1,5 +1,4 @@
 declare module "virtual:convex-embedded" {
-  export const modules: Record<string, () => Promise<Record<string, unknown>>>;
   /**
    * The device pack a host places to install it: the manifest's name, `root`, and each file it
    * places by name (the sections, then the manifest) with its length and the URL it is served

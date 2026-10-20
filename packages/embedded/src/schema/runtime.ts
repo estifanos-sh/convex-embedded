@@ -1,6 +1,9 @@
 import componentSchema from "../component/schema";
+import { Hasher, Hex } from "../lib/digest";
+import { Domain } from "../lib/domain";
+import { canonicalText } from "../lib/hash";
 import type { StoreSchema } from "../storage/types";
-import { EmbeddedSchema, assertPhysicalIdentifiers, schemaFingerprint } from "./define";
+import { EmbeddedSchema, assertPhysicalIdentifiers, type StoreTables } from "./define";
 
 /**
  * The device store layout: an application's tables and the component's. Only the bundler and the
@@ -8,7 +11,7 @@ import { EmbeddedSchema, assertPhysicalIdentifiers, schemaFingerprint } from "./
  * does not evaluate the component's schema.
  */
 export class RuntimeSchema {
-  static join(application: StoreSchema): StoreSchema {
+  static join(application: StoreTables): StoreSchema {
     const { tables: component } = new EmbeddedSchema(
       componentSchema.tables,
       undefined,
@@ -25,6 +28,9 @@ export class RuntimeSchema {
       return renamed;
     });
     const tables = [...application.tables, ...physical];
-    return { ...application, hash: schemaFingerprint({ tables }), tables };
+    return {
+      hash: Hex.encode(new Hasher(Domain.SCHEMA).text(canonicalText({ tables })).finish()),
+      tables,
+    };
   }
 }
