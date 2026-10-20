@@ -1,15 +1,15 @@
 //! Placing a pack: copying the files a build put where nothing maps them (an Android package's
 //! assets, compressed or not, an application bundle, a development server's URLs) into a directory
-//! of the device's own, where [`Folder`] maps them. Each file streams into a sibling `.part`, is
-//! verified once against the digest its name spells ([`crate::verify`]) and only then renamed to
-//! that name, so a file under a trusted name is always whole and its own (`docs/laws/engine.md`,
+//! of the device's own, where [`crate::Folder`] maps them. Each file streams into a sibling `.part`, is
+//! verified as it streams against the digest its name spells ([`Verifier`]) and only then renamed
+//! to that name, so a file under a trusted name is always whole and its own (`docs/laws/engine.md`,
 //! "Pack"). The manifest is written last, so a directory holding it holds every section it names.
 
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write as _};
 use std::path::{Path, PathBuf};
 
-use crate::{Digest, Error, Folder, Manifest};
+use crate::{Digest, Error, Manifest, Verifier};
 
 /// The manifest's file name in a build's output and in a directory placed from one.
 const MANIFEST: &str = "manifest";
@@ -50,6 +50,7 @@ pub struct Part {
     file: String,
     path: PathBuf,
     out: Option<File>,
+    verifier: Option<Verifier>,
 }
 
 impl Part {
@@ -60,7 +61,11 @@ impl Part {
             return Err(unwritten(&self.path, &ErrorKind::NotFound.into()));
         };
         out.write_all(piece)
-            .map_err(|error| unwritten(&self.path, &error))
+            .map_err(|error| unwritten(&self.path, &error))?;
+        if let Some(verifier) = self.verifier.as_mut() {
+            verifier.update(piece);
+        }
+        Ok(())
     }
 }
 
@@ -99,11 +104,16 @@ impl Install {
         self.dir.join(file).is_file()
     }
 
-    /// Begins placing `file`.
+    /// Begins placing `file`, whose name spells the digest of its bytes.
     ///
     /// # Errors
-    /// [`Error::Unwritten`] when the directory refuses the file.
+    /// [`Error::Malformed`] for a name that is no digest's, [`Error::Unwritten`] when the directory
+    /// refuses the file.
     pub fn part(&self, file: &str) -> Result<Part, Error> {
+        self.begin(file, Some(Verifier::new(file)?))
+    }
+
+    fn begin(&self, file: &str, verifier: Option<Verifier>) -> Result<Part, Error> {
         let mut path = self.dir.join(file).into_os_string();
         path.push(PART);
         let path = PathBuf::from(path);
@@ -112,6 +122,7 @@ impl Install {
             file: file.to_owned(),
             path,
             out: Some(out),
+            verifier,
         })
     }
 
@@ -122,19 +133,13 @@ impl Install {
     /// [`Error::Malformed`] for bytes that are not the file's, [`Error::Unwritten`] when the
     /// directory refuses the write; the part is removed either way.
     pub fn seal(&self, mut part: Part) -> Result<(), Error> {
-        self.settle(&mut part, true)
-    }
-
-    fn settle(&self, part: &mut Part, verified: bool) -> Result<(), Error> {
         let Some(out) = part.out.as_ref() else {
             return Err(unwritten(&part.path, &ErrorKind::NotFound.into()));
         };
         out.sync_all()
             .map_err(|error| unwritten(&part.path, &error))?;
-        if verified {
-            let mut name = part.file.clone();
-            name.push_str(PART);
-            crate::verify(&Folder::new(&self.dir), &name)?;
+        if let Some(verifier) = part.verifier.take() {
+            verifier.finish()?;
         }
         let path = self.dir.join(&part.file);
         std::fs::rename(&part.path, &path).map_err(|error| unwritten(&path, &error))?;
@@ -166,9 +171,9 @@ impl Install {
                     self.seal(part)?;
                 }
             }
-            let mut part = self.part(MANIFEST)?;
+            let mut part = self.begin(MANIFEST, None)?;
             part.write(&bytes)?;
-            self.settle(&mut part, false)?;
+            self.seal(part)?;
         }
         self.prune(&|file| {
             file == MANIFEST

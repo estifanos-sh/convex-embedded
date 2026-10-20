@@ -163,6 +163,7 @@ export class BrowserWorker {
     opfs.debug = phase;
     const performers = { dialer: new BrowserDialer(), transfer: new BrowserTransfer() };
     let store: NativeStore | undefined;
+    let installing: Promise<void> | undefined;
     try {
       let storagePath = options.storagePath;
       const program = options.program ?? Program.open(options.wasm, phase);
@@ -191,6 +192,10 @@ export class BrowserWorker {
         opfs,
         program: await program,
       });
+      installing = loading.then((bundle) =>
+        opfs.install(options.storagePath, bundle.pack, wasm.instance),
+      );
+      installing.catch(() => undefined);
       phase("worker:store:open:start");
       const opened = await NativeStore.open(
         wasm.module.Store,
@@ -203,7 +208,7 @@ export class BrowserWorker {
       store = opened;
       progress({ name: "store-setup" });
       const bundle = await loading;
-      await opfs.install(options.storagePath, bundle.pack, (file) => wasm.instance.verify(file));
+      await installing;
       const runner = await Worker.runner(opened, bundle, trace, options.deployment !== "", () =>
         progress({ name: "store-setup" }),
       );
@@ -232,6 +237,7 @@ export class BrowserWorker {
       trace.close(opening, error);
       page()?.frame(failed(error));
       await store?.close().catch(() => undefined);
+      await installing?.catch(() => undefined);
       opfs.close();
       throw error;
     }

@@ -116,15 +116,20 @@ nothing maps them places them through the core (`pack::Install`, reached as `hos
 the device's own (Android the pack its assets carry, compressed or not, through the NDK's asset
 manager; a React Native release build the files Metro wrote beside its JavaScript bundle, which the
 app's assets or bundle carry, and the ICU data the package ships there), into a `.part` that is
-verified against the digest its name spells (`pack::verify`) before it is renamed to that name, the
+verified against the digest its name spells as its bytes are written (`pack::Verifier`, so a
+placed file is hashed once and never read back) before it is renamed to that name, the
 manifest written last, every other file of the directory deleted after it, and a section whose
 digest-named file is there already kept. A React Native app whose JavaScript bundle a Metro server
 serves names `CoreInput::Install` the files that server serves (`PACK_SERVED`), ICU's among them,
 and the core places each it does not hold the same way, streamed in by the performer's `download`
 effect, one at a time and the manifest last, before it installs the pack. In a browser's worker `root`
 is the manifest's OPFS name: the worker places each file into OPFS once under its name (the
-manifest under its own digest, ICU's section downloaded) and holds it by a read-only synchronous
-access handle, a lease being one allocation filled from it by range. A browser without OPFS has no
+manifest under its own digest, ICU's section downloaded), the sections at once while the store
+opens and the manifest after them, each streamed into a `.part` the core verifies chunk by chunk
+(`pack_verifier_open`, `_update`, `_finish`) before it is renamed, and holds it by a read-only
+synchronous access handle, a lease being one allocation filled from it by range. A section's
+download bypasses the HTTP cache (`cache: "no-store"`): OPFS keeps the file under its digest, so a
+cached copy is never read again. A browser without OPFS has no
 store to hold the files in, and its open is refused as any store's is.
 
 ## Intl

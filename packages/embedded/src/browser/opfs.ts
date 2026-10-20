@@ -1,6 +1,8 @@
 import { EmbeddedError, EmbeddedInvariantError, StorageUnavailableError } from "../lib/error";
 import { record } from "../lib/record";
 import type { Attributes } from "../runtime/trace";
+import type { WasmInstance } from "./instance";
+import { Verifier } from "./verifier";
 
 interface SyncAccessHandle {
   close(): void;
@@ -54,6 +56,7 @@ const STORE_SUFFIXES = [
 
 /** A pack file streams into `<digest-name>.part`, which is renamed to its digest name once verified. */
 const PART_SUFFIX = ".part";
+const MANIFEST_SUFFIX = ".manifest";
 const PLACED_FILE = /\.(?:sec|manifest)(?:\.part)?$/;
 /** Held while a pack's files are listed, placed and pruned, so no worker prunes what another is placing. */
 const PLACING = "convex-embedded:pack";
@@ -149,21 +152,29 @@ export class Opfs {
   }
 
   /**
-   * Installs the pack files `placements` for the store at `path`, the manifest last: the store's
-   * list of them is written first, so no other worker prunes a file while it is being placed;
-   * each file not yet whole is streamed into OPFS and then `verify`d once, by the core, over the
-   * placed bytes; and the files no store's list names are removed. Held under one lock, whose
-   * grant is the event the placement waits for.
+   * Installs the pack files `placements` for the store at `path`, the sections at once and the
+   * manifest after them: the store's list of them is written first, so no other worker prunes a
+   * file while it is being placed; each file not yet whole is streamed into OPFS, verified by the
+   * core of `instance` as its bytes arrive; and the files no store's list names are removed. Held
+   * under one lock, whose grant is the event the placement waits for.
    */
   async install(
     path: string,
     placements: readonly Placement[],
-    verify: (file: string) => void,
+    instance: WasmInstance,
   ): Promise<void> {
     await locks().request(PLACING, async () => {
       const root = await this.root();
       await this.list(root, `${path}${PACK_SUFFIX}`, placements);
-      for (const placement of placements) await this.place(root, placement, verify);
+      const sections = placements.filter(({ file }) => !file.endsWith(MANIFEST_SUFFIX));
+      const placed = await Promise.allSettled(
+        sections.map((placement) => this.place(root, placement, instance)),
+      );
+      const failure = placed.find((result) => result.status === "rejected");
+      if (failure !== undefined) throw failure.reason;
+      for (const placement of placements) {
+        if (placement.file.endsWith(MANIFEST_SUFFIX)) await this.place(root, placement, instance);
+      }
       await this.prune(root);
     });
   }
@@ -192,24 +203,25 @@ export class Opfs {
   private async place(
     root: DirectoryHandle,
     placement: Placement,
-    verify: (file: string) => void,
+    instance: WasmInstance,
   ): Promise<void> {
     const { file, size } = placement;
     if (this.byPath.has(file)) return;
-    if (!(await held(root, file, size))) await this.stream(root, placement, verify);
+    if (!(await held(root, file, size))) await this.stream(root, placement, instance);
     const handle = await root.getFileHandle(file, { create: false });
     this.hold(file, await handle.createSyncAccessHandle({ mode: "read-only" }));
   }
 
   /**
-   * Streams the file into a temporary name, has the core verify it there (its name's stem is the
-   * digest either way), and only then renames it to its digest name; a file that is not what its
-   * name says is removed, and a crash leaves only a temporary file, which the next prune removes.
+   * Streams the file into a temporary name while the core verifies each chunk it writes (its
+   * name's stem is the digest either way), and only once its bytes are whole and the digest's
+   * renames it to its digest name; a file that is not what its name says is removed, and a crash
+   * leaves only a temporary file, which the next prune removes.
    */
   private async stream(
     root: DirectoryHandle,
     { file, size, source }: Placement,
-    verify: (file: string) => void,
+    instance: WasmInstance,
   ): Promise<void> {
     const part = `${file}${PART_SUFFIX}`;
     const handle = await fileHandle(root, part);
@@ -219,28 +231,25 @@ export class Opfs {
         "ConvexEmbeddedClient browser storage requires OPFS FileSystemFileHandle.move support.",
       );
     }
+    const verifier = new Verifier(instance, file);
     const writer = await exclusive(handle);
     try {
       writer.truncate(0);
-      if ((await download(writer, source)) !== size) {
+      if ((await download(writer, source, verifier)) !== size) {
         throw new EmbeddedError(
           "EMBEDDED_STORAGE",
           `The device pack's file ${file} was not whole.`,
         );
       }
       writer.flush();
-    } finally {
-      closeQuietly(writer);
-    }
-    this.hold(part, await handle.createSyncAccessHandle({ mode: "read-only" }));
-    try {
-      verify(part);
+      verifier.finish();
     } catch (error) {
-      this.drop(part);
+      verifier.abandon();
+      closeQuietly(writer);
       await root.removeEntry?.(part);
       throw error;
     }
-    this.drop(part);
+    closeQuietly(writer);
     await handle.move(file);
   }
 
@@ -322,10 +331,6 @@ export class Opfs {
     this.byPath.set(path, { handle: this.nextHandle, sync });
     this.byHandle.set(this.nextHandle, sync);
     return sync;
-  }
-
-  private drop(path: string): void {
-    this.release(this.byPath.get(path)?.handle ?? 0);
   }
 
   private release(handle: number): number {
@@ -417,10 +422,20 @@ async function exclusive(file: FileHandle): Promise<SyncAccessHandle> {
   }
 }
 
-/** Streams what `source` answers into `writer` from its start; answers how many bytes it wrote. */
-async function download(writer: SyncAccessHandle, source: URL): Promise<number> {
+/**
+ * Streams what `source` answers into `writer` from its start, handing `verifier` each chunk as it
+ * is written; answers how many bytes it wrote.
+ */
+async function download(
+  writer: SyncAccessHandle,
+  source: URL,
+  verifier: Verifier,
+): Promise<number> {
   try {
-    const response = await fetch(source);
+    // OPFS keeps the placed file under its digest, so an HTTP cache copy is never read again; and
+    // a cache that cannot hold a body of unannounced length fails the fetch itself
+    // (ERR_CACHE_WRITE_FAILURE, as Chromium's in-memory cache does for a chunked ICU section).
+    const response = await fetch(source, { cache: "no-store" });
     if (!response.ok || response.body === null) {
       throw new EmbeddedError("EMBEDDED_STORAGE", `${source.href} could not be downloaded.`);
     }
@@ -428,6 +443,7 @@ async function download(writer: SyncAccessHandle, source: URL): Promise<number> 
     const reader = response.body.getReader();
     for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
       at += writer.write(chunk.value, { at });
+      verifier.update(chunk.value);
     }
     return at;
   } catch (cause) {

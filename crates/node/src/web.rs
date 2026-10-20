@@ -162,23 +162,101 @@ pub unsafe extern "C" fn core_exchange(
     })
 }
 
-/// Verifies the placed file whose name the block holds against the digest in it, once, when the
-/// host has placed it (`docs/laws/engine.md`, "Pack"); the file stays trusted by its name.
+/// Every pack file the host is placing, its verification by handle (its index plus one).
+static VERIFIERS: Mutex<Vec<Option<pack::Verifier>>> = Mutex::new(Vec::new());
+
+fn verifiers() -> MutexGuard<'static, Vec<Option<pack::Verifier>>> {
+    VERIFIERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Starts verifying the file whose name the block holds against the digest in it, answering a
+/// handle the host hands each of its bytes to as it places them (`docs/laws/engine.md`, "Pack"),
+/// so the placed file is hashed once and never read back.
 ///
 /// # Safety
 ///
 /// `file` and `len` must name a block `binding_alloc` returned, handed over once.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pack_verify(file: *mut u8, len: usize) -> *mut u8 {
+pub unsafe extern "C" fn pack_verifier_open(file: *mut u8, len: usize) -> *mut u8 {
     // SAFETY: the caller hands over a block `binding_alloc` returned.
     let file = unsafe { memory::request(file, len) };
-    let verified = std::str::from_utf8(&file)
+    let verifier = std::str::from_utf8(&file)
         .map_err(|_| Failure::coded("EMBEDDED_INVARIANT", "a placed file's name is not text"))
         .and_then(|file| {
-            pack::verify(&storage::opfs::Folder, file)
+            pack::Verifier::new(file)
                 .map_err(|error| Failure::coded(error.code(), error.to_string()))
         });
-    memory::reply(Reply::done(verified))
+    memory::reply(match verifier {
+        Ok(verifier) => {
+            let mut verifiers = verifiers();
+            // A finished verification's slot is reused, so placing never grows the table.
+            let index = if let Some(index) = verifiers.iter().position(Option::is_none) {
+                verifiers[index] = Some(verifier);
+                index
+            } else {
+                verifiers.push(Some(verifier));
+                verifiers.len() - 1
+            };
+            match u32::try_from(index + 1) {
+                Ok(handle) => {
+                    let mut out = Reply::ok(5);
+                    out.u32(handle);
+                    out.finish()
+                }
+                Err(_) => Reply::failed(&Failure::coded(
+                    "EMBEDDED_INVARIANT",
+                    "too many files placing",
+                )),
+            }
+        }
+        Err(failure) => Reply::failed(&failure),
+    })
+}
+
+/// Hands the verification `handle` names the file's next bytes, in order; answers 0, or -1 for a
+/// handle that names none.
+///
+/// # Safety
+///
+/// `bytes` and `len` must name a block `binding_alloc` returned, handed over once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pack_verifier_update(handle: u32, bytes: *mut u8, len: usize) -> i32 {
+    // SAFETY: the caller hands over a block `binding_alloc` returned.
+    let bytes = unsafe { memory::request(bytes, len) };
+    let mut verifiers = verifiers();
+    match slot(&mut verifiers, handle).and_then(Option::as_mut) {
+        Some(verifier) => {
+            verifier.update(&bytes);
+            0
+        }
+        None => -1,
+    }
+}
+
+/// Ends the verification `handle` names and frees its slot, answering whether the bytes it was
+/// handed are the ones the file's name spells.
+#[unsafe(no_mangle)]
+pub extern "C" fn pack_verifier_finish(handle: u32) -> *mut u8 {
+    let verifier = slot(&mut verifiers(), handle).and_then(Option::take);
+    memory::reply(Reply::done(match verifier {
+        Some(verifier) => verifier
+            .finish()
+            .map_err(|error| Failure::coded(error.code(), error.to_string())),
+        None => Err(Failure::coded(
+            "EMBEDDED_INVARIANT",
+            "no placed file is verifying under this handle",
+        )),
+    }))
+}
+
+fn slot(
+    verifiers: &mut [Option<pack::Verifier>],
+    handle: u32,
+) -> Option<&mut Option<pack::Verifier>> {
+    usize::try_from(handle)
+        .ok()
+        .and_then(|handle| handle.checked_sub(1))
+        .and_then(|index| verifiers.get_mut(index))
 }
 
 /// Closes the core `handle` names and frees its slot.

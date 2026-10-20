@@ -25,7 +25,7 @@ pub use dat::{encode, Dat, Memory, Source};
 pub use install::{Directory, Install, Origin, Part};
 #[cfg(unix)]
 pub use manifest::Folder;
-pub use manifest::{verify, Installed, Manifest, Place, Section};
+pub use manifest::{Installed, Manifest, Place, Section, Verifier};
 
 use sha2::{Digest as _, Sha256};
 

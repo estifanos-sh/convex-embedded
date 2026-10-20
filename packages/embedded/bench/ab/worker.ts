@@ -57,7 +57,7 @@ class AbWorker {
           return { file, size, source: new URL(url, import.meta.url) };
         }),
       ],
-      (file) => wasm.instance.verify(file),
+      wasm.instance,
     );
     const store = await NativeStore.open(
       wasm.module.Store,

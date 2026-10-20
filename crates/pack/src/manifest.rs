@@ -215,33 +215,46 @@ impl Source for Box<dyn Source> {
     }
 }
 
-/// The bytes of a placed file hashed at a time, so verifying holds one small buffer however long
-/// the file is.
-const CHUNK: u64 = 1 << 16;
+/// The verification of a file the host is placing, taken over its bytes as they arrive, so the
+/// placed file is never read back: the one hash a placed file gets, after which its name is
+/// trusted. The file's name's stem is the hexadecimal SHA-256 of its bytes (a section's
+/// `<digest>.sec`, a manifest's `<digest>.manifest`).
+pub struct Verifier {
+    file: String,
+    digest: Digest,
+    hash: Sha256,
+}
 
-/// Verifies the placed file `file`, whose stem is the hexadecimal SHA-256 of its bytes (a
-/// section's `<digest>.sec`, a manifest's `<digest>.manifest`): the one hash a placed file gets,
-/// after which its name is trusted.
-///
-/// # Errors
-/// [`Error::Missing`] for a file not in place, [`Error::Malformed`] for a name that is no digest's
-/// or bytes that hash to another.
-pub fn verify(place: &dyn Place, file: &str) -> Result<(), Error> {
-    let stem = file.split('.').next().unwrap_or_default();
-    let digest = Digest::decode(stem).ok_or_else(|| unverified(file))?;
-    let size = place.size(file)?;
-    let source = place.open(file, size)?;
-    let mut hash = Sha256::new();
-    let mut at = 0;
-    while at < size {
-        let length = (size - at).min(CHUNK);
-        hash.update(&*source.lease(at, usize::try_from(length).map_err(|_| unverified(file))?)?);
-        at += length;
+impl Verifier {
+    /// The verification of the file `file`, before any of its bytes.
+    ///
+    /// # Errors
+    /// [`Error::Malformed`] for a name that is no digest's.
+    pub fn new(file: &str) -> Result<Self, Error> {
+        let stem = file.split('.').next().unwrap_or_default();
+        let digest = Digest::decode(stem).ok_or_else(|| unverified(file))?;
+        Ok(Self {
+            file: file.to_owned(),
+            digest,
+            hash: Sha256::new(),
+        })
     }
-    if Digest(hash.finalize().into()) == digest {
-        Ok(())
-    } else {
-        Err(unverified(file))
+
+    /// The file's next bytes, in order.
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.hash.update(bytes);
+    }
+
+    /// Whether the bytes, all of them handed over, are the ones the name spells.
+    ///
+    /// # Errors
+    /// [`Error::Malformed`] for bytes that hash to another digest.
+    pub fn finish(self) -> Result<(), Error> {
+        if Digest(self.hash.finalize().into()) == self.digest {
+            Ok(())
+        } else {
+            Err(unverified(&self.file))
+        }
     }
 }
 
@@ -332,11 +345,6 @@ pub struct Folder(std::path::PathBuf);
 
 #[cfg(unix)]
 impl Folder {
-    #[must_use]
-    pub fn new(dir: impl Into<std::path::PathBuf>) -> Self {
-        Self(dir.into())
-    }
-
     /// The directory a root's path names its files in, and the root's own file name.
     #[must_use]
     pub fn of(root: &str) -> (Self, String) {
