@@ -27,7 +27,14 @@ export class ConvexEmbeddedClient extends BrowserClient {
       );
     }
     super(options, bundle);
-    new Shell(embeddedShell).install();
+    const shell = new Shell(embeddedShell);
+    // The shell's install precaches every file the build wrote, the device pack's among them, so
+    // it waits for the local runtime's open to settle rather than contend with it for the network.
+    const stop = this.connection.subscribe(({ local }) => {
+      if (local.status === "idle" || local.status === "starting") return;
+      stop();
+      shell.install();
+    });
   }
 }
 

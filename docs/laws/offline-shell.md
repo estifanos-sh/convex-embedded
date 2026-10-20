@@ -4,7 +4,9 @@ An app built with embedded loads with no network once it has loaded once; there 
 no API. Every bundler the unplugin adapter serves (Vite, Rollup, Rolldown, webpack, Rspack,
 esbuild) emits `convex-embedded-sw.js` at the build's base, precaching every file the build
 wrote but source maps and paths with a segment starting `.` (Vite's `.vite/manifest.json`) (the HTML entry, the hashed JS and CSS, the workers and the WASM), and the
-browser `ConvexEmbeddedClient` registers it with `updateViaCache: "none"`. Embedded owns the
+browser `ConvexEmbeddedClient` registers it with `updateViaCache: "none"` once its local
+runtime's open settles (ready or failed), so the precache never contends with the device pack's
+first placement for the network. Embedded owns the
 origin's service worker. A dev server or watch build emits none, and its client unregisters one
 an earlier build left, so nothing answers its modules but the dev server. esbuild tells a plugin
 nothing of watch or serve (its `PluginBuild` names neither; evanw/esbuild#2823), so every esbuild
