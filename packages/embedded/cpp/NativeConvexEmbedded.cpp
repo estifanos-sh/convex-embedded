@@ -1,6 +1,7 @@
 #include "NativeConvexEmbedded.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstring>
 #include <exception>
@@ -616,30 +617,29 @@ jsi::Object NativeConvexEmbedded::docs(jsi::Runtime &rt, std::string names, jsi:
   return convex_embedded::docs(rt, names, rows, commitTs);
 }
 
-jsi::Value NativeConvexEmbedded::place(jsi::Runtime &rt, std::string dir, jsi::Object files,
+jsi::Value NativeConvexEmbedded::place(jsi::Runtime &rt, std::string dir, std::string manifest,
                                        std::string icu) {
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
     try {
       std::string resolved = platform_->resolve(dir);
       convex_embedded::Origin origin = platform_->origin();
-      jsi::Array names = files.getPropertyNames(rt);
-      size_t count = names.size(rt);
-      std::vector<std::string> named(count);
-      std::vector<CemFile> carried(count);
-      for (size_t at = 0; at < count; at += 1) {
-        named[at] = names.getValueAtIndex(rt, at).getString(rt).utf8(rt);
-        auto [bytes, length] =
-            convex_embedded::viewed(rt, files.getPropertyAsObject(rt, named[at].c_str()));
-        carried[at] = CemFile{named[at].c_str(), bytes, length, nullptr};
-      }
-      carried.push_back(CemFile{icu.c_str(), nullptr, 0, kIcuData});
+      std::array<CemFile, 2> renamed{CemFile{"manifest", manifest.c_str()},
+                                     CemFile{icu.c_str(), kIcuData}};
       std::string root = (std::filesystem::path(resolved) / "manifest").string();
-      cem_place(resolved.c_str(), carried.data(), carried.size(), origin.dir.c_str(), origin.assets,
+      cem_place(resolved.c_str(), renamed.data(), renamed.size(), origin.dir.c_str(), origin.assets,
                 handOver(Placing{settle, std::move(root)}), placed);
     } catch (const std::exception &error) {
       settle.reject(error.what());
     }
   });
+}
+
+jsi::String NativeConvexEmbedded::resolve(jsi::Runtime &rt, std::string path) {
+  try {
+    return jsi::String::createFromUtf8(rt, platform_->resolve(path));
+  } catch (const std::exception &error) {
+    throw jsi::JSError(rt, error.what());
+  }
 }
 
 void NativeConvexEmbedded::random(jsi::Runtime &rt, jsi::Object view) {

@@ -107,8 +107,6 @@ typedef void (*CemSettle)(void*, struct CemBuffer);
 
 typedef struct CemFile {
   const char *name;
-  const uint8_t *bytes;
-  uintptr_t len;
   const char *from;
 } CemFile;
 

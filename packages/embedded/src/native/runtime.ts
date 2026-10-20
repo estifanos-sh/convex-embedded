@@ -1,10 +1,13 @@
+import { TurboModuleRegistry, type TurboModule } from "react-native";
+
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import { unbase64 } from "../lib/base64";
-import { EmbeddedError, EmbeddedInvariantError, storageError } from "../lib/error";
+import { EmbeddedError, storageError } from "../lib/error";
 import { ICU_DATA } from "../lib/icu";
+import { PACK_SERVED } from "../lib/served";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
 import { Host } from "../storage/host";
 import { NativeStore } from "../storage/native";
+import type { Placed } from "../storage/types";
 import type { Spec } from "../../specs/NativeConvexEmbedded";
 import { MobileBlobs } from "./blobs";
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
@@ -18,8 +21,10 @@ const CONTRACTS = [
   ["storageBindingContractId", CURRENT_STORAGE_BINDING_CONTRACT_ID, "storage"],
 ] as const;
 
-/** The manifest's name in the packer's output, which the library places a pack's manifest under. */
-const MANIFEST = "manifest";
+/** React Native's own module naming where the JavaScript bundle was loaded from. */
+interface SourceCode extends TurboModule {
+  getConstants(): { scriptURL: string };
+}
 
 /** The linked native module, admitted only once it has proved it was built from this package. */
 export class MobileRuntime {
@@ -56,21 +61,25 @@ export class MobileRuntime {
   }
 
   /**
-   * Places the device pack `pack` in the directory `dir` beside the platform's ICU data, off this
-   * thread, and settles its manifest's path, which the core installs.
+   * Places the device pack `pack` in the directory `dir` from where the JavaScript bundle was
+   * loaded: the server that serves it names every file the core streams into place, ICU's section
+   * among them; else the library places them, off this thread, from beside the bundle in the
+   * application, ICU's from the package's own data there.
    */
   async place(
     dir: string,
-    pack: { root: string; files: Record<string, { bytes?: string }> },
-  ): Promise<string> {
-    const files: Record<string, Uint8Array> = {};
-    for (const [file, { bytes }] of Object.entries(pack.files)) {
-      if (bytes === undefined)
-        throw new EmbeddedInvariantError(`the pack file ${file} has no bytes`);
-      files[file === pack.root ? MANIFEST : file] = unbase64(bytes);
-    }
+    pack: { root: string; files: Record<string, unknown> },
+  ): Promise<Placed> {
     try {
-      return await this.native.place(dir, files, ICU_DATA.file);
+      const bundle = TurboModuleRegistry.get<SourceCode>("SourceCode")?.getConstants().scriptURL;
+      const server = bundle === undefined ? undefined : /^https?:\/\/[^/]+/.exec(bundle)?.[0];
+      if (server === undefined)
+        return { root: await this.native.place(dir, pack.root, ICU_DATA.file), files: [] };
+      const files = [...Object.keys(pack.files), ICU_DATA.file].map((file) => ({
+        file,
+        url: `${server}${PACK_SERVED}${file}`,
+      }));
+      return { root: `${this.native.resolve(dir)}/${pack.root}`, files };
     } catch (error) {
       throw storageError(error);
     }

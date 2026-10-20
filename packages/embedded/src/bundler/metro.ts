@@ -1,8 +1,12 @@
 import { EmbeddedDefinitionError, EmbeddedInvariantError } from "../lib/error";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 
+import { ICU_DATA } from "../lib/icu";
 import { record } from "../lib/record";
+import { PACK_SERVED } from "../lib/served";
 import type { EmbeddedSchema } from "../schema/define";
 import { Bundle } from "./bundle";
 import type { Layout } from "./plugin";
@@ -44,12 +48,21 @@ type MetroResolveRequest = (
   platform: string | null,
 ) => unknown;
 
+type MetroMiddleware = (
+  request: IncomingMessage,
+  response: ServerResponse,
+  next: () => void,
+) => void;
+
+type MetroEnhance = (middleware: MetroMiddleware, server: unknown) => MetroMiddleware;
+
 // What this adapter reads from a Metro config. Metro's own types are not a dependency, so the
 // resolver it may already carry is only known to be a function here.
 interface MetroConfigShape {
   projectRoot?: string;
   watchFolders?: readonly string[];
   resolver?: { resolveRequest?: unknown; [key: string]: unknown };
+  server?: { enhanceMiddleware?: unknown; [key: string]: unknown };
 }
 
 /**
@@ -58,6 +71,8 @@ interface MetroConfigShape {
  */
 class Metro {
   private readonly files: ReadonlySet<string>;
+  /** The device pack's files by the name each is served and shipped under, ICU's section among them. */
+  private readonly served = new Map<string, string>();
   private readonly registryPath: string;
   private readonly identityPath: string;
 
@@ -69,6 +84,10 @@ class Metro {
     this.files = new Set([bundle.project.generatedPath, ...bundle.files]);
     this.registryPath = path.join(cache, "registry.js");
     this.identityPath = path.join(cache, "identity.js");
+    const { pack } = bundle;
+    if (pack === undefined) return;
+    for (const [name, { file }] of Object.entries(pack.files)) this.served.set(name, file);
+    this.served.set(ICU_DATA.file, path.join(pack.dir, ICU_DATA.file));
   }
 
   static async open(
@@ -83,7 +102,8 @@ class Metro {
       Object.keys(bundle.localModules).map((moduleId) => metro.shim(moduleId)),
     );
     await Promise.all([
-      write(metro.registryPath, bundle.virtual.registry("bytes")),
+      write(metro.registryPath, bundle.virtual.registry("name")),
+      metro.ship(),
       write(metro.identityPath, bundle.virtual.identity()),
       ...Object.entries(bundle.localModules).map(async ([moduleId, module]) => {
         const facade = bundle.virtual.facade(module.file);
@@ -99,6 +119,50 @@ class Metro {
       }),
     ]);
     return metro;
+  }
+
+  /**
+   * Puts the device pack's files where a release build's app carries its resources and the library
+   * places them from: an iOS bundle's root, which Expo's and React Native's bundling commands name
+   * `--assets-dest` (their `--bundle-output` is a file Hermes compiles into the bundle from
+   * outside it), and an Android package's assets, the directory of the bundle `--bundle-output`
+   * names. Metro tells a configuration nothing of either, so the paths are the command's own.
+   * ICU's section is the package's own, which the app carries already.
+   */
+  private async ship(): Promise<void> {
+    const output = flag(process.argv, "--bundle-output");
+    if (output === undefined) return;
+    const dir =
+      flag(process.argv, "--platform") === "ios"
+        ? flag(process.argv, "--assets-dest")
+        : path.dirname(output);
+    if (dir === undefined) return;
+    await mkdir(dir, { recursive: true });
+    const shipped = [...this.served].filter(([name]) => name !== ICU_DATA.file);
+    // A build's output directory outlives the build, so a file an earlier pack named goes.
+    const stale = (await readdir(dir)).filter(
+      (name) => /\.(sec|manifest)$/.test(name) && !this.served.has(name),
+    );
+    await Promise.all([
+      ...shipped.map(([name, file]) => copyFile(file, path.join(dir, name))),
+      ...stale.map((name) => rm(path.join(dir, name), { force: true })),
+    ]);
+  }
+
+  /** Serves the device pack's files under `PACK_SERVED` to an app whose bundle this server serves. */
+  serve(request: IncomingMessage, response: ServerResponse, next: () => void): void {
+    const url = request.url ?? "";
+    if (!url.startsWith(PACK_SERVED)) return next();
+    const file = this.served.get(url.slice(PACK_SERVED.length));
+    if (file === undefined) {
+      response.statusCode = 404;
+      response.end();
+      return;
+    }
+    response.setHeader("Content-Type", "application/octet-stream");
+    createReadStream(file)
+      .on("error", () => response.destroy())
+      .pipe(response);
   }
 
   resolve(context: MetroResolverContext, moduleName: string, platform: string | null): unknown {
@@ -179,6 +243,12 @@ export async function withConvexEmbedded<Config extends MetroConfigShape>(
   const metro = await Metro.open(bundle, cache, installedResolver(config.resolver?.resolveRequest));
   const resolveRequest: MetroResolveRequest = (context, moduleName, platform) =>
     metro.resolve(context, moduleName, platform);
+  const enhance = installedEnhance(config.server?.enhanceMiddleware);
+  const enhanceMiddleware: MetroEnhance = (middleware, server) => {
+    const inner = enhance === undefined ? middleware : enhance(middleware, server);
+    return (request, response, next) =>
+      metro.serve(request, response, () => inner(request, response, next));
+  };
   // Metro resolves only files under its project root and watch folders.
   const watched = [config.projectRoot ?? process.cwd(), ...(config.watchFolders ?? [])].some(
     (folder) => within(path.resolve(folder), cache),
@@ -187,11 +257,26 @@ export async function withConvexEmbedded<Config extends MetroConfigShape>(
     ...config,
     ...(watched ? {} : { watchFolders: [...(config.watchFolders ?? []), cache] }),
     resolver: { ...config.resolver, resolveRequest },
+    server: { ...config.server, enhanceMiddleware },
   };
+}
+
+/** The value the command line `argv` gives the option `name`, as `--name value` or `--name=value`. */
+function flag(argv: readonly string[], name: string): string | undefined {
+  for (const [at, arg] of argv.entries()) {
+    if (arg === name) return argv[at + 1];
+    if (arg.startsWith(`${name}=`)) return arg.slice(name.length + 1);
+  }
+  return undefined;
 }
 
 function within(folder: string, file: string): boolean {
   return file.startsWith(`${folder}${path.sep}`);
+}
+
+/** A middleware enhancer Metro already carries, typed by the contract Metro calls it with. */
+function installedEnhance(value: unknown): MetroEnhance | undefined {
+  return typeof value === "function" ? (value as MetroEnhance) : undefined;
 }
 
 /** A resolver Metro already carries, typed by the contract every Metro resolver honors. */

@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-
 import { EmbeddedDefinitionError } from "../lib/error";
 import type { Bundle } from "./bundle";
 import type { Packed } from "./packer";
@@ -33,10 +31,11 @@ export class Virtual {
 
   /**
    * The registry module: schema, manifest, and lazy module thunks. A browser build names each file
-   * of the device pack by the URL its bundler serves it from (`files: "url"`); Metro, which has no
-   * such URL, carries each file's bytes in base64 (`files: "bytes"`).
+   * of the device pack by the URL its bundler serves it from (`files: "url"`); a Metro build names
+   * each by its name alone (`files: "name"`), which the app's build puts beside its JavaScript
+   * bundle and a development server serves under `PACK_SERVED`.
    */
-  registry(files: "url" | "bytes" = "url"): string {
+  registry(files: "url" | "name" = "url"): string {
     const { bundle } = this;
     const moduleEntries = Object.entries(bundle.modules)
       .map(
@@ -127,17 +126,16 @@ export const embeddedShell = ${JSON.stringify(shell)};
 
 /**
  * The device pack as the registry module names it: `root`, and each file a host places by name
- * with its length and either the URL the bundler serves it from or its bytes, base64.
+ * with its length and, for a browser, the URL the bundler serves it from.
  */
 function packed(
   pack: Packed | undefined,
-  files: "url" | "bytes",
+  files: "url" | "name",
 ): { imports: string; literal: string } {
   if (pack === undefined) return { imports: "", literal: `{ root: "", files: {} }` };
   let imports = "";
   const entries = Object.entries(pack.files).map(([name, { file, size }], at) => {
-    if (files === "bytes")
-      return `${JSON.stringify(name)}: { size: ${size}, bytes: ${JSON.stringify(readFileSync(file).toString("base64"))} }`;
+    if (files === "name") return `${JSON.stringify(name)}: { size: ${size} }`;
     imports += `import section${at} from ${JSON.stringify(`${file}?url&no-inline`)};\n`;
     return `${JSON.stringify(name)}: { size: ${size}, url: section${at} }`;
   });

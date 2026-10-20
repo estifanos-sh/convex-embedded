@@ -1,32 +1,22 @@
 //! Where a mobile build put an application's pack, read once by `host::place`: an application
-//! bundle's directory, an Android package's assets, and the files a JavaScript bundle carries in
-//! front of either.
+//! bundle's directory or an Android package's assets, some of its files under names of their own.
 
 use std::io::Read;
 
 use pack::{Error, Origin};
 
-/// Where one file of a pack is, when the caller names it.
-pub(crate) enum Carry {
-    /// Its bytes, which a JavaScript bundle carried.
-    Bytes(Vec<u8>),
-    /// Another name in the directory the native build put the rest in (Convex's ICU data, which a
-    /// package ships as `icu.dat`).
-    Named(String),
-}
-
-/// The files the caller names (the manifest and the application's own sections a JavaScript
-/// bundle carries), in front of the directory the native build put the rest in.
-pub(crate) struct Carried {
-    pub(crate) files: Vec<(String, Carry)>,
+/// The directory a native build put a pack in, each file the caller renames read under its name
+/// there (Convex's ICU data, which a package ships as `icu.dat`; a manifest a JavaScript bundle's
+/// build named by its digest) and every other under its name in the packer's output.
+pub(crate) struct Renamed {
+    pub(crate) files: Vec<(String, String)>,
     pub(crate) rest: Box<dyn Origin + Send>,
 }
 
-impl Origin for Carried {
+impl Origin for Renamed {
     fn open(&self, file: &str) -> Result<Box<dyn Read + '_>, Error> {
         match self.files.iter().find(|(name, _)| name == file) {
-            Some((_, Carry::Bytes(bytes))) => Ok(Box::new(bytes.as_slice())),
-            Some((_, Carry::Named(named))) => self.rest.open(named),
+            Some((_, from)) => self.rest.open(from),
             None => self.rest.open(file),
         }
     }

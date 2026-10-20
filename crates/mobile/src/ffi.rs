@@ -9,7 +9,7 @@ use host::{Answer, Settled as Settle};
 use crate::{
     close_handle_with, delete_path_with, export_file, frame, give_encoded, open_path_with,
     performer::CemPerformer,
-    place::{Carried, Carry},
+    place::Renamed,
     place_with, post_bytes,
     rows::{Mark, Rows, Sink},
     transfer_append, transfer_chunk, BridgeError, BridgeResult,
@@ -234,20 +234,17 @@ pub unsafe extern "C" fn cem_delete_path(
     .ok();
 }
 
-/// A file of a pack the caller names to `cem_place` by its name in the packer's output (`manifest`,
-/// `<digest>.sec`): the `len` bytes at `bytes` it holds, or with a non-null `from`, the file of
-/// that name in `origin`.
+/// A file of a pack the build put in `cem_place`'s `origin` under a name of its own: `name` in the
+/// packer's output (`manifest`, `<digest>.sec`), `from` where the build put it.
 #[repr(C)]
 pub struct CemFile {
     pub name: *const c_char,
-    pub bytes: *const u8,
-    pub len: usize,
     pub from: *const c_char,
 }
 
 /// Place an application's pack in the directory `dir` without waiting, each section verified as
-/// it is copied, once: its files are those `files` names (`count` of them), then those the build
-/// put in `origin` under their own names, a directory, or on Android with a non-null `assets`, an `AAssetManager *`, a
+/// it is copied, once: the build put its files in `origin`, those `files` renames (`count` of them)
+/// under names of their own and every other under its name in the packer's output, a directory, or on Android with a non-null `assets`, an `AAssetManager *`, a
 /// directory of the package's assets (the root when empty). A thread the library owns answers through `settle(context, error)`
 /// exactly once; `error` is empty on success, when `<dir>/manifest` is the root to install, and
 /// holds a UTF-8 error otherwise.
@@ -255,8 +252,7 @@ pub struct CemFile {
 /// # Safety
 ///
 /// `dir` and `origin` must be valid NUL-terminated C strings, and `files` must point to `count`
-/// files whose `name` and non-null `from` are such strings and whose `bytes`, when `from` is null,
-/// hold `len` bytes; all are copied before this returns. `assets` is null, or on Android an asset manager valid until `settle` is called.
+/// files whose `name` and `from` are such strings; all are copied before this returns. `assets` is null, or on Android an asset manager valid until `settle` is called.
 /// `settle` must accept `context` on any thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_place(
@@ -279,25 +275,24 @@ pub unsafe extern "C" fn cem_place(
                     required_string(origin, "origin")?,
                 )
             };
-            let mut carried = Vec::with_capacity(count);
+            let mut renamed = Vec::with_capacity(count);
             // SAFETY: the caller's contract above: `files` holds `count` files.
             for file in unsafe { listed(files, count)? } {
-                // SAFETY: as above, for each file's name, origin and bytes.
-                let name = unsafe { required_string(file.name, "file name")? };
-                // SAFETY: as above.
-                let carry = match unsafe { optional_string(file.from)? } {
-                    Some(named) => Carry::Named(named),
-                    // SAFETY: as above.
-                    None => Carry::Bytes(unsafe { borrowed(file.bytes, file.len)? }.to_vec()),
+                // SAFETY: as above, for each file's names.
+                let (name, from) = unsafe {
+                    (
+                        required_string(file.name, "file name")?,
+                        required_string(file.from, "file origin")?,
+                    )
                 };
-                carried.push((name, carry));
+                renamed.push((name, from));
             }
             // SAFETY: the caller's contract above for `assets`.
             let rest = unsafe { built(origin, assets) };
             Ok::<_, BridgeError>((
                 dir,
-                Carried {
-                    files: carried,
+                Renamed {
+                    files: renamed,
                     rest,
                 },
             ))
