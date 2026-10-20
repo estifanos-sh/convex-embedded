@@ -5,7 +5,7 @@ use sequence::{v2, Edit, Id, Kind, Record, Step, Writer};
 use value::{Object, Value};
 
 use super::engine;
-use super::meta::{Kept, Meta, Pending, Replica, Status, Unsent};
+use super::meta::{Drawn, Kept, Meta, Pending, Replica, Status, Unsent};
 use super::paged::Paged;
 use super::prefix::Prefix;
 use super::records::Records;
@@ -118,6 +118,14 @@ impl Samples {
                 meta.checkpoint = 4;
                 meta.logged = 40;
                 meta.cost = 900;
+                meta.overlay = Some(Drawn {
+                    version: 5,
+                    stamp: 2,
+                    tops: vec![4, 5, 6],
+                    through: 9,
+                });
+                meta.past = 12;
+                meta.weight = 40;
             }
             keys.write(prefix.meta, meta.encode());
         }

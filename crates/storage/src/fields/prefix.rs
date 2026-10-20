@@ -13,7 +13,21 @@ pub(crate) struct Prefix {
     pub(crate) steps: Vec<u8>,
 }
 
+/// The generation bit an overlay's pages sit under: canonical generations stay below it.
+const OVERLAY: u32 = 1 << 31;
+
 impl Prefix {
+    /// The canonical generation after `generation`.
+    pub(crate) const fn next(generation: u32) -> u32 {
+        generation.wrapping_add(1) & !OVERLAY
+    }
+
+    /// The generation the overlay drawn on canonical generation `generation` writes its pages
+    /// under.
+    pub(crate) const fn overlay(generation: u32) -> u32 {
+        generation | OVERLAY
+    }
+
     fn tree(&self, tree: Tree) -> &[u8] {
         match tree {
             Tree::Order => &self.order,

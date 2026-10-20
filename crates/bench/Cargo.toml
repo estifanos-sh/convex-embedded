@@ -49,5 +49,5 @@ loro = { workspace = true, optional = true }
 pack = { workspace = true, optional = true }
 remote = { workspace = true }
 script = { workspace = true, optional = true }
-storage = { workspace = true }
+storage = { workspace = true, features = ["parity"] }
 yrs = { workspace = true, optional = true }

@@ -65,8 +65,8 @@ list items with nested containers; rows hold the rest.
 The base `B` is the field as the mutation found it, read or not: a write with no read (a blind
 `patch`) compiles against the same `B` as a read-then-write. On the device it is the overlay the
 mutation runs on: canonical(S) with the replica's own pending records folded on in counter order,
-in memory only (`crates/storage/src/fields`). On the deployment a text's is `C_w(S) ⊕ fold(O)`
-(`component/sequenced/branch.ts`, `base.ts`): `C_w(S)` is the newest version at or below S
+kept as its pages while records are pending (`crates/storage/src/fields`, "Read cost"). On the
+deployment a text's is `C_w(S) ⊕ fold(O)` (`component/sequenced/branch.ts`, `base.ts`): `C_w(S)` is the newest version at or below S
 (`versions`) with the entries of the batch S falls inside through S, the writer's own placed as
 they were placed and every other writer's applied, under the writer's own overrides; `O` is the
 writer's records from the record's `since` that canonical(S) lacks, each folded once, in counter

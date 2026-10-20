@@ -22,6 +22,8 @@ pub use contract::{
     WIRE_INBOX_PAGES, WIRE_PAGE_BATCH, WIRE_PAGE_ROWS, WIRE_REASON_CHARS,
 };
 pub use error::{panic_message, StorageError};
+#[cfg(feature = "parity")]
+pub use fields::Parity;
 pub use fields::{Authored, Disclosed, Fed, Field, Kinds, Pinned, Replica};
 /// Bytes one bounded step of store work moves, which a reader of many rows pages its reads by:
 /// what one maintenance step of the engine does.

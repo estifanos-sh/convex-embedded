@@ -90,11 +90,16 @@ impl Held {
         }
     }
 
-    /// The writes an operation leaves once it succeeds: its meta.
-    pub(crate) fn finish(&mut self, prefix: &Prefix, staged: &mut Writes) {
+    /// The writes an operation leaves once it succeeds: the overlay's pages it changed, and its
+    /// meta.
+    pub(crate) fn finish(
+        &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
+        staged: &mut Writes,
+    ) -> Result<(), StorageError> {
         match self {
-            Self::Text(text) => text.finish(prefix, staged),
-            Self::Composite(field) => field.finish(prefix, staged),
+            Self::Text(text) => text.finish((keys, prefix), staged),
+            Self::Composite(field) => field.finish((keys, prefix), staged),
         }
     }
 
@@ -106,6 +111,19 @@ impl Held {
         match self {
             Self::Text(text) => text.overlay((keys, prefix)),
             Self::Composite(field) => field.overlay((keys, prefix)),
+        }
+    }
+
+    /// The overlay as the field holds it and as a fold of every pending record gives it again.
+    #[cfg(feature = "parity")]
+    pub(crate) fn parity(
+        &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
+        writer: Option<Writer>,
+    ) -> Result<super::Parity, StorageError> {
+        match self {
+            Self::Text(text) => text.parity((keys, prefix), writer),
+            Self::Composite(field) => field.parity((keys, prefix), writer),
         }
     }
 

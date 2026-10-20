@@ -139,6 +139,26 @@ pub(crate) struct Meta {
     pub(crate) cost: u64,
     /// What its records of this replica come to (`Records`).
     pub(crate) tally: Tally,
+    /// The overlay the store holds while records are pending, which an operation opens in place
+    /// of folding every record again.
+    pub(crate) overlay: Option<Drawn>,
+    /// The bytes of the pending records the kept overlay does not fold (every one while none is
+    /// kept), and the bytes the overlay's pages took when last written or weighed: they are
+    /// written again once the first weighs as much as the second, as a checkpoint is.
+    pub(crate) past: u64,
+    pub(crate) weight: u64,
+}
+
+/// An overlay as the store holds it: the canonical version it folds the pending records on, the
+/// stamp of its newest pages, its tops, as the canonical version's (`Meta::tops`), and the newest
+/// record its pages fold. Its own pages are rows of the overlay generation (`Prefix::overlay`),
+/// stamped past `OVERLAY`; every other page it names is the canonical version's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Drawn {
+    pub(crate) version: u64,
+    pub(crate) stamp: u64,
+    pub(crate) tops: Vec<u8>,
+    pub(crate) through: u64,
 }
 
 impl Meta {
@@ -167,6 +187,9 @@ impl Meta {
             logged: 0,
             cost: 0,
             tally: Tally::default(),
+            overlay: None,
+            past: 0,
+            weight: 0,
         }
     }
 
@@ -185,6 +208,14 @@ impl Meta {
         out.u64(self.logged);
         out.u64(self.cost);
         self.tally.write(&mut out);
+        out.option(self.overlay.as_ref(), &mut |out, drawn| {
+            out.u64(drawn.version);
+            out.u64(drawn.stamp);
+            out.bytes(&drawn.tops);
+            out.u64(drawn.through);
+        });
+        out.u64(self.past);
+        out.u64(self.weight);
         out.finish()
     }
 
@@ -203,6 +234,16 @@ impl Meta {
         let logged = reader.u64()?;
         let cost = reader.u64()?;
         let tally = Tally::read(&mut reader)?;
+        let overlay = reader.option(&mut |reader| {
+            Ok(Drawn {
+                version: reader.u64()?,
+                stamp: reader.u64()?,
+                tops: reader.bytes()?,
+                through: reader.u64()?,
+            })
+        })?;
+        let past = reader.u64()?;
+        let weight = reader.u64()?;
         reader.finish()?;
         Ok(Self {
             kind,
@@ -218,6 +259,9 @@ impl Meta {
             logged,
             cost,
             tally,
+            overlay,
+            past,
+            weight,
         })
     }
 }

@@ -26,10 +26,10 @@
 //!   as a drain holds those the deployment refused, counted in the entries stepped onto.
 //! - `append`: one item appended to a list of `n` as a handler appends it, reading the list whole
 //!   and writing it back with the item after it. The write law costs a write by the value it is
-//!   handed (`docs/laws/fields.md`), so its allocations are held linear, not flat; the record it
-//!   authors, what the store persists and the replica sends, is held flat. The append reads the
-//!   field again with its `n` records pending, each folded at what its write costs
-//!   (`docs/laws/read-cost.md`), so the peak over the `n` appends before it is the field's, linear.
+//!   handed (`docs/laws/fields.md`), so its allocations and its peak are held linear, not flat; the record it authors, what the store persists and the replica
+//!   sends, is held flat. `count append` is the same with a count incremented: a value that does
+//!   not grow, read from the overlay the store keeps with its `n` records pending, so its read and
+//!   write and its peak are flat (`docs/laws/read-cost.md`).
 //! - `backlog`: `n` rows inserted offline, each a text field with its record pending, then one
 //!   more. What the store holds once they are written and the peak of the one more are flat: a field
 //!   leaves when its operation ends, so memory is what in-flight work reads, never the backlog
@@ -176,47 +176,67 @@ fn written(dir: &Path, n: usize) -> Result<u64, StorageError> {
 static LIST: std::sync::LazyLock<sequence::Kind> =
     std::sync::LazyLock::new(|| sequence::Kind::List(Box::new(sequence::Kind::Map(Vec::new()))));
 
-/// What `n` appends to a list held pending, then one more, cost: the allocations of the last one's
-/// read and write, the bytes of the record it authors, and the peak above what was live before
-/// the first.
+/// What `n` appends to a field held pending, then one more, cost: the allocations of the last one's
+/// read and write, the bytes of the record it authors, and its peak beside what it grew the
+/// engine's buffers by.
 struct Appended {
     blocks: u64,
     record: u64,
     peak: u64,
 }
 
-fn append(dir: &Path, n: usize) -> Result<Appended, StorageError> {
-    let device = Device::open(&fresh(dir, &format!("scale-append-{n}")))?;
+static COUNT: sequence::Kind = sequence::Kind::Count;
+
+/// The list's next value: the item `at` after the items it holds.
+fn listed(value: &mut Value, at: usize) {
+    match value {
+        Value::Array(items) => items.push(Value::Object(Object::from([("n", number(at))]))),
+        _ => *value = Value::Array(vec![Value::Object(Object::from([("n", number(at))]))]),
+    }
+}
+
+/// The count's next value: one more.
+fn counted(value: &mut Value, _: usize) {
+    *value = match value {
+        Value::Float64(count) => Value::Float64(*count + 1.0),
+        _ => number(1),
+    };
+}
+
+fn append(
+    dir: &Path,
+    (label, kind): (&str, &'static sequence::Kind),
+    next: fn(&mut Value, usize),
+    n: usize,
+) -> Result<Appended, StorageError> {
+    let device = Device::open(&fresh(dir, &format!("scale-append-{label}-{n}")))?;
     let fields = device.store.fields();
     let field = Field::new(
         FieldAt::new("notes", "notes|list", "items"),
         b"notes-list-items",
-        &LIST,
+        kind,
     );
     fields.create(&field)?;
     let mut counter = fields.replica()?.next;
     let mut append = |at: usize| -> Result<Vec<u8>, StorageError> {
-        let mut items = match fields.read(&field)? {
-            Value::Array(items) => items,
-            _ => Vec::new(),
-        };
-        items.push(Value::Object(Object::from([("n", number(at))])));
-        let record = fields.author(counter, "m", &[(field, Value::Array(items))])?;
+        let mut value = fields.read(&field)?;
+        next(&mut value, at);
+        let record = fields.author(counter, "m", &[(field, value)])?;
         counter += 1;
         Ok(record.encode())
     };
-    let (run, ran) = HEAP.measure(|| -> Result<(), StorageError> {
-        for at in 0..n {
-            append(at)?;
-        }
-        Ok(())
-    });
-    ran?;
+    for at in 0..n {
+        append(at)?;
+    }
+    let maintenance = device.store.maintenance();
+    while maintenance.idle()? {}
+    let before = maintenance.held()?;
     let (usage, record) = HEAP.measure(|| append(n));
+    let chunk = maintenance.held()?.saturating_sub(before);
     Ok(Appended {
         blocks: usage.blocks,
         record: u64::try_from(record?.len()).unwrap_or(u64::MAX),
-        peak: run.peak,
+        peak: usage.peak.saturating_sub(chunk),
     })
 }
 
@@ -648,7 +668,10 @@ fn uploads(dir: &Path, n: usize) -> Result<u64, StorageError> {
 
 /// The `append` gates, at 500 and 5,000 items, and the `backlog` gates, at 5,000 and 50,000 rows.
 fn appends(dir: &Path) -> Result<bool, StorageError> {
-    let (small, large) = (append(dir, 500)?, append(dir, 5_000)?);
+    let (small, large) = (
+        append(dir, ("list", &LIST), listed, 500)?,
+        append(dir, ("list", &LIST), listed, 5_000)?,
+    );
     let mut flat = super::linear(
         "append",
         "list append",
@@ -673,6 +696,26 @@ fn appends(dir: &Path) -> Result<bool, StorageError> {
         small.peak,
         large.peak,
     );
+    let (small, large) = (
+        append(dir, ("count", &COUNT), counted, 500)?,
+        append(dir, ("count", &COUNT), counted, 5_000)?,
+    );
+    flat &= super::flat(
+        "append",
+        "count append",
+        "allocations a read and write",
+        500,
+        small.blocks,
+        large.blocks,
+    );
+    flat &= super::flat(
+        "append",
+        "pending counts peak",
+        "peak bytes",
+        500,
+        small.peak,
+        large.peak,
+    );
     let (small, large) = (backlog(dir, 5_000)?, backlog(dir, 50_000)?);
     flat &= super::flat(
         "backlog",
@@ -689,6 +732,35 @@ fn appends(dir: &Path) -> Result<bool, StorageError> {
         5_000,
         small.peak,
         large.peak,
+    );
+    Ok(flat)
+}
+
+/// The scheduled jobs' and uploads' rows.
+fn queues(dir: &Path) -> Result<bool, StorageError> {
+    let mut flat = super::flat(
+        7,
+        "queue",
+        "entries stepped",
+        2_000,
+        queue(dir, 2_000)?,
+        queue(dir, 20_000)?,
+    );
+    flat &= super::flat(
+        "B3",
+        "job churn",
+        "bytes held",
+        1_000,
+        churn(dir, 1_000)?,
+        churn(dir, 10_000)?,
+    );
+    flat &= super::flat(
+        7,
+        "uploads",
+        "entries stepped",
+        2_000,
+        uploads(dir, 2_000)?,
+        uploads(dir, 20_000)?,
     );
     Ok(flat)
 }
@@ -766,31 +838,9 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
         written(dir, 1_000)?,
         written(dir, 10_000)?,
     );
-    flat &= super::flat(
-        7,
-        "queue",
-        "entries stepped",
-        2_000,
-        queue(dir, 2_000)?,
-        queue(dir, 20_000)?,
-    );
-    flat &= super::flat(
-        "B3",
-        "job churn",
-        "bytes held",
-        1_000,
-        churn(dir, 1_000)?,
-        churn(dir, 10_000)?,
-    );
-    flat &= super::flat(
-        7,
-        "uploads",
-        "entries stepped",
-        2_000,
-        uploads(dir, 2_000)?,
-        uploads(dir, 20_000)?,
-    );
+    flat &= queues(dir)?;
     flat &= appends(dir)?;
+    flat &= super::parity::run(dir)?;
     if flat {
         Ok(())
     } else {

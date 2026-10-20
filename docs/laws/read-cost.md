@@ -3,15 +3,24 @@
 A collaborative field is read whole, as Convex reads a column: a read costs the value it returns
 and a logarithmic factor, never the field's hidden or deleted history. On the device every field is
 held on the v2 engine as the pages of its canonical version under a generation
-(`crates/storage/src/fields`, `paged.rs`), and a mutation's overlay folds the pending records on in
-memory. A field is decoded for the operation that reads it and leaves when that operation ends:
+(`crates/storage/src/fields`, `paged.rs`), and, while records are pending, its overlay as the
+pages it does not share with that version, under the generation's overlay half at versions past
+`OVERLAY`, named by the field's meta with the version it was drawn on. A field is decoded for the operation that reads it and leaves when that operation ends:
 what is resident is what in-flight work reads, never the backlog (Principle 7), so the memory the
 store holds is the same whether one record is pending or a hundred thousand are. The one field kept
 between operations is one a snapshot is being installed into, whose staged pages stand on the stage
-it holds until the answer's last page. A field read again is opened from its pages, its pending
-records folded on again in counter order as the overlay folds them, at what their writes cost and a
-logarithmic factor; a pending record holds its write as its key stores it, decoded only where it is
-placed. The engine's blocks are a cache of their own, within the block cache's budget, evicted by
+it holds until the answer's last page. A field read again is opened from its pages, its overlay,
+once an operation reads it, from the overlay's with the records past the newest one they fold
+placed on: a read or an edit with `n` records pending costs the value, the records past the kept
+pages and a logarithmic factor, never the `n` records. The overlay's pages are written again as the
+canonical version is checkpointed, once the records past them weigh as much as their pages did, so
+the records placed on them and the pages written stay a constant share of what is written; each
+page the new overlay stops reaching is deleted in the same step, since only the newest is read. What
+moves the canonical version (an answer page, a reclaim, a snapshot) or takes a record out of the
+overlay (a refusal) folds the pending records on again in counter order, once, at what their writes
+cost, and the next step writes the pages that fold changed; with none pending the overlay is the
+canonical version and its pages are cleared. A pending record holds its write as its key stores
+it, decoded only where it is placed. The engine's blocks are a cache of their own, within the block cache's budget, evicted by
 CLOCK (`crates/lsm/src/cache.rs`), and hold no decoded field. On the
 deployment a hosted read reads a text's view pages at the head and any other kind's rendered value
 from its rope ("App tables and the component"), and a mutation's run its `B` ("Fields"). A rich

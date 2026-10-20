@@ -92,12 +92,35 @@ pub enum Fed {
     Mismatch(String),
 }
 
-/// Whether a field's overlay stands as its records fold, or waits to be folded again, for the
+/// Whether a field's overlay stands as its records fold, waits to be read from the pages the
+/// store keeps it in with the records past them folded on, or waits to be folded again, for the
 /// writer named, by the next operation that reads it.
 #[derive(Clone, Copy)]
 enum Folding {
     Folded,
+    Kept(Writer),
     Due(Option<Writer>),
+}
+
+/// The overlay as an operation opened it, `stored` when from the pages the store keeps it in,
+/// and as a fold of every pending record gives it again, each with its root: the bench's check
+/// that the two are one.
+#[cfg(feature = "parity")]
+#[derive(Clone, Debug)]
+pub struct Parity {
+    pub stored: bool,
+    pub kept: (value::Value, [u8; 32]),
+    pub folded: (value::Value, [u8; 32]),
+}
+
+/// How the overlay stands beside the one the store holds (`Meta::overlay`): the same; that one
+/// with the records this operation authored on it, whose pages `finish` writes; or apart from
+/// it, which `finish` clears and, once the overlay is folded again, writes anew.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    Stored,
+    Edited,
+    Apart,
 }
 
 /// A field the store holds under a capability a page disclosed: where it is filed, its name on

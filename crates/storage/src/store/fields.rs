@@ -325,7 +325,7 @@ impl Txn<'_> {
                         txn.take(keys, touched, &identity, Self::borrowed(place), &prefix)?
                     {
                         held.reclock(keys, &prefix, &mut staged, Some(to), moved, &renames)?;
-                        held.finish(&prefix, &mut staged);
+                        held.finish((keys, &prefix), &mut staged)?;
                     }
                 }
                 staged.apply(keys);
@@ -420,7 +420,7 @@ impl Txn<'_> {
             let meta = held.meta_mut();
             meta.disclose(seq, cap);
             let at = meta.seq;
-            held.finish(&prefix, &mut staged);
+            held.finish((keys, &prefix), &mut staged)?;
             staged.apply(keys);
             Ok(at)
         })
@@ -457,7 +457,27 @@ impl Txn<'_> {
                 .take(keys, touched, &identity, place, &prefix)?
                 .filter(|held| held.meta().ready)
                 .ok_or_else(|| pending(field))?;
-            held.overlay((keys, &prefix))
+            let value = held.overlay((keys, &prefix))?;
+            let mut staged = Writes::default();
+            held.finish((keys, &prefix), &mut staged)?;
+            staged.apply(keys);
+            Ok(value)
+        })
+    }
+
+    #[cfg(feature = "parity")]
+    pub(crate) fn fields_parity(
+        &self,
+        field: &Field<'_>,
+    ) -> Result<crate::fields::Parity, StorageError> {
+        let identity = self.identity();
+        let place = Self::place(field);
+        self.fields_run(&mut |txn, keys, touched| {
+            let writer = keys.field_replica_read(&identity)?.writer;
+            let prefix = Self::prefix(keys, &identity, place)?;
+            txn.take(keys, touched, &identity, place, &prefix)?
+                .ok_or_else(|| pending(field))?
+                .parity((keys, &prefix), writer)
         })
     }
 
@@ -634,6 +654,7 @@ impl Txn<'_> {
                     held.edit((keys, &prefix, &mut staged), counter, value, writer, clock)?;
                 txn.index((keys, &prefix), &identity, place, held, &searched)?;
                 let Some(edits) = edited else {
+                    held.finish((keys, &prefix), &mut staged)?;
                     continue;
                 };
                 if let Edits::Resolved(resolved) = &edits {
@@ -653,9 +674,9 @@ impl Txn<'_> {
                 };
                 clock = advance(clock, write.minted())?;
                 floors.push(held.floor((keys, &prefix), counter)?.unwrap_or(write.base));
+                held.finish((keys, &prefix), &mut staged)?;
                 record.fields.push(write);
                 places.push(owned);
-                held.finish(&prefix, &mut staged);
             }
             replica.next = advance(counter, 1)?;
             replica.clock = clock;
@@ -902,7 +923,7 @@ impl Txn<'_> {
                 // A field becoming ready to read is a change every read of it waits for.
                 *moved |= !meta.ready && meta.seq >= meta.due;
                 meta.ready |= meta.seq >= meta.due;
-                held.finish(&prefix, &mut staged);
+                held.finish((keys, &prefix), &mut staged)?;
                 staged.apply(keys);
                 late.retain(|(unsent, _)| own.contains(&unsent.record.counter));
                 for (unsent, _) in &late {
@@ -1154,7 +1175,7 @@ impl Txn<'_> {
                             let searched =
                                 txn.searched((keys, &prefix), held, &place.0, &place.2)?;
                             held.refuse((keys, &prefix, &mut staged), writer, counter)?;
-                            held.finish(&prefix, &mut staged);
+                            held.finish((keys, &prefix), &mut staged)?;
                             txn.index(
                                 (keys, &prefix),
                                 &identity,
@@ -1223,7 +1244,7 @@ impl Txn<'_> {
                 self.take(keys, touched, identity, Self::borrowed(place), &prefix)?
             {
                 held.reclock(keys, &prefix, &mut staged, Some(writer), moved, &renames)?;
-                held.finish(&prefix, &mut staged);
+                held.finish((keys, &prefix), &mut staged)?;
             }
         }
         staged.apply(keys);
@@ -1299,7 +1320,7 @@ impl Txn<'_> {
             };
             let meta = held_field.meta_mut();
             meta.ready |= meta.seq >= meta.due;
-            held_field.finish(&prefix, &mut staged);
+            held_field.finish((keys, &prefix), &mut staged)?;
             staged.apply(keys);
             for counter in left {
                 Self::resolve(keys, &identity, counter)?;

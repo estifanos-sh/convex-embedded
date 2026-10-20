@@ -64,6 +64,13 @@ impl Fields<'_> {
         self.store.lock().fields_read(field)
     }
 
+    /// The overlay as the store keeps it and as a fold of every pending record gives it again,
+    /// each with its root: the bench's parity check, never shipped.
+    #[cfg(feature = "parity")]
+    pub fn parity(&self, field: &Field<'_>) -> Result<crate::fields::Parity, StorageError> {
+        self.store.lock().fields_parity(field)
+    }
+
     /// Whether any field `places` names (table, row, field) holds a record of this replica its
     /// feed has not brought back.
     pub fn ahead(&self, places: &[(String, String, String)]) -> Result<bool, StorageError> {

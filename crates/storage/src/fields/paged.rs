@@ -22,16 +22,27 @@ fn refused(refusal: &Refusal) -> sequence::Error {
     sequence::Error::Store(format!("a field's page: {refusal}"))
 }
 
-/// A plain text's pages as one operation reads and writes them: rows of
-/// `[FieldOrder]` and `[FieldView]` under the field's generation, each at its page's key. What the
-/// operation writes is readable at once and staged with its other writes. A row the trees stop
-/// reaching is listed in `[FieldGone]` under the version that stopped it, never deleted in the
-/// step that stopped it, so the meta the store last committed reaches only stored rows; the next
-/// step deletes what the steps before it listed (`reclaim`).
+/// The bit an overlay's page versions carry: a canonical version never reaches it, so a key
+/// names the generation its row sits under, and with it a version stays within the integers a
+/// page spells exactly (2^53).
+pub(crate) const OVERLAY: u64 = 1 << 52;
+
+/// A field's pages as one operation reads and writes them: rows of `[FieldOrder]` and
+/// `[FieldView]` under the field's generation, each at its page's key. What the operation writes
+/// is readable at once and staged with its other writes. A row the trees stop reaching is listed
+/// in `[FieldGone]` under the version that stopped it, never deleted in the step that stopped it,
+/// so the meta the store last committed reaches only stored rows; the next step deletes what the
+/// steps before it listed (`reclaim`).
+///
+/// An overlay's pages (`Paged::overlay`) are the canonical version's it shares, read where that
+/// version keeps them and never retired, and its own, under the overlay generation at versions
+/// past `OVERLAY`: only the store's one overlay reaches those, so one it stops reaching is deleted
+/// in the same step.
 pub(crate) struct Paged<'a, 'k> {
     keys: &'a Keys<'k>,
     prefix: &'a Prefix,
     generation: u32,
+    overlay: bool,
     version: u64,
     fresh: FxHashMap<Key, Arc<Page>>,
     gone: Vec<Key>,
@@ -44,10 +55,35 @@ impl<'a, 'k> Paged<'a, 'k> {
             keys,
             prefix,
             generation,
+            overlay: false,
             version: 0,
             fresh: FxHashMap::default(),
             gone: Vec::new(),
             writes: Writes::default(),
+        }
+    }
+
+    /// The pages of the overlay drawn on canonical generation `generation`, its writes stamped
+    /// `stamp` past `OVERLAY`.
+    pub(crate) fn overlay(
+        keys: &'a Keys<'k>,
+        prefix: &'a Prefix,
+        generation: u32,
+        stamp: u64,
+    ) -> Self {
+        Self {
+            overlay: true,
+            version: OVERLAY | stamp,
+            ..Self::new(keys, prefix, generation)
+        }
+    }
+
+    /// The row page `key` sits in.
+    fn row(&self, key: &Key) -> Vec<u8> {
+        if key.version & OVERLAY == 0 {
+            self.prefix.page(self.generation, key)
+        } else {
+            self.prefix.page(Prefix::overlay(self.generation), key)
         }
     }
 
@@ -63,9 +99,13 @@ impl<'a, 'k> Paged<'a, 'k> {
 
     /// Writes `page`, read from a snapshot, at its own key.
     pub(crate) fn put(&mut self, key: Key, page: Page) {
-        self.writes
-            .put(self.prefix.page(self.generation, &key), page.encode());
+        self.writes.put(self.row(&key), page.encode());
         self.fresh.insert(key, Arc::new(page));
+    }
+
+    /// Stages what an overlay's persist wrote and deleted.
+    pub(crate) fn close(self, staged: &mut Writes) {
+        self.writes.append(staged);
     }
 
     /// Delete every row the steps before this one listed, and the list, but those an older
@@ -160,7 +200,7 @@ impl Nodes for Paged<'_, '_> {
         }
         let bytes = self
             .keys
-            .read(&self.prefix.page(self.generation, key))
+            .read(&self.row(key))
             .map_err(|error| sequence::Error::Store(error.to_string()))?
             .ok_or_else(|| missing(key))?;
         let page = match key.position.tree {
@@ -186,8 +226,13 @@ impl Nodes for Paged<'_, '_> {
     }
 
     fn retire(&mut self, key: &Key) -> Result<(), sequence::Error> {
-        if self.fresh.remove(key).is_some() {
-            self.writes.delete(self.prefix.page(self.generation, key));
+        if self.overlay {
+            if key.version & OVERLAY != 0 {
+                self.fresh.remove(key);
+                self.writes.delete(self.row(key));
+            }
+        } else if self.fresh.remove(key).is_some() {
+            self.writes.delete(self.row(key));
         } else {
             self.gone.push(key.clone());
         }

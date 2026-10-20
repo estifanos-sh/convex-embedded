@@ -3,9 +3,11 @@
 //! and own-authored-delete marks on its own items, held as order and view pages (and a rich
 //! text's mark view pages) under a generation (`Paged`); its pending
 //! records are their resolved edits, standing on their base and the records before them. The
-//! overlay a handler reads is the canonical version with every pending record folded on, in
-//! memory only, as the deployment folds a writer's in-flight records for `B`: so an edit writes
-//! its pending record and nothing else of the field, and a reopen folds them again.
+//! overlay a handler reads is the canonical version with every pending record folded on, as the
+//! deployment folds a writer's in-flight records for `B`, kept while records are pending as the
+//! pages it does not share with the canonical version (`Meta::overlay`): an edit writes its
+//! pending record and the overlay's pages it changed, and a reopen reads the overlay's pages.
+//! What moves the canonical version or takes a record out folds the overlay again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,14 +18,14 @@ use sequence::{v2, Diff, Entry, Kind, Own, Writer};
 use value::Value;
 
 use super::engine;
-use super::meta::{Meta, Pending};
+use super::meta::{Drawn, Meta, Pending};
 use super::paged::Paged;
 use super::prefix::Prefix;
 use super::records::Records;
 use super::renames::Renames;
 use super::steps::{Item, Step};
 use super::writes::Writes;
-use super::{Fed, Folding};
+use super::{Fed, Folding, Standing};
 use crate::error::StorageError;
 use crate::keyspace::search::Moved;
 use crate::keyspace::Keys;
@@ -80,6 +82,7 @@ pub(crate) struct Shared {
     /// The writer whose pending records the overlay folds once it is read again, when a step
     /// left it to fold.
     folding: Folding,
+    standing: Standing,
     replay: Option<Replay>,
 }
 
@@ -91,8 +94,9 @@ fn index(text: &mut Text) -> Result<(), StorageError> {
 }
 
 impl Shared {
-    /// The field `meta` describes, read from the store: its canonical version from its pages,
-    /// then its pending records folded on.
+    /// The field `meta` describes, read from the store: its canonical version from its pages; its
+    /// overlay, once read, from the pages the store keeps it in, else its pending records folded
+    /// on.
     pub(crate) fn open(
         keys: &Keys<'_>,
         prefix: &Prefix,
@@ -107,6 +111,10 @@ impl Shared {
             meta.checkpoint,
             meta.version,
         )?;
+        let kept = meta
+            .overlay
+            .as_ref()
+            .is_some_and(|drawn| drawn.version == meta.version);
         let records = Records::new(meta.tally);
         let saved = meta.encode();
         let mut field = Self {
@@ -120,10 +128,34 @@ impl Shared {
             shown: BTreeMap::new(),
             tip: None,
             folding: Folding::Folded,
+            standing: Standing::Stored,
             replay: None,
         };
-        field.fold(writer);
+        match writer {
+            Some(writer) if kept => field.folding = Folding::Kept(writer),
+            _ => field.fold(writer),
+        }
         Ok(field)
+    }
+
+    /// The overlay the store holds, read from its pages and the canonical version's it shares.
+    fn drawn(
+        (keys, prefix): (&Keys<'_>, &Prefix),
+        meta: &Meta,
+        drawn: &Drawn,
+    ) -> Result<Text, StorageError> {
+        let roots = Roots::decode(&drawn.tops).map_err(|refusal| refused(&refusal))?;
+        let paged = Paged::overlay(keys, prefix, meta.generation, drawn.stamp);
+        let mut text = Text::open(
+            CONTAINER,
+            &paged,
+            &roots,
+            Default::default(),
+            matches!(meta.kind, Kind::Rich),
+        )
+        .map_err(engine)?;
+        index(&mut text)?;
+        Ok(text)
     }
 
     /// Canonical version `to`: the checkpoint at `from` its `tops` name, read from its pages,
@@ -176,13 +208,18 @@ impl Shared {
     /// reads, a run of refusals or answer pages, folds it once.
     fn fold(&mut self, writer: Option<Writer>) {
         self.folding = Folding::Due(writer);
+        self.standing = Standing::Apart;
         self.tip = None;
     }
 
     /// Folds the overlay a step left to fold.
     fn ready(&mut self, (keys, prefix): (&Keys<'_>, &Prefix)) -> Result<(), StorageError> {
         match std::mem::replace(&mut self.folding, Folding::Folded) {
-            Folding::Due(writer) => self.refold((keys, prefix), writer),
+            Folding::Due(writer) => {
+                self.standing = Standing::Apart;
+                self.refold((keys, prefix), writer)
+            }
+            Folding::Kept(writer) => self.reopen((keys, prefix), writer),
             Folding::Folded => Ok(()),
         }
     }
@@ -208,26 +245,65 @@ impl Shared {
         let Some(writer) = writer else {
             return Ok(());
         };
-        // Each record is placed on the overlay itself until one does not hold: the overlay is
-        // then folded again without it, and every later record placed on a copy it can drop.
+        self.records.whole(keys, prefix)?;
+        self.meta.past =
+            Self::fold_on(&mut self.overlay, &self.records, &self.canonical, writer, 0)?;
+        Ok(())
+    }
+
+    /// The overlay the store keeps, read from its pages, with the records past it folded on.
+    fn reopen(
+        &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
+        writer: Writer,
+    ) -> Result<(), StorageError> {
+        let Some(drawn) = &self.meta.overlay else {
+            return Err(broken("a kept overlay"));
+        };
+        let base = Self::drawn((keys, prefix), &self.meta, drawn)?;
+        let from = drawn.through + 1;
+        self.overlay = base.clone();
+        let Some((newest, _)) = self.records.tally().newest else {
+            return Ok(());
+        };
+        if from > newest {
+            return Ok(());
+        }
+        drop(self.records.range(keys, prefix, from, newest)?);
+        Self::fold_on(&mut self.overlay, &self.records, &base, writer, from)?;
+        Ok(())
+    }
+
+    /// Fold every pending record from counter `from` on onto `overlay`, which stands on `base`
+    /// with the records before it folded on. Each is placed on the overlay itself until one does
+    /// not hold: the overlay is then folded again from `base` without it, and every later record
+    /// placed on a copy it can drop.
+    fn fold_on(
+        overlay: &mut Text,
+        records: &Records,
+        base: &Text,
+        writer: Writer,
+        from: u64,
+    ) -> Result<u64, StorageError> {
+        let mut weight = 0;
         let mut placed = Vec::new();
         let mut careful = false;
-        self.records.whole(keys, prefix)?;
-        for (counter, held) in self.records.held() {
-            if !held.pending() {
+        for (counter, held) in records.held() {
+            if counter < from || !held.pending() {
                 continue;
             }
+            weight += u64::try_from(held.edits.len()).unwrap_or(u64::MAX);
             let placing = Self::placing(writer, counter, held);
             let resolved = held.resolved().map_err(engine)?;
             let outcome = if careful {
-                let mut next = self.overlay.clone();
+                let mut next = overlay.clone();
                 let outcome = Self::place(&mut next, &resolved, &placing);
                 if outcome.is_ok() {
-                    self.overlay = next;
+                    *overlay = next;
                 }
                 outcome
             } else {
-                Self::place(&mut self.overlay, &resolved, &placing)
+                Self::place(overlay, &resolved, &placing)
             };
             match outcome {
                 Ok(_) => {
@@ -236,13 +312,12 @@ impl Shared {
                 Err(sequence::Error::Mismatch(_)) => {
                     if !careful {
                         careful = true;
-                        self.overlay = self.canonical.clone();
+                        *overlay = base.clone();
                         for at in &placed {
-                            if let Some(held) = self.records.holding(*at) {
+                            if let Some(held) = records.holding(*at) {
                                 let placing = Self::placing(writer, *at, held);
                                 let resolved = held.resolved().map_err(engine)?;
-                                Self::place(&mut self.overlay, &resolved, &placing)
-                                    .map_err(engine)?;
+                                Self::place(overlay, &resolved, &placing).map_err(engine)?;
                             }
                         }
                     }
@@ -250,7 +325,7 @@ impl Shared {
                 Err(error) => return Err(engine(error)),
             }
         }
-        Ok(())
+        Ok(weight)
     }
 
     /// Where pending record `counter` folds: at its own floor, as it was placed when authored and
@@ -432,6 +507,30 @@ impl Shared {
         self.stage.is_some()
     }
 
+    /// The overlay as the field holds it and as a fold of every pending record gives it again.
+    #[cfg(feature = "parity")]
+    pub(crate) fn parity(
+        &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
+        writer: Option<Writer>,
+    ) -> Result<super::Parity, StorageError> {
+        let stored = matches!(self.folding, Folding::Kept(_));
+        let mut out = Vec::with_capacity(2);
+        for _ in 0..2 {
+            self.ready((keys, prefix))?;
+            let root = self.overlay.root(&mut Hashes::default()).map_err(engine)?;
+            out.push((self.overlay.value().map_err(engine)?, root));
+            self.fold(writer);
+        }
+        let folded = out.pop().ok_or_else(|| broken("a folded overlay"))?;
+        let kept = out.pop().ok_or_else(|| broken("a kept overlay"))?;
+        Ok(super::Parity {
+            stored,
+            kept,
+            folded,
+        })
+    }
+
     /// The overlay: what a handler reads.
     pub(crate) fn overlay(
         &mut self,
@@ -473,14 +572,70 @@ impl Shared {
             .map(|window| Moved::Edits(vec![window])))
     }
 
-    /// The writes an operation leaves once it succeeds: its meta, when it changed.
-    pub(crate) fn finish(&mut self, prefix: &Prefix, staged: &mut Writes) {
+    /// The writes an operation leaves once it succeeds: the overlay's pages it changed, and its
+    /// meta, when it changed.
+    pub(crate) fn finish(
+        &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
+        staged: &mut Writes,
+    ) -> Result<(), StorageError> {
+        self.keep_overlay((keys, prefix), staged)?;
         self.meta.tally = self.records.tally();
         let meta = self.meta.encode();
         if meta != self.saved {
             staged.put(prefix.meta.clone(), meta.clone());
             self.saved = meta;
         }
+        Ok(())
+    }
+
+    /// Writes the overlay's pages it does not share with the canonical version once it moved
+    /// apart from the one the store keeps, or once the records past that one weigh as much as its
+    /// pages did, while a record is pending; else clears the kept one.
+    fn keep_overlay(
+        &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
+        staged: &mut Writes,
+    ) -> Result<(), StorageError> {
+        if self.standing == Standing::Stored {
+            return Ok(());
+        }
+        let held = self.records.count() > 0 && matches!(self.folding, Folding::Folded);
+        if (!held || self.standing == Standing::Apart) && self.meta.overlay.take().is_some() {
+            prefix.clear(Prefix::overlay(self.meta.generation), staged);
+        }
+        self.standing = Standing::Stored;
+        if !held {
+            self.meta.past = 0;
+            return Ok(());
+        }
+        if self.meta.past < self.meta.weight {
+            return Ok(());
+        }
+        let stamp = self.meta.overlay.as_ref().map_or(0, |drawn| drawn.stamp) + 1;
+        let mut paged = Paged::overlay(keys, prefix, self.meta.generation, stamp);
+        let mut overlay = self.overlay.clone();
+        let roots = overlay
+            .persist(&mut paged, &mut Hashes::default())
+            .map_err(engine)?;
+        self.meta.weight = paged.weight();
+        if self.meta.past < self.meta.weight {
+            return Ok(());
+        }
+        paged.close(staged);
+        self.overlay = overlay;
+        self.meta.overlay = Some(Drawn {
+            version: self.meta.version,
+            stamp,
+            tops: roots.encode(),
+            through: self
+                .records
+                .tally()
+                .newest
+                .map_or(0, |(counter, _)| counter),
+        });
+        self.meta.past = 0;
+        Ok(())
     }
 
     /// The handler's write of `written`: its changes from the overlay resolved on it (its `B`:
@@ -529,6 +684,9 @@ impl Shared {
         };
         let mut mint = Mint::new(writer, clock);
         self.tip = None;
+        if self.standing == Standing::Stored {
+            self.standing = Standing::Edited;
+        }
         let edits = self
             .overlay
             .resolve(changes, &placing, &mut mint)
@@ -543,6 +701,8 @@ impl Shared {
                 form,
             })
             .collect();
+        let edits = Pending::encoded(&resolved);
+        let weight = u64::try_from(edits.len()).unwrap_or(u64::MAX);
         self.records.put(
             (keys, prefix, staged),
             counter,
@@ -550,13 +710,14 @@ impl Shared {
                 base: self.meta.seq,
                 pin,
                 clock,
-                edits: Pending::encoded(&resolved),
+                edits,
                 authored: self.meta.version,
                 tops: self.meta.tops.clone(),
                 from: self.meta.checkpoint,
                 ..Pending::default()
             },
         )?;
+        self.meta.past += weight;
         self.tip = Some(counter);
         Ok(Some(resolved))
     }
@@ -989,7 +1150,7 @@ impl Shared {
         last: Option<([u8; 32], &[u8])>,
         held: &[u64],
     ) -> Result<Result<Option<Vec<u64>>, String>, StorageError> {
-        let next = self.meta.generation.wrapping_add(1);
+        let next = Prefix::next(self.meta.generation);
         if self
             .stage
             .as_ref()
@@ -1046,6 +1207,9 @@ impl Shared {
         })?;
         self.replay = None;
         let old = self.meta.generation;
+        if self.meta.overlay.take().is_some() {
+            prefix.clear(Prefix::overlay(old), staged);
+        }
         self.meta.generation = next;
         self.meta.seq = seq;
         self.meta.tops = tops.to_vec();

@@ -120,7 +120,8 @@ pins (`sequencer.unpin`, a slice at a time).
 The device holds one lineage per field (`crates/storage/src/fields`): its canonical version, the
 shared tree its feed builds with its replica's own unexpired overrides and marks, verified per answer
 page (each op's expected ids, then the root); and its own pending records, each its resolved edits
-on its base and the records before it, folded on in memory into the overlay a handler reads. A
+on its base and the records before it, folded on into the overlay a handler reads, which the
+store keeps as its pages while records are pending ("Read cost"). A
 field of every kind is stored as one checkpoint of its canonical version (its pages and tops, under
 the field's generation, `paged.rs`) and the steps past it (`[FieldSteps]`, `fields/steps.rs`): each
 answer page's entries as they changed the canonical version (another writer's ops by id, an own

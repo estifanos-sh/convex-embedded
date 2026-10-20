@@ -1,7 +1,8 @@
 //! The quadratics gates and cost laws, each counted at `n` and `10n` and printed as the `gate`
 //! lines `packages/embedded/bench/run.ts --race scale` reads:
 //!
-//! - `store`: the device store's paths (`store.rs`), with `<dir>` to keep its stores in;
+//! - `store`: the device store's paths (`store.rs`), with `<dir>` to keep its stores in, and the
+//!   kept overlay's parity with a fold of its records (`parity.rs`);
 //! - `engine`, `g9`, `g19`, `g20`, `g21`: the v2 engine's paths and cost laws (`engine.rs`,
 //!   `chains.rs`, `costs.rs`);
 //! - `lsm`: the LSM's memtable range deletions (`lsm.rs`);
@@ -13,6 +14,8 @@ mod costs;
 mod driver;
 mod engine;
 mod lsm;
+#[cfg(not(target_arch = "wasm32"))]
+mod parity;
 #[cfg(not(target_arch = "wasm32"))]
 mod store;
 
