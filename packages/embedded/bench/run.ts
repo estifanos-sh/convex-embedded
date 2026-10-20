@@ -978,6 +978,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["walker v2 scale", "node", ["--no-warnings", walker, "v2", "scale", stores]],
     ["walker v2 chains (g9)", "node", ["--no-warnings", walker, "v2", "chains"]],
     ["walker publish", "node", ["--no-warnings", walker, "publish"]],
+    ["walker ingress", "node", ["--no-warnings", walker, "ingress"]],
   ] as const;
   const ran = runs.map(([harness, program, args]) => {
     console.log(`scale: ${harness}`);

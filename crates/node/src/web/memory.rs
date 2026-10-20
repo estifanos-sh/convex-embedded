@@ -14,6 +14,28 @@ pub extern "C" fn binding_alloc(len: usize) -> *mut u8 {
     Box::into_raw(Box::<[u8]>::new_uninit_slice(len)).cast::<u8>()
 }
 
+/// Frees a block [`binding_alloc`] returned that no call took: a host's room for a core's inputs,
+/// which each exchange borrows ([`borrowed`]).
+///
+/// # Safety
+///
+/// `block` and `len` must name a block `binding_alloc` returned, never handed to a call that takes
+/// it, freed once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn binding_free(block: *mut u8, len: usize) {
+    if block.is_null() {
+        return;
+    }
+    // SAFETY: the block was leaked by `binding_alloc` at exactly this length; its bytes are never
+    // read, so whether the host wrote them does not matter to the drop.
+    drop(unsafe {
+        Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+            block.cast::<std::mem::MaybeUninit<u8>>(),
+            len,
+        ))
+    });
+}
+
 /// Releases a reply.
 ///
 /// # Safety
@@ -49,6 +71,20 @@ pub(crate) unsafe fn request(request: *mut u8, len: usize) -> Box<[u8]> {
     // SAFETY: the block was leaked by `binding_alloc` at exactly this length, and the host wrote
     // every byte of it, so it is a whole initialized `[u8]`.
     unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(request, len)) }
+}
+
+/// The first `len` bytes of a block the host keeps and wrote, borrowed for one call.
+///
+/// # Safety
+///
+/// `block` must be null or a block `binding_alloc` returned, holding at least `len` bytes the host
+/// wrote, which it neither frees nor writes until the call returns.
+pub(crate) unsafe fn borrowed<'a>(block: *const u8, len: usize) -> &'a [u8] {
+    if block.is_null() {
+        return &[];
+    }
+    // SAFETY: the caller's contract above.
+    unsafe { std::slice::from_raw_parts(block, len) }
 }
 
 /// A reply left in linear memory for the host.

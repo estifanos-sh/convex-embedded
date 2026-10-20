@@ -142,23 +142,25 @@ pub unsafe extern "C" fn core_call(
     })
 }
 
-/// One exchange with the core `handle` names: the turn's inputs in, its step and effects out.
+/// One exchange with the core `handle` names: the turn's inputs in, its step and effects out. The
+/// inputs stay the host's: they lie in the block its writer keeps across turns, read in place.
 ///
 /// # Safety
 ///
-/// `inputs` and `len` must name a block `binding_alloc` returned, handed over once.
+/// `inputs` must be null or a block `binding_alloc` returned whose first `len` bytes the host
+/// wrote, kept by the host through the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn core_exchange(
     handle: u32,
-    inputs: *mut u8,
+    inputs: *const u8,
     len: usize,
     mono_ms: f64,
     wall_ms: f64,
 ) -> *mut u8 {
-    // SAFETY: the caller hands over a block `binding_alloc` returned.
-    let inputs = unsafe { memory::request(inputs, len) };
+    // SAFETY: the caller keeps the block, written, through the call.
+    let inputs = unsafe { memory::borrowed(inputs, len) };
     with(handle, mono_ms, wall_ms, &mut |core, now| {
-        core.exchange(now, &inputs).into()
+        core.exchange(now, inputs).into()
     })
 }
 

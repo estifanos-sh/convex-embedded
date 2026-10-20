@@ -1,14 +1,18 @@
 import { EmbeddedClosedError } from "../lib/error";
-import { Writer } from "../lib/writer";
+import { Writer, type Room } from "../lib/writer";
 import { getTimerTime, getWallTime } from "../lib/time";
 import { writeInput, type CoreInput, type Transport } from "./call";
 import type { Host } from "./host";
 import { Performer } from "./performer";
 
-/** A store artifact's core, reached synchronously on the one thread that opened it. */
+/**
+ * A store artifact's core, reached synchronously on the one thread that opened it. `room`, when
+ * the artifact has one, is where a turn's inputs are written, so `exchange` reads them in place.
+ */
 export interface CoreAddon {
+  readonly room?: Room;
   call(monoMs: number, wallMs: number, request: Uint8Array, tail?: Uint8Array): Uint8Array;
-  exchange(monoMs: number, wallMs: number, inputs: Uint8Array): Uint8Array;
+  exchange(monoMs: number, wallMs: number, inputs: Uint8Array<ArrayBuffer>): Uint8Array;
   close(monoMs: number, wallMs: number): Promise<void> | void;
 }
 
@@ -19,7 +23,8 @@ type Phase = { kind: "idle" } | { kind: "queued" } | { kind: "closed" };
 /** A queued turn continues only after an input, a store call, or a busy maintenance unit. */
 export class Loop implements Transport {
   readonly client: Performer;
-  private inputs = new Writer();
+  /** The turn's inputs, one writer and its buffer kept across turns. */
+  private readonly inputs: Writer;
   private phase: Phase = { kind: "idle" };
   private readonly channel = new MessageChannel();
   private closing: Promise<void> | undefined;
@@ -31,6 +36,7 @@ export class Loop implements Transport {
     host: Host,
   ) {
     this.client = new Performer(this, host);
+    this.inputs = new Writer(64, addon.room);
     // A started port is rooted by the runtime: a strong handler would pin the store past its
     // finalizer, which closes a store the application dropped.
     const weak = new WeakRef(this);
@@ -80,10 +86,10 @@ export class Loop implements Transport {
     if (this.phase.kind !== "queued") return;
     this.phase = { kind: "idle" };
     if (this.client.state.kind === "closed") return;
-    const inputs = this.inputs.finish();
-    this.inputs = new Writer();
     try {
-      const step = this.client.receive(this.addon.exchange(getTimerTime(), getWallTime(), inputs));
+      const reply = this.addon.exchange(getTimerTime(), getWallTime(), this.inputs.finish());
+      this.inputs.clear();
+      const step = this.client.receive(reply);
       if (step.busy) this.schedule();
       else this.arm(step.wake);
     } catch (error) {
@@ -132,7 +138,7 @@ export class Loop implements Transport {
     this.client.close(new EmbeddedClosedError("the store was closed"));
     this.phase = { kind: "closed" };
     this.release();
-    this.inputs = new Writer();
+    this.inputs.clear();
     await this.addon.close(getTimerTime(), getWallTime());
     if (failure !== undefined) throw failure;
   }

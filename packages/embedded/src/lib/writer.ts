@@ -12,6 +12,15 @@ const MAX_INT64 = 2n ** 63n - 1n;
 const MIN_SAFE = BigInt(Number.MIN_SAFE_INTEGER);
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 
+/**
+ * Where a writer's bytes live: `grow` answers a buffer of at least `needed` bytes that begins with
+ * the `kept` bytes `buffer` began with. A room in memory another party moves (a WebAssembly
+ * module's, which growing detaches) answers its buffer again when the writer's view went empty.
+ */
+export interface Room {
+  grow(buffer: Uint8Array<ArrayBuffer>, kept: number, needed: number): Uint8Array<ArrayBuffer>;
+}
+
 /** The encoder of the call protocol (`crates/binding`): one growing buffer every value appends to. */
 export class Writer {
   private buffer: Uint8Array<ArrayBuffer>;
@@ -20,13 +29,21 @@ export class Writer {
   /** Whether {@link stored} is writing, so a page's arrays and objects go as their records. */
   #runs = false;
 
-  constructor(capacity = 64) {
-    this.buffer = new Uint8Array(capacity);
+  constructor(
+    capacity = 64,
+    private readonly room?: Room,
+  ) {
+    this.buffer =
+      room === undefined ? new Uint8Array(capacity) : room.grow(new Uint8Array(0), 0, capacity);
   }
 
   /** A view over the buffer, made when a float is first written: most messages hold none. */
   private get view(): DataView {
-    return (this.#view ??= new DataView(this.buffer.buffer));
+    return (this.#view ??= new DataView(
+      this.buffer.buffer,
+      this.buffer.byteOffset,
+      this.buffer.length,
+    ));
   }
 
   /** An answer: the ok status, then what `write` writes of `value`. */
@@ -67,15 +84,23 @@ export class Writer {
   }
 
   finish(): Uint8Array<ArrayBuffer> {
+    this.reserve(0);
     return this.buffer.subarray(0, this.at);
+  }
+
+  /** Empties the writer, keeping its buffer for what is written next. */
+  clear(): void {
+    this.at = 0;
   }
 
   private reserve(bytes: number): void {
     const needed = this.at + bytes;
     if (needed <= this.buffer.length) return;
-    const grown = new Uint8Array(Math.max(needed, this.buffer.length * 2));
-    grown.set(this.buffer.subarray(0, this.at));
-    this.buffer = grown;
+    if (this.room === undefined) {
+      const grown = new Uint8Array(Math.max(needed, this.buffer.length * 2));
+      grown.set(this.buffer.subarray(0, this.at));
+      this.buffer = grown;
+    } else this.buffer = this.room.grow(this.buffer, this.at, needed);
     this.#view = undefined;
   }
 
@@ -227,21 +252,25 @@ export class Writer {
 
   /**
    * UTF-8 text behind its byte length, encoded in place through a view bounded to the most bytes
-   * it can take. The prefix is sized for that most; when the text encodes shorter and its length
-   * needs fewer groups, the text moves back so the prefix stays canonical.
+   * it can take. Text encodes to at least a byte per UTF-16 unit, so the prefix is sized for its
+   * unit count; only text whose encoding needs a wider prefix than that moves forward to make room.
    */
   str(value: string): void {
     const most = value.length * 3;
-    const width = Writer.width(most);
-    this.reserve(width + most);
+    this.reserve(Writer.width(most) + most);
     const buffer = this.buffer;
     let at = this.at;
+    const width = Writer.width(value.length);
     const start = at + width;
-    const { written } = encoder.encodeInto(value, new Uint8Array(buffer.buffer, start, most));
+    const { written } = encoder.encodeInto(
+      value,
+      new Uint8Array(buffer.buffer, buffer.byteOffset + start, most),
+    );
+    const wider = Writer.width(written) - width;
+    if (wider > 0) buffer.copyWithin(start + wider, start, start + written);
     let rest = written;
     for (; rest >= 0x80; rest = Math.floor(rest / 0x80)) buffer[at++] = (rest % 0x80) | 0x80;
     buffer[at++] = rest;
-    if (at < start) buffer.copyWithin(at, start, start + written);
     this.at = at + written;
   }
 

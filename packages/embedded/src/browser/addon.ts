@@ -2,13 +2,18 @@ import type { CoreAddon } from "../storage/loop";
 import { reply } from "../storage/call";
 import { Writer } from "../lib/writer";
 import type { WasmInstance } from "./instance";
+import { WasmRoom } from "./room";
 
 /** One core the browser module has open, under the handle it answered. */
 export class WasmAddon implements CoreAddon {
+  readonly room: WasmRoom;
+
   private constructor(
     private readonly instance: WasmInstance,
     private readonly handle: number,
-  ) {}
+  ) {
+    this.room = new WasmRoom(instance);
+  }
 
   static open(
     instance: WasmInstance,
@@ -45,12 +50,12 @@ export class WasmAddon implements CoreAddon {
     );
   }
 
-  exchange(monoMs: number, wallMs: number, inputs: Uint8Array): Uint8Array {
+  exchange(monoMs: number, wallMs: number, inputs: Uint8Array<ArrayBuffer>): Uint8Array {
     const { instance } = this;
     return instance.reply(
       instance.exports.core_exchange(
         this.handle,
-        instance.put(inputs),
+        this.room.at(inputs),
         inputs.length,
         monoMs,
         wallMs,
@@ -59,6 +64,7 @@ export class WasmAddon implements CoreAddon {
   }
 
   close(monoMs: number, wallMs: number): void {
+    this.room.close();
     reply(
       this.instance.reply(this.instance.exports.core_close(this.handle, monoMs, wallMs)),
       () => undefined,

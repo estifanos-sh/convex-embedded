@@ -16,13 +16,15 @@ interface Exports {
   pack_verifier_update: Export;
   pack_verifier_finish: Export;
   binding_alloc: Export;
+  binding_free: Export;
   binding_release: Export;
 }
 
 /**
  * The browser module instantiated on this worker, reached through its own exports, every one
- * answered before it returns. A request is written into a block the module allocates and takes; a
- * reply is left in the buffers it was built in, copied out once and released.
+ * answered before it returns. A request is written into a block the module allocates and takes, or
+ * a core's inputs into the block its room keeps (`WasmRoom`), which the exchange borrows; a reply
+ * is left in the buffers it was built in, copied out once and released.
  */
 export class WasmInstance {
   readonly exports: Exports;
@@ -34,7 +36,7 @@ export class WasmInstance {
   /** Who is told once the module breaks: the supervisor that abandons its store. */
   private broken: ((error: Error) => void) | undefined;
   /** A view of linear memory, replaced once the memory grows past it. */
-  private heap = new Uint8Array(0);
+  private heap: Uint8Array<ArrayBuffer> = new Uint8Array(0);
 
   private constructor(
     bind: (owner: WasmInstance) => Exports,
@@ -73,6 +75,7 @@ export class WasmInstance {
         pack_verifier_update: bind("pack_verifier_update"),
         pack_verifier_finish: bind("pack_verifier_finish"),
         binding_alloc: bind("binding_alloc"),
+        binding_free: bind("binding_free"),
         binding_release: bind("binding_release"),
       };
     };
@@ -157,7 +160,7 @@ export class WasmInstance {
    * Linear memory through `end`. Reading `memory.buffer` costs a call into the engine each time,
    * so the view is kept until the memory grows past it, which detaches the old buffer to length 0.
    */
-  private view(end: number): Uint8Array {
+  view(end: number): Uint8Array<ArrayBuffer> {
     if (end > this.heap.length) this.heap = new Uint8Array(this.memory.buffer);
     return this.heap;
   }

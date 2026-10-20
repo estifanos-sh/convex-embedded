@@ -55,6 +55,8 @@
  *   `crates/bench/src/merge/kinds.rs run` does (`walker/kinds.ts`): every line must match;
  * - `publish` counts what republishing a watched answer of `n` and `10n` rows spends, as
  *   `walker/publish.ts` does (H1, H7, H8);
+ * - `ingress` counts the input buffers and text moves `n` and `10n` turns of one frame each
+ *   spend, as `walker/ingress.ts` does (H3, H10);
  * - `frames` prints the wire fixtures, as `crates/bench/src/derive/frames.rs` does;
  * - `wasi <bench.wasm> <argument>...` runs the Rust half (`bench merge parity <argument>...`) built
  *   for `wasm32-wasip1`, so the walker compiled for a 32-bit WebAssembly target is held to the same
@@ -75,6 +77,7 @@ import { LazyB } from "./walker/lazyb";
 import { Head } from "./walker/head";
 import { Race } from "./walker/v2";
 import { PublishCost } from "./walker/publish";
+import { IngressCost } from "./walker/ingress";
 import { Scale } from "./walker/scale";
 
 const [command, ...rest] = process.argv.slice(2);
@@ -186,6 +189,10 @@ if (command === "v2" && rest[0] === "head" && rest[1] !== undefined) {
   if (!Kinds.run(rest.slice(1))) process.exitCode = 1;
 } else if (command === "publish") {
   const { lines, flat } = await PublishCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "ingress") {
+  const { lines, flat } = await IngressCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "frames") {
