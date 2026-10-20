@@ -1,22 +1,14 @@
 //! Which rows each subscription holds: `[Memberships][identity][subscription][table][server id]`
-//! → the range the row was read under, and `[MembershipsByRow][identity][table][server id]
-//! [subscription]` → empty, so a row finds the subscriptions holding it. A subscription is a
-//! packed field ([`Key::packed`]): a page's is its digest's bytes.
+//! → empty, and `[MembershipsByRow][identity][table][server id][subscription]` → empty, so a row
+//! finds the subscriptions holding it. A subscription and a server id are packed fields
+//! ([`Key::packed`]): a page's subscription is its digest's bytes. A page's part of its query's
+//! result holds no copy of these: its members are its page's membership.
 
 use super::key::Key;
-use super::record::Record;
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
 use crate::types::RemoteMember;
-
-/// The range a membership was read under.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Range<'a> {
-    pub(crate) lower: Option<&'a str>,
-    pub(crate) upper: Option<&'a str>,
-    pub(crate) order: Option<&'a str>,
-}
 
 impl Keys<'_> {
     fn membership_key(
@@ -50,16 +42,11 @@ impl Keys<'_> {
         identity: &str,
         subscription: &str,
         member: &RemoteMember,
-        range: Range<'_>,
     ) -> Result<(), StorageError> {
         let key = self
             .membership_key(identity, subscription, member)?
             .into_bytes();
-        let record = Record::default()
-            .opt_text(range.lower)
-            .opt_text(range.upper)
-            .opt_text(range.order);
-        self.write(key, record.into_bytes());
+        self.write(key, Vec::new());
         let row = self
             .membership_row_key(identity, subscription, member)?
             .into_bytes();

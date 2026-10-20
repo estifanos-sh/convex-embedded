@@ -6,7 +6,6 @@ use super::{
     RemoteSettlementWriteResult, ResultEntry, RowHead, StorageError, TableDef, Txn, WriteBatch,
     REMOTE_PUSH_ENVELOPE_PREFIX,
 };
-use crate::keyspace::memberships::Range;
 use crate::keyspace::remote::Watermark;
 use crate::push::{Image, Push};
 use std::borrow::Cow;
@@ -1108,10 +1107,13 @@ impl Txn<'_> {
         }
         self.driver.keys(&mut |keys| {
             for member in &entered {
-                keys.membership_write(&identity, subscription, member, Range::default())?;
+                keys.membership_write(&identity, subscription, member)?;
             }
             Ok(())
         })?;
+        if !exited.is_empty() {
+            self.membership_keep(subscription, &exited, replacing)?;
+        }
 
         let mut projection_deleted = 0;
         let mut exited = exited.into_iter().collect::<FxHashSet<_>>();
@@ -1128,6 +1130,30 @@ impl Txn<'_> {
             }
         }
         Ok((projection_deleted, entered))
+    }
+
+    /// Has the part the page under `subscription` holds of its query's result keep `members`,
+    /// rows the page lets go of, unless this write replaces the part: a part discloses its page's
+    /// members until its next write replaces or drops it.
+    pub(super) fn membership_keep(
+        &self,
+        subscription: &str,
+        members: &[RemoteMember],
+        replacing: &[String],
+    ) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        let Some(page) = self
+            .driver
+            .keys(&mut |keys| keys.held_page_read(&identity, subscription))?
+        else {
+            return Ok(());
+        };
+        if page.result_key.is_empty()
+            || replacing.contains(&ResultEntry::part_of(&page.result_key, &page.position))
+        {
+            return Ok(());
+        }
+        self.result_keep(&page.result_key, &page.position, members)
     }
 
     pub(super) fn membership_row_has_edge(
@@ -1469,9 +1495,9 @@ impl Txn<'_> {
                     .map(|(key, position)| (key.as_str(), position.as_str())),
             )
         {
-            if let Some(stored) = self.result_part_read(key, position)? {
-                replacing.push(stored.part());
-                previous.extend(stored.disclosed());
+            if let Some((part, disclosed)) = self.result_part_disclosed(key, position)? {
+                replacing.push(part);
+                previous.extend(disclosed);
             }
         }
 

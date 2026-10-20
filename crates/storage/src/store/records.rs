@@ -27,7 +27,6 @@ use crate::keyspace::counts::Count;
 use crate::keyspace::documents::Layout;
 use crate::keyspace::ledger::MutationRow;
 use crate::keyspace::marks::Mark;
-use crate::keyspace::memberships::Range;
 use crate::keyspace::remote::Watermark;
 use crate::keyspace::revisions::Base;
 use crate::keyspace::table::{Entry, Table};
@@ -742,24 +741,8 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 )?;
             }
         }
-        Table::Projections => {
-            for full in BRANCHES {
-                keys.projection_write(IDENTITY, &head(full))?;
-            }
-        }
         Table::Memberships => {
-            for full in BRANCHES {
-                keys.membership_write(
-                    IDENTITY,
-                    "subscription",
-                    &member(&format!("hosted:{full}")),
-                    Range {
-                        lower: full.then_some("lower"),
-                        upper: full.then_some("upper"),
-                        order: full.then_some("order"),
-                    },
-                )?;
-            }
+            keys.membership_write(IDENTITY, "subscription", &member("hosted"))?;
         }
         Table::Results => {
             let entry = result();
@@ -773,6 +756,9 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             )?;
         }
         Table::ResultsLeft => keys.result_left_write(IDENTITY, "result", "0001")?,
+        Table::ResultsKept => {
+            keys.result_kept_write(IDENTITY, "result", "0001", &member("hosted"), true)?;
+        }
         Table::ResultsByMember => {
             keys.result_member_write(IDENTITY, &member("hosted"), "result", true)?;
         }
@@ -792,6 +778,16 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         Table::IdMappings => {
             for (n, content) in mappings().enumerate() {
                 keys.id_mapping_write(IDENTITY, &mapping(n, content))?;
+            }
+            // A mapped and a deleted row each with a head, one with every optional field present.
+            for (n, full) in [(1, true), (2, false)] {
+                keys.projection_write(
+                    IDENTITY,
+                    &RowHead {
+                        local_document_id: format!("{ROW}:{n}"),
+                        ..head(full)
+                    },
+                )?;
             }
         }
         Table::Uploads => {

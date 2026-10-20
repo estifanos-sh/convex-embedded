@@ -1,5 +1,8 @@
 //! Id mappings between local and hosted ids: `[IdMappings][identity][table][local id]` → the
-//! hosted id, state and times, every hosted id held packed (`hosted`). A hosted id a live mapping holds is indexed under
+//! hosted id, state and times, and the head of the row the store adopted from the deployment
+//! under it when it holds one (its projection), every hosted id held packed (`hosted`). A row's
+//! head lives in its mapping, as it is found by hosted id and names the hosted id the mapping
+//! holds; a mapping deleted takes its head with it. A hosted id a live mapping holds is indexed under
 //! `[IdMappingsByConvex][identity][table][hosted id][local id]`, where at most one live mapping
 //! names a hosted id: writing another replaces it. A deleted mapping's hosted id is indexed under
 //! `[IdMappingsDeletedByConvex][identity][table][hosted id][creation time][local id]`, where
@@ -12,9 +15,14 @@ use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
-use crate::types::{IdMapping, IdMappingContent};
+use crate::types::{IdMapping, IdMappingContent, RowHead};
 
-fn decode(table: String, local_id: String, bytes: &[u8]) -> Result<IdMapping, StorageError> {
+/// A mapping record: the mapping, and the head encoded within it when the row has one.
+fn decode(
+    table: String,
+    local_id: String,
+    bytes: &[u8],
+) -> Result<(IdMapping, Option<&[u8]>), StorageError> {
     let mut values = Values::new(bytes);
     let convex_id = values.opt_packed()?;
     let state = values.text()?;
@@ -23,13 +31,62 @@ fn decode(table: String, local_id: String, bytes: &[u8]) -> Result<IdMapping, St
         index: 3,
         got: state,
     })?;
-    Ok(IdMapping {
+    let mapping = IdMapping {
         table,
         local_id,
         mapping,
         created_time: values.int()?,
         updated_time: values.int()?,
+    };
+    Ok((mapping, values.opt_bytes()?))
+}
+
+fn encode(mapping: &IdMapping, head: Option<&[u8]>) -> Vec<u8> {
+    Record::default()
+        .opt_packed(mapping.convex_id())
+        .text(mapping.mapping.as_str())
+        .int(mapping.created_time)
+        .int(mapping.updated_time)
+        .opt_bytes(head)
+        .into_bytes()
+}
+
+fn head_encode(head: &RowHead) -> Vec<u8> {
+    Record::default()
+        .text(&head.current_rev_id)
+        .flag(head.held)
+        .opt_packed(head.server_base.as_deref())
+        .int(head.updated_time)
+        .real(head.logical_clock)
+        .into_bytes()
+}
+
+fn head_decode(mapping: IdMapping, bytes: &[u8]) -> Result<RowHead, StorageError> {
+    let server_document_id = mapping
+        .convex_id()
+        .map(str::to_owned)
+        .ok_or_else(unmapped)?;
+    let mut values = Values::new(bytes);
+    Ok(RowHead {
+        table: mapping.table,
+        local_document_id: mapping.local_id,
+        current_rev_id: values.text()?,
+        server_document_id,
+        held: values.flag()?,
+        server_base: values.opt_packed()?,
+        updated_time: values.int()?,
+        logical_clock: values.real()?,
     })
+}
+
+#[cold]
+#[inline(never)]
+fn unmapped() -> StorageError {
+    StorageError::Decode {
+        expected: "the hosted id a projected row maps to",
+        index: 0,
+        got: "no mapping".to_owned(),
+    }
 }
 
 /// The index a mapping's hosted id is kept in, if any.
@@ -96,32 +153,52 @@ impl Keys<'_> {
     ) -> Result<Option<IdMapping>, StorageError> {
         let key = self.mapping_key(identity, table, local_id)?;
         self.read(key.as_bytes())?
-            .map(|bytes| decode(table.to_owned(), local_id.to_owned(), &bytes))
+            .map(|bytes| {
+                decode(table.to_owned(), local_id.to_owned(), &bytes).map(|(held, _)| held)
+            })
             .transpose()
     }
 
+    /// The mapping record of `table`'s row `local_id`, as stored.
+    fn mapping_record(
+        &mut self,
+        identity: &str,
+        table: &str,
+        local_id: &str,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let key = self.mapping_key(identity, table, local_id)?;
+        self.read(key.as_bytes())
+    }
+
+    /// Writes `mapping`, keeping the head the row's mapping held. A live mapping takes its hosted
+    /// id from every other mapping that held it live, which leaves with its head.
     pub(crate) fn id_mapping_write(
         &mut self,
         identity: &str,
         mapping: &IdMapping,
     ) -> Result<(), StorageError> {
-        self.id_mapping_delete(identity, &mapping.table, &mapping.local_id)?;
+        let record = self.mapping_record(identity, &mapping.table, &mapping.local_id)?;
+        let mut head = None;
+        if let Some(bytes) = &record {
+            let (stored, kept) = decode(mapping.table.clone(), mapping.local_id.clone(), bytes)?;
+            if let Some(entry) = self.mapping_index_key(identity, &stored)? {
+                self.delete(entry);
+            }
+            head = kept;
+        }
         if let IdMappingContent::Mapped { convex_id } = &mapping.mapping {
             for held in
                 self.id_mappings_by_convex(identity, &mapping.table, convex_id, usize::MAX)?
             {
-                self.id_mapping_delete(identity, &held.table, &held.local_id)?;
+                if held.local_id != mapping.local_id {
+                    self.id_mapping_delete(identity, &held.table, &held.local_id)?;
+                }
             }
         }
         let key = self
             .mapping_key(identity, &mapping.table, &mapping.local_id)?
             .into_bytes();
-        let record = Record::default()
-            .opt_packed(mapping.convex_id())
-            .text(mapping.mapping.as_str())
-            .int(mapping.created_time)
-            .int(mapping.updated_time);
-        self.write(key, record.into_bytes());
+        self.write(key, encode(mapping, head));
         if let Some(entry) = self.mapping_index_key(identity, mapping)? {
             self.write(entry, Vec::new());
         }
@@ -143,6 +220,67 @@ impl Keys<'_> {
         let key = self.mapping_key(identity, table, local_id)?.into_bytes();
         self.delete(key);
         Ok(())
+    }
+
+    /// The head of `table`'s row `local_document_id`, kept in its mapping.
+    pub(crate) fn projection_read(
+        &mut self,
+        identity: &str,
+        table: &str,
+        local_document_id: &str,
+    ) -> Result<Option<RowHead>, StorageError> {
+        let Some(bytes) = self.mapping_record(identity, table, local_document_id)? else {
+            return Ok(None);
+        };
+        let (mapping, head) = decode(table.to_owned(), local_document_id.to_owned(), &bytes)?;
+        head.map(|head| head_decode(mapping, head)).transpose()
+    }
+
+    /// Writes a row's head into its mapping, which names the hosted id it reads back with.
+    pub(crate) fn projection_write(
+        &mut self,
+        identity: &str,
+        head: &RowHead,
+    ) -> Result<(), StorageError> {
+        let key = self.mapping_key(identity, &head.table, &head.local_document_id)?;
+        let bytes = self.read(key.as_bytes())?.ok_or_else(unmapped)?;
+        let (mapping, _) = decode(head.table.clone(), head.local_document_id.clone(), &bytes)?;
+        self.write(key.into_bytes(), encode(&mapping, Some(&head_encode(head))));
+        Ok(())
+    }
+
+    /// Deletes a row's head from its mapping; answers whether it held one.
+    pub(crate) fn projection_delete(
+        &mut self,
+        identity: &str,
+        table: &str,
+        local_document_id: &str,
+    ) -> Result<bool, StorageError> {
+        let key = self.mapping_key(identity, table, local_document_id)?;
+        let Some(bytes) = self.read(key.as_bytes())? else {
+            return Ok(false);
+        };
+        let (mapping, head) = decode(table.to_owned(), local_document_id.to_owned(), &bytes)?;
+        if head.is_none() {
+            return Ok(false);
+        }
+        self.write(key.into_bytes(), encode(&mapping, None));
+        Ok(true)
+    }
+
+    /// The head of the row the live mapping of hosted id `server_document_id` names.
+    pub(crate) fn projection_by_server(
+        &mut self,
+        identity: &str,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<Option<RowHead>, StorageError> {
+        let Some(local_id) =
+            self.id_mapping_by_convex_local(identity, table, server_document_id)?
+        else {
+            return Ok(None);
+        };
+        self.projection_read(identity, table, &local_id)
     }
 
     /// `table`'s mappings by creation time and local id.
@@ -208,6 +346,25 @@ impl Keys<'_> {
             }
         }
         Ok(out)
+    }
+
+    /// The local id of the live mapping that names hosted id `convex_id`, read from its index
+    /// entry alone.
+    fn id_mapping_by_convex_local(
+        &mut self,
+        identity: &str,
+        table: &str,
+        convex_id: &str,
+    ) -> Result<Option<String>, StorageError> {
+        let prefix = self
+            .tabled(Table::IdMappingsByConvex, identity, table)?
+            .packed(convex_id);
+        let mut local_id = None;
+        self.range(&prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
+            local_id = Some(read_id(&mut fields, table)?);
+            Ok(false)
+        })?;
+        Ok(local_id)
     }
 
     /// The live mapping that names hosted id `convex_id`.

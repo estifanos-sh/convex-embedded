@@ -37,7 +37,6 @@ pub(crate) enum Table {
     Revs = 15,
     DirtyHeads = 16,
     DirtyHeadsBySeq = 17,
-    Projections = 27,
     Memberships = 29,
     MembershipsByRow = 30,
     Results = 31,
@@ -82,6 +81,7 @@ pub(crate) enum Table {
     FieldFloors = 88,
     FieldUnanswered = 89,
     FieldBases = 90,
+    ResultsKept = 91,
 }
 
 impl Table {
@@ -102,7 +102,6 @@ impl Table {
         Self::Revs,
         Self::DirtyHeads,
         Self::DirtyHeadsBySeq,
-        Self::Projections,
         Self::Memberships,
         Self::MembershipsByRow,
         Self::Results,
@@ -132,6 +131,7 @@ impl Table {
         Self::SchedulesByCreated,
         Self::SchedulesByExpiry,
         Self::ResultsLeft,
+        Self::ResultsKept,
         Self::ResultDigests,
         Self::FieldMeta,
         Self::FieldOrder,
@@ -151,8 +151,8 @@ impl Table {
 
     /// What a candidate copies from its source generation entry for entry (its keys name every
     /// partition, table, row and field by ordinals every generation shares, so only the
-    /// generation in front changes): the field store, the id mappings, scheduled jobs, uploads,
-    /// stored files, page memberships, retained results and synced rows' heads; and of `Counts`
+    /// generation in front changes): the field store, the id mappings with the synced rows' heads
+    /// they hold, scheduled jobs, uploads, stored files, page memberships and retained results; and of `Counts`
     /// and `Meta`, only the upload count and the identity state. Nothing else of a generation
     /// outlives a schema change: the queue's floors (`FieldBases`) are written again with each
     /// push the candidate keeps queued.
@@ -185,8 +185,8 @@ impl Table {
         Self::Results,
         Self::ResultsByMember,
         Self::ResultsLeft,
+        Self::ResultsKept,
         Self::ResultDigests,
-        Self::Projections,
         Self::Counts,
         Self::Meta,
     ];

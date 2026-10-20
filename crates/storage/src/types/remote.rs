@@ -1,5 +1,6 @@
 use crate::keyspace::record::{Record, Values};
 use crate::StorageError;
+use rustc_hash::FxHashSet;
 use std::cmp::Ordering;
 
 use super::mutation::{CommitResult, Digest};
@@ -90,7 +91,8 @@ pub struct ResultEntry {
     pub rows: Vec<ResultRow>,
     /// Where each collaborative value goes in the skeleton.
     pub fields: Vec<ResultField>,
-    /// Every row the page holds, in table and id order; the store sets them from the page.
+    /// Every row the page holds, in table and id order. The store holds them once, as the page's
+    /// membership, and the part only whether it holds them, so a part read back carries none.
     pub members: Vec<RemoteMember>,
     /// A digest of the skeleton and the rows it splices in.
     pub skeleton_hash: Digest,
@@ -126,11 +128,30 @@ pub struct ResultField {
     pub at: String,
 }
 
+/// A retained result's part as the store holds it: its entry, and the rows it splices in that its
+/// page does not hold, which the store indexes under the part itself.
+pub(crate) struct StoredPart {
+    pub(crate) entry: ResultEntry,
+    pub(crate) unheld: FxHashSet<RemoteMember>,
+}
+
 impl ResultEntry {
     pub(crate) fn record(&self, mut record: Record) -> Record {
-        record = record.value(&self.skeleton).count(self.rows.len());
+        let members = self
+            .members
+            .iter()
+            .map(|member| (member.table.as_str(), member.server_document_id.as_str()))
+            .collect::<FxHashSet<_>>();
+        record = record
+            .flag(!self.members.is_empty())
+            .value(&self.skeleton)
+            .count(self.rows.len());
         for row in &self.rows {
-            record = record.text(&row.path).text(&row.table).text(&row.row_id);
+            record = record
+                .text(&row.path)
+                .text(&row.table)
+                .packed(&row.row_id)
+                .flag(!members.contains(&(row.table.as_str(), row.row_id.as_str())));
         }
         record = record.count(self.fields.len());
         for field in &self.fields {
@@ -142,20 +163,40 @@ impl ResultEntry {
                 .int(i64::try_from(field.seq).unwrap_or(i64::MAX))
                 .text(&field.at);
         }
-        record = record.count(self.members.len());
-        for member in &self.members {
-            record = record.text(&member.table).text(&member.server_document_id);
-        }
         record.bytes(&self.skeleton_hash)
+    }
+
+    /// Whether the part stored as `bytes` holds its page's members, read from its first byte.
+    pub(crate) fn holds(bytes: &[u8]) -> Result<bool, StorageError> {
+        Values::new(bytes).flag()
+    }
+
+    /// The rows the part splices in that its page does not hold: what the store indexes under
+    /// the part, since the page's membership holds the rest.
+    pub(crate) fn unheld(&self) -> FxHashSet<RemoteMember> {
+        let members = self.members.iter().collect::<FxHashSet<_>>();
+        self.rows
+            .iter()
+            .map(|row| RemoteMember {
+                table: row.table.clone(),
+                server_document_id: row.row_id.clone(),
+            })
+            .filter(|row| !members.contains(row))
+            .collect()
     }
 
     /// What the store files this part under where one part stands for another: its key, and its
     /// page's position after a NUL when it has one.
     pub(crate) fn part(&self) -> String {
-        if self.position.is_empty() {
-            self.key.clone()
+        Self::part_of(&self.key, &self.position)
+    }
+
+    /// What the store files the part at `key` and `position` under ([`Self::part`]).
+    pub(crate) fn part_of(key: &str, position: &str) -> String {
+        if position.is_empty() {
+            key.to_owned()
         } else {
-            format!("{}\u{0}{}", self.key, self.position)
+            format!("{key}\u{0}{position}")
         }
     }
 
@@ -182,11 +223,9 @@ impl ResultEntry {
         };
         let mut hash = value::Hasher::new(value::Domain::SKELETON_JOIN);
         hash.fixed(&first.skeleton_hash);
-        let mut members = std::mem::take(&mut first.members);
         let mut last: Option<value::Value> = None;
         for mut part in parts {
             hash.fixed(&part.skeleton_hash);
-            members.append(&mut part.members);
             let Some(value::Value::Array(more)) = part.skeleton.get_mut("page") else {
                 return None;
             };
@@ -215,15 +254,13 @@ impl ResultEntry {
             }
             fields.insert("page".to_owned(), value::Value::Array(items));
         }
-        members.sort();
-        members.dedup();
         Some(Self {
             key,
             position: String::new(),
             skeleton: first.skeleton,
             rows: first.rows,
             fields: first.fields,
-            members,
+            members: Vec::new(),
             skeleton_hash: hash.finish(),
         })
     }
@@ -244,14 +281,31 @@ impl ResultEntry {
         position: String,
         values: &mut Values<'_>,
     ) -> Result<Self, StorageError> {
+        Self::stored(key, position, values).map(|part| part.entry)
+    }
+
+    pub(crate) fn stored(
+        key: String,
+        position: String,
+        values: &mut Values<'_>,
+    ) -> Result<StoredPart, StorageError> {
+        values.flag()?;
         let skeleton = values.value()?;
+        let mut unheld = FxHashSet::default();
         let rows = (0..values.count()?)
             .map(|_| {
-                Ok(ResultRow {
+                let row = ResultRow {
                     path: values.text()?,
                     table: values.text()?,
-                    row_id: values.text()?,
-                })
+                    row_id: values.packed()?,
+                };
+                if values.flag()? {
+                    unheld.insert(RemoteMember {
+                        table: row.table.clone(),
+                        server_document_id: row.row_id.clone(),
+                    });
+                }
+                Ok(row)
             })
             .collect::<Result<_, StorageError>>()?;
         let fields = (0..values.count()?)
@@ -270,21 +324,13 @@ impl ResultEntry {
                 })
             })
             .collect::<Result<_, StorageError>>()?;
-        let members = (0..values.count()?)
-            .map(|_| {
-                Ok(RemoteMember {
-                    table: values.text()?,
-                    server_document_id: values.text()?,
-                })
-            })
-            .collect::<Result<_, StorageError>>()?;
-        Ok(Self {
+        let entry = Self {
             key,
             position,
             skeleton,
             rows,
             fields,
-            members,
+            members: Vec::new(),
             skeleton_hash: values
                 .bytes()?
                 .try_into()
@@ -293,11 +339,12 @@ impl ResultEntry {
                     index: 0,
                     got: "another width".to_owned(),
                 })?,
-        })
+        };
+        Ok(StoredPart { entry, unheld })
     }
 
     /// Every row the result names: those it splices in and those its page holds.
-    pub(crate) fn disclosed(&self) -> rustc_hash::FxHashSet<RemoteMember> {
+    pub(crate) fn disclosed(&self) -> FxHashSet<RemoteMember> {
         self.rows
             .iter()
             .map(|row| RemoteMember {

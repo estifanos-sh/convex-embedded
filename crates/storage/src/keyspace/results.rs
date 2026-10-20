@@ -1,17 +1,16 @@
-//! What the store adopted from the server, per identity:
-//!
-//! - projections: `[Projections][identity][table][row]` → the row's head but its hosted id, which
-//!   the row's id mapping holds (`mappings`), as it finds the row by hosted id;
-//! - results: `[Results][identity][key]` → a retained query result, with
-//!   `[ResultsByMember][identity][table][server id][part]` → empty for each row a part of it
-//!   discloses, the part its key (a packed field, [`Key::packed`]) and its position.
+//! The retained query results, per identity: `[Results][identity][key][position]` → a part of a
+//! result, with `[ResultsByMember][identity][table][server id][part]` → empty for each row a part
+//! discloses that its page's membership does not hold, the part its key (a packed field,
+//! [`Key::packed`]) and its position. The rows a part keeps after its page let go of them, until
+//! its next write replaces or drops it, are listed under it in `[ResultsKept][identity][key]
+//! [position][table][server id]` → empty, and indexed under it as well.
 
 use super::key::Key;
-use super::record::{Record, Values};
+use super::record::Values;
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
-use crate::types::{RemoteMember, ResultEntry, ResultSince, RowHead};
+use crate::types::{RemoteMember, ResultEntry, ResultSince, StoredPart};
 
 /// A retained result's part (`ResultEntry::part`, its key and any position after a NUL) as a
 /// key's last fields: the key packed, then the position as text.
@@ -31,104 +30,7 @@ fn read_part(fields: &mut super::key::Fields<'_>) -> Result<String, StorageError
     })
 }
 
-fn head_encode(head: &RowHead) -> Vec<u8> {
-    Record::default()
-        .text(&head.current_rev_id)
-        .flag(head.held)
-        .opt_packed(head.server_base.as_deref())
-        .int(head.updated_time)
-        .real(head.logical_clock)
-        .into_bytes()
-}
-
-fn head_decode(
-    table: &str,
-    local_document_id: &str,
-    server_document_id: String,
-    bytes: &[u8],
-) -> Result<RowHead, StorageError> {
-    let mut values = Values::new(bytes);
-    Ok(RowHead {
-        table: table.to_owned(),
-        local_document_id: local_document_id.to_owned(),
-        current_rev_id: values.text()?,
-        server_document_id,
-        held: values.flag()?,
-        server_base: values.opt_packed()?,
-        updated_time: values.int()?,
-        logical_clock: values.real()?,
-    })
-}
-
 impl Keys<'_> {
-    pub(crate) fn projection_read(
-        &mut self,
-        identity: &str,
-        table: &str,
-        local_document_id: &str,
-    ) -> Result<Option<RowHead>, StorageError> {
-        let key = self.rowed(Table::Projections, identity, table, local_document_id)?;
-        let Some(bytes) = self.read(key.as_bytes())? else {
-            return Ok(None);
-        };
-        let server_document_id = self
-            .id_mapping_read(identity, table, local_document_id)?
-            .and_then(|mapping| mapping.convex_id().map(str::to_owned))
-            .ok_or_else(|| StorageError::Decode {
-                expected: "the hosted id a projected row maps to",
-                index: 0,
-                got: "no mapping".to_owned(),
-            })?;
-        head_decode(table, local_document_id, server_document_id, &bytes).map(Some)
-    }
-
-    pub(crate) fn projection_write(
-        &mut self,
-        identity: &str,
-        head: &RowHead,
-    ) -> Result<(), StorageError> {
-        let key = self
-            .rowed(
-                Table::Projections,
-                identity,
-                &head.table,
-                &head.local_document_id,
-            )?
-            .into_bytes();
-        self.write(key, head_encode(head));
-        Ok(())
-    }
-
-    /// Deletes a row's projection; answers whether it held one.
-    pub(crate) fn projection_delete(
-        &mut self,
-        identity: &str,
-        table: &str,
-        local_document_id: &str,
-    ) -> Result<bool, StorageError> {
-        let key = self
-            .rowed(Table::Projections, identity, table, local_document_id)?
-            .into_bytes();
-        let held = self.read_with(&key, &mut |_| {})?;
-        if held {
-            self.delete(key);
-        }
-        Ok(held)
-    }
-
-    /// The projection of the row the live mapping of hosted id `server_document_id` names.
-    pub(crate) fn projection_by_server(
-        &mut self,
-        identity: &str,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<Option<RowHead>, StorageError> {
-        let Some(mapping) = self.id_mapping_by_convex(identity, table, server_document_id)? else {
-            return Ok(None);
-        };
-        self.projection_read(identity, table, &mapping.local_id)
-    }
-
     fn result_key(&self, identity: &str, key: &str, position: &str) -> Result<Key, StorageError> {
         self.keyed(Table::Results, identity, &[key, position])
     }
@@ -177,22 +79,38 @@ impl Keys<'_> {
         Self::result_decode(key, parts)
     }
 
-    /// One part of the result at `key`: the one the page at `position` holds.
-    pub(crate) fn result_part_read(
+    /// One part of the result at `key` as the store holds it.
+    pub(crate) fn result_part_stored(
         &mut self,
         identity: &str,
         key: &str,
         position: &str,
-    ) -> Result<Option<ResultEntry>, StorageError> {
+    ) -> Result<Option<StoredPart>, StorageError> {
         let Some(bytes) = self.read(self.result_key(identity, key, position)?.as_bytes())? else {
             return Ok(None);
         };
-        ResultEntry::decode(
+        ResultEntry::stored(
             key.to_owned(),
             position.to_owned(),
             &mut Values::new(&bytes),
         )
         .map(Some)
+    }
+
+    /// Whether the part of the result at `key` at `position` holds its page's members, if the
+    /// part stands.
+    pub(crate) fn result_part_holds(
+        &mut self,
+        identity: &str,
+        key: &str,
+        position: &str,
+    ) -> Result<Option<bool>, StorageError> {
+        let mut holds = None;
+        self.read_with(
+            self.result_key(identity, key, position)?.as_bytes(),
+            &mut |bytes| holds = Some(ResultEntry::holds(bytes)),
+        )?;
+        holds.transpose()
     }
 
     fn result_digest_key(
@@ -381,6 +299,58 @@ impl Keys<'_> {
             self.delete(entry);
         }
         Ok(())
+    }
+
+    fn kept_key(&self, identity: &str, key: &str, position: &str) -> Result<Key, StorageError> {
+        self.keyed(Table::ResultsKept, identity, &[key, position])
+    }
+
+    /// Lists `member` as a row the part at `key` and `position` keeps, or no longer.
+    pub(crate) fn result_kept_write(
+        &mut self,
+        identity: &str,
+        key: &str,
+        position: &str,
+        member: &RemoteMember,
+        kept: bool,
+    ) -> Result<(), StorageError> {
+        let entry = self.kept_key(identity, key, position)?;
+        let entry = self
+            .table_named(entry, &member.table)?
+            .packed(&member.server_document_id)
+            .into_bytes();
+        if kept {
+            self.write(entry, Vec::new());
+        } else {
+            self.delete(entry);
+        }
+        Ok(())
+    }
+
+    /// The rows the part at `key` and `position` keeps after its page let go of them.
+    pub(crate) fn result_kept(
+        &mut self,
+        identity: &str,
+        key: &str,
+        position: &str,
+    ) -> Result<Vec<RemoteMember>, StorageError> {
+        let prefix = self.kept_key(identity, key, position)?;
+        let keys = &*self;
+        let mut out = Vec::new();
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                out.push(RemoteMember {
+                    table: keys.table_of(&mut fields)?,
+                    server_document_id: fields.packed()?,
+                });
+                Ok(true)
+            },
+        )?;
+        Ok(out)
     }
 
     /// Whether a retained result part other than those `except` names discloses `member`.

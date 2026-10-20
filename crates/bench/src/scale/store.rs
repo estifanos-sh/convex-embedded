@@ -32,6 +32,9 @@
 //!   the store holds a keystroke once they are queued: a queued write holds what it changed, so a
 //!   keystroke holds well under the document (the outbox's frozen copy of each write is its own,
 //!   `docs/laws/contracts.md`, and is not counted here).
+//! - `held row` (B4, B8): one page holding `n` rows, its retained result splicing each in, counted
+//!   in the bytes the store holds a row once it lands: a row's document, its id mapping and head,
+//!   its page membership and its place in the result, so a row costs the same at any `n`.
 //! - `place` (10): where a pending record writes a field, with `n` records pending.
 //! - `fields` (14): one mutation writing `n` fields (each as it holds it, so the record stays
 //!   within its command bound), a field's share.
@@ -58,9 +61,9 @@ use std::path::Path;
 use storage::{
     AuthoritativeRow, Bound, Budget, ColValue, ColumnDef, EmbeddedStore, Field, FieldAt,
     FileStoreInput, IndexDef, Order, Plan, Rejection, RemoteMember, RemotePageWrite,
-    RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects, RunFinish,
-    RunPush, RunRoom, RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement,
-    Value,
+    RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, ResultEntry, ResultRow,
+    RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite, StorageError, StoreSchema,
+    TableDef, TablePlacement, Value,
 };
 use storage::{
     ScheduledFunctionKind, ScheduledJob, ScheduledState, UploadLeaseWrite, UploadPlace,
@@ -821,6 +824,107 @@ fn known(dir: &Path, fields: usize) -> Result<u64, StorageError> {
     Ok(usage.blocks)
 }
 
+/// A deployment's id for the `at`th row of table number 10001 (convex-backend
+/// `crates/value/src/id_v6.rs`): base32 of the table number's varint, sixteen bytes and their
+/// Fletcher-16 checksum, so the store packs it as it packs every id a deployment hands it.
+fn convex_id(at: usize) -> String {
+    let digit = |value: u32| {
+        let at = usize::try_from(value & 31).unwrap_or(0);
+        char::from(
+            b"0123456789abcdefghjkmnpqrstvwxyz"
+                .get(at)
+                .copied()
+                .unwrap_or(b'0'),
+        )
+    };
+    let mut bytes = vec![0x91, 0x4e];
+    bytes.extend_from_slice(&u128::try_from(at).unwrap_or(u128::MAX).to_be_bytes());
+    let (mut low, mut high) = (0u8, 0u8);
+    for byte in &bytes {
+        low = low.wrapping_add(*byte);
+        high = high.wrapping_add(low);
+    }
+    bytes.extend_from_slice(&[low, high]);
+    let mut out = String::new();
+    let (mut held, mut bits) = (0u32, 0u32);
+    for byte in bytes {
+        held = (held << 8 | u32::from(byte)) & 0xFFFF;
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            out.push(digit(held >> bits));
+        }
+    }
+    if bits > 0 {
+        out.push(digit(held << (5 - bits)));
+    }
+    out
+}
+
+/// The bytes the store holds for each of `n` rows one held page lands, its retained result
+/// splicing each row in as a paginated query's page does.
+fn holding(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let store = open_notes(dir, &format!("scale-held-row-{n}"))?;
+    let rows = (0..n)
+        .map(|at| {
+            let mut row = Object::new();
+            row.insert("_id", Value::String(convex_id(at)));
+            row.insert("_creationTime", Value::Float64(1.0));
+            row.insert("title", title(at));
+            AuthoritativeRow {
+                table: NOTES.to_owned(),
+                local_document_id: None,
+                server_document_id: convex_id(at),
+                plain_hash: format!("{at:064x}"),
+                row: Some(Value::Object(row)),
+                logical_clock: Some(1.0),
+                received_time: 1,
+            }
+        })
+        .collect::<Vec<_>>();
+    let members = rows
+        .iter()
+        .map(|row| RemoteMember {
+            table: NOTES.to_owned(),
+            server_document_id: row.server_document_id.clone(),
+        })
+        .collect::<Vec<_>>();
+    let mut skeleton = Object::new();
+    skeleton.insert("page", Value::Array(vec![Value::Null; n]));
+    skeleton.insert("isDone", Value::Boolean(true));
+    skeleton.insert("continueCursor", Value::String(String::new()));
+    let result = ResultEntry {
+        key: "e".repeat(64),
+        position: String::new(),
+        skeleton: Value::Object(skeleton),
+        rows: rows
+            .iter()
+            .enumerate()
+            .map(|(at, row)| ResultRow {
+                path: format!("/page/{at}"),
+                table: NOTES.to_owned(),
+                row_id: row.server_document_id.clone(),
+            })
+            .collect(),
+        fields: Vec::new(),
+        members: members.clone(),
+        skeleton_hash: [0; 32],
+    };
+    let before = held(&store)?;
+    store.remote().page().write(RemotePageWrite {
+        subscription: format!("page:{}", "d".repeat(64)),
+        members,
+        projections: rows,
+        files: Vec::new(),
+        received_time: 1,
+        results: vec![result],
+        kept: false,
+        observed: None,
+    })?;
+    let n = u64::try_from(n).unwrap_or(u64::MAX);
+    Ok(held(&store)?.saturating_sub(before) / n)
+}
+
 fn commit(store: &EmbeddedStore, rows: usize) -> Result<(), StorageError> {
     start(store)?;
     for at in 0..rows {
@@ -1125,6 +1229,20 @@ fn queues(dir: &Path) -> Result<bool, StorageError> {
     Ok(flat)
 }
 
+/// The gates of what the store holds: a keystroke queued offline, and a row a held page lands.
+fn bytes(dir: &Path) -> Result<bool, StorageError> {
+    let mut flat = keystrokes(dir)?;
+    flat &= super::flat(
+        "B4",
+        "held row",
+        "bytes held a row",
+        1_000,
+        holding(dir, 1_000)?,
+        holding(dir, 10_000)?,
+    );
+    Ok(flat)
+}
+
 /// The settlement gates: a refused push, and an answer of rows the replica already holds.
 fn settles(dir: &Path) -> Result<bool, StorageError> {
     let mut flat = true;
@@ -1234,7 +1352,7 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
         written(dir, 10_000)?,
     );
     flat &= queues(dir)?;
-    flat &= keystrokes(dir)?;
+    flat &= bytes(dir)?;
     flat &= appends(dir)?;
     flat &= super::parity::run(dir)?;
     if flat {

@@ -133,6 +133,13 @@ impl HeldPage<'_> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let identity = txn.identity_key.read();
+                // The part keeps the page's rows from here on: the subscription that holds them
+                // now leaves after the pages replacing it land, while the part stays until the
+                // next write of its result.
+                let members = txn
+                    .driver
+                    .keys(&mut |keys| keys.memberships(&identity, subscription))?;
+                txn.membership_keep(subscription, &members, &[])?;
                 txn.driver.keys(&mut |keys| {
                     let Some(held) = keys.held_page_read(&identity, subscription)? else {
                         return Ok(());

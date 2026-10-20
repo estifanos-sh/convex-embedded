@@ -6,25 +6,11 @@ use crate::error::StorageError;
 use crate::keyspace::record::Record;
 use crate::types::{RemoteMember, ResultEntry, ResultSince};
 
-pub(super) fn result_disclosed_rows(result: Option<&ResultEntry>) -> FxHashSet<RemoteMember> {
-    result.map_or_default(ResultEntry::disclosed)
-}
-
 impl Txn<'_> {
     pub(super) fn result_read(&self, key: &str) -> Result<Option<ResultEntry>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
             .keys(&mut |keys| keys.result_read(&identity, key))
-    }
-
-    pub(super) fn result_part_read(
-        &self,
-        key: &str,
-        position: &str,
-    ) -> Result<Option<ResultEntry>, StorageError> {
-        let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.result_part_read(&identity, key, position))
     }
 
     pub(super) fn result_since(
@@ -38,7 +24,9 @@ impl Txn<'_> {
     }
 
     /// Writes one part of a result, the one `entry.position` names; whether it changed.
-    /// A part whose stored record has the same digest is unchanged, and is not read at all.
+    /// A part whose stored record has the same digest is unchanged, and is not read at all. The
+    /// rows the part it replaces kept are let go of either way: this write is the one the law
+    /// keeps them until (docs/laws/pages.md).
     pub(crate) fn result_write(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         let record = entry.record(Record::default()).into_bytes();
@@ -46,26 +34,40 @@ impl Txn<'_> {
         let held = self
             .driver
             .keys(&mut |keys| keys.result_part_digest(&identity, &entry.key, &entry.position))?;
+        let kept = self
+            .driver
+            .keys(&mut |keys| keys.result_kept(&identity, &entry.key, &entry.position))?;
+        let part = entry.part();
         if held == Some(digest) {
+            let after = entry.unheld();
             self.driver.keys(&mut |keys| {
                 keys.result_left_delete(&identity, &entry.key, &entry.position)?;
+                for member in &kept {
+                    keys.result_kept_write(&identity, &entry.key, &entry.position, member, false)?;
+                    if !after.contains(member) {
+                        keys.result_member_write(&identity, member, &part, false)?;
+                    }
+                }
                 Ok(())
             })?;
             return Ok(false);
         }
-        let stored = match held {
+        let mut before = match held {
             Some(_) => self
                 .driver
-                .keys(&mut |keys| keys.result_part_read(&identity, &entry.key, &entry.position))?,
-            None => None,
+                .keys(&mut |keys| keys.result_part_stored(&identity, &entry.key, &entry.position))?
+                .map_or_default(|stored| stored.unheld),
+            None => FxHashSet::default(),
         };
-        let before = result_disclosed_rows(stored.as_ref());
-        let after = entry.disclosed();
-        let part = entry.part();
+        before.extend(kept.iter().cloned());
+        let after = entry.unheld();
         let mut record = Some(record);
         self.driver.keys(&mut |keys| {
             keys.result_write(&identity, entry, record.take().unwrap_or_default(), &digest)?;
             keys.result_left_delete(&identity, &entry.key, &entry.position)?;
+            for member in &kept {
+                keys.result_kept_write(&identity, &entry.key, &entry.position, member, false)?;
+            }
             for member in before.difference(&after) {
                 keys.result_member_write(&identity, member, &part, false)?;
             }
@@ -75,6 +77,52 @@ impl Txn<'_> {
             Ok(())
         })?;
         Ok(true)
+    }
+
+    /// Every row the part of the result at `key` at `position` discloses as the store holds it:
+    /// the rows it splices in and those it keeps after its page let go of them, beside the part.
+    /// Its page's members are its page's membership, which the page's own writes let go of.
+    pub(super) fn result_part_disclosed(
+        &self,
+        key: &str,
+        position: &str,
+    ) -> Result<Option<(String, FxHashSet<RemoteMember>)>, StorageError> {
+        let identity = self.identity_key.read();
+        let Some(stored) = self
+            .driver
+            .keys(&mut |keys| keys.result_part_stored(&identity, key, position))?
+        else {
+            return Ok(None);
+        };
+        let mut disclosed = stored.entry.disclosed();
+        disclosed.extend(
+            self.driver
+                .keys(&mut |keys| keys.result_kept(&identity, key, position))?,
+        );
+        Ok(Some((stored.entry.part(), disclosed)))
+    }
+
+    /// Has the part of the result at `key` at `position` keep `members`, rows its page lets go of
+    /// while the part stands, when the part holds its page's members: the part discloses them
+    /// until its next write replaces or drops it, as it did when its page held them.
+    pub(super) fn result_keep(
+        &self,
+        key: &str,
+        position: &str,
+        members: &[RemoteMember],
+    ) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            if keys.result_part_holds(&identity, key, position)? != Some(true) {
+                return Ok(());
+            }
+            let part = ResultEntry::part_of(key, position);
+            for member in members {
+                keys.result_kept_write(&identity, key, position, member, true)?;
+                keys.result_member_write(&identity, member, &part, true)?;
+            }
+            Ok(())
+        })
     }
 
     /// Deletes every part of the result at `key`, and every mark of a part whose page left.
@@ -103,17 +151,20 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let Some(stored) = self.driver.keys(&mut |keys| {
             keys.result_left_delete(&identity, key, position)?;
-            keys.result_part_read(&identity, key, position)
+            keys.result_part_stored(&identity, key, position)
         })?
         else {
             return Ok(false);
         };
-        let part = stored.part();
-        let disclosed = stored.disclosed();
+        let part = stored.entry.part();
+        let mut indexed = stored.unheld;
         self.driver.keys(&mut |keys| {
+            for member in keys.result_kept(&identity, key, position)? {
+                keys.result_kept_write(&identity, key, position, &member, false)?;
+                indexed.insert(member);
+            }
             keys.result_part_delete(&identity, key, position)?;
-            keys.result_left_delete(&identity, key, position)?;
-            for member in &disclosed {
+            for member in &indexed {
                 keys.result_member_write(&identity, member, &part, false)?;
             }
             Ok(())
