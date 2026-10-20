@@ -1,11 +1,22 @@
-//! The deployment's actions the application calls: Convex's `client.action`, run on the
-//! replication session's socket (`remote::Command::Action`) and never on the device, which never
-//! replays an action. A local id in the arguments is sent as the hosted id it maps to; an id whose
-//! pending write may still map it waits for the commit or the settlement that does, and one that
-//! never will is refused `EMBEDDED_DEPENDENCY_FAILED`. With no deployment, or none the session
-//! reaches, the action is refused `EMBEDDED_OFFLINE` (docs/laws/errors.md).
+//! The deployment's own functions the application calls, run on the replication session's socket
+//! and never on the device, so one socket carries all of an application's traffic. An action is
+//! Convex's `client.action` (`remote::Command::Action`), which the device never replays: a local
+//! id in its arguments is sent as the hosted id it maps to; an id whose pending write may still map
+//! it waits for the commit or the settlement that does, and one that never will is refused
+//! `EMBEDDED_DEPENDENCY_FAILED`. With no deployment, or none the session reaches, the action is
+//! refused `EMBEDDED_OFFLINE` (docs/laws/errors.md).
+//!
+//! A query a watch names that the application's pack does not hold joins the session's query set
+//! (`remote::Command::Subscribe`) while the store stands in the identity the watch is made as, and
+//! each result the deployment sends is the watch's answer. A mutation of the deployment's
+//! (`remote::Command::Mutation`) waits for a session as Convex's client waits for its socket, and
+//! answers once the session's queries read its commit. Their arguments arrive mapped to hosted ids.
+//! A mutation a session took but never sent goes on the next; one a session sent before it ended
+//! is `EMBEDDED_HOSTED_INDETERMINATE`, since its deployment may have committed it.
 
-use binding::{CoreAnswer, Failure};
+use std::collections::{BTreeMap, BTreeSet};
+
+use binding::{CallRequest, CoreAnswer, Failure, Stand};
 use remote::{ActionEnd, RemoteError};
 use storage::{EmbeddedStore, StorageError};
 use value::{Time, Value};
@@ -17,18 +28,37 @@ use crate::{ClientState, Core};
 /// `browser/sync/request_manager.ts`, `restart`).
 const LOST: &str = "Connection lost while action was in flight";
 
-struct Asked {
+pub(crate) struct Asked {
     call: u32,
     path: String,
     args: Value,
 }
 
-/// The actions waiting for their ids to map or for a session to carry them.
+impl Asked {
+    pub(crate) const fn new(call: u32, path: String, args: Value) -> Self {
+        Self { call, path, args }
+    }
+}
+
+/// A watch of the deployment's query: what it subscribes, and the identity it is made as.
+struct Query {
+    path: String,
+    args: Value,
+    stand: Stand,
+}
+
+/// The actions waiting for their ids to map or for a session to carry them, the mutations waiting
+/// for a session, and the watches of the deployment's queries.
 #[derive(Default)]
 pub(crate) struct Hosted {
     waiting: Vec<Asked>,
-    /// Something happened that may let a waiting action go: it arrived, a commit or a
-    /// settlement moved the id mappings, or the session it waits for may have started.
+    mutations: Vec<Asked>,
+    queries: BTreeMap<u32, Query>,
+    /// The watches the running session does not hold: a session started holds none of them.
+    unsent: BTreeSet<u32>,
+    /// Something happened that may let what waits go: an action or a mutation arrived, a commit or
+    /// a settlement moved the id mappings, the session they wait for may have started, or the
+    /// identity the store stands in moved.
     stirred: bool,
 }
 
@@ -49,24 +79,77 @@ impl Hosted {
         self.stirred = true;
     }
 
+    pub(crate) fn mutate(&mut self, call: u32, path: String, args: Value) {
+        self.mutations.push(Asked { call, path, args });
+        self.stirred = true;
+    }
+
+    /// The mutations a session ended before sending go on the next, ahead of those that came
+    /// after them.
+    pub(crate) fn unsent(&mut self, mut unsent: Vec<Asked>) {
+        if unsent.is_empty() {
+            return;
+        }
+        unsent.append(&mut self.mutations);
+        self.mutations = unsent;
+        self.stirred = true;
+    }
+
+    /// Takes a watch of the deployment's query.
+    pub(crate) fn watch(&mut self, watch: u32, request: CallRequest, args: Value) {
+        self.queries.insert(
+            watch,
+            Query {
+                path: request.name,
+                args,
+                stand: request.stand,
+            },
+        );
+        self.unsent.insert(watch);
+        self.stirred = true;
+    }
+
+    /// Lets go of `watch`: whether it was a watch of the deployment's query.
+    pub(crate) fn unwatch(&mut self, watch: u32) -> bool {
+        self.unsent.remove(&watch);
+        self.queries.remove(&watch).is_some()
+    }
+
+    /// A session started: it holds none of the watches, and what waited for it may go.
+    pub(crate) fn started(&mut self) {
+        self.unsent = self.queries.keys().copied().collect();
+        self.stirred = true;
+    }
+
     pub(crate) fn abandon(&mut self, call: u32) {
         self.waiting.retain(|asked| asked.call != call);
     }
 
     pub(crate) fn quiet(&self) -> bool {
-        self.waiting.is_empty()
+        self.waiting.is_empty() && self.mutations.is_empty()
     }
 }
 
 impl Core {
     /// Sends each waiting action whose ids map on the running session, refusing the ones that
-    /// cannot run. One waiting for a session about to start waits for its start.
+    /// cannot run. One waiting for a session about to start waits for its start. Then the
+    /// mutations and the watches' queries the session may now carry.
     pub(crate) fn send_hosted(&mut self, now: Time) {
-        if !std::mem::take(&mut self.hosted.stirred) {
+        let stirred = std::mem::take(&mut self.hosted.stirred);
+        // A watch waits for the identity it is made as, which no event of the hosted calls marks.
+        if !stirred && self.hosted.unsent.is_empty() {
             return;
         }
         let open = self.is_open();
         let deployed = self.deployed(now);
+        if stirred {
+            self.send_actions(open, deployed);
+            self.send_mutations(open, deployed);
+        }
+        self.send_queries(open, deployed);
+    }
+
+    fn send_actions(&mut self, open: bool, deployed: Deployed) {
         for asked in std::mem::take(&mut self.hosted.waiting) {
             if !open {
                 self.outbox.settle(asked.call, crate::calls::ended());
@@ -106,6 +189,49 @@ impl Core {
         }
     }
 
+    /// Hands the running session each waiting mutation, in the order they came; with no session
+    /// they wait for one, as Convex's client holds a mutation until its socket opens.
+    fn send_mutations(&mut self, open: bool, deployed: Deployed) {
+        for asked in std::mem::take(&mut self.hosted.mutations) {
+            match (&mut self.client, deployed) {
+                _ if !open => self.outbox.settle(asked.call, crate::calls::ended()),
+                (_, Deployed::None) => self.outbox.settle(asked.call, undeployed()),
+                (ClientState::Active(client), _) if client.running() => {
+                    client.mutation(asked.call, asked.path, asked.args);
+                }
+                _ => self.hosted.mutations.push(asked),
+            }
+        }
+    }
+
+    /// Subscribes, on the running session, each watch it does not hold whose identity the store
+    /// stands in; with no deployment each answers `EMBEDDED_OFFLINE`.
+    fn send_queries(&mut self, open: bool, deployed: Deployed) {
+        if !open {
+            return;
+        }
+        let unsent = std::mem::take(&mut self.hosted.unsent);
+        for watch in unsent {
+            let Some(query) = self.hosted.queries.get(&watch) else {
+                continue;
+            };
+            match (&mut self.client, deployed) {
+                (_, Deployed::None) => {
+                    let at = self.watches.at();
+                    self.outbox.publish(watch, at, Some(undeployed()));
+                }
+                (ClientState::Active(client), _)
+                    if client.running() && self.calls.serves(&query.stand) =>
+                {
+                    client.subscribe(watch, query.path.clone(), query.args.clone());
+                }
+                _ => {
+                    self.hosted.unsent.insert(watch);
+                }
+            }
+        }
+    }
+
     /// Whether a deployment is configured, and whether a session to it runs or starts now.
     fn deployed(&mut self, now: Time) -> Deployed {
         if !self.configured() {
@@ -127,9 +253,10 @@ enum Deployed {
     Unreachable,
 }
 
-/// The answer an action's end is to the call that made it: the deployment's value or error, the
-/// error Convex's client gives an action whose socket went, or `EMBEDDED_HOSTED_INDETERMINATE` when
-/// the store's close took the socket (docs/laws/errors.md).
+/// The answer a deployment's function's end is to the call or watch that made it: the
+/// deployment's value or error, the error Convex's client gives an action whose socket went, or
+/// `EMBEDDED_HOSTED_INDETERMINATE` when the store's close took the socket, or `closing` says what
+/// was lost may have committed (docs/laws/errors.md).
 pub(crate) fn answer(path: &str, end: Result<ActionEnd, RemoteError>, closing: bool) -> CoreAnswer {
     let threw = |message: String, data: Option<Value>| CoreAnswer::Threw {
         failure: Failure {
@@ -263,6 +390,6 @@ fn unmapped() -> CoreAnswer {
 fn indeterminate() -> CoreAnswer {
     crate::failed(&Failure::coded(
         "EMBEDDED_HOSTED_INDETERMINATE",
-        "Hosted action did not return a definitive result before the client closed.",
+        "The deployment's function did not return a definitive result before its session ended.",
     ))
 }

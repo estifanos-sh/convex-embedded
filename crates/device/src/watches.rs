@@ -127,6 +127,11 @@ impl Watches {
         rereads.len() as u64
     }
 
+    /// The commit sequence now, which an answer the deployment sent stands at.
+    pub(crate) fn at(&self) -> i64 {
+        signed(self.version)
+    }
+
     fn again(&mut self, watch: Watch) {
         if self.watched.contains_key(&watch) {
             self.queued.insert(watch);

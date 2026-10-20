@@ -58,6 +58,8 @@ pub struct SyncClient {
     /// Each mutation sent and not yet answered, kept whole so a new connection sends it again,
     /// with the wall instant it was requested at.
     mutations: BTreeMap<SessionRequestSeqNumber, (ClientMessage, f64)>,
+    /// The mutations handed to a socket: one of them may have run on the deployment.
+    handed: BTreeSet<SessionRequestSeqNumber>,
     /// Each mutation the deployment committed, until a transition reaches its timestamp, with the
     /// wall instant it was requested at: Convex's `Completed` requests, which stay in flight so
     /// the client reads its own writes.
@@ -96,6 +98,7 @@ impl SyncClient {
             results: QueryResults::default(),
             version: StateVersion::initial(),
             mutations: BTreeMap::new(),
+            handed: BTreeSet::new(),
             committed: BTreeMap::new(),
             actions: BTreeMap::new(),
             next_request_id: 0,
@@ -386,15 +389,29 @@ impl SyncClient {
             .map(|(_, at)| at)
     }
 
-    /// The next message to hand the open socket; an action handed over is marked sent.
+    /// The next message to hand the open socket; an action or a mutation handed over is marked
+    /// sent.
     pub fn pop_next_message(&mut self) -> Option<ClientMessage> {
         let message = self.outgoing.pop_front()?;
-        if let ClientMessage::Action { request_id, .. } = &message {
-            if let Some(action) = self.actions.get_mut(request_id) {
-                action.sent = true;
+        match &message {
+            ClientMessage::Action { request_id, .. } => {
+                if let Some(action) = self.actions.get_mut(request_id) {
+                    action.sent = true;
+                }
             }
+            ClientMessage::Mutation { request_id, .. } => {
+                self.handed.insert(*request_id);
+            }
+            _ => {}
         }
         Some(message)
+    }
+
+    /// Whether the mutation `request`, unanswered, was ever handed to a socket, so the deployment
+    /// may have run it.
+    #[must_use]
+    pub fn handed(&self, request: SessionRequestSeqNumber) -> bool {
+        self.handed.contains(&request)
     }
 
     #[must_use]
@@ -449,6 +466,7 @@ impl SyncClient {
                 let Some((_, at)) = self.mutations.remove(&request_id) else {
                     return Err("Invalid request id from server".to_owned());
                 };
+                self.handed.remove(&request_id);
                 if let Some(ts) = ts {
                     self.committed.insert(request_id, (ts, at));
                 }

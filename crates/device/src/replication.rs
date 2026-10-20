@@ -204,6 +204,7 @@ impl Core {
                 self.client = ClientState::Active(client);
                 self.replication.attach = Attach::Reading;
                 self.watches.started();
+                self.hosted.started();
             }
             Err(failure) => {
                 operations.refused(now, &mut self.entropy);
@@ -238,7 +239,9 @@ impl Core {
             connections,
             identity,
             exit,
+            unsent,
         } = report;
+        self.hosted.unsent(unsent);
         let replication = &mut self.replication;
         replication.connections = replication.connections.saturating_add(connections);
         if let Some(tick) = tick {

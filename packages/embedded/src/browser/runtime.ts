@@ -162,6 +162,7 @@ export class BrowserWorker {
     const opfs = options.cell?.opfs ?? new Opfs();
     opfs.debug = phase;
     const performers = { dialer: new BrowserDialer(), transfer: new BrowserTransfer() };
+    if (options.deployment !== "") performers.dialer.prime(options.deployment);
     let store: NativeStore | undefined;
     let installing: Promise<void> | undefined;
     try {

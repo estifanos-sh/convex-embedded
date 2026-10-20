@@ -1,6 +1,5 @@
 import { Value as RuntimeValue } from "./value";
 import type { Value } from "convex/values";
-import { Reference } from "../lib/reference";
 import type {
   ArgsAndOptions,
   FunctionArgs,
@@ -9,13 +8,12 @@ import type {
   FunctionReturnType,
   OptionalRestArgs,
 } from "convex/server";
-import {
-  ConvexClient,
-  type AuthTokenFetcher,
-  type BaseConvexClientOptions,
-  type ConnectionState,
-  type OptimisticUpdate,
-  type QueryOptions,
+import type {
+  AuthTokenFetcher,
+  BaseConvexClientOptions,
+  ConnectionState,
+  OptimisticUpdate,
+  QueryOptions,
 } from "convex/browser";
 import type { ConvexReactClient, MutationOptions, Watch, WatchQueryOptions } from "convex/react";
 import type { FunctionReference as RuntimeReference } from "./functions";
@@ -185,7 +183,6 @@ export class EmbeddedClient implements QuerySource {
   private started!: Promise<ClientState>;
   protected readonly settings: EmbeddedClientOptions;
   protected readonly hosted: ConvexEmbeddedRemoteOptions | undefined;
-  private hostedClient: ConvexClient | undefined;
   /**
    * The token provider installed now, numbered by the installs so far: zero until the application
    * first calls `set` or `clear`, when the client runs as the identity the store last accepted.
@@ -193,7 +190,6 @@ export class EmbeddedClient implements QuerySource {
   protected provider = 0;
   /** What the provider installed now reads its tokens from, and reports `onChange` through. */
   private authSource: AuthSource | undefined;
-  private fetchToken: AuthTokenFetcher | undefined;
   private change: ((authenticated: boolean) => void) | undefined;
   /** The provider whose page has yet to make it the shared session's; zero for none. */
   private claiming = 0;
@@ -208,9 +204,8 @@ export class EmbeddedClient implements QuerySource {
     true,
   );
   /** Convex's view of the connection, written whenever one of its facts moves. */
-  private readonly convex = new Signal<ConnectionState>(convexState(IDLE_SESSION, undefined), true);
+  private readonly convex = new Signal<ConnectionState>(convexState(IDLE_SESSION), true);
   private readonly queries = new Queries(this);
-  private readonly convexOptions: BaseConvexClientOptions;
   private readonly log: ConvexLogger;
   private resetPromise: Promise<void> | undefined;
   private reopening: Promise<void> | undefined;
@@ -248,14 +243,12 @@ export class EmbeddedClient implements QuerySource {
     _onRefreshChange?: (isRefreshing: boolean) => void,
   ): void {
     this.ensureNotClosed();
-    this.hostedClient?.setAuth(fetchToken);
     this.install(fetchToken, onChange);
   }
 
   /** Clears the token provider, as Convex's `clearAuth`: calls run unauthenticated after it. */
   clearAuth(): void {
     this.ensureNotClosed();
-    this.hostedClient?.setAuth(async () => null);
     this.install(undefined, undefined);
   }
 
@@ -331,7 +324,6 @@ export class EmbeddedClient implements QuerySource {
       if (given !== undefined && given !== false)
         throw new EmbeddedUnsupportedError(`Convex's \`${option}\` option is unsupported: ${why}.`);
     }
-    this.convexOptions = convex;
     this.log = Logger.resolve(convex);
     this.settings = options;
     this.hosted = options.hosted;
@@ -399,9 +391,8 @@ export class EmbeddedClient implements QuerySource {
       const route = await this.route(runner, name, checked, "query");
       live.set({ route: route.execution });
       if (route.execution === "hosted") {
-        return this.runHosted((client) =>
-          client.query(Reference.make<FunctionReference<"query">>(name), route.args),
-        );
+        if (this.hosted === undefined) throw new EmbeddedOfflineError();
+        return this.loaded(query, checked);
       }
       try {
         return await runner.query(target, checked, this.madeAs);
@@ -413,28 +404,33 @@ export class EmbeddedClient implements QuerySource {
   }
 
   /**
-   * The query's first answer once every collaborative field it reads has reached the device: its
-   * watch's page discloses each field the device holds only as a manifest, and loads it while
-   * connected; offline the watch answers `EMBEDDED_FIELD_PENDING`.
+   * The query's first answer: the deployment's for one of its own queries, or, for the device's,
+   * once every collaborative field it reads has reached the device: its watch's page discloses
+   * each field the device holds only as a manifest, and loads it while connected; offline the
+   * watch answers `EMBEDDED_FIELD_PENDING`. The client's close ends the wait `EMBEDDED_CLOSED`.
    */
   private async loaded(
     query: QueryReference,
     args: Record<string, Value | undefined>,
   ): Promise<unknown> {
     const watch = this.queries.watch(query, args);
-    return await new Promise((resolve, reject) => {
-      const stop = watch.onUpdate(() => {
+    let stop: (() => void) | undefined;
+    const answered = new Promise((resolve, reject) => {
+      stop = watch.onUpdate(() => {
         try {
           const value = watch.localQueryResult();
           if (value === undefined) return;
-          stop();
           resolve(value);
         } catch (error) {
-          stop();
           reject(error);
         }
       });
     });
+    try {
+      return await this.beforeClose(answered);
+    } finally {
+      stop?.();
+    }
   }
 
   /**
@@ -498,8 +494,7 @@ export class EmbeddedClient implements QuerySource {
             : this.queries.apply(optimisticUpdate, arg ?? {});
         try {
           return await this.runHosted(
-            (client) =>
-              client.mutation(Reference.make<FunctionReference<"mutation">>(name), route.args),
+            () => runner.mutation(target, route.args, this.madeAs),
             "mutation",
           );
         } finally {
@@ -668,13 +663,11 @@ export class EmbeddedClient implements QuerySource {
             .then(
               async ({ close }) => {
                 await Promise.allSettled(this.inflight);
-                await Promise.all([close(), this.hostedClient?.close()]);
+                await close();
               },
               () => runner?.close?.(),
             )
-        : Promise.resolve()
-            .then(() => runner?.close?.())
-            .then(() => this.hostedClient?.close())
+        : Promise.resolve().then(() => runner?.close?.())
     ).then(() => undefined);
   }
 
@@ -682,7 +675,7 @@ export class EmbeddedClient implements QuerySource {
     await this.close();
   }
 
-  /** Subscribes `watch` on the runner or the hosted client; the unsubscriber is what it returns. @internal */
+  /** Subscribes `watch` on the runner; the unsubscriber is what it returns. @internal */
   subscribe(
     watch: QueryWatch,
     query: QueryReference,
@@ -698,21 +691,13 @@ export class EmbeddedClient implements QuerySource {
         const target = reference(query, runner.local.configured);
         const name = functionName(target);
         const route = await this.route(runner, name, args, "query");
-        const stop =
-          route.execution === "hosted"
-            ? this.requireHostedClient().onUpdate(
-                Reference.make<FunctionReference<"query">>(name),
-                route.args,
-                (value) => publish(value, undefined),
-                (error) => publish(undefined, error),
-              )
-            : runner.watch(
-                target,
-                args,
-                (value) => publish(value, undefined),
-                (error) => publish(undefined, error),
-                this.madeAs,
-              );
+        const stop = runner.watch(
+          target,
+          route.execution === "hosted" ? route.args : args,
+          (value) => publish(value, undefined),
+          (error) => publish(undefined, error),
+          this.madeAs,
+        );
         return () => {
           this.watches.delete(watch);
           stop();
@@ -1028,14 +1013,16 @@ export class EmbeddedClient implements QuerySource {
     }
   }
 
-  // A hosted call waits as Convex's client does: for its reply, which that client resends a
-  // mutation for across reconnects. Only this client's close ends it sooner, and a write it ends is
-  // indeterminate: the deployment may have committed it.
-  private async runHosted(
-    run: (client: ConvexClient) => Promise<unknown>,
-    write?: "mutation",
-  ): Promise<unknown> {
-    const client = this.requireHostedClient();
+  // A hosted call waits as Convex's client does: for its reply, which the replication session
+  // resends a mutation for across reconnects. Only this client's close ends it sooner, and a write
+  // it ends is indeterminate: the deployment may have committed it.
+  private async runHosted(run: () => Promise<unknown>, write?: "mutation"): Promise<unknown> {
+    if (this.hosted === undefined) throw new EmbeddedOfflineError();
+    return await this.beforeClose(run(), write);
+  }
+
+  /** `running`, unless the client closes first: a write the close ends is indeterminate. */
+  private async beforeClose<T>(running: Promise<T>, write?: "mutation"): Promise<T> {
     let stop: (() => void) | undefined;
     const closed = new Promise<never>((_, reject) => {
       const ended = (state: EmbeddedConnectionState): void => {
@@ -1052,31 +1039,15 @@ export class EmbeddedClient implements QuerySource {
       ended(this.state.get());
     });
     try {
-      return await Promise.race([run(client), closed]);
+      return await Promise.race([running, closed]);
     } finally {
       stop?.();
     }
   }
 
-  private requireHostedClient(): ConvexClient {
-    if (this.hostedClient) return this.hostedClient;
-    if (!this.hosted) throw new EmbeddedOfflineError();
-    const { skipConvexDeploymentUrlCheck, unsavedChangesWarning, verbose } = this.convexOptions;
-    const client = new ConvexClient(this.hosted.url, {
-      logger: this.log,
-      ...(skipConvexDeploymentUrlCheck === undefined ? {} : { skipConvexDeploymentUrlCheck }),
-      ...(unsavedChangesWarning === undefined ? {} : { unsavedChangesWarning }),
-      ...(verbose === undefined ? {} : { verbose }),
-    });
-    if (this.fetchToken) client.setAuth(this.fetchToken);
-    this.hostedClient = client;
-    client.subscribeToConnectionState(() => this.converge());
-    return client;
-  }
-
   /** Writes Convex's view of the connection where one of its facts moved. */
   private converge(): void {
-    const next = convexState(this.state.get().session, this.hostedClient?.connectionState());
+    const next = convexState(this.state.get().session);
     if (JSON.stringify(next) !== JSON.stringify(this.convex.get())) this.convex.write(next);
   }
 
@@ -1094,7 +1065,6 @@ export class EmbeddedClient implements QuerySource {
     const previous = this.change;
     const provider = this.provider + 1;
     this.provider = provider;
-    this.fetchToken = fetchToken;
     this.change = change;
     this.authSource =
       fetchToken === undefined
@@ -1170,26 +1140,18 @@ export class EmbeddedClient implements QuerySource {
   }
 }
 
-/**
- * Convex's `ConnectionState` of the replication session, with what the deployment's functions the
- * client runs on its own Convex client have in flight counted beside the session's.
- */
-function convexState(session: SessionState, hosted: ConnectionState | undefined): ConnectionState {
-  const oldest = [
-    session.timeOfOldestInflightRequest,
-    hosted?.timeOfOldestInflightRequest?.getTime(),
-  ]
-    .filter((time) => typeof time === "number")
-    .reduce<number | null>((least, time) => (least === null || time < least ? time : least), null);
+/** Convex's `ConnectionState` of the replication session, which carries every call of the client's. */
+function convexState(session: SessionState): ConnectionState {
+  const oldest = session.timeOfOldestInflightRequest;
   return {
-    hasInflightRequests: session.hasInflightRequests || (hosted?.hasInflightRequests ?? false),
+    hasInflightRequests: session.hasInflightRequests,
     isWebSocketConnected: session.isWebSocketConnected,
     timeOfOldestInflightRequest: oldest === null ? null : new Date(oldest),
     hasEverConnected: session.hasEverConnected,
     connectionCount: session.connectionCount,
     connectionRetries: session.connectionRetries,
-    inflightMutations: session.inflightMutations + (hosted?.inflightMutations ?? 0),
-    inflightActions: session.inflightActions + (hosted?.inflightActions ?? 0),
+    inflightMutations: session.inflightMutations,
+    inflightActions: session.inflightActions,
   };
 }
 

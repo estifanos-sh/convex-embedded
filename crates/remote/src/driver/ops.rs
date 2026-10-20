@@ -32,6 +32,8 @@ pub(crate) enum Waiter {
     Push,
     /// The action the host's call `call` runs on the deployment.
     Action { call: u64 },
+    /// The mutation the host's call `call` runs on the deployment.
+    Mutation { call: u64 },
 }
 
 /// What a host operation's completion continues.
@@ -378,6 +380,19 @@ impl Operations {
             .values()
             .filter(|waiter| matches!(waiter, Waiter::Push))
             .count()
+    }
+
+    /// The host's mutations unanswered, taken off the table, by request: the driver is ending.
+    pub(crate) fn hosted_mutations(&mut self) -> Vec<(SessionRequestSeqNumber, u64)> {
+        let mut hosted = Vec::new();
+        self.mutations.retain(|request, waiter| match waiter {
+            Waiter::Mutation { call } => {
+                hosted.push((*request, *call));
+                false
+            }
+            _ => true,
+        });
+        hosted
     }
 
     /// What the answer to mutation `request` continues, once: `None` counts it stale.

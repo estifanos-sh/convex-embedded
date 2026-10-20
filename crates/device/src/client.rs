@@ -18,6 +18,7 @@ use remote::{
 use storage::EmbeddedStore;
 use value::{Entropy, Time, Value};
 
+use crate::hosted::Asked;
 use crate::outbox::Outbox;
 use crate::watches::Watches;
 
@@ -36,6 +37,11 @@ pub(crate) struct Client {
     provider: Option<u32>,
     /// The path of each action the session runs, by its call: an error it ends with names it.
     actions: BTreeMap<u32, String>,
+    /// Each mutation the session runs, by its call, kept whole: one the session ends before
+    /// sending goes on the next.
+    mutations: BTreeMap<u32, (String, Value)>,
+    /// The path of each watch's query the session holds, by the watch.
+    queries: BTreeMap<u32, String>,
     /// The store's close stops the driver: an action its socket takes is indeterminate.
     closing: bool,
     report: Report,
@@ -49,6 +55,8 @@ pub(crate) struct Report {
     pub(crate) connections: u32,
     pub(crate) identity: Option<Result<AcceptedIdentity, RemoteError>>,
     pub(crate) exit: Option<Result<(), RemoteExit>>,
+    /// The mutations the driver ended before sending, in the order they came.
+    pub(crate) unsent: Vec<Asked>,
 }
 
 /// Where the driver stands: running, asked to stop by the host's call, ended on its own (its calls
@@ -79,6 +87,8 @@ impl Client {
             state: State::Running,
             provider,
             actions: BTreeMap::new(),
+            mutations: BTreeMap::new(),
+            queries: BTreeMap::new(),
             closing: false,
             report: Report::default(),
         })
@@ -158,6 +168,51 @@ impl Client {
         self.wait(Input::Call {
             call: u64::from(call),
             command: Command::Action { path, args },
+        });
+    }
+
+    /// Runs the deployment's mutation `path` for the host's call `call`.
+    pub(crate) fn mutation(&mut self, call: u32, path: String, args: Value) {
+        let Value::Object(object) = &args else {
+            return;
+        };
+        let command = Command::Mutation {
+            path: path.clone(),
+            args: object.clone(),
+        };
+        self.mutations.insert(call, (path, args));
+        self.wait(Input::Call {
+            call: u64::from(call),
+            command,
+        });
+    }
+
+    /// Adds the deployment's query `path` the watch `watch` reads to the session's query set.
+    pub(crate) fn subscribe(&mut self, watch: u32, path: String, args: Value) {
+        let Value::Object(args) = args else {
+            return;
+        };
+        self.queries.insert(watch, path.clone());
+        self.wait(Input::Call {
+            call: NOBODY,
+            command: Command::Subscribe {
+                query: u64::from(watch),
+                path,
+                args,
+            },
+        });
+    }
+
+    /// Takes the watch `watch` out of the session's query set.
+    pub(crate) fn unsubscribe(&mut self, watch: u32) {
+        if self.queries.remove(&watch).is_none() {
+            return;
+        }
+        self.wait(Input::Call {
+            call: NOBODY,
+            command: Command::Unsubscribe {
+                query: u64::from(watch),
+            },
         });
     }
 
@@ -355,6 +410,7 @@ impl Client {
             },
             Effect::Download { op, url, chunk } => CoreEffect::Download { op, url, chunk },
             Effect::Cancel { op } => CoreEffect::Cancel { op },
+            Effect::Results(results) => return self.results(results, outbox, watches),
             Effect::Tick(tick) => {
                 watches.remote(&tick, outbox);
                 if tick.reconnected {
@@ -370,7 +426,12 @@ impl Client {
             Effect::Answer { call, answer } if call == IDENTITY => {
                 self.report.identity = match answer {
                     Ok(Answered::Identity(accepted)) => Some(Ok(accepted)),
-                    Ok(Answered::Tick(_) | Answered::Action(_) | Answered::Done) => None,
+                    Ok(
+                        Answered::Tick(_)
+                        | Answered::Action(_)
+                        | Answered::Mutation(_)
+                        | Answered::Done,
+                    ) => None,
                     Err(error) => Some(Err(error)),
                 };
                 return;
@@ -379,6 +440,9 @@ impl Client {
                 let Ok(call) = u32::try_from(call) else {
                     return self.unaddressable(outbox, watches);
                 };
+                if let Some((path, args)) = self.mutations.remove(&call) {
+                    return self.mutated(call, path, args, answer, outbox);
+                }
                 let answer = match (self.actions.remove(&call), answer) {
                     (Some(path), Ok(Answered::Action(end))) => {
                         crate::hosted::answer(&path, Ok(end), self.closing)
@@ -406,6 +470,53 @@ impl Client {
             }
         };
         outbox.effect(&effect);
+    }
+
+    /// Publishes each result of the deployment's queries one transition moved, together.
+    fn results(
+        &self,
+        results: Vec<(u64, remote::sync::FunctionResult)>,
+        outbox: &mut Outbox,
+        watches: &Watches,
+    ) {
+        let at = watches.at();
+        for (query, result) in results {
+            let Ok(watch) = u32::try_from(query) else {
+                continue;
+            };
+            let Some(path) = self.queries.get(&watch) else {
+                continue;
+            };
+            let answer =
+                crate::hosted::answer(path, Ok(remote::ActionEnd::Answered(result)), false);
+            outbox.publish(watch, at, Some(answer));
+        }
+    }
+
+    /// Answers the deployment's mutation `call`, or keeps it for the next session when this one
+    /// ended before sending it.
+    fn mutated(
+        &mut self,
+        call: u32,
+        path: String,
+        args: Value,
+        answer: Result<Answered, RemoteError>,
+        outbox: &mut Outbox,
+    ) {
+        match answer {
+            // A mutation sent on a session that ended may have committed, whatever ended it.
+            Ok(Answered::Mutation(end)) => {
+                outbox.settle(call, crate::hosted::answer(&path, Ok(end), true));
+            }
+            Err(RemoteError::Closed | RemoteError::Exited(_)) if !self.closing => {
+                self.report.unsent.push(Asked::new(call, path, args));
+            }
+            Err(error) => {
+                let answer = crate::hosted::answer(&path, Err(error), self.closing);
+                outbox.settle(call, answer);
+            }
+            Ok(answer) => outbox.settle(call, answered(Ok(answer))),
+        }
     }
 
     /// An id the host's wire cannot carry ends the driver with a typed failure.

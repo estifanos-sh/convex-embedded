@@ -119,6 +119,14 @@ impl Core {
         {
             return self.hosted_action(call, request);
         }
+        if request.kind == CallKind::Mutation
+            && self
+                .handlers
+                .as_ref()
+                .is_some_and(|handlers| handlers.hosted(&request.name))
+        {
+            return self.hosted_mutation(call, request);
+        }
         let advanced = self.start_call(now, call, &request, identity, partition, Pins::default());
         self.absorb(now, advanced);
     }
@@ -128,15 +136,27 @@ impl Core {
     fn hosted_action(&mut self, call: u32, request: CallRequest) {
         match Value::decode(&request.args) {
             Ok(args @ Value::Object(_)) => self.hosted.ask(call, request.name, args),
-            _ => self.outbox.settle(
-                call,
-                CoreAnswer::Failed {
-                    failure: binding::Failure::coded(
-                        "EMBEDDED_INVALID_ARGUMENT",
-                        "The arguments to a Convex function must be an object.",
-                    ),
-                },
-            ),
+            _ => self.outbox.settle(call, not_object()),
+        }
+    }
+
+    /// A watch of the deployment's query: its arguments, a Convex object, join the session's query
+    /// set (`hosted.rs`).
+    pub(crate) fn hosted_watch(&mut self, watch: u32, request: CallRequest) {
+        if let Ok(args @ Value::Object(_)) = Value::decode(&request.args) {
+            self.hosted.watch(watch, request, args);
+        } else {
+            let at = self.watches.at();
+            self.outbox.publish(watch, at, Some(not_object()));
+        }
+    }
+
+    /// A mutation of the deployment's: its arguments, a Convex object, wait for a session to carry
+    /// them (`hosted.rs`).
+    fn hosted_mutation(&mut self, call: u32, request: CallRequest) {
+        match Value::decode(&request.args) {
+            Ok(args @ Value::Object(_)) => self.hosted.mutate(call, request.name, args),
+            _ => self.outbox.settle(call, not_object()),
         }
     }
 
@@ -376,6 +396,17 @@ pub(crate) fn lens<'a>(handlers: Option<&'a Handlers>, calls: &'a Calls) -> Lens
         registry: handlers.map(Handlers::registry),
         partition: calls.partition(),
         hashes: handlers.map_or(("", ""), Handlers::hashes),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn not_object() -> CoreAnswer {
+    CoreAnswer::Failed {
+        failure: binding::Failure::coded(
+            "EMBEDDED_INVALID_ARGUMENT",
+            "The arguments to a Convex function must be an object.",
+        ),
     }
 }
 

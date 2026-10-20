@@ -420,6 +420,11 @@ impl Handlers {
 
     /// Whether the pack registers `name` as a local function, which the device runs; any other
     /// action is the deployment's.
+    /// Whether `name` is the deployment's alone: the pack holds no function of that name.
+    pub(crate) fn hosted(&self, name: &str) -> bool {
+        self.registry.get(canonical(name)).is_none()
+    }
+
     pub(crate) fn local(&self, name: &str) -> bool {
         self.registry
             .get(canonical(name))

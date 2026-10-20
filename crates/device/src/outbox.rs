@@ -61,6 +61,12 @@ impl Outbox {
         self.pay(watch);
     }
 
+    /// Publishes the answer of a watch that owes none for any commit: the deployment's result of
+    /// its query.
+    pub(crate) fn publish(&mut self, watch: u32, at: i64, answer: Option<CoreAnswer>) {
+        CoreEffect::Publish { watch, at, answer }.encode(&mut self.released);
+    }
+
     /// The watch owes nothing: it answered, or is gone.
     pub(crate) fn pay(&mut self, watch: u32) {
         if let Some(owed) = self.owed.remove(&watch) {

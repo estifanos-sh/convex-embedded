@@ -576,7 +576,7 @@ impl Core {
             | CoreInput::Release { .. }) => self.files(now, input),
             input @ (CoreInput::Watch { .. }
             | CoreInput::Unwatch { .. }
-            | CoreInput::Scoped { .. }) => self.watches.take(input, &mut self.outbox),
+            | CoreInput::Scoped { .. }) => self.watch(input),
             CoreInput::Commit { call, change } => {
                 self.replication.owe();
                 let at = self.watches.commit(&change, &mut self.outbox);
@@ -602,6 +602,27 @@ impl Core {
                 }
             }
             input => self.give(input),
+        }
+    }
+
+    /// A watch opens or closes: one of the deployment's query joins the session's query set, any
+    /// other the watches the core runs.
+    fn watch(&mut self, input: CoreInput) {
+        match input {
+            CoreInput::Watch { watch, request, .. }
+                if self
+                    .handlers
+                    .as_ref()
+                    .is_some_and(|handlers| handlers.hosted(&request.name)) =>
+            {
+                self.hosted_watch(watch, request);
+            }
+            CoreInput::Unwatch { watch } if self.hosted.unwatch(watch) => {
+                if let ClientState::Active(client) = &mut self.client {
+                    client.unsubscribe(watch);
+                }
+            }
+            input => self.watches.take(input, &mut self.outbox),
         }
     }
 

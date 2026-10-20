@@ -162,6 +162,9 @@ pub(crate) struct Session {
     auth_stale: bool,
     auth_refused: bool,
     connection_count: u32,
+    /// The session every connection resumes, as Convex's client keeps one for its life: the
+    /// deployment knows a mutation sent again on a new connection by it and its request id.
+    id: SessionId,
     /// How the last connection ended, which the reconnect backoff's first wait follows.
     pub close: Close,
     pub silence: Silence,
@@ -177,10 +180,11 @@ impl Session {
     pub(crate) fn new(
         config: RemoteConfig,
         store: Store,
-        entropy: value::Entropy,
+        mut entropy: value::Entropy,
         now: value::Time,
         ops: Operations,
     ) -> Self {
+        let id = SessionId::new(Uuid::from_bytes(entropy.uuid()));
         Self {
             base: SyncClient::new(),
             store,
@@ -196,6 +200,7 @@ impl Session {
             auth_stale: false,
             auth_refused: false,
             connection_count: 0,
+            id,
             close: Close::Unknown,
             silence: Silence::Off,
             last_close_reason: "InitialConnect".to_owned(),
@@ -340,7 +345,7 @@ impl Session {
         self.silence.heard(socket, self.clock);
         self.ops.reconnect.network(true);
         let connect = ClientMessage::Connect {
-            session_id: SessionId::new(Uuid::from_bytes(self.entropy.uuid())),
+            session_id: self.id,
             connection_count: self.connection_count,
             last_close_reason: self.last_close_reason.clone(),
             max_observed_timestamp: self.base.max_observed_timestamp(),

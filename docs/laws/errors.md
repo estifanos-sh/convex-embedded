@@ -64,15 +64,23 @@ Two codes name an outcome the caller cannot learn from the call itself:
   physical layout wrote, or bytes no engine store holds, is not refused: it is emptied at open and
   its outbox replayed.
 - `EMBEDDED_HOSTED_INDETERMINATE`: a hosted mutation or action returned no definitive result
-  before the client closed; the deployment may have committed it, so it is not retried blindly.
-  A hosted call otherwise waits as Convex's client does, for its reply (an action whose connection
-  was lost fails with Convex's own error), and a hosted query the close ends is `EMBEDDED_CLOSED`.
-  The deployment's action runs on the core's replication session (`crates/device/src/hosted.rs`):
-  it goes once on the session's socket, now or on the connection being opened, and is never sent
-  again. While no deployment is configured, or the session cannot reach it, it is refused
-  `EMBEDDED_OFFLINE`, never queued. A local id among its arguments is sent as the hosted id it
-  maps to, waiting for the commit or settlement that maps it, and refused
-  `EMBEDDED_DEPENDENCY_FAILED` once no pending write can.
+  before the client closed, or a hosted mutation was sent on a replication session that ended
+  before its answer (a new provider, a partition move, a failure the session restarts after); the
+  deployment may have committed it, so it is not retried blindly. A hosted call otherwise waits as
+  Convex's client does, for its reply (an action whose connection was lost fails with Convex's own
+  error), and a hosted query the close ends is `EMBEDDED_CLOSED`. Every function of the
+  deployment's runs on the core's replication session (`crates/device/src/hosted.rs`), the one
+  socket an application opens to its deployment. An action goes once on the session's socket, now
+  or on the connection being opened, and is never sent again. While no deployment is configured,
+  or the session cannot reach it, it is refused `EMBEDDED_OFFLINE`, never queued. A local id among
+  its arguments is sent as the hosted id it maps to, waiting for the commit or settlement that
+  maps it, and refused `EMBEDDED_DEPENDENCY_FAILED` once no pending write can. A query joins the
+  session's query set while the store stands in the identity its watch is made as, every result
+  one transition moves reaching the watches together; a mutation waits for a session while none
+  runs, goes in request order, is sent again on each new connection of its session under the
+  session's one id, and answers once the session's queries read its commit, as Convex's
+  `RequestManager` resolves it. With no deployment configured, either is refused
+  `EMBEDDED_OFFLINE`.
 
 The client is Convex's `ConvexReactClient` to an application, and refuses `EMBEDDED_UNSUPPORTED`,
 when it is constructed or called, what of Convex's surface the device cannot honour, never

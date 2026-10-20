@@ -420,8 +420,9 @@ until a transition reaches its commit, as Convex's is; a push not yet answered i
 again beside the writes it carries. The oldest request's time is the earlier of the first queued
 push's queueing and the session's oldest request. So an application that waits for no request in
 flight (`hasInflightRequests` false) waits for every write the device holds unsettled, and one
-that reloads onto a new build then leaves none only on the device. A client that also runs the
-deployment's plain functions on Convex's own client counts that client's requests beside these.
+that reloads onto a new build then leaves none only on the device. The deployment's plain
+queries, mutations and actions run on the same session, so its facts are the whole client's: one
+socket, and its mutations and actions counted as Convex counts them.
 A device-only client (no `url`) reports nothing in flight: its writes never leave it. Replication `online` is `idle` only while nothing is
 queued, in flight or owed: a merged record whose entries the feed has not brought back holds the
 replica's next batch, so replication reads `queued` until they land

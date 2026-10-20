@@ -38,6 +38,7 @@ pub mod clock;
 mod dispatch;
 mod downloads;
 mod feeds;
+mod hosted;
 mod ops;
 pub(crate) mod rows;
 mod scope;
@@ -49,6 +50,7 @@ pub(crate) mod uploads;
 use clock::{Cause, Close, Wake};
 use dispatch::PushLane;
 use downloads::Downloads;
+use hosted::Hosted;
 use ops::{Completion, Host, OpId, Retry, Waiter};
 pub use ops::{Lent, Operations};
 use rows::RowsLane;
@@ -145,6 +147,21 @@ pub enum Command {
     /// socket, now or on the connection being opened, and is never sent again. Answered by how it
     /// ended; refused `EMBEDDED_OFFLINE` while the session cannot reach the deployment.
     Action { path: String, args: ConvexArgs },
+    /// Runs the deployment's mutation `path`, as Convex's client does: in request order, sent
+    /// again on each new connection while unanswered, and answered once the session's queries
+    /// read its commit. Answered by how it ended; a driver that ends first answers one never sent
+    /// with its end, and one sent as lost.
+    Mutation { path: String, args: ConvexArgs },
+    /// Adds the deployment's query `path` to the session's query set as the host's `query`: each
+    /// result a transition moves reaches the host as `Effect::Results`. A query subscribed again
+    /// replaces it.
+    Subscribe {
+        query: u64,
+        path: String,
+        args: ConvexArgs,
+    },
+    /// Takes the host's `query` out of the query set.
+    Unsubscribe { query: u64 },
     /// Ends the driver: the socket goes, and every call after answers that it closed.
     Close,
 }
@@ -155,12 +172,13 @@ pub enum Answered {
     Tick(RemoteTick),
     Identity(AcceptedIdentity),
     Action(ActionEnd),
+    Mutation(ActionEnd),
     Done,
 }
 
-/// How an action ended: the deployment answered it, or the socket it was sent on went before an
-/// answer came, so the deployment may have run it (Convex's "Connection lost while action was in
-/// flight").
+/// How an action or a mutation of the deployment's ended: the deployment answered it, or what it
+/// was sent on went before an answer came, so the deployment may have run it (Convex's
+/// "Connection lost while action was in flight").
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActionEnd {
     Answered(FunctionResult),
@@ -256,6 +274,9 @@ pub enum Effect {
     },
     /// What a turn did that its host observes.
     Tick(RemoteTick),
+    /// The latest result of each of the host's queries one transition moved, together: Convex's
+    /// consistent view of its query set.
+    Results(Vec<(u64, FunctionResult)>),
     Answer {
         call: u64,
         answer: Result<Answered, RemoteError>,
@@ -276,6 +297,7 @@ pub struct RemoteDriver {
     rows: RowsLane,
     uploads: Uploads,
     downloads: Downloads,
+    hosted: Hosted,
     /// Scope writes that wait for the rows lane to finish its pass, and whether a pull asked for a
     /// reconcile behind them.
     scopes: VecDeque<RemoteScope>,
@@ -318,6 +340,7 @@ impl RemoteDriver {
             rows: RowsLane::default(),
             uploads: Uploads::default(),
             downloads: Downloads::default(),
+            hosted: Hosted::default(),
             scopes: VecDeque::new(),
             reconcile: false,
             pulled: Vec::new(),
@@ -580,7 +603,10 @@ impl RemoteDriver {
                 }
                 match self.session.frame(socket, &text, tick) {
                     Received::Answered(answered) => self.route(answered, tick)?,
-                    Received::Transition => self.ready(tick)?,
+                    Received::Transition => {
+                        self.ready(tick)?;
+                        self.hosted.transitioned(&mut self.session);
+                    }
                     Received::Nothing => {}
                 }
             }
@@ -741,6 +767,19 @@ impl RemoteDriver {
                 }
                 Err(error) => self.answer(call, Err(error)),
             },
+            Command::Mutation { path, args } => match path.parse::<UdfPath>() {
+                Ok(path) => Hosted::mutation(&mut self.session, call, path, args)?,
+                Err(error) => self.answer(call, Err(error)),
+            },
+            Command::Subscribe { query, path, args } => {
+                self.hosted
+                    .subscribe(&mut self.session, query, &path, args)?;
+                self.answer(call, Ok(Answered::Done));
+            }
+            Command::Unsubscribe { query } => {
+                self.hosted.unsubscribe(&mut self.session, query);
+                self.answer(call, Ok(Answered::Done));
+            }
             Command::Close => {
                 "ClientClose".clone_into(&mut self.session.last_close_reason);
                 self.rows.clear(&mut self.session);
@@ -790,6 +829,7 @@ impl RemoteDriver {
         };
         let ends = self.abandon_actions(&closed);
         self.session.effects.extend(ends);
+        self.hosted.ended(&mut self.session, &closed);
         if ended.is_err() {
             // The client started in this one's place waits for the backoff, as a reconnect does.
             let session = &mut self.session;
@@ -840,6 +880,11 @@ impl RemoteDriver {
         let Some(waiter) = self.session.ops.answered(answered.request_id) else {
             return Ok(());
         };
+        if let Waiter::Mutation { call } = waiter {
+            self.hosted
+                .answered(&mut self.session, call, answered.result, answered.ts);
+            return Ok(());
+        }
         self.continued(waiter, answered.result, at, tick)
     }
 
@@ -885,6 +930,9 @@ impl RemoteDriver {
             }
             Waiter::Action { call } => {
                 self.answer(call, Ok(Answered::Action(ActionEnd::Answered(result))));
+            }
+            Waiter::Mutation { call } => {
+                self.answer(call, Ok(Answered::Mutation(ActionEnd::Answered(result))));
             }
             Waiter::Identity { call } => {
                 let answer = self.session.identity_answered(&result);
