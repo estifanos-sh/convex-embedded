@@ -17,8 +17,8 @@ use super::Txn;
 use crate::driver::Driver;
 use crate::error::StorageError;
 use crate::fields::{
-    Authored, Disclosed, Fed, Field, Held, Kinds, Meta, Pinned, Prefix, Renames, Replica, Status,
-    Unsent, Writes,
+    Authored, Disclosed, Fed, Field, Held, Meta, Pinned, Prefix, Renames, Replica, Status, Unsent,
+    Writes,
 };
 use crate::keyspace::fields::Place;
 use crate::keyspace::Keys;
@@ -773,12 +773,13 @@ impl Txn<'_> {
 
     /// The kind the schema declares for `table`'s collaborative `field`.
     pub(crate) fn fields_kind(&self, table: &str, field: &str) -> Result<Kind, StorageError> {
-        self.store()
-            .def(table)?
+        let runtime = self.store().runtime(table)?;
+        runtime
+            .def
             .merge_fields
             .iter()
-            .find(|def| def.field == field)
-            .map(Kinds::of)
+            .position(|def| def.field == field)
+            .and_then(|at| runtime.kinds.get(at).cloned())
             .ok_or_else(|| invalid("a field the schema declares no collaborative kind for"))
     }
 

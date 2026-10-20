@@ -211,7 +211,7 @@ enum Staged {
 fn items() -> StoreSchema {
     StoreSchema {
         hash: "0".repeat(64),
-        tables: vec![TableDef {
+        tables: vec![std::sync::Arc::new(TableDef {
             name: ITEMS.to_owned(),
             placement: TablePlacement::Device,
             columns: vec![ColumnDef {
@@ -226,7 +226,7 @@ fn items() -> StoreSchema {
                 columns: None,
             }],
             search_indexes: Vec::new(),
-        }],
+        })],
     }
 }
 

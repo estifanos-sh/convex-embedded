@@ -247,7 +247,20 @@ impl Txn<'_> {
                 .keys(&mut |keys| keys.documents_rows(source, table, after, budget))?;
             if let Some((identity, rows)) = page {
                 let def = schema.tables.iter().find(|def| def.name == table);
-                let data = def.map_or_default(crate::data::Data::of);
+                let data = match def {
+                    Some(def) => crate::data::Data::of(
+                        def,
+                        def.document
+                            .as_ref()
+                            .map(value::Encoded::value)
+                            .transpose()
+                            .map_err(|refusal| {
+                                StorageError::Invariant(format!("a held validator: {refusal}"))
+                            })?
+                            .as_ref(),
+                    ),
+                    None => crate::data::Data::default(),
+                };
                 return Ok(Some((table.to_owned(), identity, rows, data)));
             }
         }

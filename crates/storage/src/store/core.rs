@@ -629,17 +629,7 @@ impl Txn<'_> {
     pub(super) fn activate_schema(&self, schema: &StoreSchema) -> Result<(), StorageError> {
         self.store().reset_commit_seq_cache(self.commit_seq_high()?);
 
-        let tables = schema
-            .tables
-            .iter()
-            .map(|table| {
-                (
-                    table.name.clone(),
-                    Arc::new(TableRuntime::new(table.clone())),
-                )
-            })
-            .collect();
-        *self.store().tables.lock() = tables;
+        *self.store().tables.lock() = TableRuntime::all(schema)?;
         let high = self.creation_time_high()?;
         Self::seed(&mut self.store().clock.lock(), high);
         Ok(())

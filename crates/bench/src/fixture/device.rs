@@ -78,7 +78,7 @@ pub(crate) struct Device {
 pub(crate) fn schema() -> StoreSchema {
     StoreSchema {
         hash: "0".repeat(64),
-        tables: vec![TableDef {
+        tables: vec![std::sync::Arc::new(TableDef {
             name: TABLE.to_owned(),
             placement: TablePlacement::Replicated,
             columns: Vec::new(),
@@ -93,7 +93,7 @@ pub(crate) fn schema() -> StoreSchema {
             document: None,
             indexes: Vec::new(),
             search_indexes: Vec::new(),
-        }],
+        })],
     }
 }
 

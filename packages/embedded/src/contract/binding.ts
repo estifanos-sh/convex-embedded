@@ -158,10 +158,10 @@ export const BINDING_DECLARATION = {
     MergeFieldDef: {
       tag: "kind",
       variants: {
-        text: { field: "str", optional: "flag", shape: "value?" },
+        text: { field: "str", optional: "flag", shape: "encoded?" },
         count: { field: "str", optional: "flag" },
-        doc: { field: "str", optional: "flag", projection: "value", shape: "value?" },
-        set: { field: "str", optional: "flag", member: "value" },
+        doc: { field: "str", optional: "flag", projection: "encoded", shape: "encoded?" },
+        set: { field: "str", optional: "flag", member: "encoded" },
       },
     },
     TableDef: {
@@ -170,7 +170,7 @@ export const BINDING_DECLARATION = {
         placement: "Placement",
         columns: "ColumnDef[]",
         mergeFields: "MergeFieldDef[]?",
-        document: "value?",
+        document: "encoded?",
         indexes: "IndexDef[]",
         searchIndexes: "str[]?",
       },

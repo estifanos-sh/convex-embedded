@@ -13,6 +13,7 @@ const TYPES: Record<string, string> = {
   f64: "number",
   str: "string",
   value: "ConvexValue",
+  encoded: "ConvexValue",
   bytes: "Uint8Array",
   records: "Uint8Array",
 };
@@ -25,6 +26,7 @@ const WRITE: Record<string, string> = {
   f64: "out.f64({0});",
   str: "out.str({0});",
   value: "out.value({0});",
+  encoded: "out.value({0});",
   bytes: "out.bytes({0});",
   records: "out.bytes({0});",
 };
@@ -37,6 +39,7 @@ const READ: Record<string, string> = {
   f64: "input.f64()",
   str: "input.str()",
   value: "input.value()",
+  encoded: "input.value()",
   bytes: "input.bytes()",
   records: "input.bytes()",
 };
@@ -71,7 +74,8 @@ const VALUES = 'import type { Value as ConvexValue } from "convex/values";\n\n';
 
 /** Whether an option holds a Convex value, whose `null` is present, not absent. */
 const valued = (expression: Expression): boolean =>
-  expression.wrapped.kind === "scalar" && expression.wrapped.name === "value";
+  expression.wrapped.kind === "scalar" &&
+  (expression.wrapped.name === "value" || expression.wrapped.name === "encoded");
 const optional = (expression: Expression): boolean =>
   expression.kind === "option" || expression.name === "flag";
 const present = (expression: Expression): Expression =>
@@ -417,7 +421,7 @@ export class TypeScript {
   record(root: string): string {
     const shapes = this.binding.shapes;
     const holds = this.binding.members.some((fields) =>
-      fields.some(([, e]) => e.scalars.has("value")),
+      fields.some(([, e]) => e.scalars.has("value") || e.scalars.has("encoded")),
     );
     return (
       this.header +

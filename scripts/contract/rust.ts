@@ -25,6 +25,7 @@ const TYPES: Record<string, string> = {
   f64: "f64",
   str: "String",
   value: "Value",
+  encoded: "Encoded",
   bytes: "Vec<u8>",
   records: "Parts",
 };
@@ -37,6 +38,7 @@ const WRITE: Record<string, string> = {
   f64: "out.f64(*{0})",
   str: "out.str({0})",
   value: "Value::write({0}, out)",
+  encoded: "Encoded::write({0}, out)",
   bytes: "out.bytes({0})",
   records: "Parts::encode({0}, out)",
 };
@@ -49,6 +51,7 @@ const READ: Record<string, string> = {
   f64: "input.f64()",
   str: "input.str()",
   value: "Value::read(input)",
+  encoded: "Encoded::read(input)",
   bytes: "input.bytes()",
   records: "Parts::decode(input)",
 };
@@ -609,7 +612,7 @@ export class Rust {
       this.header +
       (shapes.includes("BTreeMap<") ? "use std::collections::BTreeMap;\n\n" : "") +
       "use crate::FRAME;\n" +
-      "use crate::{Message, Mode, Parts, Reader, Refusal, Reply, Value, Writer};\n\n" +
+      "use crate::{Encoded, Message, Mode, Parts, Reader, Refusal, Reply, Value, Writer};\n\n" +
       `${shapes}\n` +
       `${this.modes()}${this.store(store)}` +
       `${this.readings(reading)}\n${this.coreCall(core)}\n${this.helpers(native)}`

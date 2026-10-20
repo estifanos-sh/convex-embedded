@@ -74,12 +74,10 @@ struct Column {
 }
 
 impl Data {
-    /// The codec of `table`'s rows: the names its document validator declares, when it declares
-    /// an object, are the shape its rows carry without them.
-    pub(crate) fn of(table: &TableDef) -> Self {
-        let names = table
-            .document
-            .as_ref()
+    /// The codec of `table`'s rows: the names its document validator, `document`, declares, when
+    /// it declares an object, are the shape its rows carry without them.
+    pub(crate) fn of(table: &TableDef, document: Option<&Value>) -> Self {
+        let names = document
             .filter(|document| document.get("type").and_then(Value::as_str) == Some("object"))
             .and_then(|document| document.get("value"))
             .and_then(Value::as_object)
@@ -98,10 +96,7 @@ impl Data {
                 Column {
                     field: Arc::from(field),
                     at,
-                    ids: table
-                        .document
-                        .as_ref()
-                        .and_then(|document| Self::ids(document, field)),
+                    ids: document.and_then(|document| Self::ids(document, field)),
                 }
             })
             .collect();

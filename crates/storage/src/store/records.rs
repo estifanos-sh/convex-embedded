@@ -512,7 +512,7 @@ fn table() -> TableDef {
             },
         ],
         merge_fields: Vec::new(),
-        document: Some(document()),
+        document: Some(value::Encoded::from(&document())),
         indexes: vec![
             IndexDef {
                 name: "by_status".to_owned(),
@@ -552,9 +552,9 @@ fn tables_declared() -> Vec<TableDef> {
                             field: format!("{kind:?}:{full}"),
                             kind,
                             optional: full,
-                            projection: full.then(value),
-                            shape: full.then(value),
-                            member: full.then(value),
+                            projection: full.then(|| value::Encoded::from(&value())),
+                            shape: full.then(|| value::Encoded::from(&value())),
+                            member: full.then(|| value::Encoded::from(&value())),
                         })
                     })
                     .collect(),
@@ -573,7 +573,7 @@ fn tables_declared() -> Vec<TableDef> {
 /// Writes one document of [`table`], its index, order and search entries with it.
 fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     let def = table();
-    let layout = Layout::new(&def);
+    let layout = Layout::new(&def, Some(&document()));
     let fields = value::Object::from([
         (
             "parent".to_owned(),
@@ -650,7 +650,10 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         Table::Meta => {
             let schema = StoreSchema {
                 hash: "schema".to_owned(),
-                tables: tables_declared(),
+                tables: tables_declared()
+                    .into_iter()
+                    .map(std::sync::Arc::new)
+                    .collect(),
             };
             keys.meta_write(IDENTITY, "schema_manifest", &schema.encode())?;
             keys.meta_write(

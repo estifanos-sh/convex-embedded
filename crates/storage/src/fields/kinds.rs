@@ -1,7 +1,7 @@
 use sequence::Kind;
 use value::{Reader, Refusal, Value, Writer};
 
-use crate::types::{MergeFieldDef, MergeFieldKind};
+use crate::types::MergeFieldKind;
 
 /// A declared kind as the store keeps it beside its field, and as a schema declares it.
 pub struct Kinds;
@@ -61,8 +61,8 @@ impl Kinds {
     /// shape names a nested kind that container and every other key plain; a text with marks
     /// rich.
     #[must_use]
-    pub fn of(def: &MergeFieldDef) -> Kind {
-        match (def.kind, def.shape.as_ref()) {
+    pub fn of(kind: MergeFieldKind, shape: Option<&Value>) -> Kind {
+        match (kind, shape) {
             (MergeFieldKind::Text, Some(shape)) => Self::shape(shape).unwrap_or(Kind::Text),
             (MergeFieldKind::Text, None) => Kind::Text,
             (MergeFieldKind::Count, _) => Kind::Count,

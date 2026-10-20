@@ -11,8 +11,8 @@ use crate::keyspace::bootstrap::{
 use crate::keyspace::record::Values;
 use crate::store::documents::TableRuntime;
 use crate::store::{
-    contract_matches_current_layout, Arc, MigrationCandidate, StorageError, StoreContract,
-    StoreSchema, Txn, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY,
+    contract_matches_current_layout, MigrationCandidate, StorageError, StoreContract, StoreSchema,
+    Txn, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY,
 };
 
 /// The active generation as every prepared candidate reports it.
@@ -257,16 +257,7 @@ impl Txn<'_> {
         target: &StoreContract,
     ) -> Result<(), StorageError> {
         let previous_generation = self.driver.generation();
-        *self.store().tables.lock() = schema
-            .tables
-            .iter()
-            .map(|table| {
-                (
-                    table.name.clone(),
-                    Arc::new(TableRuntime::new(table.clone())),
-                )
-            })
-            .collect();
+        *self.store().tables.lock() = TableRuntime::all(schema)?;
         self.driver.generation_write(generation);
         let highs = self
             .commit_seq_high()

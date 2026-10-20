@@ -1,6 +1,8 @@
 //! The schema a generation was laid out for, as its meta keeps it: the store's record codec, with
 //! each declared validator kept as the value of the `ValidatorJSON` the application gave.
 
+use std::sync::Arc;
+
 use super::{
     ColumnDef, IndexDef, MergeFieldDef, MergeFieldKind, StoreSchema, TableDef, TablePlacement,
 };
@@ -17,12 +19,15 @@ fn corrupt(what: &'static str) -> StorageError {
     }
 }
 
-fn validator(record: Record, value: Option<&value::Value>) -> Record {
-    record.opt_value(value)
+fn validator(record: Record, value: Option<&value::Encoded>) -> Record {
+    record.opt_bytes(value.map(value::Encoded::bytes))
 }
 
-fn read_validator(values: &mut Values<'_>) -> Result<Option<value::Value>, StorageError> {
-    values.opt_value()
+fn read_validator(values: &mut Values<'_>) -> Result<Option<value::Encoded>, StorageError> {
+    values
+        .opt_bytes()?
+        .map(|bytes| value::Encoded::decode(bytes).map_err(|_| corrupt("a validator")))
+        .transpose()
 }
 
 fn texts(mut record: Record, texts: &[String]) -> Record {
@@ -156,12 +161,11 @@ impl StoreSchema {
         let mut values = Values::new(bytes);
         let hash = values.text()?;
         let tables = (0..values.count()?)
-            .map(|_| read_table(&mut values))
+            .map(|_| read_table(&mut values).map(Arc::new))
             .collect::<Result<_, _>>()?;
         values.end()?;
         let schema = Self { hash, tables };
-        // A validator is kept as JSON text, which parses from more than one spelling; only the
-        // spelling the schema encodes to is its record.
+        // Only the spelling the schema encodes to is its record.
         if schema.encode() != bytes {
             return Err(corrupt("canonical stored schema"));
         }

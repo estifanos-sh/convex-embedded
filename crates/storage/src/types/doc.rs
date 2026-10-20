@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use rustc_hash::FxHashSet;
 use value::Value;
@@ -340,7 +341,7 @@ pub struct TableDef {
     /// row is checked against it (`Doc::check`), it is part of the schema the candidate reports
     /// back, and a table the target no longer declares has no other copy of its validator to fall
     /// back on.
-    pub document: Option<value::Value>,
+    pub document: Option<value::Encoded>,
     pub indexes: Vec<IndexDef>,
     /// Full-text indexes, each an [`IndexDef`] whose first field is the string field it tokenizes
     /// and whose other fields an equality filter may name.
@@ -363,12 +364,12 @@ pub struct MergeFieldDef {
     pub optional: bool,
     /// A `doc` field's projection validator, carried for the same reason as
     /// [`TableDef::document`].
-    pub projection: Option<value::Value>,
+    pub projection: Option<value::Encoded>,
     /// A `doc` field's nested kinds, key by key, as `e.doc` reads them off its projection: where
     /// a nested text reads rich.
-    pub shape: Option<value::Value>,
+    pub shape: Option<value::Encoded>,
     /// A `set` field's member validator, carried for the same reason as [`TableDef::document`].
-    pub member: Option<value::Value>,
+    pub member: Option<value::Encoded>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -384,7 +385,7 @@ pub enum MergeFieldKind {
 pub struct StoreSchema {
     /// Canonical SHA-256 over the complete application schema, including validators.
     pub hash: String,
-    pub tables: Vec<TableDef>,
+    pub tables: Vec<Arc<TableDef>>,
 }
 
 /// One page of a scan. Each document crosses as the row its table stores: `rows` holds, in scan

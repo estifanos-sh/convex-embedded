@@ -14,6 +14,7 @@ const SCALARS = new Set([
   "bytes",
   "records",
   "value",
+  "encoded",
 ]);
 const SUFFIXES: Array<[string, "list" | "map" | "option"]> = [
   ["[]", "list"],
@@ -23,7 +24,8 @@ const SUFFIXES: Array<[string, "list" | "map" | "option"]> = [
 
 /**
  * A scalar or a declared name, wrapped: `Scalar[]?` is an option of a list of `Scalar`.
- * `records` is bytes an answer writes from the buffers a page's rows were built in.
+ * `records` is bytes an answer writes from the buffers a page's rows were built in. `encoded` is a
+ * `value` on the wire that Rust holds as its encoding (`value::Encoded`) rather than a tree.
  */
 export class Expression {
   readonly kind: "scalar" | "named" | "list" | "map" | "option";

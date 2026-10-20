@@ -11,7 +11,7 @@ use crate::store::documents::TableRuntime;
 use crate::store::migration::phases::{ActiveStore, MigrationSource};
 use crate::store::migration::policy::{Disposition, QUEUE_POLICY_PAGE_SIZE};
 use crate::store::{
-    Arc, BTreeMap, MigrationCandidate, MigrationStep, OriginCursor, OriginKind, StorageError,
+    BTreeMap, MigrationCandidate, MigrationStep, OriginCursor, OriginKind, StorageError,
     StoreContract, StoreSchema, Txn,
 };
 use crate::types::{QueuePolicy, QueuePolicyState};
@@ -120,16 +120,7 @@ impl Migration<'_> {
             }
             let previous_generation = txn.driver.generation();
             let previous_tables = txn.store().tables.lock().clone();
-            *txn.store().tables.lock() = schema
-                .tables
-                .iter()
-                .map(|table| {
-                    (
-                        table.name.clone(),
-                        Arc::new(TableRuntime::new(table.clone())),
-                    )
-                })
-                .collect();
+            *txn.store().tables.lock() = TableRuntime::all(schema)?;
             txn.driver.generation_write(generation);
             let reset = txn.atomic(|| {
                 txn.reset_candidate_projection(schema, generation)?;

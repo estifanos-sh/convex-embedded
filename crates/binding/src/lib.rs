@@ -19,7 +19,7 @@ mod store;
 
 pub use call::*;
 pub use store::places;
-pub use value::{Limits, Message, Parts, Reader, Refusal, Shape, Value, Writer};
+pub use value::{Encoded, Limits, Message, Parts, Reader, Refusal, Shape, Value, Writer};
 
 impl Failure {
     /// A failure of the lexicon's `code`.

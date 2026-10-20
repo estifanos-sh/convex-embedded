@@ -7,6 +7,7 @@
 
 mod digest;
 mod domain;
+mod encoded;
 mod entries;
 mod entropy;
 mod lax;
@@ -26,6 +27,7 @@ mod writer;
 use std::fmt;
 
 pub use digest::{Digest, Domain, Hasher, Hex, Keyed};
+pub use encoded::Encoded;
 pub use entries::Entries;
 pub use entropy::Entropy;
 pub use lax::Lax;

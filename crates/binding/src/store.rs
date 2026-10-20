@@ -274,7 +274,7 @@ impl TryFrom<Schema> for storage::StoreSchema {
                     },
                 });
             }
-            tables.push(storage::TableDef {
+            tables.push(std::sync::Arc::new(storage::TableDef {
                 search_indexes,
                 name: table.name,
                 placement: match table.placement {
@@ -292,7 +292,7 @@ impl TryFrom<Schema> for storage::StoreSchema {
                 merge_fields,
                 document: table.document,
                 indexes,
-            });
+            }));
         }
         Ok(Self {
             hash: schema.hash,

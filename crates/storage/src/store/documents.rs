@@ -1,5 +1,7 @@
 use std::collections::hash_map::Entry;
 
+use sequence::Kind;
+
 use super::batch::BatchRows;
 use super::walk::Walk;
 use super::{
@@ -8,6 +10,7 @@ use super::{
     DEFAULT_READ_PAGE, READ_CAP,
 };
 use crate::data::{Records, Sink};
+use crate::fields::Kinds;
 use crate::keyspace::documents::{Bodies, Doc, Documents, Found, Layout, Path, Scan};
 use crate::types::{Bound, IdMapping, IdMappingContent, RowKey};
 
@@ -23,12 +26,34 @@ pub(super) struct TableRuntime {
     pub(super) validator: Option<value::Validator>,
     /// Each collaborative field's member validator, beside `def.merge_fields`: a set's.
     pub(super) members: Vec<Option<value::Validator>>,
+    /// Each collaborative field's kind, beside `def.merge_fields`.
+    pub(super) kinds: Vec<Kind>,
 }
 
 impl TableRuntime {
-    pub(super) fn new(def: TableDef) -> Self {
-        let layout = Layout::new(&def);
-        let walk = def.document.as_ref().and_then(Walk::compile);
+    /// Every table of `schema`, by name.
+    pub(super) fn all(
+        schema: &crate::types::StoreSchema,
+    ) -> Result<FxHashMap<String, Arc<Self>>, StorageError> {
+        schema
+            .tables
+            .iter()
+            .map(|table| Ok((table.name.clone(), Arc::new(Self::new(Arc::clone(table))?))))
+            .collect()
+    }
+
+    /// Builds what reads and writes of `def` need from its validators, each built from its
+    /// encoding here and dropped once compiled.
+    pub(super) fn new(def: Arc<TableDef>) -> Result<Self, StorageError> {
+        let built = |encoded: Option<&value::Encoded>| {
+            encoded
+                .map(value::Encoded::value)
+                .transpose()
+                .map_err(|refusal| StorageError::Invariant(format!("a held validator: {refusal}")))
+        };
+        let document = built(def.document.as_ref())?;
+        let layout = Layout::new(&def, document.as_ref());
+        let walk = document.as_ref().and_then(Walk::compile);
         let mut merged: Vec<Arc<str>> = def
             .merge_fields
             .iter()
@@ -36,28 +61,26 @@ impl TableRuntime {
             .collect();
         merged.sort_unstable();
         let absent: Vec<&str> = merged.iter().map(AsRef::as_ref).collect();
-        let validator = def
-            .document
+        let validator = document
             .as_ref()
             .map(|document| value::Validator::compile(document, &absent));
-        let members = def
-            .merge_fields
-            .iter()
-            .map(|field| {
-                field
-                    .member
-                    .as_ref()
-                    .map(|member| value::Validator::compile(member, &[]))
-            })
-            .collect();
-        Self {
+        let mut members = Vec::with_capacity(def.merge_fields.len());
+        let mut kinds = Vec::with_capacity(def.merge_fields.len());
+        for field in &def.merge_fields {
+            members.push(
+                built(field.member.as_ref())?.map(|member| value::Validator::compile(&member, &[])),
+            );
+            kinds.push(Kinds::of(field.kind, built(field.shape.as_ref())?.as_ref()));
+        }
+        Ok(Self {
             merged,
-            def: Arc::new(def),
+            def,
             layout,
             walk,
             validator,
             members,
-        }
+            kinds,
+        })
     }
 }
 

@@ -189,7 +189,7 @@ impl Session<'_, '_> {
     /// Where `table`'s document validator types an id.
     fn table_walk(&self, table: &str) -> Option<Walk> {
         let def = self.env.store.table(table).ok()?;
-        def.document.as_ref().and_then(Walk::compile)
+        Walk::compile(&def.document.as_ref()?.value().ok()?)
     }
 
     /// The row as the transaction sees it now: its value, or its absence.

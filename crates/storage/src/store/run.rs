@@ -780,7 +780,7 @@ impl Txn<'_> {
         fields: Object,
     ) -> Result<RunWritten, StorageError> {
         let def = &target.runtime.def;
-        initial(def, &fields)?;
+        initial(target.runtime, &fields)?;
         let clock = self.store().clock.lock().next();
         let creation_time = run.creation(clock);
         let written = top(def, &fields);
@@ -1465,8 +1465,8 @@ fn collaborative(
 }
 
 /// Refuses an inserted row's initial value of a collaborative field its kind cannot start from.
-fn initial(def: &crate::types::TableDef, fields: &Object) -> Result<(), StorageError> {
-    for meta in &def.merge_fields {
+fn initial(runtime: &TableRuntime, fields: &Object) -> Result<(), StorageError> {
+    for (meta, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
         let Some(initial) = at_path(fields, &meta.field) else {
             continue;
         };
@@ -1475,11 +1475,7 @@ fn initial(def: &crate::types::TableDef, fields: &Object) -> Result<(), StorageE
                 !matches!(initial, Value::Float64(number) if number.is_finite())
             }
             MergeFieldKind::Text => {
-                meta.shape
-                    .as_ref()
-                    .and_then(|shape| shape.get("marks"))
-                    .and_then(Value::as_bool)
-                    == Some(true)
+                matches!(kind, sequence::Kind::Rich)
                     && !matches!(
                         initial.get("marks"),
                         Some(Value::Array(marks)) if marks.is_empty()
@@ -1498,7 +1494,7 @@ fn initial(def: &crate::types::TableDef, fields: &Object) -> Result<(), StorageE
             };
             return Err(refused(format!(
                 "insert: {}.{} {what}",
-                def.name, meta.field
+                runtime.def.name, meta.field
             )));
         }
     }

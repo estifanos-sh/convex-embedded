@@ -236,7 +236,7 @@ pub(crate) struct Hit {
 }
 
 impl Layout {
-    pub(crate) fn new(def: &TableDef) -> Self {
+    pub(crate) fn new(def: &TableDef, document: Option<&value::Value>) -> Self {
         let indexes = def
             .indexes
             .iter()
@@ -276,10 +276,7 @@ impl Layout {
                         .skip(1)
                         .map(|filter| super::search::Filter {
                             field: filter.clone(),
-                            ids: def
-                                .document
-                                .as_ref()
-                                .and_then(|document| Data::ids(document, filter)),
+                            ids: document.and_then(|document| Data::ids(document, filter)),
                         })
                         .collect(),
                 }
@@ -288,7 +285,7 @@ impl Layout {
         Self {
             indexes,
             search,
-            data: Data::of(def),
+            data: Data::of(def, document),
         }
     }
 
