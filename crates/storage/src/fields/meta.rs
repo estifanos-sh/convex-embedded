@@ -71,8 +71,10 @@ impl Pending {
         let base = reader.u64()?;
         let pin = reader.u64()?;
         let clock = reader.u64()?;
-        let mut resolved = Vec::new();
-        for _ in 0..reader.count()? {
+        let count = reader.count()?;
+        // Each edit takes a byte at least, so the bytes left bound what a count may reserve.
+        let mut resolved = Vec::with_capacity(count.min(reader.rest().len()));
+        for _ in 0..count {
             resolved.push(v2::Edit::read(&mut reader)?);
         }
         let authored = reader.u64()?;
