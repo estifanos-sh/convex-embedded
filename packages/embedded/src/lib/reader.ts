@@ -42,8 +42,14 @@ export class Reader {
   #textFrom = -1;
   #textLength = 0;
   readonly #held: Held = { value: null, bytes: 0, depth: 0, binary: false, size: 0 };
+  /** Field names read so far by their hash, so a name every row repeats is built once. */
+  #names = new Map<number, string>();
 
-  constructor(private readonly message: Uint8Array) {}
+  /** `see` is handed each string {@link value} reads, as it is read. */
+  constructor(
+    private readonly message: Uint8Array,
+    private readonly see?: (text: string) => void,
+  ) {}
 
   /** A view over the message, made when a float is first read: most messages hold none. */
   private get view(): DataView {
@@ -328,16 +334,26 @@ export class Reader {
     const from = this.at;
     const end = from + length;
     if (end > message.length) this.fault("truncated", "a field name's bytes");
-    let text = "";
+    let hash = length;
     for (let index = from; index < end; index++) {
       const byte = message[index];
       if (byte >= 0x80) {
         this.at = start;
         this.fault("malformed", "a field name in ASCII");
       }
-      text += String.fromCharCode(byte);
+      hash = (Math.imul(hash, 31) + byte) | 0;
     }
     this.at = end;
+    const held = this.#names.get(hash);
+    if (held !== undefined && held.length === length) {
+      let same = true;
+      for (let index = 0; same && index < length; index++)
+        same = held.charCodeAt(index) === message[from + index];
+      if (same) return held;
+    }
+    let text = "";
+    for (let index = from; index < end; index++) text += String.fromCharCode(message[index]);
+    this.#names.set(hash, text);
     return text;
   }
 
@@ -586,7 +602,8 @@ export class Reader {
       this.at = start;
       this.refuse("a run of values within its array");
     }
-    const run = new Reader(this.bytes());
+    const run = new Reader(this.bytes(), this.see);
+    run.#names = this.#names;
     const from = this.at;
     const text = this.bytes();
     try {
@@ -628,8 +645,11 @@ export class Reader {
         return false;
       case Tag.TRUE:
         return true;
-      case Tag.STRING:
-        return this.#text === undefined ? this.plain(start) : this.string();
+      case Tag.STRING: {
+        const text = this.#text === undefined ? this.plain(start) : this.string();
+        this.see?.(text);
+        return text;
+      }
       case Tag.ID:
         return this.minted();
       case Tag.BYTES:

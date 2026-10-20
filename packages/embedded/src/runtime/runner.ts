@@ -13,6 +13,8 @@ export interface RunOptions {
   allowInternal?: boolean;
   /** The token provider the work was made as, whose identity the core must admit first. */
   provider?: number;
+  /** The key the watch is shared under, when its caller already has it (`watchKey`). */
+  key?: string;
   /** Whether the watch reads the deployment's copy while the store replicates; `rescope` asks again. */
   remoteScope?: () => boolean;
   /** Ends the call before it begins: its caller is gone. */
@@ -117,10 +119,10 @@ export interface Runner {
   /** Syncs the store's log: every write committed before it is durable once it resolves. */
   flush(): Promise<void>;
   /**
-   * Asks every watch whether it reads the deployment's copy again (`RunOptions.remoteScope`), and
-   * tells the core each one that moved.
+   * Asks the watch shared under `key`, or every watch, whether it reads the deployment's copy
+   * again (`RunOptions.remoteScope`), and tells the core each one that moved.
    */
-  rescope?(): void;
+  rescope?(key?: string): void;
   readonly trace: Trace;
   /** Every change that reached the store, with its source; local mechanics, never public. */
   readonly changes: Source<Commit>;

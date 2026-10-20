@@ -4,7 +4,7 @@ import { Signal } from "../lib/signal";
 import { Change, type Commit, type CommitSource } from "./change";
 import type { Core, Stop } from "./core";
 import type { RunOptions } from "./runner";
-import { Answers } from "./answers";
+import { Answers, type Decoded } from "./answers";
 import type { Lease } from "./objects";
 import type { CallRequest, CoreAnswer } from "../storage/call";
 import type { FunctionReference } from "./functions";
@@ -23,8 +23,22 @@ export interface Committed {
 export interface WatchUpdateInfo {
   /** Where the answer was read: it reflects every commit up to it. */
   at?: Committed;
-  /** The edits from the answer this one follows, `from`, which a subscriber holding it applies. */
-  change?: { from: unknown; edits: WatchEdit[] };
+  /** The answer this one follows, with the edits a subscriber holding it applies. */
+  change?: Follows;
+}
+
+/** An answer's edits from the answer it follows, compared only when first read. */
+export class Follows {
+  #edits: WatchEdit[] | undefined;
+
+  constructor(
+    readonly from: unknown,
+    private readonly next: unknown,
+  ) {}
+
+  get edits(): WatchEdit[] {
+    return (this.#edits ??= Patch.edits(this.from, this.next));
+  }
 }
 export type OnUpdateErrorCallback = (error: unknown) => void;
 export type StopOnUpdate = Stop;
@@ -94,7 +108,9 @@ export class Watch {
   ): Stop {
     const { watchers } = this;
     const detached = Value.object(args, 1);
-    const key = watchKey(functionName(ref), { ...detached, __provider: options.provider ?? 0 });
+    const key =
+      options.key ??
+      watchKey(functionName(ref), { ...detached, __provider: options.provider ?? 0 });
     const subscriber: Subscriber = { callback, onError };
     let watcher = watchers.get(key);
     if (watcher) {
@@ -151,14 +167,24 @@ export class Watch {
     return Promise.resolve({ run: this.run, seq: this.at });
   }
 
-  /** Asks every watcher whether the core reads the deployment's copy for it, telling it each move. */
-  rescope(): void {
-    for (const watcher of this.watchers.values()) {
-      const hosted = watcher.remoteScope();
-      if (hosted === watcher.hosted) continue;
-      watcher.hosted = hosted;
-      this.core.store.watch.scoped(watcher.id, hosted);
+  /**
+   * Asks the watcher under `key`, or every watcher, whether the core reads the deployment's copy
+   * for it, telling it each move.
+   */
+  rescope(key?: string): void {
+    if (key === undefined) {
+      for (const watcher of this.watchers.values()) this.scope(watcher);
+      return;
     }
+    const watcher = this.watchers.get(key);
+    if (watcher) this.scope(watcher);
+  }
+
+  private scope(watcher: Watcher): void {
+    const hosted = watcher.remoteScope();
+    if (hosted === watcher.hosted) return;
+    watcher.hosted = hosted;
+    this.core.store.watch.scoped(watcher.id, hosted);
   }
 
   private live(watcher: Watcher): boolean {
@@ -183,20 +209,19 @@ export class Watch {
       this.deliver(watcher, at, { kind: "loading" }, undefined);
       return undefined;
     }
-    let value: unknown;
+    let decoded: Decoded;
     try {
-      value = Answers.plain(answer);
+      decoded = Answers.plain(answer);
     } catch (error) {
       this.deliver(watcher, at, { kind: "error", error }, undefined);
       return undefined;
     }
     const lease = this.core.objects.lease();
-    const swapped = this.answers.files(value, lease);
-    if (!(swapped instanceof Promise)) {
-      this.deliver(watcher, at, { kind: "value", value: swapped }, lease);
+    if (decoded.files.size === 0) {
+      this.deliver(watcher, at, { kind: "value", value: decoded.value }, lease);
       return undefined;
     }
-    return swapped.then(
+    return this.answers.swapped(decoded.value, decoded.files, lease).then(
       (value) => {
         if (watcher.publications !== publication || !this.live(watcher)) lease.release();
         else this.deliver(watcher, at, { kind: "value", value }, lease);
@@ -236,10 +261,7 @@ export class Watch {
       return;
     }
     const last = watcher.last;
-    const change =
-      last?.kind === "value"
-        ? { from: last.value, edits: Patch.edits(last.value, answer.value) }
-        : undefined;
+    const change = last?.kind === "value" ? new Follows(last.value, answer.value) : undefined;
     watcher.last = answer;
     for (const subscriber of watcher.subscribers) {
       callSafely(() =>
@@ -252,7 +274,8 @@ export class Watch {
   }
 }
 
-function watchKey(name: string, args: Record<string, unknown>): string {
+/** The key a watch of `name` over `args` is shared under, `__provider` among them. */
+export function watchKey(name: string, args: Record<string, unknown>): string {
   return JSON.stringify({ name, args: Value.json(args) });
 }
 

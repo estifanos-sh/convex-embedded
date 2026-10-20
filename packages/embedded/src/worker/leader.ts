@@ -1,7 +1,5 @@
-import { Value } from "../runtime/value";
 import { record } from "../lib/record";
 import { EmbeddedError, EmbeddedInvariantError, storeReopen } from "../lib/error";
-import { convexToJson } from "convex/values";
 import type { ConnectionFrame } from "../runtime/connection";
 import type { Span } from "../runtime/trace";
 import { Patch, type WatchPatch } from "../runtime/patch";
@@ -18,7 +16,12 @@ import {
   type WorkerResponse,
 } from "./protocol";
 import { decodeStanding, type RunnerPath } from "../runtime/runner";
-import type { Committed, StopOnUpdate, WatchUpdateInfo } from "../runtime/watch";
+import {
+  watchKey,
+  type Committed,
+  type StopOnUpdate,
+  type WatchUpdateInfo,
+} from "../runtime/watch";
 import type { Worker } from "./runtime";
 import type { Peer } from "../browser/coordinator/peer";
 import type { Message } from "../browser/coordinator/protocol";
@@ -64,6 +67,8 @@ interface SharedWatch {
   /** The commit `value` was read at. */
   at?: Committed;
   stop: StopOnUpdate;
+  /** How many of `subscribers` belong to a runner that configured replication. */
+  remote: number;
   subscribers: Map<string, WatchSubscriber>;
   value: unknown;
 }
@@ -376,14 +381,15 @@ export class Leader {
   private configure(runner: RunnerState, remoteConfigured: boolean): void {
     if (runner.remoteConfigured === remoteConfigured) return;
     runner.remoteConfigured = remoteConfigured;
-    let changed = false;
     for (const [watchId, key] of runner.watches) {
-      const subscriber = this.watches.get(key)?.subscribers.get(`${runner.id}:${watchId}`);
-      if (subscriber === undefined || subscriber.remoteConfigured === remoteConfigured) continue;
+      const watch = this.watches.get(key);
+      const subscriber = watch?.subscribers.get(`${runner.id}:${watchId}`);
+      if (watch === undefined || subscriber === undefined) continue;
+      if (subscriber.remoteConfigured === remoteConfigured) continue;
       subscriber.remoteConfigured = remoteConfigured;
-      changed = true;
+      watch.remote += remoteConfigured ? 1 : -1;
+      this.rescope(key);
     }
-    if (changed) this.rescope();
     if (!remoteConfigured) this.succeed(runner);
     this.stopRemoteIfIdle();
   }
@@ -609,16 +615,18 @@ export class Leader {
         hasValue: false,
         name: request.name,
         provider,
+        remote: subscriber.remoteConfigured ? 1 : 0,
         stop: () => undefined,
         subscribers: new Map([[`${runner.id}:${request.watchId}`, subscriber]]),
         value: undefined,
       };
-      watch.stop = this.startSharedWatch(watch);
+      watch.stop = this.startSharedWatch(watch, key);
       this.watches.set(key, watch);
     } else {
-      const hadRemoteSubscriber = hasRemoteSubscriber(watch.subscribers);
+      const hadRemoteSubscriber = watch.remote > 0;
       watch.subscribers.set(`${runner.id}:${request.watchId}`, subscriber);
-      if (hasRemoteSubscriber(watch.subscribers) !== hadRemoteSubscriber) this.rescope();
+      if (subscriber.remoteConfigured) watch.remote += 1;
+      if (watch.remote > 0 !== hadRemoteSubscriber) this.rescope(key);
     }
     runner.post({ id: request.id, op: "result" });
     if (watch.hasValue) {
@@ -640,11 +648,13 @@ export class Leader {
     const subscriberKey = `${runner.id}:${watchId}`;
     const watch = this.watches.get(key);
     if (!watch) return;
-    const hadRemoteSubscriber = hasRemoteSubscriber(watch.subscribers);
-    clearPendingWatchUpdate(watch.subscribers.get(subscriberKey));
+    const hadRemoteSubscriber = watch.remote > 0;
+    const leaving = watch.subscribers.get(subscriberKey);
+    clearPendingWatchUpdate(leaving);
     watch.subscribers.delete(subscriberKey);
+    if (leaving?.remoteConfigured) watch.remote -= 1;
     if (watch.subscribers.size) {
-      if (hasRemoteSubscriber(watch.subscribers) !== hadRemoteSubscriber) this.rescope();
+      if (watch.remote > 0 !== hadRemoteSubscriber) this.rescope(key);
       return;
     }
     // Its stop takes it out of the scope.
@@ -652,7 +662,7 @@ export class Leader {
     this.watches.delete(key);
   }
 
-  private startSharedWatch(watch: SharedWatch): StopOnUpdate {
+  private startSharedWatch(watch: SharedWatch, key: string): StopOnUpdate {
     return this.runtime.runner.watch(
       watch.name,
       watch.args,
@@ -678,7 +688,8 @@ export class Leader {
       },
       {
         ...(watch.provider === undefined ? {} : { provider: watch.provider }),
-        remoteScope: () => hasRemoteSubscriber(watch.subscribers),
+        key,
+        remoteScope: () => watch.remote > 0,
       },
     );
   }
@@ -706,8 +717,8 @@ export class Leader {
     }
   }
 
-  private rescope(): void {
-    this.runtime.runner.rescope?.();
+  private rescope(key: string): void {
+    this.runtime.runner.rescope?.(key);
   }
 
   private stopRemoteIfIdle(): void {
@@ -729,13 +740,6 @@ function hold(held: Map<string, Set<string>>, owner: string, mutationIds: Iterab
     held.set(owner, ids);
   }
   for (const id of mutationIds) ids.add(id);
-}
-
-function watchKey(name: string, args: Record<string, unknown>): string {
-  return JSON.stringify({
-    args: convexToJson(Value.object(args, 1)),
-    name,
-  });
 }
 
 /** Calls the receiver `path` names on the runner. */
@@ -773,14 +777,15 @@ function fanoutWatchValue(
   // hold the answer this one follows take the runtime's own.
   const patches = new Map<unknown, WatchPatch | undefined>();
   const change = info?.change;
-  if (change !== undefined)
-    patches.set(change.from, Patch.between(change.from, value, change.edits));
   for (const subscriber of subscribers.values()) {
     let patch: WatchPatch | undefined;
     if (patches.has(subscriber.deliveredValue)) {
       patch = patches.get(subscriber.deliveredValue);
     } else {
-      patch = Patch.between(subscriber.deliveredValue, value);
+      patch =
+        change !== undefined && change.from === subscriber.deliveredValue
+          ? Patch.between(change.from, value, change.edits)
+          : Patch.between(subscriber.deliveredValue, value);
       patches.set(subscriber.deliveredValue, patch);
     }
     enqueueWatchUpdate(subscriber, value, patch, info?.at);
@@ -822,11 +827,4 @@ function clearPendingWatchUpdate(subscriber: WatchSubscriber | undefined): void 
   subscriber.pendingUpdate = undefined;
   subscriber.pendingValue = undefined;
   subscriber.runner.pending.delete(subscriber);
-}
-
-function hasRemoteSubscriber(subscribers: ReadonlyMap<string, WatchSubscriber>): boolean {
-  for (const subscriber of subscribers.values()) {
-    if (subscriber.remoteConfigured) return true;
-  }
-  return false;
 }

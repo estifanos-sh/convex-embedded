@@ -161,6 +161,10 @@ export class NativeStore implements StoreBinding {
       open: async (sha256) => files.open(sha256),
       release: (op) => files.release(op),
       read: async (storageId) => (await reads.one({ kind: "file", storageId }, "file")).file,
+      readMany: async (storageIds) =>
+        (await reads.many(storageIds.map((storageId) => ({ kind: "file", storageId })))).map(
+          (answer) => StoreReads.kind(answer, "file").file,
+        ),
     };
     this.upload = {
       read: async (after, limit) =>

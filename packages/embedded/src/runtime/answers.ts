@@ -7,12 +7,19 @@ import {
 import { Reader } from "../lib/reader";
 import type { CoreAnswer } from "../storage/call";
 import { CoreCalls } from "../storage/calls";
-import type { StoreBinding } from "../storage/binding";
 import type { Lease } from "./objects";
 import type { Core } from "./core";
 
 /** The path a file URL the core hands a handler names, which the host swaps for a local URL. */
 const FILE = "/__convex_embedded/file/";
+
+/** A value the core returned, with the ids of the files whose URLs it names. */
+export class Decoded {
+  constructor(
+    readonly value: unknown,
+    readonly files: ReadonlySet<string>,
+  ) {}
+}
 
 /** What a call's answer is to the application that made it. */
 export class Answers {
@@ -20,14 +27,15 @@ export class Answers {
 
   /** The value a call returned, or the error it ended with. */
   async value(answer: CoreAnswer, lease?: Lease, source?: HostedSource): Promise<unknown> {
-    return await this.files(Answers.plain(answer, source), lease);
+    const { value, files } = Answers.plain(answer, source);
+    return files.size === 0 ? value : await this.swapped(value, files, lease);
   }
 
   /**
    * The value a call returned before its file URLs are swapped, or the error it ended with; a
    * failure of the deployment's names `source` as Convex's client does.
    */
-  static plain(answer: CoreAnswer, source?: HostedSource): unknown {
+  static plain(answer: CoreAnswer, source?: HostedSource): Decoded {
     switch (answer.kind) {
       case "returned":
         return Answers.decode(answer.value);
@@ -44,40 +52,40 @@ export class Answers {
     }
   }
 
-  static decode(bytes: Uint8Array): unknown {
-    const input = new Reader(bytes);
+  private static decode(bytes: Uint8Array): Decoded {
+    const files = new Set<string>();
+    const input = new Reader(bytes, (text) => {
+      const at = text.indexOf(FILE);
+      if (at >= 0 && text.startsWith("http")) files.add(text.slice(at + FILE.length));
+    });
     const value = input.value();
     input.finish();
-    return value;
+    return new Decoded(value, files);
   }
 
   /**
    * Every file URL the handler was handed is a local URL the host mints from the file's bytes,
-   * held by `lease` when an evaluation reads it; a value that names none is answered as it is.
+   * held by `lease` when an evaluation reads it, all looked up in one read. Only the containers
+   * on a path to a URL are copied.
    */
-  files(value: unknown, lease: Lease | undefined): unknown {
-    const found = new Set<string>();
-    const walk = (held: unknown): void => {
-      if (typeof held === "string") {
-        const at = held.indexOf(FILE);
-        if (at >= 0 && held.startsWith("http")) found.add(held.slice(at + FILE.length));
-      } else if (Array.isArray(held)) held.forEach(walk);
-      else if (held !== null && typeof held === "object" && !(held instanceof ArrayBuffer))
-        Object.values(held).forEach(walk);
-    };
-    walk(value);
-    if (found.size === 0) return value;
-    return this.swapped(value, found, lease);
-  }
-
-  private async swapped(
+  async swapped(
     value: unknown,
     found: ReadonlySet<string>,
     lease: Lease | undefined,
   ): Promise<unknown> {
-    const { store } = this.core;
-    const urls = new Map<string, string | null>();
-    for (const id of found) urls.set(id, await this.url(store, id, lease));
+    const ids = [...found];
+    const files = await this.core.store.file.readMany(ids);
+    const minted = await Promise.all(
+      ids.map(async (id, at) => {
+        const metadata = files[at];
+        if (metadata === undefined) {
+          this.core.objects.delete(id);
+          return null;
+        }
+        return (await this.core.objects.open(metadata, lease)) ?? null;
+      }),
+    );
+    const urls = new Map(ids.map((id, at) => [id, minted[at]]));
     const swap = (held: unknown): unknown => {
       if (typeof held === "string") {
         const at = held.indexOf(FILE);
@@ -85,25 +93,24 @@ export class Answers {
           return urls.get(held.slice(at + FILE.length)) ?? null;
         return held;
       }
-      if (Array.isArray(held)) return held.map(swap);
+      if (Array.isArray(held)) {
+        let copy: unknown[] | undefined;
+        for (let index = 0; index < held.length; index++) {
+          const child = swap(held[index]);
+          if (child !== held[index]) (copy ??= held.slice())[index] = child;
+        }
+        return copy ?? held;
+      }
       if (held !== null && typeof held === "object" && !(held instanceof ArrayBuffer)) {
-        return Object.fromEntries(Object.entries(held).map(([key, child]) => [key, swap(child)]));
+        let copy: Record<string, unknown> | undefined;
+        for (const [key, entry] of Object.entries(held)) {
+          const child = swap(entry);
+          if (child !== entry) (copy ??= { ...held })[key] = child;
+        }
+        return copy ?? held;
       }
       return held;
     };
     return swap(value);
-  }
-
-  private async url(
-    store: StoreBinding,
-    id: string,
-    lease: Lease | undefined,
-  ): Promise<string | null> {
-    const metadata = await store.file.read(id);
-    if (metadata === undefined) {
-      this.core.objects.delete(id);
-      return null;
-    }
-    return (await this.core.objects.open(metadata, lease)) ?? null;
   }
 }

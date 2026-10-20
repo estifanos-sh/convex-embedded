@@ -253,8 +253,8 @@ export class CoreRunner implements Runner {
     return stored;
   }
 
-  rescope(): void {
-    this.watches.rescope();
+  rescope(key?: string): void {
+    this.watches.rescope(key);
   }
 
   watch(

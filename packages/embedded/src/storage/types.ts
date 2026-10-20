@@ -262,6 +262,8 @@ export interface FileSurface {
   /** Lets go of the transfer `op`: a stage not written is dropped. */
   release(op: number): void;
   read(storageId: string): Promise<FileMetadata | undefined>;
+  /** The metadata of each of `storageIds`, in order, read in one call. */
+  readMany(storageIds: readonly string[]): Promise<(FileMetadata | undefined)[]>;
 }
 
 /**

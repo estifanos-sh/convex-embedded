@@ -53,6 +53,8 @@
  *   `walker/chains.ts`);
  * - `kinds run <script.json>...` runs each kinds history through model A on the v2 field, as
  *   `crates/bench/src/merge/kinds.rs run` does (`walker/kinds.ts`): every line must match;
+ * - `publish` counts what republishing a watched answer of `n` and `10n` rows spends, as
+ *   `walker/publish.ts` does (H1, H7, H8);
  * - `frames` prints the wire fixtures, as `crates/bench/src/derive/frames.rs` does;
  * - `wasi <bench.wasm> <argument>...` runs the Rust half (`bench merge parity <argument>...`) built
  *   for `wasm32-wasip1`, so the walker compiled for a 32-bit WebAssembly target is held to the same
@@ -72,6 +74,7 @@ import { Kinds3 } from "./walker/composite";
 import { LazyB } from "./walker/lazyb";
 import { Head } from "./walker/head";
 import { Race } from "./walker/v2";
+import { PublishCost } from "./walker/publish";
 import { Scale } from "./walker/scale";
 
 const [command, ...rest] = process.argv.slice(2);
@@ -181,6 +184,10 @@ if (command === "v2" && rest[0] === "head" && rest[1] !== undefined) {
     );
 } else if (command === "kinds" && rest[0] === "run") {
   if (!Kinds.run(rest.slice(1))) process.exitCode = 1;
+} else if (command === "publish") {
+  const { lines, flat } = await PublishCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
 } else if (command === "frames") {
   for (const line of await frames()) process.stdout.write(`${line}\n`);
 } else if (command === "wasi" && rest[0] !== undefined) {

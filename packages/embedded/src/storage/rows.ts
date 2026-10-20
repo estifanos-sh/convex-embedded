@@ -27,6 +27,7 @@ export class RowShape {
   readonly plan: readonly number[];
   readonly sizes: readonly number[];
   readonly joined: string;
+  readonly held: ReadonlySet<string>;
 
   constructor(readonly names: readonly string[]) {
     const plan: number[] = [];
@@ -44,6 +45,7 @@ export class RowShape {
     const size = new DocumentSize();
     this.sizes = names.map((name) => size.utf8(name) + 1);
     this.joined = names.join("\0");
+    this.held = new Set(names);
   }
 }
 
@@ -62,7 +64,7 @@ export class Rows {
     readonly cost: number | undefined,
   ) {}
 
-  static decode({ names, plan, sizes }: RowShape, bytes: Uint8Array): Rows {
+  static decode({ names, plan, sizes, held: shaped }: RowShape, bytes: Uint8Array): Rows {
     const width = (names.length + 7) >> 3;
     const bitmap = new Uint8Array(width);
     const input = new Reader(bytes);
@@ -80,7 +82,7 @@ export class Rows {
       if (width > 0 && bitmap[width - 1] >> (8 - unused) !== 0) {
         input.refuse("a presence bitmap within the shape");
       }
-      const doc: Record<string, unknown> = {};
+      let doc: Record<string, unknown> = {};
       let size = 48;
       let nested = 0;
       let shareable = true;
@@ -103,23 +105,25 @@ export class Rows {
       }
       const extra = input.count();
       if (extra > 0) {
+        const added: [string, unknown][] = [];
         let last: string | undefined;
         for (let index = 0; index < extra; index++) {
           const name = input.str();
           measured += input.measured + 1;
           if (last !== undefined && last >= name) input.refuse("extra fields in ascending order");
-          if (names.includes(name)) input.refuse("an extra field the shape does not hold");
+          if (shaped.has(name)) input.refuse("an extra field the shape does not hold");
           last = name;
           const held = input.held();
-          Value.put(doc, name, held.value);
+          added.push([name, held.value]);
           if (held.binary) shareable = false;
           else nested = Math.max(nested, held.depth);
           size += 24 + name.length * 2 + (held.binary ? 0 : held.bytes);
           measured += held.size;
         }
+        doc = Rows.merged(doc, added);
       }
       input.reach(end);
-      const stored = Rows.stored(extra > 0 ? Rows.ordered(doc) : doc);
+      const stored = Rows.stored(doc);
       if (shareable) {
         Stored.write(stored, new StoredMark(nested, size, measured));
       } else binary = true;
@@ -188,10 +192,21 @@ export class Rows {
     return doc;
   }
 
-  /** The document with its fields in ascending name order, as a row with extra fields needs. */
-  private static ordered(doc: Record<string, unknown>): Record<string, unknown> {
-    const ordered: Record<string, unknown> = {};
-    for (const name of Object.keys(doc).sort()) Value.put(ordered, name, doc[name]);
-    return ordered;
+  /** `doc`, whose fields are in ascending name order, with the ascending `added` merged in. */
+  private static merged(
+    doc: Record<string, unknown>,
+    added: readonly [string, unknown][],
+  ): Record<string, unknown> {
+    const merged: Record<string, unknown> = {};
+    let next = 0;
+    for (const name of Object.keys(doc)) {
+      while (next < added.length && added[next][0] < name) {
+        Value.put(merged, added[next][0], added[next][1]);
+        next++;
+      }
+      Value.put(merged, name, doc[name]);
+    }
+    for (; next < added.length; next++) Value.put(merged, added[next][0], added[next][1]);
+    return merged;
   }
 }
