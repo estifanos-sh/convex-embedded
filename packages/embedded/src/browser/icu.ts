@@ -33,7 +33,9 @@ export class Icu {
       }
     };
     const name = (): void => {
-      at += leb();
+      // `at += leb()` would add the length to `at` as it stood before `leb` read past it.
+      const length = leb();
+      at += length;
     };
     while (at < bytes.length) {
       const id = bytes[at++];
