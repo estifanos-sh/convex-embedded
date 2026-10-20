@@ -1,6 +1,7 @@
 // Builds a shipped Rust artifact and proves it was built as its profile says: the browser module
 // (`wasm`), the Node addon (`native`), the module the browser benches load (`bench`), the
-// mobile libraries (`mobile`), QuickJS-ng's pack compiler and the bench binary (`script`), or
+// mobile libraries (`mobile`), QuickJS-ng's pack compiler and the bench binary (`script`), the
+// pack compiler for linux-x64-gnu built in Docker (`linux`), or
 // everything `npm pack` ships (`all`). Cargo can silently drop a
 // profile setting (it dropped `lto` while the root crate also had an `rlib` crate type), so each
 // setting is read back from the root rustc invocation in cargo's verbose log, never inferred from
@@ -640,6 +641,56 @@ const icuData = (): string => {
 const packer = (): string => {
   const destination = join(PACKAGE, "dist/native", addonTarget(), EXECUTABLE);
   place(compiler(), destination);
+  return destination;
+};
+
+const LINUX = "linux-x64-gnu";
+const LINUX_IMAGE = "convex-embedded-linux";
+
+/**
+ * The pack compiler for a consumer's Linux CI, which runs the bundler there: the `packer` step
+ * itself, run in an amd64 container (`scripts/linux.Dockerfile`) over this checkout, its cargo
+ * output in `target/linux`.
+ */
+const linux = (): string => {
+  const [host, sha256] = RUSTUP_INSTALLERS["linux-x64"].split(":");
+  const platform = ["--platform", "linux/amd64"];
+  run("docker", [
+    "build",
+    ...platform,
+    "--file",
+    join(ROOT, "scripts/linux.Dockerfile"),
+    "--build-arg",
+    `RUSTUP=https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${host}/rustup-init`,
+    "--build-arg",
+    `RUSTUP_SHA256=${sha256}`,
+    "--tag",
+    LINUX_IMAGE,
+    ROOT,
+  ]);
+  run("docker", [
+    "run",
+    "--rm",
+    ...platform,
+    "--volume",
+    `${ROOT}:/work`,
+    "--volume",
+    "convex-embedded-cargo:/usr/local/cargo/registry",
+    "--workdir",
+    "/work",
+    "--env",
+    "CARGO_TARGET_DIR=target/linux",
+    LINUX_IMAGE,
+    "node",
+    "scripts/build.ts",
+    "packer",
+  ]);
+  const destination = join(PACKAGE, "dist/native", LINUX, "pack");
+  present(destination);
+  // ELF's magic, then e_machine 62 (x86-64) at byte 18.
+  const header = readFileSync(destination).subarray(0, 20);
+  if (header.readUInt32BE(0) !== 0x7f454c46 || header.readUInt16LE(18) !== 62)
+    fail(`${destination} is not an x86-64 ELF executable`);
   return destination;
 };
 
@@ -1300,6 +1351,8 @@ const USAGE = `usage: node scripts/build.ts <artifact>
   bench                  the browser benches' module (merge replay, LSM engine), into dist/bench
   mobile <ios|android|eas|verify|verify:ios|verify:android> [--prepare] [--dry-run]
   packer                 the pack compiler into dist/native/<target>, beside the Node addon
+  linux                  the packer step in an amd64 Docker container: the pack compiler into
+                         dist/native/linux-x64-gnu
   icu                    the ICU data file every host installs, into dist/icu
   script [--gate] [--core] [--smoke] [--rows a,b]
                          QuickJS-ng's pack compiler and the bench binary into target/script, and the
@@ -1323,6 +1376,7 @@ try {
     built(await wasm(flag("--names"), flag("--heap")));
   } else if (artifact === "native") built(native(flag("--heap")));
   else if (artifact === "packer") built(packer());
+  else if (artifact === "linux") built(linux());
   else if (artifact === "icu") built(icuData());
   else if (artifact === "bench") built(bench());
   else if (artifact === "script") {
@@ -1341,6 +1395,7 @@ try {
     built(await wasm(false, false));
     built(native(false));
     built(packer());
+    built(linux());
     built(icuData());
     ios();
     android();

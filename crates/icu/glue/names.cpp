@@ -1,5 +1,7 @@
 // `Intl.DisplayNames` as V8 14.9 builds it on ICU4C (`src/objects/js-display-names.cc`).
 
+#include <string.h>
+
 #include <memory>
 #include <string>
 
