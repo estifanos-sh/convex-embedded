@@ -20,7 +20,9 @@ rivals = ["dep:automerge", "dep:diamond-types", "dep:jumprope", "dep:loro", "dep
 # QuickJS-ng's engine: the compatibility gate's runner and the bytecode contract derivation.
 runtime = ["dep:pack", "dep:runtime", "runtime/compile"]
 # A native host's process charge for one store, stage by stage (`floor.rs`).
-floor = ["runtime", "dep:binding", "dep:kernel"]
+floor = ["runtime", "device"]
+# The core over an application's pack: the device scale gates (`scale/device.rs`).
+device = ["dep:binding", "dep:kernel", "dep:pack"]
 
 [dependencies]
 lsm = { workspace = true }

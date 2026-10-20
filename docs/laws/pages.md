@@ -63,6 +63,9 @@ the deployment's copy at its snapshot. A device's own write reads back at once, 
 as a Convex optimistic update does: a watch whose run read a field holding a record of this replica
 the deployment has not placed back answers from its local evaluation, as it does for a plain field
 its pending write changed (`Read::Ahead`, read for every field the run read in one `read` call).
+A row counts as changed while a write of this device to it is pending, whatever value that write
+left, a write that restores the deployment's value included: Convex invalidates a read on any write
+to the document it read, not on a changed value.
 
 A page answers from its rows and each collaborative field's head ("App tables and the component"),
 read with the rows' collaborative values in one call a read batch: the lineage id of a row a replica

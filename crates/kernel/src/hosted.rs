@@ -89,17 +89,20 @@ struct Query {
     stand: Stand,
 }
 
-/// The actions waiting for their ids to map or for a session to carry them, the mutations waiting
-/// for a session, and the watches of the deployment's queries.
+/// The actions waiting for a session to carry them or for an id of theirs to map, the mutations
+/// waiting for a session, and the watches of the deployment's queries.
 #[derive(Default)]
 pub(crate) struct Hosted {
     waiting: Vec<Asked>,
+    /// The actions waiting for an id of theirs to map, by the row, as table and local id, whose
+    /// mapping they wait on: only the event that maps or drops that row sends them again.
+    awaiting: BTreeMap<(String, String), Vec<Asked>>,
     mutations: Vec<Asked>,
     queries: BTreeMap<u32, Query>,
     /// The watches the running session does not hold: a session started holds none of them.
     unsent: BTreeSet<u32>,
-    /// Something happened that may let what waits go: an action or a mutation arrived, a commit or
-    /// a settlement moved the id mappings, the session they wait for may have started, or the
+    /// Something happened that may let what waits go: an action or a mutation arrived, a row an
+    /// action waits on was mapped or dropped, the session they wait for may have started, or the
     /// identity the store stands in moved.
     stirred: bool,
 }
@@ -107,7 +110,8 @@ pub(crate) struct Hosted {
 /// What an action's arguments are once their local ids are swapped for the hosted ids they map to.
 enum Mapped {
     Ready(Value),
-    Pending,
+    /// The row, as table and local id, whose pending write may map it.
+    Pending((String, String)),
     Unmapped,
 }
 
@@ -119,6 +123,31 @@ impl Hosted {
 
     pub(crate) fn stir(&mut self) {
         self.stirred = true;
+    }
+
+    /// The row `id` of `table` was mapped, or dropped: the actions waiting on it are sent again.
+    pub(crate) fn mapped(&mut self, table: &str, id: &str) {
+        if let Some(asked) = self.awaiting.remove(&(table.to_owned(), id.to_owned())) {
+            self.waiting.extend(asked);
+            self.stirred = true;
+        }
+    }
+
+    /// An upload completed or was dropped, which writes no row: every action waiting on a file's
+    /// id is sent again.
+    pub(crate) fn uploaded(&mut self) {
+        let files: Vec<(String, String)> = self
+            .awaiting
+            .keys()
+            .filter(|(table, _)| table == "_storage")
+            .cloned()
+            .collect();
+        for file in files {
+            if let Some(asked) = self.awaiting.remove(&file) {
+                self.waiting.extend(asked);
+                self.stirred = true;
+            }
+        }
     }
 
     /// Takes the deployment's mutation: one a worker may replay keeps the number it is sent
@@ -180,6 +209,10 @@ impl Hosted {
 
     pub(crate) fn abandon(&mut self, call: u32) {
         self.waiting.retain(|asked| asked.call != call);
+        self.awaiting.retain(|_, asked| {
+            asked.retain(|asked| asked.call != call);
+            !asked.is_empty()
+        });
     }
 
     /// The deployment's mutations waiting for a session to carry them.
@@ -188,7 +221,7 @@ impl Hosted {
     }
 
     pub(crate) fn quiet(&self) -> bool {
-        self.waiting.is_empty() && self.mutations.is_empty()
+        self.waiting.is_empty() && self.awaiting.is_empty() && self.mutations.is_empty()
     }
 }
 
@@ -212,6 +245,11 @@ impl Core {
     }
 
     fn send_actions(&mut self, open: bool, deployed: Deployed) {
+        if !open {
+            for asked in std::mem::take(&mut self.hosted.awaiting).into_values() {
+                self.hosted.waiting.extend(asked);
+            }
+        }
         for asked in std::mem::take(&mut self.hosted.waiting) {
             if !open {
                 self.outbox.settle(asked.call, crate::calls::ended());
@@ -219,8 +257,8 @@ impl Core {
             }
             let args = match mapped(&self.store, &asked.args) {
                 Ok(Mapped::Ready(args)) => args,
-                Ok(Mapped::Pending) => {
-                    self.hosted.waiting.push(asked);
+                Ok(Mapped::Pending(row)) => {
+                    self.hosted.awaiting.entry(row).or_default().push(asked);
                     continue;
                 }
                 Ok(Mapped::Unmapped) => {
@@ -348,9 +386,9 @@ pub(crate) fn answer(path: &str, end: Result<ActionEnd, RemoteError>, closing: b
     }
 }
 
-/// `args` with every local id swapped for the hosted id it maps to: `Pending` while one has a
-/// write pending that may map it, `Unmapped` once one has none, so it never will. Mappings only
-/// ever appear, so an id that mapped between the reads is read again at once.
+/// `args` with every local id swapped for the hosted id it maps to: `Pending`, with the first such
+/// row, while one has a write pending that may map it, `Unmapped` once one has none, so it never
+/// will. Mappings only ever appear, so an id that mapped between the reads is read again at once.
 fn mapped(store: &EmbeddedStore, args: &Value) -> Result<Mapped, StorageError> {
     let mut result = Err(StorageError::Ended);
     store.job(&mut |store| result = map(store, args))?;
@@ -366,21 +404,23 @@ fn map(store: &EmbeddedStore, args: &Value) -> Result<Mapped, StorageError> {
             return Ok(Mapped::Ready(swapped));
         }
         let mut moved = false;
-        for (table, id) in &blocked {
-            if store.id().pending(table, id)? {
+        let mut pending = None;
+        for (table, id) in blocked {
+            if store.id().pending(&table, &id)? {
+                pending.get_or_insert((table, id));
                 continue;
             }
             if store
                 .id()
-                .read(table, id)?
+                .read(&table, &id)?
                 .is_none_or(|mapping| mapping.convex_id().is_none())
             {
                 return Ok(Mapped::Unmapped);
             }
             moved = true;
         }
-        if !moved {
-            return Ok(Mapped::Pending);
+        if let (false, Some(row)) = (moved, pending) {
+            return Ok(Mapped::Pending(row));
         }
     }
 }

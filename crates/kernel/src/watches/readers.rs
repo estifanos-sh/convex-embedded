@@ -3,7 +3,9 @@
 //! decides a hit on it, the reader's disclosed fields for a row and the scan's predicate for an
 //! equality or a window.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use binding::WatchChange;
 use storage::ColValue;
@@ -27,6 +29,7 @@ struct Index {
 }
 
 type ByTable<T> = BTreeMap<String, T>;
+type ByRow<T> = BTreeMap<Arc<str>, T>;
 type Set = BTreeSet<Reader>;
 type Scans = BTreeMap<Vec<u8>, BTreeMap<(Reader, usize), ReadMatch>>;
 
@@ -37,9 +40,9 @@ pub(crate) struct Readers {
     /// The readers of each table read wholesale by each collaborative field they disclosed of it:
     /// a change to some of a row's collaborative fields moves no key, so only these see it.
     whole_fields: ByTable<ByTable<Set>>,
-    rows: ByTable<ByTable<Set>>,
+    rows: ByTable<ByRow<Set>>,
     /// The readers of each row by each collaborative field they disclosed of its table.
-    fields: ByTable<ByTable<ByTable<Set>>>,
+    fields: ByTable<ByRow<ByTable<Set>>>,
     points: ByTable<ByTable<Scans>>,
     windows: ByTable<ByTable<Index>>,
     /// The id each window was filed under and its lower end, so it leaves exactly that.
@@ -49,14 +52,107 @@ pub(crate) struct Readers {
 impl Readers {
     pub(crate) fn add(&mut self, reader: Reader, reads: &ReadSet) {
         for table in tables(reads) {
-            self.tables
-                .entry(table.to_owned())
-                .or_default()
-                .insert(reader);
+            self.enter_table(reader, table);
         }
+        self.add_whole(reader, reads);
+        for read in &reads.docs {
+            let named = named(reads, &read.table);
+            self.add_rows(reader, &read.table, &read.ids, &named);
+        }
+        self.add_points(reader, reads);
+        self.add_windows(reader, reads);
+    }
+
+    pub(crate) fn delete(&mut self, reader: Reader, reads: &ReadSet) {
+        for table in tables(reads) {
+            leave(&mut self.tables, table, reader);
+        }
+        self.delete_whole(reader, reads);
+        for read in &reads.docs {
+            let named = named(reads, &read.table);
+            self.delete_rows(reader, &read.table, &read.ids, &named);
+        }
+        self.delete_points(reader, reads);
+        self.delete_windows(reader, reads);
+    }
+
+    /// Moves `reader` from what `old` read to what `new` read, touching only what differs: a rerun
+    /// that reads the rows it read before re-files none of them.
+    pub(crate) fn refile(&mut self, reader: Reader, old: &ReadSet, new: &ReadSet) {
+        if old.disclosed != new.disclosed {
+            self.delete(reader, old);
+            self.add(reader, new);
+            return;
+        }
+        let before: BTreeSet<&str> = tables(old).collect();
+        let after: BTreeSet<&str> = tables(new).collect();
+        for table in before.difference(&after) {
+            leave(&mut self.tables, table, reader);
+        }
+        for table in after.difference(&before) {
+            self.enter_table(reader, table);
+        }
+        if old.whole != new.whole {
+            self.delete_whole(reader, old);
+            self.add_whole(reader, new);
+        }
+        let mut olds = old.docs.iter().peekable();
+        let mut news = new.docs.iter().peekable();
+        loop {
+            let order = match (olds.peek(), news.peek()) {
+                (None, None) => break,
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(left), Some(right)) => left.table.cmp(&right.table),
+            };
+            match order {
+                Ordering::Less => {
+                    if let Some(read) = olds.next() {
+                        let named = named(old, &read.table);
+                        self.delete_rows(reader, &read.table, &read.ids, &named);
+                    }
+                }
+                Ordering::Greater => {
+                    if let Some(read) = news.next() {
+                        let named = named(new, &read.table);
+                        self.add_rows(reader, &read.table, &read.ids, &named);
+                    }
+                }
+                Ordering::Equal => {
+                    let (Some(left), Some(right)) = (olds.next(), news.next()) else {
+                        break;
+                    };
+                    if left.ids != right.ids {
+                        let named = named(new, &right.table);
+                        let (gone, came) = differ(&left.ids, &right.ids);
+                        self.delete_rows(reader, &left.table, &gone, &named);
+                        self.add_rows(reader, &right.table, &came, &named);
+                    }
+                }
+            }
+        }
+        if old.points != new.points {
+            self.delete_points(reader, old);
+            self.add_points(reader, new);
+        }
+        if old.windows != new.windows {
+            self.delete_windows(reader, old);
+            self.add_windows(reader, new);
+        }
+    }
+
+    fn enter_table(&mut self, reader: Reader, table: &str) {
+        if let Some(readers) = self.tables.get_mut(table) {
+            readers.insert(reader);
+        } else {
+            self.tables.insert(table.to_owned(), Set::from([reader]));
+        }
+    }
+
+    fn add_whole(&mut self, reader: Reader, reads: &ReadSet) {
         for table in &reads.whole {
             self.whole.entry(table.clone()).or_default().insert(reader);
-            for field in disclosed(reads, table) {
+            for field in named(reads, table) {
                 self.whole_fields
                     .entry(table.clone())
                     .or_default()
@@ -65,23 +161,69 @@ impl Readers {
                     .insert(reader);
             }
         }
-        for read in &reads.docs {
-            let rows = self.rows.entry(read.table.clone()).or_default();
-            for id in &read.ids {
-                rows.entry(id.clone()).or_default().insert(reader);
-            }
-            let named: Vec<&String> = disclosed(reads, &read.table).collect();
-            if named.is_empty() {
+    }
+
+    fn delete_whole(&mut self, reader: Reader, reads: &ReadSet) {
+        for table in &reads.whole {
+            leave(&mut self.whole, table, reader);
+            let Some(by_field) = self.whole_fields.get_mut(table) else {
                 continue;
+            };
+            for field in named(reads, table) {
+                leave(by_field, field, reader);
             }
-            let by_row = self.fields.entry(read.table.clone()).or_default();
-            for id in &read.ids {
-                let by_field = by_row.entry(id.clone()).or_default();
-                for field in &named {
-                    by_field.entry((*field).clone()).or_default().insert(reader);
-                }
+            if by_field.is_empty() {
+                self.whole_fields.remove(table);
             }
         }
+    }
+
+    fn add_rows(&mut self, reader: Reader, table: &str, ids: &[Arc<str>], named: &[&String]) {
+        let rows = self.rows.entry(table.to_owned()).or_default();
+        for id in ids {
+            rows.entry(Arc::clone(id)).or_default().insert(reader);
+        }
+        if named.is_empty() {
+            return;
+        }
+        let by_row = self.fields.entry(table.to_owned()).or_default();
+        for id in ids {
+            let by_field = by_row.entry(Arc::clone(id)).or_default();
+            for field in named {
+                by_field.entry((*field).clone()).or_default().insert(reader);
+            }
+        }
+    }
+
+    fn delete_rows(&mut self, reader: Reader, table: &str, ids: &[Arc<str>], named: &[&String]) {
+        if let Some(rows) = self.rows.get_mut(table) {
+            for id in ids {
+                leave(rows, id, reader);
+            }
+            if rows.is_empty() {
+                self.rows.remove(table);
+            }
+        }
+        let Some(by_row) = self.fields.get_mut(table) else {
+            return;
+        };
+        for id in ids {
+            let Some(by_field) = by_row.get_mut(id) else {
+                continue;
+            };
+            for field in named {
+                leave(by_field, field, reader);
+            }
+            if by_field.is_empty() {
+                by_row.remove(id);
+            }
+        }
+        if by_row.is_empty() {
+            self.fields.remove(table);
+        }
+    }
+
+    fn add_points(&mut self, reader: Reader, reads: &ReadSet) {
         for (at, point) in reads.points.iter().enumerate() {
             let value = ColValue::from(point.value.clone());
             self.points
@@ -93,6 +235,32 @@ impl Readers {
                 .or_default()
                 .insert((reader, at), point.r#match.clone());
         }
+    }
+
+    fn delete_points(&mut self, reader: Reader, reads: &ReadSet) {
+        for (at, point) in reads.points.iter().enumerate() {
+            let value = key(&ColValue::from(point.value.clone()));
+            let Some(fields) = self.points.get_mut(&point.table) else {
+                continue;
+            };
+            if let Some(values) = fields.get_mut(&point.field) {
+                if let Some(entries) = values.get_mut(&value) {
+                    entries.remove(&(reader, at));
+                    if entries.is_empty() {
+                        values.remove(&value);
+                    }
+                }
+                if values.is_empty() {
+                    fields.remove(&point.field);
+                }
+            }
+            if fields.is_empty() {
+                self.points.remove(&point.table);
+            }
+        }
+    }
+
+    fn add_windows(&mut self, reader: Reader, reads: &ReadSet) {
         for (at, window) in reads.windows.iter().enumerate() {
             let lower = window.lower.as_ref().map(end);
             let index = self
@@ -116,69 +284,7 @@ impl Readers {
         }
     }
 
-    pub(crate) fn delete(&mut self, reader: Reader, reads: &ReadSet) {
-        for table in tables(reads) {
-            leave(&mut self.tables, table, reader);
-        }
-        for table in &reads.whole {
-            leave(&mut self.whole, table, reader);
-            let Some(by_field) = self.whole_fields.get_mut(table) else {
-                continue;
-            };
-            for field in disclosed(reads, table) {
-                leave(by_field, field, reader);
-            }
-            if by_field.is_empty() {
-                self.whole_fields.remove(table);
-            }
-        }
-        for read in &reads.docs {
-            if let Some(rows) = self.rows.get_mut(&read.table) {
-                for id in &read.ids {
-                    leave(rows, id, reader);
-                }
-                if rows.is_empty() {
-                    self.rows.remove(&read.table);
-                }
-            }
-            let Some(by_row) = self.fields.get_mut(&read.table) else {
-                continue;
-            };
-            for id in &read.ids {
-                let Some(by_field) = by_row.get_mut(id) else {
-                    continue;
-                };
-                for field in disclosed(reads, &read.table) {
-                    leave(by_field, field, reader);
-                }
-                if by_field.is_empty() {
-                    by_row.remove(id);
-                }
-            }
-            if by_row.is_empty() {
-                self.fields.remove(&read.table);
-            }
-        }
-        for (at, point) in reads.points.iter().enumerate() {
-            let value = key(&ColValue::from(point.value.clone()));
-            let Some(fields) = self.points.get_mut(&point.table) else {
-                continue;
-            };
-            if let Some(values) = fields.get_mut(&point.field) {
-                if let Some(entries) = values.get_mut(&value) {
-                    entries.remove(&(reader, at));
-                    if entries.is_empty() {
-                        values.remove(&value);
-                    }
-                }
-                if values.is_empty() {
-                    fields.remove(&point.field);
-                }
-            }
-            if fields.is_empty() {
-                self.points.remove(&point.table);
-            }
-        }
+    fn delete_windows(&mut self, reader: Reader, reads: &ReadSet) {
         for (at, window) in reads.windows.iter().enumerate() {
             let Some((id, lower)) = self.filed.remove(&(reader, at)) else {
                 continue;
@@ -197,7 +303,6 @@ impl Readers {
             }
         }
     }
-
     /// Whether a changed row of `table` needs its after image to reach the readers: some reader
     /// scanned or paged it, and so is hit only when the row's keys fall inside its read.
     pub(crate) fn stabs(&self, table: &str) -> bool {
@@ -216,7 +321,7 @@ impl Readers {
                 let by_field = self
                     .fields
                     .get(table)
-                    .and_then(|by_row| by_row.get(&row.id));
+                    .and_then(|by_row| by_row.get(row.id.as_str()));
                 let whole_by = self.whole_fields.get(table);
                 for field in fields {
                     extend(into, by_field.and_then(|by_field| by_field.get(field)));
@@ -230,7 +335,9 @@ impl Readers {
             }
             extend(
                 into,
-                self.rows.get(table).and_then(|held| held.get(&row.id)),
+                self.rows
+                    .get(table)
+                    .and_then(|held| held.get(row.id.as_str())),
             );
             if let Some(document) = &row.doc {
                 self.stab(table, document, into);
@@ -316,12 +423,48 @@ fn tables(reads: &ReadSet) -> impl Iterator<Item = &str> {
         .chain(reads.windows.iter().map(|read| read.table.as_str()))
 }
 
-fn disclosed<'a>(reads: &'a ReadSet, table: &'a str) -> impl Iterator<Item = &'a String> {
+/// The collaborative fields `reads` disclosed of `table`, found once per table read.
+fn named<'a>(reads: &'a ReadSet, table: &str) -> Vec<&'a String> {
     reads
         .disclosed
         .iter()
-        .filter(move |read| read.table == table)
+        .filter(|read| read.table == table)
         .flat_map(|read| &read.fields)
+        .collect()
+}
+
+/// The ids only `old` holds and those only `new` holds, both sorted.
+fn differ(old: &[Arc<str>], new: &[Arc<str>]) -> (Vec<Arc<str>>, Vec<Arc<str>>) {
+    let (mut gone, mut came) = (Vec::new(), Vec::new());
+    let (mut left, mut right) = (old.iter().peekable(), new.iter().peekable());
+    loop {
+        match (left.peek(), right.peek()) {
+            (None, None) => break,
+            (Some(id), None) => {
+                gone.push(Arc::clone(id));
+                left.next();
+            }
+            (None, Some(id)) => {
+                came.push(Arc::clone(id));
+                right.next();
+            }
+            (Some(a), Some(b)) => match a.cmp(b) {
+                Ordering::Less => {
+                    gone.push(Arc::clone(a));
+                    left.next();
+                }
+                Ordering::Greater => {
+                    came.push(Arc::clone(b));
+                    right.next();
+                }
+                Ordering::Equal => {
+                    left.next();
+                    right.next();
+                }
+            },
+        }
+    }
+    (gone, came)
 }
 
 fn extend(into: &mut Set, readers: Option<&Set>) {
@@ -330,7 +473,7 @@ fn extend(into: &mut Set, readers: Option<&Set>) {
     }
 }
 
-fn leave(map: &mut ByTable<Set>, key: &str, reader: Reader) {
+fn leave<K: std::borrow::Borrow<str> + Ord>(map: &mut BTreeMap<K, Set>, key: &str, reader: Reader) {
     let Some(readers) = map.get_mut(key) else {
         return;
     };

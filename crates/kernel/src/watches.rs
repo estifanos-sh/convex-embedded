@@ -188,16 +188,15 @@ impl Watches {
         {
             return;
         }
-        let reads = outcome
-            .as_ref()
-            .map_or_else(ReadSet::empty, |(_, reads)| reads.set.clone());
-        let shown = self.evaluated(watch, outcome, lens);
+        let (shown, reads) = match outcome {
+            Some((done, reads)) => (self.evaluated(watch, Some((done, &reads)), lens), reads.set),
+            None => (self.evaluated(watch, None, lens), ReadSet::empty()),
+        };
         let Some(entry) = self.watched.get_mut(&watch) else {
             return;
         };
         if entry.reads != reads {
-            self.readers.delete(watch, &entry.reads);
-            self.readers.add(watch, &reads);
+            self.readers.refile(watch, &entry.reads, &reads);
             entry.reads = reads;
         }
         let publication = self.publication(watch, signed(self.version), shown);

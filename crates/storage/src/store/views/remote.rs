@@ -360,6 +360,17 @@ impl RemoteDoc<'_> {
         })
     }
 
+    /// Whether the device changed the row since the deployment last answered it: a row never
+    /// projected, or one a write of this device still pending stands over, whatever value that
+    /// write left (docs/laws/pages.md).
+    pub fn changed(&self, table: &str, local_document_id: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            Ident::decode(table)?;
+            Ok(txn.remote_doc_read(table, local_document_id)?.is_none()
+                || txn.row_has_pending_edit(table, local_document_id)?)
+        })
+    }
+
     /// The row the server last accepted for a projected row, if it was ever projected.
     pub fn base(
         &self,

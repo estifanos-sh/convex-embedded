@@ -6,10 +6,14 @@
 //! - `engine`, `g9`, `g19`, `g20`, `g21`: the v2 engine's paths and cost laws (`engine.rs`,
 //!   `chains.rs`, `costs.rs`);
 //! - `lsm`: the LSM's memtable range deletions (`lsm.rs`);
-//! - `driver`: the replication driver's sessions, scopes and owners (`driver.rs`).
+//! - `driver`: the replication driver's sessions, scopes and owners (`driver.rs`);
+//! - `device <pack>`: the core's waiting watches and hosted calls (`device.rs`, the `device`
+//!   feature).
 
 mod chains;
 mod costs;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod device;
 #[cfg(not(target_arch = "wasm32"))]
 mod driver;
 mod engine;
@@ -123,9 +127,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("lsm") => lsm::run(),
         #[cfg(not(target_arch = "wasm32"))]
         Some("driver") => driver::run(),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("device") => device::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver"
+                "usage: bench scale store [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | device <pack>"
             );
             ExitCode::FAILURE
         }

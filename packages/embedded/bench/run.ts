@@ -942,12 +942,18 @@ const mergeRace = async (prefix: string): Promise<void> => {
 /**
  * Every scale gate, each a measure of the one bench binary (`crates/bench`) run in turn: the
  * device store's, the engine's in Rust (kinds, parity) and TypeScript (walker), the LSM's, the
- * replication driver's, and the G9, G19, G20 and G21 cost laws. One table; any red gate, or a
- * harness that broke, fails the bench.
+ * replication driver's, the core's over the bench application's pack, and the G9, G19, G20 and
+ * G21 cost laws. One table; any red gate, or a harness that broke, fails the bench.
  */
 const scaleRace = async (prefix: string): Promise<void> => {
   const before = Monitor.others(ours);
-  await workspace.cargo("-p", "bench", "--release");
+  await workspace.cargo("-p", "bench", "--release", "--features", "device");
+  // The bench application's pack, which the packer writes beside its functions.
+  await deviceArtifacts();
+  await workspace.must(workspace.vp, ["build", "--config", "bench/node.config.ts"], {
+    cwd: workspace.package,
+  });
+  const pack = join(workspace.package, "bench/linear/convex/embedded.generated.pack");
   await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
     cwd: workspace.package,
   });
@@ -964,6 +970,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["parity scale", bench, ["merge", "parity", "scale", stores]],
     ["lsm scale", bench, ["scale", "lsm"]],
     ["driver scale", bench, ["scale", "driver"]],
+    ["core scale", bench, ["scale", "device", pack, join(stores, "core")]],
     // After parity scale, whose traces its overrides gate reads.
     ["walker v2 scale", "node", ["--no-warnings", walker, "v2", "scale", stores]],
     ["walker v2 chains (g9)", "node", ["--no-warnings", walker, "v2", "chains"]],

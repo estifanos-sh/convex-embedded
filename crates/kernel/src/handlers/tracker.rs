@@ -3,6 +3,7 @@
 //! page reruns when a written row's after image falls inside its bounds or window.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use binding::Scalar;
 use storage::{Bound, ColValue};
@@ -47,10 +48,11 @@ pub(crate) struct ReadMatch {
     pub(crate) bounds: Vec<binding::Bound>,
 }
 
+/// The rows read by id, in order: the watches' readers index holds the same ids.
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadDocs {
     pub(crate) table: String,
-    pub(crate) ids: Vec<String>,
+    pub(crate) ids: Vec<Arc<str>>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -171,74 +173,76 @@ impl Tracker {
         }
     }
 
-    /// What the core matches commits against: a read it cannot name by index keys (an endpoint no
-    /// column holds) reads its table whole.
-    pub(crate) fn wire(&self) -> ReadSet {
-        let mut whole = self.whole.clone();
-        let mut points = Vec::new();
-        let mut windows = Vec::new();
-        for (table, field, value, matching) in &self.points {
+    /// What the core matches commits against, its pages and the ids it missed, moved out of the
+    /// evaluation: a read it cannot name by index keys (an endpoint no column holds) reads its
+    /// table whole.
+    pub(crate) fn wire(self) -> (ReadSet, Vec<Paged>, Vec<String>) {
+        let mut whole = self.whole;
+        let mut points = Vec::with_capacity(self.points.len());
+        let mut windows = Vec::with_capacity(self.windows.len());
+        for (table, field, value, matching) in self.points {
             if matches!(value, ColValue::PendingCommitTs) {
-                whole.insert(table.clone());
+                whole.insert(table);
             } else {
                 points.push(ReadPoint {
-                    table: table.clone(),
-                    field: field.clone(),
-                    value: Scalar::from(value.clone()),
+                    table,
+                    field,
+                    value: Scalar::from(value),
                     r#match: wire_match(matching),
                 });
             }
         }
-        for (table, index, fields, interval, matching) in &self.windows {
+        for (table, index, fields, interval, matching) in self.windows {
             windows.push(ReadWindow {
-                table: table.clone(),
-                index: index.clone(),
-                fields: fields.clone(),
-                lower: interval.lower.as_ref().map(wire_end),
-                upper: interval.upper.as_ref().map(wire_end),
+                table,
+                index,
+                fields,
+                lower: interval.lower.map(wire_end),
+                upper: interval.upper.map(wire_end),
                 r#match: wire_match(matching),
             });
         }
-        ReadSet {
+        let set = ReadSet {
             whole: whole.into_iter().collect(),
             docs: self
                 .docs
-                .iter()
+                .into_iter()
                 .map(|(table, ids)| ReadDocs {
-                    table: table.clone(),
-                    ids: ids.iter().cloned().collect(),
+                    table,
+                    ids: ids.into_iter().map(Arc::from).collect(),
                 })
                 .collect(),
             disclosed: self
                 .disclosed
-                .iter()
+                .into_iter()
                 .map(|(table, fields)| ReadFields {
-                    table: table.clone(),
-                    fields: fields.iter().cloned().collect(),
+                    table,
+                    fields: fields.into_iter().collect(),
                 })
                 .collect(),
             points,
             windows,
-        }
+        };
+        (set, self.pages, self.misses.into_iter().collect())
     }
 }
 
-fn wire_end(end: &End) -> ReadEnd {
+fn wire_end(end: End) -> ReadEnd {
     ReadEnd {
-        key: end.key.iter().cloned().map(Scalar::from).collect(),
+        key: end.key.into_iter().map(Scalar::from).collect(),
         after: end.side == 1,
     }
 }
 
-fn wire_match(matching: &Match) -> ReadMatch {
+fn wire_match(matching: Match) -> ReadMatch {
     ReadMatch {
-        fields: matching.fields.clone(),
+        fields: matching.fields,
         bounds: matching
             .bounds
-            .iter()
+            .into_iter()
             .map(|bound| match bound {
                 Bound::Eq { value } => binding::Bound::Eq {
-                    value: Scalar::from(value.clone()),
+                    value: Scalar::from(value),
                 },
                 Bound::Range {
                     lower,
@@ -246,10 +250,10 @@ fn wire_match(matching: &Match) -> ReadMatch {
                     upper,
                     upper_inclusive,
                 } => binding::Bound::Range {
-                    lower: lower.clone().map(Scalar::from),
-                    lower_inclusive: *lower_inclusive,
-                    upper: upper.clone().map(Scalar::from),
-                    upper_inclusive: *upper_inclusive,
+                    lower: lower.map(Scalar::from),
+                    lower_inclusive,
+                    upper: upper.map(Scalar::from),
+                    upper_inclusive,
                 },
             })
             .collect(),

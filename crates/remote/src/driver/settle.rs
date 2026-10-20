@@ -123,8 +123,24 @@ impl Settlement<'_> {
             retained_revisions,
             hosted_ms: self.hosted_ms,
             rows: self.answer.authoritative.len(),
+            mapped: self.mapped(code.is_none()),
         });
         Ok(tick)
+    }
+
+    /// Each row an `applied` answer maps, by table and the local id its insert was allocated.
+    fn mapped(&self, applied: bool) -> Vec<(String, String)> {
+        if !applied {
+            return Vec::new();
+        }
+        self.answer
+            .inserts
+            .iter()
+            .filter_map(|settled| {
+                let local = self.envelope.id_allocations.get(settled.ordinal)?;
+                Some((settled.table.clone(), local.clone()))
+            })
+            .collect()
     }
 }
 

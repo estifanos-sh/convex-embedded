@@ -5,17 +5,19 @@
 //! never the scope held.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use remote::{RemoteScope, RemoteSubscription};
 use value::{Domain, Hex, Value};
 
 pub(super) type Watch = u32;
 
-/// One subscription a watch formed, under its canonical form and its pull key.
+/// One subscription a watch formed, under its canonical form and its pull key: the scope holds
+/// and sends the one copy.
 pub(super) struct Held {
     canonical: String,
     pull: String,
-    pub(super) subscription: RemoteSubscription,
+    subscription: Arc<RemoteSubscription>,
 }
 
 impl Held {
@@ -41,7 +43,7 @@ impl Held {
         Self {
             canonical: digest(&canonical),
             pull: digest(&pull),
-            subscription,
+            subscription: Arc::new(subscription),
         }
     }
 
@@ -63,11 +65,11 @@ fn digest(value: &Value) -> String {
 #[derive(Default)]
 pub(super) struct Scope {
     /// Each subscription held, by its canonical form, with the watches holding it.
-    held: BTreeMap<String, (BTreeSet<Watch>, RemoteSubscription)>,
+    held: BTreeMap<String, (BTreeSet<Watch>, Arc<RemoteSubscription>)>,
     /// The canonical forms held under each pull key.
     pulls: BTreeMap<String, BTreeSet<String>>,
     /// The subscription the client holds under each pull key, with its canonical form.
-    sent: BTreeMap<String, (String, RemoteSubscription)>,
+    sent: BTreeMap<String, (String, Arc<RemoteSubscription>)>,
     /// The pull keys whose holding moved since the client was last told.
     dirty: BTreeSet<String>,
     /// The watches answering into each retained result.
@@ -87,7 +89,7 @@ impl Scope {
                 .or_default()
                 .insert(held.canonical.clone());
             self.dirty.insert(held.pull.clone());
-            (BTreeSet::new(), held.subscription.clone())
+            (BTreeSet::new(), Arc::clone(&held.subscription))
         });
         entry.0.insert(watch);
         self.results
@@ -147,13 +149,15 @@ impl Scope {
                     {
                         continue;
                     }
-                    scope.hold.push(subscription.clone());
+                    scope.hold.push(RemoteSubscription::clone(subscription));
                     self.sent
-                        .insert(pull, (canonical.clone(), subscription.clone()));
+                        .insert(pull, (canonical.clone(), Arc::clone(subscription)));
                 }
                 None => {
                     if let Some((_, sent)) = self.sent.remove(&pull) {
-                        scope.release.push(sent);
+                        scope
+                            .release
+                            .push(Arc::try_unwrap(sent).unwrap_or_else(|sent| (*sent).clone()));
                     }
                 }
             }

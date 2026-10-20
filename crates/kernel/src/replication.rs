@@ -246,11 +246,25 @@ impl Core {
         replication.connections = replication.connections.saturating_add(connections);
         if let Some(tick) = tick {
             self.hosted.stir();
+            for event in &tick.events {
+                match event {
+                    TickEvent::Row(row) => self.hosted.mapped(&row.table, &row.id),
+                    TickEvent::Settlement(settlement) => {
+                        for (table, id) in &settlement.mapped {
+                            self.hosted.mapped(table, id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
             if tick.reconnected {
                 replication.owed = true;
             }
             if let Some(pending) = &tick.pending {
                 let uploads = pending.uploads;
+                if replication.uploads.is_some_and(|before| uploads < before) {
+                    self.hosted.uploaded();
+                }
                 if uploads > 0 && replication.uploads.is_none_or(|before| uploads < before) {
                     replication.owe();
                 }

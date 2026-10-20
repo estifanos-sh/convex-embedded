@@ -342,14 +342,17 @@ fn exceeded(message: &str) -> Fault {
     fault
 }
 
-fn reads_of(state: &State) -> Reads {
+fn reads_of(state: &mut State) -> Reads {
+    let tracker = std::mem::take(&mut state.tracker);
+    let (waiting, foreign) = (tracker.waiting, tracker.foreign);
+    let (set, pages, misses) = tracker.wire();
     Reads {
-        set: state.tracker.wire(),
-        pages: state.tracker.pages.clone(),
-        anchors: state.anchored.clone(),
-        waiting: state.tracker.waiting,
-        foreign: state.tracker.foreign,
-        misses: state.tracker.misses.iter().cloned().collect(),
+        set,
+        pages,
+        anchors: std::mem::take(&mut state.anchored),
+        waiting,
+        foreign,
+        misses,
     }
 }
 
@@ -766,7 +769,7 @@ impl Handlers {
     }
 
     fn finish_query(&mut self, mut state: State, name: &str) -> Ran {
-        let reads = reads_of(&state);
+        let reads = reads_of(&mut state);
         let done = match state.finished.take() {
             Some(Finished::Returned(bytes)) => {
                 self.returned(name, bytes, false, state.meter.limited())

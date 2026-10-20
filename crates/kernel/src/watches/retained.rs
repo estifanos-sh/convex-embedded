@@ -118,19 +118,13 @@ impl<'a> Retained<'a> {
             .map(|row| row.path.as_str())
             .collect();
         let covered = !uncovered(&self.entry.skeleton, &mut String::new(), &paths);
-        let mut optimistic = Optimistic::new(self.store);
+        let store = self.store;
         let agrees = if covered {
             unmapped == 0
-                && every(
-                    members.iter().filter(|id| !outputs.contains(*id)),
-                    &mut optimistic,
-                )?
-                && every(
-                    outputs.iter().filter(|id| !members.contains(*id)),
-                    &mut optimistic,
-                )?
+                && every(members.iter().filter(|id| !outputs.contains(*id)), store)?
+                && every(outputs.iter().filter(|id| !members.contains(*id)), store)?
         } else {
-            !deleted.is_empty() || any(outputs.iter(), &mut optimistic)?
+            !deleted.is_empty() || any(outputs.iter(), store)?
         };
         let foreign = foreign || misses.iter().any(|id| !deleted.contains(id));
         Ok(Standing {
@@ -320,10 +314,10 @@ fn is_replicated(store: &EmbeddedStore, held: &mut BTreeMap<String, bool>, table
 
 fn every<'i>(
     ids: impl Iterator<Item = &'i String>,
-    optimistic: &mut Optimistic<'_>,
+    store: &EmbeddedStore,
 ) -> Result<bool, StorageError> {
     for id in ids {
-        if !optimistic.edited(id)? {
+        if !edited(store, id)? {
             return Ok(false);
         }
     }
@@ -332,114 +326,30 @@ fn every<'i>(
 
 fn any<'i>(
     ids: impl Iterator<Item = &'i String>,
-    optimistic: &mut Optimistic<'_>,
+    store: &EmbeddedStore,
 ) -> Result<bool, StorageError> {
     for id in ids {
-        if optimistic.edited(id)? {
+        if edited(store, id)? {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// A row the store never received from the deployment, or changed since, is a local edit worth
-/// showing over a retained result.
-struct Optimistic<'a> {
-    store: &'a EmbeddedStore,
-    merged: BTreeMap<String, Paths>,
-}
-
-impl<'a> Optimistic<'a> {
-    fn new(store: &'a EmbeddedStore) -> Self {
-        Self {
-            store,
-            merged: BTreeMap::new(),
-        }
+/// Whether the row `id` is a local edit worth showing over a retained result: one the store never
+/// received from the deployment, or one a write of this device still pending changed, whatever
+/// value it left, as Convex invalidates a read on any write to the document it read
+/// (docs/laws/pages.md). Each is a probe of the row's keys, never of its value.
+fn edited(store: &EmbeddedStore, id: &str) -> Result<bool, StorageError> {
+    // A list item's or tree node's `_id` names no table, and so no row.
+    let Some(table) = owner(id) else {
+        return Ok(false);
+    };
+    match store.id().read(table, id)? {
+        None => Ok(true),
+        Some(mapping) if mapping.mapping == IdMappingContent::Local => Ok(true),
+        Some(_) => store.remote().doc().changed(table, id),
     }
-
-    fn edited(&mut self, id: &str) -> Result<bool, StorageError> {
-        // A list item's or tree node's `_id` names no table, and so no row.
-        let Some(table) = owner(id) else {
-            return Ok(false);
-        };
-        let store = self.store;
-        match store.id().read(table, id)? {
-            None => return Ok(true),
-            Some(mapping) if mapping.mapping == IdMappingContent::Local => return Ok(true),
-            Some(_) => {}
-        }
-        let Some(base) = store.remote().doc().base(table, id)? else {
-            return Ok(true);
-        };
-        // The comparison omits every collaborative field, so none is built.
-        let page = store
-            .doc()
-            .read(table, &[id.to_owned()], Some(&[]), false)?;
-        let names = store.doc().names(page.shape)?;
-        let Some(current) = rows::documents(&names, &page)
-            .map_err(|refusal| StorageError::Invariant(format!("a page of {table}: {refusal}")))?
-            .into_iter()
-            .next()
-        else {
-            return Ok(true);
-        };
-        let Value::Object(base) = base else {
-            return Ok(true);
-        };
-        if !self.merged.contains_key(table) {
-            let paths = Paths::compile(store.table(table).ok().as_deref());
-            self.merged.insert(table.to_owned(), paths);
-        }
-        let omitted = self.merged.get(table);
-        Ok(!plain_equal(&current, &base, omitted, true))
-    }
-}
-
-/// A table's collaborative fields as a tree of their dotted paths.
-#[derive(Default)]
-struct Paths {
-    field: bool,
-    children: BTreeMap<String, Paths>,
-}
-
-impl Paths {
-    fn compile(def: Option<&storage::TableDef>) -> Self {
-        let mut root = Self::default();
-        for merged in def.map_or(&[][..], |def| &def.merge_fields) {
-            let mut at = &mut root;
-            for segment in merged.field.split('.') {
-                at = at.children.entry(segment.to_owned()).or_default();
-            }
-            at.field = true;
-        }
-        root
-    }
-}
-
-/// Whether two rows hold the same values, leaving out the `omitted` paths and, at the top, the
-/// system fields.
-fn plain_equal(left: &Object, right: &Object, omitted: Option<&Paths>, top: bool) -> bool {
-    let keys: BTreeSet<&str> = left.keys().chain(right.keys()).collect();
-    for key in keys {
-        if top && (key == "_id" || key == "_creationTime") {
-            continue;
-        }
-        let below = omitted.and_then(|paths| paths.children.get(key));
-        if below.is_some_and(|below| below.field) {
-            continue;
-        }
-        let (a, b) = (left.get(key), right.get(key));
-        if let (Some(below), Some(Value::Object(a)), Some(Value::Object(b))) = (below, a, b) {
-            if !plain_equal(a, b, Some(below), false) {
-                return false;
-            }
-            continue;
-        }
-        if a != b {
-            return false;
-        }
-    }
-    true
 }
 
 /// Whether `value` holds an object with an `_id` at a pointer none of the result's rows sits at.

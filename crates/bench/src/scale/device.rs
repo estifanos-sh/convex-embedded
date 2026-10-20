@@ -1,0 +1,290 @@
+//! `device <pack> [dir]`: the core's watch and hosted-call gates (sans-IO §2.4), each run at `n`
+//! and `10n` over the bench application's pack, the core driven as a host drives it with a
+//! deployment configured that never answers, so every row written stays unmapped. Each gate prints
+//! one `gate` line, which `bench/run.ts --race scale` reads.
+//!
+//! - `pending watches`: `n` hosted watches of a query whose id argument names a row inserted
+//!   offline, so none can form its subscription: a turn that moves nothing costs the allocations
+//!   it did with one waiting (Principle 3: a wait ends on its event, the settlement that maps it).
+//! - `pending actions`: `n` actions of the deployment's waiting for an id of theirs to map: a
+//!   commit of a row none of them names costs the allocations it did with one waiting.
+
+use std::path::Path;
+use std::process::ExitCode;
+
+use binding::{
+    CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, PushCall, RemoteOptions, Reply, Stand,
+};
+use kernel::{Core, Time};
+use value::{Object, Value};
+
+use crate::HEAP;
+
+const WALL_MS: f64 = 1_792_238_400_000.0;
+
+struct Driven {
+    core: Core,
+    step: u32,
+    call: u32,
+    answers: Vec<(u32, CoreAnswer)>,
+}
+
+impl Driven {
+    fn open(pack: &str, path: &Path) -> Result<Self, String> {
+        std::fs::remove_dir_all(path).ok();
+        std::fs::create_dir_all(path).map_err(|error| error.to_string())?;
+        let placed = kernel::place(
+            &pack::Directory::new(pack),
+            &path.join("pack").to_string_lossy(),
+        )
+        .map_err(|failure| failure.message)?;
+        let db = path.join("device.db").to_string_lossy().into_owned();
+        // The store laid out for the pack's schema before the core opens it, as a host does.
+        {
+            let mut reader = value::Reader::new(&placed.store);
+            let schema: storage::StoreSchema = binding::Schema::decode(&mut reader)
+                .map_err(|refusal| binding::Failure::from(refusal).message)
+                .and_then(|schema| {
+                    schema
+                        .try_into()
+                        .map_err(|failure: binding::Failure| failure.message)
+                })?;
+            let store = storage::EmbeddedStore::open(&db, "", "", [9; 32], now(1))
+                .map_err(|error| error.to_string())?;
+            store
+                .migration()
+                .prepare(&schema)
+                .map_err(|error| error.to_string())?;
+        }
+        let core = Core::open(&db, "", "", [7; 32], now(1)).map_err(|error| error.to_string())?;
+        let mut driven = Self {
+            core,
+            step: 1,
+            call: 0,
+            answers: Vec::new(),
+        };
+        let call = driven.next_call();
+        driven.drive(vec![CoreInput::Install {
+            call,
+            root: placed.root,
+            files: Vec::new(),
+        }])?;
+        if let Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) =
+            driven.settled(call)
+        {
+            return Err(format!("install: {}", failure.message));
+        }
+        let call = driven.next_call();
+        driven.drive(vec![
+            CoreInput::Jobs { local: true },
+            CoreInput::Start {
+                call,
+                options: RemoteOptions {
+                    url: "http://127.0.0.1:9".to_owned(),
+                    convex_client_header: None,
+                    schema_hash: String::new(),
+                    module_graph_hash: String::new(),
+                    contract_id: String::new(),
+                    provider: None,
+                },
+            },
+        ])?;
+        Ok(driven)
+    }
+
+    const fn next_call(&mut self) -> u32 {
+        self.call += 1;
+        self.call
+    }
+
+    /// Hands the core `inputs`, then runs it until it idles.
+    fn drive(&mut self, mut inputs: Vec<CoreInput>) -> Result<(), String> {
+        for _ in 0..10_000 {
+            self.step += 1;
+            let reply = self.core.run(now(self.step), std::mem::take(&mut inputs));
+            if !self.read(&reply)? {
+                return Ok(());
+            }
+        }
+        Err("the core never idled".to_owned())
+    }
+
+    /// Whether the core is busy after `reply`, keeping the answers it settled.
+    fn read(&mut self, reply: &[u8]) -> Result<bool, String> {
+        let answers = &mut self.answers;
+        Reply::decode(reply, &mut |input| {
+            let busy = input.bool()?;
+            if input.bool()? {
+                input.f64()?;
+            }
+            while !input.rest().is_empty() {
+                if let CoreEffect::Settle { call, answer } = CoreEffect::decode(input)? {
+                    answers.push((call, answer));
+                }
+            }
+            Ok(busy)
+        })
+        .map_err(|failure| failure.message)
+    }
+
+    /// What the core answered `call`, once it settled.
+    fn settled(&mut self, call: u32) -> Option<CoreAnswer> {
+        let at = self
+            .answers
+            .iter()
+            .position(|(settled, _)| *settled == call)?;
+        Some(self.answers.swap_remove(at).1)
+    }
+
+    /// Calls `name` with `args` as a `kind`, and answers what it returned, once it settled.
+    fn call(&mut self, kind: CallKind, name: &str, args: &Value) -> Result<Option<Value>, String> {
+        let call = self.next_call();
+        self.drive(vec![CoreInput::Call {
+            call,
+            request: request(kind, name, args, call),
+        }])?;
+        let Some(answer) = self.settled(call) else {
+            return Ok(None);
+        };
+        match answer {
+            CoreAnswer::Returned { value } => Value::decode(&value)
+                .map(Some)
+                .map_err(|_| format!("{name} returned bytes that are not a value")),
+            CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => {
+                Err(format!("{name} failed: {}", failure.message))
+            }
+            _ => Err(format!("{name} did not return")),
+        }
+    }
+
+    /// A note inserted offline: its local id, which no settlement maps.
+    fn note(&mut self) -> Result<Value, String> {
+        self.call(
+            CallKind::Mutation,
+            "notes:create",
+            &Value::Object(Object::new()),
+        )?
+        .ok_or_else(|| "notes:create did not settle".to_owned())
+    }
+
+    /// The allocations one turn with `inputs` takes, the core run until it idles.
+    fn turn(&mut self, inputs: Vec<CoreInput>) -> Result<u64, String> {
+        let (usage, driven) = HEAP.measure(|| self.drive(inputs));
+        driven?;
+        Ok(usage.blocks)
+    }
+}
+
+fn now(step: u32) -> Time {
+    Time::decode(f64::from(step), WALL_MS + f64::from(step)).unwrap_or(Time::ZERO)
+}
+
+/// A call of `name`: a mutation is a replicated one's, which the store queues as a push.
+fn request(kind: CallKind, name: &str, args: &Value, call: u32) -> CallRequest {
+    CallRequest {
+        kind,
+        name: name.to_owned(),
+        args: args.encode(),
+        stand: Stand::Any,
+        internal: false,
+        replay: None,
+        push: (kind == CallKind::Mutation).then(|| PushCall {
+            mutation_id: format!("bench:{call}"),
+            function: name.to_owned(),
+            seed: format!("rng{call}"),
+        }),
+        job: None,
+    }
+}
+
+fn id(note: Value) -> Value {
+    let mut args = Object::new();
+    args.insert("id", note);
+    Value::Object(args)
+}
+
+/// The allocations of a turn that moves nothing while `n` hosted watches wait for their rows.
+fn watches(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("watches-{n}")))?;
+    let mut inputs = Vec::new();
+    for watch in 1..=n {
+        let note = driven.note()?;
+        inputs.push(CoreInput::Watch {
+            watch,
+            provider: 0,
+            request: request(CallKind::Query, "history:get", &id(note), watch),
+            hosted: true,
+        });
+    }
+    driven.drive(inputs)?;
+    driven.turn(Vec::new())?;
+    driven.turn(Vec::new())
+}
+
+/// The allocations of a commit of a row no waiting action names while `n` actions of the
+/// deployment's wait for their ids to map.
+fn actions(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("actions-{n}")))?;
+    let mut inputs = Vec::new();
+    for _ in 0..n {
+        let note = driven.note()?;
+        let call = driven.next_call();
+        inputs.push(CoreInput::Call {
+            call,
+            request: request(CallKind::Action, "hosted:wait", &id(note), call),
+        });
+    }
+    driven.drive(inputs)?;
+    let call = driven.next_call();
+    driven.turn(vec![CoreInput::Call {
+        call,
+        request: request(
+            CallKind::Mutation,
+            "notes:create",
+            &Value::Object(Object::new()),
+            call,
+        ),
+    }])
+}
+
+pub(crate) fn run(args: &[String]) -> ExitCode {
+    let Some(pack) = args.first() else {
+        eprintln!("usage: bench scale device <pack> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = args.get(1).map_or_else(
+        || std::env::temp_dir().join("device-scale"),
+        std::path::PathBuf::from,
+    );
+    let n = 20;
+    let measured = (|| -> Result<bool, String> {
+        let (small, large) = (watches(pack, &dir, n)?, watches(pack, &dir, 10 * n)?);
+        let mut pass = super::flat(
+            "D1",
+            "pending watches",
+            "allocations per idle turn",
+            u64::from(n),
+            small,
+            large,
+        );
+        let (small, large) = (actions(pack, &dir, n)?, actions(pack, &dir, 10 * n)?);
+        pass &= super::flat(
+            "D1",
+            "pending actions",
+            "allocations per unrelated commit",
+            u64::from(n),
+            small,
+            large,
+        );
+        Ok(pass)
+    })();
+    std::fs::remove_dir_all(&dir).ok();
+    match measured {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("device: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
