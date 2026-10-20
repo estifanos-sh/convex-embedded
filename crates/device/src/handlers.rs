@@ -222,14 +222,14 @@ pub struct Placed {
 }
 
 /// Places the application's pack `origin` holds in the directory `dir` (`pack::Install`), each
-/// section verified for this engine as it is copied, once.
+/// section verified once, before it takes its digest's name.
 ///
 /// # Errors
 /// The pack's own refusal: `EMBEDDED_INVARIANT` for a pack that is incomplete, of another engine
 /// or not what its manifest names, `EMBEDDED_STORAGE` for a directory that refused a write.
 #[cfg(unix)]
 pub fn place(origin: &dyn pack::Origin, dir: &str) -> Result<Placed, Failure> {
-    let install = pack::Install::new(dir);
+    let install = pack::Install::open(dir).map_err(|error| refused(&error))?;
     let manifest = install
         .place(origin, &script::ENGINE)
         .map_err(|error| refused(&error))?;
@@ -254,7 +254,7 @@ const STORE_SCHEMA: &str = "app/schema";
 #[cfg(unix)]
 #[cold]
 #[inline(never)]
-fn refused(error: &pack::Error) -> Failure {
+pub(crate) fn refused(error: &pack::Error) -> Failure {
     Failure::coded(error.code(), error.to_string())
 }
 

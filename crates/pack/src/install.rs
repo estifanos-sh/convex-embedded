@@ -1,22 +1,20 @@
 //! Placing a pack: copying the files a build put where nothing maps them (an Android package's
-//! assets, compressed or not, an application bundle, the bytes a JavaScript bundle carries) into a
-//! directory of the device's own, where [`Folder`](crate::Folder) maps them. A section is hashed
-//! as it is copied and refused unless it is the one the manifest names, so it is verified once,
-//! here, and trusted by its digest-named file from then on (`docs/laws/engine.md`, "Pack"). The
-//! manifest is written last, so a directory holding it holds every section it names.
+//! assets, compressed or not, an application bundle, a development server's URLs) into a directory
+//! of the device's own, where [`Folder`] maps them. Each file streams into a sibling `.part`, is
+//! verified once against the digest its name spells ([`crate::verify`]) and only then renamed to
+//! that name, so a file under a trusted name is always whole and its own (`docs/laws/engine.md`,
+//! "Pack"). The manifest is written last, so a directory holding it holds every section it names.
 
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write as _};
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest as _, Sha256};
+use crate::{Digest, Error, Folder, Manifest};
 
-use crate::{Digest, Error, Manifest, Section};
-
-/// The manifest's file name, in a build's output and in a placed directory.
+/// The manifest's file name in a build's output and in a directory placed from one.
 const MANIFEST: &str = "manifest";
 
-/// The suffix of a file being written, renamed away once whole.
+/// The suffix of a file being written, renamed away once whole and verified.
 const PART: &str = ".part";
 
 /// What a copy reads and writes at a time, so placing a section holds this much of it.
@@ -46,35 +44,30 @@ impl Origin for Directory {
     }
 }
 
-/// A section's bytes checked as they pass: a placer feeds it every byte it copies and asks, at the
-/// end, whether they were the section's.
-pub struct Verify {
-    hash: Sha256,
-    size: u64,
+/// A file being placed: its bytes are appended as they arrive, and it is removed unless
+/// [`Install::seal`] takes it.
+pub struct Part {
+    file: String,
+    path: PathBuf,
+    out: Option<File>,
 }
 
-impl Default for Verify {
-    fn default() -> Self {
-        Self {
-            hash: Sha256::new(),
-            size: 0,
-        }
-    }
-}
-
-impl Verify {
-    pub fn update(&mut self, bytes: &[u8]) {
-        self.hash.update(bytes);
-        self.size += bytes.len() as u64;
-    }
-
+impl Part {
     /// # Errors
-    /// [`Error::Malformed`] unless the bytes were `section`'s, by length and digest.
-    pub fn finish(self, section: &Section) -> Result<(), Error> {
-        if self.size == section.size && Digest(self.hash.finalize().into()) == section.digest {
-            Ok(())
-        } else {
-            Err(Error::Malformed(format!("section {}", section.name())))
+    /// [`Error::Unwritten`] when the directory refuses the write.
+    pub fn write(&mut self, piece: &[u8]) -> Result<(), Error> {
+        let Some(out) = self.out.as_mut() else {
+            return Err(unwritten(&self.path, &ErrorKind::NotFound.into()));
+        };
+        out.write_all(piece)
+            .map_err(|error| unwritten(&self.path, &error))
+    }
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        if self.out.take().is_some() {
+            std::fs::remove_file(&self.path).ok();
         }
     }
 }
@@ -85,21 +78,73 @@ pub struct Install {
 }
 
 impl Install {
-    #[must_use]
-    pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+    /// # Errors
+    /// [`Error::Unwritten`] when the directory cannot be made.
+    pub fn open(dir: impl Into<PathBuf>) -> Result<Self, Error> {
+        let dir = dir.into();
+        std::fs::create_dir_all(&dir).map_err(|error| unwritten(&dir, &error))?;
+        Ok(Self { dir })
     }
 
-    /// The placed manifest's path: the root a core installs.
+    /// The manifest's path when it was placed from a build's output: the root a core installs.
     #[must_use]
     pub fn root(&self) -> PathBuf {
         self.dir.join(MANIFEST)
     }
 
+    /// Whether `file` is placed already: a name that spells a digest was verified when it was
+    /// placed, so it is trusted as it stands.
+    #[must_use]
+    pub fn holds(&self, file: &str) -> bool {
+        self.dir.join(file).is_file()
+    }
+
+    /// Begins placing `file`.
+    ///
+    /// # Errors
+    /// [`Error::Unwritten`] when the directory refuses the file.
+    pub fn part(&self, file: &str) -> Result<Part, Error> {
+        let mut path = self.dir.join(file).into_os_string();
+        path.push(PART);
+        let path = PathBuf::from(path);
+        let out = File::create(&path).map_err(|error| unwritten(&path, &error))?;
+        Ok(Part {
+            file: file.to_owned(),
+            path,
+            out: Some(out),
+        })
+    }
+
+    /// Puts `part` on disk, verifies it against the digest its name spells and renames it to that
+    /// name.
+    ///
+    /// # Errors
+    /// [`Error::Malformed`] for bytes that are not the file's, [`Error::Unwritten`] when the
+    /// directory refuses the write; the part is removed either way.
+    pub fn seal(&self, mut part: Part) -> Result<(), Error> {
+        self.settle(&mut part, true)
+    }
+
+    fn settle(&self, part: &mut Part, verified: bool) -> Result<(), Error> {
+        let Some(out) = part.out.as_ref() else {
+            return Err(unwritten(&part.path, &ErrorKind::NotFound.into()));
+        };
+        out.sync_all()
+            .map_err(|error| unwritten(&part.path, &error))?;
+        if verified {
+            let mut name = part.file.clone();
+            name.push_str(PART);
+            crate::verify(&Folder::new(&self.dir), &name)?;
+        }
+        let path = self.dir.join(&part.file);
+        std::fs::rename(&part.path, &path).map_err(|error| unwritten(&path, &error))?;
+        part.out = None;
+        Ok(())
+    }
+
     /// Places the pack `origin` holds, built for `engine`, and answers its manifest. A section
-    /// whose file is placed already is kept, since its name is its digest and it was verified when
-    /// it was placed; a directory whose manifest is `origin`'s already is left as it is. Files the
-    /// manifest does not name are deleted after it is written.
+    /// whose file is placed already is kept; a directory whose manifest is `origin`'s already is
+    /// left as it is. Files the manifest does not name are deleted after it is written.
     ///
     /// # Errors
     /// [`Error::Engine`] for a pack of another engine, [`Error::Missing`] for a file `origin`
@@ -112,87 +157,55 @@ impl Install {
             .read_to_end(&mut bytes)
             .map_err(|_| Error::Missing(MANIFEST.to_owned()))?;
         let manifest = Manifest::decode(&bytes, engine)?;
-        std::fs::create_dir_all(&self.dir).map_err(|error| unwritten(&self.dir, &error))?;
         if std::fs::read(self.root()).ok().as_deref() != Some(bytes.as_slice()) {
             for section in manifest.sections() {
                 let file = section.file();
-                if !self.dir.join(&file).exists() {
-                    self.write(&file, &mut *origin.open(&file)?, Some(section))?;
+                if !self.holds(&file) {
+                    let mut part = self.part(&file)?;
+                    copy(&mut *origin.open(&file)?, &mut part)?;
+                    self.seal(part)?;
                 }
             }
-            self.write(MANIFEST, &mut bytes.as_slice(), None)?;
+            let mut part = self.part(MANIFEST)?;
+            part.write(&bytes)?;
+            self.settle(&mut part, false)?;
         }
-        self.prune(&manifest);
+        self.prune(&|file| {
+            file == MANIFEST
+                || manifest
+                    .sections()
+                    .iter()
+                    .any(|section| section.file() == file)
+        });
         Ok(manifest)
     }
 
-    /// Copies `from` into the file `file` through a sibling renamed over it once it is whole, on
-    /// disk, and, for a section, its own.
-    fn write(
-        &self,
-        file: &str,
-        from: &mut dyn Read,
-        section: Option<&Section>,
-    ) -> Result<(), Error> {
-        let path = self.dir.join(file);
-        let mut part = path.clone().into_os_string();
-        part.push(PART);
-        let part = PathBuf::from(part);
-        let copied = Self::copy(from, &part, file, section)
-            .and_then(|()| std::fs::rename(&part, &path).map_err(|error| unwritten(&path, &error)));
-        if copied.is_err() {
-            std::fs::remove_file(&part).ok();
-        }
-        copied
-    }
-
-    fn copy(
-        from: &mut dyn Read,
-        part: &Path,
-        file: &str,
-        section: Option<&Section>,
-    ) -> Result<(), Error> {
-        let mut out = File::create(part).map_err(|error| unwritten(part, &error))?;
-        let mut verify = Verify::default();
-        let mut chunk = vec![0; CHUNK];
-        loop {
-            let read = match from.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(read) => read,
-                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-                Err(_) => return Err(Error::Missing(file.to_owned())),
-            };
-            let piece = chunk.get(..read).unwrap_or_default();
-            verify.update(piece);
-            out.write_all(piece)
-                .map_err(|error| unwritten(part, &error))?;
-        }
-        if let Some(section) = section {
-            verify.finish(section)?;
-        }
-        out.sync_all().map_err(|error| unwritten(part, &error))
-    }
-
-    /// Deletes every file of the directory but the manifest and the sections it names: a section
-    /// of an earlier build, or a copy a process ended before it was renamed. A file that will not
-    /// go stays until the next placing, since nothing reads a file no manifest names.
-    fn prune(&self, manifest: &Manifest) {
+    /// Deletes every file of the directory `kept` refuses: a section of an earlier build, or a
+    /// part a process ended before it was sealed. A file that will not go stays until the next
+    /// placing, since nothing reads a file no manifest names.
+    pub fn prune(&self, kept: &dyn Fn(&str) -> bool) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
         };
         for entry in entries.flatten() {
-            let name = entry.file_name();
-            let named = name.to_str().is_some_and(|name| {
-                name == MANIFEST
-                    || manifest
-                        .sections()
-                        .iter()
-                        .any(|section| section.file() == name)
-            });
-            if !named && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            let keep = entry.file_name().to_str().is_some_and(kept);
+            if !keep && entry.file_type().is_ok_and(|kind| kind.is_file()) {
                 std::fs::remove_file(entry.path()).ok();
             }
         }
+    }
+}
+
+fn copy(from: &mut dyn Read, part: &mut Part) -> Result<(), Error> {
+    let mut chunk = vec![0; CHUNK];
+    loop {
+        let read = match from.read(&mut chunk) {
+            Ok(0) => return Ok(()),
+            Ok(read) => read,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return Err(Error::Missing(part.file.clone())),
+        };
+        part.write(chunk.get(..read).unwrap_or_default())?;
     }
 }
 

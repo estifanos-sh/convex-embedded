@@ -332,6 +332,11 @@ pub struct Folder(std::path::PathBuf);
 
 #[cfg(unix)]
 impl Folder {
+    #[must_use]
+    pub fn new(dir: impl Into<std::path::PathBuf>) -> Self {
+        Self(dir.into())
+    }
+
     /// The directory a root's path names its files in, and the root's own file name.
     #[must_use]
     pub fn of(root: &str) -> (Self, String) {

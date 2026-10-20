@@ -22,7 +22,7 @@ use std::ops::Deref;
 pub use dat::Mapped;
 pub use dat::{encode, Dat, Memory, Source};
 #[cfg(unix)]
-pub use install::{Directory, Install, Origin, Verify};
+pub use install::{Directory, Install, Origin, Part};
 #[cfg(unix)]
 pub use manifest::Folder;
 pub use manifest::{verify, Installed, Manifest, Place, Section};
