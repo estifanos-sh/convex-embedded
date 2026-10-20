@@ -27,13 +27,13 @@ pub enum StorageError {
     ReservedColumn(String),
 
     /// The store holds bytes this engine cannot read: a corrupt manifest, a missing contract or
-    /// generation, a record no codec decodes. It is preserved, and only a reset opens a store
-    /// here again (`docs/laws/errors.md`).
+    /// generation, a record no codec decodes. An open empties such a store and opens it afresh,
+    /// its outbox kept (`docs/laws/contracts.md`, "The outbox").
     #[error("incompatible store: {0}")]
     IncompatibleStore(String),
 
-    /// The store was written under another physical layout, such as an older release's; it is
-    /// preserved, and only a reset opens a store here again.
+    /// The store was written under another physical layout, such as an older release's. An open
+    /// empties such a store and opens it afresh, its outbox kept.
     #[error("store written under another layout: {0}")]
     Layout(String),
 

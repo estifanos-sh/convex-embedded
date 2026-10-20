@@ -109,9 +109,7 @@ pub(crate) fn pool(path: &str) -> Result<Arc<dyn lsm::Io>, StorageError> {
         )));
     }
     let pool = lsm::PoolIo::open(slots).map_err(|error| match error {
-        lsm::Error::Corrupt { .. } => {
-            StorageError::Layout(format!("{error}; the store was preserved"))
-        }
+        lsm::Error::Corrupt { .. } => StorageError::Layout(error.to_string()),
         other => StorageError::Engine(other),
     })?;
     Ok(Arc::new(pool))

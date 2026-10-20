@@ -71,29 +71,16 @@ impl EmbeddedStore {
 
     /// Opens the store on `identity_key`'s partition, then moves to the identity cached under
     /// `selector_key` when the store holds one.
-    pub fn open(
-        path: &str,
-        selector_key: &str,
-        identity_key: &str,
-        entropy: [u8; 32],
-        now: value::Time,
-    ) -> Result<Self, StorageError> {
-        Self::open_on(path, selector_key, identity_key, None, entropy, now)
-    }
-
-    /// [`Self::open`] over the files `io` holds instead of the pool at `path`, which still names
-    /// the store's lease; `None` opens the pool.
     ///
     /// A store this build cannot read (another layout wrote it, or its bytes hold no store) is
     /// emptied and opened afresh: its outbox, which lies outside it in a format no version
     /// changes, keeps every write it had not sent, and the core replays them
     /// (docs/laws/contracts.md, "The outbox"). An outbox this build cannot read refuses the open
     /// and leaves every byte.
-    pub fn open_on(
+    pub fn open(
         path: &str,
         selector_key: &str,
         identity_key: &str,
-        io: Option<&Arc<dyn lsm::Io>>,
         seed: [u8; 32],
         now: value::Time,
     ) -> Result<Self, StorageError> {
@@ -106,11 +93,7 @@ impl EmbeddedStore {
             let mut entropy = value::Entropy::new(seed);
             let opened = {
                 let _guard = operation_lock.lock();
-                let outbox = Driver::outbox(path, io)?;
-                match io {
-                    Some(io) => Driver::open_on(path, io, outbox),
-                    None => Driver::open(path, outbox),
-                }
+                Driver::open(path, Driver::outbox(path)?)
             };
             let store = opened.map(|driver| Self {
                 lease: Guarded::new(entropy.uuid()),
@@ -137,7 +120,7 @@ impl EmbeddedStore {
                 shapes: Guarded::new(FxHashMap::default()),
             });
             match store.and_then(|store| store.admitted(selector_key).map(|()| store)) {
-                Err(error) if !wiped && unreadable(&error) && io.is_none() => {
+                Err(error) if !wiped && unreadable(&error) => {
                     let _guard = operation_lock.lock();
                     Driver::wipe(path)?;
                     wiped = true;
@@ -361,7 +344,7 @@ impl Txn<'_> {
         }
         if layout != Layout::Bootstrapped {
             return Err(StorageError::Layout(
-                "the store has no current bootstrap layout; the store was preserved".to_owned(),
+                "the store has no current bootstrap layout".to_owned(),
             ));
         }
         self.active_contract()?;

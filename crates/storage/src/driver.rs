@@ -85,30 +85,25 @@ impl Driver {
     pub(crate) fn open(path: &str, outbox: Outbox) -> Result<Self, StorageError> {
         let io = Self::io(path)?;
         if path.starts_with(":memory:") {
-            return Self::open_on(path, &io, outbox);
+            return Self::named(&io, Self::name(path), outbox);
         }
         // The pool is the store's alone, so its files are named for no path: a store's pool
         // copied to another path, as a crash image is, opens as the same store.
         Self::named(&io, "store", outbox)
     }
 
-    /// The outbox's two files beside the store at `path`, read from `io` when it holds the
-    /// store's files; they lie outside the pool, so nothing the engine writes can reach them.
-    pub(crate) fn outbox(
-        path: &str,
-        io: Option<&Arc<dyn lsm::Io>>,
-    ) -> Result<Outbox, StorageError> {
-        let [first, second] = crate::outbox::names(Self::name(path));
-        let open = |io: &dyn lsm::Io| -> Result<[Arc<dyn lsm::File>; 2], StorageError> {
-            Ok([
-                io.open(&first).map_err(engine)?,
-                io.open(&second).map_err(engine)?,
-            ])
-        };
-        let files = match io {
-            Some(io) => open(io.as_ref())?,
-            None if path.starts_with(":memory:") => open(&lsm::MemoryIo::new())?,
-            None => Self::outbox_files(path)?,
+    /// The outbox's two files beside the store at `path`; they lie outside the pool, so nothing
+    /// the engine writes can reach them.
+    pub(crate) fn outbox(path: &str) -> Result<Outbox, StorageError> {
+        let files = if path.starts_with(":memory:") {
+            let memory = lsm::MemoryIo::new();
+            let [first, second] = crate::outbox::names(Self::name(path));
+            [
+                lsm::Io::open(&memory, &first).map_err(engine)?,
+                lsm::Io::open(&memory, &second).map_err(engine)?,
+            ]
+        } else {
+            Self::outbox_files(path)?
         };
         Outbox::open(files)
     }
@@ -198,9 +193,7 @@ impl Driver {
             .collect::<Result<Vec<_>, _>>()
             .map_err(engine)?;
         let pool = lsm::PoolIo::open(slots).map_err(|error| match error {
-            lsm::Error::Corrupt { .. } => {
-                StorageError::Layout(format!("{error}; the store was preserved"))
-            }
+            lsm::Error::Corrupt { .. } => StorageError::Layout(error.to_string()),
             other => engine(other),
         })?;
         Ok(Arc::new(pool))
@@ -238,21 +231,13 @@ impl Driver {
         path.rsplit(['/', '\\']).next().unwrap_or(path)
     }
 
-    pub(crate) fn open_on(
-        path: &str,
-        io: &Arc<dyn lsm::Io>,
-        outbox: Outbox,
-    ) -> Result<Self, StorageError> {
-        Self::named(io, Self::name(path), outbox)
-    }
-
     fn named(io: &Arc<dyn lsm::Io>, name: &str, outbox: Outbox) -> Result<Self, StorageError> {
         // The engine's open frees the slots of files a crash left before the arenas take theirs.
         let opened =
             lsm::Engine::open_with(Arc::clone(io), name, Self::options()).map_err(|error| {
                 match error {
                     lsm::Error::Corrupt { .. } => {
-                        StorageError::IncompatibleStore(format!("{error}; the store was preserved"))
+                        StorageError::IncompatibleStore(error.to_string())
                     }
                     other => engine(other),
                 }
