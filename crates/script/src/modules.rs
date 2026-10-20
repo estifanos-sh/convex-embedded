@@ -4,7 +4,7 @@ use crate::contract::CURRENT_SCRIPT_CONTRACT_ID;
 use crate::ScriptError;
 
 /// The pack section an application's modules are: `app/<module name>` is a module's bytecode,
-/// beside `app/entry`, the entry module's name.
+/// beside `app/entry`, the entry module's name, and `app/functions`, what the pack registers.
 pub const APP: &str = "app";
 
 /// The pack section the shim's modules are, compiled without their source: the module
@@ -17,6 +17,10 @@ pub const SHIM: &str = "shim";
 pub const ENGINE: Digest = Digest::spelled(CURRENT_SCRIPT_CONTRACT_ID.as_bytes().split_at(7).1);
 
 const ENTRY: &str = "entry";
+
+/// The item of the [`APP`] section the pack compiler records the registered functions as: the
+/// value encoding of what `__script.describe` answers once the modules have evaluated.
+const FUNCTIONS: &str = "functions";
 
 /// The pack entry the module `name` is: a shim module is its own entry, any other the
 /// application's.
@@ -41,6 +45,17 @@ pub(crate) fn entry(pack: &mut dyn Pack) -> Result<String, ScriptError> {
         .map_err(|_| not())
 }
 
+/// The registered functions the application `pack` holds, as the pack compiler recorded them:
+/// each one's path, kind, visibility, placement and validators, as a value's encoding.
+///
+/// # Errors
+/// [`ScriptError`] for a pack that records none.
+pub fn functions(pack: &mut dyn Pack) -> Result<Lease, ScriptError> {
+    item(FUNCTIONS)
+        .and_then(|name| pack.read(&name).ok())
+        .ok_or_else(|| ScriptError::pack("a pack that records no functions"))
+}
+
 /// The bytecode of the module named `name`, read when something first imports it.
 pub(crate) fn module(pack: &mut dyn Pack, name: &str) -> Option<Lease> {
     pack.read(&item(name)?).ok()
@@ -54,8 +69,12 @@ pub(crate) fn encode(
     entry: &str,
     modules: Vec<(String, Vec<u8>)>,
     items: Vec<(String, Vec<u8>)>,
+    functions: Option<Vec<u8>>,
 ) -> Result<[(&'static str, Vec<u8>); 2], ScriptError> {
     let mut app = items;
+    if let Some(functions) = functions {
+        app.push((FUNCTIONS.to_owned(), functions));
+    }
     let mut shim = Vec::new();
     for (name, code) in modules {
         match name

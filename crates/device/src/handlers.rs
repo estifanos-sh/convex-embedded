@@ -369,13 +369,16 @@ fn pending(value: &Value) -> bool {
 impl Handlers {
     /// Opens the application's installed pack, rooted at `root`, in a warm engine.
     pub(crate) fn open(root: &str, entropy: &mut Entropy, now: Time) -> Result<Self, Failure> {
-        let pack = installed(root).map_err(|error| definition(&error.to_string()))?;
+        let mut pack = installed(root).map_err(|error| definition(&error.to_string()))?;
+        let registry = script::functions(&mut pack)
+            .map_err(|error| definition(&error.to_string()))
+            .and_then(|described| Registry::decode(&described).map_err(Failure::from))?;
         let manifest = pack.manifest();
         let (schema_hash, module_graph_hash) = (manifest.schema.hex(), manifest.graph.hex());
         let draw = entropy.read();
         let mut seed = [0u8; 16];
         seed.copy_from_slice(&draw[..16]);
-        let mut engine = script::Engine::open(
+        let engine = script::Engine::open(
             pack,
             Now {
                 wall_ms: now.wall_ms(),
@@ -384,10 +387,6 @@ impl Handlers {
             seed,
         )
         .map_err(|error| definition(&error.to_string()))?;
-        let described = engine
-            .functions()
-            .map_err(|error| definition(&error.to_string()))?;
-        let registry = Registry::decode(&described).map_err(Failure::from)?;
         let ids = Ids::new(prefix(entropy));
         let own = Entropy::new(entropy.read());
         Ok(Self {

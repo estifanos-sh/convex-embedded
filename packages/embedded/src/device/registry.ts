@@ -8,15 +8,18 @@ export type Kind = "query" | "mutation" | "action";
 /** Where a function runs: on the device and the deployment, or on the device alone. */
 export type Placement = "replicated" | "local";
 
-/** One function the pack registers: its kind, where it runs, its validators, and its handler. */
+/**
+ * One function the pack registers: its kind, where it runs, and its handler. Its validators are
+ * read only when the pack compiler describes the pack (`describe`); a device reads that record
+ * from the pack and never asks for them.
+ */
 export class Registered {
   constructor(
     readonly kind: Kind,
     readonly internal: boolean,
     readonly handler: (ctx: unknown, args: unknown) => unknown,
-    readonly placement: Placement = "replicated",
-    readonly args: ValidatorJSON | null = null,
-    readonly returns: ValidatorJSON | null = null,
+    readonly placement: Placement,
+    private readonly value: object,
   ) {}
 
   /**
@@ -29,16 +32,12 @@ export class Registered {
       const kind = Registered.kind(Reflect.get(value, "kind"));
       const handler: unknown = Reflect.get(value, "handler");
       if (kind === undefined || typeof handler !== "function") return undefined;
-      const visibility: unknown = Reflect.get(value, "visibility");
-      const args: unknown = Reflect.get(value, "args");
-      const returns: unknown = Reflect.get(value, "returns");
       return new Registered(
         kind,
-        visibility === "internal",
+        Reflect.get(value, "visibility") === "internal",
         (ctx, given) => Reflect.apply(handler, undefined, [ctx, given]),
         Reflect.get(value, "placement") === "local" ? "local" : "replicated",
-        Registered.validators(args, true),
-        Registered.validators(returns, false),
+        value,
       );
     }
     if (typeof value !== "function") return undefined;
@@ -59,9 +58,22 @@ export class Registered {
       Reflect.get(value, "isInternal") === true,
       (ctx, args) => Reflect.apply(handler, undefined, [ctx, args]),
       Reflect.get(value, "__embeddedPlacement") === "local" ? "local" : "replicated",
-      Registered.exported(Reflect.get(value, "exportArgs")),
-      Registered.exported(Reflect.get(value, "exportReturns")),
+      value,
     );
+  }
+
+  /** The declared arguments' validator as the JSON Convex's own `exportArgs` prints. */
+  get args(): ValidatorJSON | null {
+    return typeof this.value === "function"
+      ? Registered.exported(Reflect.get(this.value, "exportArgs"))
+      : Registered.validators(Reflect.get(this.value, "args"), true);
+  }
+
+  /** The declared return value's validator, as `exportReturns` prints it. */
+  get returns(): ValidatorJSON | null {
+    return typeof this.value === "function"
+      ? Registered.exported(Reflect.get(this.value, "exportReturns"))
+      : Registered.validators(Reflect.get(this.value, "returns"), false);
   }
 
   private static kind(value: unknown): Kind | undefined {
@@ -99,7 +111,10 @@ export class Registry {
     }
   }
 
-  /** Every function of the pack as the core reads it: its path, kind, visibility, placement, validators. */
+  /**
+   * Every function of the pack as the pack compiler records it: its path, kind, visibility,
+   * placement, validators.
+   */
   describe(): Array<Record<string, unknown>> {
     return [...this.functions].map(([name, registered]) => ({
       name,

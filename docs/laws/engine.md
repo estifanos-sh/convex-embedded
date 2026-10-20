@@ -73,8 +73,14 @@ Every section is one file in one container format, ICU's common data file (`udat
 table), which `Dat` reads and `pack::encode` writes:
 
 - `app` is the bytecode of each of the application's modules as the item `<module name>`, beside
-  the items `entry` (the entry module's name) and `schema` (the store's schema as the core's
-  binding encodes it).
+  the items `entry` (the entry module's name), `schema` (the store's schema as the core's
+  binding encodes it) and `functions` (what the modules register: each function's path, kind,
+  visibility, placement and validators' JSON, as a value's encoding). The packer evaluates the
+  modules once to record `functions`, as Convex's deployment records a module's functions when it
+  is pushed; a device reads the item and never asks its engine, so no validator's JSON is built
+  on a device. The packer evaluates at a fixed clock and seed, so a registration whose validators
+  or kind read the clock or `Math.random` as its module evaluates is recorded as that evaluation
+  made it, as Convex's push analysis records it.
 - `shim` is the shim's bytecode, minified and compiled without its source
   (`JS_WRITE_OBJ_STRIP_SOURCE`), so a global it defines prints as V8's own do, `[native code]`:
   the module `shim/<item>` is its item `<item>`. Its bytes depend only on the package, so every

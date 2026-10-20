@@ -1,10 +1,15 @@
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
+use std::path::{Path, PathBuf};
 use std::ptr;
+use std::rc::Rc;
 
-use crate::modules;
+use ::pack::{Digest, Installed, Manifest, Memory, Place, Section, Source};
+
+use crate::modules::{self, ENGINE};
+use crate::port::Now;
 use crate::sys::{self, JSContext, JSModuleDef, JSValue};
-use crate::ScriptError;
+use crate::{Engine, ScriptError};
 
 /// Compiles an application's ES modules into a pack: each module once, with its file name and
 /// line table kept: `import()` resolves against the calling function's file name and an error's
@@ -19,19 +24,94 @@ struct Graph<'a> {
     compiled: Vec<Option<*mut JSModuleDef>>,
 }
 
+/// A pack whose sections the compiler holds in memory beside the ICU data file it links, read
+/// by an engine the compiler opens to record what the modules register.
+struct Staged {
+    manifest: Vec<u8>,
+    sections: Vec<(String, Vec<u8>)>,
+    icu: (String, PathBuf),
+}
+
+impl Place for Staged {
+    fn read(&self, _file: &str) -> Result<Vec<u8>, ::pack::Error> {
+        Ok(self.manifest.clone())
+    }
+
+    fn size(&self, file: &str) -> Result<u64, ::pack::Error> {
+        self.open(file, 0)?.size()
+    }
+
+    fn open(&self, file: &str, _size: u64) -> Result<Box<dyn Source>, ::pack::Error> {
+        if file == self.icu.0 {
+            let path = self.icu.1.to_str().unwrap_or_default();
+            let size = std::fs::metadata(path)
+                .map_err(|_| ::pack::Error::Missing(file.to_owned()))?
+                .len();
+            return Ok(Box::new(::pack::Mapped::open(path, 0, size)?));
+        }
+        self.sections
+            .iter()
+            .find(|(held, _)| held == file)
+            .map(|(_, bytes)| Box::new(Memory::new(bytes.clone())) as Box<dyn Source>)
+            .ok_or_else(|| ::pack::Error::Missing(file.to_owned()))
+    }
+}
+
 impl Compiler {
     /// The `app` and `shim` sections of `sources`, each a module's name and its text, entered at
-    /// `entry`, the application's further `items` beside its modules.
+    /// `entry`, the application's further `items` beside its modules. The modules are evaluated
+    /// once here, over the ICU data file `icu`, and what they register is the `app` section's
+    /// `functions`, which a device reads instead of asking its engine, as Convex's deployment
+    /// records a module's functions when it is pushed rather than at each call.
     pub fn sections(
         entry: &str,
         sources: &[(String, String)],
         items: Vec<(String, Vec<u8>)>,
+        icu: &Path,
     ) -> Result<[(&'static str, Vec<u8>); 2], ScriptError> {
         let modules = Self::compile(sources)?;
         if !modules.iter().any(|(name, _)| name == entry) {
             return Err(ScriptError::load(format!("no entry module {entry}")));
         }
-        modules::encode(entry, modules, items)
+        let staged = modules::encode(entry, modules.clone(), items.clone(), None)?;
+        let functions = Self::functions(staged, icu)?;
+        modules::encode(entry, modules, items, Some(functions))
+    }
+
+    /// What the pack of the `app` and `shim` sections `staged` registers once its modules have
+    /// evaluated, at a fixed clock and seed.
+    fn functions(staged: [(&'static str, Vec<u8>); 2], icu: &Path) -> Result<Vec<u8>, ScriptError> {
+        let failed = |error: ::pack::Error| ScriptError::load(error.to_string());
+        let mut sections = Vec::with_capacity(staged.len());
+        let mut files = Vec::with_capacity(staged.len());
+        for (name, bytes) in staged {
+            let size =
+                u64::try_from(bytes.len()).map_err(|_| ScriptError::pack("a long section"))?;
+            let section = Section::new(name, Digest::of(&bytes), size)
+                .ok_or_else(|| ScriptError::pack("a section's name"))?;
+            files.push((section.file(), bytes));
+            sections.push(section);
+        }
+        let size = std::fs::metadata(icu)
+            .map_err(|error| ScriptError::load(format!("{}: {error}", icu.display())))?
+            .len();
+        let icu_section = Section::new("icu", ::icu::DATA, size)
+            .ok_or_else(|| ScriptError::pack("no icu section"))?;
+        let icu_file = icu_section.file();
+        sections.push(icu_section);
+        let manifest =
+            Manifest::new(ENGINE, Digest([0; 32]), Digest([0; 32]), sections).map_err(failed)?;
+        let place = Staged {
+            manifest: manifest.encode(),
+            sections: files,
+            icu: (icu_file, icu.to_path_buf()),
+        };
+        let pack = Installed::open(Rc::new(place), "manifest", &ENGINE).map_err(failed)?;
+        let now = Now {
+            wall_ms: 0.0,
+            mono_ms: 0.0,
+        };
+        Engine::open(pack, now, [0; 16])?.functions()
     }
 
     /// Each of `sources` compiled: its name and its bytecode, in the order they were given.

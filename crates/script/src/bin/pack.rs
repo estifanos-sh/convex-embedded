@@ -5,8 +5,9 @@
 
 //! The pack compiler: `pack <out> <entry> <dir> <icu> <graph> <schema> <store>` compiles every
 //! `.js` module under `dir`, named by its path relative to `dir` and entered at `entry`, into the
-//! installed pack in the directory `out`: the `app` section (the application's modules and, as its
-//! item `schema`, the encoded store schema the file `store` holds), the `shim` section (every
+//! installed pack in the directory `out`: the `app` section (the application's modules, as its
+//! item `schema` the encoded store schema the file `store` holds, and as its item `functions` what
+//! the modules register once evaluated), the `shim` section (every
 //! module under `shim/`) and the `icu` section (the data file `icu`, linked rather than copied),
 //! each `<digest>.sec`, and the `manifest` naming them with the module graph and schema hashes
 //! `graph` and `schema`.
@@ -99,12 +100,17 @@ fn run(args: &[String]) -> Result<(), String> {
     sources(Path::new(dir), Path::new(dir), &mut held)
         .map_err(|error| failed(Path::new(dir), &error))?;
     let store = std::fs::read(store).map_err(|error| failed(Path::new(store), &error))?;
-    let compiled = Compiler::sections(entry, &held, vec![("schema".to_owned(), store)])
-        .map_err(|error| error.to_string())?;
     let data = std::fs::read(icu).map_err(|error| failed(Path::new(icu), &error))?;
     if Digest::of(&data) != icu::DATA {
         return Err(format!("{icu} is not the ICU data the engine pins"));
     }
+    let compiled = Compiler::sections(
+        entry,
+        &held,
+        vec![("schema".to_owned(), store)],
+        Path::new(icu),
+    )
+    .map_err(|error| error.to_string())?;
     let out = Path::new(out);
     if std::fs::symlink_metadata(out).is_ok_and(|held| !held.is_dir()) {
         std::fs::remove_file(out).map_err(|error| failed(out, &error))?;

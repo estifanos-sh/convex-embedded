@@ -58,7 +58,8 @@ pub(crate) struct State {
     entry: JSValue,
     /// `__script.invalid`: Convex's text for a returned value that is no Convex value.
     invalid: JSValue,
-    /// `__script.describe`: the registered functions' metadata.
+    /// `__script.describe`: the registered functions' metadata, which the pack compiler records.
+    #[cfg(feature = "compile")]
     describe: JSValue,
     names: FxHashMap<Box<str>, JSValue>,
     effects: Vec<Waiting>,
@@ -245,6 +246,7 @@ impl Engine {
             date: JSValue::UNDEFINED,
             entry: JSValue::UNDEFINED,
             invalid: JSValue::UNDEFINED,
+            #[cfg(feature = "compile")]
             describe: JSValue::UNDEFINED,
             names: FxHashMap::default(),
             effects: Vec::new(),
@@ -400,6 +402,7 @@ impl Engine {
             sys::JS_FreeValue(ctx, global);
             let run = sys::JS_GetPropertyStr(ctx, entry, c"run".as_ptr());
             let invalid = sys::JS_GetPropertyStr(ctx, entry, c"invalid".as_ptr());
+            #[cfg(feature = "compile")]
             let describe = sys::JS_GetPropertyStr(ctx, entry, c"describe".as_ptr());
             let placeholder = sys::JS_GetPropertyStr(ctx, entry, c"commitTs".as_ptr());
             sys::JS_FreeValue(ctx, entry);
@@ -407,7 +410,10 @@ impl Engine {
             state.placeholder = placeholder;
             state.entry = run;
             state.invalid = invalid;
-            state.describe = describe;
+            #[cfg(feature = "compile")]
+            {
+                state.describe = describe;
+            }
             if !sys::JS_IsFunction(ctx, run) {
                 return Err(ScriptError::load(
                     "the pack defines no __script.run".to_owned(),
@@ -567,7 +573,8 @@ impl Engine {
 
     /// What the pack's `__script.describe` answers: every registered function's metadata, as the
     /// value encoding of the array it returns.
-    pub fn functions(&mut self) -> Result<Vec<u8>, ScriptError> {
+    #[cfg(feature = "compile")]
+    pub(crate) fn functions(&mut self) -> Result<Vec<u8>, ScriptError> {
         let ctx = self.ctx();
         self.begin(RunId(0), Kind::Query, 0, Some(budget::CALLS));
         let describe = state(ctx).describe;
@@ -1050,10 +1057,11 @@ impl Drop for Engine {
                 state.date,
                 state.entry,
                 state.invalid,
-                state.describe,
             ] {
                 sys::JS_FreeValue(ctx, value);
             }
+            #[cfg(feature = "compile")]
+            sys::JS_FreeValue(ctx, state.describe);
             for (_, name) in state.names.drain() {
                 sys::JS_FreeValue(ctx, name);
             }
