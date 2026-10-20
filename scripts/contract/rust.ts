@@ -55,6 +55,19 @@ const READ: Record<string, string> = {
   bytes: "input.bytes()",
   records: "Parts::decode(input)",
 };
+const SKIP: Record<string, string> = {
+  bool: "input.bool()?;",
+  flag: "input.bool()?;",
+  u32: "input.u32()?;",
+  i64: "input.i64()?;",
+  bigint: "input.i64()?;",
+  f64: "input.f64()?;",
+  str: "input.slice()?;",
+  value: "Value::skip(input)?;",
+  encoded: "Value::skip(input)?;",
+  bytes: "input.slice()?;",
+  records: "input.slice()?;",
+};
 // A store operation borrows its bytes from the call they arrived in rather than copying them.
 const BORROWED: Record<string, [string, string]> = { bytes: ["&[u8]", "input.slice()?"] };
 const COPIED = new Set(["bool", "flag", "u32", "i64", "bigint", "f64"]);
@@ -165,6 +178,38 @@ export class Rust {
           `} else { ${listed} }`
         );
       }
+    }
+  }
+
+  /** A match's arms: the indices of one body share an arm, and the last index's arm is `_`. */
+  static grouped(bodies: string[]): string {
+    const groups = new Map<string, number[]>();
+    bodies.forEach((body, index) => groups.set(body, [...(groups.get(body) ?? []), index]));
+    const last = bodies.length - 1;
+    const ordered = [...groups].sort(
+      ([, a], [, b]) => Number(a.includes(last)) - Number(b.includes(last)),
+    );
+    return ordered
+      .map(([body, indices]) => {
+        const head = indices.includes(last) ? "_" : indices.join(" | ");
+        return `            ${head} => ${body},\n`;
+      })
+      .join("");
+  }
+
+  /** The statement reading past one value of `expression` without building it. */
+  skip(expression: Expression): string {
+    switch (expression.kind) {
+      case "scalar":
+        return SKIP[expression.name];
+      case "named":
+        return `${expression.name}::skip(input)?;`;
+      case "list":
+        return `for _ in 0..input.count()? { ${this.skip(expression.wrapped)} }`;
+      case "map":
+        return `for _ in 0..input.count()? { input.slice()?; ${this.skip(expression.wrapped)} }`;
+      default:
+        return `if input.bool()? { ${this.skip(expression.wrapped)} }`;
     }
   }
 
@@ -587,6 +632,81 @@ export class Rust {
     return helpers.join("");
   }
 
+  /**
+   * `CoreEffect::peek`, which a native host's loop reads a turn's effects with: the effects a
+   * platform performs, and `taken`, decoded whole; a `settle` as far as its call, for the loop to
+   * read its answer or pass it on; every other effect read past, its bytes left as they lie. The
+   * bytes are the core's own, so a skipped text is not checked as UTF-8. Each type a skipped field
+   * names gets the `skip` that reads past it.
+   */
+  peek(): string {
+    const root = this.binding.core.effect;
+    if (root === undefined) return "";
+    const effect = this.binding.shapes.find((shape) => shape.name === root.name);
+    if (effect === undefined) return "";
+    const decoded = new Set([...this.binding.performer.effects, "taken"]);
+    const variants = effect.variants;
+    const [settle] = variants.filter(([name]) => name === "settle");
+    if (settle === undefined || settle[1][0]?.[0] !== "call") {
+      throw new Error("the core's effects declare no settle that begins with its call");
+    }
+    const skipped = variants.filter(([name]) => !decoded.has(name) && name !== "settle");
+    const reached = this.binding.reached([
+      ...settle[1].slice(1).map(([, e]) => e),
+      ...skipped.flatMap(([, fields]) => fields.map(([, e]) => e)),
+    ]);
+    const arms = Rust.grouped(
+      variants.map(([name, fields]): string => {
+        const variant = pascal(name);
+        if (name === "settle") return "Peek::Settle { call: input.u32()? }";
+        if (decoded.has(name)) {
+          return `Peek::Performed(Self::${variant}${this.literal(fields, "read")})`;
+        }
+        const skips = fields.map(([, e]) => `                ${this.skip(e)}\n`).join("");
+        return `{\n${skips}                Peek::Passed\n            }`;
+      }),
+    );
+    const skippers = this.binding.shapes
+      .filter((shape) => reached.has(shape.name))
+      .map((shape) => {
+        if (this.#recursive.has(shape.name)) {
+          throw new Error(`${shape.name} names itself and is skipped by a native host's loop`);
+        }
+        return this.skipper(shape);
+      })
+      .join("\n");
+    return (
+      "\n/// One effect of a turn as a native host's loop reads it.\n" +
+      "#[derive(Debug)]\n" +
+      `pub enum Peek {\n    /// A settlement, read as far as its call; its answer follows.\n    Settle { call: u32 },\n` +
+      `    /// An effect the loop answers or a platform performs, decoded.\n    Performed(${effect.name}),\n` +
+      "    /// Any other effect, its bytes read past.\n    Passed,\n}\n\n" +
+      `impl ${effect.name} {\n` +
+      "    /// Reads one effect, deciding from its tag how much of it to decode.\n" +
+      "    pub fn peek(input: &mut Reader<'_>) -> Result<Peek, Refusal> {\n" +
+      `        Ok(match input.tag(${variants.length})? {\n${arms}        })\n    }\n}\n\n${skippers}`
+    );
+  }
+
+  skipper(shape: Shape): string {
+    const signature = "    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {\n";
+    let body: string;
+    if (shape.kind === "struct") {
+      body = shape.fields.map(([, e]) => `        ${this.skip(e)}\n`).join("");
+    } else if (shape.kind === "union") {
+      const arms = Rust.grouped(
+        shape.variants.map(([, fields]) => {
+          const skips = fields.map(([, e]) => `                ${this.skip(e)}\n`).join("");
+          return skips === "" ? "{}" : `{\n${skips}            }`;
+        }),
+      );
+      body = `        match input.tag(${shape.variants.length})? {\n${arms}        }\n`;
+    } else {
+      body = `        input.tag(${shape.values.length})?;\n`;
+    }
+    return `impl ${shape.name} {\n${signature}${body}        Ok(())\n    }\n}\n`;
+  }
+
   source(): string {
     const binding = this.binding;
     const store = binding.operations.filter((op) => op.mode !== "core" && op.mode !== "read");
@@ -614,7 +734,7 @@ export class Rust {
       "use crate::FRAME;\n" +
       "use crate::{Encoded, Message, Mode, Parts, Reader, Refusal, Reply, Value, Writer};\n\n" +
       `${shapes}\n` +
-      `${this.modes()}${this.store(store)}` +
+      `${this.peek()}${this.modes()}${this.store(store)}` +
       `${this.readings(reading)}\n${this.coreCall(core)}\n${this.helpers(native)}`
     );
   }

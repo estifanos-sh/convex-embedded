@@ -214,30 +214,19 @@ impl Runner {
         }
         let inputs = std::mem::take(&mut self.inputs);
         let reply = self.core.run(self.clock.last, inputs);
-        let mut effects = Vec::new();
-        let answered = Reply::decode(&reply, &mut |input| {
-            let busy = input.bool()?;
-            let at = if input.bool()? {
-                Some(input.f64()?)
-            } else {
-                None
-            };
-            while !input.rest().is_empty() {
-                let start = reply.len() - input.rest().len();
-                let effect = CoreEffect::decode(input)?;
-                effects.push((Some(effect), start..reply.len() - input.rest().len()));
-            }
-            Ok(Wake { busy, at })
-        });
-        let wake = match answered {
-            Ok(wake) => wake,
+        let mut turn = match Turn::read(reply) {
+            Ok(turn) => turn,
             Err(failure) => {
                 self.fail(failure);
                 return Wake::default();
             }
         };
-        let mut performed = false;
-        for (effect, _) in &mut effects {
+        let wake = Wake {
+            busy: turn.busy,
+            at: turn.at,
+        };
+        let mut performed = turn.passed;
+        for (effect, _) in &mut turn.effects {
             match effect.take() {
                 Some(CoreEffect::Taken { socket }) => self.taken(socket),
                 Some(CoreEffect::Settle { call: 0, answer }) => self.stopped(answer),
@@ -251,7 +240,7 @@ impl Runner {
             self.frames.clear();
         }
         if performed {
-            self.performer.perform(Turn { reply, effects });
+            self.performer.perform(turn);
         }
         wake
     }

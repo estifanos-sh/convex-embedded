@@ -10,6 +10,8 @@
 //! - `driver`: the replication driver's sessions, scopes and owners (`driver.rs`);
 //! - `tick`: the bytes and allocations of a replication turn's `tick` effect as rows change
 //!   (`tick.rs`, the `device` feature);
+//! - `host`: the allocations of a native host loop reading one turn's effects as their number and
+//!   their answers grow (`host.rs`, the `device` feature);
 //! - `device <pack>`: the core's waiting watches and hosted calls (`device.rs`, the `device`
 //!   feature).
 
@@ -20,6 +22,8 @@ mod device;
 #[cfg(not(target_arch = "wasm32"))]
 mod driver;
 mod engine;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod host;
 mod lsm;
 #[cfg(not(target_arch = "wasm32"))]
 mod parity;
@@ -147,9 +151,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("device") => device::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("tick") => tick::run(),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] | search [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | device <pack>"
+                "usage: bench scale store [dir] | search [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | host | device <pack>"
             );
             ExitCode::FAILURE
         }

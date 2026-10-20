@@ -2809,6 +2809,346 @@ impl CoreEffect {
     }
 }
 
+/// One effect of a turn as a native host's loop reads it.
+#[derive(Debug)]
+pub enum Peek {
+    /// A settlement, read as far as its call; its answer follows.
+    Settle { call: u32 },
+    /// An effect the loop answers or a platform performs, decoded.
+    Performed(CoreEffect),
+    /// Any other effect, its bytes read past.
+    Passed,
+}
+
+impl CoreEffect {
+    /// Reads one effect, deciding from its tag how much of it to decode.
+    pub fn peek(input: &mut Reader<'_>) -> Result<Peek, Refusal> {
+        Ok(match input.tag(18)? {
+            0 => Peek::Settle { call: input.u32()? },
+            1 => Peek::Performed(Self::Connect {
+                socket: input.u32()?,
+                url: input.str()?,
+                convex_client_header: input.str()?,
+            }),
+            2 => Peek::Performed(Self::Send {
+                socket: input.u32()?,
+                message: input.str()?,
+            }),
+            3 => Peek::Performed(Self::Taken {
+                socket: input.u32()?,
+            }),
+            4 => Peek::Performed(Self::Close {
+                socket: input.u32()?,
+            }),
+            5 => Peek::Performed(Self::Auth {
+                op: input.u32()?,
+                provider: input.u32()?,
+                force_refresh_token: input.bool()?,
+            }),
+            6 => Peek::Performed(Self::Upload {
+                op: input.u32()?,
+                upload: Upload::decode(input)?,
+            }),
+            7 => Peek::Performed(Self::Download {
+                op: input.u32()?,
+                url: input.str()?,
+                chunk: input.u32()?,
+            }),
+            8 => Peek::Performed(Self::Cancel { op: input.u32()? }),
+            9 => {
+                input.u32()?;
+                input.bool()?;
+                Peek::Passed
+            }
+            10 => {
+                input.slice()?;
+                Peek::Passed
+            }
+            11 => {
+                input.slice()?;
+                input.slice()?;
+                Peek::Passed
+            }
+            12 => {
+                input.u32()?;
+                input.i64()?;
+                if input.bool()? {
+                    CoreAnswer::skip(input)?;
+                }
+                Peek::Passed
+            }
+            13 => Peek::Performed(Self::Fetch {
+                op: input.u32()?,
+                request: FetchRequest::decode(input)?,
+            }),
+            14 => {
+                Tick::skip(input)?;
+                Peek::Passed
+            }
+            15 => {
+                Status::skip(input)?;
+                Peek::Passed
+            }
+            16 => {
+                input.slice()?;
+                input.u32()?;
+                Peek::Passed
+            }
+            _ => {
+                Failure::skip(input)?;
+                Peek::Passed
+            }
+        })
+    }
+}
+
+impl FileMetadata {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.slice()?;
+        input.slice()?;
+        input.i64()?;
+        if input.bool()? {
+            input.slice()?;
+        }
+        if input.bool()? {
+            input.slice()?;
+        }
+        input.i64()?;
+        input.i64()?;
+        Ok(())
+    }
+}
+
+impl Transfer {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.u32()?;
+        input.i64()?;
+        input.u32()?;
+        Ok(())
+    }
+}
+
+impl Reroot {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.slice()?;
+        input.slice()?;
+        input.slice()?;
+        Ok(())
+    }
+}
+
+impl Failure {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        if input.bool()? {
+            input.slice()?;
+        }
+        if input.bool()? {
+            input.slice()?;
+        }
+        input.slice()?;
+        if input.bool()? {
+            input.slice()?;
+        }
+        if input.bool()? {
+            Value::skip(input)?;
+        }
+        if input.bool()? {
+            input.slice()?;
+        }
+        Ok(())
+    }
+}
+
+impl QueryRefusal {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.slice()?;
+        if input.bool()? {
+            input.slice()?;
+        }
+        if input.bool()? {
+            input.slice()?;
+        }
+        if input.bool()? {
+            input.slice()?;
+        }
+        if input.bool()? {
+            Value::skip(input)?;
+        }
+        Ok(())
+    }
+}
+
+impl Cause {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        if input.bool()? {
+            input.slice()?;
+        }
+        input.slice()?;
+        Ok(())
+    }
+}
+
+impl Outcome {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.tag(2)?;
+        Ok(())
+    }
+}
+
+impl Settlement {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.slice()?;
+        input.slice()?;
+        Outcome::skip(input)?;
+        if input.bool()? {
+            input.slice()?;
+        }
+        if input.bool()? {
+            input.slice()?;
+        }
+        if input.bool()? {
+            Cause::skip(input)?;
+        }
+        for _ in 0..input.count()? {
+            Reroot::skip(input)?;
+        }
+        input.f64()?;
+        input.u32()?;
+        Ok(())
+    }
+}
+
+impl Pending {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.u32()?;
+        input.u32()?;
+        input.u32()?;
+        input.u32()?;
+        input.u32()?;
+        input.u32()?;
+        Ok(())
+    }
+}
+
+impl TickEvent {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        match input.tag(6)? {
+            1 => {
+                QueryRefusal::skip(input)?;
+            }
+            2 => {
+                Reroot::skip(input)?;
+            }
+            3 => {
+                Settlement::skip(input)?;
+            }
+            4 => {
+                Cause::skip(input)?;
+            }
+            _ => {
+                input.slice()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Tick {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        for _ in 0..input.count()? {
+            input.slice()?;
+        }
+        input.u32()?;
+        for _ in 0..input.count()? {
+            TickEvent::skip(input)?;
+        }
+        input.u32()?;
+        input.u32()?;
+        input.u32()?;
+        input.u32()?;
+        input.u32()?;
+        input.u32()?;
+        input.u32()?;
+        input.u32()?;
+        input.u32()?;
+        input.u32()?;
+        input.u32()?;
+        input.u32()?;
+        input.u32()?;
+        input.f64()?;
+        input.u32()?;
+        if input.bool()? {
+            Pending::skip(input)?;
+        }
+        Ok(())
+    }
+}
+
+impl ReplicationPhase {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.tag(5)?;
+        Ok(())
+    }
+}
+
+impl Status {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        ReplicationPhase::skip(input)?;
+        input.bool()?;
+        if input.bool()? {
+            Failure::skip(input)?;
+        }
+        input.bool()?;
+        input.bool()?;
+        if input.bool()? {
+            input.f64()?;
+        }
+        input.bool()?;
+        input.u32()?;
+        input.u32()?;
+        input.u32()?;
+        input.u32()?;
+        Ok(())
+    }
+}
+
+impl CoreAnswer {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        match input.tag(11)? {
+            0 | 7 => {}
+            1 | 4 => {
+                input.slice()?;
+            }
+            2 => {
+                input.bool()?;
+            }
+            3 => {
+                input.i64()?;
+            }
+            6 => {
+                input.slice()?;
+                if input.bool()? {
+                    input.slice()?;
+                }
+                if input.bool()? {
+                    Value::skip(input)?;
+                }
+            }
+            8 => {
+                if input.bool()? {
+                    Transfer::skip(input)?;
+                }
+            }
+            9 => {
+                FileMetadata::skip(input)?;
+            }
+            _ => {
+                Failure::skip(input)?;
+            }
+        }
+        Ok(())
+    }
+}
 /// How the call `op` numbers is answered; `None` when no operation has that number.
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
