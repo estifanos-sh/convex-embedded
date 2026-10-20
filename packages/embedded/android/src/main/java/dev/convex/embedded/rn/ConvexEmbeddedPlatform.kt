@@ -1,6 +1,5 @@
 package dev.convex.embedded.rn
 
-import android.content.res.AssetManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.webkit.MimeTypeMap
@@ -27,24 +26,21 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.BufferedSink
 
-private fun ByteArray.text() = String(this, Charsets.UTF_8)
-
-private fun String.utf8() = toByteArray(Charsets.UTF_8)
-
 /**
- * What the platform performs for the C++ TurboModule (`cpp/ConvexEmbeddedPlatform.h`): sockets,
- * transfers and an action's fetch on React Native's own OkHttp client, files in the cache
- * directory and React Native's blob module, over the store the library opened under each handle.
- * Each operation that answers ends once through `Native.settle` (a fetch through `Native.fetched`)
- * with its `token`, from whichever thread finished.
+ * What the platform performs for the C++ TurboModule (`cpp/ConvexEmbeddedPlatform.h`), which reaches
+ * it through the library (`crates/mobile/src/android.rs`): sockets, transfers and an action's fetch
+ * on React Native's own OkHttp client, files in the cache directory and React Native's blob module,
+ * over the store the library opened under each handle. Each operation that answers ends once
+ * through `Library.settle` (a fetch through `Library.fetched`) with its `token`, from whichever
+ * thread finished.
  */
 class ConvexEmbeddedPlatform(private val context: ReactContext) {
   private val stores = ConcurrentHashMap<Long, Store>()
   private val background = Executors.newCachedThreadPool()
   private val gate = Hold()
 
-  fun resolve(path: ByteArray): ByteArray {
-    val requested = File(path.text())
+  fun resolve(path: String): String {
+    val requested = File(path)
     val resolved = if (requested.isAbsolute) requested else File(
       File(context.filesDir, "convex-embedded"),
       requested.path,
@@ -54,11 +50,8 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
         throw IllegalStateException("Could not create the native storage directory.")
       }
     }
-    return resolved.absolutePath.utf8()
+    return resolved.absolutePath
   }
-
-  /** The application's assets, where the build put the ICU data the module places beside a device pack. */
-  fun assets(): AssetManager = context.assets
 
   fun opened(handle: Long) {
     val connectivity = context.getSystemService(ConnectivityManager::class.java)
@@ -72,14 +65,14 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
   fun socketOpen(
     handle: Long,
     id: Int,
-    url: ByteArray,
-    names: Array<ByteArray>,
-    values: Array<ByteArray>,
+    url: String,
+    names: Array<String>,
+    values: Array<String>,
     token: Long,
   ) {
     val store = stores[handle] ?: return fail(token, "Native store is closed.")
-    val request = Request.Builder().url(url.text())
-    for (index in names.indices) request.header(names[index].text(), values[index].text())
+    val request = Request.Builder().url(url)
+    for (index in names.indices) request.header(names[index], values[index])
     store.sockets.open(id, request.build(), token, {
       if (BuildConfig.DIAGNOSTICS) gate.pass()
       store.frame(id, it)
@@ -91,46 +84,38 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     store.sockets.gone(id, token)
   }
 
-  fun socketSend(handle: Long, id: Int, message: ByteArray) {
-    stores[handle]?.sockets?.send(id, message.text())
+  fun socketSend(handle: Long, id: Int, message: String) {
+    stores[handle]?.sockets?.send(id, message)
   }
 
-  fun socketClose(handle: Long, id: Int, code: Int, reason: ByteArray) {
-    stores[handle]?.sockets?.close(id, code, reason.text())
+  fun socketClose(handle: Long, id: Int, code: Int, reason: String) {
+    stores[handle]?.sockets?.close(id, code, reason)
   }
 
-  fun exportFile(
-    handle: Long,
-    key: ByteArray,
-    op: Int,
-    size: Long,
-    contentType: ByteArray?,
-    token: Long,
-  ) = perform(token) {
-    val store = open(handle)
-    val url = store.exportFile(op, size, contentType?.text())
-    Native.settle(token, true, url?.utf8(), 0.0)
-  }
+  fun exportFile(handle: Long, op: Int, size: Long, contentType: String?, token: Long) =
+    perform(token) {
+      Library.settle(token, true, open(handle).exportFile(op, size, contentType), 0.0)
+    }
 
-  fun releaseFile(handle: Long, url: ByteArray) {
-    stores[handle]?.files?.release(url.text())
+  fun releaseFile(handle: Long, url: String) {
+    stores[handle]?.files?.release(url)
   }
 
   fun importBlob(
     handle: Long,
-    blobId: ByteArray,
+    blobId: String,
     offset: Long,
     size: Long,
     op: Int,
     chunk: Int,
     token: Long,
   ) = perform(token) {
-    open(handle).importBlob(written(), blobId.text(), offset, size, op, chunk)
-    Native.settle(token, true, null, 0.0)
+    open(handle).importBlob(written(), blobId, offset, size, op, chunk)
+    Library.settle(token, true, null, 0.0)
   }
 
   /** Settles the blob's id and size, a refusal's text with size -1, or neither when absent. */
-  fun exportBlob(handle: Long, key: ByteArray, op: Int, size: Long, token: Long) = perform(token) {
+  fun exportBlob(handle: Long, op: Int, size: Long, token: Long) = perform(token) {
     val store = open(handle)
     if (size > Int.MAX_VALUE) return@perform refuse(token, heapRefusal(size))
     val data = try {
@@ -139,26 +124,26 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
       return@perform refuse(token, heapRefusal(size))
     }
     if (!Library.fileFill(store.handle, op, size, data)) {
-      Native.settle(token, true, null, 0.0)
+      Library.settle(token, true, null, 0.0)
     } else {
-      Native.settle(token, true, blobs().store(data).utf8(), data.size.toDouble())
+      Library.settle(token, true, blobs().store(data), data.size.toDouble())
     }
   }
 
   fun upload(
     handle: Long,
-    url: ByteArray,
-    contentType: ByteArray?,
+    url: String,
+    contentType: String?,
     op: Int,
     size: Long,
     token: Long,
   ) = perform(token) {
-    val (status, body) = open(handle).upload(url.text(), contentType?.text(), op, size)
-    Native.settle(token, true, body.utf8(), status.toDouble())
+    val (status, body) = open(handle).upload(url, contentType, op, size)
+    Library.settle(token, true, body, status.toDouble())
   }
 
-  fun download(handle: Long, url: ByteArray, op: Int, chunk: Int, token: Long) = perform(token) {
-    Native.settle(token, true, null, open(handle).download(url.text(), op, chunk).toDouble())
+  fun download(handle: Long, url: String, op: Int, chunk: Int, token: Long) = perform(token) {
+    Library.settle(token, true, null, open(handle).download(url, op, chunk).toDouble())
   }
 
   fun cancelDownload(handle: Long, op: Int) {
@@ -170,18 +155,18 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
    * follows them itself, as Convex's runtime does.
    */
   fun fetch(
-    method: ByteArray,
-    url: ByteArray,
-    names: Array<ByteArray>,
-    values: Array<ByteArray>,
+    method: String,
+    url: String,
+    names: Array<String>,
+    values: Array<String>,
     body: ByteArray?,
     token: Long,
   ) {
     background.execute {
       try {
-        val request = Request.Builder().url(url.text())
-        for (index in names.indices) request.addHeader(names[index].text(), values[index].text())
-        val verb = method.text()
+        val request = Request.Builder().url(url)
+        for (index in names.indices) request.addHeader(names[index], values[index])
+        val verb = method
         // OkHttp refuses a POST with no body where fetch sends an empty one.
         val payload = body ?: if (verb == "GET" || verb == "HEAD") null else ByteArray(0)
         request.method(verb, payload?.toRequestBody())
@@ -191,20 +176,20 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
           .build()
         client.newCall(request.build()).execute().use { response ->
           val headers = response.headers
-          Native.fetched(
+          Library.fetched(
             token,
             null,
             response.code,
-            response.message.utf8(),
-            Array(headers.size) { headers.name(it).utf8() },
-            Array(headers.size) { headers.value(it).utf8() },
+            response.message,
+            Array(headers.size) { headers.name(it) },
+            Array(headers.size) { headers.value(it) },
             response.body?.bytes() ?: ByteArray(0),
-            response.request.url.toString().utf8(),
+            response.request.url.toString(),
           )
         }
       } catch (error: Throwable) {
-        val message = (error.message ?: error.javaClass.simpleName).utf8()
-        Native.fetched(token, message, 0, ByteArray(0), emptyArray(), emptyArray(), ByteArray(0), ByteArray(0))
+        val message = error.message ?: error.javaClass.simpleName
+        Library.fetched(token, message, 0, "", emptyArray(), emptyArray(), ByteArray(0), "")
       }
     }
   }
@@ -240,11 +225,11 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
   }
 
   private fun refuse(token: Long, refusal: String) =
-    Native.settle(token, true, refusal.utf8(), -1.0)
+    Library.settle(token, true, refusal, -1.0)
 
-  private fun fail(token: Long, message: String) = Native.settle(token, false, message.utf8(), 0.0)
+  private fun fail(token: Long, message: String) = Library.settle(token, false, message, 0.0)
 
-  private fun settle(token: Long, text: String) = Native.settle(token, true, text.utf8(), 0.0)
+  private fun settle(token: Long, text: String) = Library.settle(token, true, text, 0.0)
 
   /**
    * The text of `limitExceeded` for a file whose bytes the Java heap cannot hold: an allocation
@@ -464,7 +449,7 @@ private class Sockets {
   }
 
   fun gone(id: Int, token: Long) {
-    val socket = open[id] ?: return Native.settle(token, true, "websocket closed".utf8(), 0.0)
+    val socket = open[id] ?: return Library.settle(token, true, "websocket closed", 0.0)
     socket.whenGone(token)
   }
 
@@ -503,7 +488,7 @@ private class Socket(private val frame: (String) -> Boolean, private var opened:
 
   override fun onOpen(webSocket: WebSocket, response: Response) {
     val token = synchronized(this) { opened.also { opened = null } }
-    if (token != null) Native.settle(token, true, null, 0.0)
+    if (token != null) Library.settle(token, true, null, 0.0)
   }
 
   override fun onMessage(webSocket: WebSocket, text: String) {
@@ -541,7 +526,7 @@ private class Socket(private val frame: (String) -> Boolean, private var opened:
 
   fun whenGone(token: Long) {
     val ended = synchronized(this) { reason ?: run { waiting = token; null } }
-    if (ended != null) Native.settle(token, true, ended.utf8(), 0.0)
+    if (ended != null) Library.settle(token, true, ended, 0.0)
   }
 
   /** Ends the socket once: a connect still pending fails with `text`, a waiting host hears it. */
@@ -554,8 +539,8 @@ private class Socket(private val frame: (String) -> Boolean, private var opened:
       waiting = null
       settled
     }
-    if (pending != null) Native.settle(pending, false, text.utf8(), 0.0)
-    if (gone != null) Native.settle(gone, true, text.utf8(), 0.0)
+    if (pending != null) Library.settle(pending, false, text, 0.0)
+    if (gone != null) Library.settle(gone, true, text, 0.0)
     ended?.invoke()
     ended = null
   }

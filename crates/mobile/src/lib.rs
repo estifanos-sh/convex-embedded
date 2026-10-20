@@ -3,6 +3,8 @@
 //! store by the handle its open answered; the caller never enters the store, and a wait for a
 //! reply keeps no lock the core needs.
 
+#[cfg(any(target_os = "android", feature = "abi"))]
+mod android;
 mod ffi;
 #[cfg(any(target_os = "android", feature = "abi"))]
 /// cbindgen:ignore
@@ -11,6 +13,8 @@ mod performer;
 mod place;
 mod rows;
 
+#[cfg(any(target_os = "android", feature = "abi"))]
+pub use android::*;
 pub use ffi::{
     cem_bridge_contract_id, cem_buffer_free, cem_call, cem_close, cem_delete_path, cem_export_file,
     cem_frame, cem_give, cem_json_read, cem_json_write, cem_open_path, cem_place, cem_rows_walk,

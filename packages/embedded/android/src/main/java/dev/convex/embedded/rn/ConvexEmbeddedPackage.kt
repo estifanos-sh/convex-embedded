@@ -4,6 +4,7 @@ import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.uimanager.ViewManager
+import dev.convex.embedded.mobile.Native
 
 /**
  * Where React Native hands a library its `ReactApplicationContext`. The module itself is pure C++
@@ -13,7 +14,7 @@ import com.facebook.react.uimanager.ViewManager
  */
 class ConvexEmbeddedPackage : ReactPackage {
   override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> {
-    Native.attach(ConvexEmbeddedPlatform(reactContext))
+    Native.attach(ConvexEmbeddedPlatform(reactContext), reactContext.assets)
     return emptyList()
   }
 

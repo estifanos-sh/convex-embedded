@@ -806,10 +806,37 @@ const JNI_SYMBOLS = [
   "jsonRead",
   "jsonWrite",
   "close",
+  "attach",
+  "settle",
+  "fetched",
 ].map((name) => `Java_dev_convex_embedded_mobile_Native_${name}`);
-// The C the Android module (`android/CMakeLists.txt`) links against: its row builder and its
-// placing of a device pack.
-const ROW_SYMBOLS = ["cem_rows_walk", "cem_buffer_free", "cem_place"];
+// The C the Android module (`android/CMakeLists.txt`) links against: its row builder, its placing
+// of a device pack, and its platform (`crates/mobile/src/android.rs`).
+const MODULE_SYMBOLS = [
+  "cem_rows_walk",
+  "cem_buffer_free",
+  "cem_place",
+  ...[
+    "resolve",
+    "assets",
+    "opened",
+    "closing",
+    "socket_open",
+    "socket_gone",
+    "socket_send",
+    "socket_close",
+    "export_file",
+    "release_file",
+    "import_blob",
+    "export_blob",
+    "upload",
+    "download",
+    "cancel_download",
+    "fetch",
+    "memory",
+    "hold",
+  ].map((name) => `cem_android_${name}`),
+];
 // Android 15 devices use 16 KiB pages; every LOAD segment must be aligned to them.
 const PAGE_ALIGNMENT = 0x4000;
 const NATIVE = join(PACKAGE, "native");
@@ -1061,7 +1088,7 @@ const verifyAndroid = (): void => {
     }
     const symbols = read(nm, ["-D", "--defined-only", "--just-symbol-name", library]);
     requireSymbols(symbols, JNI_SYMBOLS, abi);
-    requireSymbols(symbols, ROW_SYMBOLS, abi);
+    requireSymbols(symbols, MODULE_SYMBOLS, abi);
   }
 };
 

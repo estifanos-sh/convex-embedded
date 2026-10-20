@@ -16,3 +16,8 @@ exclude = [
   "AAssetManager",
   "AAsset",
 ]
+
+# React Native Android's platform (`src/android.rs`), which no other target links.
+[defines]
+"target_os = android" = "__ANDROID__"
+"feature = abi" = "CEM_JNI"

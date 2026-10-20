@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.22.1)
 project(convex_embedded_module LANGUAGES CXX)
 
 # The pure C++ TurboModule (`../cpp/NativeConvexEmbedded.h`) and the Android platform it calls into
-# (`src/main/cpp`), added to the application's `libappmodules.so` by autolinking
+# (`src/main/cpp`, over the library's `cem_android_*`, which reach the Kotlin platform), added to the application's `libappmodules.so` by autolinking
 # (`../react-native.config.js`), after the codegen's `react_codegen_ConvexEmbeddedSpecs`.
 add_library(convex_embedded_module OBJECT
   ../cpp/NativeConvexEmbedded.cpp
@@ -39,5 +39,4 @@ target_link_libraries(convex_embedded_module
   ReactAndroid::reactnative
   react_codegen_ConvexEmbeddedSpecs
   convex_embedded_mobile
-  android
 )

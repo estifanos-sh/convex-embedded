@@ -8,7 +8,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use jni::{
     errors::JniError,
     jni_sig, jni_str,
-    objects::{JByteArray, JByteBuffer, JClass, JObject, JString, JValue},
+    objects::{JByteArray, JByteBuffer, JClass, JObject, JObjectArray, JString, JValue},
     refs::Reference as _,
     strings::JNIString,
     sys::{jboolean, jbyte, jint, jlong, jobject, jstring},
@@ -713,6 +713,98 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_close<'local>(
     bridge(&mut env, "close", &mut |env| {
         let settle = settle_into(env, &settled, |(): ()| Ok(0)).map_err(|error| error.marker())?;
         close_handle_with(store(handle), settle);
+        Ok(())
+    });
+}
+
+/// Hands React Native Android's module its platform (`ConvexEmbeddedPackage` makes it where React
+/// Native creates its packages) and the application's assets, which every `cem_android_*` call
+/// reaches from here.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_mobile_Native_attach<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    platform: JObject<'local>,
+    assets: JObject<'local>,
+) {
+    bridge(&mut env, "attach", &mut |env| {
+        let held = |value: &JObject<'_>, label: &str| {
+            env.new_global_ref(value)
+                .map_err(|error| host_error(format!("no {label} reference: {error}")).marker())
+        };
+        crate::android::attach(crate::android::Attached {
+            platform: held(&platform, "platform")?,
+            assets: held(&assets, "assets")?,
+        });
+        Ok(())
+    });
+}
+
+/// Ends the operation `token` names, once: `ok` with `text` and `number`, or its failure in `text`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_mobile_Native_settle<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    token: jlong,
+    ok: jboolean,
+    text: JString<'local>,
+    number: f64,
+) {
+    bridge(&mut env, "settle", &mut |env| {
+        let text = crate::android::java_text(env, &text)
+            .map_err(|error| host_error(format!("the text is invalid: {error}")).marker())?;
+        crate::android::settle(token, ok, text.as_deref(), number);
+        Ok(())
+    });
+}
+
+/// Ends the fetch `token` names, once: `error` null with the response, else its failure.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fetched<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    token: jlong,
+    error: JString<'local>,
+    status: jint,
+    status_text: JString<'local>,
+    names: JObjectArray<'local, JString<'local>>,
+    values: JObjectArray<'local, JString<'local>>,
+    body: JByteArray<'local>,
+    url: JString<'local>,
+) {
+    bridge(&mut env, "fetched", &mut |env| {
+        let read = |env: &mut Env<'local>| -> jni::errors::Result<_> {
+            let failure = crate::android::java_text(env, &error)?;
+            let names = crate::android::java_texts(env, &names)?;
+            let values = crate::android::java_texts(env, &values)?;
+            let headers: Vec<(String, String)> = names.into_iter().zip(values).collect();
+            Ok((
+                failure,
+                crate::android::java_text(env, &status_text)?.unwrap_or_default(),
+                headers,
+                crate::android::java_bytes(env, &body)?,
+                crate::android::java_text(env, &url)?.unwrap_or_default(),
+            ))
+        };
+        let (failure, status_text, headers, body, url) = match read(env) {
+            Ok(read) => read,
+            Err(error) => {
+                let text = format!("the response is invalid: {error}");
+                crate::android::fetched(token, Err(&text));
+                return Ok(());
+            }
+        };
+        let answer = match failure.as_deref() {
+            Some(failure) => Err(failure),
+            None => Ok(crate::android::Response {
+                status: u32::try_from(status).unwrap_or_default(),
+                status_text: &status_text,
+                headers: &headers,
+                body: &body,
+                url: &url,
+            }),
+        };
+        crate::android::fetched(token, answer);
         Ok(())
     });
 }

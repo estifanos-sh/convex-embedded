@@ -1,5 +1,7 @@
 package dev.convex.embedded.mobile
 
+import android.content.res.AssetManager
+import dev.convex.embedded.rn.ConvexEmbeddedPlatform
 import java.nio.ByteBuffer
 
 /**
@@ -11,6 +13,24 @@ object Native {
   init {
     System.loadLibrary("convex_embedded_mobile")
   }
+
+  /** Hands the library the platform the C++ module reaches through it, and the application's assets. */
+  external fun attach(platform: ConvexEmbeddedPlatform, assets: AssetManager)
+
+  /** Ends the operation `token` names: `ok` with `text` and `number`, or its failure in `text`. */
+  external fun settle(token: Long, ok: Boolean, text: String?, number: Double)
+
+  /** Ends the fetch `token` names: its response, or its failure in `error`. */
+  external fun fetched(
+    token: Long,
+    error: String?,
+    status: Int,
+    statusText: String,
+    names: Array<String>,
+    values: Array<String>,
+    body: ByteArray,
+    url: String,
+  )
 
   /** Hands the replication driver one frame of `socket`, waiting until it took it; whether it still reads. */
   external fun frame(handle: Long, socket: Long, message: String): Boolean

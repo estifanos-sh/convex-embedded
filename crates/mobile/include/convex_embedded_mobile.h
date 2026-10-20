@@ -21,6 +21,42 @@ typedef struct CemSlice {
   uintptr_t len;
 } CemSlice;
 
+typedef struct CemBuffer {
+  uint8_t *ptr;
+  uintptr_t len;
+  uintptr_t capacity;
+} CemBuffer;
+
+typedef struct CemHeader {
+  struct CemSlice name;
+  struct CemSlice value;
+} CemHeader;
+
+#if (defined(__ANDROID__) || defined(CEM_JNI))
+typedef void (*CemAndroidSettled)(void*, bool, struct CemSlice, double);
+#endif
+
+typedef struct CemFetchRequest {
+  struct CemSlice url;
+  struct CemSlice method;
+  const struct CemHeader *headers;
+  uintptr_t headers_len;
+  struct CemSlice body;
+} CemFetchRequest;
+
+typedef struct CemFetchReply {
+  uint32_t status;
+  struct CemSlice status_text;
+  const struct CemHeader *headers;
+  uintptr_t headers_len;
+  struct CemSlice body;
+  struct CemSlice url;
+} CemFetchReply;
+
+#if (defined(__ANDROID__) || defined(CEM_JNI))
+typedef void (*CemAndroidFetched)(void*, struct CemSlice, const struct CemFetchReply*);
+#endif
+
 typedef struct CemConnectEffect {
   uint32_t socket;
   struct CemSlice url;
@@ -63,29 +99,10 @@ typedef struct CemCancelEffect {
   uint32_t op;
 } CemCancelEffect;
 
-typedef struct CemHeader {
-  struct CemSlice name;
-  struct CemSlice value;
-} CemHeader;
-
-typedef struct CemFetchRequest {
-  struct CemSlice url;
-  struct CemSlice method;
-  const struct CemHeader *headers;
-  uintptr_t headers_len;
-  struct CemSlice body;
-} CemFetchRequest;
-
 typedef struct CemFetchEffect {
   uint32_t op;
   struct CemFetchRequest request;
 } CemFetchEffect;
-
-typedef struct CemBuffer {
-  uint8_t *ptr;
-  uintptr_t len;
-  uintptr_t capacity;
-} CemBuffer;
 
 typedef struct CemPerformer {
   void *context;
@@ -175,15 +192,6 @@ typedef struct CemDownloadedInput {
   const struct CemHostFailure *failure;
 } CemDownloadedInput;
 
-typedef struct CemFetchReply {
-  uint32_t status;
-  struct CemSlice status_text;
-  const struct CemHeader *headers;
-  uintptr_t headers_len;
-  struct CemSlice body;
-  struct CemSlice url;
-} CemFetchReply;
-
 typedef struct CemFetchedInput {
   uint32_t op;
   const struct CemFetchReply *reply;
@@ -197,6 +205,131 @@ typedef struct CemNetworkInput {
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
+
+#if (defined(__ANDROID__) || defined(CEM_JNI))
+bool cem_android_resolve(struct CemSlice path, struct CemBuffer *out, struct CemBuffer *error);
+#endif
+
+#if (defined(__ANDROID__) || defined(CEM_JNI))
+bool cem_android_assets(void **out, struct CemBuffer *error);
+#endif
+
+#if (defined(__ANDROID__) || defined(CEM_JNI))
+bool cem_android_opened(uint64_t handle, struct CemBuffer *error);
+#endif
+
+#if (defined(__ANDROID__) || defined(CEM_JNI))
+bool cem_android_closing(uint64_t handle, struct CemBuffer *error);
+#endif
+
+#if (defined(__ANDROID__) || defined(CEM_JNI))
+bool cem_android_socket_open(uint64_t handle,
+                             uint32_t socket,
+                             struct CemSlice url,
+                             const struct CemHeader *headers,
+                             uintptr_t count,
+                             void *context,
+                             CemAndroidSettled settled,
+                             struct CemBuffer *error);
+#endif
+
+#if (defined(__ANDROID__) || defined(CEM_JNI))
+bool cem_android_socket_gone(uint64_t handle,
+                             uint32_t socket,
+                             void *context,
+                             CemAndroidSettled settled,
+                             struct CemBuffer *error);
+#endif
+
+#if (defined(__ANDROID__) || defined(CEM_JNI))
+bool cem_android_socket_send(uint64_t handle,
+                             uint32_t socket,
+                             struct CemSlice message,
+                             struct CemBuffer *error);
+#endif
+
+#if (defined(__ANDROID__) || defined(CEM_JNI))
+bool cem_android_socket_close(uint64_t handle,
+                              uint32_t socket,
+                              int32_t code,
+                              struct CemSlice reason,
+                              struct CemBuffer *error);
+#endif
+
+#if (defined(__ANDROID__) || defined(CEM_JNI))
+bool cem_android_export_file(uint64_t handle,
+                             uint32_t op,
+                             uint64_t size,
+                             struct CemSlice content_type,
+                             void *context,
+                             CemAndroidSettled settled,
+                             struct CemBuffer *error);
+#endif
+
+#if (defined(__ANDROID__) || defined(CEM_JNI))
+bool cem_android_release_file(uint64_t handle, struct CemSlice url, struct CemBuffer *error);
+#endif
+
+#if (defined(__ANDROID__) || defined(CEM_JNI))
+bool cem_android_import_blob(uint64_t handle,
+                             struct CemSlice blob,
+                             uint64_t offset,
+                             uint64_t size,
+                             uint32_t op,
+                             uint32_t chunk,
+                             void *context,
+                             CemAndroidSettled settled,
+                             struct CemBuffer *error);
+#endif
+
+#if (defined(__ANDROID__) || defined(CEM_JNI))
+bool cem_android_export_blob(uint64_t handle,
+                             uint32_t op,
+                             uint64_t size,
+                             void *context,
+                             CemAndroidSettled settled,
+                             struct CemBuffer *error);
+#endif
+
+#if (defined(__ANDROID__) || defined(CEM_JNI))
+bool cem_android_upload(uint64_t handle,
+                        struct CemSlice url,
+                        struct CemSlice content_type,
+                        uint32_t op,
+                        uint64_t size,
+                        void *context,
+                        CemAndroidSettled settled,
+                        struct CemBuffer *error);
+#endif
+
+#if (defined(__ANDROID__) || defined(CEM_JNI))
+bool cem_android_download(uint64_t handle,
+                          struct CemSlice url,
+                          uint32_t op,
+                          uint32_t chunk,
+                          void *context,
+                          CemAndroidSettled settled,
+                          struct CemBuffer *error);
+#endif
+
+#if (defined(__ANDROID__) || defined(CEM_JNI))
+bool cem_android_cancel_download(uint64_t handle, uint32_t op, struct CemBuffer *error);
+#endif
+
+#if (defined(__ANDROID__) || defined(CEM_JNI))
+bool cem_android_fetch(const struct CemFetchRequest *request,
+                       void *context,
+                       CemAndroidFetched fetched,
+                       struct CemBuffer *error);
+#endif
+
+#if (defined(__ANDROID__) || defined(CEM_JNI))
+bool cem_android_memory(double *out, struct CemBuffer *error);
+#endif
+
+#if (defined(__ANDROID__) || defined(CEM_JNI))
+bool cem_android_hold(bool closed, struct CemBuffer *error);
+#endif
 
 const char *cem_bridge_contract_id(void);
 
