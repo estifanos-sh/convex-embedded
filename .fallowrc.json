@@ -41,6 +41,7 @@
     "packages/embedded/bench/linear/worker/*.ts",
     "packages/embedded/bench/linear/convex/*.ts",
     "packages/embedded/bench/linear/convex/embeddedTransport/**/*.ts",
+    "packages/embedded/bench/linear/local/*.ts",
     "crates/runtime/gate/convex/*.ts",
     "packages/embedded/src/device/root.ts",
     "packages/embedded/src/component/local.ts",
