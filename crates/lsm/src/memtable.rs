@@ -13,8 +13,14 @@
 //! once and never move, every word an atomic. The writer fills a record's words with relaxed
 //! stores and publishes it by a release store of the link or chain head that reaches it; a
 //! reader's acquire load of that word sees everything written before. So nothing here is
-//! `unsafe`, and a key costs its bytes rounded up to words and two words beside its links, about
+//! `unsafe`, and a key costs its bytes rounded up to words and three words beside its links, about
 //! one and a third, and a version its value so rounded and three words.
+//!
+//! Each node also links back to the node before it at the bottom level, so a descending walk
+//! steps by one link as an ascending one does. The writer sets a node's back link before linking
+//! it in and the next node's back link to it after, so a reader following back links reaches
+//! every node a walk forward would, and passes over only nodes linked in after its snapshot,
+//! whose versions it does not see.
 
 use std::cmp::Ordering as Order;
 use std::ops::Bound;
@@ -35,11 +41,12 @@ const NIL: u64 = u64::MAX;
 /// The head node, the arena's first record: before every key, at every level.
 const HEAD: u64 = 0;
 
-/// A node's words: its key's length and its height, its chain's head, then one link a level and
-/// its key.
+/// A node's words: its key's length and its height, its chain's head, its back link, then one
+/// link a level and its key.
 const NODE_SHAPE: usize = 0;
 const NODE_CHAIN: usize = 1;
-const NODE_LINKS: usize = 2;
+const NODE_BACK: usize = 2;
+const NODE_LINKS: usize = 3;
 /// A version's words: its stamp, its value's length and whether it writes, the next older
 /// version, then its value.
 const VERSION_STAMP: usize = 0;
@@ -198,7 +205,7 @@ impl Memtable {
     fn node(&self, cursor: &mut Cursor, key: &[u8], height: usize, chain: u64) -> u64 {
         let address = self.take(cursor, NODE_LINKS + height + key.len().div_ceil(8));
         let record = self.record(address);
-        let head = [((key.len() as u64) << 8) | height as u64, chain];
+        let head = [((key.len() as u64) << 8) | height as u64, chain, NIL];
         Self::fill(record, NODE_SHAPE, head.into_iter());
         Self::fill(record, NODE_LINKS, std::iter::repeat_n(NIL, height));
         Self::fill(
@@ -251,6 +258,18 @@ impl Memtable {
     fn link(&self, node: u64, level: usize, to: u64) {
         if let Some(link) = self.word(node, NODE_LINKS + level) {
             link.store(to, Ordering::Release);
+        }
+    }
+
+    /// The node before `node` at the bottom level, as its back link reads.
+    fn back(&self, node: u64) -> u64 {
+        self.word(node, NODE_BACK)
+            .map_or(NIL, |back| back.load(Ordering::Acquire))
+    }
+
+    fn link_back(&self, node: u64, to: u64) {
+        if let Some(back) = self.word(node, NODE_BACK) {
+            back.store(to, Ordering::Release);
         }
     }
 
@@ -391,10 +410,15 @@ impl Memtable {
         if height > self.top.load(Ordering::Relaxed) {
             self.top.store(height, Ordering::Relaxed);
         }
+        self.link_back(node, preds[0]);
         for (level, pred) in preds.iter_mut().enumerate().take(height) {
             self.link(node, level, self.next(*pred, level));
             self.link(*pred, level, node);
             *pred = node;
+        }
+        let after = self.next(node, 0);
+        if after != NIL {
+            self.link_back(after, node);
         }
         cursor.finger = preds;
         self.len.fetch_add(1, Ordering::Relaxed);
@@ -477,7 +501,7 @@ impl Memtable {
     }
 
     /// The version at or before `stamp` of each key the bounds admit, in key order or its
-    /// reverse. A step ascending costs one link; descending, a search.
+    /// reverse. A step costs one link either way.
     pub(crate) fn range<'a>(
         &'a self,
         lower: Bound<&'a [u8]>,
@@ -568,11 +592,9 @@ impl Entries<'_> {
                 return None;
             }
             self.node = if self.descending {
-                let prior = memtable.search(key, false).0;
-                if prior == HEAD {
-                    NIL
-                } else {
-                    prior
+                match memtable.back(node) {
+                    HEAD => NIL,
+                    prior => prior,
                 }
             } else {
                 memtable.next(node, 0)
