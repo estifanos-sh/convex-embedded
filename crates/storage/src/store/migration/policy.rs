@@ -280,7 +280,8 @@ impl Txn<'_> {
                     "originated record checksum mismatch; the store was preserved".to_owned(),
                 ));
             }
-            let push = envelope_decode(record)?;
+            let mut push = envelope_decode(record)?;
+            self.queued_read(generation, &record.identity_key, &mut push)?;
             if !target.admits(&push) {
                 thresholds
                     .entry(record.identity_key.as_str())

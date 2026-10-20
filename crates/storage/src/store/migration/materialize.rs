@@ -73,7 +73,7 @@ impl Txn<'_> {
         let encoded = next.encode();
         self.atomic(|| {
             for record in &page {
-                self.materialize_checked_origin_record(record)?;
+                self.materialize_checked_origin_record(generation, record)?;
             }
             self.write_bootstrap(
                 crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
@@ -110,7 +110,11 @@ impl Txn<'_> {
         })
     }
 
-    fn materialize_checked_origin_record(&self, record: &OriginRecord) -> Result<(), StorageError> {
+    fn materialize_checked_origin_record(
+        &self,
+        generation: i64,
+        record: &OriginRecord,
+    ) -> Result<(), StorageError> {
         let expected = origin_hash(
             &record.identity_key,
             record.kind,
@@ -130,18 +134,22 @@ impl Txn<'_> {
         let origin = Origin::decode(record.kind, &record.payload)?;
         let previous_identity = self.identity_key.read();
         self.identity_key.write(record.identity_key.as_str().into());
-        let materialized = self.materialize_origin_record(record, origin);
+        let materialized = self.materialize_origin_record(generation, record, origin);
         self.identity_key.write(previous_identity);
         materialized
     }
 
     fn materialize_origin_record(
         &self,
+        generation: i64,
         record: &OriginRecord,
         origin: Origin,
     ) -> Result<(), StorageError> {
         match origin {
-            Origin::PushEnvelope(envelope) => self.materialize_push_envelope(record, &envelope),
+            Origin::PushEnvelope(envelope) => {
+                self.materialize_push_envelope(generation, record, &envelope)
+            }
+            Origin::QueuedBase(_) | Origin::QueuedBaseUses(_) | Origin::QueuedRuntimes(_) => Ok(()),
             Origin::RemoteProjection { head, row } => {
                 self.materialize_remote_projection(&head, row)
             }
@@ -319,10 +327,12 @@ impl Txn<'_> {
 
     fn materialize_push_envelope(
         &self,
+        generation: i64,
         record: &OriginRecord,
         envelope: &[u8],
     ) -> Result<(), StorageError> {
-        let push = push_decode(envelope)?;
+        let mut push = push_decode(envelope)?;
+        self.queued_read(generation, &record.identity_key, &mut push)?;
         let commit_seq = push.commit_seq;
         self.commit_seq_note(commit_seq);
         let local_inserts = push

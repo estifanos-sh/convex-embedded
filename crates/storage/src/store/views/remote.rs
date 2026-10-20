@@ -280,7 +280,7 @@ impl Replay<'_> {
                 "push replay commit sequence {expected_commit_seq} does not match queued sequence {commit_seq}"
             )));
         }
-        let mut push = txn.queued_push(mutation_id)?.ok_or_else(|| {
+        let mut push = txn.queued_push_held(mutation_id)?.ok_or_else(|| {
             StorageError::Unsatisfiable(format!(
                 "push envelope {mutation_id} has no replay payload"
             ))

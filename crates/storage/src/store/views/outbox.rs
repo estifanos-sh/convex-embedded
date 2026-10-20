@@ -75,7 +75,7 @@ impl Outbox<'_> {
     pub fn replay(&self, replayed: Replayed) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
-                if txn.queued_push(&replayed.id)?.is_some() {
+                if txn.queued_push_held(&replayed.id)?.is_some() {
                     return Ok(());
                 }
                 let Some(call) = txn
@@ -130,6 +130,7 @@ impl Outbox<'_> {
                         module_graph_hash: replayed.module_graph_hash,
                         contract_id: crate::CURRENT_WIRE_CONTRACT_ID.to_owned(),
                     },
+                    runtime_at: 0,
                     function_name: call.path,
                     args: call.args,
                     id_paths: replayed.id_paths,
@@ -147,6 +148,7 @@ impl Outbox<'_> {
                     bases: Vec::new(),
                     uploads: 0,
                     after_images,
+                    unset: Vec::new(),
                     revision_checkpoints: Vec::new(),
                 };
                 let options = CommitOptions {

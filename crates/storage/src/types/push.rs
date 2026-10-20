@@ -149,6 +149,28 @@ impl Image {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Unset {
+    pub image: u32,
+    pub fields: Vec<String>,
+}
+
+impl Unset {
+    pub fn encode(&self, out: &mut Writer) {
+        out.u32(self.image);
+        out.list(&self.fields, &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            image: input.u32()?,
+            fields: input.list(&mut |input| input.str())?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Checkpoint {
     pub operation: String,
     pub table: String,
@@ -193,6 +215,7 @@ pub struct Push {
     pub logical_fingerprint: String,
     pub commit_seq: i64,
     pub runtime: Runtime,
+    pub runtime_at: u32,
     pub function_name: String,
     pub args: Value,
     pub id_paths: Vec<String>,
@@ -204,6 +227,7 @@ pub struct Push {
     pub bases: Vec<Base>,
     pub uploads: u32,
     pub after_images: Vec<Image>,
+    pub unset: Vec<Unset>,
     pub revision_checkpoints: Vec<Checkpoint>,
 }
 
@@ -214,6 +238,7 @@ impl Push {
         out.str(&self.logical_fingerprint);
         out.i64(self.commit_seq);
         self.runtime.encode(out);
+        out.u32(self.runtime_at);
         out.str(&self.function_name);
         Value::write(&self.args, out);
         out.list(&self.id_paths, &mut |out, v0| {
@@ -237,6 +262,9 @@ impl Push {
         out.list(&self.after_images, &mut |out, v0| {
             v0.encode(out);
         });
+        out.list(&self.unset, &mut |out, v0| {
+            v0.encode(out);
+        });
         out.list(&self.revision_checkpoints, &mut |out, v0| {
             v0.encode(out);
         });
@@ -249,6 +277,7 @@ impl Push {
             logical_fingerprint: input.str()?,
             commit_seq: input.i64()?,
             runtime: Runtime::decode(input)?,
+            runtime_at: input.u32()?,
             function_name: input.str()?,
             args: Value::read(input)?,
             id_paths: input.list(&mut |input| input.str())?,
@@ -260,6 +289,7 @@ impl Push {
             bases: input.list(&mut |input| Base::decode(input))?,
             uploads: input.u32()?,
             after_images: input.list(&mut |input| Image::decode(input))?,
+            unset: input.list(&mut |input| Unset::decode(input))?,
             revision_checkpoints: input.list(&mut |input| Checkpoint::decode(input))?,
         })
     }

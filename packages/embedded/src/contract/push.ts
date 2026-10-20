@@ -15,6 +15,15 @@
  * commit from the record it authors, and holds none of their values: the field store renders a
  * refused write's after-image at its record (docs/laws/settlement.md, Archive), so a write's
  * envelope costs what it changed, never the field.
+ *
+ * As the store holds a push, an image's `value` is what its write left in each field that differs
+ * from the row's queued base, and `unset` names, by the image's place in `afterImages`, each field
+ * the base holds that the write left absent. The base is the row's image in the first push the
+ * queue held for it, kept once beside the queue while a push the store holds names the row
+ * (`crates/storage/src/store/origin.rs`), so a queued keystroke costs what it changed, never the
+ * row. Its `runtime` is held once beside the queue, among the partition's queued runtimes, which
+ * `runtimeAt` names by its place, and its strings are empty. Every read of a push rebuilds each
+ * image whole against its base and names its runtime's strings again, and `unset` is empty.
  */
 export const PUSH_DECLARATION = {
   root: "Push",
@@ -36,6 +45,7 @@ export const PUSH_DECLARATION = {
         deleted: { table: "str", rowId: "str" },
       },
     },
+    Unset: { fields: { image: "u32", fields: "str[]" } },
     Checkpoint: {
       fields: {
         operation: "str",
@@ -53,6 +63,7 @@ export const PUSH_DECLARATION = {
         logicalFingerprint: "str",
         commitSeq: "i64",
         runtime: "Runtime",
+        runtimeAt: "u32",
         functionName: "str",
         args: "value",
         idPaths: "str[]",
@@ -64,6 +75,7 @@ export const PUSH_DECLARATION = {
         bases: "Base[]",
         uploads: "u32",
         afterImages: "Image[]",
+        unset: "Unset[]",
         revisionCheckpoints: "Checkpoint[]",
       },
     },

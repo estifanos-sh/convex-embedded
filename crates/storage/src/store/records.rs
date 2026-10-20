@@ -317,6 +317,16 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
                 row: full.then(value),
             })
             .to_vec(),
+        OriginKind::QueuedBase => vec![Origin::QueuedBase(value())],
+        OriginKind::QueuedBaseUses => vec![Origin::QueuedBaseUses(2)],
+        OriginKind::QueuedRuntimes => vec![Origin::QueuedRuntimes(vec![(
+            crate::push::Runtime {
+                schema_hash: "schema".to_owned(),
+                module_graph_hash: "graph".to_owned(),
+                contract_id: "contract".to_owned(),
+            },
+            1,
+        )])],
     }
 }
 

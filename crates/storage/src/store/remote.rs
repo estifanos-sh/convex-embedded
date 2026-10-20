@@ -299,6 +299,7 @@ impl Txn<'_> {
             self.driver.outbox_stage(self.carried(&record)?)?;
         }
         self.fields_bases_hold(mutation_id, &record.bases)?;
+        self.queued_hold(&mut record)?;
         let encoded = push_encode(&record);
         self.watermark_write(
             &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"),
@@ -372,8 +373,19 @@ impl Txn<'_> {
         })
     }
 
-    /// The push `mutation_id` queued, as the store holds it.
+    /// The push `mutation_id` queued, each image rebuilt whole.
     pub(super) fn queued_push(&self, mutation_id: &str) -> Result<Option<Push>, StorageError> {
+        let Some(mut push) = self.queued_push_held(mutation_id)? else {
+            return Ok(None);
+        };
+        let identity = self.identity_key.read();
+        self.queued_read(self.driver.generation(), &identity, &mut push)?;
+        Ok(Some(push))
+    }
+
+    /// The push `mutation_id` queued, as the store holds it: each image what its write changed
+    /// against its row's queued base.
+    pub(super) fn queued_push_held(&self, mutation_id: &str) -> Result<Option<Push>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
             .keys(&mut |keys| {
@@ -718,6 +730,7 @@ impl Txn<'_> {
             .outbox_stage(crate::outbox::Frame::Settled(vec![op_id.to_owned()]))?;
         if let Some(push) = queued {
             self.fields_bases_release(op_id, &push.bases)?;
+            self.queued_release(push)?;
         }
         let push_watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}");
         self.watermark_delete(&push_watermark)?;

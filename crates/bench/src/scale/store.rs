@@ -26,6 +26,11 @@
 //! - `pull-known` (S4, S10): a settlement answering 16 rows the replica already holds as they are
 //!   pulled, each of `n` fields, counted in allocations: a known row is probed, not rendered, so
 //!   it is flat in the row.
+//! - `queued per keystroke` (B1): `k` keystrokes typed offline into a small field of one row
+//!   whose document is large, each a replicated mutation the store queues, counted in the bytes
+//!   the store holds a keystroke once they are queued: a queued write holds what it changed, so a
+//!   keystroke holds well under the document (the outbox's frozen copy of each write is its own,
+//!   `docs/laws/contracts.md`, and is not counted here).
 //! - `place` (10): where a pending record writes a field, with `n` records pending.
 //! - `fields` (14): one mutation writing `n` fields (each as it holds it, so the record stays
 //!   within its command bound), a field's share.
@@ -655,6 +660,105 @@ fn settled(dir: &Path, n: usize) -> Result<u64, StorageError> {
     Ok(usage.blocks)
 }
 
+/// The bytes of the document `queued` types into.
+const DOCUMENT: usize = 16 * 1024;
+
+/// A keystroke-sized title: the same length whichever keystroke wrote it.
+fn title(at: usize) -> Value {
+    Value::String(format!("title {at:026}"))
+}
+
+/// A replicated mutation `mutation` writing `row` to the first note: its insert, or a patch.
+fn typed_into(
+    store: &EmbeddedStore,
+    mutation: &str,
+    insert: bool,
+    row: Object,
+) -> Result<(), StorageError> {
+    store.run().start(RunStart {
+        device: false,
+        args: Some(Value::Object(Object::new())),
+        call: None,
+        push: Some(RunPush {
+            mutation_id: mutation.to_owned(),
+            function: "notes:type".to_owned(),
+            seed: "0".to_owned(),
+            id_paths: Vec::new(),
+            schema_hash: "0".repeat(64),
+            module_graph_hash: "0".repeat(64),
+        }),
+    })?;
+    let (table, id, root) = (NOTES.to_owned(), note(0), true);
+    let write = if insert {
+        RunWrite::Insert { table, id, root }
+    } else {
+        RunWrite::Patch {
+            table,
+            id,
+            unset: Vec::new(),
+            time: None,
+            root,
+        }
+    };
+    store
+        .run()
+        .write(&write, ROOM, &Value::Object(row).encode())?;
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    Ok(())
+}
+
+fn held(store: &EmbeddedStore) -> Result<u64, StorageError> {
+    Ok(store
+        .maintenance()
+        .tally()?
+        .iter()
+        .map(|(_, _, keys, values)| keys + values)
+        .sum())
+}
+
+/// The bytes the store holds for each of `k` keystrokes typed offline into the title of a note
+/// whose body is `DOCUMENT` bytes, all queued behind the note's own insert.
+fn queued(dir: &Path, k: usize) -> Result<u64, StorageError> {
+    let store = open_notes(dir, &format!("scale-queued-{k}"))?;
+    let mut row = Object::new();
+    row.insert("body", Value::String("a".repeat(DOCUMENT)));
+    row.insert("title", title(0));
+    typed_into(&store, &format!("{:036}", 0), true, row)?;
+    let before = held(&store)?;
+    for at in 1..=k {
+        let mut row = Object::new();
+        row.insert("title", title(at));
+        typed_into(&store, &format!("{at:036}"), false, row)?;
+    }
+    let k = u64::try_from(k).unwrap_or(u64::MAX);
+    Ok(held(&store)?.saturating_sub(before) / k)
+}
+
+/// `queued` at `k` and `10k`: flat, and a keystroke holding under a quarter of the document.
+fn keystrokes(dir: &Path) -> Result<bool, StorageError> {
+    let (small, large) = (queued(dir, 100)?, queued(dir, 1_000)?);
+    let under = u64::try_from(DOCUMENT / 4).unwrap_or(u64::MAX);
+    let pass = large <= 2 * small.max(1) && small < under && large < under;
+    println!(
+        "{}",
+        super::gate(
+            "B1",
+            "queued per keystroke",
+            "bytes held a keystroke",
+            (100, 1_000),
+            (small, large),
+            "<= 2x, < d/4",
+            pass
+        )
+    );
+    Ok(pass)
+}
+
 const KNOWN: usize = 16;
 
 fn pulled(at: usize, fields: usize) -> AuthoritativeRow {
@@ -1133,6 +1237,7 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
         written(dir, 10_000)?,
     );
     flat &= queues(dir)?;
+    flat &= keystrokes(dir)?;
     flat &= appends(dir)?;
     flat &= super::parity::run(dir)?;
     if flat {
