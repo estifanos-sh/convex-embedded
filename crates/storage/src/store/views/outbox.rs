@@ -2,12 +2,14 @@
 //! partition's queue and its outbox each hold that the other does not, and the commit that queues
 //! a carried call again.
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::scoped;
-use crate::outbox::{Carried, Frame};
+use crate::outbox::{rename, Carried, Frame};
+use crate::push::Image;
+use crate::store::id::Alias;
 use crate::store::{
-    CommitMutation, CommitOptions, CommitSource, IdMapping, IdMappingContent, StorageError,
+    CommitMutation, CommitOptions, CommitSource, IdMapping, IdMappingContent, StorageError, Txn,
     WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::types::{CommitChanges, CommitPush};
@@ -67,8 +69,9 @@ impl Outbox<'_> {
     /// Queues `replayed` as a push of no device run: the deployment's run decides what it
     /// writes, as it does for a record of no field. Its arguments are the call's as the outbox
     /// holds them, read through every rename an earlier replay made, and its rows' recorded ids
-    /// are renamed to the ones minted now. A call the queue holds, or the outbox no longer does,
-    /// is left as it is.
+    /// are renamed to the ones minted now. Its after-images are the plain values the call's run
+    /// left, which only a refusal reads, to list them as the write's revisions. A call the queue
+    /// holds, or the outbox no longer does, is left as it is.
     pub fn replay(&self, replayed: Replayed) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
@@ -92,14 +95,15 @@ impl Outbox<'_> {
                     .zip(&replayed.inserts)
                     .map(|((table, _), fresh)| (table.clone(), fresh.clone()))
                     .collect();
-                if !inserts.is_empty() {
-                    txn.driver.outbox_stage(Frame::Bound(
-                        call.inserts
-                            .into_iter()
-                            .zip(replayed.inserts)
-                            .map(|((_, recorded), fresh)| (recorded, fresh))
-                            .collect(),
-                    ))?;
+                let minted: Vec<(String, String)> = call
+                    .inserts
+                    .into_iter()
+                    .zip(replayed.inserts)
+                    .map(|((_, recorded), fresh)| (recorded, fresh))
+                    .collect();
+                let after_images = txn.replayed_images(call.images, &minted)?;
+                if !minted.is_empty() {
+                    txn.driver.outbox_stage(Frame::Bound(minted))?;
                 }
                 let time = txn.store().clock.lock().next();
                 let now_ms = crate::clock::millis(time);
@@ -142,7 +146,7 @@ impl Outbox<'_> {
                     reads: Vec::new(),
                     bases: Vec::new(),
                     uploads: 0,
-                    after_images: Vec::new(),
+                    after_images,
                     revision_checkpoints: Vec::new(),
                 };
                 let options = CommitOptions {
@@ -161,5 +165,44 @@ impl Outbox<'_> {
                 txn.commit_batch(batch, options).map(|_| ())
             })
         })
+    }
+}
+
+impl Txn<'_> {
+    /// A carried call's images as this store names them: a row the call inserted under the id
+    /// minted for it now, a hosted row under the id this store gives it (`local_for`), and each
+    /// id a value names alike. An image of a table the schema no longer replicates is dropped.
+    fn replayed_images(
+        &self,
+        images: Vec<Image>,
+        minted: &[(String, String)],
+    ) -> Result<Vec<Image>, StorageError> {
+        let minted: FxHashMap<String, String> = minted.iter().cloned().collect();
+        let mut out = Vec::with_capacity(images.len());
+        for mut image in images {
+            let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) =
+                &mut image;
+            if self.store().replicated_def(table).is_err() {
+                continue;
+            }
+            let runtime = self.store().runtime(table)?;
+            if let Some(fresh) = minted.get(row_id.as_str()) {
+                row_id.clone_from(fresh);
+            } else if let Some(local) =
+                self.local_for(std::slice::from_ref(table), row_id, Alias::Derive)?
+            {
+                *row_id = local;
+            }
+            if let Image::Value { value, .. } = &mut image {
+                rename(value, &minted);
+                if let Some(walk) = runtime.walk.as_ref() {
+                    walk.rewrite(value, &mut |tables, id| {
+                        self.local_for(tables, id, Alias::Derive)
+                    })?;
+                }
+            }
+            out.push(image);
+        }
+        Ok(out)
     }
 }

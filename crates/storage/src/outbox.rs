@@ -17,9 +17,11 @@ use value::Value;
 
 use crate::error::StorageError;
 use crate::json;
+use crate::push::Image;
 
-/// The format's version: what version 1 means never changes.
-const VERSION: u8 = 1;
+/// The format's version this build writes: what each version means never changes, and every
+/// earlier one is read too.
+const VERSION: u8 = 2;
 const MAGIC: &[u8; 8] = b"CEOUTBOX";
 /// Magic, version, three zero bytes, epoch, region length, region checksum, header checksum.
 const HEADER: usize = 36;
@@ -56,14 +58,16 @@ fn io(error: lsm::Error) -> StorageError {
 #[derive(Clone)]
 pub(crate) enum Frame {
     /// A replicated write the store committed: its mutation id, the identity partition it was
-    /// written in, the function's path, its arguments as Convex JSON, and the ids of the rows
-    /// its run inserted, by table, in order.
+    /// written in, the function's path, its arguments as Convex JSON, the ids of the rows its
+    /// run inserted, by table, in order, and the plain values its run left in each row it wrote
+    /// (`images`, a JSON array; version 1 wrote none).
     Call {
         id: String,
         identity: String,
         path: String,
         args: String,
         inserts: Vec<(String, String)>,
+        images: String,
     },
     /// Writes the deployment answered, or that left the store unsent: none is replayed again.
     Settled(Vec<String>),
@@ -84,6 +88,7 @@ impl Frame {
                 path,
                 args,
                 inserts,
+                images,
             } => {
                 out.push_str("{\"call\":");
                 json::write_text(id, &mut out);
@@ -95,6 +100,8 @@ impl Frame {
                 out.push_str(args);
                 out.push_str(",\"inserts\":");
                 pairs(inserts, &mut out);
+                out.push_str(",\"images\":");
+                out.push_str(images);
                 out.push('}');
             }
             Self::Settled(ids) => {
@@ -138,6 +145,7 @@ impl Frame {
                 path: string(required("path")?)?,
                 args: required("args")?.to_owned(),
                 inserts: pairs_decode(required("inserts")?)?,
+                images: field("images").unwrap_or("[]").to_owned(),
             });
         }
         if let Some(ids) = field("settled") {
@@ -156,7 +164,7 @@ impl Frame {
         if let Some(bound) = field("bound") {
             return pairs_decode(bound).map(Self::Bound);
         }
-        Err(unreadable("a frame of a kind version 1 does not hold"))
+        Err(unreadable("a frame of a kind no version holds"))
     }
 }
 
@@ -200,6 +208,7 @@ fn pairs_decode(raw: &str) -> Result<Vec<(String, String)>, StorageError> {
 
 /// A file's header, as its first [`HEADER`] bytes hold it.
 struct Header {
+    version: u8,
     epoch: u64,
     region: u64,
     sum: u32,
@@ -209,7 +218,7 @@ impl Header {
     fn encode(&self) -> [u8; HEADER] {
         let mut out = [0u8; HEADER];
         out[..8].copy_from_slice(MAGIC);
-        out[8] = VERSION;
+        out[8] = self.version;
         out[12..20].copy_from_slice(&self.epoch.to_be_bytes());
         out[20..28].copy_from_slice(&self.region.to_be_bytes());
         out[28..32].copy_from_slice(&self.sum.to_be_bytes());
@@ -230,13 +239,14 @@ impl Header {
         if &head[..8] != MAGIC || checksum(&head[..32]) != word(32) {
             return Ok(None);
         }
-        if head[8] != VERSION || head[9..12] != [0, 0, 0] {
+        if !(1..=VERSION).contains(&head[8]) || head[9..12] != [0, 0, 0] {
             return Err(unreadable(&format!(
                 "version {} is not one this build reads",
                 head[8]
             )));
         }
         Ok(Some(Self {
+            version: head[8],
             epoch: long(12),
             region: long(20),
             sum: word(28),
@@ -258,12 +268,18 @@ pub struct Carried {
     pub path: String,
     pub args: Value,
     pub inserts: Vec<(String, String)>,
+    /// The rows its run wrote, as `[table, row, creationTime, value]`, or `[table, row]` for a
+    /// row it deleted.
+    pub images: Vec<Image>,
 }
 
 /// The two files and what the current one holds.
 pub(crate) struct Outbox {
     files: [Arc<dyn lsm::File>; 2],
     current: usize,
+    /// The version the current file's header names: a file of an earlier one is compacted into
+    /// this build's before anything is appended to it.
+    version: u8,
     epoch: u64,
     /// Where the next frame goes in the current file.
     end: u64,
@@ -305,6 +321,7 @@ impl Outbox {
         let mut outbox = Self {
             files,
             current: 0,
+            version: VERSION,
             epoch: 0,
             end: 0,
             calls: Vec::new(),
@@ -317,6 +334,7 @@ impl Outbox {
         };
         if let Some((index, header, bytes)) = best {
             outbox.current = index;
+            outbox.version = header.version;
             outbox.epoch = header.epoch;
             outbox.end = outbox.scan(&bytes)?;
         }
@@ -391,6 +409,11 @@ impl Outbox {
         }
         if self.end == 0 {
             self.start()?;
+        } else if self.version != VERSION {
+            if self.live > 0 && !self.durable {
+                self.sync()?;
+            }
+            self.compact()?;
         }
         let mut bytes = Vec::new();
         let mut spans = Vec::with_capacity(frames.len());
@@ -423,6 +446,7 @@ impl Outbox {
     fn start(&mut self) -> Result<(), StorageError> {
         self.epoch += 1;
         let header = Header {
+            version: VERSION,
             epoch: self.epoch,
             region: 0,
             sum: checksum(&[]),
@@ -431,6 +455,7 @@ impl Outbox {
         file.truncate(0).map_err(io)?;
         file.write(0, &header.encode()).map_err(io)?;
         self.end = HEADER as u64;
+        self.version = VERSION;
         self.written = true;
         Ok(())
     }
@@ -454,6 +479,7 @@ impl Outbox {
         }
         let other = 1 - self.current;
         let header = Header {
+            version: VERSION,
             epoch: self.epoch + 1,
             region: region.len() as u64,
             sum: checksum(&region),
@@ -463,6 +489,7 @@ impl Outbox {
         file.write(HEADER as u64, &region).map_err(io)?;
         file.write(0, &header.encode()).map_err(io)?;
         self.current = other;
+        self.version = VERSION;
         self.epoch += 1;
         self.end = (HEADER + region.len()) as u64;
         self.at = calls
@@ -488,6 +515,7 @@ impl Outbox {
             path,
             args,
             inserts,
+            images,
         } = Frame::decode(&payload)?
         else {
             return Err(unreadable("a call's frame holds another kind"));
@@ -499,6 +527,7 @@ impl Outbox {
                 path,
                 args,
                 inserts,
+                images,
             });
         }
         let mut value = json::value(&args)?;
@@ -517,6 +546,7 @@ impl Outbox {
                     (table, named)
                 })
                 .collect(),
+            images: images_write(&images_read(&images, &self.bound)?),
         })
     }
 
@@ -571,6 +601,7 @@ impl Outbox {
             path,
             args,
             inserts,
+            images,
             ..
         } = self.frame(call)?
         else {
@@ -581,8 +612,80 @@ impl Outbox {
             path,
             args: json::value(&args)?,
             inserts,
+            images: images_read(&images, &FxHashMap::default())?,
         }))
     }
+}
+
+/// The images a call frame's `images` text holds, every id in them read through `names`. Each
+/// item is read on its own, so a row's value nests no deeper than the store holds it.
+fn images_read(text: &str, names: &FxHashMap<String, String>) -> Result<Vec<Image>, StorageError> {
+    let shape = || unreadable("an image is not [table, row] or [table, row, time, value]");
+    json::array(text)?
+        .into_iter()
+        .map(|item| {
+            let parts = json::array(item.get())?;
+            let (table, row) = match (parts.first(), parts.get(1)) {
+                (Some(table), Some(row)) => (string(table.get())?, string(row.get())?),
+                _ => return Err(shape()),
+            };
+            let row_id = resolve(names, &row).to_owned();
+            match (parts.get(2), parts.get(3), parts.len()) {
+                (None, None, 2) => Ok(Image::Deleted { table, row_id }),
+                (Some(time), Some(value), 4) => {
+                    let json::Json::Number(time) = json::read(time.get())? else {
+                        return Err(shape());
+                    };
+                    let mut value = json::value(value.get())?;
+                    rename(&mut value, names);
+                    Ok(Image::Value {
+                        table,
+                        row_id,
+                        value,
+                        collaborative: Vec::new(),
+                        creation_time: time.as_f64().ok_or_else(shape)?,
+                    })
+                }
+                _ => Err(shape()),
+            }
+        })
+        .collect()
+}
+
+/// The `images` text of a call frame.
+pub(crate) fn images_write(images: &[Image]) -> String {
+    let mut out = String::from("[");
+    for (index, image) in images.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push('[');
+        match image {
+            Image::Value {
+                table,
+                row_id,
+                value,
+                creation_time,
+                ..
+            } => {
+                json::write_text(table, &mut out);
+                out.push(',');
+                json::write_text(row_id, &mut out);
+                out.push(',');
+                json::write(&Value::Float64(*creation_time), &mut out);
+                out.push(',');
+                json::write(value, &mut out);
+            }
+            Image::Deleted { table, row_id } => {
+                json::write_text(table, &mut out);
+                out.push(',');
+                json::write_text(row_id, &mut out);
+            }
+        }
+        out.push(']');
+    }
+    out.push(']');
+    out
 }
 
 /// What `id` is named now: the last of the renames `names` chains from it. A rename always

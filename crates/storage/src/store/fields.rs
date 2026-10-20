@@ -991,6 +991,7 @@ impl Txn<'_> {
             images: &kept.images,
             counter: Some(unsent.record.counter),
             left: &left,
+            refused: None,
         };
         let now = super::millis(self.store().clock.lock().next());
         let mut out = archived.clone();

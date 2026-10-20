@@ -56,7 +56,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             operation: "restore";
             ordinal: number;
             revision: {
+              code?:
+                | "EMBEDDED_REJECTED"
+                | "EMBEDDED_INADMISSIBLE"
+                | "EMBEDDED_REPLAY_RECLAIMED";
               createdAt: number;
+              data?: any;
               deleted: boolean;
               mutationId: string;
               origin: "savepoint" | "rejected" | "displaced" | "delete";
@@ -196,7 +201,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   operation: "restore";
                   ordinal: number;
                   revision: {
+                    code?:
+                      | "EMBEDDED_REJECTED"
+                      | "EMBEDDED_INADMISSIBLE"
+                      | "EMBEDDED_REPLAY_RECLAIMED";
                     createdAt: number;
+                    data?: any;
                     deleted: boolean;
                     mutationId: string;
                     origin: "savepoint" | "rejected" | "displaced" | "delete";
@@ -287,7 +297,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           value?: any;
         },
         {
+          code?:
+            | "EMBEDDED_REJECTED"
+            | "EMBEDDED_INADMISSIBLE"
+            | "EMBEDDED_REPLAY_RECLAIMED";
           createdAt: number;
+          data?: any;
           deleted: boolean;
           mutationId: string;
           origin: "savepoint" | "rejected" | "displaced" | "delete";
@@ -305,7 +320,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { disclose?: boolean; revId: string; rowId: string; table: string },
         {
+          code?:
+            | "EMBEDDED_REJECTED"
+            | "EMBEDDED_INADMISSIBLE"
+            | "EMBEDDED_REPLAY_RECLAIMED";
           createdAt: number;
+          data?: any;
           deleted: boolean;
           mutationId: string;
           origin: "savepoint" | "rejected" | "displaced" | "delete";
@@ -338,7 +358,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           continueCursor: string;
           isDone: boolean;
           page: Array<{
+            code?:
+              | "EMBEDDED_REJECTED"
+              | "EMBEDDED_INADMISSIBLE"
+              | "EMBEDDED_REPLAY_RECLAIMED";
             createdAt: number;
+            data?: any;
             deleted: boolean;
             mutationId: string;
             origin: "savepoint" | "rejected" | "displaced" | "delete";
@@ -367,7 +392,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { revId: string; rowId: string; table: string },
         {
+          code?:
+            | "EMBEDDED_REJECTED"
+            | "EMBEDDED_INADMISSIBLE"
+            | "EMBEDDED_REPLAY_RECLAIMED";
           createdAt: number;
+          data?: any;
           deleted: boolean;
           mutationId: string;
           origin: "savepoint" | "rejected" | "displaced" | "delete";
@@ -393,7 +423,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           value?: any;
         },
         {
+          code?:
+            | "EMBEDDED_REJECTED"
+            | "EMBEDDED_INADMISSIBLE"
+            | "EMBEDDED_REPLAY_RECLAIMED";
           createdAt: number;
+          data?: any;
           deleted: boolean;
           mutationId: string;
           origin: "savepoint" | "rejected" | "displaced" | "delete";

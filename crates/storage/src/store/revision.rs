@@ -14,13 +14,15 @@ const SETTLED: i64 = 0;
 
 /// A write a revision is archived from: its mutation, when it ran, its rows' after-images, the
 /// field store's record of it (`counter`), whose collaborative after-images it reads while the
-/// record is pending there, and those it read before the record left (`left`).
+/// record is pending there, those it read before the record left (`left`), and, for a write the
+/// deployment refused, why (`refused`).
 pub(super) struct Archive<'a> {
     pub(super) mutation_id: &'a str,
     pub(super) time: f64,
     pub(super) images: &'a [Image],
     pub(super) counter: Option<u64>,
     pub(super) left: &'a [((String, String, String), value::Value)],
+    pub(super) refused: Option<Refused<'a>>,
 }
 
 impl<'a> Archive<'a> {
@@ -31,6 +33,40 @@ impl<'a> Archive<'a> {
             images: &push.after_images,
             counter,
             left: &[],
+            refused: None,
+        }
+    }
+}
+
+/// Why the deployment refused a write, as its revision names it: the closed code the receipt
+/// keeps, and the data the receipt keeps beside it, or for an inadmissible write the refusal.
+#[derive(Clone, Copy)]
+pub(super) struct Refused<'a> {
+    rejection: crate::types::Rejection,
+    data: Option<&'a value::Value>,
+}
+
+impl<'a> Refused<'a> {
+    pub(super) const fn of(
+        rejection: crate::types::Rejection,
+        data: Option<&'a value::Value>,
+    ) -> Self {
+        Self { rejection, data }
+    }
+
+    fn write(self, row: &mut Fields) {
+        row.insert(
+            "code".to_owned(),
+            value::Value::String(self.rejection.code().to_owned()),
+        );
+        let data = match self.rejection {
+            crate::types::Rejection::Inadmissible(refusal) => Some(value::Value::Object(
+                value::Object::from([("refusal", value::Value::String(refusal.code().to_owned()))]),
+            )),
+            _ => self.data.cloned(),
+        };
+        if let Some(data) = data {
+            row.insert("data".to_owned(), data);
         }
     }
 }
@@ -46,6 +82,7 @@ impl Txn<'_> {
         &self,
         mutation_id: &str,
         counter: Option<u64>,
+        refused: Option<Refused<'_>>,
         retained: &[crate::types::RetainedRevision],
         now_ms: i64,
     ) -> Result<Option<CommitResult>, StorageError> {
@@ -55,7 +92,11 @@ impl Txn<'_> {
         let push = self.queued_push(mutation_id)?.ok_or_else(|| {
             StorageError::Unsatisfiable("rejected push envelope is missing".to_owned())
         })?;
-        self.rev_list_archived(&Archive::of(&push, counter), retained, now_ms)
+        let archive = Archive {
+            refused,
+            ..Archive::of(&push, counter)
+        };
+        self.rev_list_archived(&archive, retained, now_ms)
     }
 
     /// Lists the revisions `archive`'s write retained, as `rev_list_retained` does.
@@ -322,6 +363,9 @@ impl Txn<'_> {
         row.insert("status".to_owned(), text("retained"));
         // The deployment dates its copy by when the device ran the write; so does this one.
         row.insert("createdAt".to_owned(), value::Value::Float64(archive.time));
+        if let Some(refused) = archive.refused {
+            refused.write(&mut row);
+        }
         let image = archive.images.iter().find(|image| {
             let (Image::Value {
                 table: named,

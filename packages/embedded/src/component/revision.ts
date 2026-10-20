@@ -180,6 +180,8 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       createdAt: row.createdAt,
       deleted: row.deleted,
       value: row.value,
+      code: row.code,
+      data: row.data,
     };
   }
 

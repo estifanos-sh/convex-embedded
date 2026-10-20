@@ -72,7 +72,13 @@ A refused write, and an applied one whose collaborative write did not merge (a `
 below), keeps on its device one revision per row it wrote, with origin `rejected` and its
 `mutationId` the write's: the row's whole after-image, its plain values and each collaborative
 value the write changed as the device rendered them after the write, and every other collaborative
-value as the device holds it when the write is archived. The device lists it in the transaction
+value as the device holds it when the write is archived. A refused write's revision also says why:
+`code` is its closed code (`EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE` or
+`EMBEDDED_REPLAY_RECLAIMED`) and `data` the `ConvexError` data the deployment's handler threw, or
+`{ refusal: "limitExceeded" }` for an inadmissible write; both are absent on every other revision.
+A write the outbox carried past a store an update could not read, replayed with no device run and
+refused, is listed the same way, its value the plain values its run left in each row it wrote; the
+collaborative values its old store held are not carried. The device lists it in the transaction
 that settles the write (a Head'ed write once the deployment's write for it lands), so the `list`
 and `get` helpers of `revisions(table)`, called from the application's own replicated queries after
 its access check, read it offline and reactively. No revision is reached any other way:

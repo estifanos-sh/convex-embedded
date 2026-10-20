@@ -310,10 +310,10 @@ impl Txn<'_> {
         )
     }
 
-    /// The outbox's record of the queued `push`: the call as Convex receives it, each id its
-    /// arguments name bound to the hosted id the store maps it to, so it reads the same once the
-    /// store is gone; an id no hosted id maps yet is a row a write still queued inserts, which
-    /// the outbox binds when that write settles.
+    /// The outbox's record of the queued `push`: the call as Convex receives it and the plain
+    /// values its run left in each row it wrote, each id they name bound to the hosted id the
+    /// store maps it to, so it reads the same once the store is gone; an id no hosted id maps yet
+    /// is a row a write still queued inserts, which the outbox binds when that write settles.
     pub(super) fn carried(&self, push: &Push) -> Result<crate::outbox::Frame, StorageError> {
         let mut args = push.args.clone();
         for path in &push.id_paths {
@@ -332,6 +332,31 @@ impl Txn<'_> {
         }
         let mut text = String::new();
         crate::json::write(&args, &mut text);
+        let mut images = Vec::with_capacity(push.after_images.len());
+        for image in &push.after_images {
+            let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
+            if table == super::revision::REVISIONS {
+                continue;
+            }
+            let hosted = self
+                .id_read(table, row_id)?
+                .and_then(|mapping| mapping.convex_id().map(str::to_owned));
+            let mut image = image.clone();
+            match &mut image {
+                Image::Value { row_id, value, .. } => {
+                    self.hosted_bind(table, value)?;
+                    if let Some(hosted) = hosted {
+                        *row_id = hosted;
+                    }
+                }
+                Image::Deleted { row_id, .. } => {
+                    if let Some(hosted) = hosted {
+                        *row_id = hosted;
+                    }
+                }
+            }
+            images.push(image);
+        }
         Ok(crate::outbox::Frame::Call {
             id: push.mutation_id.clone(),
             identity: self.identity_key.read().as_ref().to_owned(),
@@ -342,6 +367,7 @@ impl Txn<'_> {
                 .iter()
                 .map(|insert| (insert.table.clone(), insert.local_id.clone()))
                 .collect(),
+            images: crate::outbox::images_write(&images),
         })
     }
 
@@ -535,6 +561,7 @@ impl Txn<'_> {
             projection.committed.extend(self.rev_list_retained(
                 &settlement.mutation_id,
                 settlement.record.as_ref().map(sequence::Answer::counter),
+                None,
                 &retained,
                 settlement.now_ms,
             )?);
@@ -623,9 +650,14 @@ impl Txn<'_> {
         targets: &[crate::types::RemoteRowTarget],
         projections: &[AuthoritativeRow],
     ) -> Result<AuthoritativeApplyResult, StorageError> {
-        let error = match &settlement.outcome {
-            RemoteSettlementOutcome::Rejected { rejection, .. } => rejection.record(),
-            RemoteSettlementOutcome::Applied { .. } => String::new(),
+        let (error, refused) = match &settlement.outcome {
+            RemoteSettlementOutcome::Rejected {
+                rejection, data, ..
+            } => (
+                rejection.record(),
+                Some(super::revision::Refused::of(*rejection, data.as_ref())),
+            ),
+            RemoteSettlementOutcome::Applied { .. } => (String::new(), None),
         };
         for job_id in schedules {
             self.schedule_fail(job_id, settlement.now_ms, &error)?;
@@ -645,6 +677,7 @@ impl Txn<'_> {
         committed.extend(self.rev_list_retained(
             &settlement.mutation_id,
             settlement.record.as_ref().map(sequence::Answer::counter),
+            refused,
             &reroots,
             settlement.now_ms,
         )?);
@@ -689,7 +722,14 @@ impl Txn<'_> {
             return Ok((reroot, None));
         }
         if !self.row_has_pending_edit(table, local_id)? {
-            return Ok((None, None));
+            // No device row carries the write (an outbox replay ran nothing here): its revision
+            // is its after-image alone.
+            let reroot = if retain {
+                self.archive_after_image(mutation_id, table, local_id, now_ms)?
+            } else {
+                None
+            };
+            return Ok((reroot, None));
         }
         let projection = self.remote_doc_read(table, local_id)?;
         let accepted_row = if projection.is_some() {

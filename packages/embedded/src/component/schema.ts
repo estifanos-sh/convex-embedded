@@ -12,7 +12,11 @@ import { workValidator } from "./pass";
 import { receiptValidator } from "./sequenced/answers";
 import { headFields } from "./sequenced/head";
 import { shapeValidator, storedPageValidator } from "./pages";
-import { revisionOriginValidator, revisionStatusValidator } from "../contract/revision";
+import {
+  revisionCodeValidator,
+  revisionOriginValidator,
+  revisionStatusValidator,
+} from "../contract/revision";
 
 export default defineSchema({
   /**
@@ -611,6 +615,8 @@ export default defineSchema({
     value: v.any().optional(),
     deleted: v.boolean(),
     createdAt: v.number(),
+    code: revisionCodeValidator.optional(),
+    data: v.any().optional(),
   })
     .index("by_revid", ["revId"])
     .index("by_table_and_rowid_and_revid", ["table", "rowId", "revId"])

@@ -8,6 +8,13 @@ export const revisionOriginValidator = v.union(
   v.literal("delete"),
 );
 
+/** Why the deployment refused the write a `rejected` revision keeps. */
+export const revisionCodeValidator = v.union(
+  v.literal("EMBEDDED_REJECTED"),
+  v.literal("EMBEDDED_INADMISSIBLE"),
+  v.literal("EMBEDDED_REPLAY_RECLAIMED"),
+);
+
 /** Whether a revision is the row's current one or a retained earlier one. */
 export const revisionStatusValidator = v.union(v.literal("active"), v.literal("retained"));
 
@@ -26,6 +33,8 @@ export const revisionValidator = v.object({
   createdAt: v.number(),
   deleted: v.boolean(),
   value: v.any().optional(),
+  code: revisionCodeValidator.optional(),
+  data: v.any().optional(),
 });
 
 /** One page of revisions, as `rev.list` returns it. */
