@@ -46,6 +46,13 @@ export const embeddedManifest = {
       visibility: "public",
     },
   },
+  ceilings: {
+    fill: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+  },
   history: {
     drop: {
       kind: "mutation",
@@ -326,11 +333,12 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "b2efee27931da5b49506799d7e414fbd5234089f87f2a5aae33d94ac4a33c38b";
+export const moduleGraphHash = "2413c04ad77619359013796a7ec2c0d931274a50da39e44b5ad60c24377213cd";
 
 export const modules = {
   attachments: () => import("./attachments.js"),
   cards: () => import("./cards.js"),
+  ceilings: () => import("./ceilings.js"),
   history: () => import("./history.js"),
   kinds: () => import("./kinds.js"),
   nests: () => import("./nests.js"),
