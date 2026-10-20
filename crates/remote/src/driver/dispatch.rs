@@ -16,6 +16,7 @@ use super::{
     settle::Settlement,
 };
 use crate::{
+    json::Json,
     protocol,
     pull::Capability,
     push::{
@@ -49,13 +50,12 @@ struct Call {
 }
 
 /// One queued mutation the next call carries: the counter the device keeps its record under, the
-/// record as the wire counts it (from its writer's first record), and, for a record no call can
-/// carry, what a call carrying it alone measures.
+/// fields its record writes, and its entry of the call, written once as JSON.
 struct Ready {
-    envelope: PushEnvelope,
+    envelope: Arc<PushEnvelope>,
     counter: u64,
-    record: Record,
-    oversize: Option<usize>,
+    fields: Vec<String>,
+    entry: String,
 }
 
 /// What the store holds to send now.
@@ -683,32 +683,17 @@ impl PushLane {
         session: &mut Session,
         replica: ReplicaId,
         pins: Vec<Pin>,
-        ready: Vec<Ready>,
+        mut ready: Vec<Ready>,
         pending: &[u64],
         base: u64,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        let ready = ready
-            .into_iter()
-            .map(|ready| {
-                (
-                    Arc::new(ready.envelope),
-                    ready.counter,
-                    ready.record,
-                    ready.oversize,
-                )
-            })
-            .collect::<Vec<_>>();
         let sent = ready
-            .iter()
-            .map(|(envelope, counter, record, _)| Sent {
-                envelope: Arc::clone(envelope),
-                counter: *counter,
-                fields: record
-                    .fields
-                    .iter()
-                    .map(|write| String::from_utf8_lossy(&write.field).into_owned())
-                    .collect(),
+            .iter_mut()
+            .map(|ready| Sent {
+                envelope: Arc::clone(&ready.envelope),
+                counter: ready.counter,
+                fields: std::mem::take(&mut ready.fields),
             })
             .collect::<VecDeque<_>>();
         tick.push_attempted += sent.len();
@@ -721,13 +706,7 @@ impl PushLane {
             acked: self.acked,
             pending,
             pins: &pins,
-            records: ready
-                .iter()
-                .map(|(envelope, _, record, oversize)| match oversize {
-                    Some(bytes) => envelope.oversize(record, *bytes),
-                    None => envelope.pushed(record),
-                })
-                .collect(),
+            records: ready.iter().map(|ready| Json::Raw(&ready.entry)).collect(),
         }
         .args();
         session.mutation_args(Waiter::Push, protocol::push_function()?, args)?;
@@ -741,6 +720,31 @@ impl PushLane {
             answers: None,
         });
         Ok(tick)
+    }
+
+    /// The record of `mutation`, the next the replica holds unanswered from counter `from`; the
+    /// records its push answered before it go to `pending`, as the wire counts them.
+    fn authored(
+        store: &EmbeddedStore,
+        from: u64,
+        mutation: &str,
+        base: u64,
+        pending: &mut Vec<u64>,
+    ) -> RemoteResult<Record> {
+        let mut found = None;
+        for authored in store.fields().batch(from, 1)? {
+            if authored.answered {
+                pending.push(authored.record.counter.saturating_sub(base));
+            } else if authored.mutation == mutation {
+                found = Some(authored.record);
+            }
+        }
+        found.ok_or_else(|| {
+            RemoteError::Protocol(format!(
+                "queued mutation {mutation} has no record: every replicated mutation authors one \
+                 in the transaction that queues it"
+            ))
+        })
     }
 
     /// The batch the store holds: each queued mutation, oldest first, bound to the hosted ids
@@ -762,13 +766,10 @@ impl PushLane {
         if !remainder && fields.answered()? {
             return Ok(Next::Hold);
         }
-        let envelopes = store
-            .remote()
-            .envelope()
-            .list(Limits::ARRAY_ITEMS.saturating_add(1))?;
-        if envelopes.is_empty() {
+        let queue = store.remote().envelope();
+        let Some(front) = queue.after(None)? else {
             return Ok(Next::Drained);
-        }
+        };
         match fields.replica()?.writer {
             None => fields.bind(writer)?,
             Some(bound) if bound == writer => {}
@@ -778,14 +779,21 @@ impl PushLane {
                 ))
             }
         }
+        let base = fields.replica()?.base;
+        let room = Limits::FUNCTION_ARGUMENT_BYTES.saturating_sub(frame);
+        let mut used = 0;
+        let mut pending = Vec::new();
+        let mut ready: Vec<Ready> = Vec::new();
+        let mut records: Vec<Record> = Vec::new();
         let mut cut = false;
-        let mut bound = Vec::with_capacity(envelopes.len());
-        for (at, queued) in envelopes.into_iter().enumerate() {
-            if at == Limits::ARRAY_ITEMS {
+        let mut from = 0;
+        let mut queued = Some(front);
+        while let Some(item) = queued.take() {
+            if ready.len() == Limits::ARRAY_ITEMS {
                 cut = true;
                 break;
             }
-            let mut envelope = PushEnvelope::decode(queued)?;
+            let mut envelope = PushEnvelope::decode(item)?;
             if envelope.runtime.contract_id != runtime.contract_id {
                 return Err(RemoteError::DeploymentMismatch(format!(
                     "queued mutation {} uses wire contract {} (this app uses {}); local data was preserved, so update the app before replaying it",
@@ -795,104 +803,74 @@ impl PushLane {
             envelope.runtime.clone_from(runtime);
             match bind(store, &mut envelope)? {
                 Bound::Ready => {}
-                Bound::Unresolved if bound.is_empty() => {}
+                Bound::Unresolved if ready.is_empty() => {}
                 Bound::Unresolved | Bound::Uploading => break,
             }
-            bound.push(envelope);
-        }
-        if bound.is_empty() {
-            return Ok(Next::Hold);
-        }
-        let base = fields.replica()?.base;
-        let mut pending = Vec::new();
-        let mut unanswered = BTreeMap::new();
-        let mut sent = BTreeMap::new();
-        for authored in fields.batch(bound.len())? {
-            if authored.answered {
-                pending.push(authored.record.counter.saturating_sub(base));
+            let answered = pending.len();
+            let mut record =
+                Self::authored(store, from, &envelope.mutation_id, base, &mut pending)?;
+            used += pending[answered..]
+                .iter()
+                .map(|counter| listed(&[*counter]))
+                .sum::<usize>();
+            let counter = record.counter;
+            from = counter + 1;
+            record.counter = counter.saturating_sub(base);
+            record.since = record.since.saturating_sub(base);
+            let entry = envelope.pushed(&record);
+            let mut bytes = entry.measure();
+            let mut text = String::new();
+            if used + bytes > room {
+                if !ready.is_empty() {
+                    cut = true;
+                    break;
+                }
+                let entry = envelope.oversize(&record, frame + used + bytes);
+                bytes = entry.measure();
+                entry.write(&mut text);
             } else {
-                sent.insert(authored.record.counter, authored.record.clone());
-                unanswered.insert(authored.mutation, authored.record);
+                entry.write(&mut text);
+            }
+            used += bytes;
+            ready.push(Ready {
+                fields: record
+                    .fields
+                    .iter()
+                    .map(|write| String::from_utf8_lossy(&write.field).into_owned())
+                    .collect(),
+                counter,
+                entry: text,
+                envelope: Arc::new(envelope),
+            });
+            records.push(record);
+            if let Some(last) = ready.last() {
+                queued =
+                    queue.after(Some((last.envelope.commit_seq, &last.envelope.mutation_id)))?;
             }
         }
-        let (ready, bounded) = Self::ready(bound, unanswered, base, frame + listed(&pending))?;
-        let carried: Vec<&Record> = ready
-            .iter()
-            .filter_map(|ready| sent.get(&ready.counter))
-            .collect();
-        if !carried.is_empty() {
-            fields.send(&carried)?;
+        if ready.is_empty() {
+            return Ok(Next::Hold);
         }
+        for (ready, record) in ready.iter().zip(&mut records) {
+            record.counter = ready.counter;
+        }
+        fields.send(&records.iter().collect::<Vec<_>>())?;
         Ok(Next::Send {
             ready,
             pending,
             base,
-            cut: cut || bounded,
+            cut,
         })
-    }
-
-    /// Each of the `bound` mutations paired with its record, as many as a call's arguments hold
-    /// past `frame`, and whether the bound held back the rest. A record that alone crosses it
-    /// goes as its `oversize` entry.
-    fn ready(
-        bound: Vec<PushEnvelope>,
-        mut unanswered: BTreeMap<String, Record>,
-        base: u64,
-        frame: usize,
-    ) -> RemoteResult<(Vec<Ready>, bool)> {
-        let room = Limits::FUNCTION_ARGUMENT_BYTES.saturating_sub(frame);
-        let mut used = 0;
-        let mut ready: Vec<Ready> = Vec::with_capacity(bound.len());
-        for envelope in bound {
-            let record = unanswered.remove(&envelope.mutation_id).ok_or_else(|| {
-                RemoteError::Protocol(format!(
-                    "queued mutation {} has no record: every replicated mutation authors one in \
-                     the transaction that queues it",
-                    envelope.mutation_id
-                ))
-            })?;
-            if ready
-                .last()
-                .is_some_and(|last| last.counter >= record.counter)
-            {
-                return Err(RemoteError::protocol(
-                    "queued mutations' records are not in counter order",
-                ));
-            }
-            let counter = record.counter;
-            let record = Record {
-                counter: counter.saturating_sub(base),
-                since: record.since.saturating_sub(base),
-                ..record
-            };
-            let mut bytes = envelope.pushed(&record).measure();
-            let mut oversize = None;
-            if used + bytes > room {
-                if !ready.is_empty() {
-                    return Ok((ready, true));
-                }
-                oversize = Some(frame + bytes);
-                bytes = envelope.oversize(&record, frame + bytes).measure();
-            }
-            used += bytes;
-            ready.push(Ready {
-                envelope,
-                counter,
-                record,
-                oversize,
-            });
-        }
-        Ok((ready, false))
     }
 }
 
 /// What `pending` adds to a call's arguments: the counters ride once, on the call, whose frame
 /// measured them as `[]`.
 fn listed(pending: &[u64]) -> usize {
-    crate::json::Json::List(
+    Json::List(
         pending
             .iter()
-            .map(|counter| crate::json::Json::Owned(crate::push::count(*counter)))
+            .map(|counter| Json::Owned(crate::push::count(*counter)))
             .collect(),
     )
     .measure()

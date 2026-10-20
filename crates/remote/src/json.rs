@@ -4,11 +4,13 @@
 use crate::sync::Value;
 
 /// One JSON value of a request: a value it borrows or owns, text, a list, or an object
-/// whose fields are written in key order, as a [`Value::Object`]'s are.
+/// whose fields the caller lists in key order, as a [`Value::Object`]'s are written.
 pub(crate) enum Json<'a> {
     Value(&'a Value),
     Owned(Value),
     Text(&'a str),
+    /// JSON already written, as a pre-rendered entry.
+    Raw(&'a str),
     List(Vec<Json<'a>>),
     Object(Vec<(&'static str, Json<'a>)>),
 }
@@ -20,6 +22,7 @@ impl Json<'_> {
             Self::Value(value) => storage::json::size(value),
             Self::Owned(value) => storage::json::size(value),
             Self::Text(text) => storage::json::text_size(text),
+            Self::Raw(raw) => raw.len(),
             Self::List(items) => {
                 2 + items.len().saturating_sub(1) + items.iter().map(Self::size).sum::<usize>()
             }
@@ -40,6 +43,7 @@ impl Json<'_> {
             Self::Value(value) => value.size(),
             Self::Owned(value) => value.size(),
             Self::Text(text) => 2 + text.len(),
+            Self::Raw(_) => 0,
             Self::List(items) => 2 + items.iter().map(Self::measure).sum::<usize>(),
             Self::Object(fields) => {
                 2 + fields
@@ -55,6 +59,7 @@ impl Json<'_> {
             Self::Value(value) => storage::json::write(value, out),
             Self::Owned(value) => storage::json::write(value, out),
             Self::Text(text) => storage::json::write_text(text, out),
+            Self::Raw(raw) => out.push_str(raw),
             Self::List(items) => {
                 out.push('[');
                 for (index, item) in items.iter().enumerate() {
@@ -66,10 +71,8 @@ impl Json<'_> {
                 out.push(']');
             }
             Self::Object(fields) => {
-                let mut ordered = fields.iter().collect::<Vec<_>>();
-                ordered.sort_unstable_by_key(|(key, _)| *key);
                 out.push('{');
-                for (index, (key, field)) in ordered.into_iter().enumerate() {
+                for (index, (key, field)) in fields.iter().enumerate() {
                     if index > 0 {
                         out.push(',');
                     }

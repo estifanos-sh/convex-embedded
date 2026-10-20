@@ -102,7 +102,7 @@ fn drain(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let (_, device) = offline(dir, &format!("scale-drain-{n}"), 100, n)?;
     let fields = device.store.fields();
     let (usage, sent) = HEAP.measure(|| -> Result<(), StorageError> {
-        let window = fields.batch(256)?;
+        let window = fields.batch(0, 256)?;
         let records: Vec<_> = window.iter().map(|held| &held.record).collect();
         fields.send(&records)
     });
@@ -181,7 +181,7 @@ fn remote(dir: &Path, n: usize, own: bool) -> Result<(u64, u64), StorageError> {
 fn refusal(dir: &Path, chars: usize, n: usize) -> Result<u64, StorageError> {
     let (_, device) = offline(dir, &format!("scale-refusal-{chars}-{n}"), chars, n)?;
     let fields = device.store.fields();
-    let window = fields.batch(1)?;
+    let window = fields.batch(0, 1)?;
     let Some(first) = window.first() else {
         return Ok(0);
     };

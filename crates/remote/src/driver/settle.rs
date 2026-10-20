@@ -44,21 +44,20 @@ impl Settlement<'_> {
             },
         };
         let now = session.clock.now_ms();
-        let envelope = self.envelope.clone();
-        let answer = self.answer.clone();
+        let envelope = self.envelope;
+        let answer = self.answer;
         let committed_at = self.committed_at;
         let observed = session.observed();
-        let settled = session.store.write(move |store| {
-            let queued = queued_front(store, &envelope)?;
-            let projections =
-                authoritative_projections(store, &queued, &answer, now, committed_at)?;
+        let settled = session.store.write(|store| {
+            let queued = queued_front(store, envelope)?;
+            let projections = authoritative_projections(store, &queued, answer, now, committed_at)?;
             let outcome = match code {
                 None => {
-                    let (ids, dropped) = inserts(&queued, &answer)?;
+                    let (ids, dropped) = inserts(&queued, answer)?;
                     storage::RemoteSettlementOutcome::Applied {
                         ids,
                         dropped,
-                        schedules: schedules(&queued, &answer)?,
+                        schedules: schedules(&queued, answer)?,
                         projections,
                         revisions: std::sync::Arc::clone(&answer.revisions),
                         committed_at,
@@ -76,7 +75,7 @@ impl Settlement<'_> {
                     rejected(&queued, code.rejection(), answer.data.clone(), projections)
                 }
             };
-            uploads(&queued, &answer, code.is_none())?;
+            uploads(&queued, answer, code.is_none())?;
             Ok(store
                 .remote()
                 .settlement()
@@ -150,9 +149,7 @@ fn queued_front(store: &EmbeddedStore, envelope: &PushEnvelope) -> RemoteResult<
     let queued = store
         .remote()
         .envelope()
-        .list(1)?
-        .into_iter()
-        .next()
+        .after(None)?
         .map(PushEnvelope::decode)
         .transpose()?
         .ok_or_else(|| RemoteError::protocol("a record's answer lost its queued mutation"))?;

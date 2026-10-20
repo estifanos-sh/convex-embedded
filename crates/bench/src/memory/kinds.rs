@@ -627,7 +627,7 @@ impl Device {
         let batch: Vec<_> = self
             .store
             .fields()
-            .batch(room)?
+            .batch(0, room)?
             .into_iter()
             .filter(|held| !held.answered)
             .collect();

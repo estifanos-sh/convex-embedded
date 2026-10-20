@@ -37,7 +37,7 @@ impl Outbox<'_> {
                 let identity = txn.identity_key.read();
                 let queued: Vec<String> = txn
                     .driver
-                    .keys(&mut |keys| keys.remote_queued(&identity, usize::MAX))?
+                    .keys(&mut |keys| keys.remote_queued(&identity, None, usize::MAX))?
                     .into_iter()
                     .filter_map(|watermark| {
                         watermark

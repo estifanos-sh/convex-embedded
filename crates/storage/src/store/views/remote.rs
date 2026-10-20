@@ -172,8 +172,13 @@ impl HeldPage<'_> {
 }
 
 impl Envelope<'_> {
-    pub fn list(&self, num_items: usize) -> Result<Vec<crate::types::QueuedPush>, StorageError> {
-        self.store.read(|txn| txn.push_envelopes(num_items))
+    /// The queued push after the one `previous` names by its commit sequence and mutation id, or
+    /// the front when it names none.
+    pub fn after(
+        &self,
+        previous: Option<(i64, &str)>,
+    ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
+        self.store.read(|txn| txn.push_envelope_after(previous))
     }
 }
 
@@ -213,28 +218,35 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.page_attempt_read(&identity, subscription))
     }
 
-    /// The oldest `num_items` queued pushes.
-    fn push_envelopes(
+    /// The queued push after `previous`, or the front.
+    fn push_envelope_after(
         &self,
-        num_items: usize,
-    ) -> Result<Vec<crate::types::QueuedPush>, StorageError> {
-        if num_items == 0 {
-            return Ok(Vec::new());
-        }
+        previous: Option<(i64, &str)>,
+    ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
         let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.remote_queued(&identity, num_items))?
-            .into_iter()
-            .map(|watermark| {
-                watermark
-                    .strip_prefix(REMOTE_PUSH_ENVELOPE_PREFIX)
-                    .map(|mutation_id| self.queued_push(mutation_id))
-                    .transpose()?
-                    .flatten()
-                    .map(|push| crate::types::QueuedPush { push })
-                    .ok_or_else(missing_envelope)
-            })
-            .collect()
+        let previous = previous
+            .map(|(commit_seq, id)| (commit_seq, format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{id}")));
+        let Some(watermark) = self
+            .driver
+            .keys(&mut |keys| {
+                keys.remote_queued(
+                    &identity,
+                    previous.as_ref().map(|(seq, mark)| (*seq, mark.as_str())),
+                    1,
+                )
+            })?
+            .pop()
+        else {
+            return Ok(None);
+        };
+        watermark
+            .strip_prefix(REMOTE_PUSH_ENVELOPE_PREFIX)
+            .map(|mutation_id| self.queued_push(mutation_id))
+            .transpose()?
+            .flatten()
+            .map(|push| crate::types::QueuedPush { push })
+            .ok_or_else(missing_envelope)
+            .map(Some)
     }
 }
 

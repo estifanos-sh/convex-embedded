@@ -187,6 +187,53 @@ fn scope(dir: &Path, n: usize) -> Result<usize, String> {
     Ok(driver.outstanding())
 }
 
+/// Queues one pushed mutation that inserts a row, its arguments naming `unresolved`, a local row
+/// no hosted id maps, when it is given.
+fn queue(
+    store: &EmbeddedStore,
+    mutation_id: &str,
+    unresolved: Option<&str>,
+) -> Result<(), storage::StorageError> {
+    let mut args = Object::new();
+    if let Some(id) = unresolved {
+        args.insert("id", Value::String(id.to_owned()));
+    }
+    store.run().start(RunStart {
+        device: false,
+        args: Some(Value::Object(args)),
+        call: None,
+        push: Some(RunPush {
+            mutation_id: mutation_id.to_owned(),
+            function: "notes:add".to_owned(),
+            seed: "seed".to_owned(),
+            id_paths: unresolved.map(|_| "/id".to_owned()).into_iter().collect(),
+            schema_hash: "0".repeat(64),
+            module_graph_hash: "0".repeat(64),
+        }),
+    })?;
+    let mut row = Object::new();
+    row.insert("body", Value::String("x".to_owned()));
+    store.run().write(
+        &RunWrite::Insert {
+            table: "notes".to_owned(),
+            id: format!("notes|{:032x}", 0),
+            root: true,
+        },
+        RunRoom {
+            read: usize::MAX,
+            written: usize::MAX,
+        },
+        &Value::Object(row).encode(),
+    )?;
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    Ok(())
+}
+
 /// A store whose replica holds `n` followed fields, each under a capability past the seq the store
 /// holds it at, with a record of the replica pending in it that no queued push carries; with
 /// `push`, a mutation first, whose queued push the driver sends.
@@ -202,39 +249,7 @@ fn crowded(
         let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
         store.fields().bind(writer)?;
         if push {
-            store.run().start(RunStart {
-                device: false,
-                args: Some(Value::Object(Object::new())),
-                call: None,
-                push: Some(RunPush {
-                    mutation_id: "pushed".to_owned(),
-                    function: "notes:add".to_owned(),
-                    seed: "seed".to_owned(),
-                    id_paths: Vec::new(),
-                    schema_hash: "0".repeat(64),
-                    module_graph_hash: "0".repeat(64),
-                }),
-            })?;
-            let mut row = Object::new();
-            row.insert("body", Value::String("x".to_owned()));
-            store.run().write(
-                &RunWrite::Insert {
-                    table: "notes".to_owned(),
-                    id: format!("notes|{:032x}", 0),
-                    root: true,
-                },
-                RunRoom {
-                    read: usize::MAX,
-                    written: usize::MAX,
-                },
-                &Value::Object(row).encode(),
-            )?;
-            store.run().finish(RunFinish::Returned {
-                result: None,
-                commit_ts: false,
-                effects: RunEffects::default(),
-                changes: false,
-            })?;
+            queue(&store, "pushed", None)?;
         }
         for at in 0..n {
             let field = field_at(at);
@@ -418,6 +433,80 @@ fn settled(dir: &Path, n: usize) -> Result<u64, String> {
     Ok(usage.blocks)
 }
 
+/// The allocations of the turn that connects while `n` pushed mutations are queued, the first
+/// sendable and every later one naming a row no hosted id maps yet: the call carries one.
+fn dispatched(dir: &Path, n: usize) -> Result<u64, String> {
+    let (store, mut entropy) = store(dir, &format!("dispatch-{n}"))?;
+    (|| {
+        store.migration().prepare(&schema())?;
+        let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
+        store.fields().bind(writer)?;
+        queue(&store, "q0", None)?;
+        for at in 1..n {
+            queue(&store, &format!("q{at}"), Some("notes|unmapped"))?;
+        }
+        Ok::<_, storage::StorageError>(())
+    })()
+    .map_err(|error| error.to_string())?;
+    let mut driver = open(
+        store,
+        value::Entropy::new(entropy.read()),
+        Operations::default(),
+    )?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Call {
+            call: 1,
+            command: Command::Identity,
+        },
+    );
+    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
+    let (usage, ()) = HEAP.measure(|| {
+        driver.input(
+            value::Time::ZERO,
+            Input::Connected {
+                socket,
+                result: Ok(()),
+            },
+        );
+    });
+    if requested(&driver.effects()).is_none() {
+        return Err("the connecting turn sent no push".to_owned());
+    }
+    Ok(usage.blocks)
+}
+
+/// The allocations of the turn that settles one push whose answer carries `n` rows this device
+/// holds no row of.
+fn answered(dir: &Path, n: usize) -> Result<u64, String> {
+    let (store, entropy) = crowded(dir, &format!("settle-{n}"), 0, true)?;
+    let (mut driver, socket) = linked(store, entropy)?;
+    let (request, pins) =
+        requested(&driver.effects()).ok_or("the driver sent no push for its mutation")?;
+    let rows = (0..n)
+        .map(|at| {
+            format!(
+                r#"{{"op":"put","table":"notes","rowId":"k{at}","fields":{{"body":"x"}},"plainHash":"h{at}"}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let answer = format!(
+        r#"{{"outcome":"none","readyThrough":0,"rows":[{rows}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+    );
+    let text = response(request, &answer, pins);
+    let (usage, ()) =
+        HEAP.measure(|| driver.input(value::Time::ZERO, Input::Frame { socket, text }));
+    let accepted = driver
+        .effects()
+        .iter()
+        .any(|effect| matches!(effect, Effect::Tick(tick) if tick.push_accepted == 1));
+    if !accepted {
+        return Err("the push did not settle".to_owned());
+    }
+    Ok(usage.blocks)
+}
+
 fn owners(dir: &Path, n: usize) -> Result<(usize, i64, usize), String> {
     let (store, mut entropy) = store(dir, &format!("owners-{n}"))?;
     let mut operations = Operations::default();
@@ -517,6 +606,26 @@ fn followed(dir: &Path, n: usize) -> Result<bool, String> {
         as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
         "<= 2x",
         large <= 2 * small.max(1),
+    );
+    let (small, large) = (dispatched(dir, n)?, dispatched(dir, 10 * n)?);
+    held &= report(
+        "dispatch: a call",
+        "allocations",
+        n,
+        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
+        "<= 2x",
+        large <= 2 * small.max(1),
+    );
+    let (small, large) = (answered(dir, 10 * n)?, answered(dir, 100 * n)?);
+    held &= report(
+        "settle: a row",
+        "allocations",
+        10 * n,
+        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
+        "<= 40 a row",
+        small <= 40 * 10 * n as u64 && large <= 40 * 100 * n as u64,
     );
     let (small, large) = (pins(dir, 10 * n)?, pins(dir, 100 * n)?);
     held &= report(

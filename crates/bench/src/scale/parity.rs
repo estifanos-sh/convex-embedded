@@ -96,7 +96,7 @@ fn pick(random: &mut Random, len: usize) -> usize {
 fn held(store: &EmbeddedStore) -> Result<Vec<u64>, StorageError> {
     Ok(store
         .fields()
-        .batch(usize::MAX)?
+        .batch(0, usize::MAX)?
         .into_iter()
         .filter(|held| !held.answered)
         .map(|held| held.record.counter)
@@ -116,7 +116,7 @@ fn settle(store: &EmbeddedStore, random: &mut Random, clock: bool) -> Result<(),
     }
     let record = store
         .fields()
-        .batch(usize::MAX)?
+        .batch(0, usize::MAX)?
         .into_iter()
         .find(|held| held.record.counter == counter);
     if let Some(record) = record {

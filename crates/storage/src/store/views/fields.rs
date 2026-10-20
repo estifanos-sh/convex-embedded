@@ -151,11 +151,12 @@ impl Fields<'_> {
         self.store.lock().fields_behind(through)
     }
 
-    /// The records the replica's push answered, then the next `limit` of [`Self::records`], each
+    /// The records the replica's push answered, then the next `limit` of [`Self::records`], from
+    /// counter `from`, each
     /// not in flight as it goes now, at the seq it was authored on. None is marked sent:
     /// [`Self::send`] marks what the replica sends.
-    pub fn batch(&self, limit: usize) -> Result<Vec<Authored>, StorageError> {
-        self.store.lock().fields_batch(limit)
+    pub fn batch(&self, from: u64, limit: usize) -> Result<Vec<Authored>, StorageError> {
+        self.store.lock().fields_batch(from, limit)
     }
 
     /// The replica sends `sent`, records [`Self::batch`] answered, each kept as it went and

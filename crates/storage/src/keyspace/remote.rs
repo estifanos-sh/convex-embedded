@@ -151,13 +151,17 @@ impl Keys<'_> {
     pub(crate) fn remote_queued(
         &mut self,
         identity: &str,
+        after: Option<(i64, &str)>,
         limit: usize,
     ) -> Result<Vec<String>, StorageError> {
         let queue = self.envelopes(identity)?;
+        let after = after
+            .map(|(commit_seq, watermark)| self.envelope_key(identity, commit_seq, watermark))
+            .transpose()?;
         let mut watermarks = Vec::new();
         self.queue_range(
             &queue,
-            None,
+            after.as_deref(),
             lsm::Order::Asc,
             limit,
             &mut |mut fields, _| {
@@ -171,7 +175,7 @@ impl Keys<'_> {
 
     /// The wall time the first queued push by commit sequence was queued at.
     pub(crate) fn remote_oldest(&mut self, identity: &str) -> Result<Option<i64>, StorageError> {
-        let Some(watermark) = self.remote_queued(identity, 1)?.pop() else {
+        let Some(watermark) = self.remote_queued(identity, None, 1)?.pop() else {
             return Ok(None);
         };
         Ok(self

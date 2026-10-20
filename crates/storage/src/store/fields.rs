@@ -831,12 +831,16 @@ impl Txn<'_> {
     /// arguments mean what they meant on that base. Nothing is written: `fields_send`
     /// marks what the replica sends. One answered `OutOfOrder` or `Clock` goes again as it
     /// stands. It reads what it answers, never the records past them.
-    pub(crate) fn fields_batch(&self, limit: usize) -> Result<Vec<Authored>, StorageError> {
+    pub(crate) fn fields_batch(
+        &self,
+        from: u64,
+        limit: usize,
+    ) -> Result<Vec<Authored>, StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |_, keys, _| {
             let mut batch = Vec::new();
             let mut unanswered = 0;
-            let mut from = 0;
+            let mut from = from;
             while unanswered < limit {
                 let chunk = keys.field_records_through(&identity, from, limit - unanswered)?;
                 let Some(last) = chunk.last() else {

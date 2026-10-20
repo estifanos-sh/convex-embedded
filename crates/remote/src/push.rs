@@ -170,14 +170,15 @@ impl PushEnvelope {
             .into_iter()
             .map(|(reference, base)| {
                 Json::Object(vec![
-                    ("ref", Json::Owned(Value::String(reference))),
                     ("base", Json::Owned(count(base))),
+                    ("ref", Json::Owned(Value::String(reference))),
                 ])
             })
             .collect();
-        let mut fields = self.named(record);
-        fields.extend([
+        Json::Object(vec![
             ("args", Json::Value(&self.args)),
+            ("bases", Json::List(bases)),
+            ("functionName", Json::Text(&self.function)),
             (
                 "idPaths",
                 Json::List(self.id_paths.iter().map(|path| Json::Text(path)).collect()),
@@ -192,8 +193,14 @@ impl PushEnvelope {
                         .collect(),
                 ),
             ),
-            ("schedules", ordinals(self.local_schedule_ids.len())),
-            ("uploads", ordinals(self.uploads)),
+            ("logicalFingerprint", Json::Text(&self.logical_fingerprint)),
+            (
+                "mutationTime",
+                Json::Owned(Value::Float64(self.mutation_time_hlc)),
+            ),
+            ("randomSeed", Json::Text(&self.rng_seed)),
+            ("reads", rows(read)),
+            ("record", Json::Owned(Value::Bytes(record.encode()))),
             (
                 "revisionCheckpoints",
                 Json::List(
@@ -203,10 +210,9 @@ impl PushEnvelope {
                         .collect(),
                 ),
             ),
-            ("reads", rows(read)),
-            ("bases", Json::List(bases)),
-        ]);
-        Json::Object(fields)
+            ("schedules", ordinals(self.local_schedule_ids.len())),
+            ("uploads", ordinals(self.uploads)),
+        ])
     }
 
     /// The entry of a record no call can carry: a call carrying it alone measures `bytes`, past
@@ -221,37 +227,28 @@ impl PushEnvelope {
             since: record.since,
             fields: Vec::new(),
         };
-        let mut fields = self.named(&header);
-        fields.extend([
+        Json::Object(vec![
             ("args", Json::Owned(Value::Object(value::Object::default()))),
+            ("bases", Json::List(Vec::new())),
+            ("functionName", Json::Text(&self.function)),
             ("idPaths", Json::List(Vec::new())),
             ("inserts", Json::List(Vec::new())),
-            ("schedules", Json::List(Vec::new())),
-            ("uploads", Json::List(Vec::new())),
-            ("revisionCheckpoints", Json::List(Vec::new())),
-            ("reads", Json::List(Vec::new())),
-            ("bases", Json::List(Vec::new())),
-            (
-                "oversize",
-                Json::Owned(count(u64::try_from(bytes).unwrap_or(u64::MAX))),
-            ),
-        ]);
-        Json::Object(fields)
-    }
-
-    /// What every entry of the record carries: the function, the record's bytes, and the
-    /// mutation's fingerprint, time and seed.
-    fn named<'a>(&'a self, record: &Record) -> Vec<(&'static str, Json<'a>)> {
-        vec![
-            ("functionName", Json::Text(&self.function)),
-            ("record", Json::Owned(Value::Bytes(record.encode()))),
             ("logicalFingerprint", Json::Text(&self.logical_fingerprint)),
             (
                 "mutationTime",
                 Json::Owned(Value::Float64(self.mutation_time_hlc)),
             ),
+            (
+                "oversize",
+                Json::Owned(count(u64::try_from(bytes).unwrap_or(u64::MAX))),
+            ),
             ("randomSeed", Json::Text(&self.rng_seed)),
-        ]
+            ("reads", Json::List(Vec::new())),
+            ("record", Json::Owned(Value::Bytes(header.encode()))),
+            ("revisionCheckpoints", Json::List(Vec::new())),
+            ("schedules", Json::List(Vec::new())),
+            ("uploads", Json::List(Vec::new())),
+        ])
     }
 }
 
@@ -261,8 +258,8 @@ fn rows<'a>(rows: Vec<(&'a str, &'a str)>) -> Json<'a> {
         rows.into_iter()
             .map(|(table, row_id)| {
                 Json::Object(vec![
-                    ("table", Json::Text(table)),
                     ("rowId", Json::Text(row_id)),
+                    ("table", Json::Text(table)),
                 ])
             })
             .collect(),
@@ -290,18 +287,19 @@ pub(crate) struct Pin {
 
 impl Pin {
     fn json(&self) -> Json<'_> {
-        let mut out = vec![("field", Json::Text(&self.field))];
-        if let Some(seq) = self.seq {
-            out.push(("seq", Json::Owned(count(seq))));
-        }
+        let mut out = Vec::new();
         if let Some(capability) = &self.capability {
             out.push((
                 "capability",
                 Json::Object(vec![
-                    ("seq", Json::Owned(count(capability.seq))),
                     ("cap", Json::Text(&capability.cap)),
+                    ("seq", Json::Owned(count(capability.seq))),
                 ]),
             ));
+        }
+        out.push(("field", Json::Text(&self.field)));
+        if let Some(seq) = self.seq {
+            out.push(("seq", Json::Owned(count(seq))));
         }
         Json::Object(out)
     }
@@ -361,12 +359,9 @@ impl<'a> Batch<'a> {
         Json::Object(vec![(
             "request",
             Json::Object(vec![
-                ("kind", Json::Text("batch")),
-                ("deployment", Json::Text(self.deployment)),
-                ("replicaId", Json::Text(self.replica.as_str())),
-                ("replicaRoot", Json::Text(self.root.as_str())),
-                ("runtime", Json::Owned(self.runtime.value())),
                 ("acked", Json::Owned(acked)),
+                ("deployment", Json::Text(self.deployment)),
+                ("kind", Json::Text("batch")),
                 (
                     "pending",
                     Json::List(
@@ -381,6 +376,9 @@ impl<'a> Batch<'a> {
                     Json::List(self.pins.iter().map(Pin::json).collect()),
                 ),
                 ("records", Json::List(self.records)),
+                ("replicaId", Json::Text(self.replica.as_str())),
+                ("replicaRoot", Json::Text(self.root.as_str())),
+                ("runtime", Json::Owned(self.runtime.value())),
             ]),
         )])
     }
@@ -424,9 +422,9 @@ pub struct InsertRef {
 impl InsertRef {
     fn json(&self, at: usize) -> Json<'_> {
         Json::Object(vec![
+            ("localId", Json::Text(&self.local_id)),
             ("ordinal", Json::Owned(ordinal(at))),
             ("table", Json::Text(&self.table)),
-            ("localId", Json::Text(&self.local_id)),
         ])
     }
 }
@@ -496,14 +494,14 @@ pub struct RevisionCheckpoint {
 impl RevisionCheckpoint {
     fn json(&self) -> Json<'_> {
         let mut fields = vec![
-            ("ordinal", Json::Owned(ordinal(self.ordinal))),
             ("operation", Json::Text(&self.operation)),
-            ("table", Json::Text(&self.table)),
-            ("rowId", Json::Text(&self.row_id)),
+            ("ordinal", Json::Owned(ordinal(self.ordinal))),
         ];
         if let Some(revision) = &self.revision {
             fields.push(("revision", Json::Value(revision)));
         }
+        fields.push(("rowId", Json::Text(&self.row_id)));
+        fields.push(("table", Json::Text(&self.table)));
         Json::Object(fields)
     }
 
