@@ -15,9 +15,9 @@ type Json = Record<string, any>;
 export const PATH = "packages/embedded/src/contract/declaration.ts";
 const ENDPOINTS: Record<string, string> = { pull: "embedded:pull", push: "embedded:push" };
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
-/** Each declared record codec: where its Rust and its TypeScript are generated. */
-export const RECORDS: Record<string, [string, string]> = {
-  push: ["crates/storage/src/types/push.rs", "packages/embedded/src/storage/push.ts"],
+/** Each declared record codec: where its Rust is generated. Only the artifact reads a record. */
+export const RECORDS: Record<string, string> = {
+  push: "crates/storage/src/types/push.rs",
 };
 /** The records the artifact writes as well as reads. */
 export const WRITTEN = new Set(["push"]);
@@ -141,12 +141,12 @@ export class Declaration {
     return served;
   }
 
-  /** Each declared record's types and its root, by name. */
-  get records(): Array<[string, Binding, string]> {
+  /** Each declared record's types, by name. */
+  get records(): Array<[string, Binding]> {
     return Object.keys(RECORDS).map((name) => {
       const binding = codec(this.data[name]);
       if (binding === undefined) throw new Error(`${PATH}: not a valid ${name} declaration`);
-      return [name, binding, String(this.data[name].root)];
+      return [name, binding];
     });
   }
 

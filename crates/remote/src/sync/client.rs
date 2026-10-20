@@ -227,7 +227,20 @@ impl SyncClient {
         at: f64,
     ) -> SessionRequestSeqNumber {
         let request_id = self.next_request_id;
-        self.next_request_id += 1;
+        self.resend(request_id, path, args, at);
+        request_id
+    }
+
+    /// Queue a mutation under `request_id`, the id an earlier client of the same session sent it
+    /// under: the deployment answers it with that request's outcome when it already ran it.
+    pub fn resend(
+        &mut self,
+        request_id: SessionRequestSeqNumber,
+        path: UdfPath,
+        args: SerializedArgs,
+        at: f64,
+    ) {
+        self.next_request_id = self.next_request_id.max(request_id.saturating_add(1));
         let message = ClientMessage::Mutation {
             request_id,
             udf_path: path,
@@ -235,7 +248,18 @@ impl SyncClient {
         };
         self.outgoing.push_back(message.clone());
         self.mutations.insert(request_id, (message, at));
-        request_id
+    }
+
+    /// Numbers the session's requests from `next`, past every request an earlier client of the
+    /// same session numbered.
+    pub fn number_from(&mut self, next: SessionRequestSeqNumber) {
+        self.next_request_id = self.next_request_id.max(next);
+    }
+
+    /// The request id the next request is numbered with.
+    #[must_use]
+    pub const fn next_request(&self) -> SessionRequestSeqNumber {
+        self.next_request_id
     }
 
     /// Queue an action requested at the wall instant `at`, handing back the request id its answer

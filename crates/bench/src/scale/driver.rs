@@ -54,13 +54,8 @@ fn open(
     let config = RemoteConfig::new(
         DeploymentUrl::parse("http://127.0.0.1:9").map_err(|error| error.to_string())?,
     );
-    Ok(RemoteDriver::open(
-        config,
-        store,
-        entropy,
-        value::Time::ZERO,
-        operations,
-    ))
+    RemoteDriver::open(config, store, entropy, value::Time::ZERO, operations)
+        .map_err(|error| error.to_string())
 }
 
 /// The socket the driver's last `Connect` named.

@@ -63,6 +63,7 @@ import {
 } from "./connection";
 import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./trace";
 import { Once } from "../lib/once";
+import { UnsavedWarning } from "./unsaved";
 
 /**
  * One traced unit of client or runtime work.
@@ -206,6 +207,7 @@ export class EmbeddedClient implements QuerySource {
   /** Convex's view of the connection, written whenever one of its facts moves. */
   private readonly convex = new Signal<ConnectionState>(convexState(IDLE_SESSION), true);
   private readonly queries = new Queries(this);
+  private readonly unsaved: UnsavedWarning;
   private readonly log: ConvexLogger;
   private resetPromise: Promise<void> | undefined;
   private reopening: Promise<void> | undefined;
@@ -325,6 +327,10 @@ export class EmbeddedClient implements QuerySource {
         throw new EmbeddedUnsupportedError(`Convex's \`${option}\` option is unsupported: ${why}.`);
     }
     this.log = Logger.resolve(convex);
+    this.unsaved = new UnsavedWarning(
+      convex.unsavedChangesWarning,
+      () => this.convex.get().inflightMutations > 0,
+    );
     this.settings = options;
     this.hosted = options.hosted;
     this.state.subscribe(() => this.converge());
@@ -646,6 +652,7 @@ export class EmbeddedClient implements QuerySource {
 
   private async shutdown(): Promise<void> {
     this.ended = true;
+    this.unsaved.close();
     this.uncertain = undefined;
     this.apply({
       local: { status: "closed" },

@@ -413,26 +413,4 @@ export class TypeScript {
       this.table()
     );
   }
-
-  /**
-   * A declared record's codec module: its types, and its `root` read. The artifact alone writes
-   * a record (a push is authored by the store's run, `crates/storage/src/store/run.rs`).
-   */
-  record(root: string): string {
-    const shapes = this.binding.shapes;
-    const holds = this.binding.members.some((fields) =>
-      fields.some(([, e]) => e.scalars.has("value") || e.scalars.has("encoded")),
-    );
-    return (
-      this.header +
-      (holds ? VALUES : "") +
-      'import { Reader } from "../lib/reader";\n\n' +
-      shapes.map((shape) => this.declare(shape)).join("") +
-      "\n" +
-      shapes.map((shape) => this.codec(shape, false)).join("") +
-      `\nexport function decode${root}(bytes: Uint8Array): ${root} {\n` +
-      `const input = new Reader(bytes);\nconst value = read${root}(input);\n` +
-      "input.finish();\nreturn value;\n}\n"
-    );
-  }
 }

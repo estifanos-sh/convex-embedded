@@ -228,6 +228,9 @@ pub enum MutationStatus {
     Failed,
     /// Committed locally, then settled by the deployment without being applied.
     Rejected,
+    /// The deployment's own mutation, sent on the store's session under the request id its
+    /// receipt's result holds: a replay sends it again under that id, which the deployment knows.
+    Sent,
 }
 
 impl MutationStatus {
@@ -238,6 +241,7 @@ impl MutationStatus {
             Self::Committed => "committed",
             Self::Failed => "failed",
             Self::Rejected => "rejected",
+            Self::Sent => "sent",
         }
     }
 
@@ -248,6 +252,7 @@ impl MutationStatus {
             "committed" => Some(Self::Committed),
             "failed" => Some(Self::Failed),
             "rejected" => Some(Self::Rejected),
+            "sent" => Some(Self::Sent),
             _ => None,
         }
     }

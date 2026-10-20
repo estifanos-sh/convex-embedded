@@ -54,7 +54,7 @@ export const FILES = {
 type Ids = Record<(typeof NAMES)[number], string>;
 
 /** Every file the contract writes, relative to the checkout. */
-export const paths = (): string[] => [...Object.values(FILES), ...Object.values(RECORDS).flat()];
+export const paths = (): string[] => [...Object.values(FILES), ...Object.values(RECORDS)];
 
 /** `1_000_000`, as Rust spells a grouped integer literal. */
 const grouped = (value: number): string => String(value).replace(/\B(?=(\d{3})+$)/g, "_");
@@ -89,7 +89,7 @@ const format = (declaration: Declaration): Record<string, string> => {
     [FILES["domain.rs"]]: declaration.digests.rust(HEADER),
   };
   for (const [name, record] of declaration.records) {
-    sources[RECORDS[name][0]] = new Rust(record, HEADER).record(WRITTEN.has(name));
+    sources[RECORDS[name]] = new Rust(record, HEADER).record(WRITTEN.has(name));
   }
   const out = mkdtempSync(join(tmpdir(), "embedded-binding-"));
   try {
@@ -163,9 +163,6 @@ const render = (
   outputs[join(root, FILES["Wire.swift"])] = new Swift(declaration.binding, HEADER).source();
   outputs[join(root, FILES["Limits.swift"])] = Swift.limits(HEADER, data.limits);
   outputs[join(root, FILES["Contract.swift"])] = Swift.contract(HEADER, { wire, storage, mobile });
-  for (const [name, record, recordRoot] of declaration.records) {
-    outputs[join(root, RECORDS[name][1])] = new TypeScript(record, HEADER).record(recordRoot);
-  }
   outputs[join(root, FILES["wire.ts"])] =
     `${HEADER}export const CURRENT_WIRE_CONTRACT_ID = ${wire} as const;\n` +
     `export const WIRE_PAGE_ROWS = ${requests.pageRows};\n` +

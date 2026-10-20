@@ -11,8 +11,11 @@
 //! each result the deployment sends is the watch's answer. A mutation of the deployment's
 //! (`remote::Command::Mutation`) waits for a session as Convex's client waits for its socket, and
 //! answers once the session's queries read its commit. Their arguments arrive mapped to hosted ids.
-//! A mutation a session took but never sent goes on the next; one a session sent before it ended
-//! is `EMBEDDED_HOSTED_INDETERMINATE`, since its deployment may have committed it.
+//! A mutation a session's driver ended before its answer goes on the next under the request id it
+//! was numbered with, on the store's one session, so the deployment runs it once; a worker that
+//! may replay it keeps that number as its receipt, and the replay goes again under it. Only one
+//! the store's close took after a socket did is `EMBEDDED_HOSTED_INDETERMINATE`: nothing is left to
+//! send it again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,15 +31,54 @@ use crate::{ClientState, Core};
 /// `browser/sync/request_manager.ts`, `restart`).
 const LOST: &str = "Connection lost while action was in flight";
 
+/// A call of the deployment's function, waiting to be sent. A mutation carries the request id an
+/// earlier session's driver numbered it with, which it goes again under, and the receipt a worker
+/// that may replay it keeps that number as.
 pub(crate) struct Asked {
     call: u32,
     path: String,
     args: Value,
+    request: Option<u32>,
+    receipt: Option<(String, String)>,
 }
 
 impl Asked {
     pub(crate) const fn new(call: u32, path: String, args: Value) -> Self {
-        Self { call, path, args }
+        Self {
+            call,
+            path,
+            args,
+            request: None,
+            receipt: None,
+        }
+    }
+
+    /// The mutation to send again under `request`.
+    pub(crate) fn numbered(self, request: u32) -> Self {
+        Self {
+            request: Some(request),
+            ..self
+        }
+    }
+
+    pub(crate) const fn call(&self) -> u32 {
+        self.call
+    }
+
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub(crate) const fn args(&self) -> &Value {
+        &self.args
+    }
+
+    pub(crate) const fn request(&self) -> Option<u32> {
+        self.request
+    }
+
+    pub(crate) fn receipt(&self) -> Option<&(String, String)> {
+        self.receipt.as_ref()
     }
 }
 
@@ -71,7 +113,7 @@ enum Mapped {
 
 impl Hosted {
     pub(crate) fn ask(&mut self, call: u32, path: String, args: Value) {
-        self.waiting.push(Asked { call, path, args });
+        self.waiting.push(Asked::new(call, path, args));
         self.stirred = true;
     }
 
@@ -79,8 +121,23 @@ impl Hosted {
         self.stirred = true;
     }
 
-    pub(crate) fn mutate(&mut self, call: u32, path: String, args: Value) {
-        self.mutations.push(Asked { call, path, args });
+    /// Takes the deployment's mutation: one a worker may replay keeps the number it is sent
+    /// under as that worker's receipt, and a replay of one sent goes again under that number.
+    pub(crate) fn mutate(
+        &mut self,
+        call: u32,
+        path: String,
+        args: Value,
+        request: Option<u32>,
+        receipt: Option<(String, String)>,
+    ) {
+        self.mutations.push(Asked {
+            call,
+            path,
+            args,
+            request,
+            receipt,
+        });
         self.stirred = true;
     }
 
@@ -123,6 +180,11 @@ impl Hosted {
 
     pub(crate) fn abandon(&mut self, call: u32) {
         self.waiting.retain(|asked| asked.call != call);
+    }
+
+    /// The deployment's mutations waiting for a session to carry them.
+    pub(crate) fn waiting(&self) -> usize {
+        self.mutations.len()
     }
 
     pub(crate) fn quiet(&self) -> bool {
@@ -196,9 +258,7 @@ impl Core {
             match (&mut self.client, deployed) {
                 _ if !open => self.outbox.settle(asked.call, crate::calls::ended()),
                 (_, Deployed::None) => self.outbox.settle(asked.call, undeployed()),
-                (ClientState::Active(client), _) if client.running() => {
-                    client.mutation(asked.call, asked.path, asked.args);
-                }
+                (ClientState::Active(client), _) if client.running() => client.mutation(asked),
                 _ => self.hosted.mutations.push(asked),
             }
         }

@@ -422,7 +422,11 @@ push's queueing and the session's oldest request. So an application that waits f
 flight (`hasInflightRequests` false) waits for every write the device holds unsettled, and one
 that reloads onto a new build then leaves none only on the device. The deployment's plain
 queries, mutations and actions run on the same session, so its facts are the whole client's: one
-socket, and its mutations and actions counted as Convex counts them.
+socket, and its mutations and actions counted as Convex counts them, a hosted mutation waiting for
+a session among them. As Convex's client does with `unsavedChangesWarning` (on unless `false`,
+where the page has a `window`; `true` without one refuses `EMBEDDED_UNSUPPORTED`), the client asks
+the browser to confirm leaving the page while a mutation is in flight as these facts count it, a
+write the device holds unsettled included.
 A device-only client (no `url`) reports nothing in flight: its writes never leave it. Replication `online` is `idle` only while nothing is
 queued, in flight or owed: a merged record whose entries the feed has not brought back holds the
 replica's next batch, so replication reads `queued` until they land

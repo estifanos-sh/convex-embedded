@@ -37,9 +37,9 @@ pub(crate) struct Client {
     provider: Option<u32>,
     /// The path of each action the session runs, by its call: an error it ends with names it.
     actions: BTreeMap<u32, String>,
-    /// Each mutation the session runs, by its call, kept whole: one the session ends before
-    /// sending goes on the next.
-    mutations: BTreeMap<u32, (String, Value)>,
+    /// Each mutation the session runs, by its call, kept whole: one the session ends before its
+    /// answer goes on the next.
+    mutations: BTreeMap<u32, Asked>,
     /// The path of each watch's query the session holds, by the watch.
     queries: BTreeMap<u32, String>,
     /// The store's close stops the driver: an action its socket takes is indeterminate.
@@ -80,7 +80,8 @@ impl Client {
         let provider = options.provider;
         let config = RemoteConfig::try_from(options)?;
         Ok(Self {
-            driver: RemoteDriver::open(config, store, entropy, now, std::mem::take(operations)),
+            driver: RemoteDriver::open(config, store, entropy, now, std::mem::take(operations))
+                .map_err(Failure::from)?,
             arrived: 0,
             waiting: VecDeque::new(),
             frames: VecDeque::new(),
@@ -171,16 +172,19 @@ impl Client {
         });
     }
 
-    /// Runs the deployment's mutation `path` for the host's call `call`.
-    pub(crate) fn mutation(&mut self, call: u32, path: String, args: Value) {
-        let Value::Object(object) = &args else {
+    /// Runs the deployment's mutation `asked` for the host's call that asked it.
+    pub(crate) fn mutation(&mut self, asked: Asked) {
+        let Value::Object(object) = asked.args() else {
             return;
         };
+        let call = asked.call();
         let command = Command::Mutation {
-            path: path.clone(),
+            path: asked.path().to_owned(),
             args: object.clone(),
+            request: asked.request(),
+            receipt: asked.receipt().cloned(),
         };
-        self.mutations.insert(call, (path, args));
+        self.mutations.insert(call, asked);
         self.wait(Input::Call {
             call: u64::from(call),
             command,
@@ -430,6 +434,7 @@ impl Client {
                         Answered::Tick(_)
                         | Answered::Action(_)
                         | Answered::Mutation(_)
+                        | Answered::Unanswered { .. }
                         | Answered::Done,
                     ) => None,
                     Err(error) => Some(Err(error)),
@@ -440,8 +445,8 @@ impl Client {
                 let Ok(call) = u32::try_from(call) else {
                     return self.unaddressable(outbox, watches);
                 };
-                if let Some((path, args)) = self.mutations.remove(&call) {
-                    return self.mutated(call, path, args, answer, outbox);
+                if let Some(asked) = self.mutations.remove(&call) {
+                    return self.mutated(asked, answer, outbox);
                 }
                 let answer = match (self.actions.remove(&call), answer) {
                     (Some(path), Ok(Answered::Action(end))) => {
@@ -493,26 +498,37 @@ impl Client {
         }
     }
 
-    /// Answers the deployment's mutation `call`, or keeps it for the next session when this one
-    /// ended before sending it.
+    /// Answers the deployment's mutation `asked`, or keeps it for the next session when this one
+    /// ended before its answer: under the number it was sent with, which the store's session
+    /// keeps, so the deployment runs it once. The store's close leaves no next session: one a
+    /// socket took is indeterminate.
     fn mutated(
         &mut self,
-        call: u32,
-        path: String,
-        args: Value,
+        asked: Asked,
         answer: Result<Answered, RemoteError>,
         outbox: &mut Outbox,
     ) {
+        let call = asked.call();
         match answer {
-            // A mutation sent on a session that ended may have committed, whatever ended it.
+            Ok(Answered::Unanswered { sent, .. }) if self.closing => {
+                let end = if sent {
+                    Ok(remote::ActionEnd::Lost)
+                } else {
+                    Err(RemoteError::Closed)
+                };
+                outbox.settle(call, crate::hosted::answer(asked.path(), end, true));
+            }
+            Ok(Answered::Unanswered { request, .. }) => {
+                self.report.unsent.push(asked.numbered(request));
+            }
             Ok(Answered::Mutation(end)) => {
-                outbox.settle(call, crate::hosted::answer(&path, Ok(end), true));
+                outbox.settle(call, crate::hosted::answer(asked.path(), Ok(end), true));
             }
             Err(RemoteError::Closed | RemoteError::Exited(_)) if !self.closing => {
-                self.report.unsent.push(Asked::new(call, path, args));
+                self.report.unsent.push(asked);
             }
             Err(error) => {
-                let answer = crate::hosted::answer(&path, Err(error), self.closing);
+                let answer = crate::hosted::answer(asked.path(), Err(error), self.closing);
                 outbox.settle(call, answer);
             }
             Ok(answer) => outbox.settle(call, answered(Ok(answer))),

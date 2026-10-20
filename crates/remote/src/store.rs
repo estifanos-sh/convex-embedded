@@ -105,6 +105,15 @@ impl Store {
         })
     }
 
+    /// A job on the store's session record, which no identity partition holds: it runs whatever
+    /// partition the store stands in.
+    pub(crate) fn session<T>(
+        &self,
+        work: impl FnOnce(&EmbeddedStore) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        self.exec(true, work)
+    }
+
     /// Run one read on the store; the job may also refuse what it finds there.
     pub(crate) fn read<T>(
         &self,

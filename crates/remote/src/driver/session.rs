@@ -162,9 +162,13 @@ pub(crate) struct Session {
     auth_stale: bool,
     auth_refused: bool,
     connection_count: u32,
-    /// The session every connection resumes, as Convex's client keeps one for its life: the
-    /// deployment knows a mutation sent again on a new connection by it and its request id.
+    /// The session every connection resumes, the store's one for its life
+    /// (`storage::EmbeddedStore::remote().session()`): the deployment knows a mutation sent again,
+    /// on a new connection or by a later driver, by it and its request id.
     id: SessionId,
+    /// The request id the store records as numbered: every request handed to a socket is below
+    /// it first, so no later driver numbers one again.
+    numbered: SessionRequestSeqNumber,
     /// How the last connection ended, which the reconnect backoff's first wait follows.
     pub close: Close,
     pub silence: Silence,
@@ -176,17 +180,18 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    #[must_use]
     pub(crate) fn new(
         config: RemoteConfig,
         store: Store,
-        mut entropy: value::Entropy,
+        entropy: value::Entropy,
         now: value::Time,
         ops: Operations,
-    ) -> Self {
-        let id = SessionId::new(Uuid::from_bytes(entropy.uuid()));
-        Self {
-            base: SyncClient::new(),
+    ) -> RemoteResult<Self> {
+        let (id, numbered) = store.session(|store| store.remote().session().open())?;
+        let mut base = SyncClient::new();
+        base.number_from(numbered);
+        Ok(Self {
+            base,
             store,
             clock: now,
             entropy,
@@ -200,12 +205,13 @@ impl Session {
             auth_stale: false,
             auth_refused: false,
             connection_count: 0,
-            id,
+            id: SessionId::new(Uuid::from_bytes(id)),
+            numbered,
             close: Close::Unknown,
             silence: Silence::Off,
             last_close_reason: "InitialConnect".to_owned(),
             results_ts: None,
-        }
+        })
     }
 
     /// The newest deployment timestamp a transition or mutation response carried, in
@@ -453,12 +459,25 @@ impl Session {
         self.link = Link::Ended;
     }
 
+    /// Records in the store every request id the sync client numbered, so no later driver of the
+    /// session numbers one again.
+    pub(crate) fn number(&mut self) -> RemoteResult<()> {
+        let next = self.base.next_request();
+        if next > self.numbered {
+            self.store
+                .session(|store| store.remote().session().advance(next))?;
+            self.numbered = next;
+        }
+        Ok(())
+    }
+
     /// Sends what the sync client queued, on the open socket. With none open the messages wait:
     /// the next connection's restart sends the session's state whole.
-    pub(crate) fn flush(&mut self) -> usize {
+    pub(crate) fn flush(&mut self) -> RemoteResult<usize> {
         let Link::Open { socket } = self.link else {
-            return 0;
+            return Ok(0);
         };
+        self.number()?;
         let mut sent = 0;
         while let Some(message) = self.base.pop_next_message() {
             self.effects.push(Effect::Send {
@@ -467,7 +486,7 @@ impl Session {
             });
             sent += 1;
         }
-        sent
+        Ok(sent)
     }
 
     /// One frame the host's socket received. A frame of a socket the session no longer holds is

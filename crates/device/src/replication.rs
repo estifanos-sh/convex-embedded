@@ -362,7 +362,12 @@ impl Core {
                 Queued::default()
             }
         };
-        let inflight = queued.count.saturating_add(session);
+        // A mutation of the deployment's waiting for a session is in flight, as Convex counts one
+        // its socket has not yet opened for.
+        let inflight = queued
+            .count
+            .saturating_add(session)
+            .saturating_add(self.hosted.waiting());
         #[expect(
             clippy::cast_precision_loss,
             reason = "a wall time in milliseconds is exact in an f64 until the year 287396"

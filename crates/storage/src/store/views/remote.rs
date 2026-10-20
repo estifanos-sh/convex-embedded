@@ -1,4 +1,5 @@
 use super::{scoped, subviews};
+use crate::keyspace::bootstrap::SESSION_KEY;
 use crate::store::remote::ResultDisclosure;
 use crate::store::{
     AuthoritativeApplyResult, EmbeddedStore, Ident, Queued, RemoteHeldPage, RemotePageAttempt,
@@ -13,9 +14,10 @@ fn missing_envelope() -> StorageError {
     StorageError::IncompatibleStore("a queued push names no envelope".to_owned())
 }
 
-scoped! { Remote, Subscription, Envelope, Replay, Pending, Settlement, RemoteDoc, RemotePage, PageAttempt, HeldPage, Retired, Settled }
+scoped! { Remote, Session, Subscription, Envelope, Replay, Pending, Settlement, RemoteDoc, RemotePage, PageAttempt, HeldPage, Retired, Settled }
 
 subviews!(Remote {
+    session: Session,
     subscription: Subscription,
     envelope: Envelope,
     replay: Replay,
@@ -621,6 +623,56 @@ impl Retired<'_> {
                 })
             })
         })
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn session_corrupt() -> StorageError {
+    StorageError::IncompatibleStore("the store's session record is corrupt".to_owned())
+}
+
+/// The store's Convex session, one for its life as Convex's client keeps one for its own: its id,
+/// and the request id the next request is numbered from. The deployment knows a mutation by the
+/// two together (convex-backend `crates/model/src/session_requests`), so a mutation sent again
+/// under them, by any driver this store opens, runs once; and no request id is ever numbered
+/// twice under the id, so no new mutation reads another's recorded outcome.
+impl Session<'_> {
+    /// The session's id and the request id it numbers from, minted on the store's first.
+    pub fn open(&self) -> Result<([u8; 16], u32), StorageError> {
+        self.store.read(|txn| {
+            if let Some(bytes) = txn.bootstrap_read(SESSION_KEY)? {
+                return Session::decode(&bytes).ok_or_else(session_corrupt);
+            }
+            let id = txn.store().entropy.lock().uuid();
+            txn.atomic(|| txn.write_bootstrap(SESSION_KEY, &Session::encode(id, 0)))?;
+            Ok((id, 0))
+        })
+    }
+
+    /// Records that request ids below `next` are numbered: one later driver numbers after them.
+    pub fn advance(&self, next: u32) -> Result<(), StorageError> {
+        self.store.read(|txn| {
+            let bytes = txn
+                .bootstrap_read(SESSION_KEY)?
+                .ok_or_else(session_corrupt)?;
+            let (id, numbered) = Session::decode(&bytes).ok_or_else(session_corrupt)?;
+            if next <= numbered {
+                return Ok(());
+            }
+            txn.atomic(|| txn.write_bootstrap(SESSION_KEY, &Session::encode(id, next)))
+        })
+    }
+
+    pub(crate) fn encode(id: [u8; 16], next: u32) -> Vec<u8> {
+        let mut bytes = id.to_vec();
+        bytes.extend_from_slice(&next.to_be_bytes());
+        bytes
+    }
+
+    fn decode(bytes: &[u8]) -> Option<([u8; 16], u32)> {
+        let (id, next) = bytes.split_first_chunk::<16>()?;
+        Some((*id, u32::from_be_bytes(next.try_into().ok()?)))
     }
 }
 

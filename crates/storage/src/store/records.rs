@@ -21,7 +21,7 @@ use crate::keyspace::bootstrap::{
     CANDIDATE_DELETE_STATE_KEY, CANDIDATE_FINALIZE_STATE_KEY, CANDIDATE_GENERATION_KEY,
     CANDIDATE_MATERIALIZE_CURSOR_KEY, CANDIDATE_MATERIALIZE_STATE_KEY,
     CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SOURCE_KEY, COMMIT_TS_FLOOR_KEY,
-    DELETED_GENERATIONS_KEY, DEPLOYMENT_KEY, LEADER_FENCE_KEY, NEXT_GENERATION_KEY,
+    DELETED_GENERATIONS_KEY, DEPLOYMENT_KEY, LEADER_FENCE_KEY, NEXT_GENERATION_KEY, SESSION_KEY,
 };
 use crate::keyspace::counts::Count;
 use crate::keyspace::documents::Layout;
@@ -105,7 +105,8 @@ fn statuses() -> impl Iterator<Item = MutationStatus> {
         MutationStatus::Accepted => Some(MutationStatus::Committed),
         MutationStatus::Committed => Some(MutationStatus::Failed),
         MutationStatus::Failed => Some(MutationStatus::Rejected),
-        MutationStatus::Rejected => None,
+        MutationStatus::Rejected => Some(MutationStatus::Sent),
+        MutationStatus::Sent => None,
     })
 }
 
@@ -394,6 +395,10 @@ fn migration() -> Vec<(String, Vec<u8>)> {
             ("region".to_owned(), value::Value::Null),
         ]))
         .encode(),
+    ));
+    records.push((
+        SESSION_KEY.to_owned(),
+        crate::store::views::remote::Session::encode([0x0f; 16], 7),
     ));
     records.push((
         DELETED_GENERATIONS_KEY.to_owned(),

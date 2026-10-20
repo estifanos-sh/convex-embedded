@@ -28,7 +28,9 @@ use storage::EmbeddedStore;
 use crate::{
     config::RemoteConfig,
     store::Store,
-    sync::{Answered as Response, FunctionResult, SyncClient, UdfPath, Value},
+    sync::{
+        Answered as Response, FunctionResult, SessionRequestSeqNumber, SyncClient, UdfPath, Value,
+    },
     upload::{RemoteUploadReply, RemoteUploadRequest},
     ConvexArgs, RemoteError, RemoteExit, RemotePending, RemoteResult, RemoteTick,
 };
@@ -149,9 +151,17 @@ pub enum Command {
     Action { path: String, args: ConvexArgs },
     /// Runs the deployment's mutation `path`, as Convex's client does: in request order, sent
     /// again on each new connection while unanswered, and answered once the session's queries
-    /// read its commit. Answered by how it ended; a driver that ends first answers one never sent
-    /// with its end, and one sent as lost.
-    Mutation { path: String, args: ConvexArgs },
+    /// read its commit. One numbered `request` by an earlier driver of the store's session goes
+    /// again under it, which the deployment answers with that request's outcome when it ran it.
+    /// One numbered now that a worker may replay (`receipt`: its mutation id and that worker)
+    /// keeps its number as the worker's receipt before it is sent. A driver that ends first
+    /// answers it `Answered::Unanswered`, for the next to send again.
+    Mutation {
+        path: String,
+        args: ConvexArgs,
+        request: Option<SessionRequestSeqNumber>,
+        receipt: Option<(String, String)>,
+    },
     /// Adds the deployment's query `path` to the session's query set as the host's `query`: each
     /// result a transition moves reaches the host as `Effect::Results`. A query subscribed again
     /// replaces it.
@@ -173,6 +183,13 @@ pub enum Answered {
     Identity(AcceptedIdentity),
     Action(ActionEnd),
     Mutation(ActionEnd),
+    /// The driver ended before the deployment answered the mutation numbered `request`; `sent`
+    /// whether a socket took it, so the deployment may have run it. Sent again under `request` on
+    /// the store's session, it runs once.
+    Unanswered {
+        request: SessionRequestSeqNumber,
+        sent: bool,
+    },
     Done,
 }
 
@@ -325,16 +342,17 @@ pub struct RemoteDriver {
 }
 
 impl RemoteDriver {
-    #[must_use]
+    /// Opens a driver on the store's one session; refused when the store cannot answer its
+    /// session record.
     pub fn open(
         config: RemoteConfig,
         store: Arc<EmbeddedStore>,
         entropy: value::Entropy,
         now: value::Time,
         operations: Operations,
-    ) -> Self {
-        Self {
-            session: Session::new(config, Store::new(store), entropy, now, operations),
+    ) -> RemoteResult<Self> {
+        Ok(Self {
+            session: Session::new(config, Store::new(store), entropy, now, operations)?,
             pushes: PushLane::default(),
             pulls: PullLane::default(),
             rows: RowsLane::default(),
@@ -353,7 +371,7 @@ impl RemoteDriver {
             scope_written: false,
             ended: None,
             closing: Vec::new(),
-        }
+        })
     }
 
     /// The effects the inputs so far asked for, in order.
@@ -767,8 +785,15 @@ impl RemoteDriver {
                 }
                 Err(error) => self.answer(call, Err(error)),
             },
-            Command::Mutation { path, args } => match path.parse::<UdfPath>() {
-                Ok(path) => Hosted::mutation(&mut self.session, call, path, args)?,
+            Command::Mutation {
+                path,
+                args,
+                request,
+                receipt,
+            } => match path.parse::<UdfPath>() {
+                Ok(path) => {
+                    Hosted::mutation(&mut self.session, call, path, args, request, receipt)?;
+                }
                 Err(error) => self.answer(call, Err(error)),
             },
             Command::Subscribe { query, path, args } => {
@@ -783,7 +808,7 @@ impl RemoteDriver {
             Command::Close => {
                 "ClientClose".clone_into(&mut self.session.last_close_reason);
                 self.rows.clear(&mut self.session);
-                self.session.flush();
+                self.session.flush()?;
                 self.closing.push(call);
                 self.finish(Ok(()));
             }
@@ -829,7 +854,7 @@ impl RemoteDriver {
         };
         let ends = self.abandon_actions(&closed);
         self.session.effects.extend(ends);
-        self.hosted.ended(&mut self.session, &closed);
+        self.hosted.ended(&mut self.session);
         if ended.is_err() {
             // The client started in this one's place waits for the backoff, as a reconnect does.
             let session = &mut self.session;
@@ -989,7 +1014,7 @@ impl RemoteDriver {
         }
         tick.merge(self.downloads.drain(&mut self.session)?);
         self.unreachable();
-        tick.sent += self.session.flush();
+        tick.sent += self.session.flush()?;
         self.tick_release(tick)
     }
 

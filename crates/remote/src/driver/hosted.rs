@@ -3,11 +3,15 @@
 //! joins the session's query set and every transition that moves its result hands it on, the
 //! results one transition moved together; a mutation goes in request order, is sent again on each
 //! new connection while unanswered, and is answered only once a transition reaches the timestamp
-//! it committed at, so the queries it changed answer first.
+//! it committed at, so the queries it changed answer first. The session is the store's one, so a
+//! mutation a driver ended before its answer goes again on the next under the same request id,
+//! and the deployment runs it once (convex-backend `crates/model/src/session_requests`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::sync::{FunctionResult, QueryId, SubscriberId, SyncClient, Timestamp, UdfPath};
+use crate::sync::{
+    FunctionResult, QueryId, SessionRequestSeqNumber, SubscriberId, SyncClient, Timestamp, UdfPath,
+};
 use crate::{ConvexArgs, RemoteResult};
 
 use super::ops::Waiter;
@@ -79,17 +83,37 @@ impl Hosted {
         session.base.unsubscribe(subscriber);
     }
 
-    /// Sends the host's mutation `call` in request order.
+    /// Sends the host's mutation `call` in request order: under `request` when an earlier driver
+    /// of the store's session numbered it, else numbered now, its number kept as `receipt`'s
+    /// before any socket takes it.
     pub(crate) fn mutation(
         session: &mut Session,
         call: u64,
         path: UdfPath,
         args: ConvexArgs,
+        request: Option<SessionRequestSeqNumber>,
+        receipt: Option<(String, String)>,
     ) -> RemoteResult<()> {
-        let request =
-            session
-                .base
-                .mutation(path, SyncClient::serialize(args), session.clock.wall_ms());
+        let args = SyncClient::serialize(args);
+        let at = session.clock.wall_ms();
+        let request = if let Some(request) = request {
+            session.base.resend(request, path, args, at);
+            request
+        } else {
+            let request = session.base.mutation(path, args, at);
+            if let Some((mutation, owner)) = receipt {
+                // Numbered in the store first: a receipt never names a request id a later driver
+                // could number again.
+                session.number()?;
+                session.store.write(|store| {
+                    Ok(store
+                        .mutation()
+                        .receipt()
+                        .send(&owner, &mutation, request)?)
+                })?;
+            }
+            request
+        };
         session.ops.mutation(request, Waiter::Mutation { call });
         session.need()
     }
@@ -157,10 +181,9 @@ impl Hosted {
         }
     }
 
-    /// The driver ends: a mutation committed is answered with its result, one sent and unanswered
-    /// is lost, since the deployment may have run it, and one never sent ends unsent, for the host
-    /// to send again.
-    pub(crate) fn ended(&mut self, session: &mut Session, unsent: &dyn Fn() -> crate::RemoteError) {
+    /// The driver ends: a mutation committed is answered with its result, and one unanswered
+    /// with its number, for the host to send again under it.
+    pub(crate) fn ended(&mut self, session: &mut Session) {
         for (call, _, result) in std::mem::take(&mut self.landing) {
             session.effects.push(Effect::Answer {
                 call,
@@ -168,12 +191,11 @@ impl Hosted {
             });
         }
         for (request, call) in session.ops.hosted_mutations() {
-            let answer = if session.base.handed(request) {
-                Ok(Answered::Mutation(ActionEnd::Lost))
-            } else {
-                Err(unsent())
-            };
-            session.effects.push(Effect::Answer { call, answer });
+            let sent = session.base.handed(request);
+            session.effects.push(Effect::Answer {
+                call,
+                answer: Ok(Answered::Unanswered { request, sent }),
+            });
         }
     }
 }
