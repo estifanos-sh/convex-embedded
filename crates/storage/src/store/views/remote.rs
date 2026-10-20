@@ -58,7 +58,7 @@ impl Subscription<'_> {
                 };
                 let (projection_deleted, _) = txn.membership_snapshot_write(
                     subscription,
-                    &[],
+                    Some(&[]),
                     &ResultDisclosure::default(),
                     &mut projection,
                 )?;

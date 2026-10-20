@@ -397,20 +397,21 @@ impl Txn<'_> {
         }
         // A merged record whose entries have not all landed keeps what its archive reads: the
         // deployment may yet write a Head for it, once its push's envelope is gone.
-        let kept = match &settlement.record {
-            Some(sequence::Answer::Merge { .. }) => self
-                .queued_push(&settlement.mutation_id)?
-                .map(|push| crate::fields::Kept {
-                    time: push.mutation_time,
-                    images: push
-                        .after_images
-                        .into_iter()
-                        .filter(|image| {
-                            matches!(image, Image::Value { collaborative, .. } if !collaborative.is_empty())
-                        })
-                        .collect(),
-                })
-                .filter(|kept| !kept.images.is_empty()),
+        let queued = self.queued_push(&settlement.mutation_id)?;
+        let settling = super::revision::Settling::new(queued.as_ref());
+        let kept = match (&settlement.record, settling.push) {
+            (Some(sequence::Answer::Merge { .. }), Some(push)) => Some(crate::fields::Kept {
+                time: push.mutation_time,
+                images: push
+                    .after_images
+                    .iter()
+                    .filter(|image| {
+                        matches!(image, Image::Value { collaborative, .. } if !collaborative.is_empty())
+                    })
+                    .cloned()
+                    .collect(),
+            })
+            .filter(|kept| !kept.images.is_empty()),
             _ => None,
         };
         let mut projection = match &settlement.outcome {
@@ -430,6 +431,7 @@ impl Txn<'_> {
                     projections,
                     revisions,
                 },
+                &settling,
             )?,
             RemoteSettlementOutcome::Rejected {
                 rejection,
@@ -443,7 +445,7 @@ impl Txn<'_> {
                 self.driver.keys(&mut |keys| {
                     keys.mutation_reject(&identity, &settlement.mutation_id, &error, data.as_ref())
                 })?;
-                self.remote_push_reject(settlement, schedules, targets, projections)?
+                self.remote_push_reject(settlement, schedules, targets, projections, &settling)?
             }
         };
         projection.committed.extend(self.rev_settle(
@@ -485,6 +487,7 @@ impl Txn<'_> {
         &self,
         settlement: &RemoteSettlementWrite,
         applied: &Applied<'_>,
+        settling: &super::revision::Settling<'_>,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let Applied {
             ids,
@@ -503,10 +506,11 @@ impl Txn<'_> {
                 target,
                 settlement.expected_commit_seq,
                 settlement.now_ms,
+                settling,
             )?;
             dropped_rows.extend(removed);
         }
-        dropped_rows.extend(self.rev_unmade(settlement, revisions)?);
+        dropped_rows.extend(self.rev_unmade(settlement, revisions, settling)?);
         let committed_at = match &settlement.outcome {
             RemoteSettlementOutcome::Applied { committed_at, .. } => *committed_at,
             RemoteSettlementOutcome::Rejected { .. } => None,
@@ -547,9 +551,11 @@ impl Txn<'_> {
         }
         let mut projection =
             self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
-        projection
-            .committed
-            .extend(self.remote_settle_uncarried(settlement, projections)?);
+        projection.committed.extend(self.remote_settle_uncarried(
+            settlement,
+            projections,
+            settling,
+        )?);
         projection.committed.extend(dropped_rows);
         // A Head or `none` applies the mutation as the deployment's run wrote it, not as its
         // device did: each row whose collaborative fields the device wrote keeps the version the
@@ -558,9 +564,9 @@ impl Txn<'_> {
             settlement.record,
             Some(sequence::Answer::Head { .. } | sequence::Answer::None { .. })
         ) {
-            let retained = self.remote_push_archive(settlement)?;
+            let retained = self.remote_push_archive(settlement, settling)?;
             projection.committed.extend(self.rev_list_retained(
-                &settlement.mutation_id,
+                settling,
                 settlement.record.as_ref().map(sequence::Answer::counter),
                 None,
                 &retained,
@@ -568,7 +574,7 @@ impl Txn<'_> {
             )?);
             projection.reroots.extend(retained);
         }
-        self.remote_push_complete(&settlement.mutation_id)?;
+        self.remote_push_complete(&settlement.mutation_id, settling.push)?;
         Ok(projection)
     }
 
@@ -582,18 +588,25 @@ impl Txn<'_> {
         &self,
         settlement: &RemoteSettlementWrite,
         projections: &[AuthoritativeRow],
+        settling: &super::revision::Settling<'_>,
     ) -> Result<Vec<CommitResult>, StorageError> {
-        let Some(push) = self.queued_push(&settlement.mutation_id)? else {
+        let Some(push) = settling.push else {
             return Ok(Vec::new());
         };
+        let carried: FxHashSet<(&str, &str)> = projections
+            .iter()
+            .filter_map(|projection| {
+                Some((
+                    projection.table.as_str(),
+                    projection.local_document_id.as_deref()?,
+                ))
+            })
+            .collect();
         let mut committed = Vec::new();
         for image in &push.after_images {
             let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
             if table == super::revision::REVISIONS
-                || projections.iter().any(|projection| {
-                    projection.table == *table
-                        && projection.local_document_id.as_deref() == Some(row_id.as_str())
-                })
+                || carried.contains(&(table.as_str(), row_id.as_str()))
             {
                 continue;
             }
@@ -606,6 +619,7 @@ impl Txn<'_> {
                 },
                 settlement.expected_commit_seq,
                 settlement.now_ms,
+                settling,
             )?;
             committed.extend(restored);
         }
@@ -616,8 +630,9 @@ impl Txn<'_> {
     fn remote_push_archive(
         &self,
         settlement: &RemoteSettlementWrite,
+        settling: &super::revision::Settling<'_>,
     ) -> Result<Vec<crate::types::RetainedRevision>, StorageError> {
-        let push = self.queued_push(&settlement.mutation_id)?.ok_or_else(|| {
+        let push = settling.push.ok_or_else(|| {
             StorageError::Unsatisfiable("settled push envelope is missing".to_owned())
         })?;
         let mut retained = Vec::new();
@@ -637,6 +652,7 @@ impl Txn<'_> {
                     table,
                     row_id,
                     settlement.now_ms,
+                    settling,
                 )?);
             }
         }
@@ -650,6 +666,7 @@ impl Txn<'_> {
         schedules: &[String],
         targets: &[crate::types::RemoteRowTarget],
         projections: &[AuthoritativeRow],
+        settling: &super::revision::Settling<'_>,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let (error, refused) = match &settlement.outcome {
             RemoteSettlementOutcome::Rejected {
@@ -671,12 +688,13 @@ impl Txn<'_> {
                 target,
                 settlement.expected_commit_seq,
                 settlement.now_ms,
+                settling,
             )?;
             reroots.extend(reroot);
             committed.extend(commit);
         }
         committed.extend(self.rev_list_retained(
-            &settlement.mutation_id,
+            settling,
             settlement.record.as_ref().map(sequence::Answer::counter),
             refused,
             &reroots,
@@ -686,15 +704,19 @@ impl Txn<'_> {
             self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
         committed.extend(authoritative.committed);
         reroots.extend(authoritative.reroots);
-        self.remote_push_complete(&settlement.mutation_id)?;
+        self.remote_push_complete(&settlement.mutation_id, settling.push)?;
         Ok(AuthoritativeApplyResult { committed, reroots })
     }
 
     /// Lets the push `op_id` go once its answer is in hand, the outbox's call with it.
-    pub(super) fn remote_push_complete(&self, op_id: &str) -> Result<(), StorageError> {
+    pub(super) fn remote_push_complete(
+        &self,
+        op_id: &str,
+        queued: Option<&Push>,
+    ) -> Result<(), StorageError> {
         self.driver
             .outbox_stage(crate::outbox::Frame::Settled(vec![op_id.to_owned()]))?;
-        if let Some(push) = self.queued_push(op_id)? {
+        if let Some(push) = queued {
             self.fields_bases_release(op_id, &push.bases)?;
         }
         let push_watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}");
@@ -708,6 +730,7 @@ impl Txn<'_> {
         target: &crate::types::RemoteRowTarget,
         expected_commit_seq: i64,
         now_ms: i64,
+        settling: &super::revision::Settling<'_>,
     ) -> Result<(Option<crate::types::RetainedRevision>, Option<CommitResult>), StorageError> {
         let (table, local_id) = (target.table.as_str(), target.local_document_id.as_str());
         let retain = target.retain;
@@ -719,7 +742,7 @@ impl Txn<'_> {
             // A later local write stands on the row and keeps it pending; the rejected write
             // survives only in its own after-image, which is archived beside that write.
             let reroot = if retain {
-                self.archive_after_image(mutation_id, table, local_id, now_ms)?
+                self.archive_after_image(mutation_id, table, local_id, now_ms, settling)?
             } else {
                 None
             };
@@ -729,7 +752,7 @@ impl Txn<'_> {
             // No device row carries the write (an outbox replay ran nothing here): its revision
             // is its after-image alone.
             let reroot = if retain {
-                self.archive_after_image(mutation_id, table, local_id, now_ms)?
+                self.archive_after_image(mutation_id, table, local_id, now_ms, settling)?
             } else {
                 None
             };
@@ -821,12 +844,16 @@ impl Txn<'_> {
         table: &str,
         local_id: &str,
         now_ms: i64,
+        settling: &super::revision::Settling<'_>,
     ) -> Result<Option<crate::types::RetainedRevision>, StorageError> {
-        let push = self.queued_push(mutation_id)?.ok_or_else(|| {
-            StorageError::Unsatisfiable("rejected push envelope is missing".to_owned())
-        })?;
-        self.archive_image(
-            &super::revision::Archive::of(&push, None),
+        if settling.push.is_none() {
+            return Err(StorageError::Unsatisfiable(
+                "rejected push envelope is missing".to_owned(),
+            ));
+        }
+        self.archive_row_image(
+            mutation_id,
+            settling.images.get(table, local_id),
             table,
             local_id,
             now_ms,
@@ -843,24 +870,26 @@ impl Txn<'_> {
         local_id: &str,
         now_ms: i64,
     ) -> Result<Option<crate::types::RetainedRevision>, StorageError> {
-        let mutation_id = archive.mutation_id;
-        let Some(image) = archive
-            .images
-            .iter()
-            .find(|image| {
-                let (Image::Value {
-                    table: named,
-                    row_id,
-                    ..
-                }
-                | Image::Deleted {
-                    table: named,
-                    row_id,
-                }) = image;
-                named == table && row_id == local_id
-            })
-            .cloned()
-        else {
+        self.archive_row_image(
+            archive.mutation_id,
+            super::revision::image_of(archive.images, table, local_id),
+            table,
+            local_id,
+            now_ms,
+        )
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn archive_row_image(
+        &self,
+        mutation_id: &str,
+        image: Option<&Image>,
+        table: &str,
+        local_id: &str,
+        now_ms: i64,
+    ) -> Result<Option<crate::types::RetainedRevision>, StorageError> {
+        let Some(image) = image.cloned() else {
             return Ok(None);
         };
         let row = match image {
@@ -911,6 +940,7 @@ impl Txn<'_> {
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let mut committed = Vec::new();
         let mut reroots = Vec::new();
+        self.hosted_lengths_note(&records)?;
         for mut record in records {
             if record.table == super::revision::REVISIONS {
                 self.rev_pulled(&mut record)?;
@@ -920,7 +950,7 @@ impl Txn<'_> {
                 &record.server_document_id,
                 record.local_document_id.as_deref(),
                 record.received_time,
-                record.logical_clock,
+                None,
             )?;
             let local_id = mapping.local_id;
             let stale_document_ids = mapping.stale_document_ids;
@@ -950,7 +980,7 @@ impl Txn<'_> {
             }
             let order = if matches!(order, RecordOrder::Known)
                 && record.row.is_some()
-                && self.doc_read(&record.table, &local_id)?.is_none()
+                && !self.doc_has(&record.table, &local_id)?
             {
                 RecordOrder::Adopt
             } else {
@@ -1008,12 +1038,13 @@ impl Txn<'_> {
     }
 
     /// Writes a subscription's membership as `members`, deleting and writing only the members
-    /// that left or entered, against the committed membership the store keeps resident. Answers
-    /// the members that entered, and deletes the projections of rows no result keeps.
+    /// that left or entered, against the committed membership the store keeps. A page that keeps
+    /// what it holds names none (`None`) and reads none. Answers the members that entered, and
+    /// deletes the projections of rows no result keeps.
     pub(super) fn membership_snapshot_write(
         &self,
         subscription: &str,
-        members: &[RemoteMember],
+        members: Option<&[RemoteMember]>,
         disclosure: &ResultDisclosure<'_>,
         projection: &mut AuthoritativeApplyResult,
     ) -> Result<(usize, Vec<RemoteMember>), StorageError> {
@@ -1022,45 +1053,32 @@ impl Txn<'_> {
             released,
             replacing,
         } = disclosure;
-        // The incoming members and the stored ones, both in (table, id) order, are walked side
-        // by side: what either holds alone entered or exited, and nothing stays resident.
-        let mut incoming = members.iter().collect::<Vec<_>>();
-        incoming.sort_unstable();
-        if incoming.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err(StorageError::Unsatisfiable(
-                "remote pull membership contains a duplicate row".to_owned(),
-            ));
-        }
         let identity = self.identity_key.read();
-        let mut stored = self
-            .driver
-            .keys(&mut |keys| keys.memberships(&identity, subscription))?;
-        stored.sort_unstable();
         let (mut entered, mut exited) = (Vec::new(), Vec::new());
-        let (mut new, mut old) = (
-            incoming.into_iter().peekable(),
-            stored.into_iter().peekable(),
-        );
-        loop {
-            match (new.peek(), old.peek()) {
-                (Some(&member), Some(held)) => match member.cmp(held) {
-                    std::cmp::Ordering::Less => {
-                        entered.push(member.clone());
-                        new.next();
-                    }
-                    std::cmp::Ordering::Greater => exited.extend(old.next()),
-                    std::cmp::Ordering::Equal => {
-                        new.next();
-                        old.next();
-                    }
-                },
-                (Some(&member), None) => {
-                    entered.push(member.clone());
-                    new.next();
-                }
-                (None, Some(_)) => exited.extend(old.next()),
-                (None, None) => break,
+        if let Some(members) = members {
+            let incoming = members.iter().collect::<FxHashSet<_>>();
+            if incoming.len() != members.len() {
+                return Err(StorageError::Unsatisfiable(
+                    "remote pull membership contains a duplicate row".to_owned(),
+                ));
             }
+            let stored = self
+                .driver
+                .keys(&mut |keys| keys.memberships(&identity, subscription))?;
+            {
+                let held = stored.iter().collect::<FxHashSet<_>>();
+                entered.extend(
+                    members
+                        .iter()
+                        .filter(|member| !held.contains(member))
+                        .cloned(),
+                );
+            }
+            exited.extend(
+                stored
+                    .into_iter()
+                    .filter(|member| !incoming.contains(member)),
+            );
         }
         for member in &entered {
             self.store().def(&member.table)?;
@@ -1354,18 +1372,9 @@ impl Txn<'_> {
             retained,
             replacing: &replacing,
         };
-        let members = if pull.kept {
-            let identity = self.identity_key.read();
-            Cow::Owned(
-                self.driver
-                    .keys(&mut |keys| keys.memberships(&identity, &pull.subscription))?,
-            )
-        } else {
-            Cow::Borrowed(pull.members.as_slice())
-        };
         let (projection_deleted, entered) = self.membership_snapshot_write(
             &pull.subscription,
-            &members,
+            (!pull.kept).then_some(pull.members.as_slice()),
             &disclosure,
             &mut projection,
         )?;
@@ -1723,14 +1732,11 @@ impl Txn<'_> {
         if let Some(at) = at {
             self.hosted_length_note(table, server_document_id.len(), at)?;
         }
-        let (mapped_local_id, mapped_is_deleted) =
-            match self.id_hosted(table, server_document_id)? {
-                Some(mapping) => {
-                    let deleted = matches!(mapping.mapping, IdMappingContent::Deleted { .. });
-                    (Some(mapping.local_id), deleted)
-                }
-                None => (None, false),
-            };
+        let held_mapping = self.id_hosted(table, server_document_id)?;
+        let mapped_local_id = held_mapping.as_ref().map(|held| held.local_id.clone());
+        let mapped_is_deleted = held_mapping
+            .as_ref()
+            .is_some_and(|held| matches!(held.mapping, IdMappingContent::Deleted { .. }));
         let proposed_local_id = proposed_local_document_id
             .filter(|id| crate::types::LocalDocumentId::decode(table, id).is_some())
             .filter(|id| *id != server_document_id);
@@ -1765,13 +1771,18 @@ impl Txn<'_> {
                 convex_id: server_document_id.to_owned(),
             },
         };
-        self.id_write(&IdMapping {
-            created_time: now_ms,
-            local_id: local_id.clone(),
-            mapping,
-            table: table.to_owned(),
-            updated_time: now_ms,
-        })?;
+        let held = stale_document_ids.is_empty()
+            && mapped_local_id.as_deref() == Some(local_id.as_str())
+            && matches!(&held_mapping, Some(held) if held.mapping == mapping);
+        if !held {
+            self.id_write(&IdMapping {
+                created_time: now_ms,
+                local_id: local_id.clone(),
+                mapping,
+                table: table.to_owned(),
+                updated_time: now_ms,
+            })?;
+        }
         // A row adopted under its generated id, or a reference localized to it as an alias, may
         // still name it: a push binds it to the same hosted id after the row takes another.
         if mapped_local_id.as_deref() == Some(generated_local_id.as_str())

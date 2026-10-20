@@ -601,6 +601,13 @@ impl Txn<'_> {
             let mutation = push.mutation_id.clone();
             push.record.bases = self.fields_bases(&push.record.reads, &fresh, &writes)?;
             let wrote = self.fields_commit(&mutation, &fresh, writes)?;
+            let mut placed: FxHashMap<(&str, &str), Vec<String>> = FxHashMap::default();
+            for (table, row, field) in &wrote {
+                placed
+                    .entry((table.as_str(), row.as_str()))
+                    .or_default()
+                    .push(field.clone());
+            }
             for image in &mut push.record.after_images {
                 if let crate::push::Image::Value {
                     table,
@@ -609,11 +616,10 @@ impl Txn<'_> {
                     ..
                 } = image
                 {
-                    *collaborative = wrote
-                        .iter()
-                        .filter(|(at, row, _)| at == table && row == row_id)
-                        .map(|(_, _, field)| field.clone())
-                        .collect();
+                    *collaborative = placed
+                        .get(&(table.as_str(), row_id.as_str()))
+                        .cloned()
+                        .unwrap_or_default();
                 }
             }
             self.write_push_envelope(push, &result)?;

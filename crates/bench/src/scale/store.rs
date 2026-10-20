@@ -20,6 +20,12 @@
 //! - `count` (S1, S2): a table's rows counted with `n` committed, and in a mutation that staged
 //!   as many inserts as it deleted stored rows, counted in the entries stepped onto and the
 //!   allocations.
+//! - `settle-k` (S8): one push of `n` inserted rows, each then patched by a later push, refused,
+//!   counted in allocations: a settlement decodes the queued push and finds each row's image once,
+//!   so it costs `n` times what a row costs (held linear, not flat).
+//! - `pull-known` (S4, S10): a settlement answering 16 rows the replica already holds as they are
+//!   pulled, each of `n` fields, counted in allocations: a known row is probed, not rendered, so
+//!   it is flat in the row.
 //! - `place` (10): where a pending record writes a field, with `n` records pending.
 //! - `fields` (14): one mutation writing `n` fields (each as it holds it, so the record stays
 //!   within its command bound), a field's share.
@@ -44,9 +50,11 @@
 use std::path::Path;
 
 use storage::{
-    Bound, Budget, ColValue, ColumnDef, EmbeddedStore, Field, FieldAt, FileStoreInput, IndexDef,
-    Order, Plan, RunEffects, RunFinish, RunRoom, RunStart, RunWrite, StorageError, StoreSchema,
-    TableDef, TablePlacement, Value,
+    AuthoritativeRow, Bound, Budget, ColValue, ColumnDef, EmbeddedStore, Field, FieldAt,
+    FileStoreInput, IndexDef, Order, Plan, Rejection, RemoteMember, RemotePageWrite,
+    RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects, RunFinish,
+    RunPush, RunRoom, RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement,
+    Value,
 };
 use storage::{
     ScheduledFunctionKind, ScheduledJob, ScheduledState, UploadLeaseWrite, UploadPlace,
@@ -515,6 +523,199 @@ fn staged(dir: &Path, staged: Staged, n: usize) -> Result<u64, StorageError> {
     Ok(usage.blocks)
 }
 
+const NOTES: &str = "notes";
+
+/// A replicated table of rows, whose pushes the store queues.
+fn notes() -> StoreSchema {
+    StoreSchema {
+        hash: "0".repeat(64),
+        tables: vec![std::sync::Arc::new(TableDef {
+            name: NOTES.to_owned(),
+            placement: TablePlacement::Replicated,
+            columns: Vec::new(),
+            merge_fields: Vec::new(),
+            document: None,
+            indexes: Vec::new(),
+            search_indexes: Vec::new(),
+        })],
+    }
+}
+
+fn note(at: usize) -> String {
+    format!("{NOTES}|{at:032x}")
+}
+
+fn hosted(at: usize) -> String {
+    format!("{at:032x}")
+}
+
+/// The commit sequence of a replicated mutation `mutation` that wrote `rows` rows, inserting them
+/// or patching those a push before it inserted.
+fn mutate(
+    store: &EmbeddedStore,
+    mutation: &str,
+    rows: usize,
+    insert: bool,
+) -> Result<i64, StorageError> {
+    store.run().start(RunStart {
+        device: false,
+        args: Some(Value::Object(Object::new())),
+        call: None,
+        push: Some(RunPush {
+            mutation_id: mutation.to_owned(),
+            function: "notes:put".to_owned(),
+            seed: "0".to_owned(),
+            id_paths: Vec::new(),
+            schema_hash: "0".repeat(64),
+            module_graph_hash: "0".repeat(64),
+        }),
+    })?;
+    for at in 0..rows {
+        let (table, id, root) = (NOTES.to_owned(), note(at), true);
+        let write = if insert {
+            RunWrite::Insert { table, id, root }
+        } else {
+            RunWrite::Patch {
+                table,
+                id,
+                unset: Vec::new(),
+                time: None,
+                root,
+            }
+        };
+        stage(store, &write, "text", at)?;
+    }
+    let finished = store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    Ok(finished.commit_seq)
+}
+
+fn settle(
+    store: &EmbeddedStore,
+    mutation: &str,
+    commit_seq: i64,
+    outcome: RemoteSettlementOutcome,
+) -> Result<(), StorageError> {
+    store.remote().settlement().write(&RemoteSettlementWrite {
+        mutation_id: mutation.to_owned(),
+        expected_commit_seq: commit_seq,
+        now_ms: 1,
+        outcome,
+        record: None,
+        observed: None,
+    })?;
+    Ok(())
+}
+
+fn open_notes(dir: &Path, label: &str) -> Result<EmbeddedStore, StorageError> {
+    let inputs = crate::fixture::inputs::Inputs::open()?;
+    let store = EmbeddedStore::open(
+        &fresh(dir, label),
+        "selector",
+        "identity",
+        inputs.entropy,
+        inputs.now,
+    )?;
+    store.migration().prepare(&notes())?;
+    Ok(store)
+}
+
+/// The allocations to refuse a push of `n` inserted rows that a later push patched, so each row
+/// archives from the refused push's queued after-image.
+fn settled(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let store = open_notes(dir, &format!("scale-settle-k-{n}"))?;
+    let seq = mutate(&store, "first", n, true)?;
+    mutate(&store, "second", n, false)?;
+    let targets = (0..n)
+        .map(|at| RemoteRowTarget {
+            table: NOTES.to_owned(),
+            local_document_id: note(at),
+            retain: true,
+        })
+        .collect();
+    let (usage, refused) = HEAP.measure(|| {
+        settle(
+            &store,
+            "first",
+            seq,
+            RemoteSettlementOutcome::Rejected {
+                rejection: Rejection::Rejected,
+                data: None,
+                schedules: Vec::new(),
+                targets,
+                projections: Vec::new(),
+            },
+        )
+    });
+    refused?;
+    Ok(usage.blocks)
+}
+
+const KNOWN: usize = 16;
+
+fn pulled(at: usize, fields: usize) -> AuthoritativeRow {
+    let mut row = Object::new();
+    row.insert("_id", Value::String(hosted(at)));
+    row.insert("_creationTime", Value::Float64(1.0));
+    for field in 0..fields {
+        row.insert(format!("f{field}"), number(field));
+    }
+    AuthoritativeRow {
+        table: NOTES.to_owned(),
+        local_document_id: None,
+        server_document_id: hosted(at),
+        plain_hash: "h".to_owned(),
+        row: Some(Value::Object(row)),
+        logical_clock: Some(1.0),
+        received_time: 1,
+    }
+}
+
+/// The allocations of a settlement that answers `KNOWN` rows of `fields` fields as the replica
+/// already holds them from a pull.
+fn known(dir: &Path, fields: usize) -> Result<u64, StorageError> {
+    let store = open_notes(dir, &format!("scale-pull-known-{fields}"))?;
+    let rows = (1..=KNOWN).map(|at| pulled(at, fields)).collect::<Vec<_>>();
+    store.remote().page().write(RemotePageWrite {
+        subscription: "s".to_owned(),
+        members: rows
+            .iter()
+            .map(|row| RemoteMember {
+                table: NOTES.to_owned(),
+                server_document_id: row.server_document_id.clone(),
+            })
+            .collect(),
+        projections: rows.clone(),
+        files: Vec::new(),
+        received_time: 1,
+        results: Vec::new(),
+        kept: false,
+        observed: None,
+    })?;
+    let seq = mutate(&store, "only", 1, true)?;
+    let (usage, answered) = HEAP.measure(|| {
+        settle(
+            &store,
+            "only",
+            seq,
+            RemoteSettlementOutcome::Applied {
+                ids: Vec::new(),
+                dropped: Vec::new(),
+                schedules: Vec::new(),
+                projections: rows,
+                revisions: std::sync::Arc::from(Vec::new()),
+                committed_at: None,
+            },
+        )
+    });
+    answered?;
+    Ok(usage.blocks)
+}
+
 fn commit(store: &EmbeddedStore, rows: usize) -> Result<(), StorageError> {
     start(store)?;
     for at in 0..rows {
@@ -819,6 +1020,28 @@ fn queues(dir: &Path) -> Result<bool, StorageError> {
     Ok(flat)
 }
 
+/// The settlement gates: a refused push, and an answer of rows the replica already holds.
+fn settles(dir: &Path) -> Result<bool, StorageError> {
+    let mut flat = true;
+    flat &= super::linear(
+        "S8",
+        "settle-k",
+        "allocations a refused push",
+        200,
+        settled(dir, 200)?,
+        settled(dir, 2_000)?,
+    );
+    flat &= super::flat(
+        "S4",
+        "pull-known",
+        "allocations a known answer",
+        100,
+        known(dir, 100)?,
+        known(dir, 1_000)?,
+    );
+    Ok(flat)
+}
+
 pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
     let blocks = "allocations";
     let mut flat = true;
@@ -892,6 +1115,7 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
         count(dir, 1_000, 500)?,
         count(dir, 10_000, 5_000)?,
     );
+    flat &= settles(dir)?;
     flat &= super::flat(
         10,
         "place",

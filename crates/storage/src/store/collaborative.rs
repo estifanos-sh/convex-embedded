@@ -63,6 +63,7 @@ impl Txn<'_> {
             .iter()
             .map(|(row, field)| self.fields_kind(&row.table, field))
             .collect::<Result<Vec<Kind>, _>>()?;
+        let fresh: super::FxHashSet<&RowKey> = fresh.iter().collect();
         let names = writes
             .iter()
             .map(|(row, field)| {
@@ -123,11 +124,11 @@ impl Txn<'_> {
                 write.field.clone(),
             )
         }));
-        places.retain(|(table, row, _)| {
-            !fresh
-                .iter()
-                .any(|fresh| &fresh.table == table && &fresh.document_id == row)
-        });
+        let fresh: super::FxHashSet<(&str, &str)> = fresh
+            .iter()
+            .map(|fresh| (fresh.table.as_str(), fresh.document_id.as_str()))
+            .collect();
+        places.retain(|(table, row, _)| !fresh.contains(&(table.as_str(), row.as_str())));
         let places: Vec<_> = places.into_iter().collect();
         let mut bases = BTreeMap::new();
         for (name, seq, pin) in self.fields_standing(&places)? {

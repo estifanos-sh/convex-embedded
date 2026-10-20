@@ -38,6 +38,57 @@ impl<'a> Archive<'a> {
     }
 }
 
+/// The after-images of a push by the row each names.
+pub(super) struct Images<'a>(FxHashMap<(&'a str, &'a str), &'a Image>);
+
+impl<'a> Images<'a> {
+    pub(super) fn new(images: &'a [Image]) -> Self {
+        let mut index = FxHashMap::default();
+        for image in images {
+            let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
+            index
+                .entry((table.as_str(), row_id.as_str()))
+                .or_insert(image);
+        }
+        Self(index)
+    }
+
+    pub(super) fn get(&self, table: &str, row: &str) -> Option<&'a Image> {
+        self.0.get(&(table, row)).copied()
+    }
+}
+
+/// The after-image of `table`'s row `row` among `images`, found by walking them.
+pub(super) fn image_of<'a>(images: &'a [Image], table: &str, row: &str) -> Option<&'a Image> {
+    images.iter().find(|image| {
+        let (Image::Value {
+            table: named,
+            row_id,
+            ..
+        }
+        | Image::Deleted {
+            table: named,
+            row_id,
+        }) = image;
+        named == table && row_id == row
+    })
+}
+
+/// The queued push a settlement settles, decoded once, its after-images indexed by row.
+pub(super) struct Settling<'a> {
+    pub(super) push: Option<&'a Push>,
+    pub(super) images: Images<'a>,
+}
+
+impl<'a> Settling<'a> {
+    pub(super) fn new(push: Option<&'a Push>) -> Self {
+        Self {
+            push,
+            images: Images::new(push.map_or(&[], |push| push.after_images.as_slice())),
+        }
+    }
+}
+
 /// Why the deployment refused a write, as its revision names it: the closed code the receipt
 /// keeps, and the data the receipt keeps beside it, or for an inadmissible write the refusal.
 #[derive(Clone, Copy)]
@@ -80,7 +131,7 @@ impl Txn<'_> {
     #[inline(never)]
     pub(super) fn rev_list_retained(
         &self,
-        mutation_id: &str,
+        settling: &Settling<'_>,
         counter: Option<u64>,
         refused: Option<Refused<'_>>,
         retained: &[crate::types::RetainedRevision],
@@ -89,14 +140,14 @@ impl Txn<'_> {
         if retained.is_empty() {
             return Ok(None);
         }
-        let push = self.queued_push(mutation_id)?.ok_or_else(|| {
+        let push = settling.push.ok_or_else(|| {
             StorageError::Unsatisfiable("rejected push envelope is missing".to_owned())
         })?;
         let archive = Archive {
             refused,
-            ..Archive::of(&push, counter)
+            ..Archive::of(push, counter)
         };
-        self.rev_list_archived(&archive, retained, now_ms)
+        self.rev_list_indexed(&archive, &settling.images, retained, now_ms)
     }
 
     /// Lists the revisions `archive`'s write retained, as `rev_list_retained` does.
@@ -109,13 +160,23 @@ impl Txn<'_> {
         if retained.is_empty() {
             return Ok(None);
         }
+        self.rev_list_indexed(archive, &Images::new(archive.images), retained, now_ms)
+    }
+
+    fn rev_list_indexed(
+        &self,
+        archive: &Archive<'_>,
+        images: &Images<'_>,
+        retained: &[crate::types::RetainedRevision],
+        now_ms: i64,
+    ) -> Result<Option<CommitResult>, StorageError> {
         let Ok(def) = self.store().def(REVISIONS) else {
             return Ok(None);
         };
         let mut doc_writes = Vec::with_capacity(retained.len());
         for revision in retained {
             let rev_id = revision.archived_rev_id.as_str();
-            let row = self.rev_listing(archive, revision, rev_id, "rejected")?;
+            let row = self.rev_listing(archive, images, revision, rev_id, "rejected")?;
             let id = self.rev_local_id(rev_id)?;
             doc_writes.push(DocWrite::listed(&def, &id, row, now_ms));
         }
@@ -205,8 +266,9 @@ impl Txn<'_> {
         &self,
         settlement: &crate::types::RemoteSettlementWrite,
         made: &[crate::types::RemoteRevisionMapping],
+        settling: &Settling<'_>,
     ) -> Result<Vec<CommitResult>, StorageError> {
-        let Some(push) = self.queued_push(&settlement.mutation_id)? else {
+        let Some(push) = settling.push else {
             return Ok(Vec::new());
         };
         let made: FxHashMap<usize, &str> = made
@@ -231,6 +293,7 @@ impl Txn<'_> {
                 &target,
                 settlement.expected_commit_seq,
                 settlement.now_ms,
+                settling,
             )?;
             committed.extend(removed);
         }
@@ -347,6 +410,7 @@ impl Txn<'_> {
     fn rev_listing(
         &self,
         archive: &Archive<'_>,
+        images: &Images<'_>,
         revision: &crate::types::RetainedRevision,
         rev_id: &str,
         origin: &str,
@@ -366,18 +430,7 @@ impl Txn<'_> {
         if let Some(refused) = archive.refused {
             refused.write(&mut row);
         }
-        let image = archive.images.iter().find(|image| {
-            let (Image::Value {
-                table: named,
-                row_id,
-                ..
-            }
-            | Image::Deleted {
-                table: named,
-                row_id,
-            }) = image;
-            named == table && row_id == local_id
-        });
+        let image = images.get(table, local_id);
         row.insert(
             "deleted".to_owned(),
             value::Value::Boolean(matches!(image, Some(Image::Deleted { .. }))),

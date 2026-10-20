@@ -1,7 +1,12 @@
 use crate::store::views::id::HOSTED_TABLE_META;
 use crate::types::LocalDocumentId;
 
-use super::{AuthoritativeRow, EmbeddedStore, IdMapping, IdMappingContent, StorageError, Txn};
+use std::collections::hash_map::Entry;
+
+use super::{
+    AuthoritativeRow, EmbeddedStore, FxHashMap, IdMapping, IdMappingContent, Ident, StorageError,
+    Txn,
+};
 
 impl EmbeddedStore {
     pub(super) fn validate_id_mapping_table(&self, table: &str) -> Result<(), StorageError> {
@@ -49,6 +54,35 @@ impl Txn<'_> {
             bytes[..4].copy_from_slice(&length.to_le_bytes());
             bytes[4..].copy_from_slice(&at.to_le_bytes());
             self.write_meta(&key, &bytes)?;
+        }
+        Ok(())
+    }
+
+    /// `hosted_length_note` for each table `records` name, once: the row answered at the latest
+    /// snapshot, the first of them on a tie, as noting each row in turn would leave it.
+    pub(super) fn hosted_lengths_note(
+        &self,
+        records: &[std::borrow::Cow<'_, AuthoritativeRow>],
+    ) -> Result<(), StorageError> {
+        let mut newest: FxHashMap<&str, (usize, f64)> = FxHashMap::default();
+        for record in records {
+            let Some(at) = record.logical_clock.filter(|at| at.is_finite()) else {
+                continue;
+            };
+            let length = record.server_document_id.len();
+            match newest.entry(record.table.as_str()) {
+                Entry::Occupied(mut held) if at > held.get().1 => {
+                    held.insert((length, at));
+                }
+                Entry::Vacant(held) => {
+                    held.insert((length, at));
+                }
+                Entry::Occupied(_) => {}
+            }
+        }
+        for (table, (length, at)) in newest {
+            Ident::decode(table)?;
+            self.hosted_length_note(table, length, at)?;
         }
         Ok(())
     }
