@@ -227,7 +227,6 @@ export const BINDING_DECLARATION = {
       },
     },
     Reroot: { fields: { table: "str", id: "str", revId: "str" } },
-    ChangedRow: { fields: { table: "str", id: "str", fields: "str[]" } },
     // A row a commit changed: its after image when one is known, and the collaborative fields
     // that alone changed when it moved none of its index keys.
     WatchedDoc: {
@@ -304,7 +303,6 @@ export const BINDING_DECLARATION = {
     TickEvent: {
       tag: "kind",
       variants: {
-        row: { row: "ChangedRow" },
         result: { key: "str" },
         refusal: { refusal: "QueryRefusal" },
         revision: { reroot: "Reroot" },
@@ -317,6 +315,8 @@ export const BINDING_DECLARATION = {
     // and what it left pending.
     Tick: {
       fields: {
+        tables: "str[]",
+        rowsChanged: "u32",
         events: "TickEvent[]",
         rowsApplied: "u32",
         pullAttempted: "u32",

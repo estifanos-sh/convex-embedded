@@ -29,9 +29,8 @@ function attributes(tick: RemoteTick): Attributes {
     "push.failed": tick.pushFailed,
     "push.error": events.find((event) => event.kind === "pushError")?.cause,
     rows_applied: tick.rowsApplied,
-    changed_tables: [
-      ...new Set(events.flatMap((event) => (event.kind === "row" ? [event.row.table] : []))),
-    ],
+    changed_tables: tick.tables,
+    rows_changed: tick.rowsChanged,
     received: tick.received,
     sent: tick.sent,
     pushed: tick.pushed,

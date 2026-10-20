@@ -8,6 +8,8 @@
 //!   `chains.rs`, `costs.rs`);
 //! - `lsm`: the LSM's memtable range deletions (`lsm.rs`);
 //! - `driver`: the replication driver's sessions, scopes and owners (`driver.rs`);
+//! - `tick`: the bytes and allocations of a replication turn's `tick` effect as rows change
+//!   (`tick.rs`, the `device` feature);
 //! - `device <pack>`: the core's waiting watches and hosted calls (`device.rs`, the `device`
 //!   feature).
 
@@ -25,6 +27,8 @@ mod parity;
 mod search;
 #[cfg(not(target_arch = "wasm32"))]
 mod store;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod tick;
 
 use std::fmt::Display;
 #[cfg(not(target_arch = "wasm32"))]
@@ -141,9 +145,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("driver") => driver::run(),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("device") => device::run(&args[1..]),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("tick") => tick::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] | search [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | device <pack>"
+                "usage: bench scale store [dir] | search [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | device <pack>"
             );
             ExitCode::FAILURE
         }

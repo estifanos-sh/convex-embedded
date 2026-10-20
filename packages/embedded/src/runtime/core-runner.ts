@@ -117,12 +117,7 @@ export class CoreRunner implements Runner {
   /** A replication turn: its count moves, and the tables it changed reach the trace. */
   private turn(tick: RemoteTick): void {
     this.turns.write(this.turns.get() + 1);
-    const tables = new Set<string>();
-    for (const event of tick.events) {
-      if (event.kind === "row") tables.add(event.row.table);
-      else if (event.kind === "revision") tables.add(event.reroot.table);
-    }
-    if (tables.size) this.trace.change("remote", [...tables]);
+    if (tick.tables.length > 0) this.trace.change("remote", tick.tables);
     describe(this.trace, tick);
   }
 

@@ -145,8 +145,6 @@ data class RemoteOptions(val url: String, val schemaHash: String, val moduleGrap
 
 data class Reroot(val table: String, val id: String, val revId: String)
 
-data class ChangedRow(val table: String, val id: String, val fields: List<String>)
-
 data class WatchedDoc(val table: String, val id: String, val doc: dev.convex.embedded.wire.Value? = null, val fields: List<String>? = null)
 
 data class WatchChange(val tables: List<String>, val rows: List<dev.convex.embedded.wire.WatchedDoc>)
@@ -192,7 +190,6 @@ data class Settlement(val mutationId: String, val functionName: String, val outc
 data class Pending(val inflight: Long, val mutations: Long, val refused: Long, val scope: Long, val settlements: Long, val uploads: Long)
 
 sealed interface TickEvent {
-  data class Row(val row: dev.convex.embedded.wire.ChangedRow) : TickEvent
   data class Result(val key: String) : TickEvent
   data class Refusal(val refusal: dev.convex.embedded.wire.QueryRefusal) : TickEvent
   data class Revision(val reroot: dev.convex.embedded.wire.Reroot) : TickEvent
@@ -201,7 +198,7 @@ sealed interface TickEvent {
   data class PushError(val cause: String) : TickEvent
 }
 
-data class Tick(val events: List<dev.convex.embedded.wire.TickEvent>, val rowsApplied: Long, val pullAttempted: Long, val pullChangesApplied: Long, val pullSnapshots: Long, val pullDiagnostics: Long, val pushAccepted: Long, val pushAttempted: Long, val pushRebases: Long, val pushFailed: Long, val pushed: Long, val received: Long, val sent: Long, val storeJobs: Long, val pushHostedMsMax: Double, val stale: Long, val pending: dev.convex.embedded.wire.Pending? = null)
+data class Tick(val tables: List<String>, val rowsChanged: Long, val events: List<dev.convex.embedded.wire.TickEvent>, val rowsApplied: Long, val pullAttempted: Long, val pullChangesApplied: Long, val pullSnapshots: Long, val pullDiagnostics: Long, val pushAccepted: Long, val pushAttempted: Long, val pushRebases: Long, val pushFailed: Long, val pushed: Long, val received: Long, val sent: Long, val storeJobs: Long, val pushHostedMsMax: Double, val stale: Long, val pending: dev.convex.embedded.wire.Pending? = null)
 
 enum class ReplicationPhase(val text: String) {
   Starting("starting"),
@@ -1021,19 +1018,6 @@ internal fun readReroot(input: Reader): Reroot {
   return Reroot(table = f_table, id = f_id, revId = f_revId)
 }
 
-internal fun writeChangedRow(out: Writer, value: ChangedRow) {
-  out.str(value.table)
-  out.str(value.id)
-  out.list(value.fields) { v0 -> out.str(v0) }
-}
-
-internal fun readChangedRow(input: Reader): ChangedRow {
-  val f_table = input.str()
-  val f_id = input.str()
-  val f_fields = input.list { input.str() }
-  return ChangedRow(table = f_table, id = f_id, fields = f_fields)
-}
-
 internal fun writeWatchedDoc(out: Writer, value: WatchedDoc) {
   out.str(value.table)
   out.str(value.id)
@@ -1231,60 +1215,52 @@ internal fun readPending(input: Reader): Pending {
 
 internal fun writeTickEvent(out: Writer, value: TickEvent) {
   when (value) {
-    is TickEvent.Row -> {
-      out.u32(0L)
-      writeChangedRow(out, value.row)
-    }
     is TickEvent.Result -> {
-      out.u32(1L)
+      out.u32(0L)
       out.str(value.key)
     }
     is TickEvent.Refusal -> {
-      out.u32(2L)
+      out.u32(1L)
       writeQueryRefusal(out, value.refusal)
     }
     is TickEvent.Revision -> {
-      out.u32(3L)
+      out.u32(2L)
       writeReroot(out, value.reroot)
     }
     is TickEvent.Settlement -> {
-      out.u32(4L)
+      out.u32(3L)
       writeSettlement(out, value.settlement)
     }
     is TickEvent.Diagnostic -> {
-      out.u32(5L)
+      out.u32(4L)
       writeCause(out, value.cause)
     }
     is TickEvent.PushError -> {
-      out.u32(6L)
+      out.u32(5L)
       out.str(value.cause)
     }
   }
 }
 
 internal fun readTickEvent(input: Reader): TickEvent {
-  return when (input.tag(7)) {
+  return when (input.tag(6)) {
     0 -> {
-      val f_row = readChangedRow(input)
-      TickEvent.Row(row = f_row)
-    }
-    1 -> {
       val f_key = input.str()
       TickEvent.Result(key = f_key)
     }
-    2 -> {
+    1 -> {
       val f_refusal = readQueryRefusal(input)
       TickEvent.Refusal(refusal = f_refusal)
     }
-    3 -> {
+    2 -> {
       val f_reroot = readReroot(input)
       TickEvent.Revision(reroot = f_reroot)
     }
-    4 -> {
+    3 -> {
       val f_settlement = readSettlement(input)
       TickEvent.Settlement(settlement = f_settlement)
     }
-    5 -> {
+    4 -> {
       val f_cause = readCause(input)
       TickEvent.Diagnostic(cause = f_cause)
     }
@@ -1296,6 +1272,8 @@ internal fun readTickEvent(input: Reader): TickEvent {
 }
 
 internal fun writeTick(out: Writer, value: Tick) {
+  out.list(value.tables) { v0 -> out.str(v0) }
+  out.u32(value.rowsChanged)
   out.list(value.events) { v0 -> writeTickEvent(out, v0) }
   out.u32(value.rowsApplied)
   out.u32(value.pullAttempted)
@@ -1316,6 +1294,8 @@ internal fun writeTick(out: Writer, value: Tick) {
 }
 
 internal fun readTick(input: Reader): Tick {
+  val f_tables = input.list { input.str() }
+  val f_rowsChanged = input.u32()
   val f_events = input.list { readTickEvent(input) }
   val f_rowsApplied = input.u32()
   val f_pullAttempted = input.u32()
@@ -1333,7 +1313,7 @@ internal fun readTick(input: Reader): Tick {
   val f_pushHostedMsMax = input.f64()
   val f_stale = input.u32()
   val f_pending = input.option { readPending(input) }
-  return Tick(events = f_events, rowsApplied = f_rowsApplied, pullAttempted = f_pullAttempted, pullChangesApplied = f_pullChangesApplied, pullSnapshots = f_pullSnapshots, pullDiagnostics = f_pullDiagnostics, pushAccepted = f_pushAccepted, pushAttempted = f_pushAttempted, pushRebases = f_pushRebases, pushFailed = f_pushFailed, pushed = f_pushed, received = f_received, sent = f_sent, storeJobs = f_storeJobs, pushHostedMsMax = f_pushHostedMsMax, stale = f_stale, pending = f_pending)
+  return Tick(tables = f_tables, rowsChanged = f_rowsChanged, events = f_events, rowsApplied = f_rowsApplied, pullAttempted = f_pullAttempted, pullChangesApplied = f_pullChangesApplied, pullSnapshots = f_pullSnapshots, pullDiagnostics = f_pullDiagnostics, pushAccepted = f_pushAccepted, pushAttempted = f_pushAttempted, pushRebases = f_pushRebases, pushFailed = f_pushFailed, pushed = f_pushed, received = f_received, sent = f_sent, storeJobs = f_storeJobs, pushHostedMsMax = f_pushHostedMsMax, stale = f_stale, pending = f_pending)
 }
 
 internal fun writeReplicationPhase(out: Writer, value: ReplicationPhase) {

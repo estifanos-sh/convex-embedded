@@ -368,18 +368,6 @@ extension Wire {
     }
   }
 
-  struct ChangedRow {
-    var table: String
-    var id: String
-    var fields: [String]
-
-    init(table: String, id: String, fields: [String]) {
-      self.table = table
-      self.id = id
-      self.fields = fields
-    }
-  }
-
   struct WatchedDoc {
     var table: String
     var id: String
@@ -529,7 +517,6 @@ extension Wire {
   }
 
   enum TickEvent {
-    case row(row: ChangedRow)
     case result(key: String)
     case refusal(refusal: QueryRefusal)
     case revision(reroot: Reroot)
@@ -539,6 +526,8 @@ extension Wire {
   }
 
   struct Tick {
+    var tables: [String]
+    var rowsChanged: UInt32
     var events: [TickEvent]
     var rowsApplied: UInt32
     var pullAttempted: UInt32
@@ -557,7 +546,9 @@ extension Wire {
     var stale: UInt32
     var pending: Pending?
 
-    init(events: [TickEvent], rowsApplied: UInt32, pullAttempted: UInt32, pullChangesApplied: UInt32, pullSnapshots: UInt32, pullDiagnostics: UInt32, pushAccepted: UInt32, pushAttempted: UInt32, pushRebases: UInt32, pushFailed: UInt32, pushed: UInt32, received: UInt32, sent: UInt32, storeJobs: UInt32, pushHostedMsMax: Double, stale: UInt32, pending: Pending? = nil) {
+    init(tables: [String], rowsChanged: UInt32, events: [TickEvent], rowsApplied: UInt32, pullAttempted: UInt32, pullChangesApplied: UInt32, pullSnapshots: UInt32, pullDiagnostics: UInt32, pushAccepted: UInt32, pushAttempted: UInt32, pushRebases: UInt32, pushFailed: UInt32, pushed: UInt32, received: UInt32, sent: UInt32, storeJobs: UInt32, pushHostedMsMax: Double, stale: UInt32, pending: Pending? = nil) {
+      self.tables = tables
+      self.rowsChanged = rowsChanged
       self.events = events
       self.rowsApplied = rowsApplied
       self.pullAttempted = pullAttempted
@@ -1460,19 +1451,6 @@ extension Wire {
     return Reroot(table: f_table, id: f_id, revId: f_revId)
   }
 
-  static func writeChangedRow(_ out: Writer, _ value: ChangedRow) throws {
-    out.str(value.table)
-    out.str(value.id)
-    try out.list(value.fields) { v0 in out.str(v0) }
-  }
-
-  static func readChangedRow(_ input: Reader) throws -> ChangedRow {
-    let f_table = try input.str()
-    let f_id = try input.str()
-    let f_fields = try input.list { try input.str() }
-    return ChangedRow(table: f_table, id: f_id, fields: f_fields)
-  }
-
   static func writeWatchedDoc(_ out: Writer, _ value: WatchedDoc) throws {
     out.str(value.table)
     out.str(value.id)
@@ -1672,48 +1650,42 @@ extension Wire {
 
   static func writeTickEvent(_ out: Writer, _ value: TickEvent) throws {
     switch value {
-      case .row(let f_row):
-      out.u32(0)
-      try Wire.writeChangedRow(out, f_row)
       case .result(let f_key):
-      out.u32(1)
+      out.u32(0)
       out.str(f_key)
       case .refusal(let f_refusal):
-      out.u32(2)
+      out.u32(1)
       try Wire.writeQueryRefusal(out, f_refusal)
       case .revision(let f_reroot):
-      out.u32(3)
+      out.u32(2)
       try Wire.writeReroot(out, f_reroot)
       case .settlement(let f_settlement):
-      out.u32(4)
+      out.u32(3)
       try Wire.writeSettlement(out, f_settlement)
       case .diagnostic(let f_cause):
-      out.u32(5)
+      out.u32(4)
       try Wire.writeCause(out, f_cause)
       case .pushError(let f_cause):
-      out.u32(6)
+      out.u32(5)
       out.str(f_cause)
     }
   }
 
   static func readTickEvent(_ input: Reader) throws -> TickEvent {
-    switch try input.tag(7) {
+    switch try input.tag(6) {
       case 0:
-      let f_row = try Wire.readChangedRow(input)
-      return .row(row: f_row)
-      case 1:
       let f_key = try input.str()
       return .result(key: f_key)
-      case 2:
+      case 1:
       let f_refusal = try Wire.readQueryRefusal(input)
       return .refusal(refusal: f_refusal)
-      case 3:
+      case 2:
       let f_reroot = try Wire.readReroot(input)
       return .revision(reroot: f_reroot)
-      case 4:
+      case 3:
       let f_settlement = try Wire.readSettlement(input)
       return .settlement(settlement: f_settlement)
-      case 5:
+      case 4:
       let f_cause = try Wire.readCause(input)
       return .diagnostic(cause: f_cause)
       default:
@@ -1723,6 +1695,8 @@ extension Wire {
   }
 
   static func writeTick(_ out: Writer, _ value: Tick) throws {
+    try out.list(value.tables) { v0 in out.str(v0) }
+    out.u32(value.rowsChanged)
     try out.list(value.events) { v0 in try Wire.writeTickEvent(out, v0) }
     out.u32(value.rowsApplied)
     out.u32(value.pullAttempted)
@@ -1743,6 +1717,8 @@ extension Wire {
   }
 
   static func readTick(_ input: Reader) throws -> Tick {
+    let f_tables = try input.list { try input.str() }
+    let f_rowsChanged = try input.u32()
     let f_events = try input.list { try Wire.readTickEvent(input) }
     let f_rowsApplied = try input.u32()
     let f_pullAttempted = try input.u32()
@@ -1760,7 +1736,7 @@ extension Wire {
     let f_pushHostedMsMax = try input.f64()
     let f_stale = try input.u32()
     let f_pending = try input.option { try Wire.readPending(input) }
-    return Tick(events: f_events, rowsApplied: f_rowsApplied, pullAttempted: f_pullAttempted, pullChangesApplied: f_pullChangesApplied, pullSnapshots: f_pullSnapshots, pullDiagnostics: f_pullDiagnostics, pushAccepted: f_pushAccepted, pushAttempted: f_pushAttempted, pushRebases: f_pushRebases, pushFailed: f_pushFailed, pushed: f_pushed, received: f_received, sent: f_sent, storeJobs: f_storeJobs, pushHostedMsMax: f_pushHostedMsMax, stale: f_stale, pending: f_pending)
+    return Tick(tables: f_tables, rowsChanged: f_rowsChanged, events: f_events, rowsApplied: f_rowsApplied, pullAttempted: f_pullAttempted, pullChangesApplied: f_pullChangesApplied, pullSnapshots: f_pullSnapshots, pullDiagnostics: f_pullDiagnostics, pushAccepted: f_pushAccepted, pushAttempted: f_pushAttempted, pushRebases: f_pushRebases, pushFailed: f_pushFailed, pushed: f_pushed, received: f_received, sent: f_sent, storeJobs: f_storeJobs, pushHostedMsMax: f_pushHostedMsMax, stale: f_stale, pending: f_pending)
   }
 
   static func writeReplicationPhase(_ out: Writer, _ value: ReplicationPhase) throws {

@@ -191,11 +191,6 @@ export interface Reroot {
   id: string;
   revId: string;
 }
-export interface ChangedRow {
-  table: string;
-  id: string;
-  fields: string[];
-}
 export interface WatchedDoc {
   table: string;
   id: string;
@@ -259,7 +254,6 @@ export interface Pending {
   uploads: number;
 }
 export type TickEvent =
-  | { kind: "row"; row: ChangedRow }
   | { kind: "result"; key: string }
   | { kind: "refusal"; refusal: QueryRefusal }
   | { kind: "revision"; reroot: Reroot }
@@ -267,6 +261,8 @@ export type TickEvent =
   | { kind: "diagnostic"; cause: Cause }
   | { kind: "pushError"; cause: string };
 export interface Tick {
+  tables: string[];
+  rowsChanged: number;
   events: TickEvent[];
   rowsApplied: number;
   pullAttempted: number;
@@ -1013,13 +1009,6 @@ function readReroot(input: Reader): Reroot {
   const result: Reroot = { table: $table, id: $id, revId: $revId };
   return result;
 }
-function readChangedRow(input: Reader): ChangedRow {
-  const $table = input.str();
-  const $id = input.str();
-  const $fields = input.list(() => input.str());
-  const result: ChangedRow = { table: $table, id: $id, fields: $fields };
-  return result;
-}
 function writeWatchedDoc(out: Writer, value: WatchedDoc): void {
   out.str(value.table);
   out.str(value.id);
@@ -1171,18 +1160,13 @@ function readPending(input: Reader): Pending {
   return result;
 }
 function readTickEvent(input: Reader): TickEvent {
-  switch (input.tag(7)) {
+  switch (input.tag(6)) {
     case 0: {
-      const $row = readChangedRow(input);
-      const result: Extract<TickEvent, { kind: "row" }> = { kind: "row", row: $row };
-      return result;
-    }
-    case 1: {
       const $key = input.str();
       const result: Extract<TickEvent, { kind: "result" }> = { kind: "result", key: $key };
       return result;
     }
-    case 2: {
+    case 1: {
       const $refusal = readQueryRefusal(input);
       const result: Extract<TickEvent, { kind: "refusal" }> = {
         kind: "refusal",
@@ -1190,7 +1174,7 @@ function readTickEvent(input: Reader): TickEvent {
       };
       return result;
     }
-    case 3: {
+    case 2: {
       const $reroot = readReroot(input);
       const result: Extract<TickEvent, { kind: "revision" }> = {
         kind: "revision",
@@ -1198,7 +1182,7 @@ function readTickEvent(input: Reader): TickEvent {
       };
       return result;
     }
-    case 4: {
+    case 3: {
       const $settlement = readSettlement(input);
       const result: Extract<TickEvent, { kind: "settlement" }> = {
         kind: "settlement",
@@ -1206,7 +1190,7 @@ function readTickEvent(input: Reader): TickEvent {
       };
       return result;
     }
-    case 5: {
+    case 4: {
       const $cause = readCause(input);
       const result: Extract<TickEvent, { kind: "diagnostic" }> = {
         kind: "diagnostic",
@@ -1225,6 +1209,8 @@ function readTickEvent(input: Reader): TickEvent {
   }
 }
 function readTick(input: Reader): Tick {
+  const $tables = input.list(() => input.str());
+  const $rowsChanged = input.u32();
   const $events = input.list(() => readTickEvent(input));
   const $rowsApplied = input.u32();
   const $pullAttempted = input.u32();
@@ -1243,6 +1229,8 @@ function readTick(input: Reader): Tick {
   const $stale = input.u32();
   const $pending = input.bool() ? readPending(input) : undefined;
   const result: Tick = {
+    tables: $tables,
+    rowsChanged: $rowsChanged,
     events: $events,
     rowsApplied: $rowsApplied,
     pullAttempted: $pullAttempted,

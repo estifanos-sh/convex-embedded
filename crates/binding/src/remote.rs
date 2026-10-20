@@ -1,10 +1,11 @@
 //! The replication client's values across the call table: its options in, its ticks out.
 
+use std::collections::BTreeSet;
+
 use remote::{RemoteConfig, RemoteError, RemoteTick};
 
 use crate::{
-    Cause, ChangedRow, Failure, Pending, QueryRefusal, RemoteOptions, Reroot, Settlement, Tick,
-    TickEvent,
+    Cause, Failure, Pending, QueryRefusal, RemoteOptions, Reroot, Settlement, Tick, TickEvent,
 };
 
 impl From<RemoteError> for Failure {
@@ -88,16 +89,12 @@ impl From<remote::RemoteMutationSettlement> for Settlement {
     }
 }
 
-impl From<remote::TickEvent> for TickEvent {
-    fn from(event: remote::TickEvent) -> Self {
-        match event {
-            remote::TickEvent::Row(row) => Self::Row {
-                row: ChangedRow {
-                    table: row.table,
-                    id: row.id,
-                    fields: row.fields,
-                },
-            },
+impl TickEvent {
+    /// The wire form of an event the host acts on; a changed row stays with the core, which names
+    /// its table and counts it on the tick.
+    fn wire(event: remote::TickEvent) -> Option<Self> {
+        Some(match event {
+            remote::TickEvent::Row(_) => return None,
             remote::TickEvent::Result(key) => Self::Result { key },
             remote::TickEvent::Refusal(refusal) => Self::Refusal {
                 refusal: QueryRefusal {
@@ -121,14 +118,35 @@ impl From<remote::TickEvent> for TickEvent {
                 },
             },
             remote::TickEvent::PushError(cause) => Self::PushError { cause },
-        }
+        })
     }
 }
 
 impl From<RemoteTick> for Tick {
     fn from(tick: RemoteTick) -> Self {
+        let mut tables = BTreeSet::new();
+        let mut rows = 0_usize;
+        for event in &tick.events {
+            match event {
+                remote::TickEvent::Row(row) => {
+                    rows += 1;
+                    tables.insert(row.table.as_str());
+                }
+                remote::TickEvent::Revision(revision) => {
+                    tables.insert(revision.table.as_str());
+                }
+                _ => {}
+            }
+        }
+        let tables = tables.into_iter().map(str::to_owned).collect();
         Self {
-            events: tick.events.into_iter().map(Into::into).collect(),
+            tables,
+            rows_changed: count(rows),
+            events: tick
+                .events
+                .into_iter()
+                .filter_map(TickEvent::wire)
+                .collect(),
             rows_applied: count(tick.rows_applied),
             pull_attempted: count(tick.pull_attempted),
             pull_changes_applied: count(tick.pull_changes_applied),

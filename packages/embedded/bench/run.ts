@@ -971,6 +971,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["parity scale", bench, ["merge", "parity", "scale", stores]],
     ["lsm scale", bench, ["scale", "lsm"]],
     ["driver scale", bench, ["scale", "driver"]],
+    ["tick scale", bench, ["scale", "tick"]],
     ["core scale", bench, ["scale", "device", pack, join(stores, "core")]],
     // After parity scale, whose traces its overrides gate reads.
     ["walker v2 scale", "node", ["--no-warnings", walker, "v2", "scale", stores]],

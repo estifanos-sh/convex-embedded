@@ -421,19 +421,8 @@ export interface RemoteTransportIngress {
   frame(socket: number, message: string): Promise<boolean>;
 }
 
-/**
- * A row a remote turn changed: the whole row when `fields` is empty, else only those
- * collaborative fields of it, which moves none of its index keys.
- */
-export interface ChangedRow {
-  table: string;
-  id: string;
-  fields: string[];
-}
-
 /** One thing the actor's turns did that the runtime acts on, in the order they did it. */
 export type RemoteTickEvent =
-  | { kind: "row"; row: ChangedRow }
   | { kind: "result"; key: string }
   | { kind: "refusal"; refusal: RemoteQueryRefusal }
   | { kind: "revision"; reroot: RemoteReroot }
@@ -446,6 +435,10 @@ export type RemoteTickEvent =
  * pending.
  */
 export interface RemoteTick {
+  /** The tables the turn changed, a revision's included, each once. */
+  tables: string[];
+  /** The rows the turn changed. */
+  rowsChanged: number;
   events: RemoteTickEvent[];
   rowsApplied: number;
   pullAttempted: number;

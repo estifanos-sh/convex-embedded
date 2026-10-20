@@ -1154,31 +1154,6 @@ impl Reroot {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct ChangedRow {
-    pub table: String,
-    pub id: String,
-    pub fields: Vec<String>,
-}
-
-impl ChangedRow {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.table);
-        out.str(&self.id);
-        out.list(&self.fields, &mut |out, v0| {
-            out.str(v0);
-        });
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            table: input.str()?,
-            id: input.str()?,
-            fields: input.list(&mut |input| input.str())?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct WatchedDoc {
     pub table: String,
     pub id: String,
@@ -1563,7 +1538,6 @@ impl Pending {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TickEvent {
-    Row { row: ChangedRow },
     Result { key: String },
     Refusal { refusal: QueryRefusal },
     Revision { reroot: Reroot },
@@ -1575,53 +1549,46 @@ pub enum TickEvent {
 impl TickEvent {
     pub fn encode(&self, out: &mut Writer) {
         match self {
-            Self::Row { row } => {
-                out.u64(0);
-                row.encode(out);
-            }
             Self::Result { key } => {
-                out.u64(1);
+                out.u64(0);
                 out.str(key);
             }
             Self::Refusal { refusal } => {
-                out.u64(2);
+                out.u64(1);
                 refusal.encode(out);
             }
             Self::Revision { reroot } => {
-                out.u64(3);
+                out.u64(2);
                 reroot.encode(out);
             }
             Self::Settlement { settlement } => {
-                out.u64(4);
+                out.u64(3);
                 settlement.encode(out);
             }
             Self::Diagnostic { cause } => {
-                out.u64(5);
+                out.u64(4);
                 cause.encode(out);
             }
             Self::PushError { cause } => {
-                out.u64(6);
+                out.u64(5);
                 out.str(cause);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(7)? {
-            0 => Self::Row {
-                row: ChangedRow::decode(input)?,
-            },
-            1 => Self::Result { key: input.str()? },
-            2 => Self::Refusal {
+        Ok(match input.tag(6)? {
+            0 => Self::Result { key: input.str()? },
+            1 => Self::Refusal {
                 refusal: QueryRefusal::decode(input)?,
             },
-            3 => Self::Revision {
+            2 => Self::Revision {
                 reroot: Reroot::decode(input)?,
             },
-            4 => Self::Settlement {
+            3 => Self::Settlement {
                 settlement: Settlement::decode(input)?,
             },
-            5 => Self::Diagnostic {
+            4 => Self::Diagnostic {
                 cause: Cause::decode(input)?,
             },
             _ => Self::PushError {
@@ -1633,6 +1600,8 @@ impl TickEvent {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tick {
+    pub tables: Vec<String>,
+    pub rows_changed: u32,
     pub events: Vec<TickEvent>,
     pub rows_applied: u32,
     pub pull_attempted: u32,
@@ -1654,6 +1623,10 @@ pub struct Tick {
 
 impl Tick {
     pub fn encode(&self, out: &mut Writer) {
+        out.list(&self.tables, &mut |out, v0| {
+            out.str(v0);
+        });
+        out.u32(self.rows_changed);
         out.list(&self.events, &mut |out, v0| {
             v0.encode(out);
         });
@@ -1679,6 +1652,8 @@ impl Tick {
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
+            tables: input.list(&mut |input| input.str())?,
+            rows_changed: input.u32()?,
             events: input.list(&mut |input| TickEvent::decode(input))?,
             rows_applied: input.u32()?,
             pull_attempted: input.u32()?,
