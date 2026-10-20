@@ -28,7 +28,7 @@ pub enum Value {
 impl Value {
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Writer::with_capacity(self.size());
+        let mut out = Writer::new();
         self.write(&mut out);
         out.finish()
     }

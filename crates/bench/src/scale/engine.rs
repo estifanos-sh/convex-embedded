@@ -10,6 +10,10 @@
 //!   over it (`drops`, `frames`, `expire`, `purge`) once one item has changed.
 //! - `clones` (20): a text `n` long typed apart, cloned and typed into once, counted in the bytes
 //!   it allocates too.
+//! - `union` (Q5): a valid value checked against a union of `n` literals, counted in allocations.
+//! - `encode` (Q4): an array of `n` nulls encoded; the allocator's bytes stay within four times
+//!   the encoding, which one walk into one growing buffer keeps and a walk that first sizes the
+//!   value through a stack of its nodes does not.
 #![expect(
     clippy::cast_precision_loss,
     reason = "a measurement harness: its sizes and counts stay far below 2^52"
@@ -17,7 +21,7 @@
 
 use sequence::v2::{Field, Interval, ListEdit, MarkOp, Op, OpForm, Tag, Text, TextOp};
 use sequence::{Diff, Id, Kind};
-use value::{Object, Value};
+use value::{Object, Validator, Value};
 
 use super::costs::{edit, id, mark, place, typist};
 use crate::HEAP;
@@ -280,7 +284,13 @@ fn scans(n: u64) -> Result<Cost, String> {
 
 /// A gate's lines, as `run.ts --race scale` reads them (`gate` and its JSON): one for each count
 /// it measured, each flat when its count at `10n` is at most twice its count at `n`.
-fn line(item: u8, name: &str, n: u64, small: Cost, large: Cost) -> Vec<String> {
+fn line(
+    item: impl std::fmt::Display + Copy,
+    name: &str,
+    n: u64,
+    small: Cost,
+    large: Cost,
+) -> Vec<String> {
     [
         ("order reads", small.reads, large.reads),
         ("allocations", small.blocks, large.blocks),
@@ -321,6 +331,66 @@ fn clones(n: u64) -> Result<Cost, String> {
     })
 }
 
+/// A row whose one field is held by a union of `n` literals, which the value equals the last of.
+fn union(n: u64) -> Cost {
+    let members = (0..n)
+        .map(|at| {
+            Value::Object(Object::from([
+                ("type", Value::String("literal".to_owned())),
+                ("value", Value::String(format!("member {at}"))),
+            ]))
+        })
+        .collect();
+    let field = Value::Object(Object::from([
+        (
+            "fieldType",
+            Value::Object(Object::from([
+                ("type", Value::String("union".to_owned())),
+                ("value", Value::Array(members)),
+            ])),
+        ),
+        ("optional", Value::Boolean(false)),
+    ]));
+    let validator = Validator::compile(
+        &Value::Object(Object::from([
+            ("type", Value::String("object".to_owned())),
+            ("value", Value::Object(Object::from([("kind", field)]))),
+        ])),
+        &[],
+    );
+    let row = Value::Object(Object::from([(
+        "kind",
+        Value::String(format!("member {}", n - 1)),
+    )]));
+    let (usage, refusal) = HEAP.measure(|| validator.refusal(&row, "documents"));
+    assert!(refusal.is_none(), "the value holds the union");
+    Cost {
+        reads: 0,
+        blocks: usage.blocks,
+        bytes: 0,
+    }
+}
+
+/// An array of `n` nulls encoded: the bytes the allocator was asked for, and the encoding's.
+fn encode(n: u64) -> (u64, u64) {
+    let value = Value::Array(vec![Value::Null; usize::try_from(n).unwrap_or(0)]);
+    let (usage, bytes) = HEAP.measure(|| value.encode());
+    (usage.allocated, bytes.len() as u64)
+}
+
+fn encode_lines(n: u64) -> Vec<String> {
+    let ((small, small_bytes), (large, large_bytes)) = (encode(n), encode(10 * n));
+    vec![super::gate(
+        "Q4",
+        "encode",
+        "bytes allocated",
+        (n, 10 * n),
+        (small, large),
+        "<= 4x the encoding",
+        small <= 4 * small_bytes && large <= 4 * large_bytes,
+    )]
+}
+
 pub(crate) fn run() -> Result<Vec<String>, String> {
     Ok([
         line(16, "purge", 1_000, purge(1_000)?, purge(10_000)?),
@@ -328,6 +398,8 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         line(13, "rich", 20_000, rich(20_000)?, rich(200_000)?),
         line(19, "scans", 600, scans(600)?, scans(6_000)?),
         line(20, "clones", 100_000, clones(100_000)?, clones(1_000_000)?),
+        line("Q5", "union", 100, union(100), union(1_000)),
+        encode_lines(100_000),
     ]
     .concat())
 }

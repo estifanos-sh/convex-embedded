@@ -1,14 +1,18 @@
 use std::collections::BTreeMap;
 
+use sha2::{Digest as _, Sha256};
+
 use crate::{Message, Parts};
 
 /// The encoder of the call protocol: one buffer every value appends to, or, made by
 /// [`Writer::measure`], only the count of the bytes it would hold, so an encoding can be sized
-/// exactly before it is written.
+/// exactly before it is written, or, made by [`Writer::hashing`], a hash fed the bytes as they are
+/// written, so a digest never builds the encoding first.
 #[derive(Debug, Default)]
 pub struct Writer {
     bytes: Vec<u8>,
     measured: Option<usize>,
+    hashed: Option<Sha256>,
     /// Where among the bytes the pieces stand ([`Message`]).
     place: usize,
     pieces: Vec<Vec<u8>>,
@@ -57,6 +61,21 @@ impl Writer {
             measured: Some(0),
             ..Self::default()
         }
+    }
+
+    /// A writer that holds nothing and feeds what it is given to `hash`.
+    #[must_use]
+    pub(crate) fn hashing(hash: Sha256) -> Self {
+        Self {
+            hashed: Some(hash),
+            ..Self::default()
+        }
+    }
+
+    /// The hash a [`Self::hashing`] writer fed.
+    #[must_use]
+    pub(crate) fn hashed(self) -> Sha256 {
+        self.hashed.unwrap_or_default()
     }
 
     /// The bytes written so far, held or counted.
@@ -123,16 +142,16 @@ impl Writer {
     }
 
     fn push(&mut self, byte: u8) {
-        match &mut self.measured {
-            Some(measured) => *measured += 1,
-            None => self.bytes.push(byte),
-        }
+        self.extend(&[byte]);
     }
 
     fn extend(&mut self, bytes: &[u8]) {
-        match &mut self.measured {
-            Some(measured) => *measured += bytes.len(),
-            None => self.bytes.extend_from_slice(bytes),
+        if let Some(hash) = &mut self.hashed {
+            hash.update(bytes);
+        } else if let Some(measured) = &mut self.measured {
+            *measured += bytes.len();
+        } else {
+            self.bytes.extend_from_slice(bytes);
         }
     }
 
@@ -145,9 +164,24 @@ impl Writer {
     }
 
     pub fn u64(&mut self, value: u64) {
-        match &mut self.measured {
-            Some(measured) => *measured += Self::width(value),
-            None => Self::varint(&mut self.bytes, value),
+        if let Some(hash) = &mut self.hashed {
+            let mut spelled = [0u8; 10];
+            let mut width = 0;
+            let mut rest = value;
+            loop {
+                let low = rest.to_le_bytes()[0] & 0x7f;
+                rest >>= 7;
+                spelled[width] = if rest == 0 { low } else { low | 0x80 };
+                width += 1;
+                if rest == 0 {
+                    break;
+                }
+            }
+            hash.update(&spelled[..width]);
+        } else if let Some(measured) = &mut self.measured {
+            *measured += Self::width(value);
+        } else {
+            Self::varint(&mut self.bytes, value);
         }
     }
 

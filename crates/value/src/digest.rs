@@ -6,6 +6,8 @@ use std::ascii;
 
 use sha2::{Digest as _, Sha256};
 
+use crate::{Value, Writer};
+
 /// A SHA-256 digest.
 pub type Digest = [u8; 32];
 
@@ -86,6 +88,14 @@ impl Hasher {
     /// A fixed-width part, or the next bytes of a stream: no length.
     pub fn fixed(&mut self, part: &[u8]) -> &mut Self {
         self.inner.update(part);
+        self
+    }
+
+    /// The next bytes of a stream: the encoding of `value`, written straight into the hash.
+    pub fn value(&mut self, value: &Value) -> &mut Self {
+        let mut out = Writer::hashing(std::mem::take(&mut self.inner));
+        value.write(&mut out);
+        self.inner = out.hashed();
         self
     }
 

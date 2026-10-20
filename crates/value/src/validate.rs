@@ -124,6 +124,7 @@ impl Validator {
         Check {
             root,
             steps: Vec::new(),
+            silent: 0,
         }
         .value(value, &self.root)
     }
@@ -185,6 +186,9 @@ impl Literal {
 struct Check<'a> {
     root: &'a str,
     steps: Vec<Step<'a>>,
+    /// How many unions enclose the check: a member's refusal is dropped for the next member or
+    /// the union's own, so inside one a refusal is an empty string, built without an allocation.
+    silent: usize,
 }
 
 impl<'a> Check<'a> {
@@ -214,16 +218,32 @@ impl<'a> Check<'a> {
     #[cold]
     #[inline(never)]
     fn refused(&self, what: &str, value: &Value) -> String {
+        if self.silent > 0 {
+            return String::new();
+        }
         format!("{} {what}{}", self.at(), received(value))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn said(&self, words: impl FnOnce(&str) -> String) -> String {
+        if self.silent > 0 {
+            return String::new();
+        }
+        words(&self.at())
     }
 
     /// Checks `value` against `node`.
     fn value(&mut self, value: &'a Value, node: &'a Node) -> Option<String> {
         match (node, value) {
             (Node::Union(members), _) => {
-                for member in members {
-                    // A member the value holds ends the check: it holds the union.
-                    self.value(value, member)?;
+                self.silent += 1;
+                let held = members
+                    .iter()
+                    .any(|member| self.value(value, member).is_none());
+                self.silent -= 1;
+                if held {
+                    return None;
                 }
                 Some(self.refused("does not match any union member", value))
             }
@@ -250,7 +270,7 @@ impl<'a> Check<'a> {
             | (Node::Bytes, Value::Bytes(_))
             | (Node::Null, Value::Null) => None,
             (Node::Id(table), Value::String(text)) => {
-                (!minted(text, table)).then(|| foreign(&self.at(), table, text))
+                (!minted(text, table)).then(|| self.said(|at| foreign(at, table, text)))
             }
             (Node::Id(_), _) => Some(self.refused("must be an id", value)),
             (Node::Literal(literal), _) => {
@@ -297,7 +317,7 @@ impl<'a> Check<'a> {
             self.absent(field, undeclared.is_none() && first.is_none(), &mut first);
         }
         match undeclared {
-            Some(key) => Some(format!("{}.{key} is not a declared field", self.at())),
+            Some(key) => Some(self.said(|at| format!("{at}.{key} is not a declared field"))),
             None => first,
         }
     }
@@ -306,7 +326,7 @@ impl<'a> Check<'a> {
     fn absent(&mut self, field: &'a Field, open: bool, first: &mut Option<String>) {
         if open && !field.optional {
             self.steps.push(Step::Field(&field.name));
-            *first = Some(format!("{} is required but absent", self.at()));
+            *first = Some(self.said(|at| format!("{at} is required but absent")));
             self.steps.pop();
         }
     }
@@ -316,10 +336,10 @@ impl<'a> Check<'a> {
             let mut first = self.record_key(key);
             if first.is_none() {
                 self.steps.push(Step::Key(key));
-                first = Self::text(key, keys).map(|what| format!("{} {what}", self.at()));
+                first = Self::text(key, keys).map(|what| self.said(|at| format!("{at} {what}")));
                 if let (None, Node::Id(table)) = (&first, keys) {
                     if !minted(key, table) {
-                        first = Some(foreign(&self.at(), table, key));
+                        first = Some(self.said(|at| foreign(at, table, key)));
                     }
                 }
                 self.steps.pop();
@@ -374,7 +394,7 @@ impl<'a> Check<'a> {
 
     fn record_key(&self, key: &str) -> Option<String> {
         let what = match key.as_bytes().first() {
-            None => return Some(format!("{}: record keys must be nonempty", self.at())),
+            None => return Some(self.said(|at| format!("{at}: record keys must be nonempty"))),
             Some(b'$') => "starts with a reserved '$'",
             Some(b'_') => "starts with a reserved '_'",
             // A byte outside printable ASCII is a control character or part of a character past
@@ -384,7 +404,7 @@ impl<'a> Check<'a> {
             }
             _ => return None,
         };
-        Some(format!("{}: record key \"{key}\" {what}", self.at()))
+        Some(self.said(|at| format!("{at}: record key \"{key}\" {what}")))
     }
 }
 
