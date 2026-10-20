@@ -1263,16 +1263,19 @@ impl<'a, 'e> Session<'a, 'e> {
         };
         self.state.meter.schedule(&job.args).map_err(typed)?;
         let id = job.job_id.clone();
-        self.state.effects.schedules.push(job);
+        self.state.effects.schedules.push(&id, job);
         Ok(Value::String(id))
     }
 
     fn cancel(&mut self, argument: &Value) -> Result<Value, Fault> {
         let id = text(argument, "id").ok_or_else(|| invalid("cancel names a job"))?;
-        self.state.effects.cancels.push(JobCompletion {
-            job_id: id.to_owned(),
-            now_ms: self.env.now.now_ms(),
-        });
+        self.state.effects.cancels.push(
+            id,
+            JobCompletion {
+                job_id: id.to_owned(),
+                now_ms: self.env.now.now_ms(),
+            },
+        );
         Ok(Value::Null)
     }
 
@@ -1357,7 +1360,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 &format!("File {storage_id} not found"),
             ));
         }
-        self.state.effects.deletes.push(local);
+        self.state.effects.deletes.push(&local, local.clone());
         Ok(Value::Null)
     }
 

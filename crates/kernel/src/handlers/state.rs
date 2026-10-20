@@ -41,10 +41,61 @@ pub(crate) struct Replay {
 /// and the upload URLs its push counts.
 #[derive(Default)]
 pub(crate) struct Effects {
-    pub(crate) schedules: Vec<ScheduledJob>,
-    pub(crate) cancels: Vec<JobCompletion>,
-    pub(crate) deletes: Vec<String>,
+    pub(crate) schedules: Keyed<ScheduledJob>,
+    pub(crate) cancels: Keyed<JobCompletion>,
+    pub(crate) deletes: Keyed<String>,
     pub(crate) uploads: u32,
+}
+
+/// Items in the order they were pushed, each found by its id in O(1): the first pushed under an id
+/// answers for it.
+pub(crate) struct Keyed<T> {
+    items: Vec<T>,
+    first: FxHashMap<String, usize>,
+}
+
+impl<T> Default for Keyed<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            first: FxHashMap::default(),
+        }
+    }
+}
+
+impl<T> Keyed<T> {
+    pub(crate) fn push(&mut self, id: &str, item: T) {
+        if !self.first.contains_key(id) {
+            self.first.insert(id.to_owned(), self.items.len());
+        }
+        self.items.push(item);
+    }
+
+    pub(crate) fn get(&self, id: &str) -> Option<&T> {
+        self.items.get(*self.first.get(id)?)
+    }
+
+    pub(crate) fn contains(&self, id: &str) -> bool {
+        self.first.contains_key(id)
+    }
+
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, T> {
+        self.items.iter()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.items.truncate(len);
+        self.first.retain(|_, at| *at < len);
+    }
+
+    pub(crate) fn take(&mut self) -> Vec<T> {
+        self.first.clear();
+        std::mem::take(&mut self.items)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -91,8 +142,17 @@ pub(crate) struct Stream {
     pub(crate) emitted: usize,
     pub(crate) exhausted: bool,
     pub(crate) tracked: bool,
-    /// The rows a system table's read answers, in the read's order.
-    pub(crate) rows: Option<VecDeque<Object>>,
+    pub(crate) system_read: SystemRead,
+}
+
+/// How far a system table's stream has walked the store, and the documents it holds past that: the
+/// store's rows read ahead, then the mutation's own, each in the stream's order.
+#[derive(Default)]
+pub(crate) struct SystemRead {
+    pub(crate) after: Option<(i64, String)>,
+    pub(crate) walked: bool,
+    pub(crate) ahead: VecDeque<Object>,
+    pub(crate) staged: Option<VecDeque<Object>>,
 }
 
 /// Rows read and not yet handed to the handler, each as the value encoding writes the document

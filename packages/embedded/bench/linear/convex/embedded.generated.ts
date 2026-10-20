@@ -350,13 +350,14 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "d8a16903a41774c5f03163a0da5ad5602cd71137c0d9eeda97696dc949588548";
+export const moduleGraphHash = "2bb1737c7b96ad4c2ff54f6844f0455b396903485d5e5418ad4a5c1b1e5f67df";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the
 // deployment's bundle, where device-only code never goes.
 export const localModules = {
   "local/files": "../local/files.js",
+  "local/jobs": "../local/jobs.js",
   "local/linear": "../local/linear.js",
 };
 

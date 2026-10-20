@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 
 use binding::{CoreEffect, Failure, PackFile};
 use remote::Lent;
+use rustc_hash::FxHashSet;
 
 use crate::handlers::refused;
 use crate::{failed, operations, Core, Time};
@@ -22,7 +23,7 @@ pub(crate) struct Served {
     /// The files still to place, the manifest last.
     files: VecDeque<PackFile>,
     /// Every file the pack names, which a placing keeps.
-    named: Vec<String>,
+    named: FxHashSet<String>,
     current: Option<Current>,
 }
 
@@ -119,9 +120,7 @@ impl Core {
         };
         let Some(file) = served.files.pop_front() else {
             let named = std::mem::take(&mut served.named);
-            served
-                .install
-                .prune(&|file| named.iter().any(|named| named == file));
+            served.install.prune(&|file| named.contains(file));
             return self.pack_end(Ok(()), now);
         };
         let started = served.install.part(&file.file).and_then(|part| {

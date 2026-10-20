@@ -15,7 +15,7 @@ use super::meter::{End, Interval};
 use super::session::{
     count, fault, given, invalid, page_fault, system, text, typed, Fault, Session,
 };
-use super::state::{Buffer, Search, Stream};
+use super::state::{Buffer, Search, Stream, SystemRead};
 use super::tracker::Match;
 
 /// The creation-order index every table has: a read that names no index walks it.
@@ -298,7 +298,7 @@ impl Session<'_, '_> {
             emitted: 0,
             exhausted: false,
             tracked: false,
-            rows: None,
+            system_read: SystemRead::default(),
         };
         match kind {
             "IndexRange" => {
@@ -682,10 +682,9 @@ impl Session<'_, '_> {
             .map_err(typed)?;
         self.state.tracker.table(&stream.def.name);
         self.state.tracker.read_range(false);
-        let rows = Self::ranked_rows(&ranked, &staged_bytes, want)?;
-        let from = search.taken.min(rows.len());
+        let rows = Self::ranked_rows(&ranked, &staged_bytes, search.taken, want)?;
         let mut kept = Buffer::default();
-        for (document, bytes) in rows.into_iter().skip(from) {
+        for (document, bytes) in rows {
             let size = self.measure(&stream.def, &document)?;
             let id = document
                 .get("_id")
@@ -734,31 +733,41 @@ impl Session<'_, '_> {
         Ok(())
     }
 
-    /// The first `want` of a search's ranked rows, each a document and, for a stored one, the
-    /// bytes the store read it as: a row the mutation staged in place of the stored one.
+    /// The ranked rows from the `from`th to the `want`th, each a document and, for a stored one,
+    /// the bytes the store read it as: a row the mutation staged in place of the stored one. The
+    /// rows before `from` are passed over undecoded.
     fn ranked_rows<'r>(
         ranked: &'r storage::SearchRanked,
         staged: &[(String, f64, Vec<u8>)],
+        from: usize,
         want: usize,
     ) -> Result<Vec<Ranked<'r>>, Fault> {
         let mut stored = ranked.rows.iter();
-        let mut overlay: rustc_hash::FxHashMap<&str, Object> = rustc_hash::FxHashMap::default();
+        let mut overlay: rustc_hash::FxHashMap<&str, (f64, &[u8])> =
+            rustc_hash::FxHashMap::default();
         for (id, time, bytes) in staged {
-            if let Ok(Value::Object(mut fields)) = Value::decode(bytes) {
-                fields.insert("_id", Value::String(id.clone()));
-                fields.insert("_creationTime", Value::Float64(*time));
-                overlay.insert(id, fields);
-            }
+            overlay.insert(id, (*time, bytes.as_slice()));
         }
         let mut rows = Vec::new();
-        for id in ranked.ids.iter().take(want) {
-            if let Some(document) = overlay.remove(id.as_str()) {
-                rows.push((document, None));
-                continue;
+        for (at, id) in ranked.ids.iter().take(want).enumerate() {
+            let skipped = at < from;
+            if let Some((time, bytes)) = overlay.remove(id.as_str()) {
+                if skipped {
+                    continue;
+                }
+                if let Ok(Value::Object(mut fields)) = Value::decode(bytes) {
+                    fields.insert("_id", Value::String(id.clone()));
+                    fields.insert("_creationTime", Value::Float64(time));
+                    rows.push((fields, None));
+                    continue;
+                }
             }
             let Some(document) = stored.next() else {
                 continue;
             };
+            if skipped {
+                continue;
+            }
             match Value::decode(document.bytes).map_err(|refusal| page_fault(&refusal))? {
                 Value::Object(fields) => rows.push((fields, Some(document.bytes))),
                 _ => {
@@ -1169,44 +1178,140 @@ impl Session<'_, '_> {
         ))
     }
 
-    /// A system table's rows are not stored by this runtime's index.
+    /// A system table's rows are not stored by this runtime's index: they are read as the store
+    /// holds them, in the stream's order, the rows the stream asks for and no more.
     fn fetch_system(&mut self, stream: &mut Stream) -> Result<(), Fault> {
-        let rows = match stream.rows.take() {
-            Some(rows) => rows,
-            None => self.system_rows(stream)?,
-        };
-        stream.rows = Some(rows);
         let limit = stream.limit.unwrap_or(usize::MAX);
-        if let Some(rows) = stream.rows.as_mut() {
-            while stream.emitted < limit {
-                let Some(row) = rows.pop_front() else { break };
-                stream.buffer.row(&Value::Object(row).encode());
-                stream.emitted += 1;
-            }
-            if rows.is_empty() || stream.emitted >= limit {
-                stream.exhausted = true;
-            }
+        let take = stream.hint.min(limit - stream.emitted).max(1);
+        let fields = order_fields(&stream.index_fields);
+        let mut read = std::mem::take(&mut stream.system_read);
+        let outcome = self.system_emit(stream, &mut read, &fields, take);
+        let done = read.walked
+            && read.ahead.is_empty()
+            && read.staged.as_ref().is_none_or(VecDeque::is_empty);
+        stream.system_read = read;
+        outcome?;
+        if done || stream.emitted >= limit {
+            stream.exhausted = true;
         }
         Ok(())
     }
 
-    /// Every row of a system table that the stream's range and filters admit, in its order.
-    fn system_rows(&mut self, stream: &Stream) -> Result<VecDeque<Object>, Fault> {
-        let mut documents = self.system_documents(&stream.def.name)?;
-        let fields = order_fields(&stream.index_fields);
-        documents.retain(|document| {
-            matches_bounds(document, &stream.index_fields, &stream.bounds)
-                && stream
-                    .filters
-                    .iter()
-                    .all(|filter| filter.passes(document).unwrap_or(false))
-        });
-        let order = stream.order;
-        documents.sort_by(|a, b| match (key_of(a, &fields), key_of(b, &fields)) {
-            (Ok(a), Ok(b)) => compare_keys(&a, &b, order),
+    /// Buffers up to `take` rows: the next of the store's and of the mutation's own by the order.
+    fn system_emit(
+        &mut self,
+        stream: &mut Stream,
+        read: &mut SystemRead,
+        fields: &[String],
+        take: usize,
+    ) -> Result<(), Fault> {
+        if read.staged.is_none() {
+            read.staged = Some(self.system_staged(stream, fields));
+        }
+        for _ in 0..take {
+            if read.ahead.is_empty() && !read.walked {
+                self.system_walk(stream, read, take)?;
+            }
+            let staged = read.staged.as_mut();
+            let ahead_first = match (read.ahead.front(), staged.as_ref().and_then(|s| s.front())) {
+                (None, None) => break,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (Some(a), Some(b)) => match (key_of(a, fields), key_of(b, fields)) {
+                    (Ok(a), Ok(b)) => compare_keys(&a, &b, stream.order) != Ordering::Greater,
+                    _ => true,
+                },
+            };
+            let row = if ahead_first {
+                read.ahead.pop_front()
+            } else {
+                staged.and_then(VecDeque::pop_front)
+            };
+            let Some(row) = row else { break };
+            stream.buffer.row(&Value::Object(row).encode());
+            stream.emitted += 1;
+        }
+        Ok(())
+    }
+
+    /// Whether the stream's range and filters admit a system document.
+    fn system_admits(stream: &Stream, document: &Object) -> bool {
+        matches_bounds(document, &stream.index_fields, &stream.bounds)
+            && stream
+                .filters
+                .iter()
+                .all(|filter| filter.passes(document).unwrap_or(false))
+    }
+
+    /// The mutation's own jobs the stream admits, in its order.
+    fn system_staged(&self, stream: &Stream, fields: &[String]) -> VecDeque<Object> {
+        let mut staged: Vec<Object> = Vec::new();
+        if stream.def.name == "_scheduled_functions" {
+            for job in self.state.effects.schedules.iter() {
+                let document = self.job_document(job);
+                if Self::system_admits(stream, &document) {
+                    staged.push(document);
+                }
+            }
+        }
+        staged.sort_by(|a, b| match (key_of(a, fields), key_of(b, fields)) {
+            (Ok(a), Ok(b)) => compare_keys(&a, &b, stream.order),
             _ => Ordering::Equal,
         });
-        Ok(documents.into_iter().collect())
+        staged.into()
+    }
+
+    /// Walks the store from where the stream stopped, `take` rows to a read, until a row the
+    /// stream admits is held or the table ends.
+    fn system_walk(
+        &mut self,
+        stream: &Stream,
+        read: &mut SystemRead,
+        take: usize,
+    ) -> Result<(), Fault> {
+        let created = stream.index_fields.first().map(String::as_str) != Some("_id");
+        while read.ahead.is_empty() && !read.walked {
+            let walk = storage::Walk {
+                created,
+                order: stream.order,
+                limit: take,
+                time: read.after.as_ref().map(|(time, _)| *time),
+                id: read.after.as_ref().map(|(_, id)| id.as_str()),
+            };
+            let mut at = None;
+            let mut count = 0;
+            match stream.def.name.as_str() {
+                "_storage" => {
+                    for file in self.env.store.file().page(&walk).map_err(typed)? {
+                        count += 1;
+                        at = Some((file.created_time, file.storage_id.clone()));
+                        if self.state.effects.deletes.contains(&file.storage_id) {
+                            continue;
+                        }
+                        let document = file_document(&file);
+                        if Self::system_admits(stream, &document) {
+                            read.ahead.push_back(document);
+                        }
+                    }
+                }
+                "_scheduled_functions" => {
+                    for job in self.env.store.schedule().page(&walk).map_err(typed)? {
+                        count += 1;
+                        at = Some((job.created_time, job.job_id.clone()));
+                        let document = self.job_document(&job);
+                        if Self::system_admits(stream, &document) {
+                            read.ahead.push_back(document);
+                        }
+                    }
+                }
+                table => return Err(unknown_table(table)),
+            }
+            read.walked = count < take;
+            if at.is_some() {
+                read.after = at;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn system_get(&mut self, table: Option<&str>, id: &str) -> Result<Value, Fault> {
@@ -1232,98 +1337,40 @@ impl Session<'_, '_> {
                 }
             };
             self.state.tracker.table(&system_key(candidate));
-            let found = self
-                .system_documents(candidate)?
-                .into_iter()
-                .find(|document| document.get("_id").and_then(Value::as_str) == Some(&local));
-            if let Some(found) = found {
-                return Ok(Value::Object(found));
+            if let Some(document) = self.system_document(candidate, &local)? {
+                return Ok(Value::Object(document));
             }
         }
         Ok(Value::Null)
     }
 
-    /// Every document of a virtual system table, as Convex renders it.
-    fn system_documents(&mut self, table: &str) -> Result<Vec<Object>, Fault> {
-        let mut out = Vec::new();
-        match table {
-            "_storage" => {
-                let mut after: Option<(i64, String)> = None;
-                loop {
-                    let walk = storage::Walk {
-                        created: true,
-                        order: Order::Asc,
-                        limit: 256,
-                        time: after.as_ref().map(|(time, _)| *time),
-                        id: after.as_ref().map(|(_, id)| id.as_str()),
-                    };
-                    let files = self.env.store.file().page(&walk).map_err(typed)?;
-                    let last = files.len() == walk.limit;
-                    for file in &files {
-                        if self.state.effects.deletes.contains(&file.storage_id) {
-                            continue;
-                        }
-                        let mut document = Object::new();
-                        document.insert("_id", Value::String(file.storage_id.clone()));
-                        document.insert("_creationTime", Value::Float64(file.created_time as f64));
-                        document.insert("sha256", Value::String(sha256_base64(&file.sha256)));
-                        document.insert("size", Value::Float64(file.size as f64));
-                        if let Some(content_type) = &file.content_type {
-                            document.insert("contentType", Value::String(content_type.clone()));
-                        }
-                        out.push(document);
-                    }
-                    match files.last() {
-                        Some(file) if last => {
-                            after = Some((file.created_time, file.storage_id.clone()));
-                        }
-                        _ => break,
-                    }
-                }
-            }
-            "_scheduled_functions" => {
-                let mut after: Option<(i64, String)> = None;
-                loop {
-                    let walk = storage::Walk {
-                        created: true,
-                        order: Order::Asc,
-                        limit: 256,
-                        time: after.as_ref().map(|(time, _)| *time),
-                        id: after.as_ref().map(|(_, id)| id.as_str()),
-                    };
-                    let jobs = self.env.store.schedule().page(&walk).map_err(typed)?;
-                    let last = jobs.len() == walk.limit;
-                    for job in &jobs {
-                        out.push(self.job_document(job));
-                    }
-                    match jobs.last() {
-                        Some(job) if last => {
-                            after = Some((job.created_time, job.job_id.clone()));
-                        }
-                        _ => break,
-                    }
-                }
-                for job in &self.state.effects.schedules {
-                    out.push(self.job_document(job));
-                }
-            }
-            _ => {
-                return Err(fault(
-                    "EMBEDDED_INVALID_ARGUMENT",
-                    &format!("unknown table: {table}"),
-                ))
-            }
-        }
-        Ok(out)
+    /// The document of a virtual system table `local` names, as Convex renders it.
+    fn system_document(&self, table: &str, local: &str) -> Result<Option<Object>, Fault> {
+        Ok(match table {
+            "_storage" if self.state.effects.deletes.contains(local) => None,
+            "_storage" => self
+                .env
+                .store
+                .file()
+                .read(local)
+                .map_err(typed)?
+                .map(|file| file_document(&file)),
+            "_scheduled_functions" => match self.state.effects.schedules.get(local) {
+                Some(job) => Some(self.job_document(job)),
+                None => self
+                    .env
+                    .store
+                    .schedule()
+                    .read(local)
+                    .map_err(typed)?
+                    .map(|job| self.job_document(&job)),
+            },
+            _ => return Err(unknown_table(table)),
+        })
     }
 
     fn job_document(&self, job: &storage::ScheduledJob) -> Object {
-        let canceled = self
-            .state
-            .effects
-            .cancels
-            .iter()
-            .find(|cancel| cancel.job_id == job.job_id);
+        let canceled = self.state.effects.cancels.get(&job.job_id);
         let (state, updated) = match canceled {
             Some(cancel) if job.state == storage::ScheduledState::Pending => {
                 ("canceled", cancel.now_ms)
@@ -1538,4 +1585,25 @@ fn walked(stream: &Stream, after: Option<&Vec<ColValue>>, exhausted: bool) -> Op
             upper: Some(stop.unwrap_or(upper)),
         }
     })
+}
+
+fn file_document(file: &storage::FileMetadata) -> Object {
+    let mut document = Object::new();
+    document.insert("_id", Value::String(file.storage_id.clone()));
+    document.insert("_creationTime", Value::Float64(file.created_time as f64));
+    document.insert("sha256", Value::String(sha256_base64(&file.sha256)));
+    document.insert("size", Value::Float64(file.size as f64));
+    if let Some(content_type) = &file.content_type {
+        document.insert("contentType", Value::String(content_type.clone()));
+    }
+    document
+}
+
+#[cold]
+#[inline(never)]
+fn unknown_table(table: &str) -> Fault {
+    fault(
+        "EMBEDDED_INVALID_ARGUMENT",
+        &format!("unknown table: {table}"),
+    )
 }

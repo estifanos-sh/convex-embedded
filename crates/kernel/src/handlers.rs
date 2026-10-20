@@ -791,6 +791,21 @@ impl Handlers {
     /// What a function returned, held to its declared validator and, when `limited`, Convex's size
     /// bound.
     fn returned(&self, name: &str, bytes: Vec<u8>, allow_pending: bool, limited: bool) -> Done {
+        match self.checked(name, &bytes, allow_pending, limited) {
+            Ok(_) => Done::Returned(bytes),
+            Err(done) => done,
+        }
+    }
+
+    /// Holds `bytes` as [`Self::returned`] does, answering the value it decoded to meet the
+    /// declared validator, if it did.
+    fn checked(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        allow_pending: bool,
+        limited: bool,
+    ) -> Result<Option<Value>, Done> {
         let invariant = || {
             Done::Failed(fault(
                 "EMBEDDED_INVARIANT",
@@ -798,36 +813,38 @@ impl Handlers {
             ))
         };
         if !allow_pending {
-            match Value::pending(&bytes) {
+            match Value::pending(bytes) {
                 Ok(false) => {}
                 Ok(true) => {
-                    return Done::Failed(fault(
+                    return Err(Done::Failed(fault(
                         "EMBEDDED_INVALID_ARGUMENT",
                         "function return value contains a pending commit timestamp",
-                    ))
+                    )))
                 }
-                Err(_) => return invariant(),
+                Err(_) => return Err(invariant()),
             }
         }
         let returns = self
             .registry
             .get(name)
             .and_then(|function| function.returns.as_ref());
+        let mut decoded = None;
         if let Some((validator, _)) = returns {
-            let Ok(value) = Value::decode(&bytes) else {
-                return invariant();
+            let Ok(value) = Value::decode(bytes) else {
+                return Err(invariant());
             };
             if let Some(refusal) = validator.refusal(&value, "return value") {
-                return Done::Failed(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
+                return Err(Done::Failed(fault("EMBEDDED_INVALID_ARGUMENT", &refusal)));
             }
+            decoded = Some(value);
         }
         if limited && bytes.len() > Limits::FUNCTION_RESULT_BYTES {
-            return Done::Failed(fault(
+            return Err(Done::Failed(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("Function {name} return value is too large"),
-            ));
+            )));
         }
-        Done::Returned(bytes)
+        Ok(decoded)
     }
 
     /// Commits a mutation's run, or ends it: its rows, its schedules, and the push it queued.
@@ -866,18 +883,19 @@ impl Handlers {
                 ));
             }
         };
-        let value = match self.returned(name, bytes.clone(), true, state.meter.limited()) {
-            Done::Returned(_) => Value::decode(&bytes).unwrap_or(Value::Null),
-            other => {
+        let value = match self.checked(name, &bytes, true, state.meter.limited()) {
+            Ok(Some(value)) => value,
+            Ok(None) => Value::decode(&bytes).unwrap_or(Value::Null),
+            Err(other) => {
                 failure(cx, None);
                 return Ran::done(other);
             }
         };
         let now_ms = cx.now.now_ms();
         let effects = RunEffects {
-            schedules: std::mem::take(&mut state.effects.schedules),
-            cancels: std::mem::take(&mut state.effects.cancels),
-            file_deletes: std::mem::take(&mut state.effects.deletes),
+            schedules: state.effects.schedules.take(),
+            cancels: state.effects.cancels.take(),
+            file_deletes: state.effects.deletes.take(),
             completes: call.options.job.as_ref().map(|job| JobCompletion {
                 job_id: job.clone(),
                 now_ms,

@@ -11,6 +11,7 @@
 //! record, so a record the replay would carry past a limit is refused here first.
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -152,6 +153,26 @@ pub(crate) struct Interval {
     pub(crate) upper: Option<End>,
 }
 
+impl PartialEq for End {
+    fn eq(&self, other: &Self) -> bool {
+        self.order(other) == Ordering::Equal
+    }
+}
+
+impl Eq for End {}
+
+impl PartialOrd for End {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for End {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.order(other)
+    }
+}
+
 impl End {
     const FIRST: Self = Self {
         key: Vec::new(),
@@ -164,7 +185,7 @@ impl End {
 
     fn order(&self, other: &Self) -> Ordering {
         for (a, b) in self.key.iter().zip(&other.key) {
-            let ordered = a.encode_key().cmp(&b.encode_key());
+            let ordered = a.compare(b);
             if ordered != Ordering::Equal {
                 return ordered;
             }
@@ -175,12 +196,6 @@ impl End {
             Ordering::Equal => self.side.cmp(&other.side),
         }
     }
-}
-
-#[derive(Clone)]
-struct Span {
-    lower: End,
-    upper: End,
 }
 
 /// What a transaction may still read and write, in bytes.
@@ -196,11 +211,28 @@ pub(crate) struct Mark {
     written: [u64; 4],
 }
 
-/// A collaborative field of a row: its table, the row's id and the field's name.
-type Place = (String, String, Arc<str>);
-
 /// The values a join holds, by table and row: each field's Convex JSON at its longest.
 type Held = FxHashMap<String, FxHashMap<String, FxHashMap<Arc<str>, usize>>>;
+
+/// The collaborative fields of rows, by table and row.
+type Seen = FxHashMap<String, FxHashMap<String, FxHashSet<Arc<str>>>>;
+
+/// The entry of `map` under `key`, made when it holds none: a key is allocated only on the miss.
+fn slot<'a, V: Default>(
+    map: &'a mut FxHashMap<String, V>,
+    key: &str,
+) -> Result<&'a mut V, StorageError> {
+    if !map.contains_key(key) {
+        map.insert(key.to_owned(), V::default());
+    }
+    map.get_mut(key).ok_or_else(missing)
+}
+
+#[cold]
+#[inline(never)]
+fn missing() -> StorageError {
+    StorageError::Invariant("a meter entry made a moment ago is gone".to_owned())
+}
 
 /// What one `joinParts` document holds of a value's JSON: half a document (`component/joins.ts`).
 const PART: usize = Limits::DOCUMENT_BYTES / 2;
@@ -226,7 +258,9 @@ struct Replay {
     loaded: FxHashSet<String>,
     joined: bool,
     pages: FxHashSet<(String, u64, u64)>,
-    fields: FxHashSet<Place>,
+    fields: Seen,
+    /// How many fields `fields` holds.
+    placed: usize,
     /// Rows written, which the fan takes `fanRows` a job.
     written: u64,
     /// The `joinFields` rows the join's opening files: a field of each row read or written.
@@ -234,7 +268,7 @@ struct Replay {
     /// What the run made since its join last took it up: rows, effects, and values by field.
     rows: usize,
     effects: usize,
-    values: FxHashMap<Place, usize>,
+    values: Held,
     held: Held,
 }
 
@@ -243,7 +277,7 @@ pub(crate) struct Meter {
     limits: [u64; 7],
     limited: bool,
     points: FxHashMap<String, FxHashSet<String>>,
-    spans: FxHashMap<(String, String), Vec<Span>>,
+    spans: FxHashMap<String, FxHashMap<String, BTreeMap<End, End>>>,
     replay: Option<Replay>,
     /// What the replay is predicted to spend beyond `used`, held to Convex's own limits whatever
     /// a nested call narrowed `limits` to.
@@ -403,13 +437,20 @@ impl Meter {
             let Some(replay) = &mut self.replay else {
                 return Ok(());
             };
-            let place = (table.to_owned(), id.to_owned(), Arc::clone(field));
-            let longest = replay.values.entry(place.clone()).or_default();
-            *longest = (*longest).max(*json);
-            if !replay.fields.insert(place) {
+            let values = slot(slot(&mut replay.values, table)?, id)?;
+            match values.get_mut(&**field) {
+                Some(longest) => *longest = (*longest).max(*json),
+                None => {
+                    values.insert(Arc::clone(field), *json);
+                }
+            }
+            let seen = slot(slot(&mut replay.fields, table)?, id)?;
+            if seen.contains(&**field) {
                 continue;
             }
-            let fields = replay.fields.len();
+            seen.insert(Arc::clone(field));
+            replay.placed += 1;
+            let fields = replay.placed;
             let start = Limits::SETTLE_INDEX_RANGES
                 + 5 * Limits::CALL_INDEX_RANGES
                 + fields * Limits::FIELD_INDEX_RANGES;
@@ -629,21 +670,26 @@ impl Meter {
         add(Metric::DocumentsWritten, rows + effects);
         add(Metric::BytesWritten, (rows + effects) * row);
         let value = Limits::JOIN_VALUE_BYTES;
-        for ((table, id, field), json) in std::mem::take(&mut replay.values) {
-            let held = replay.held.entry(table).or_default().entry(id).or_default();
-            let before = held.insert(Arc::clone(&field), json);
-            let back = usize::from(nested);
-            add(Metric::DatabaseQueries, 1 + back);
-            add(Metric::DocumentsRead, 2 + back * parts(json));
-            add(Metric::BytesRead, 2 * value + back * json);
-            add(Metric::DocumentsWritten, 1 + parts(json));
-            add(Metric::BytesWritten, value + json);
-            if let Some(before) = before {
-                held.insert(field, before.max(json));
-                add(Metric::DatabaseQueries, 1);
-                add(Metric::DocumentsRead, parts(before));
-                add(Metric::BytesRead, before);
-                add(Metric::DocumentsWritten, parts(before));
+        for (table, rows) in std::mem::take(&mut replay.values) {
+            let held_rows = replay.held.entry(table).or_default();
+            for (id, fields) in rows {
+                let held = held_rows.entry(id).or_default();
+                for (field, json) in fields {
+                    let before = held.insert(Arc::clone(&field), json);
+                    let back = usize::from(nested);
+                    add(Metric::DatabaseQueries, 1 + back);
+                    add(Metric::DocumentsRead, 2 + back * parts(json));
+                    add(Metric::BytesRead, 2 * value + back * json);
+                    add(Metric::DocumentsWritten, 1 + parts(json));
+                    add(Metric::BytesWritten, value + json);
+                    if let Some(before) = before {
+                        held.insert(field, before.max(json));
+                        add(Metric::DatabaseQueries, 1);
+                        add(Metric::DocumentsRead, parts(before));
+                        add(Metric::BytesRead, before);
+                        add(Metric::DocumentsWritten, parts(before));
+                    }
+                }
             }
         }
         self.predict_all(cost)
@@ -811,10 +857,10 @@ impl Meter {
 
     /// A point read of `id` in `table`: one read of its id index, charged once.
     pub(crate) fn point(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
-        let ids = self.points.entry(table.to_owned()).or_default();
-        if !ids.insert(id.to_owned()) {
+        if self.points.get(table).is_some_and(|ids| ids.contains(id)) {
             return Ok(());
         }
+        slot(&mut self.points, table)?.insert(id.to_owned());
         self.charge(&[(Metric::DatabaseQueries, 1)])
     }
 
@@ -826,30 +872,30 @@ impl Meter {
         index: &str,
         interval: &Interval,
     ) -> Result<(), StorageError> {
-        let spans = self
-            .spans
-            .entry((table.to_owned(), index.to_owned()))
-            .or_default();
-        let mut span = Span {
-            lower: interval.lower.clone().unwrap_or(End::FIRST),
-            upper: interval.upper.clone().unwrap_or(End::LAST),
+        let spans = slot(slot(&mut self.spans, table)?, index)?;
+        let mut lower = interval.lower.clone().unwrap_or(End::FIRST);
+        let mut upper = interval.upper.clone().unwrap_or(End::LAST);
+        let start = match spans.range(..=&lower).next_back() {
+            Some((at, ends)) if ends.order(&lower) != Ordering::Less => at.clone(),
+            _ => lower.clone(),
         };
-        let low = spans.partition_point(|at| at.upper.order(&span.lower) == Ordering::Less);
-        let mut end = low;
-        while let Some(at) = spans.get(end) {
-            if at.lower.order(&span.upper) == Ordering::Greater {
-                break;
+        let absorbed: Vec<End> = spans
+            .range(&start..)
+            .take_while(|(at, _)| at.order(&upper) != Ordering::Greater)
+            .map(|(at, _)| at.clone())
+            .collect();
+        let merged = i64::try_from(absorbed.len()).unwrap_or(i64::MAX);
+        for at in absorbed {
+            if let Some(ends) = spans.remove(&at) {
+                if ends.order(&upper) == Ordering::Greater {
+                    upper = ends;
+                }
             }
-            if at.lower.order(&span.lower) == Ordering::Less {
-                span.lower = at.lower.clone();
+            if at.order(&lower) == Ordering::Less {
+                lower = at;
             }
-            if at.upper.order(&span.upper) == Ordering::Greater {
-                span.upper = at.upper.clone();
-            }
-            end += 1;
         }
-        let merged = i64::try_from(end - low).unwrap_or(i64::MAX);
-        spans.splice(low..end, [span]);
+        spans.insert(lower, upper);
         self.charge(&[(Metric::DatabaseQueries, 1 - merged)])
     }
 

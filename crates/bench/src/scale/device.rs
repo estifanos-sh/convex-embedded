@@ -8,6 +8,9 @@
 //!   it did with one waiting (Principle 3: a wait ends on its event, the settlement that maps it).
 //! - `pending actions`: `n` actions of the deployment's waiting for an id of theirs to map: a
 //!   commit of a row none of them names costs the allocations it did with one waiting.
+//! - `system get`: a point read of one of `n` scheduled jobs through `db.system.get` costs what it
+//!   does with one job.
+//! - `system take`: `db.system.query` of the jobs table, `take(1)`, costs what it does with one job.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -188,13 +191,58 @@ fn request(kind: CallKind, name: &str, args: &Value, call: u32) -> CallRequest {
         stand: Stand::Any,
         internal: false,
         replay: None,
-        push: (kind == CallKind::Mutation).then(|| PushCall {
+        push: (kind == CallKind::Mutation && !name.starts_with("local/")).then(|| PushCall {
             mutation_id: format!("bench:{call}"),
             function: name.to_owned(),
             seed: format!("rng{call}"),
         }),
         job: None,
     }
+}
+
+/// The allocations of `name` called as a query with `args`, once warmed by an identical call.
+fn measured(driven: &mut Driven, name: &str, args: &Value) -> Result<u64, String> {
+    driven.call(CallKind::Query, name, args)?;
+    let (usage, called) = HEAP.measure(|| driven.call(CallKind::Query, name, args));
+    called?;
+    Ok(usage.blocks)
+}
+
+/// A core holding `n` pending scheduled jobs, and the id of the last.
+fn jobs(pack: &str, path: &Path, n: u32) -> Result<(Driven, Value), String> {
+    let mut driven = Driven::open(pack, path)?;
+    let mut last = Value::Null;
+    let mut left = n;
+    while left > 0 {
+        let batch = left.min(100);
+        let mut args = Object::new();
+        args.insert("n", Value::Float64(f64::from(batch)));
+        last = driven
+            .call(
+                CallKind::Mutation,
+                "local/jobs:jobsSchedule",
+                &Value::Object(args),
+            )?
+            .ok_or_else(|| "jobsSchedule did not settle".to_owned())?;
+        left -= batch;
+    }
+    Ok((driven, last))
+}
+
+/// The allocations of a point read of the last of `n` scheduled jobs.
+fn system_get(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let (mut driven, last) = jobs(pack, &dir.join(format!("get-{n}")), n)?;
+    measured(&mut driven, "local/jobs:jobGet", &id(last))
+}
+
+/// The allocations of the first row of the jobs table, of `n`.
+fn system_take(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let (mut driven, _) = jobs(pack, &dir.join(format!("take-{n}")), n)?;
+    measured(
+        &mut driven,
+        "local/jobs:jobsFirst",
+        &Value::Object(Object::new()),
+    )
 }
 
 fn id(note: Value) -> Value {
@@ -273,6 +321,31 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             "pending actions",
             "allocations per unrelated commit",
             u64::from(n),
+            small,
+            large,
+        );
+        let jobs = 200;
+        let (small, large) = (
+            system_get(pack, &dir, jobs)?,
+            system_get(pack, &dir, 10 * jobs)?,
+        );
+        pass &= super::flat(
+            "D2",
+            "system get",
+            "allocations per point read",
+            u64::from(jobs),
+            small,
+            large,
+        );
+        let (small, large) = (
+            system_take(pack, &dir, jobs)?,
+            system_take(pack, &dir, 10 * jobs)?,
+        );
+        pass &= super::flat(
+            "D3",
+            "system take",
+            "allocations per take(1)",
+            u64::from(jobs),
             small,
             large,
         );
