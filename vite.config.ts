@@ -193,6 +193,7 @@ export default defineConfig({
         command: [
           "cargo clippy --workspace --all-targets --locked -- -D warnings",
           "cargo clippy --workspace --all-targets --locked --all-features -- -D warnings",
+          "node scripts/build.ts clippy",
         ],
       },
       // The crate half of `no-core-async` (`deny.toml`): no executor or channel crate ships.

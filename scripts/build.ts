@@ -568,6 +568,28 @@ const wasm = async (names: boolean, heap: boolean): Promise<string> => {
   return artifact;
 };
 
+/** Clippy over the crates and features `wasm` compiles, for the same target, flags and environment. */
+const clippyWasm = async (): Promise<void> => {
+  run(
+    "cargo",
+    [
+      "clippy",
+      "-p",
+      "node",
+      "--lib",
+      "--target",
+      "wasm32-wasip1",
+      "--config",
+      `target.wasm32-wasip1.rustflags=[${WASM_FEATURES.map((feature) => `"-Ctarget-feature=${feature}"`).join(", ")}]`,
+      "--locked",
+      "--",
+      "-D",
+      "warnings",
+    ],
+    { env: wasiEnv(await wasiSdk()) },
+  );
+};
+
 /**
  * The browser benches' module (`crates/bench`: the merge race's replay and the log-structured
  * engine's C ABI), through the shipped browser module's pipeline.
@@ -1404,20 +1426,22 @@ const USAGE = `usage: node scripts/build.ts <artifact>
                          --core: run each row in the product's core through the Node host, over
                          dist/native and dist/icu, comparing values and failures; --smoke: only
                          open the gate pack in the engine and run its first query and mutation)
+  clippy                 clippy over the crates the browser module compiles, for wasm32-wasip1
   sources                fetch the external source trees into target/sources (wasi-sdk, ICU4C, QuickJS-ng)
   all                    everything npm pack ships`;
 
 const [artifact, ...rest] = process.argv.slice(2);
 const flag = (name: string): boolean => rest.includes(name);
 try {
-  if (artifact === "wasm" || artifact === "all" || artifact === "sources")
+  if (artifact === "wasm" || artifact === "clippy" || artifact === "all" || artifact === "sources")
     for (const { name } of SOURCES) await source(name);
   else if (artifact !== undefined) for (const name of ["icu4c", "quickjs-ng"]) await source(name);
   if (artifact === "sources") console.log(`target/sources`);
   else if (artifact === "wasm") {
     if (flag("--names") && flag("--heap")) fail("--names and --heap: one of them");
     built(await wasm(flag("--names"), flag("--heap")));
-  } else if (artifact === "native") built(native(flag("--heap")));
+  } else if (artifact === "clippy") await clippyWasm();
+  else if (artifact === "native") built(native(flag("--heap")));
   else if (artifact === "packer") built(packer());
   else if (artifact === "linux") built(linux());
   else if (artifact === "icu") built(icuData());

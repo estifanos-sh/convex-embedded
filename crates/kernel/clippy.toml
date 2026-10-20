@@ -4,6 +4,9 @@
 # gives it, and answers the driver's store work there, inline.
 doc-valid-idents = ["QuickJS", "QuickJS-ng", ".."]
 large-error-threshold = 160
+# On wasm32 `binding::Failure` shrinks under the default 128, which would flag every boxed `Fault`;
+# the box is for the 64-bit hosts.
+unnecessary-box-size = 32
 disallowed-methods = [
   { path = "std::time::SystemTime::now", reason = "time is supplied by the host to every core call" },
   { path = "std::time::Instant::now", reason = "time is supplied by the host to every core call" },
