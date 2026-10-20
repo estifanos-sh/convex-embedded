@@ -1128,13 +1128,12 @@ impl RemoteDriver {
         let pushed = self.pushes.settle(&mut self.session)?;
         let owned = self.pushes.owned();
         self.pulls.feeds.own(&mut self.session, owned)?;
-        if pushed.push_accepted + pushed.push_failed > 0 {
-            tick.merge(self.pulls.feeds.drain(&mut self.session, None)?);
-        }
+        let settled = self.pushes.settled();
+        tick.merge(self.pulls.feeds.drain(&mut self.session, &settled)?);
         tick.merge(pushed);
-        tick.merge(self.pulls.feeds.take_up(&mut self.session)?);
+        tick.merge(self.pulls.feeds.take_up(&mut self.session, &settled)?);
         if self.pulls.feeds.owed() {
-            tick.merge(self.pulls.feeds.install(&mut self.session)?);
+            tick.merge(self.pulls.feeds.install(&mut self.session, &settled)?);
         }
         if !self.fenced {
             tick.merge(

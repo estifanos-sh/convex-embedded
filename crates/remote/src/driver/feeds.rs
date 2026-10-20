@@ -85,6 +85,9 @@ pub(crate) struct Feeds {
     seen: u64,
     /// The fields whose feed cannot continue the seq the device holds: each installs a snapshot.
     due: BTreeSet<String>,
+    /// The due fields to look at for their snapshot: all but those parked in `waiting` until a push
+    /// answer names them.
+    looking: BTreeSet<String>,
     /// The fields each page's last landed write discloses, by the page's store subscription.
     pages: BTreeMap<String, BTreeSet<String>>,
     /// The pages the store held at open that have not landed a write since.
@@ -456,7 +459,7 @@ impl Feeds {
                 continue;
             }
             if feed.seq == 0 && capability.seq > 0 {
-                self.due.insert(reference.clone());
+                self.owe(reference.clone());
             } else {
                 self.subscribe(session, reference)?;
             }
@@ -500,7 +503,7 @@ impl Feeds {
             return Ok(());
         }
         self.unsubscribe(session, reference);
-        self.due.remove(reference);
+        self.cleared(reference);
         self.draining.remove(reference);
         self.redisclosing.remove(reference);
         self.reopening.remove(reference);
@@ -594,23 +597,42 @@ impl Feeds {
         Ok(())
     }
 
-    /// Releases each field held only for its pending records whose records have resolved: after
-    /// a push settled records, or a feed or snapshot resolved some of `reference`'s.
+    /// Releases each of `references` that is held only for its pending records, once its records
+    /// have resolved: the fields a push settled records of, or a feed or snapshot resolved.
     pub(crate) fn drain(
         &mut self,
         session: &mut Session,
-        reference: Option<&str>,
+        references: &BTreeSet<String>,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        let draining = match reference {
-            Some(reference) if self.draining.contains(reference) => vec![reference.to_owned()],
-            Some(_) => Vec::new(),
-            None => self.draining.iter().cloned().collect(),
-        };
-        for reference in draining {
-            self.release(session, &mut tick, &reference)?;
+        for reference in references {
+            self.drained(session, &mut tick, reference)?;
         }
         Ok(tick)
+    }
+
+    fn drained(
+        &mut self,
+        session: &mut Session,
+        tick: &mut RemoteTick,
+        reference: &str,
+    ) -> RemoteResult<()> {
+        if self.draining.contains(reference) {
+            self.release(session, tick, reference)?;
+        }
+        Ok(())
+    }
+
+    /// `reference` owes a snapshot.
+    fn owe(&mut self, reference: String) {
+        self.looking.insert(reference.clone());
+        self.due.insert(reference);
+    }
+
+    /// `reference` owes no snapshot any more.
+    fn cleared(&mut self, reference: &str) {
+        self.due.remove(reference);
+        self.looking.remove(reference);
     }
 
     /// Follow `reference`'s feed from the seq the device holds, under its newest capability.
@@ -650,20 +672,29 @@ impl Feeds {
     /// the device holds, then the feed again from the seq they reach. A page that does not
     /// continue what the device holds installs a snapshot. A refused read (a capability the log
     /// has outgrown) is reported, and the feed waits for the page that discloses the field again.
-    pub(crate) fn take_up(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
+    /// A field that waits for a push to be answered is looked at again only when a record of
+    /// `settled`'s fields is, or when its own feed answers.
+    pub(crate) fn take_up(
+        &mut self,
+        session: &mut Session,
+        settled: &BTreeSet<String>,
+    ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let results = session.base.latest_results();
         let mut changed = results
             .since(self.seen)
             .filter_map(|query| self.queries.get(&query).cloned())
-            .collect::<Vec<_>>();
+            .collect::<BTreeSet<_>>();
         self.seen = results.latest();
-        for reference in std::mem::take(&mut self.waiting) {
-            if !changed.contains(&reference) && !self.due.contains(&reference) {
-                changed.push(reference);
+        for reference in settled {
+            if self.waiting.contains(reference) && !self.due.contains(reference) {
+                changed.insert(reference.clone());
             }
         }
         for reference in changed {
+            if !self.due.contains(&reference) {
+                self.waiting.remove(&reference);
+            }
             let Some(subscriber) = self.held.get(&reference).and_then(|feed| feed.subscriber)
             else {
                 continue;
@@ -721,7 +752,7 @@ impl Feeds {
         // capability reaches past it, names entries the floor has collected.
         if page.entries.is_empty() && reaches > feed.seq {
             self.unsubscribe(session, reference);
-            self.due.insert(reference.to_owned());
+            self.owe(reference.to_owned());
             return Ok(());
         }
         if page.seq <= feed.seq {
@@ -755,7 +786,7 @@ impl Feeds {
                 }
                 if !own.is_empty() {
                     self.pinning.insert(reference.to_owned());
-                    tick.merge(self.drain(session, Some(reference))?);
+                    self.drained(session, tick, reference)?;
                 }
             }
             Fed::Wait(_) => {
@@ -763,14 +794,14 @@ impl Feeds {
             }
             Fed::Gap { .. } => {
                 self.unsubscribe(session, reference);
-                self.due.insert(reference.to_owned());
+                self.owe(reference.to_owned());
             }
             Fed::Mismatch(what) => {
                 tick.diagnostic(format!(
                     "field {reference}: {what}; installing its snapshot"
                 ));
                 self.unsubscribe(session, reference);
-                self.due.insert(reference.to_owned());
+                self.owe(reference.to_owned());
             }
         }
         Ok(())
@@ -780,14 +811,24 @@ impl Feeds {
     /// one at a time, and no batch is authored meanwhile. A field whose snapshot would name a
     /// record whose push is unanswered waits for that answer, and one the deployment refused under
     /// the capability it holds waits for a page to disclose another.
-    pub(crate) fn install(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
+    pub(crate) fn install(
+        &mut self,
+        session: &mut Session,
+        settled: &BTreeSet<String>,
+    ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
+        for reference in settled {
+            if self.waiting.contains(reference) && self.due.contains(reference) {
+                self.looking.insert(reference.clone());
+            }
+        }
         if self.install.is_some() {
             return Ok(tick);
         }
-        let due = self.due.iter().cloned().collect::<Vec<_>>();
+        let due = self.looking.iter().cloned().collect::<Vec<_>>();
         for reference in due {
             if self.unanswered(session, &reference)? {
+                self.looking.remove(&reference);
                 self.waiting.insert(reference);
                 continue;
             }
@@ -1068,10 +1109,9 @@ impl Feeds {
         tick: &mut RemoteTick,
         reference: &str,
     ) -> RemoteResult<()> {
-        self.due.remove(reference);
+        self.cleared(reference);
         self.subscribe(session, reference)?;
-        tick.merge(self.drain(session, Some(reference))?);
-        Ok(())
+        self.drained(session, tick, reference)
     }
 
     /// Stages one answer page of the snapshot `opened` holds in a transaction of its own; the

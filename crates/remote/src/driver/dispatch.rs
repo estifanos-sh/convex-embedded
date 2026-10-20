@@ -31,6 +31,8 @@ use crate::{
 struct Sent {
     envelope: Arc<PushEnvelope>,
     counter: u64,
+    /// The fields the record writes, by `fieldRef`.
+    fields: Vec<String>,
 }
 
 /// The one batch call on the wire, the replica it went under and the counter its writer's first
@@ -130,6 +132,9 @@ pub(crate) struct PushLane {
     /// Each field a merged or Head'ed record of the replica writes, with the capability its answer
     /// handed and the record's counter, for the feeds to follow until the record resolves.
     owned: Vec<(String, Capability, u64)>,
+    /// The fields of each record the settles since the last call answered, which the feeds wake
+    /// for and release on.
+    settled: BTreeSet<String>,
 }
 
 impl PushLane {
@@ -137,6 +142,11 @@ impl PushLane {
     /// answer handed.
     pub(crate) fn owned(&mut self) -> Vec<(String, Capability, u64)> {
         std::mem::take(&mut self.owned)
+    }
+
+    /// The fields the records settled since the last call write.
+    pub(crate) fn settled(&mut self) -> BTreeSet<String> {
+        std::mem::take(&mut self.settled)
     }
 
     /// Whether a call the deployment failed untyped waits for the reconnect clock.
@@ -256,6 +266,9 @@ impl PushLane {
                 Ok(written) => {
                     tick.merge(written);
                     self.owned.extend(answer.owned(sent.counter));
+                    if answer.outcome != Outcome::Clock {
+                        self.settled.extend(sent.fields.iter().cloned());
+                    }
                 }
                 Err(error) => {
                     call.answers
@@ -724,9 +737,14 @@ impl PushLane {
             .collect::<Vec<_>>();
         let sent = ready
             .iter()
-            .map(|(envelope, counter, _, _)| Sent {
+            .map(|(envelope, counter, record, _)| Sent {
                 envelope: Arc::clone(envelope),
                 counter: *counter,
+                fields: record
+                    .fields
+                    .iter()
+                    .map(|write| String::from_utf8_lossy(&write.field).into_owned())
+                    .collect(),
             })
             .collect::<VecDeque<_>>();
         tick.push_attempted += sent.len();
