@@ -11,6 +11,8 @@
 //! - `system get`: a point read of one of `n` scheduled jobs through `db.system.get` costs what it
 //!   does with one job.
 //! - `system take`: `db.system.query` of the jobs table, `take(1)`, costs what it does with one job.
+//! - `page read`: a point read of a row `n` bytes long allocates in proportion to `n`, the page the
+//!   store reads it as decoded where it stands and not joined whole first.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -200,12 +202,18 @@ fn request(kind: CallKind, name: &str, args: &Value, call: u32) -> CallRequest {
     }
 }
 
-/// The allocations of `name` called as a query with `args`, once warmed by an identical call.
-fn measured(driven: &mut Driven, name: &str, args: &Value) -> Result<u64, String> {
-    driven.call(CallKind::Query, name, args)?;
-    let (usage, called) = HEAP.measure(|| driven.call(CallKind::Query, name, args));
+/// The allocations (blocks, then bytes) of `name` called as a `kind` with `args`, once warmed by an
+/// identical call.
+fn measured(
+    driven: &mut Driven,
+    kind: CallKind,
+    name: &str,
+    args: &Value,
+) -> Result<(u64, u64), String> {
+    driven.call(kind, name, args)?;
+    let (usage, called) = HEAP.measure(|| driven.call(kind, name, args));
     called?;
-    Ok(usage.blocks)
+    Ok((usage.blocks, usage.allocated))
 }
 
 /// A core holding `n` pending scheduled jobs, and the id of the last.
@@ -232,7 +240,7 @@ fn jobs(pack: &str, path: &Path, n: u32) -> Result<(Driven, Value), String> {
 /// The allocations of a point read of the last of `n` scheduled jobs.
 fn system_get(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     let (mut driven, last) = jobs(pack, &dir.join(format!("get-{n}")), n)?;
-    measured(&mut driven, "local/jobs:jobGet", &id(last))
+    measured(&mut driven, CallKind::Query, "local/jobs:jobGet", &id(last)).map(|(blocks, _)| blocks)
 }
 
 /// The allocations of the first row of the jobs table, of `n`.
@@ -240,9 +248,54 @@ fn system_take(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     let (mut driven, _) = jobs(pack, &dir.join(format!("take-{n}")), n)?;
     measured(
         &mut driven,
+        CallKind::Query,
         "local/jobs:jobsFirst",
         &Value::Object(Object::new()),
     )
+    .map(|(blocks, _)| blocks)
+}
+
+/// The bytes allocated reading an issue whose description is `n` bytes: the store hands the
+/// handler its row as a page, read once.
+fn page_read(pack: &str, dir: &Path, n: usize) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("page-{n}")))?;
+    let mut row = Object::new();
+    for (name, text) in [
+        ("key", "ISS-1"),
+        ("team", "core"),
+        ("state", "open"),
+        ("assignee", "user"),
+        ("title", "A page of one row"),
+    ] {
+        row.insert(name, Value::String(text.to_owned()));
+    }
+    row.insert("description", Value::String("x".repeat(n)));
+    for name in ["priority", "sortOrder", "createdAt", "updatedAt"] {
+        row.insert(name, Value::Float64(1.0));
+    }
+    let mut args = Object::new();
+    args.insert("rows", Value::Array(vec![Value::Object(row)]));
+    let ids = driven
+        .call(
+            CallKind::Mutation,
+            "local/linear:insertIssues",
+            &Value::Object(args),
+        )?
+        .ok_or_else(|| "insertIssues did not settle".to_owned())?;
+    let issue = ids
+        .as_array()
+        .and_then(<[Value]>::first)
+        .cloned()
+        .ok_or_else(|| "insertIssues returned no id".to_owned())?;
+    let mut args = Object::new();
+    args.insert("id", issue);
+    measured(
+        &mut driven,
+        CallKind::Query,
+        "local/linear:get",
+        &Value::Object(args),
+    )
+    .map(|(_, bytes)| bytes)
 }
 
 fn id(note: Value) -> Value {
@@ -346,6 +399,18 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             "system take",
             "allocations per take(1)",
             u64::from(jobs),
+            small,
+            large,
+        );
+        let (small, large) = (
+            page_read(pack, &dir, 20_000)?,
+            page_read(pack, &dir, 200_000)?,
+        );
+        pass &= super::linear(
+            "D8",
+            "page read",
+            "bytes allocated per point read",
+            20_000,
             small,
             large,
         );

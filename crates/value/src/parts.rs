@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell};
 
 use crate::{Reader, Refusal, Writer};
 
@@ -37,14 +37,10 @@ impl Parts {
         self.pieces.borrow().len()
     }
 
-    /// The bytes the pieces hold together, in one buffer.
+    /// The pieces in order, borrowed: a reader walks them where they stand, never joined.
     #[must_use]
-    pub fn concat(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.len);
-        for piece in self.pieces.borrow().iter() {
-            out.extend_from_slice(piece);
-        }
-        out
+    pub fn pieces(&self) -> Ref<'_, [Vec<u8>]> {
+        Ref::map(self.pieces.borrow(), Vec::as_slice)
     }
 
     /// The pieces, moved out.

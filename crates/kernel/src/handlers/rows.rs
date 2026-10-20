@@ -11,10 +11,14 @@ use value::{Object, Reader, Refusal, Tag, Value};
 /// Where a page's text starts: behind its length, four bytes.
 const TEXT_AT: usize = 4;
 
-/// The text of a page, and how far its rows have read it.
+/// The text of a page, read where its pieces stand. A string lies whole in one piece, so a piece
+/// the cursor has used up ends where its last string does.
 struct Text<'a> {
-    text: &'a str,
+    pieces: &'a [Vec<u8>],
+    piece: usize,
     at: usize,
+    /// How far into the last piece the text reaches: its rows start there.
+    last: usize,
 }
 
 impl<'a> Text<'a> {
@@ -22,12 +26,33 @@ impl<'a> Text<'a> {
         let at = input.at();
         let bytes = input.u64()?;
         input.u64()?;
-        let string = usize::try_from(bytes)
+        usize::try_from(bytes)
             .ok()
-            .and_then(|bytes| self.text.get(self.at..self.at.checked_add(bytes)?))
-            .ok_or_else(|| input.refusal_at(at, "a string within the page's text"))?;
-        self.at += string.len();
-        Ok(string)
+            .and_then(|bytes| self.take(bytes))
+            .and_then(|string| std::str::from_utf8(string).ok())
+            .ok_or_else(|| input.refusal_at(at, "a string within the page's text"))
+    }
+
+    fn take(&mut self, length: usize) -> Option<&'a [u8]> {
+        if length == 0 {
+            return Some(&[]);
+        }
+        loop {
+            let piece = self.pieces.get(self.piece)?;
+            let limit = if self.piece + 1 == self.pieces.len() {
+                self.last
+            } else {
+                piece.len()
+            };
+            if self.at < limit {
+                let end = self.at.checked_add(length).filter(|end| *end <= limit)?;
+                let string = piece.get(self.at..end)?;
+                self.at = end;
+                return Some(string);
+            }
+            self.piece += 1;
+            self.at = 0;
+        }
     }
 }
 
@@ -46,16 +71,28 @@ struct Records<'a> {
 }
 
 impl<'a> Records<'a> {
-    fn new(bytes: &'a [u8]) -> Result<Self, Refusal> {
-        let (text, rows) = bytes
+    fn new(pieces: &'a [Vec<u8>]) -> Result<Self, Refusal> {
+        let page = || Reader::new(pieces.first().map_or(&[][..], Vec::as_slice));
+        let (first, last) = pieces
+            .first()
+            .zip(pieces.last())
+            .ok_or_else(|| page().refusal_at(0, "a page's UTF-8 text"))?;
+        let before_last = pieces.iter().map(Vec::len).sum::<usize>() - last.len();
+        let (rows_at, rows) = first
             .split_first_chunk::<TEXT_AT>()
-            .and_then(|(length, rest)| {
-                rest.split_at_checked(usize::try_from(u32::from_le_bytes(*length)).ok()?)
+            .and_then(|(length, _)| {
+                let at = TEXT_AT.checked_add(usize::try_from(u32::from_le_bytes(*length)).ok()?)?;
+                let in_last = at.checked_sub(before_last)?;
+                Some((in_last, last.get(in_last..)?))
             })
-            .and_then(|(text, rows)| Some((std::str::from_utf8(text).ok()?, rows)))
-            .ok_or_else(|| Reader::new(bytes).refusal_at(0, "a page's UTF-8 text"))?;
+            .ok_or_else(|| page().refusal_at(0, "a page's UTF-8 text"))?;
         Ok(Self {
-            text: Text { text, at: 0 },
+            text: Text {
+                pieces,
+                piece: 0,
+                at: TEXT_AT,
+                last: rows_at,
+            },
             rows: Reader::new(rows),
             end: rows.len(),
         })
@@ -81,8 +118,8 @@ impl<'a> Records<'a> {
 
 /// Every document `page` holds, in order, as the shape of `names` lays its rows out.
 pub(crate) fn documents(names: &[String], page: &Page) -> Result<Vec<Object>, Refusal> {
-    let bytes = page.rows.concat();
-    let mut records = Records::new(&bytes)?;
+    let pieces = page.rows.pieces();
+    let mut records = Records::new(&pieces)?;
     let mut documents = Vec::new();
     let keys: Vec<Arc<str>> = names.iter().map(|name| Arc::from(name.as_str())).collect();
     let (id_key, time_key): (Arc<str>, Arc<str>) = (Arc::from("_id"), Arc::from("_creationTime"));
