@@ -30,21 +30,27 @@ regenerating. Work only in your own lane's workspace: never edit the default wor
 lane's, and never revert an edit you did not make. A new piece of work is a new lane, not a reused
 bookmarked one.
 
+## Work in a lane: write the code, compile it, land
+
+A lane writes the code to its plan, compiles and type checks it, and lands. Its only loop is
+`cargo check -p <crate>` (debug), `cargo clippy -p <crate>` and `vp check`. A lane runs no
+release, wasm, native or mobile build, Gradle, xcodebuild, simulator, emulator, bench,
+`--race scale`, `diagnose.ts` or full `vp run checks`: those are the end audit's, run once from
+the integration workspace over everything landed. The one exception is a measurement a design
+decision or a speed, memory or size claim depends on (`spike-method`): it runs once, through the
+machine-wide lock so it is quiet and never contends (`lockf /tmp/heavy.lock <command>`), and a
+claim not measured is labelled "not measured". Report each slice as soon as it compiles, so it
+lands; a large lane is several slices, never one report at the end.
+
 ## Finish a lane
 
 1. `cargo fmt` and `vp fmt` from the lane root.
 2. `node scripts/generate.ts` if the change touches package source, declarations, the schema or
    anything generated derives from (it is cheap to run when unsure).
-3. The checks, all green: `vp run checks` (its parts are tasks in `vite.config.ts`, run
-   concurrently and cached apart).
-
-4. A lane that touches the engine (`crates/sequence`, `packages/embedded/src/sequence`), the store
-   (`crates/storage`, `crates/lsm`) or the component (`packages/embedded/src/component`) also passes
-   `node packages/embedded/bench/run.ts --race scale` (about a minute; one `gate` line each, red
-   fails).
-5. Rebase onto the current `main` right before bookmarking, so the landing stacks cleanly:
+3. `cargo clippy -p <crate>` on each touched crate and `vp check`, all green.
+4. Rebase onto the current `main` right before bookmarking, so the landing stacks cleanly:
    `jj rebase -b @ -d main`, then resolve (below) and re-run what the rebase touched.
-6. `jj describe -m "<title>"` with a title of at most 72 characters, a blank line, and a wrapped
+5. `jj describe -m "<title>"` with a title of at most 72 characters, a blank line, and a wrapped
    body saying what changed and why, and what was run. Then `jj bookmark set rift/<name> -r @`.
 
 Agents never move `main` unless landing is the task they were given.
@@ -72,8 +78,8 @@ Then, on the rebased lane (`jj new rift/<name>` to work on top of it, or `jj edi
 else builds on it):
 
 1. `pnpm install --offline`, `node scripts/generate.ts`, and squash anything it rewrote.
-2. The checks above, and `--race scale` for a lane that touches the engine, the store or the
-   component.
+2. `cargo check --workspace --all-targets --locked` and `vp check`. The full checks, scale gates,
+   platform builds and product runs are the end audit's, not each landing's.
 3. Only when green: `jj bookmark set main -r rift/<name>`.
 4. Clean up: `jj bookmark delete rift/<name>`, `jj workspace forget <name>`, and remove
    `~/dev/.rifts/convex-embedded/w-<name>` once nothing in it is missing from `main`.
