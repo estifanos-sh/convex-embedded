@@ -1,0 +1,5 @@
+`ConvexMobile.swift`, `Encoding.swift` and `Decoding.swift` under `Sources/ConvexMobile` are the
+Convex Swift SDK's (https://github.com/get-convex/convex-swift, `Sources/ConvexMobile`), Apache
+License 2.0, kept as the SDK writes them except that `ConvexClient` and `ConvexClientWithAuth`
+take an `EmbeddedStore` and gain `flush` and `close`, and the UniFFI module's types are declared
+in `Client.swift` instead of imported.

@@ -32,6 +32,10 @@ dist-ssr
 /packages/embedded/android/.cxx/
 /packages/kotlin/.gradle/
 /packages/kotlin/build/
+# SwiftPM and Xcode build and user state beside the Swift package and its demo.
+/packages/swift/.build/
+/packages/swift/.swiftpm/
+xcuserdata/
 
 # Editor directories and files
 .vscode/*

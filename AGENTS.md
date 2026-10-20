@@ -46,6 +46,9 @@ it; never work around the check.
 - `packages/kotlin`: the Android library (Gradle), the Convex Android SDK's API over the core
   through JNI (`crates/mobile/src/jni.rs`); `src/main/kotlin/dev/convex/embedded/wire` holds the
   generated wire types.
+- `packages/swift`: the iOS library (SwiftPM), the Convex Swift SDK's API over the core through
+  the C ABI (`crates/mobile/src/ffi.rs`), which `Sources/ConvexMobile/Core.swift` alone calls;
+  `Sources/ConvexMobile/Wire` holds the generated wire types beside their hand-written `Codec.swift`.
 - `crates/`: `value` (the binary codec and Convex `Value`), `lsm` (the storage engine), `storage`
   (the store: keyspaces, views, fields, search, query), `sequence` (the engine's Rust port),
   `remote` (the replication driver), `binding` (the generated call table), `node` (the Node and
@@ -63,7 +66,8 @@ it; never work around the check.
 - Generated, never hand-edited; `node scripts/generate.ts` writes them all: every `_generated/`
   directory; in `packages/embedded/src`, `contract/generated.ts`, `lib/limits.ts`,
   `lib/domain.ts`, `bundler/contract.ts` and `storage/call.ts`; `packages/kotlin/src/main/kotlin/dev/convex/embedded/wire/Wire.kt`,
-  `Limits.kt` and `Contract.kt`; `crates/value/src/limits.rs`,
+  `Limits.kt` and `Contract.kt`; `packages/swift/Sources/ConvexMobile/Wire/Wire.swift`,
+  `Limits.swift` and `Contract.swift`; `crates/value/src/limits.rs`,
   `crates/value/src/domain.rs`, `crates/binding/src/call.rs`, `crates/mobile/src/performer.rs`,
   `crates/storage/src/keyspace/records.txt`, `crates/mobile/include/convex_embedded_mobile.h`;
   each application's `embedded.generated.ts` and
