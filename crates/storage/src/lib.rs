@@ -1,3 +1,11 @@
+//! The device store: typed keyspaces over the log-structured engine.
+//!
+//! Documents, indexes, collaborative fields, search, the outbox and the replication state are
+//! keyspaces of one [`lsm`] engine, reached through borrowing views that hold the store's
+//! operation lock (`Txn`). Reads and writes of a transaction commit as one batch; a query plans
+//! over the same keyspaces and returns in order, a page at a time, at a cost of what it touches.
+//! The crate is network-free: replication drives it from `crates/remote`.
+
 mod arena;
 mod chunks;
 pub mod clock;

@@ -3,6 +3,7 @@ name = "value"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "The binary codec and the Convex Value every boundary crosses"
 
 [lints]
 workspace = true

@@ -25,12 +25,12 @@ answers typed is consumed typed; the binding contract pins the declarations to t
 A mutation's writes cross one port, the store's run (`store.run`: `start`, `read`, `write`,
 `finish`, and `mark` and `rewind` for a nested call; `crates/storage/src/store/run.rs`): the
 handler's side (`src/device/context`) hands each written value to the port once, and the run,
-which the core holds in process (`crates/device/src/handlers/session.rs`), reads the row it stands on, checks the row it leaves against the table's validator and Convex's
+which the core holds in process (`crates/kernel/src/handlers/session.rs`), reads the row it stands on, checks the row it leaves against the table's validator and Convex's
 document bounds, measures and stages it, and authors the commit, its push and its receipt. Nothing
 on the handler's side copies, validates or encodes a written row again. The replication client
 crosses it too: its calls (`remote.start`, `remote.close`, `remote.network`)
 are inputs of the device core, which supervises the driver on its store's owning thread
-(`crates/device/src/replication.rs`). The core's
+(`crates/kernel/src/replication.rs`). The core's
 encoded effects reach the host through `exchange`; one performer (`src/storage/performer.ts`)
 answers them on every JavaScript host. Each completion returns as an input. The native host loop
 (`crates/host/src/runner.rs`) consumes the native socket's `taken` acknowledgements and its own
@@ -65,11 +65,11 @@ never wraps to an earlier id.
 Live sockets stay in that same operation table until the link goes down or ends; a socket event
 must name a socket before it can advance the link's state.
 
-The device pack's shim (`src/device`, run by QuickJS-ng, `crates/script`) is Convex's runtime, not
+The device pack's shim (`src/device`, run by QuickJS-ng, `crates/runtime`) is Convex's runtime, not
 a design of ours: a handler's `ctx` is built as Convex's `convex/server` builds it, each member one
 call of the engine's port (`src/device/context/port.ts`, its operations Convex's syscalls), and the
 globals are the ones Convex's runtime defines (`src/device/globals`), computed in Rust where they
-compute (`crates/script/src/native`). Its objects keep Convex's shapes (a `ctx.db` of own
+compute (`crates/runtime/src/native`). Its objects keep Convex's shapes (a `ctx.db` of own
 functions an application may spread) and its errors Convex's classes and texts.
 
 The replication driver and the crates it stands on keep no `async`, executor, channel, lock or

@@ -4,7 +4,7 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use binding::{CoreAnswer, CoreEffect, CoreInput, Failure, Reply};
-use device::Core;
+use kernel::Core;
 
 use crate::answer::Answer;
 use crate::clock::Clock;

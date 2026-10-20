@@ -19,7 +19,7 @@ mod derive;
 mod fixture;
 #[cfg(all(feature = "floor", target_os = "macos"))]
 mod floor;
-#[cfg(all(feature = "script", not(target_arch = "wasm32")))]
+#[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
 mod gate;
 #[cfg(not(target_arch = "wasm32"))]
 mod memory;
@@ -50,7 +50,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "floor" => floor::run(rest),
         #[cfg(all(feature = "floor", not(target_arch = "wasm32")))]
         Some((measure, rest)) if measure == "migrate" => migrate::run(rest),
-        #[cfg(all(feature = "script", not(target_arch = "wasm32")))]
+        #[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
         Some((measure, rest)) if measure == "gate" && !rest.is_empty() => {
             gate::serve(std::path::Path::new(&rest[0]));
             ExitCode::SUCCESS

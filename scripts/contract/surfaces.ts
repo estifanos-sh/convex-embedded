@@ -44,7 +44,7 @@ export const CRATES: Record<string, Crate[]> = {
   ],
   storage: [
     ["binding", false, undefined],
-    ["device", false, undefined],
+    ["kernel", false, undefined],
     ["node", false, undefined],
     ["storage", false, undefined],
     ["value", false, undefined],
@@ -55,7 +55,7 @@ export const CRATES: Record<string, Crate[]> = {
   ],
   browser: [],
   script: [
-    ["script", false, undefined],
+    ["runtime", false, undefined],
     ["pack", false, undefined],
   ],
 };
@@ -142,7 +142,7 @@ export const surfaces = (root: string, target: string): Surfaces => {
   const derive = (what: string): string =>
     read(
       "cargo",
-      ["run", "-q", "--locked", "-p", "bench", "--features", "script", "--", "derive", what],
+      ["run", "-q", "--locked", "-p", "bench", "--features", "runtime", "--", "derive", what],
       cargo,
     );
   const records = derive("records");

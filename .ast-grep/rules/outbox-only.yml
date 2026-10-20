@@ -3,7 +3,7 @@ language: rust
 severity: error
 message: Only the core's outbox builds a `settle` or a `publish`; everything else hands it an answer.
 note: |
-  sans-IO §2.4: the outbox (`crates/device/src/outbox.rs`) releases the answers to the host's
+  sans-IO §2.4: the outbox (`crates/kernel/src/outbox.rs`) releases the answers to the host's
   calls and the effects for its performers in one FIFO, so no answer overtakes what was released
   before it, and a commit's settlement leaves only behind the publications of the watches it
   changed. A `CoreEffect::Settle` or `CoreEffect::Publish` built anywhere else could be released
@@ -11,7 +11,7 @@ note: |
 files:
   - crates/**/*.rs
 ignores:
-  - crates/device/src/outbox.rs
+  - crates/kernel/src/outbox.rs
   - crates/binding/src/call.rs
 rule:
   any:

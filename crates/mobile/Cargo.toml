@@ -3,6 +3,7 @@ name = "mobile"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "The C ABI and JNI the iOS and Android libraries call the core through, over the native host loop"
 
 [lints]
 workspace = true

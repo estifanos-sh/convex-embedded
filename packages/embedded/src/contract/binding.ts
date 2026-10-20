@@ -11,7 +11,7 @@
  * value the JavaScript side holds parsed; a `flag` is a
  * boolean JavaScript may leave out for false. A struct is `fields`; a union is `variants` under the
  * discriminant `tag`; an enum is `values`. An operation's `mode` is `store` (a store job, the
- * default), `read` (answered by the core's reads, `crates/device/src/reads.rs`, many reads to a
+ * default), `read` (answered by the core's reads, `crates/kernel/src/reads.rs`, many reads to a
  * call) or `core` (answered beside the core on a native host's loop thread, a transfer's chunks
  * and appends). Every call answers asynchronously: a host whose caller is
  * not the thread that owns the core posts it there and takes the answer back as an event.

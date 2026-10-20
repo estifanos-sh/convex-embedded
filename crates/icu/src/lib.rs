@@ -1,7 +1,7 @@
 //! ICU4C 77.1 over the ICU data Convex's runtime hands V8 (`deno_core_icudata` 0.77.0: Chromium's
 //! filter, tz 2025b), so every locale-sensitive answer is the one a Convex deployment computes.
 //! It knows nothing of JavaScript: a service of [`Icu`] takes resolved options and answers plain
-//! values, and the engine's natives adapt them (`crates/script/src/native/intl`).
+//! values, and the engine's natives adapt them (`crates/runtime/src/native/intl`).
 //!
 //! Its rules (`docs/laws/engine.md`, "Intl"):
 //!

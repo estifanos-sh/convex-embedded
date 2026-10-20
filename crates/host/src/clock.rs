@@ -1,7 +1,7 @@
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use binding::Failure;
-use device::Time;
+use kernel::Time;
 
 pub(crate) struct Clock {
     start: Instant,

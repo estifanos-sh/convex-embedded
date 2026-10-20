@@ -233,7 +233,7 @@ export class Run {
     // A value goes as its edit of the `B` the run already holds, which every run of the join
     // reads alike; one whose `B` it has not read goes whole rather than reading it for this. An
     // edit no shorter than the value goes whole too: a device bounds what its join stores of a
-    // value by the value's own JSON (`Replay`, `crates/device/src/handlers/meter.rs`).
+    // value by the value's own JSON (`Replay`, `crates/kernel/src/handlers/meter.rs`).
     const values = written.map((value) => {
       const held = this.source.held(value.table, value.rowId, value.field);
       if (held === undefined) return value;

@@ -9,7 +9,7 @@ note: |
   `park`, `sleep` and threads are refused by `crates/remote/clippy.toml`, and executor and channel
   crates by `deny.toml`.
 files:
-  - crates/device/src/**/*.rs
+  - crates/kernel/src/**/*.rs
   - crates/remote/src/**/*.rs
   - crates/storage/src/**/*.rs
   - crates/lsm/src/**/*.rs

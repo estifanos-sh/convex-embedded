@@ -33,7 +33,7 @@ it; never work around the check.
 
 - `packages/embedded`: the one npm package, `@estifanos-sh/convex-embedded`. `src/runtime` is the
   client, the shell over the core's runs (`core-runner.ts`) and the watches; the functions
-  themselves run in `crates/device/src/handlers`; `src/storage` is the binding
+  themselves run in `crates/kernel/src/handlers`; `src/storage` is the binding
   to the Rust store; `src/worker` the worker runtime the browser, Node and Bun share (its leader,
   remote, protocol, and the page's port); `src/browser` the page's runner, OPFS, the WASM boot and
   the tabs coordinator (`coordinator/`); `src/node` and `src/bun` the worker thread's host and its
@@ -53,7 +53,7 @@ it; never work around the check.
   (the store: keyspaces, views, fields, search, query), `sequence` (the engine's Rust port),
   `remote` (the replication driver), `binding` (the generated call table), `node` (the Node and
   Bun addon and the browser module), `host` (the native host loop: the core's serial thread, its
-  inbox and its one timer), `mobile` (the iOS and Android library's C ABI and JNI over `host`), `device` (the core's handlers), `icu`, `pack` and `script` (the QuickJS-ng runtime and its pack compiler; ICU4C and QuickJS-ng are not in the tree: their patches and licenses are, the sources are fetched), `heap` (the counting
+  inbox and its one timer), `mobile` (the iOS and Android library's C ABI and JNI over `host`), `kernel` (the core, its handlers), `icu`, `pack` and `runtime` (the QuickJS-ng runtime and its pack compiler; ICU4C and QuickJS-ng are not in the tree: their patches and licenses are, the sources are fetched), `heap` (the counting
   allocator, never shipped), `bench` (every Rust bench and gate, never shipped: scale gates, the
   merge race and parity, memory rows, the compatibility gate's engine runner, the contract
   derivations).

@@ -66,7 +66,7 @@ unplace's target), and applies only where they hold, so no op lands by position 
   served. Replication restarts there: a replication session authenticates with the one token
   provider it started under, so an auth change starts a new session, and a session the store
   moved under is replaced by one started on its partition (its replica, pulls and pushes); the
-  core does both itself (`crates/device/src/replication.rs`), a host only naming the provider. A write the left
+  core does both itself (`crates/kernel/src/replication.rs`), a host only naming the provider. A write the left
   partition holds unpushed stays with it and lands once, under the identity it was made under.
   An application holding state across the move (an open document) drops it when the move is
   accepted, as it would on open. `set` and `clear` take one path: the identity the client ran as
@@ -82,7 +82,7 @@ unplace's target), and applies only where they hold, so no op lands by position 
   application first calls `set` or `clear`, the client runs as the identity the store last
   accepted, and a store holding a signed-in identity starts no replication session, on every host,
   since a session with no provider would sign it out; a signed-out store replicates at once. With no deployment configured, a provider naming any other identity refuses every
-  call `EMBEDDED_OFFLINE`. The core admits the identity (`crates/device/src/identity.rs`): the host
+  call `EMBEDDED_OFFLINE`. The core admits the identity (`crates/kernel/src/identity.rs`): the host
   installs a token provider (`Input::Auth`, numbered by the host, replacing the one before it), the
   core asks for its token (`Effect::Auth`, answered by `Input::Token`) and reads who it names, the
   calls and watches made as the provider wait on that (`Stand::Provider`), and `onChange` is
@@ -104,7 +104,7 @@ unplace's target), and applies only where they hold, so no op lands by position 
   application has replaced answers no token, so the session never authenticates as another
   identity. The core answers a call or watch only
   while its store stands in the partition of the identity it was made as: a call waits, and a
-  watch neither runs nor answers, until it does. The core orders the calls (`crates/device/src/calls.rs`):
+  watch neither runs nor answers, until it does. The core orders the calls (`crates/kernel/src/calls.rs`):
   a write, and anything that moves the store, is an exclusive call, which runs alone in the order it
   arrived, the grant checking the partition again; a query is a shared call, which the core runs to
   its end in the exchange that serves it, so no move lands under it. The core itself notices where the store
@@ -120,7 +120,7 @@ unplace's target), and applies only where they hold, so no op lands by position 
   was minted in, and a move spends every URL of the partition left and revokes its files' object
   URLs), devtools' rows, a local action's `runMutation`, `runQuery`, `ctx.storage` and
   `ctx.scheduler` (fenced to the partition the action began in), and a scheduled job, which the core
-  leases while no exclusive call runs, in the partition the store stands in (`crates/device/src/schedule.rs`),
+  leases while no exclusive call runs, in the partition the store stands in (`crates/kernel/src/schedule.rs`),
   and whose run, completion and failure are fenced to the partition it was leased in (a completion
   or failure the store has left is dropped, the job left to that partition's next lease), a fenced call whose
   store has left that partition refused before it begins; an action that spans a move is refused at
@@ -210,7 +210,7 @@ unplace's target), and applies only where they hold, so no op lands by position 
   meter holds the run's own reads and writes and the prediction together to Convex's limits, so
   a write the replay would carry past one is refused `EMBEDDED_INADMISSIBLE` `limitExceeded` on
   the device, with Convex's text for the limit, and lands nothing. The prediction is one formula
-  over what the run did (`Replay`, `crates/device/src/handlers/meter.rs`), each term an upper
+  over what the run did (`Replay`, `crates/kernel/src/handlers/meter.rs`), each term an upper
   bound read from the deployment's code and declared once in the generated `LIMITS`
   (`contract/limits.ts`): what the push holds back for the record (`Meter.SETTLE`, and a nested
   call's load, `Meter.CALL`, for the run's own call, its enqueue and its fan); the record's own
@@ -244,9 +244,9 @@ unplace's target), and applies only where they hold, so no op lands by position 
   at a record boundary ("Settlement and durability"). A device's own run of a replicated query
   or mutation, its nested `runQuery` and `runMutation` included, is held to the same limits and
   to the scheduling ones (functions scheduled, their arguments' total bytes), counted as Convex
-  counts them (`crates/device/src/handlers/meter.rs`), and refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with
+  counts them (`crates/kernel/src/handlers/meter.rs`), and refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with
   Convex's own text as its message. Both meters read the generated `LIMITS` and one table of
-  Convex's refusal text (`lib/limit.ts`). A replicated run in the engine (`crates/script`) is held
+  Convex's refusal text (`lib/limit.ts`). A replicated run in the engine (`crates/runtime`) is held
   to Convex's execution limit too (1 s a query or mutation), counted, never
   timed: past the interrupt polls that match V8's work in that time (`budget.rs`) it ends,
   `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text (`Function execution timed out

@@ -7,7 +7,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use script::{Answer, Effect, Outcome, Port, RunId};
+use runtime::{Answer, Effect, Outcome, Port, RunId};
 use storage::query::{compare, Arithmetic, Comparison, Expression, FieldPath};
 use value::{Object, Value};
 
@@ -509,7 +509,7 @@ impl Stub {
             }
             Err(message) => {
                 self.failure = message;
-                Err(script::Rejected {
+                Err(runtime::Rejected {
                     code: None,
                     refusal: None,
                     message: &self.failure,
@@ -570,7 +570,12 @@ impl Port for Stub {
         self.answer("write", op, args)
     }
 
-    fn effect(&mut self, op: u32, args: &[u8], effect: Effect) -> Result<(), script::Rejected<'_>> {
+    fn effect(
+        &mut self,
+        op: u32,
+        args: &[u8],
+        effect: Effect,
+    ) -> Result<(), runtime::Rejected<'_>> {
         let argument = Value::decode(args).unwrap_or(Value::Null);
         self.waiting.push(Waiting {
             effect,

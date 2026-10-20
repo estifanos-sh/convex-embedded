@@ -1,5 +1,5 @@
 /**
- * The `Temporal` natives of `__native.intl` (`crates/script/src/native/intl/temporal`): a value is
+ * The `Temporal` natives of `__native.intl` (`crates/runtime/src/native/intl/temporal`): a value is
  * an engine object owning its `temporal_rs` value, which the shim's `Temporal` objects keep.
  * Records carry fields and options the shim already read and converted, as plain values.
  */

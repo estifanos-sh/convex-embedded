@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use binding::Failure;
-use script::{Answer, Effect, Outcome, Port, Rejected, RunId, Thrown};
+use runtime::{Answer, Effect, Outcome, Port, Rejected, RunId, Thrown};
 use storage::{
     EmbeddedStore, IdMappingContent, JobCompletion, Page, RunWrite, ScheduledFunctionKind,
     ScheduledJob, StorageError, TableDef, TablePlacement,
@@ -1212,9 +1212,9 @@ impl<'a, 'e> Session<'a, 'e> {
             ));
         }
         let kind = match function.kind {
-            script::Kind::Mutation => ScheduledFunctionKind::Mutation,
-            script::Kind::Action => ScheduledFunctionKind::Action,
-            script::Kind::Query => {
+            runtime::Kind::Mutation => ScheduledFunctionKind::Mutation,
+            runtime::Kind::Action => ScheduledFunctionKind::Action,
+            runtime::Kind::Query => {
                 return Err(fault(
                     "EMBEDDED_INVALID_ARGUMENT",
                     &format!("{name} cannot be scheduled locally."),

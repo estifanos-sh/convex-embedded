@@ -21,7 +21,7 @@ function rejectFill(message: string, name: string): never {
 }
 
 /**
- * A replay's `Math.random` and `crypto` draws: the device engine's generator (`crates/script`,
+ * A replay's `Math.random` and `crypto` draws: the device engine's generator (`crates/runtime`,
  * `Random`), a 32-bit counter hashed to a word a draw, so the replay draws what its device drew.
  */
 export class EntropyStream {

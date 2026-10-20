@@ -6,7 +6,7 @@
               an expect on the function itself goes unfulfilled in the code napi generates for it"
 )]
 
-use device::{Core, Time};
+use kernel::{Core, Time};
 use napi::bindgen_prelude::Uint8Array;
 use napi_derive::napi;
 use storage::{EmbeddedStore, StorageError};

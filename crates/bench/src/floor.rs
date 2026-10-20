@@ -16,7 +16,7 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 
 use binding::{CallKind, CallRequest, CoreInput, Stand};
-use device::{Core, Time};
+use kernel::{Core, Time};
 use value::{Object, Value};
 
 const WALL_MS: f64 = 1_792_238_400_000.0;

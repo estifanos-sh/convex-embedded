@@ -5,7 +5,7 @@
 //! and revision checkpoints it staged, so a replicated caller's record holds exactly what its
 //! nested calls left, as the deployment's replay joins them (`docs/laws/settlement.md`).
 
-use script::Kind;
+use runtime::Kind;
 use value::{Object, Value};
 
 use super::meter::{Meter, METRICS};

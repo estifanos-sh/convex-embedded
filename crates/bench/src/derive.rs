@@ -8,7 +8,7 @@
 //! - `bytecode`: the bytecode the vendored QuickJS-ng writes for a fixed program
 //!   (`derive/bytecode.rs`, the `script` feature).
 
-#[cfg(all(feature = "script", not(target_arch = "wasm32")))]
+#[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
 mod bytecode;
 mod frames;
 
@@ -61,7 +61,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             digests();
             ExitCode::SUCCESS
         }
-        #[cfg(all(feature = "script", not(target_arch = "wasm32")))]
+        #[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
         Some("bytecode") => bytecode::run(),
         _ => {
             eprintln!("usage: bench derive frames | records | digests | bytecode");

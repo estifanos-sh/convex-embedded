@@ -1,5 +1,7 @@
-//! QuickJS-ng (fetched and patched by `scripts/sources.ts`), the one engine that runs an
-//! application's handlers inside the core on every host: an application's modules as the [`APP`]
+//! The runtime: QuickJS-ng, the one engine that runs an application's handlers.
+//!
+//! QuickJS-ng (fetched and patched by `scripts/sources.ts`) runs them inside the core on
+//! every host: an application's modules as the [`APP`]
 //! section of a pack and the shim's as its [`SHIM`] section, bytecode loaded once into a warm
 //! [`Engine`], and the engine half of the two-phase handler port ([`Port`]).
 

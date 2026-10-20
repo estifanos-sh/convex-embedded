@@ -1,9 +1,12 @@
-//! The device's core: the store and its replication client, owned by the one thread its host gives
-//! it and advanced only by that host's calls (sans-IO §2.1). A call of the table answers at once
-//! ([`Core::call`]); everything else crosses as one exchange a turn ([`Core::exchange`]): the
-//! host's queued inputs in, the effects the core released out, and whether more is owed, which the
-//! host continues on an event of its own, or else the one instant its single timer wakes the core
-//! at: the earliest of Convex's three clocks, whose arithmetic is all the core's.
+//! The core: the store, its replication client and the handlers that run an application's
+//! functions.
+//!
+//! The core is owned by the one thread its host gives it and advanced only by that host's calls
+//! (sans-IO §2.1). A call of the table answers at once ([`Core::call`]); everything else crosses as
+//! one exchange a turn ([`Core::exchange`]): the host's queued inputs in, the effects the core
+//! released out, and whether more is owed, which the host continues on an event of its own, or else
+//! the one instant its single timer wakes the core at: the earliest of Convex's three clocks, whose
+//! arithmetic is all the core's.
 
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
 #![deny(clippy::unwrap_used, clippy::expect_used)]

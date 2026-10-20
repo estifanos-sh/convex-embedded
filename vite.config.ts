@@ -112,7 +112,7 @@ export default defineConfig({
       {
         // The compatibility gate's rows probe what Convex's runtime does with code a linter would
         // refuse: floating promises, endless loops, thrown non-errors, untyped documents.
-        files: ["crates/script/gate/**"],
+        files: ["crates/runtime/gate/**"],
         rules: {
           "eslint/no-unused-expressions": "off",
           "eslint/no-empty": "off",

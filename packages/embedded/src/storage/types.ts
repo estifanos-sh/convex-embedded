@@ -190,7 +190,7 @@ export interface DocSurface {
     merge?: readonly string[],
     early?: boolean,
   ): Promise<readonly (StoredDoc | undefined)[]>;
-  /** What the core's reads have cost so far: plain integers (`crates/device/src/reads.rs`). */
+  /** What the core's reads have cost so far: plain integers (`crates/kernel/src/reads.rs`). */
   counts(): Promise<ReadCounts>;
   page: { read(spec: ReadSpec): Promise<DocPage> };
 }
@@ -281,7 +281,7 @@ export interface UploadSurface {
 }
 
 /**
- * The scheduler (`crates/device/src/schedule.rs`): the core leases the next due job in the
+ * The scheduler (`crates/kernel/src/schedule.rs`): the core leases the next due job in the
  * partition the store stands in and runs it in its own engine, one at a time; the host arms the
  * wake of the next job's time from the core's `Idle` step.
  */

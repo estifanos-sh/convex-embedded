@@ -3,6 +3,7 @@ name = "host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "The one host loop every native platform drives its core with"
 
 [lints]
 workspace = true
@@ -12,7 +13,7 @@ doctest = false
 
 [dependencies]
 binding = { workspace = true }
-device = { workspace = true }
+kernel = { workspace = true }
 getrandom04 = { workspace = true }
 pack = { workspace = true }
 storage = { workspace = true }

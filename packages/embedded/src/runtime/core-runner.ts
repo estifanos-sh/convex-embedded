@@ -26,7 +26,7 @@ interface RunnerOptions extends Omit<CoreOptions, "functions"> {
 }
 
 /**
- * The runner over a store whose core runs the application's functions (`crates/device`): each
+ * The runner over a store whose core runs the application's functions (`crates/kernel`): each
  * call is one input the core answers once its handler ended, and each watch is a query the core
  * runs and answers, online from the deployment's copy of what it reads; what stays here is routing
  * a call to the device or the deployment, and the devtools' window into the store.

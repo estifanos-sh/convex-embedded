@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use pack::{Digest, Manifest, Section};
-use script::{Compiler, ENGINE};
+use runtime::{Compiler, ENGINE};
 
 const MANIFEST: &str = "manifest";
 

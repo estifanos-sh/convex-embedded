@@ -3,6 +3,7 @@ name = "node"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "The core as the Node and Bun addon and the browser WASM module"
 
 [lints]
 workspace = true
@@ -14,11 +15,11 @@ doctest = false
 [features]
 # The counting allocator and its exports, for `scripts/build.ts wasm --heap` and
 # `scripts/build.ts native --heap`; never packed.
-heap = ["dep:heap", "device/heap"]
+heap = ["dep:heap", "kernel/heap"]
 
 [dependencies]
 binding = { workspace = true }
-device = { workspace = true }
+kernel = { workspace = true }
 heap = { workspace = true, optional = true }
 pack = { workspace = true }
 remote = { workspace = true }

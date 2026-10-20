@@ -1,4 +1,4 @@
-//! `migrate`: the core's schema migration (`device::Setup`), driven unit by unit as a core turn
+//! `migrate`: the core's schema migration (`kernel::Setup`), driven unit by unit as a core turn
 //! drives it, behind the maintenance its commits owe. A store set up for schema A holds `n`
 //! replicated rows written offline, so each is a queued push, and one identity's queue holds a
 //! push to a table schema B drops, between pushes B accepts; a device table holds a tenth as many
@@ -14,7 +14,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use device::{Setup, Unit};
+use kernel::{Setup, Unit};
 use storage::{
     ColumnDef, EmbeddedStore, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite,
     StorageError, StoreSchema, TableDef, TablePlacement, Value,

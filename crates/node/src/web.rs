@@ -9,7 +9,7 @@ pub mod memory;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use binding::{Failure, Message, Reader, Reply};
-use device::{Core, Time};
+use kernel::{Core, Time};
 
 /// Every core this module has open, by handle (its index plus one).
 static CORES: Mutex<Vec<Option<Core>>> = Mutex::new(Vec::new());

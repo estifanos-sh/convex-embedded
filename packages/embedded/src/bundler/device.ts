@@ -10,20 +10,20 @@ import { EmbeddedDefinitionError } from "../lib/error";
 export const DEVICE_ENTRY = "entry.js";
 /**
  * Where in a pack the shim's bundle sits beside the application's: under `shim/`, which the pack
- * compiler places in its own section and compiles without its source (`crates/script`).
+ * compiler places in its own section and compiles without its source (`crates/runtime`).
  */
 const SHIM = "shim/root";
 /**
  * The shim's chunks, each in `chunks/` beside its root (`dist/device/chunks/<name>.mjs`) and
  * bundled apart from it: the engine evaluates one when the shim first reaches it
- * (`crates/script/src/native/shim.rs`).
+ * (`crates/runtime/src/native/shim.rs`).
  */
 const CHUNKS = ["streams", "inspect"];
 const APP = "app";
 
 /**
  * The bundler's device output: an application's device functions and the shim
- * (`src/device`) as the ES modules a pack holds, which the pack compiler (`crates/script`,
+ * (`src/device`) as the ES modules a pack holds, which the pack compiler (`crates/runtime`,
  * `pack`) turns into QuickJS bytecode. The entry imports the shim first, so the globals Convex's
  * runtime defines exist before any application module evaluates, then every function module, and
  * registers each under its Convex module id.

@@ -6,7 +6,7 @@ use binding::{
     CallKind, CallRequest, CoreAnswer, CoreEffect, FetchReply, FetchRequest, Header, HostFailure,
     Stand,
 };
-use script::Kind;
+use runtime::Kind;
 use value::{Time, Value};
 
 use crate::calls::{Calls, Ready};

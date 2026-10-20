@@ -39,7 +39,7 @@
     "packages/embedded/bench/linear/entries/*.ts",
     "packages/embedded/bench/linear/worker/*.ts",
     "packages/embedded/bench/linear/convex/*.ts",
-    "crates/script/gate/convex/*.ts",
+    "crates/runtime/gate/convex/*.ts",
     "packages/embedded/src/device/root.ts",
     "packages/embedded/src/component/local.ts",
     "demos/notes/web/src/drop-in.ts"

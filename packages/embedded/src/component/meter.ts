@@ -30,7 +30,7 @@ const NESTED = /in a single function execution \(limit: \d+\)/;
  * What one transaction may still spend, as Convex itself counts it
  * (`ctx.meta.getTransactionMetrics`, convex-js `src/server/meta.ts`, 1.46.0;
  * https://docs.convex.dev/production/state/limits): the deployment's side of the device's
- * `Meter` (`crates/device/src/handlers/meter.rs`), over the same limits and refusal text ({@link Limit}).
+ * `Meter` (`crates/kernel/src/handlers/meter.rs`), over the same limits and refusal text ({@link Limit}).
  * Convex spends a transaction's metrics itself, so this meter only reads what is left and holds
  * back a reserve for the work after a step.
  */

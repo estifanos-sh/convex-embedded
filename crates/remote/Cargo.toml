@@ -3,6 +3,7 @@ name = "remote"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "The replication driver: a sans-IO state machine speaking Convex's sync protocol over the local store"
 
 [lints]
 workspace = true

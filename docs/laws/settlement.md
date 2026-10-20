@@ -148,7 +148,7 @@ reads the value applies the edit to the same `B`, an edit that does not decode o
 a flush goes in calls whose arguments stay within half of Convex's 16 MiB a call, so what a run
 writes between nested calls never meets that bound, only the transaction's own. A nested call of an application function runs on
 a generator its caller's next draw seeds, as Convex seeds a nested function's
-(`start_nested_udf`), on the device (`random.enter`, `crates/script/src/native/random.rs`) and in
+(`start_nested_udf`), on the device (`random.enter`, `crates/runtime/src/native/random.rs`) and in
 the replay alike, so the caller's draws after it agree whatever the call drew or threw; a call of
 the embedded component draws nothing. A hosted run joins its nested calls the same way, and a
 local mutation's nested call of another stages into its run as a replicated one's does; a call
@@ -238,7 +238,7 @@ timer, armed at that instant and replaced by each step, and hands the core the n
 The reconnect clock outlives the replication client that armed it, and the core holds a start while
 the network is down or that clock runs.
 
-The core supervises replication itself (`crates/device/src/replication.rs`); a host only performs
+The core supervises replication itself (`crates/kernel/src/replication.rs`); a host only performs
 its effects and shows what it reports. A host's `start` names the deployment and the token
 provider, and is answered once the core took it; `stop` is answered once the client has ended.
 The core starts its client, reads the identity the deployment accepts, and pulls once attached, on
@@ -288,7 +288,7 @@ fails leaves paying to the next step, which surfaces it. No commit or step folds
 runs a merge to its end: every job occupies a bounded step of work units (bytes read and written,
 and each sync at its weight), at most one write of the segment it builds (`lsm::STEP`), and an
 author waits behind at most one step. Maintenance is one kind of
-the device core's unit (`crates/device`): each `Core::exchange` runs at most one step, the one the
+the device core's unit (`crates/kernel`): each `Core::exchange` runs at most one step, the one the
 last commits' wakes owe (`maintenance.due`), else the one an idle wake asks for, and answers `Busy`
 when one ran, which its host continues on an event of its own (a message on its loop's channel,
 `storage/loop.ts`), so the calls queued meanwhile run between steps. Every call the host makes asks
@@ -363,7 +363,7 @@ every such cut after every file operation, reopened:
 | Outbox    | A transaction's outbox frames are written before its commit reaches the log, and every fence syncs the outbox before the log, so every push the store holds durably the outbox holds; a compaction of the outbox overwrites its older file only once the current one is synced, or when no call is live ("Contracts", The outbox).                                                                                                                                                       |
 
 A schema change migrates the store in the core, the same on every host
-(`crates/device/src/setup.rs`): `install` reads the schema its pack holds and answers only once the
+(`crates/kernel/src/setup.rs`): `install` reads the schema its pack holds and answers only once the
 store stands on it. The preparation finds that schema active, or prepares a candidate generation;
 the units then copy the active generation into it, run the queue policy (each identity's queued
 mutations are cut at the first the schema refuses, by its tables' placement and its after-images

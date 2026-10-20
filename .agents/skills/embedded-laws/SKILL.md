@@ -69,7 +69,7 @@ Rules:
 - `watch.ts` (the host's delivery of the core's answers), `lib/answer.ts`, `lib/cursor.ts`:
   `pages.md`.
 - `mutation.ts`, `tick.ts`, `push-envelope.ts`, `change.ts`: `settlement.md`, `fields.md`.
-- `file.ts`, `upload.ts`, `upload-token.ts`: `files.md`. `crates/device/src/schedule.rs`:
+- `file.ts`, `upload.ts`, `upload-token.ts`: `files.md`. `crates/kernel/src/schedule.rs`:
   `identity.md` (fenced jobs).
 - `lib/error.ts`, `lib/refusal.ts`: `errors.md`. `lib/digest.ts`, `lib/domain.ts`: `contracts.md`.
 - `schema/define.ts`, `schema/field.ts`: `fields.md` (kinds), `lexicon.md`.
@@ -118,7 +118,7 @@ Rules:
   `files.md`. `session.rs`, `store.rs`, `transport.rs`: `identity.md` (sessions, the partition fence in `remote/src/store.rs`),
   `settlement.md` (inbound frames).
 - `crates/lsm/`: `settlement.md` (maintenance, Fence, Atomicity, Order, the file pool).
-- `crates/device/src/handlers.rs`, `dispatch.rs` and `handlers/`: `engine.md` ("Handlers"). In
+- `crates/kernel/src/handlers.rs`, `dispatch.rs` and `handlers/`: `engine.md` ("Handlers"). In
   `handlers/`: `session.rs` (the port's operations), `query.rs`, `cursor.rs` and `tracker.rs`:
   `pages.md`, `disclosure.md`, `search.md`, `read-cost.md`; `meter.rs`, `nest.rs`: `identity.md`
   (Bounds), `function-metadata.md`; `ids.rs`: `identity.md`. `calls.rs`, `schedule.rs`,
@@ -134,7 +134,7 @@ Rules:
 - `crates/node/`, `crates/mobile/`: `settlement.md` (store jobs and panics), `files.md` (Android
   heap), `contracts.md` (`mobile`).
 - `Cargo.toml` profiles, `scripts/build.ts`: `size.md`.
-- `crates/script/`, `crates/icu/`, `crates/pack/`, `packages/embedded/src/device/`,
+- `crates/runtime/`, `crates/icu/`, `crates/pack/`, `packages/embedded/src/device/`,
   `src/bundler/device.ts`, `src/bundler/packer.ts`, `scripts/compat/`, `scripts/icu.ts`: `engine.md`.
 - `packages/embedded/bench/`: `bench/SPEC.md` names the law each product check holds; the
   checks' doc comments cite it.

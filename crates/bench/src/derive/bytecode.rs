@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::process::ExitCode;
 
-use script::Compiler;
+use runtime::Compiler;
 
 const ENTRY: &str = r#"
 import { Shape, area } from "./shape.js";

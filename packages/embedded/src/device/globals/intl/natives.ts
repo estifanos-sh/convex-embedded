@@ -2,7 +2,7 @@ import type { TemporalNatives } from "../temporal/natives";
 import type { Service } from "./icu";
 
 /**
- * `__native.intl` (`crates/script/src/native/intl`): ICU4C over Convex's ICU data, called with
+ * `__native.intl` (`crates/runtime/src/native/intl`): ICU4C over Convex's ICU data, called with
  * plain, resolved values. A formatter is an index the natives answer once per locale and options
  * and take back on each use.
  */

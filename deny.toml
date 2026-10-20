@@ -1,6 +1,6 @@
 # The crate half of `no-core-async` (sans-IO §2.7): no executor or channel crate reaches the
 # replication driver or the store. `futures` enters only under napi, the Node addon's binding, which
-# awaits nothing of ours, and under `crates/script`, the device engine, which runs Convex's
+# awaits nothing of ours, and under `crates/runtime`, the runtime, which runs Convex's
 # runtime's promises; every other runtime and channel crate is refused outright. Run as
 # `cargo deny check bans` (AGENTS.md checks).
 [graph]
@@ -37,7 +37,7 @@ deny = [
     "futures",
     "futures-executor",
     "multer",
-    "script",
+    "runtime",
   ], reason = "the core holds no future (sans-IO §2.7)" },
   { crate = "futures-channel", wrappers = [
     "futures",

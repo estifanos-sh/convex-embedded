@@ -3,6 +3,7 @@ name = "binding"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "The call protocol every host speaks to the core: one generated binary encoding of the storage port's receiver table"
 
 [lints]
 workspace = true

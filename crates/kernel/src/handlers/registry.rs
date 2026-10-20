@@ -1,8 +1,8 @@
 //! The application's functions as its pack registers them (`__script.describe`): each one's kind,
 //! visibility, placement and compiled validators, looked up by the path Convex names it by.
 
+use runtime::Kind;
 use rustc_hash::FxHashMap;
-use script::Kind;
 use storage::StorageError;
 use value::{Validator, Value};
 

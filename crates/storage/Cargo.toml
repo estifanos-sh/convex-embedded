@@ -3,6 +3,7 @@ name = "storage"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "The device store: typed keyspaces over the log-structured engine, collaborative fields, search and queries"
 
 [lints]
 workspace = true

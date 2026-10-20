@@ -27,8 +27,8 @@ pub(crate) mod tracker;
 use std::collections::VecDeque;
 
 use binding::{Failure, WatchChange, WatchedDoc};
+use runtime::{Kind, Now, Run, RunId};
 use rustc_hash::FxHashMap;
-use script::{Kind, Now, Run, RunId};
 use storage::{
     EmbeddedStore, JobCompletion, MutationStatus, Refusal, RowChangeOp, RunEffects, RunFinish,
     RunPush, RunStart, ScheduledFunctionKind, StorageError,
@@ -187,7 +187,7 @@ struct Active {
 }
 
 pub(crate) struct Handlers {
-    engine: script::Engine,
+    engine: runtime::Engine,
     registry: Registry,
     ids: Ids,
     entropy: Entropy,
@@ -209,7 +209,7 @@ fn installed(root: &str) -> Result<pack::Installed, pack::Error> {
     };
     #[cfg(target_arch = "wasm32")]
     let (place, root) = (std::rc::Rc::new(storage::opfs::Folder), root.to_owned());
-    pack::Installed::open(place, &root, &script::ENGINE)
+    pack::Installed::open(place, &root, &runtime::ENGINE)
 }
 
 /// The application's pack placed on the device: its manifest's path, which `CoreInput::Install`
@@ -232,7 +232,7 @@ pub struct Placed {
 pub fn place(origin: &dyn pack::Origin, dir: &str) -> Result<Placed, Failure> {
     let install = pack::Install::open(dir).map_err(|error| refused(&error))?;
     let manifest = install
-        .place(origin, &script::ENGINE)
+        .place(origin, &runtime::ENGINE)
         .map_err(|error| refused(&error))?;
     let root = install.root().to_string_lossy().into_owned();
     let store = pack::Name::decode(STORE_SCHEMA)
@@ -370,7 +370,7 @@ impl Handlers {
     /// Opens the application's installed pack, rooted at `root`, in a warm engine.
     pub(crate) fn open(root: &str, entropy: &mut Entropy, now: Time) -> Result<Self, Failure> {
         let mut pack = installed(root).map_err(|error| definition(&error.to_string()))?;
-        let registry = script::functions(&mut pack)
+        let registry = runtime::functions(&mut pack)
             .map_err(|error| definition(&error.to_string()))
             .and_then(|described| Registry::decode(&described).map_err(Failure::from))?;
         let manifest = pack.manifest();
@@ -378,7 +378,7 @@ impl Handlers {
         let draw = entropy.read();
         let mut seed = [0u8; 16];
         seed.copy_from_slice(&draw[..16]);
-        let engine = script::Engine::open(
+        let engine = runtime::Engine::open(
             pack,
             Now {
                 wall_ms: now.wall_ms(),
@@ -1141,7 +1141,7 @@ impl Handlers {
         &mut self,
         cx: &mut Context<'_>,
         run: u64,
-        effect: script::Effect,
+        effect: runtime::Effect,
         answer: &Result<Value, Rejected>,
     ) -> Result<Vec<Requested>, Fault> {
         let Some(mut active) = self.runs.remove(&run) else {
@@ -1178,7 +1178,7 @@ impl Handlers {
                     &mut session,
                     now,
                     effect,
-                    Err(script::Rejected {
+                    Err(runtime::Rejected {
                         code: failure.code.as_deref(),
                         refusal: failure.refusal.as_deref(),
                         message: if data.is_some() {
@@ -1209,7 +1209,7 @@ impl Handlers {
         let mut out = Advanced::default();
         self.sleeping
             .retain(|(held, awaited, _)| !(*held == run && *awaited == effect));
-        match self.resume(cx, run, script::Effect(effect), answer) {
+        match self.resume(cx, run, runtime::Effect(effect), answer) {
             Ok(requests) => self.drive(cx, run, requests, &mut out),
             Err(failure) => self.fail(run, failure, &mut out),
         }
@@ -1228,7 +1228,7 @@ impl Handlers {
             .collect();
         self.sleeping.retain(|(_, _, until)| *until > now);
         for (run, effect) in due {
-            match self.resume(cx, run, script::Effect(effect), &Ok(Value::Null)) {
+            match self.resume(cx, run, runtime::Effect(effect), &Ok(Value::Null)) {
                 Ok(requests) => self.drive(cx, run, requests, &mut out),
                 Err(failure) => self.fail(run, failure, &mut out),
             }

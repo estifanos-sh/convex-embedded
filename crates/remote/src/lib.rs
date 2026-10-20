@@ -1,10 +1,10 @@
-//! Native Convex remote protocol driver for the local-first storage engine.
+//! The replication driver: Convex's sync protocol over the local store.
 //!
 //! The driver is a state machine its host advances with inputs (frames, completions, the clocks'
-//! events, the host's calls) and that answers with effects for the host to perform: it never
-//! touches a socket, never waits on anything but the store, and keeps no timer (`Input`,
-//! `Effect`). The durable local engine remains [`storage`]; this crate depends on it, and storage
-//! stays network-free.
+//! events, the host's calls) and that answers with effects for the host to perform: it never touches
+//! a socket, never waits on anything but the store, and keeps no timer (`Input`, `Effect`). The
+//! durable local engine remains [`storage`]; this crate depends on it, and storage stays
+//! network-free.
 
 mod chunk;
 mod codec;

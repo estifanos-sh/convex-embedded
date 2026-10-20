@@ -1,7 +1,7 @@
 # Engine
 
 A device runs an application's device functions in its own JavaScript engine, QuickJS-ng
-(`crates/script`), over the shim (`packages/embedded/src/device`) that defines the globals
+(`crates/runtime`), over the shim (`packages/embedded/src/device`) that defines the globals
 Convex's runtime defines. Convex's runtime is the specification: each global a device defines
 answers as Convex's V8 answers it, and the compatibility gate (`node scripts/build.ts script
 --gate`, `scripts/compat/gate.ts`) runs every function of the gate application in both and
@@ -9,10 +9,10 @@ compares their answers row by row.
 
 ## Handlers
 
-The core owns the engine. `crates/device` opens one warm `script::Engine` from the application's
+The core owns the engine. `crates/kernel` opens one warm `script::Engine` from the application's
 device pack when the host installs it (`CoreInput::Install`: the path of the pack's manifest, whose
 schema and module graph hashes are the ones the core's pushes name), and every function an
-application registers runs there (`crates/device/src/handlers.rs`, `dispatch.rs`): a call is one input, its
+application registers runs there (`crates/kernel/src/handlers.rs`, `dispatch.rs`): a call is one input, its
 answer one effect. Nothing about a run crosses to the host between them.
 
 - A query or mutation runs to its end inside the exchange that serves it. Its reads, writes,
@@ -35,7 +35,7 @@ answer one effect. Nothing about a run crosses to the host between them.
   action's included, is held to neither ("Identity and lifecycle laws", Bounds).
 - A watch's query runs here too. What it read (whole tables, rows, index points and windows,
   disclosed fields) the core matches against each commit to rerun only the watches it reaches,
-  and what it answers the core decides (`crates/device/src/watches/hosted.rs`): while the store
+  and what it answers the core decides (`crates/kernel/src/watches/hosted.rs`): while the store
   replicates, online from the deployment's copy of what it read, loading until that copy lands,
   and offline from the store (`pages.md`). The core forms each watch's hosted subscription and
   its pins, holds the scope they make with the replication client, and publishes an answer only
@@ -98,7 +98,7 @@ or the pack is broken. A read that finds no section of the name is a packaging b
 installed section's item its table lacks answers `Absent`, which is no failure: it is the dataset's
 own answer to a reader that probes.
 
-The packer (`crates/script`, `pack`, run by `src/bundler/packer.ts`) writes a pack's directory:
+The packer (`crates/runtime`, `pack`, run by `src/bundler/packer.ts`) writes a pack's directory:
 each section placed under its digest unless it is there already, the manifest last through one
 rename, so a reader sees the old pack or the new one whole, and every section the new manifest
 does not name deleted after it. The ICU data is Convex's `icudtl.dat` as the package ships it

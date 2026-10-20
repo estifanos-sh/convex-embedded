@@ -74,7 +74,7 @@ Two codes name an outcome the caller cannot learn from the call itself:
   (convex-backend `crates/model/src/session_requests`), runs it once. A hosted call otherwise waits as
   Convex's client does, for its reply (an action whose connection was lost fails with Convex's own
   error), and a hosted query the close ends is `EMBEDDED_CLOSED`. Every function of the
-  deployment's runs on the core's replication session (`crates/device/src/hosted.rs`), the one
+  deployment's runs on the core's replication session (`crates/kernel/src/hosted.rs`), the one
   socket an application opens to its deployment. An action goes once on the session's socket, now
   or on the connection being opened, and is never sent again. While no deployment is configured,
   or the session cannot reach it, it is refused `EMBEDDED_OFFLINE`, never queued. A local id among

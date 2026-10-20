@@ -28,7 +28,7 @@ export const inspect = (...args: Parameters<typeof Inspect.default>): string =>
     .default(...args);
 
 /**
- * `__native.shim` (`crates/script/src/native/shim.rs`): the shim's chunks, modules Convex's runtime
+ * `__native.shim` (`crates/runtime/src/native/shim.rs`): the shim's chunks, modules Convex's runtime
  * imports at startup that a device evaluates when they are first reached.
  */
 export interface NativeShim {

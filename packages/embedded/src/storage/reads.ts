@@ -8,7 +8,7 @@ interface Queued {
 }
 
 /**
- * The core's reads (`crates/device/src/reads.rs`): each crosses as one `read` call; a call of
+ * The core's reads (`crates/kernel/src/reads.rs`): each crosses as one `read` call; a call of
  * several answers them in order, one failing alone.
  */
 export class StoreReads {

@@ -79,7 +79,7 @@ export interface Packed {
 /**
  * The device pack of one bundle: the application's device functions and the shim bundled as
  * Convex's runtime bundles them (`Device`), then compiled to QuickJS bytecode by the pack compiler
- * (`crates/script`, `pack`), which writes the installed pack: the `app` section (the functions and
+ * (`crates/runtime`, `pack`), which writes the installed pack: the `app` section (the functions and
  * the store's encoded schema), the `shim` section, the `icu` section (the package's ICU data) and
  * the manifest naming them with the module graph and schema hashes. The compiler ships with the
  * package beside its Node addon (`dist/native/<target>/pack`); `CONVEX_EMBEDDED_PACKER`, an

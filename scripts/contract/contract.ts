@@ -34,7 +34,7 @@ export const FILES = {
   "browser.ts": "packages/embedded/src/browser/coordinator/contract.ts",
   "native.ts": "packages/embedded/src/native/contract.ts",
   "storage.ts": "packages/embedded/src/storage/contract.ts",
-  "script.rs": "crates/script/src/contract.rs",
+  "script.rs": "crates/runtime/src/contract.rs",
   "script.ts": "packages/embedded/src/bundler/contract.ts",
   "component.ts": "packages/embedded/src/component/_generated/component.ts",
   "records.txt": "crates/storage/src/keyspace/records.txt",

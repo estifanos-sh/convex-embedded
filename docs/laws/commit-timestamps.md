@@ -8,7 +8,7 @@ lands rows, and every settlement, raises it to the newest deployment timestamp i
 transition's or mutation response's), which no row it lands was committed after; so every row the
 store holds, a hosted one included, carries a commit timestamp at or below the floor, and the next
 one allocated follows it. A query's or mutation's `getSnapshotTs()` is the floor, read on its first
-call and shared with every query and mutation it nests (`crates/device/src/handlers/session.rs`): a mutation runs
+call and shared with every query and mutation it nests (`crates/kernel/src/handlers/session.rs`): a mutation runs
 behind the store's gate, so nothing moves the floor under it, and its own commit allocates
 past it. Convex's law holds on the device: every row a run reads carries a `commitTs` at or below
 its snapshot, and no commit after it, its own included, allocates one at or below it. A replicated

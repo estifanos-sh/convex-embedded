@@ -8,12 +8,12 @@ members = [
   "crates/host",
   "crates/lsm",
   "crates/binding",
-  "crates/device",
+  "crates/kernel",
   "crates/value",
   "crates/heap",
   "crates/bench",
   "crates/sequence",
-  "crates/script",
+  "crates/runtime",
   "crates/icu",
   "crates/pack",
 ]
@@ -100,7 +100,7 @@ missing_panics_doc = "allow"
 # The engines `bench/run.ts --race merge` races, linked only by `crates/bench`'s `rivals` feature.
 automerge = "0.12"
 base64 = "0.23"
-# The device engine's `atob` and `btoa`: the base64 release Convex's runtime decodes with, whose
+# The runtime's `atob` and `btoa`: the base64 release Convex's runtime decodes with, whose
 # forgiving padding and error texts `atob` shows.
 base64-13 = { version = "0.13", package = "base64" }
 binding = { path = "crates/binding" }
@@ -109,9 +109,9 @@ cc = { version = "1.7", features = ["parallel"] }
 # Convex's ICU data: the `icudtl.dat` Convex's runtime hands V8 (ICU 77, Chromium's filter, tz
 # 2025b), which `crates/icu` splits into the files a device installs.
 deno_core_icudata = "=0.77.0"
-device = { path = "crates/device" }
+kernel = { path = "crates/kernel" }
 diamond-types = "1"
-# The device engine's `TextDecoder` and `TextEncoder`, the crate Convex's runtime decodes with.
+# The runtime's `TextDecoder` and `TextEncoder`, the crate Convex's runtime decodes with.
 encoding_rs = "0.8.35"
 value = { path = "crates/value" }
 sequence = { path = "crates/sequence" }
@@ -122,9 +122,9 @@ host = { path = "crates/host" }
 heap = { path = "crates/heap" }
 icu = { path = "crates/icu" }
 pack = { path = "crates/pack" }
-script = { path = "crates/script" }
+runtime = { path = "crates/runtime" }
 libc = "0.2"
-# The device engine's `URL` and content types, the crates Convex's runtime parses them with.
+# The runtime's `URL` and content types, the crates Convex's runtime parses them with.
 mime = "0.3.17"
 # `Request` and `Response` bodies read as multipart form data, parsed as Convex parses them.
 multer = "3.1.0"
@@ -137,7 +137,7 @@ napi-build = "2"
 napi-derive = "3"
 remote = { path = "crates/remote" }
 rustc-hash = "2"
-# The device engine's `Temporal`: the release Convex's V8 computes it with (`temporal_capi` 0.2.6),
+# The runtime's `Temporal`: the release Convex's V8 computes it with (`temporal_capi` 0.2.6),
 # over the `zoneinfo64` time zone data ICU4C ships, which the pack installs (`crates/icu`).
 temporal_rs = { version = "=0.2.6", default-features = false }
 timezone_provider = { version = "=0.2.6", default-features = false, features = ["zoneinfo64"] }
@@ -147,7 +147,7 @@ serde = "1"
 # the order the deployment sent them, followed by `_id` and `_creationTime`.
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"
-# The device engine's Web Crypto (`crates/script/src/native/crypto`): RustCrypto's algorithms, each
+# The runtime's Web Crypto (`crates/runtime/src/native/crypto`): RustCrypto's algorithms, each
 # computing what Convex's runtime computes with aws-lc for the same `crypto.subtle` call.
 aes = "0.9"
 der = { version = "0.8", features = ["alloc", "oid"] }

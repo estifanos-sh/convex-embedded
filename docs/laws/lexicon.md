@@ -21,7 +21,7 @@ protocols, and tool configuration keep their native spelling.
   (`server/ledger.ts`), which a run `flush`es to the join before a nested call, `hold`s from its
   counters after, and `absorb`s back as its handler returns, and a nested call's `answer`
   (`server/run.ts`); and the core's `read`, which answers many `Read`s to a call, in order,
-  at one state, a failing read answering `failed` alone (`crates/device/src/reads.rs`); and the application's file calls (`crates/device/src/files.rs`): `url` mints an upload URL's
+  at one state, a failing read answering `failed` alone (`crates/kernel/src/reads.rs`); and the application's file calls (`crates/kernel/src/files.rs`): `url` mints an upload URL's
   token, `stage` opens a transfer to write a file's bytes, `open` one to read them, `write` publishes
   a stage, `release` lets a transfer go; and the store's outbox (`store.outbox`,
   `docs/laws/contracts.md`): `carry` reconciles the queue with the outbox and answers the calls the
@@ -41,6 +41,8 @@ protocols, and tool configuration keep their native spelling.
 - A decoder takes untrusted input and returns the typed value or `undefined`; a wire decoder
   throws a typed refusal instead. It is `X.decode` when `X` is a class (`ReplicaId.decode`;
   Rust `Id::decode`), and `decodeX` when `X` is a record or union (`decodeStanding`).
+- The core is `crates/kernel` (the store, its replication client and the handlers); the runtime is
+  `crates/runtime` (QuickJS-ng, the engine the handlers run in).
 - A device's pack (`crates/pack`) is its installed immutable bytes by name: `pack.read(name)`
   answers a `Lease`, whose drop releases the bytes; a `Manifest` names each entry's digest
   (`Manifest::decode`, `manifest.digest`).

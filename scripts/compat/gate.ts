@@ -1,5 +1,5 @@
 // The compatibility gate (`node scripts/build.ts script --gate`, lane Q0b): every function of the
-// gate application (`crates/script/gate/convex`) runs twice, once in Convex's own runtime, a
+// gate application (`crates/runtime/gate/convex`) runs twice, once in Convex's own runtime, a
 // private local backend (`scripts/backend.ts`), and once in QuickJS-ng through the device pack
 // (the bundler's device output over `src/device`, compiled by `pack`) against the bench gate's stub
 // core (`crates/bench/src/gate.rs`, `bench gate`). A row is its function's answer, logged lines
@@ -52,7 +52,7 @@ export interface Paths {
   core?: boolean;
 }
 
-const GATE = "crates/script/gate/convex";
+const GATE = "crates/runtime/gate/convex";
 /** Modules the gate measures with rather than compares (the engine bench's functions). */
 const UNCOMPARED = new Set(["bench"]);
 /**

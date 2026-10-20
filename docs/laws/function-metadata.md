@@ -5,7 +5,7 @@ as convex-backend does (`isolate/src/environment/udf/async_syscall.rs`):
 
 - `getFunctionMetadata()`: the function's name as Convex prints it (no `.js`, a default export
   by its module alone), its component path (`""` for the application), its kind and visibility
-  (`crates/device/src/handlers/session.rs`).
+  (`crates/kernel/src/handlers/session.rs`).
 - `getTransactionMetrics()` (queries and mutations): each of Convex's eleven metrics, its use by
   the core's meter and what is left of the limit in force (`handlers/meter.rs`, `Meter::metrics`), `Infinity`
   in a local function, which no Convex limit binds; the four file metrics, which only an action

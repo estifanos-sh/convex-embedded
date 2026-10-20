@@ -3,7 +3,7 @@ import type { CoreAnswer, FileMetadata, FileStoreInput, Transfer } from "./call"
 import type { Performer } from "./performer";
 
 /**
- * The application's files over a host's loop (`crates/device/src/files.rs`): the core mints the
+ * The application's files over a host's loop (`crates/kernel/src/files.rs`): the core mints the
  * upload URLs and lends a transfer for each file's bytes, which the host moves by its operation.
  */
 export class CoreFiles {

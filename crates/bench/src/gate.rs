@@ -14,7 +14,7 @@
 use std::io::BufRead;
 use std::path::Path;
 
-use script::{Effect, Engine, Kind, Now, Run, RunId, ENGINE};
+use runtime::{Effect, Engine, Kind, Now, Run, RunId, ENGINE};
 use serde_json::{json, Value as Json};
 use storage::query::FieldPath;
 use value::Value;
@@ -356,7 +356,7 @@ fn complete(harness: &mut Harness, effect: Effect, answer: Result<&[u8], &str>) 
         &mut harness.stub,
         now,
         effect,
-        answer.map_err(|message| script::Rejected {
+        answer.map_err(|message| runtime::Rejected {
             code: None,
             refusal: None,
             message,

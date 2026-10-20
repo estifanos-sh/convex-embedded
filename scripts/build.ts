@@ -623,9 +623,9 @@ const scriptBuild = (pkg: string, crate: string, args: string[]): void => {
   verify(log, pkg, crate, profile(SCRIPT_PROFILE));
 };
 
-/** The pack compiler (`crates/script`, the `compile` feature) in `target/script`. */
+/** The pack compiler (`crates/runtime`, the `compile` feature) in `target/script`. */
 const compiler = (): string => {
-  scriptBuild("script", "pack", ["--features", "compile", "--bin", "pack"]);
+  scriptBuild("runtime", "pack", ["--features", "compile", "--bin", "pack"]);
   return join(TARGET, "script", SCRIPT_PROFILE, EXECUTABLE);
 };
 
@@ -694,7 +694,7 @@ const linux = (): string => {
 };
 
 /**
- * QuickJS-ng's pack compiler (`crates/script`, the `compile` feature) and the bench binary
+ * QuickJS-ng's pack compiler (`crates/runtime`, the `compile` feature) and the bench binary
  * (`crates/bench`, the `script` feature), through the native profile into `target/script`; then the compatibility gate
  * (`scripts/compat/gate.ts`): the gate application's functions in Convex's own runtime and in
  * QuickJS-ng through the device pack, row by row. A row whose answers differ blocks lane Q, which
@@ -710,7 +710,7 @@ const script = async (
 ): Promise<string> => {
   const target = join(TARGET, "script");
   compiler();
-  scriptBuild("bench", "bench", ["--features", "script", "--bin", "bench"]);
+  scriptBuild("bench", "bench", ["--features", "runtime", "--bin", "bench"]);
   place(Dataset.file(ROOT), join(TARGET, "script/gate/icu.dat"));
   const compat = await import("./compat/gate.ts");
   const paths = {

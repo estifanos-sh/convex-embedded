@@ -20,7 +20,7 @@ const LINGER_MS = 20_000;
 
 /**
  * The `actions` product check: the deployment's own actions a device calls, which its core sends
- * on the replication session as Convex's client does (`crates/device/src/hosted.rs`), against the
+ * on the replication session as Convex's client does (`crates/kernel/src/hosted.rs`), against the
  * private backend `run.ts --venue backend` deployed the bench's application to.
  *
  * 1. `answered`: an action answers its value, and one handed a local id the device just inserted

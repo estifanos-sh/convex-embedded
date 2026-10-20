@@ -26,10 +26,10 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, PoisonError, RwLock};
 
 use binding::{CoreInput, Failure, Mode, Reply};
-use device::Core;
+use kernel::Core;
 
 pub use answer::Answer;
-pub use device::Placed;
+pub use kernel::Placed;
 pub use once::Once;
 pub use performer::{Performer, Turn};
 
@@ -273,12 +273,12 @@ static PLACING: Mutex<()> = Mutex::new(());
 
 /// Places the application's pack `origin` holds in the directory `dir` on a thread of its own,
 /// since copying a section blocks; `placed` settles from it.
-pub fn place(origin: Box<dyn pack::Origin + Send>, dir: String, placed: Settled<device::Placed>) {
+pub fn place(origin: Box<dyn pack::Origin + Send>, dir: String, placed: Settled<kernel::Placed>) {
     std::thread::Builder::new()
         .name("convex-embedded-place".to_owned())
         .spawn(move || {
             let held = PLACING.lock().unwrap_or_else(PoisonError::into_inner);
-            let result = device::place(&*origin, &dir);
+            let result = kernel::place(&*origin, &dir);
             drop(held);
             placed.send(result);
         })

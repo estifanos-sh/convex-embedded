@@ -177,7 +177,7 @@ const nodeText = (): Record<string, unknown> => {
 
 /**
  * The engine's globals in Node: the replaying port, and the natives the engine computes for the
- * shim, given as the engine gives them (`crates/script/src/engine.rs`, `src/native/`): `Date`
+ * shim, given as the engine gives them (`crates/runtime/src/engine.rs`, `src/native/`): `Date`
  * and `Math.random` replaced as the engine replaces them (frozen at the run's wall clock; the
  * run's xorshift128+ over its seed), `performance.now()` the run's monotonic clock, and the shim's
  * chunks (`chunks`, each module under `shim/` but the root) evaluated before the shim.

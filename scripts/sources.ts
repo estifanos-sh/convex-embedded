@@ -62,7 +62,7 @@ export const SOURCES: Source[] = [
     sha256: "a0955463c74809173a253ff87365095e6972e8b171cfb6aa8a1e781adf35cfeb",
     strip: 0,
     keep: ["quickjs-amalgam.c", "quickjs.h"],
-    patch: "crates/script/quickjs/convex-embedded.patch",
+    patch: "crates/runtime/quickjs/convex-embedded.patch",
   },
 ];
 

@@ -1,5 +1,5 @@
 /**
- * What the engine (`crates/script`) defines on the global object before a pack's entry module
+ * What the engine (`crates/runtime`) defines on the global object before a pack's entry module
  * runs, and the entry the pack defines back. The pack takes `__port` and `__native` and deletes
  * them from the global object before any application module runs, so only the shim reaches them.
  */

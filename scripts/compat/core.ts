@@ -48,7 +48,7 @@ export const core = async (
       typeof import("../../packages/embedded/src/schema/define.ts")
     >("schema/define.ts", root);
     const application: { default: { tables: Record<string, never> } } = await import(
-      pathToFileURL(join(paths.app ?? join(root, "crates/script/gate/convex"), "schema.ts")).href
+      pathToFileURL(join(paths.app ?? join(root, "crates/runtime/gate/convex"), "schema.ts")).href
     );
     const { RuntimeSchema } = await load<
       typeof import("../../packages/embedded/src/schema/runtime.ts")

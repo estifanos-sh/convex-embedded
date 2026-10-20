@@ -7,7 +7,7 @@ import type { StoreReads } from "./reads";
 import type { CallSurface, Grant } from "./types";
 
 /**
- * The application's calls over a host's loop (`crates/device/src/dispatch.rs`): the core waits
+ * The application's calls over a host's loop (`crates/kernel/src/dispatch.rs`): the core waits
  * until the store stands where each call needs it and runs its handler, and its answer is the
  * call's. A call the core refuses because the store began to close rejects with its typed error.
  */
