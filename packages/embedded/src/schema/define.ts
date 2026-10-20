@@ -269,9 +269,17 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
     // The hosted record is built by placement one table at a time; the mapped type over `Tables`
     // is what that loop computes.
     this.tables = hosted as HostedTables<Tables>;
+    // A device's functions never read the store's hash (its core takes the pack manifest's), and
+    // spelling it is a SHA-256 in the interpreted engine, so it is spelled at its first read.
+    let hash: string | undefined;
     layoutMark.write(this, {
       placements,
-      store: { hash: schemaFingerprint({ tables: stored }), tables: stored },
+      store: {
+        get hash() {
+          return (hash ??= schemaFingerprint({ tables: stored }));
+        },
+        tables: stored,
+      },
     });
     schemaMark.write(this, this);
   }
