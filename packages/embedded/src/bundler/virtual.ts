@@ -1,4 +1,5 @@
 import { EmbeddedDefinitionError } from "../lib/error";
+import { RuntimeSchema } from "../schema/runtime";
 import type { Bundle } from "./bundle";
 import type { Packed } from "./packer";
 import { VirtualId } from "./id";
@@ -53,7 +54,10 @@ export class Virtual {
       .join("\n");
 
     const pack = packed(bundle.pack, files);
-    return `${pack.imports}${this.header()}export const embeddedSchema = ${JSON.stringify(bundle.project.analysis)};
+    return `${pack.imports}${this.header()}export const embeddedSchema = ${JSON.stringify({
+      ...bundle.project.analysis,
+      runtimeStoreSchema: RuntimeSchema.join(bundle.project.analysis.storeSchema),
+    })};
 export const embeddedManifest = ${JSON.stringify(bundle.manifest)};
 export const pack = ${pack.literal};
 export const modules = {
@@ -109,7 +113,7 @@ ${named}
    * app shell's service worker the browser client registers (`null` where the build emits none).
    */
   identity(shell: string | null = null): string {
-    const schemaHash = this.bundle.project.analysis.runtimeStoreSchema.hash;
+    const schemaHash = RuntimeSchema.join(this.bundle.project.analysis.storeSchema).hash;
     if (schemaHash === undefined) {
       throw new EmbeddedDefinitionError(
         "Embedded identity requires a generated runtime storage schema hash",

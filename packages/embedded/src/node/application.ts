@@ -9,6 +9,7 @@ import type { RuntimeFunctionManifest } from "../runtime/described";
 type ModuleMap = Record<string, () => Promise<Record<string, unknown>>>;
 type LocalModuleMap = Record<string, () => Promise<unknown>>;
 import { EmbeddedSchema } from "../schema/define";
+import { RuntimeSchema } from "../schema/runtime";
 import { BundleIdentity } from "../worker/identity";
 import type { WorkerBundle } from "../worker/runtime";
 
@@ -83,7 +84,7 @@ export class Application {
       manifest === undefined
     )
       return undefined;
-    const storeSchema = schema.runtime;
+    const storeSchema = RuntimeSchema.join(schema.analysis.storeSchema);
     const schemaHash = storeSchema.hash;
     if (schemaHash === undefined) return undefined;
     return new Application(

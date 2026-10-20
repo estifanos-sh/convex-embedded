@@ -34,7 +34,6 @@ import type {
   VId,
   VObject,
 } from "convex/values";
-import componentSchema from "../component/schema";
 import { Annotated, fieldMeta, validatorJson, type EmbeddedMergeValidator } from "./meta";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
@@ -184,8 +183,6 @@ export interface EmbeddedSchemaPlacements {
 export interface EmbeddedSchemaAnalysis {
   placements: EmbeddedSchemaPlacements;
   storeSchema: StoreSchema;
-  /** The device store layout the runtime opens: the application's tables and the component's. */
-  runtimeStoreSchema: StoreSchema;
   tables: string[];
 }
 
@@ -256,11 +253,6 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
     return tableMark.write(table, placement);
   }
 
-  /** The embedded component's own store layout, as the device runtime materializes it. */
-  static get component(): StoreSchema {
-    return layout(new EmbeddedSchema(componentSchema.tables, undefined, "replicated")).store;
-  }
-
   // `doc` and `id` are Convex's own `SchemaDefinition` members; a name outside the schema refuses
   // as Convex's would.
   doc<Name extends string>(name: Name): DocValidator<Name, TableDefinition["validator"]> {
@@ -278,34 +270,11 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
     return exportDefinition<string>(hosted);
   }
 
-  /** The device store layout the runtime opens: the application's tables and the component's. */
-  get runtime(): StoreSchema {
-    const component = EmbeddedSchema.component.tables.map((table) => {
-      const indexed = new Set(table.indexes.flatMap((index) => index.columns ?? index.fields));
-      const physical = {
-        ...table,
-        columns: table.columns.filter((column) => indexed.has(column.name)),
-        name: `__e_${table.name}`,
-      };
-      assertPhysicalIdentifiers(physical);
-      return physical;
-    });
-    const { store } = layout(this);
-    const tables = [...store.tables, ...component];
-    return { ...store, hash: schemaFingerprint({ tables }), tables };
-  }
-
   /** The placement and storage products the bundler serializes into the application artifact. */
   get analysis(): EmbeddedSchemaAnalysis {
-    const runtime = (): StoreSchema => this.runtime;
     return {
       placements: layout(this).placements,
       storeSchema: layout(this).store,
-      // A device's functions read the placements alone: the runtime layout builds the component's
-      // schema, which only the bundler and the worker read.
-      get runtimeStoreSchema() {
-        return runtime();
-      },
       tables: [
         ...layout(this).placements.replicatedTables,
         ...layout(this).placements.localTables,
@@ -677,7 +646,7 @@ function exportDefinition<Shape>(definition: object): Shape {
   return method.call(definition);
 }
 
-function schemaFingerprint(schema: unknown): string {
+export function schemaFingerprint(schema: unknown): string {
   return Hex.encode(new Hasher(Domain.SCHEMA).text(canonicalText(schema)).finish());
 }
 
@@ -783,7 +752,7 @@ function storeTable(
   return stored;
 }
 
-function assertPhysicalIdentifiers(table: TableDef): void {
+export function assertPhysicalIdentifiers(table: TableDef): void {
   for (const identifier of [
     `doc__${table.name}`,
     ...[...table.indexes, ...(table.searchIndexes ?? [])].map(

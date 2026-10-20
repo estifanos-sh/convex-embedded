@@ -13,6 +13,7 @@ import { packaged } from "../lib/packaged";
 import { Writer } from "../lib/writer";
 import { writeSchema } from "../storage/call";
 import { encodeSchema } from "../storage/shape";
+import { RuntimeSchema } from "../schema/runtime";
 import type { Bundle } from "./bundle";
 import { CURRENT_SCRIPT_CONTRACT_ID } from "./contract";
 import { DEVICE_ENTRY, Device } from "./device";
@@ -100,7 +101,7 @@ export class Packer {
 
   /** The pack `bundle` compiles to, written to the directory `dir`. */
   static async pack(bundle: Bundle, dir: string): Promise<Packed> {
-    const schema = bundle.project.analysis.runtimeStoreSchema;
+    const schema = RuntimeSchema.join(bundle.project.analysis.storeSchema);
     if (schema.hash === undefined)
       throw new EmbeddedDefinitionError("A device pack requires the store schema's hash.");
     const files: Record<string, string> = { ...bundle.modules };

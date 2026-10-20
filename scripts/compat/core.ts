@@ -50,10 +50,11 @@ export const core = async (
     const application: { default: { tables: Record<string, never> } } = await import(
       pathToFileURL(join(paths.app ?? join(root, "crates/script/gate/convex"), "schema.ts")).href
     );
-    const { runtime: schema } = new EmbeddedSchema(
-      application.default.tables,
-      undefined,
-      "replicated",
+    const { RuntimeSchema } = await load<
+      typeof import("../../packages/embedded/src/schema/runtime.ts")
+    >("schema/runtime.ts", root);
+    const schema = RuntimeSchema.join(
+      new EmbeddedSchema(application.default.tables, undefined, "replicated").analysis.storeSchema,
     );
     const runner = await CoreRunner.open(store, schema, {
       pack: { root: packed, files: [] },

@@ -4,6 +4,7 @@ import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 
 import type { EmbeddedSchemaAnalysis } from "../schema/define";
+import type { StoreSchema } from "../storage/types";
 import { SearchCopy } from "../server/search";
 
 /**
@@ -65,7 +66,10 @@ export interface ProjectInput {
 }
 
 /** Schema analysis serialized into the generated embedded application contract. */
-export type EmbeddedGeneratedSchema = EmbeddedSchemaAnalysis;
+export interface EmbeddedGeneratedSchema extends EmbeddedSchemaAnalysis {
+  /** The device store layout the runtime opens: the application's tables and the component's. */
+  runtimeStoreSchema: StoreSchema;
+}
 
 const SOURCE_EXTENSIONS = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const DECLARATION_EXTENSIONS = /\.d\.(?:ts|mts|cts)$/;
