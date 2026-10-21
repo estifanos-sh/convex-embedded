@@ -46,6 +46,8 @@ mod reopen;
 mod rows;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod runs;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod scheduled;
 #[cfg(not(target_arch = "wasm32"))]
 mod search;
 #[cfg(not(target_arch = "wasm32"))]
@@ -221,6 +223,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("failover") => failover::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("schedule") => scheduled::run(&args[1..]),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("tick") => tick::run(),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("host") => host::run(),
@@ -228,7 +232,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("rows") => rows::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | host | rows | device <pack> | reopen <pack> | fan <pack> | auth <pack> | failover [dir]"
+                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | host | rows | device <pack> | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | schedule <pack>"
             );
             ExitCode::FAILURE
         }

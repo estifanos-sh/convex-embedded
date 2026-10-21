@@ -3,7 +3,7 @@ import { Context } from "./context/context";
 import { refusal } from "./context/values";
 import type { Globals } from "./globals/globals";
 import { devtools, DEVTOOLS } from "./devtools";
-import { Registry } from "./registry";
+import { type Hosted, Registry } from "./registry";
 
 /**
  * The device pack's shim over the globals `./installed` installed: the entry module registers
@@ -14,12 +14,18 @@ import { Registry } from "./registry";
 export class Script {
   constructor(readonly globals: Globals) {}
 
-  /** Registers `files`, each a Convex module id's pack module, and enters the engine through them. */
-  start(files: Record<string, string>): void {
+  /**
+   * Registers `files`, each a Convex module id's pack module, beside `hosted`, the deployment's
+   * own functions and tables, and enters the engine through them.
+   */
+  start(files: Record<string, string>, hosted: Hosted = { functions: {}, tables: [] }): void {
     const natives = this.globals.engine.natives.module;
-    const registry = new Registry(files, (file) => natives.evaluate(file), {
-      [DEVTOOLS]: devtools,
-    });
+    const registry = new Registry(
+      files,
+      (file) => natives.evaluate(file),
+      { [DEVTOOLS]: devtools },
+      hosted,
+    );
     const commitTs = commitTsPlaceholder;
     const context = new Context(
       this.globals.port,

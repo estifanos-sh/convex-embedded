@@ -14,9 +14,10 @@ import { Writer } from "../lib/writer";
 import { writeSchema } from "../storage/call";
 import { encodeSchema } from "../storage/shape";
 import { RuntimeSchema } from "../schema/runtime";
-import type { Bundle } from "./bundle";
+import type { Bundle, EmbeddedFunctionManifest } from "./bundle";
 import { CURRENT_RUNTIME_CONTRACT_ID } from "./contract";
 import { DEVICE_ENTRY, Device } from "./device";
+import type { Registration } from "./evaluate";
 import { DEVICE_SERVER_ENTRY } from "./virtual";
 
 const run = promisify(execFile);
@@ -116,7 +117,11 @@ export class Packer {
     try {
       const js = path.join(out, "js");
       const plugins = [server(), rev(path.join(functions, REV_FILE))];
-      await new Device(root(), functions, files, plugins).write(js);
+      const held = {
+        functions: hosted(bundle.manifest),
+        tables: bundle.project.analysis.placements.remoteTables,
+      };
+      await new Device(root(), functions, files, plugins, held).write(js);
       await writeFile(path.join(out, "schema"), store);
       await run(Packer.binary(), [
         dir,
@@ -199,4 +204,14 @@ function common(files: readonly string[]): string {
     while (path.relative(held, dir).startsWith("..")) held = path.dirname(held);
   }
   return held;
+}
+
+/** The manifest's hosted functions by the path Convex names each by: a default export by its module. */
+function hosted(manifest: EmbeddedFunctionManifest): Record<string, Registration["kind"]> {
+  const named: Record<string, Registration["kind"]> = {};
+  for (const [moduleId, registrations] of Object.entries(manifest))
+    for (const [name, { kind, placement }] of Object.entries(registrations))
+      if (placement === "remote")
+        named[name === "default" ? moduleId : `${moduleId}:${name}`] = kind;
+  return named;
 }

@@ -211,7 +211,7 @@ impl Driven {
     }
 
     /// What the core answered `call`, once it settled.
-    fn settled(&mut self, call: u32) -> Option<CoreAnswer> {
+    pub(super) fn settled(&mut self, call: u32) -> Option<CoreAnswer> {
         let at = self
             .answers
             .iter()

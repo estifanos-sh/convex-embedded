@@ -196,11 +196,17 @@ impl Txn<'_> {
         let mut named = None;
         let mut candidates = 0;
         for table in tables {
-            if table != "_storage" && self.store().replicated_def(table).is_err() {
+            let scheduled = table == "_scheduled_functions";
+            if !scheduled && table != "_storage" && self.store().replicated_def(table).is_err() {
                 continue;
             }
             if let Some(mapping) = self.id_hosted(table, id)? {
                 return Ok(Some(mapping.local_id));
+            }
+            // A job is named locally only by the settlement of the record that scheduled it: an
+            // alias would name no job the device holds.
+            if scheduled {
+                continue;
             }
             candidates += 1;
             named = Some(table);

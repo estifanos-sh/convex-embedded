@@ -231,9 +231,21 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
-    /// The definition of `table`.
+    /// The definition of `table`. A table of the deployment's own is refused as the deployment
+    /// refuses a replicated function's access to it (`assertReplicatedTable`); a name in no schema
+    /// is unknown.
     pub(crate) fn def(&self, table: &str) -> Result<Arc<TableDef>, Fault> {
         self.env.store.table(table).map_err(|_| {
+            if self.env.registry.hosts(table) {
+                let caller = if self.state.device {
+                    "Local"
+                } else {
+                    "Replicated"
+                };
+                return unsupported(&format!(
+                    "{caller} functions cannot access non-replicated table {table}."
+                ));
+            }
             fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("unknown table: {table}"),
@@ -1196,22 +1208,32 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Value::Null)
     }
 
-    /// What a `schedule` of `name` is, refused where a function may not schedule it.
+    /// What a `schedule` of `name` is, refused where a function may not schedule it. A
+    /// deployment's function the pack names is scheduled as any other: the device holds the job
+    /// and never runs it, and the record's replay schedules it on the deployment
+    /// (`docs/laws/settlement.md`, Scheduled functions).
     fn kind_of(&self, name: &str) -> Result<ScheduledFunctionKind, Fault> {
-        let function = self.env.registry.get(canonical(name)).ok_or_else(|| {
-            fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("not a registered function: {name}"),
-            )
-        })?;
+        let registry = &self.env.registry;
+        let (kind, placement) = match registry.get(canonical(name)) {
+            Some(function) => (function.kind, Some(function.placement)),
+            None => (
+                registry.hosted(canonical(name)).ok_or_else(|| {
+                    fault(
+                        "EMBEDDED_INVALID_ARGUMENT",
+                        &format!("not a registered function: {name}"),
+                    )
+                })?,
+                None,
+            ),
+        };
         let caller = self.state.top().map(|frame| frame.placement);
-        if caller != Some(Placement::Local) && function.placement == Placement::Local {
+        if caller != Some(Placement::Local) && placement == Some(Placement::Local) {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("{name} is a local function and cannot be scheduled."),
             ));
         }
-        let kind = match function.kind {
+        let kind = match kind {
             runtime::Kind::Mutation => ScheduledFunctionKind::Mutation,
             runtime::Kind::Action => ScheduledFunctionKind::Action,
             runtime::Kind::Query => {
@@ -1221,7 +1243,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 ))
             }
         };
-        if caller == Some(Placement::Local) && function.placement != Placement::Local {
+        if caller == Some(Placement::Local) && placement != Some(Placement::Local) {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!(

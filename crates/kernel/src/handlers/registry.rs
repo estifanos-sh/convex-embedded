@@ -1,8 +1,9 @@
 //! The application's functions as its pack registers them (`__script.describe`): each one's kind,
-//! visibility, placement and compiled validators, looked up by the path Convex names it by.
+//! visibility, placement and compiled validators, looked up by the path Convex names it by; and
+//! the deployment's own functions and tables the pack names, which the device never runs or holds.
 
 use runtime::Kind;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use storage::StorageError;
 use value::{Validator, Value};
 
@@ -45,7 +46,12 @@ pub(crate) struct Function {
 
 pub(crate) struct Registry {
     functions: FxHashMap<String, Function>,
-    /// The function descriptions as the pack answered them, which hosts read.
+    /// The deployment's own functions by path, which the pack names but never holds: a replicated
+    /// mutation may schedule one, and the device runs none.
+    hosted: FxHashMap<String, Kind>,
+    /// The deployment's own tables, which the schema names and the device never holds.
+    tables: FxHashSet<String>,
+    /// The descriptions of the pack's own functions as it answered them, which hosts read.
     described: Value,
 }
 
@@ -67,22 +73,33 @@ fn validator(declared: Option<&Value>) -> Option<(Validator, Value)> {
 impl Registry {
     /// The registry the pack's `describe` answer, a value's encoding, holds.
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
-        let described = Value::decode(bytes).map_err(|_| malformed())?;
-        let Value::Array(items) = &described else {
+        let Value::Array(items) = Value::decode(bytes).map_err(|_| malformed())? else {
             return Err(malformed());
         };
         let mut functions = FxHashMap::default();
+        let mut hosted = FxHashMap::default();
+        let mut tables = FxHashSet::default();
+        let mut held = Vec::with_capacity(items.len());
         for item in items {
             let name = item
                 .get("name")
                 .and_then(Value::as_str)
                 .ok_or_else(malformed)?;
+            let hosts = item.get("placement").and_then(Value::as_str) == Some("hosted");
             let kind = match item.get("kind").and_then(Value::as_str) {
+                Some("table") if hosts => {
+                    tables.insert(name.to_owned());
+                    continue;
+                }
                 Some("query") => Kind::Query,
                 Some("mutation") => Kind::Mutation,
                 Some("action") => Kind::Action,
                 _ => return Err(malformed()),
             };
+            if hosts {
+                hosted.insert(name.to_owned(), kind);
+                continue;
+            }
             let placement = match item.get("placement").and_then(Value::as_str) {
                 Some("local") => Placement::Local,
                 _ => Placement::Replicated,
@@ -99,15 +116,28 @@ impl Registry {
                     returns: validator(item.get("returns")),
                 },
             );
+            held.push(item);
         }
         Ok(Self {
             functions,
-            described,
+            hosted,
+            tables,
+            described: Value::Array(held),
         })
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<&Function> {
         self.functions.get(name)
+    }
+
+    /// Whether `table` is the deployment's own, which no device function reads.
+    pub(crate) fn hosts(&self, table: &str) -> bool {
+        self.tables.contains(table)
+    }
+
+    /// The kind of the deployment's function at `name`, which the device never runs.
+    pub(crate) fn hosted(&self, name: &str) -> Option<Kind> {
+        self.hosted.get(name).copied()
     }
 
     pub(crate) const fn described(&self) -> &Value {

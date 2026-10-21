@@ -4,6 +4,7 @@ import {
   replicatedTable,
 } from "@estifanos-sh/convex-embedded/schema";
 import { e } from "@estifanos-sh/convex-embedded/values";
+import { defineTable } from "convex/server";
 import { v } from "convex/values";
 
 export default defineEmbeddedSchema({
@@ -103,6 +104,14 @@ export default defineEmbeddedSchema({
     body: e.text(),
     spent: v.optional(v.any()),
   }).index("by_run", ["run", "n"]),
+  // The `hosted schedule` gate's rows (`crates/bench/src/scale/device.rs`): each names the job its
+  // replicated mutation scheduled of a hosted one.
+  deferred: replicatedTable({
+    run: v.string(),
+    job: v.optional(v.id("_scheduled_functions")),
+  }).index("by_run", ["run"]),
+  // What the hosted job `deferred:defer` schedules writes: the deployment's alone.
+  deferredLog: defineTable({ run: v.string() }),
   // One row holding every kind, which `kinds` edits as `crates/bench/src/merge/apps.rs` mixes them.
   kinds: replicatedTable({
     run: v.string(),

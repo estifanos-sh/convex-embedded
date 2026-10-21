@@ -91,10 +91,12 @@ A local mutation's and a local action's `ctx.scheduler` schedule and cancel loca
 mutation's jobs take effect only if it commits, an action's at once whatever its outcome, and a
 scheduled action runs at most once.
 
-A replicated mutation's `ctx.scheduler` on the device schedules replicated mutations. A local
-function is refused `EMBEDDED_INVALID_ARGUMENT`, and so, today, is a plain Convex function, which
-the device does not hold ("not a registered function"), although the deployment's run of the same
-mutation would schedule it.
+A replicated mutation's `ctx.scheduler` schedules any function, a plain Convex `mutation` or
+`action` included, as Convex's does: on the device the call answers a job id at once and the job
+reads `pending` until the deployment's run of the mutation schedules it, inside that run's
+transaction, so a refused write schedules nothing; the device then reads it `success`, and the
+deployment's id names the same job. A name no function has is `EMBEDDED_INVALID_ARGUMENT` on the
+device, and so is a local function.
 
 ## Pagination
 

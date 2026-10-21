@@ -1133,7 +1133,7 @@ fn known(dir: &Path, fields: usize) -> Result<u64, StorageError> {
 /// A deployment's id for the `at`th row of table number 10001 (convex-backend
 /// `crates/value/src/id_v6.rs`): base32 of the table number's varint, sixteen bytes and their
 /// Fletcher-16 checksum, so the store packs it as it packs every id a deployment hands it.
-fn convex_id(at: usize) -> String {
+pub(super) fn convex_id(at: usize) -> String {
     let digit = |value: u32| {
         let at = usize::try_from(value & 31).unwrap_or(0);
         char::from(

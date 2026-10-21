@@ -1441,20 +1441,22 @@ impl Handlers {
                 "A scheduled function is named by its path.",
             )
         })?;
-        let function = self.registry.get(canonical(name)).ok_or_else(|| {
-            fault(
+        let function = self.registry.get(canonical(name));
+        if function.is_none() && self.registry.hosted(canonical(name)).is_none() {
+            return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("not a registered function: {name}"),
-            )
-        })?;
-        if function.placement != Placement::Local {
+            ));
+        }
+        let Some(function) = function.filter(|function| function.placement == Placement::Local)
+        else {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!(
                     "{name} is not a local function: a local function schedules local functions."
                 ),
             ));
-        }
+        };
         let kind = match function.kind {
             Kind::Mutation => ScheduledFunctionKind::Mutation,
             Kind::Action => ScheduledFunctionKind::Action,

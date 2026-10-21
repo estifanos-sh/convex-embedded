@@ -6,6 +6,15 @@ import { parseSync } from "oxc-parser";
 
 import { EmbeddedDefinitionError } from "../lib/error";
 
+/**
+ * What the deployment holds that the pack names and never holds: its functions by Convex path
+ * and kind, and its tables.
+ */
+export interface Hosted {
+  functions: Record<string, "query" | "mutation" | "action">;
+  tables: string[];
+}
+
 /** The pack's entry module, which the engine evaluates first. */
 export const DEVICE_ENTRY = "entry.js";
 /**
@@ -51,19 +60,30 @@ export class Device {
   private readonly modules: Record<string, string>;
   /** Further resolution the application's build needs (the embedded graph's server entry). */
   private readonly plugins: Plugin[];
+  /** The deployment's own functions and tables, which the pack names and never holds. */
+  private readonly hosted: Hosted;
 
   // Plain fields, not parameter properties: the repository's scripts load this module with
   // Node's type stripping, which erases types but transforms nothing.
-  constructor(root: string, dir: string, modules: Record<string, string>, plugins: Plugin[] = []) {
+  constructor(
+    root: string,
+    dir: string,
+    modules: Record<string, string>,
+    plugins: Plugin[] = [],
+    hosted: Hosted = { functions: {}, tables: [] },
+  ) {
     this.root = root;
     this.dir = dir;
     this.modules = modules;
     this.plugins = plugins;
+    this.hosted = hosted;
   }
 
   /**
    * The entry module's source: the shim, then each module registered by its id as the pack module
-   * that holds it, which the engine evaluates when a call first reaches one of its functions.
+   * that holds it, which the engine evaluates when a call first reaches one of its functions, and
+   * the deployment's own functions by path and tables by name, which the device never runs or
+   * holds.
    */
   get entry(): string {
     const registry = Object.keys(this.modules)
@@ -75,11 +95,16 @@ export class Device {
           .join("/");
         return `  ${JSON.stringify(id)}: ${JSON.stringify(`${APP}/${file.replace(/\.[^./]+$/, "")}.js`)},`;
       });
+    const { functions, tables } = this.hosted;
+    const hosted = {
+      functions: Object.fromEntries(Object.entries(functions).sort(([a], [b]) => (a < b ? -1 : 1))),
+      tables: [...tables].sort(),
+    };
     return [
       `import { device } from ${JSON.stringify(`./${SHIM}.js`)};`,
       "device.start({",
       ...registry,
-      "});",
+      `}, ${JSON.stringify(hosted)});`,
       "",
     ].join("\n");
   }

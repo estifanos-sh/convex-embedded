@@ -5,6 +5,12 @@ import { fieldsJson, validatorJson } from "../schema/meta";
 /** What kind of function a registration is, as Convex names it. */
 export type Kind = "query" | "mutation" | "action";
 
+/** What the deployment holds that the pack names and never holds: its functions and tables. */
+export interface Hosted {
+  functions: Record<string, Kind>;
+  tables: string[];
+}
+
 /** Where a function runs: on the device and the deployment, or on the device alone. */
 export type Placement = "replicated" | "local";
 
@@ -117,6 +123,7 @@ export class Registry {
     files: Record<string, string>,
     private readonly loader: Loader,
     evaluated: Record<string, Record<string, unknown>>,
+    private readonly hosted: Hosted = { functions: {}, tables: [] },
   ) {
     this.unloaded = new Map(Object.entries(files));
     for (const [module, exports] of Object.entries(evaluated)) this.register(module, exports);
@@ -124,18 +131,28 @@ export class Registry {
 
   /**
    * Every function of the pack as the pack compiler records it: its path, kind, visibility,
-   * placement, validators. It evaluates every module, which only the pack compiler asks.
+   * placement, validators; then each of the deployment's own functions the pack names but never
+   * runs, by path and kind, which a replicated mutation may schedule, and each of its tables, kind
+   * `table`. It evaluates every module, which only the pack compiler asks.
    */
   describe(): Described[] {
     for (const module of this.unloaded.keys()) this.load(module);
-    return [...this.functions].map(([name, registered]) => ({
-      name,
-      kind: registered.kind,
-      internal: registered.internal,
-      placement: registered.placement,
-      args: registered.args,
-      returns: registered.returns,
-    }));
+    return [
+      ...[...this.functions].map(([name, registered]) => ({
+        name,
+        kind: registered.kind,
+        internal: registered.internal,
+        placement: registered.placement,
+        args: registered.args,
+        returns: registered.returns,
+      })),
+      ...Object.entries(this.hosted.functions).map(([name, kind]) => ({
+        name,
+        kind,
+        placement: "hosted",
+      })),
+      ...this.hosted.tables.map((name) => ({ name, kind: "table", placement: "hosted" })),
+    ];
   }
 
   /**

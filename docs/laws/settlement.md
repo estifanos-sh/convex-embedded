@@ -177,6 +177,40 @@ the replay alike, so the caller's draws after it agree whatever the call drew or
 the embedded component draws nothing. A hosted run joins its nested calls the same way, and a
 local mutation's nested call of another stages into its run as a replicated one's does; a call
 across placements is refused `EMBEDDED_INVALID_ARGUMENT`.
+
+Scheduled functions: a replicated mutation's `ctx.scheduler` schedules any function Convex's
+would, a hosted one (a plain `mutation`, `action`, `internalMutation` or `internalAction`)
+included, so the device's run and the replay of one handler agree. The bundler names every hosted
+function in the pack by path and kind (`bundler/packer.ts`, `__script.describe`), so the device
+checks the name as Convex does: a path no function has, or a query, is `EMBEDDED_INVALID_ARGUMENT`
+on the device and commits nothing. The call answers at once with an id the device mints for the
+job (`_scheduled_functions|…`), as Convex answers one; the device holds the job pending in
+`_scheduled_functions`, where `ctx.db.system.get` and `ctx.db.system.query` read it, and never
+leases it while it replicates (a hosted job is not a device job, `ScheduledJob::local`): the device
+runs no hosted code. The record carries one ordinal for each job (`schedules`), and the replay's
+`ctx.scheduler` schedules the same function inside the replay's own transaction, a nested
+`ctx.runMutation` of the push (`server/run.ts`, `server/push.ts`), whose ids `Allocations` matches
+to the ordinals the record carried; a replay that throws, crosses a limit or is refused
+(`EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE`) rolls that transaction back and schedules nothing,
+and a resend, `acked` or `reclaimed` record is answered from its receipt or refused before its
+handler runs, so the job is scheduled exactly once. The settlement maps each device id to the
+deployment's (`schedule_remote_complete`), as an insert's row is mapped (`identity.md`,
+References): the device's job reads `success` once the deployment holds it, and the deployment's
+id names it on the device too, so a row that stores the id holds the device's id on the device and
+the deployment's on the deployment, the device localizing the deployment's to its own when the row
+lands, and never swaps; a refused record's job reads `failed` with the refusal's code. A later
+replicated mutation's `ctx.scheduler.cancel` of it cancels the device's job, pending or settled,
+and its record waits until the scheduling record has mapped the id, then names the deployment's,
+whose replay cancels the deployment's job. A device that does not replicate runs every job itself,
+and a hosted one fails there as an unregistered function does. A local function schedules local
+functions only, and a replicated one may not schedule a local one; both stay
+`EMBEDDED_INVALID_ARGUMENT`.
+
+A replicated function's read of a table the deployment alone holds (a plain `defineTable`), which
+the pack names (`kind: "table"`), is `EMBEDDED_UNSUPPORTED` with the deployment's words
+(`assertReplicatedTable`) on the device as on the deployment; a name in no schema stays
+`EMBEDDED_INVALID_ARGUMENT`.
+
 Mutations resolve locally;
 nothing waits on a verdict. A write its settlement refuses is logged by every client of its store
 through the client's `logger`, as Convex's client logs a failed mutation (`[CONVEX M(<function>)]`,
