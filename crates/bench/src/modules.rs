@@ -3,8 +3,16 @@
 //! holds (`target/runtime/gate/js`, which the compatibility gate writes), with the ICU data file
 //! `icu`, opens each and runs one function, and holds the engine's heap and the modules evaluated
 //! by then flat: a device evaluates the module of a function it calls, as Convex loads only the
-//! called function's module (`docs/laws/engine.md`, "Modules"). `bench modules heap <manifest>`
-//! prints the heap of an installed pack opened.
+//! called function's module (`docs/laws/engine.md`, "Modules"). Then it holds a module's import
+//! to that law, one pack each (`IMPORTS`): a top level that awaits fails the pack, an action's top
+//! level draws cryptographic randomness and is refused a timer, and a top level that leaves a
+//! promise rejected or runs past its budget fails every call the same typed way. Each import that
+//! fails at a device reads `Date.now()`, which is zero while the pack compiler evaluates it.
+//! `bench modules heap <manifest>` prints the heap of an installed pack opened.
+#![expect(
+    clippy::use_debug,
+    reason = "a harness reports the outcome a check did not expect"
+)]
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -25,10 +33,19 @@ const NOW: Now = Now {
 };
 const SEED: [u8; 16] = *b"sixteen seed bit";
 
+/// How a run ended, as the checks compare it.
+#[derive(Debug, PartialEq)]
+enum Ended {
+    Returned(Value),
+    Threw(String),
+    Exceeded,
+    None,
+}
+
 /// A port that answers each read and write with an empty object, and keeps the run's outcome.
 struct Answered {
     empty: Vec<u8>,
-    returned: Result<Value, String>,
+    ended: Ended,
 }
 
 impl Port for Answered {
@@ -45,12 +62,13 @@ impl Port for Answered {
     }
 
     fn finish(&mut self, _run: RunId, outcome: Outcome<'_>) {
-        self.returned = match outcome {
-            Outcome::Returned(bytes) => {
-                Value::decode(bytes).map_err(|_| "an answer that is no value".to_owned())
-            }
-            Outcome::Threw(thrown) => Err(thrown.message.to_owned()),
-            Outcome::Exceeded(message) => Err(message.to_owned()),
+        self.ended = match outcome {
+            Outcome::Returned(bytes) => Value::decode(bytes).map_or_else(
+                |_| Ended::Threw("an answer that is no value".to_owned()),
+                Ended::Returned,
+            ),
+            Outcome::Threw(thrown) => Ended::Threw(thrown.message.to_owned()),
+            Outcome::Exceeded(_) => Ended::Exceeded,
         };
     }
 }
@@ -76,15 +94,59 @@ fn module(at: u64) -> String {
     )
 }
 
-/// The entry module the bundler writes (`src/bundler/device.ts`, `Device.entry`) for `n` modules.
-fn entry(n: u64) -> String {
+/// The entry module the bundler writes (`src/bundler/device.ts`, `Device.entry`) for `modules`,
+/// each a Convex module id and its source.
+fn entry(modules: &[(String, String)]) -> String {
     let mut out = String::from("import { device } from \"./shim/root.js\";\ndevice.start({\n");
-    for at in 0..n {
-        writeln!(out, "  \"m{at}\": \"app/m{at}.js\",").ok();
+    for (id, _) in modules {
+        writeln!(out, "  \"{id}\": \"app/{id}.js\",").ok();
     }
     out.push_str("});\n");
     out
 }
+
+/// Each import check: its name, its one module's source, the kind its `get` is called as, and
+/// how each of two calls must end.
+const IMPORTS: &[(&str, &str, Kind, &str)] = &[
+    (
+        "crypto at an action's import",
+        "const made = Date.now() > 0 ? crypto.subtle.generateKey({ name: \"HMAC\", hash: \"SHA-256\" }, \
+         true, [\"sign\"]).then(() => \"made\", (error) => error.message) : Promise.resolve(\"\");\n\
+         export const get = { kind: \"action\", visibility: \"public\", placement: \"local\", \
+         handler: async () => await made };\n",
+        Kind::Action,
+        "made",
+    ),
+    (
+        "a timer at an action's import",
+        "if (Date.now() > 0) setTimeout(() => {}, 0);\n\
+         export const get = { kind: \"action\", visibility: \"public\", placement: \"local\", \
+         handler: async () => \"ran\" };\n",
+        Kind::Action,
+        "setTimeout unsupported at import time",
+    ),
+    (
+        "a rejection at import",
+        "if (Date.now() > 0) Promise.reject(new Error(\"rejected at import\"));\n\
+         export const get = { kind: \"query\", visibility: \"public\", placement: \"local\", \
+         handler: async () => \"ran\" };\n",
+        Kind::Query,
+        "rejected at import",
+    ),
+    (
+        "an import past its budget",
+        "if (Date.now() > 0) for (;;) {}\n\
+         export const get = { kind: \"query\", visibility: \"public\", placement: \"local\", \
+         handler: async () => \"ran\" };\n",
+        Kind::Query,
+        "exceeded",
+    ),
+];
+
+/// A module whose top level awaits, which the pack compiler refuses with Convex's text.
+const AWAITS: &str = "await Promise.resolve();\n\
+     export const get = { kind: \"query\", visibility: \"public\", placement: \"local\", \
+     handler: async () => \"ran\" };\n";
 
 /// Every `.js` file under `dir/shim`, named by its path relative to `dir`.
 fn shim(dir: &Path) -> Result<Vec<(String, String)>, String> {
@@ -107,13 +169,19 @@ fn shim(dir: &Path) -> Result<Vec<(String, String)>, String> {
     Ok(found)
 }
 
-/// The installed pack of `n` modules in `out`: the path of its manifest.
-fn packed(js: &Path, icu: &Path, out: &Path, n: u64) -> Result<String, String> {
+/// The installed pack of `modules`, each a Convex module id and its source, in `out`: the path of
+/// its manifest.
+fn packed(
+    js: &Path,
+    icu: &Path,
+    out: &Path,
+    modules: &[(String, String)],
+) -> Result<String, String> {
     let mut sources = shim(js)?;
-    for at in 0..n {
-        sources.push((format!("app/m{at}.js"), module(at)));
+    for (id, source) in modules {
+        sources.push((format!("app/{id}.js"), source.clone()));
     }
-    sources.push(("entry.js".to_owned(), entry(n)));
+    sources.push(("entry.js".to_owned(), entry(modules)));
     let compiled =
         Compiler::sections("entry.js", &sources, Vec::new(), icu).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(out).map_err(|error| error.to_string())?;
@@ -150,31 +218,36 @@ fn open(root: &str) -> Result<Engine, String> {
     Engine::open(pack, NOW, SEED).map_err(|error| error.to_string())
 }
 
-/// The heap after opening the pack at `root` and running `m0:get` once, and the modules evaluated
-/// by then.
-fn measured(root: &str) -> Result<(u64, u64), String> {
-    let mut engine = open(root)?;
+/// How a call of `function`, of `kind`, ends in `engine`, run `id`.
+fn call(engine: &mut Engine, id: u64, function: &str, kind: Kind) -> Result<Ended, String> {
     let args = Value::Object(Object::new()).encode();
     let mut port = Answered {
         empty: Value::Object(Object::new()).encode(),
-        returned: Err("no outcome".to_owned()),
+        ended: Ended::None,
     };
     engine
         .run(
             &mut port,
             Run {
-                id: RunId(1),
-                function: "m0:get",
-                kind: Kind::Query,
+                id: RunId(id),
+                function,
+                kind,
                 args: &args,
                 seed: SEED,
                 now: NOW,
-                bounded: true,
+                bounded: kind != Kind::Action,
             },
         )
         .map_err(|error| error.to_string())?;
-    let evaluated = match port.returned {
-        Ok(Value::Float64(count)) if count >= 0.0 && count.fract() == 0.0 => {
+    Ok(port.ended)
+}
+
+/// The heap after opening the pack at `root` and running `m0:get` once, and the modules evaluated
+/// by then.
+fn measured(root: &str) -> Result<(u64, u64), String> {
+    let mut engine = open(root)?;
+    let evaluated = match call(&mut engine, 1, "m0:get", Kind::Query)? {
+        Ended::Returned(Value::Float64(count)) if count >= 0.0 && count.fract() == 0.0 => {
             #[expect(
                 clippy::cast_possible_truncation,
                 clippy::cast_sign_loss,
@@ -183,19 +256,52 @@ fn measured(root: &str) -> Result<(u64, u64), String> {
             let count = count as u64;
             count
         }
-        Ok(_) => return Err("m0:get answered no count".to_owned()),
-        Err(message) => return Err(format!("m0:get failed: {message}")),
+        ended => return Err(format!("m0:get answered no count: {ended:?}")),
     };
     engine.collect();
     Ok((engine.memory().bytes, evaluated))
 }
 
+/// Whether an import ends as its law says, printing each check's line.
+fn imports(js: &Path, icu: &Path, dir: &Path) -> Result<bool, String> {
+    let one = |source: &str| vec![("m".to_owned(), source.to_owned())];
+    let refused = packed(js, icu, &dir.join("awaits"), &one(AWAITS))
+        .err()
+        .unwrap_or_default();
+    let mut pass = refused.starts_with("EMBEDDED_DEFINITION")
+        && refused.contains("Top-level awaits in source files are unsupported");
+    println!("check {{\"check\":\"a top-level await fails the pack\",\"pass\":{pass}}}");
+    for (at, (check, source, kind, expected)) in IMPORTS.iter().enumerate() {
+        let root = packed(js, icu, &dir.join(at.to_string()), &one(source))?;
+        let mut engine = open(&root)?;
+        let expected = match *expected {
+            "exceeded" => Ended::Exceeded,
+            "made" => Ended::Returned(Value::String("made".into())),
+            message => Ended::Threw(message.to_owned()),
+        };
+        let first = call(&mut engine, 1, "m:get", *kind)?;
+        let held = first == expected
+            && (*kind == Kind::Action || call(&mut engine, 2, "m:get", *kind)? == expected);
+        println!("check {{\"check\":\"{check}\",\"pass\":{held}}}");
+        if !held {
+            eprintln!("modules: {check}: {first:?}, expected {expected:?}");
+        }
+        pass &= held;
+    }
+    Ok(pass)
+}
+
 fn gate(js: &Path, icu: &Path) -> Result<bool, String> {
     let dir = std::env::temp_dir().join(format!("bench-modules-{}", std::process::id()));
-    let measure = |n: u64| measured(&packed(js, icu, &dir.join(n.to_string()), n)?);
-    let result = measure(MODULES).and_then(|small| Ok((small, measure(10 * MODULES)?)));
+    let measure = |n: u64| {
+        let modules: Vec<_> = (0..n).map(|at| (format!("m{at}"), module(at))).collect();
+        measured(&packed(js, icu, &dir.join(n.to_string()), &modules)?)
+    };
+    let result = measure(MODULES)
+        .and_then(|small| Ok((small, measure(10 * MODULES)?)))
+        .and_then(|measured| Ok((measured, imports(js, icu, &dir)?)));
     std::fs::remove_dir_all(&dir).ok();
-    let ((bytes, evaluated), (bytes_10, evaluated_10)) = result?;
+    let (((bytes, evaluated), (bytes_10, evaluated_10)), imported) = result?;
     let mut pass = crate::scale::flat(
         "E2",
         "open heap",
@@ -212,7 +318,7 @@ fn gate(js: &Path, icu: &Path) -> Result<bool, String> {
         evaluated,
         evaluated_10,
     );
-    Ok(pass)
+    Ok(pass && imported)
 }
 
 pub(crate) fn run(args: &[String]) -> std::process::ExitCode {

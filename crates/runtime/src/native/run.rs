@@ -1,6 +1,7 @@
 //! What the shim reads of the run whose JavaScript is on the stack: its kind, which decides what
-//! Convex lets it do (`fetch` and timers in an action alone); and how it ends the run past every
-//! catch, as Convex's `throwUncatchableDeveloperError` ends a function.
+//! Convex lets it do (`fetch` and timers in an action alone), and whether a module's top level is
+//! running (Convex's import phase, which refuses them in an action too); and how it ends the run
+//! past every catch, as Convex's `throwUncatchableDeveloperError` ends a function.
 
 use crate::engine::state;
 use crate::native::{entry, Call, Entry, Fault};
@@ -9,6 +10,7 @@ use crate::sys::{self, JSContext, JSValue};
 
 pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"kind", 0, kind),
+    entry(c"importing", 0, importing),
     entry(c"fail", 1, end),
     entry(c"proxy", 1, proxy),
 ];
@@ -26,6 +28,14 @@ fn kind(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(call.string(kind))
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "a native has the table's signature, which answers a fault"
+)]
+fn importing(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+    Ok(Call::boolean_value(call.state().segment.importing))
+}
+
 /// `fail(message)`: ends the run with `message` as its failure's whole text. No catch sees it:
 /// the error thrown here is uncatchable, and every poll after it interrupts what still runs.
 fn end(call: &mut Call<'_>) -> Result<JSValue, Fault> {
@@ -41,6 +51,17 @@ pub(crate) fn fail(ctx: *mut JSContext, message: String) -> JSValue {
     if segment.failed.is_none() {
         segment.failed = Some(message);
     }
+    uncatchable(ctx)
+}
+
+/// Ends the run whose JavaScript is on `ctx`'s stack as past its budget, past every catch;
+/// answers the exception marker.
+pub(crate) fn exceed(ctx: *mut JSContext) -> JSValue {
+    state(ctx).segment.exceeded = true;
+    uncatchable(ctx)
+}
+
+fn uncatchable(ctx: *mut JSContext) -> JSValue {
     // SAFETY: the context is live; the error thrown is the context's pending exception, which
     // this call answers by the exception marker.
     unsafe {

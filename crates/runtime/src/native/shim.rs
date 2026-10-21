@@ -147,6 +147,8 @@ fn namespace(ctx: *mut JSContext, name: &str) -> Result<JSValue, Fault> {
     if let Some((_, namespace)) = shim.evaluated.iter().find(|(held, _)| held == name) {
         return Ok(*namespace);
     }
+    super::module::linkable(ctx)?;
+    let shim = &mut state(ctx).natives.shim;
     let code = modules::module(&mut *shim.pack, &format!("{}/{name}.js", modules::SHIM))
         .ok_or_else(|| {
             Fault::Failed(format!("EMBEDDED_RUNTIME: the pack holds no chunk {name}"))
@@ -169,7 +171,7 @@ fn namespace(ctx: *mut JSContext, name: &str) -> Result<JSValue, Fault> {
         let definition = module.ptr().cast();
         if sys::JS_ResolveModule(ctx, module) < 0 {
             sys::JS_FreeValue(ctx, module);
-            return Err(Fault::Pending);
+            return Err(super::module::unlinked(ctx));
         }
         let evaluated = sys::JS_EvalFunction(ctx, module);
         if evaluated.is_exception() {

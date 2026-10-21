@@ -72,6 +72,9 @@ export class Timers {
         `Can't use ${name} in queries and mutations. Please consider using an action. See https://docs.convex.dev/functions/actions for more details.`,
       );
     }
+    if (this.globals.engine.natives.run.importing()) {
+      throw new Error(`${name} unsupported at import time`);
+    }
     const millis = Number.isNaN(delay) ? 0 : Math.trunc(delay);
     return await this.globals.port.effect(Effect.sleep, { until: now + millis });
   }

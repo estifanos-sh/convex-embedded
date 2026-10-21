@@ -97,11 +97,8 @@ export class Registered {
   }
 }
 
-/**
- * A module's evaluation, by the pack module that holds it: its exports, or the promise of the
- * evaluation of a module whose top level awaits (`__native.module.evaluate`).
- */
-type Loader = (file: string) => Record<string, unknown> | Promise<unknown>;
+/** A module's evaluation, by the pack module that holds it: its exports (`__native.module.evaluate`). */
+type Loader = (file: string) => Record<string, unknown>;
 
 /** What the pack compiler records of one function. */
 export type Described = Record<string, unknown>;
@@ -129,13 +126,8 @@ export class Registry {
    * Every function of the pack as the pack compiler records it: its path, kind, visibility,
    * placement, validators. It evaluates every module, which only the pack compiler asks.
    */
-  describe(): Described[] | Promise<Described[]> {
-    const waiting: Array<Promise<void>> = [];
-    for (const module of this.unloaded.keys()) {
-      const loading = this.load(module);
-      if (loading !== undefined) waiting.push(loading);
-    }
-    if (waiting.length > 0) return Promise.all(waiting).then(() => this.describe());
+  describe(): Described[] {
+    for (const module of this.unloaded.keys()) this.load(module);
     return [...this.functions].map(([name, registered]) => ({
       name,
       kind: registered.kind,
@@ -150,22 +142,20 @@ export class Registry {
    * The function at `path`, its module evaluated first if no call reached it yet;
    * `module:default` names a default export as `module` does.
    */
-  resolve(path: string): Registered | Promise<Registered> {
+  resolve(path: string): Registered {
     const name = path.endsWith(":default") ? path.slice(0, -":default".length) : path;
     const colon = name.indexOf(":");
-    const loading = this.load(colon === -1 ? name : name.slice(0, colon));
-    return loading === undefined ? this.found(name) : loading.then(() => this.found(name));
+    this.load(colon === -1 ? name : name.slice(0, colon));
+    return this.found(name);
   }
 
-  /** Evaluates `module` unless it has been: the promise of a top level that awaits, if any. */
-  private load(module: string): Promise<void> | undefined {
+  /** Evaluates `module` unless it has been. */
+  private load(module: string): void {
     const file = this.unloaded.get(module);
-    if (file === undefined) return undefined;
+    if (file === undefined) return;
     const loaded = this.loader(file);
-    if (loaded instanceof Promise) return loaded.then(() => this.load(module));
     this.unloaded.delete(module);
     this.register(module, loaded);
-    return undefined;
   }
 
   private register(module: string, exports: Record<string, unknown>): void {

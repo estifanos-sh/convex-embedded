@@ -3,7 +3,7 @@ import { Context } from "./context/context";
 import { refusal } from "./context/values";
 import type { Globals } from "./globals/globals";
 import { devtools, DEVTOOLS } from "./devtools";
-import { Registered, Registry } from "./registry";
+import { Registry } from "./registry";
 
 /**
  * The device pack's shim over the globals `./installed` installed: the entry module registers
@@ -29,12 +29,9 @@ export class Script {
     );
     globalThis.__script = {
       run: (name, args) => {
-        const enter = (registered: Registered): unknown => {
-          context.begin(registered);
-          return registered.handler(context.for(registered), args);
-        };
-        const found = registry.resolve(name);
-        return found instanceof Registered ? enter(found) : found.then(enter);
+        const registered = registry.resolve(name);
+        context.begin(registered);
+        return registered.handler(context.for(registered), args);
       },
       describe: () => registry.describe(),
       invalid: (value) => refusal(value)?.message ?? "",

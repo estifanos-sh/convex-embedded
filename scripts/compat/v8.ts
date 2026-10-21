@@ -258,7 +258,7 @@ const installEngine = (
           throw new Error("the replay gives V8 no native random.uuid");
         },
       },
-      run: { kind: () => port.kind },
+      run: { kind: () => port.kind, importing: () => false },
       context: absent("context"),
       text: nodeText(),
       url: absent("url"),

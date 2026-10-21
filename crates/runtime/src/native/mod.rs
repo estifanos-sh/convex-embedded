@@ -32,6 +32,8 @@ pub(crate) enum Fault {
     /// A failure of the device itself, its lexicon code first: it ends the run past every catch,
     /// as `run.fail` ends it.
     Failed(String),
+    /// The run's budget spent: it ends past every catch, as the interrupt ends it.
+    Exceeded,
 }
 
 impl Fault {
@@ -80,6 +82,7 @@ impl Fault {
                 }
                 Self::Pending => JSValue::EXCEPTION,
                 Self::Failed(message) => run::fail(ctx, message),
+                Self::Exceeded => run::exceed(ctx),
             }
         }
     }

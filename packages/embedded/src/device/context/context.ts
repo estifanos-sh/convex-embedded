@@ -1,6 +1,6 @@
 import { ConvexError } from "convex/values";
 import type { NativeRandom } from "../engine";
-import { Registered, type Kind, type Registry } from "../registry";
+import type { Kind, Registered, Registry } from "../registry";
 import { Database, Writer } from "./database";
 import { Disclosing } from "./disclosing";
 import { Effect, Op, type Port } from "./port";
@@ -234,8 +234,7 @@ export class Context {
     if (typeof name !== "string") throw new TypeError("The port answered no function name.");
     let result: unknown;
     try {
-      const found = this.registry.resolve(name);
-      const registered = found instanceof Registered ? found : await found;
+      const registered = this.registry.resolve(name);
       const restoring = Reflect.get(fields, "restore") === true;
       if (restoring) await this.displace(checked);
       result = await registered.handler(this.for(registered), checked);

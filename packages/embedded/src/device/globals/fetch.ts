@@ -145,6 +145,7 @@ class Fetcher {
           "Can't use fetch() in queries and mutations. Please consider using an action. See https://docs.convex.dev/functions/actions for more details.",
         );
       }
+      if (this.natives.run.importing()) throw new Error("fetch() unsupported at import time");
       answer = decodeAnswer(await this.port.effect(Effect.fetch, sent));
     } catch (error) {
       throw failure(request.url, error);

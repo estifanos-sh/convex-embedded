@@ -45,6 +45,11 @@ export interface NativeRandom {
 export interface NativeRun {
   kind(): "query" | "mutation" | "action";
   /**
+   * Whether a module's top level is on the stack (Convex's import phase), where an action's
+   * async operations are refused (`require_executing`).
+   */
+  importing(): boolean;
+  /**
    * Ends the run with `message` as its failure's whole text, past every catch: Convex's
    * `throwUncatchableDeveloperError`.
    */
@@ -296,17 +301,18 @@ export interface Natives {
 /** `__native.module` (`crates/runtime/src/native/module.rs`): the application's modules. */
 export interface NativeModule {
   /**
-   * The exports of the pack module `file`, evaluated on the first call at the engine's import
-   * clock and seed; the promise of its evaluation while its top level awaits.
+   * The exports of the pack module `file`, evaluated on the first call in Convex's import phase:
+   * at the engine's import clock and seed, on its own budget. A top level that awaits throws
+   * Convex's "Top-level awaits in source files are unsupported".
    */
-  evaluate(file: string): Record<string, unknown> | Promise<unknown>;
+  evaluate(file: string): Record<string, unknown>;
 }
 
 /** `__script`: how the engine enters the pack. */
 export interface ScriptEntry {
   run(name: string, args: unknown): unknown;
   /** Every registered function: its path, kind, visibility, placement and validators' JSON. */
-  describe(): Described[] | Promise<Described[]>;
+  describe(): Described[];
   /** Convex's text for a returned value the engine could not encode as a Convex value. */
   invalid(value: unknown): string;
   /** The object the engine builds a pending commit timestamp as. */

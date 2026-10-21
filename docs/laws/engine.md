@@ -61,11 +61,30 @@ module a static import already read being that same module.
 A module's top level runs in Convex's import phase, never in the calling run: it reads the
 engine's import clock and seed, the clock and seed the engine opened at, the seed's generator
 fresh for each module graph evaluated, as Convex's reads its push's `import_phase_rng_seed` and
-`import_phase_unix_timestamp` whatever request first reaches it; the run's own clock and draws
-resume after it unchanged. What it keeps is the module's state for every call after, as the warm
-engine keeps it. A module whose top level throws fails the call that reached it with that error,
-and every later call of its functions, as Convex's re-evaluation throws again; one whose top level
-awaits continues on the run's clock once evaluation reaches the await.
+`import_phase_unix_timestamp` whatever request first reaches it, and it spends a budget of its
+own, Convex's per-request limit where the calling run is held to one (`budget.rs`), never what
+the calling run has left; the run's own clock, draws and spent work resume after it unchanged.
+The top level runs as the calling run's kind, as Convex evaluates a module in the environment of
+the request that loads it: an action's may draw cryptographic randomness
+(`environment/action/mod.rs`, `crypto_rng`), a query's or a mutation's may not; and in an
+action's, `fetch`, `formData()` and the timers are refused with Convex's "… unsupported at import
+time" (`environment/action/phase.rs`, `require_executing`). What it keeps is the module's state
+for every call after, as the warm engine keeps it.
+
+A module whose import fails fails the call that reached it and every later call of its functions,
+as Convex's evaluation for each request fails again, each the same way: a top level that throws
+throws that error; one that leaves a promise rejected with no handler when it ends throws that
+reason; one past its budget ends the call `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's
+timeout text; one that meets an uncatchable developer error ends it with that error's text. The
+import's clock, seed and budget are its own, so a later evaluation would end as the first did.
+A module graph that does not link (the pack lacks a module it imports) fails with
+`EMBEDDED_RUNTIME`, and so does every module evaluation after it: QuickJS keeps the half-linked
+graph and finds its modules by name for any later import.
+
+A top level that awaits is refused, as Convex refuses it ("Top-level awaits in source files are
+unsupported", `crates/isolate/src/execution_scope.rs`, `instantiate_and_eval_module`): the pack
+compiler evaluates every module when it records the pack's functions, so such a module fails the
+build `EMBEDDED_DEFINITION` with that text, and a device that meets one fails the call with it.
 
 ## No WebAssembly
 

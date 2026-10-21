@@ -58,6 +58,9 @@ export class Forms {
           "Can't use formData() in queries and mutations. Please consider using an action. See https://docs.convex.dev/functions/actions for more details.",
         );
       }
+      if (this.natives.run.importing()) {
+        throw new Error("formData() unsupported at import time");
+      }
       const bytes = new Uint8Array(await (body ?? new Blob()).arrayBuffer());
       const form = new FormData();
       for (const entry of this.natives.url.multipart(contentType, bytes)) {

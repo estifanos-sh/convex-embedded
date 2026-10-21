@@ -51,13 +51,19 @@ pub(crate) struct State {
     /// The engine's pack, which the module loader and [`module`] read.
     pack: NonNull<Box<dyn ::pack::Pack>>,
     pub(crate) random: Random,
-    pub(crate) now: Now,
+    now: Now,
     /// The clock and seed a module's top level reads as it evaluates: the engine's opening ones,
     /// as Convex's import phase reads its push's, whatever call first reaches the module.
-    pub(crate) import: (Now, [u8; 16]),
+    import: (Now, [u8; 16]),
     /// Every module read from the pack, by name, so a module evaluated by name after an import
     /// read it is that same module.
     read: FxHashMap<Box<str>, NonNull<JSModuleDef>>,
+    /// Each module whose import ended in what QuickJS does not keep as its evaluation's error, by
+    /// name: every later evaluation of it ends the same way.
+    pub(crate) failed: FxHashMap<Box<str>, Failed>,
+    /// The failure of the first module graph that did not link, which every later evaluation
+    /// answers.
+    pub(crate) unlinked: Option<String>,
     /// `performance.timeOrigin`: the wall clock when the pack loaded.
     pub(crate) origin: f64,
     pub(crate) segment: Segment,
@@ -88,11 +94,41 @@ pub(crate) struct State {
 }
 
 /// A promise rejected with no handler yet, with its reason and the run whose JavaScript rejected
-/// it: only that run fails for it.
+/// it: only that run fails for it, or, rejected by a module's top level, that module.
 struct Unhandled {
     run: RunId,
+    importing: bool,
     promise: JSValue,
     reason: JSValue,
+}
+
+/// How a module's import ended where QuickJS keeps no error of its own: a module whose top level
+/// ran past its budget or met an uncatchable error is left errored with the interrupt's own
+/// error, and one whose top level left a promise rejected is left evaluated.
+pub(crate) enum Failed {
+    Exceeded,
+    /// An uncatchable developer error's text, the whole failure of every run that reaches it.
+    Ended(String),
+    /// The reason of the first promise its top level rejected with no handler, which every later
+    /// evaluation throws.
+    Rejected(JSValue),
+}
+
+/// What a run held while a module's top level ran in its place, which [`State::resume`] restores.
+pub(crate) struct Caller {
+    segment: Segment,
+    now: Now,
+    random: Random,
+    /// Polls the run had spent in this engine call that its interrupt handler had not yet seen.
+    unseen: u64,
+}
+
+/// How a module's top level ended, beside what its evaluation answered.
+pub(crate) struct Imported {
+    pub(crate) exceeded: bool,
+    pub(crate) failed: Option<String>,
+    /// The reason of the first promise the top level left rejected with no handler.
+    pub(crate) rejected: Option<JSValue>,
 }
 
 /// An effect a run awaits: the run, and the resolving functions of the promise it awaits.
@@ -125,6 +161,9 @@ pub(crate) struct Segment {
     pub(crate) exceeded: bool,
     /// Convex's text for an uncatchable developer error the run met (`run.fail`), which ends it.
     pub(crate) failed: Option<String>,
+    /// Whether a module's top level is on the stack: Convex's import phase, where an action's
+    /// async operations are refused (`require_executing`).
+    pub(crate) importing: bool,
 }
 
 impl Segment {
@@ -155,7 +194,7 @@ pub(crate) struct Random {
 }
 
 impl Random {
-    pub(crate) fn seeded(bytes: [u8; 16]) -> Self {
+    fn seeded(bytes: [u8; 16]) -> Self {
         Self {
             state: u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
         }
@@ -210,6 +249,68 @@ impl State {
                 sys::JS_FreeValue(ctx, held.promise);
                 sys::JS_FreeValue(ctx, held.reason);
             }
+        }
+    }
+
+    /// Puts a module's import in place of the run on the stack, as Convex's import phase runs
+    /// before its request: the engine's import clock and seed, the seed's generator fresh, and a
+    /// budget of its own, Convex's per-request limit where the run is held to one, so an import
+    /// costs the same whichever run first reaches it and however much that run has spent. The
+    /// run's kind stays, which decides what the top level may do as Convex's environment of that
+    /// kind decides it.
+    pub(crate) fn import(&mut self, ctx: *mut JSContext) -> Caller {
+        let (now, seed) = self.import;
+        // SAFETY: the context is live.
+        let start = unsafe { sys::JS_GetInterruptCounter(ctx) };
+        let segment = Segment {
+            run: self.segment.run,
+            kind: self.segment.kind,
+            base: 0,
+            budget: self.segment.budget.map(|_| budget::CALLS),
+            calls: 0,
+            start,
+            exceeded: false,
+            failed: None,
+            importing: true,
+        };
+        let unseen = self.segment.unseen(ctx);
+        Caller {
+            segment: std::mem::replace(&mut self.segment, segment),
+            now: std::mem::replace(&mut self.now, now),
+            random: std::mem::replace(&mut self.random, Random::seeded(seed)),
+            unseen,
+        }
+    }
+
+    /// Restores the run [`State::import`] stood aside, its clock, draws and spent work as they
+    /// were, and answers how the import ended.
+    pub(crate) fn resume(&mut self, ctx: *mut JSContext, mut caller: Caller) -> Imported {
+        // SAFETY: the context is live.
+        let counter = unsafe { sys::JS_GetInterruptCounter(ctx) };
+        caller.segment.start =
+            counter.saturating_add(c_int::try_from(caller.unseen).unwrap_or(c_int::MAX));
+        let import = std::mem::replace(&mut self.segment, caller.segment);
+        self.now = caller.now;
+        self.random = caller.random;
+        let mut rejected = None;
+        for Unhandled {
+            promise, reason, ..
+        } in self.rejected.extract_if(.., |held| held.importing)
+        {
+            // SAFETY: both are references the tracker took; the first reason is handed on.
+            unsafe {
+                sys::JS_FreeValue(ctx, promise);
+                if rejected.is_none() {
+                    rejected = Some(reason);
+                } else {
+                    sys::JS_FreeValue(ctx, reason);
+                }
+            }
+        }
+        Imported {
+            exceeded: import.exceeded,
+            failed: import.failed,
+            rejected,
         }
     }
 
@@ -268,6 +369,8 @@ impl Engine {
             now,
             import: (now, seed),
             read: FxHashMap::default(),
+            failed: FxHashMap::default(),
+            unlinked: None,
             origin: now.wall_ms,
             segment: Segment {
                 run: RunId(0),
@@ -278,6 +381,7 @@ impl Engine {
                 start: 0,
                 exceeded: false,
                 failed: None,
+                importing: false,
             },
             builder: Builder::default(),
             encoder: Encoder::default(),
@@ -486,6 +590,7 @@ impl Engine {
             start,
             exceeded: false,
             failed: None,
+            importing: false,
         };
     }
 
@@ -626,24 +731,8 @@ impl Engine {
         // SAFETY: `describe` is the pack's live `__script.describe`, which takes no argument.
         let answer = unsafe { sys::JS_Call(ctx, describe, JSValue::UNDEFINED, 0, ptr::null()) };
         if answer.is_exception() {
-            return Err(ScriptError::engine(&self.exception()));
+            return Err(ScriptError::load(self.exception()));
         }
-        self.drain()?;
-        // SAFETY: `answer` is owned here; a promise's result replaces it, freed once.
-        let answer = unsafe {
-            if sys::JS_IsPromise(answer) {
-                let fulfilled = sys::JS_PromiseState(ctx, answer) == sys::JS_PROMISE_FULFILLED;
-                let result = sys::JS_PromiseResult(ctx, answer);
-                self.handled(answer);
-                sys::JS_FreeValue(ctx, answer);
-                if !fulfilled {
-                    return Err(ScriptError::load(self.describe(result)));
-                }
-                result
-            } else {
-                answer
-            }
-        };
         let (encoder, written) = encode(ctx, answer);
         // SAFETY: `answer` is owned here.
         unsafe { sys::JS_FreeValue(ctx, answer) };
@@ -1150,6 +1239,11 @@ impl Drop for Engine {
                 sys::JS_FreeValue(ctx, held.promise);
                 sys::JS_FreeValue(ctx, held.reason);
             }
+            for (_, failed) in state.failed.drain() {
+                if let Failed::Rejected(reason) = failed {
+                    sys::JS_FreeValue(ctx, reason);
+                }
+            }
             state.natives.shim.close(ctx);
             sys::JS_FreeContext(ctx);
             sys::JS_FreeRuntime(self.rt());
@@ -1403,6 +1497,7 @@ unsafe extern "C" fn track(
     unsafe {
         rejected.push(Unhandled {
             run: state.segment.run,
+            importing: state.segment.importing,
             promise: sys::JS_DupValue(ctx, promise),
             reason: sys::JS_DupValue(ctx, reason),
         });
