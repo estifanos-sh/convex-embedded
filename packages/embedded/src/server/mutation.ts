@@ -93,9 +93,9 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
         ...authored
       }: Record<string, unknown> & { [Transport.FIELD]: MutationTransport },
     ): Promise<RecordAnswer | Joined> => {
-      const guarded = Meter.guard(ctx);
+      const guarded = Transport.ctx(Meter.guard(ctx), replayable ? "public" : "internal");
       if ("join" in transport) return await run.joined(guarded, authored, transport.join);
-      const name = Transport.target((await ctx.meta.getFunctionMetadata()).name);
+      const { name } = await guarded.meta.getFunctionMetadata();
       // A device calls only public functions, so its record names no internal one.
       if (!replayable)
         throw hostedError(

@@ -1,4 +1,9 @@
-import { makeFunctionReference, type FunctionReference } from "convex/server";
+import {
+  makeFunctionReference,
+  type FunctionMetadata,
+  type FunctionReference,
+  type FunctionVisibility,
+} from "convex/server";
 
 import { EmbeddedDefinitionError } from "../lib/error";
 
@@ -34,6 +39,24 @@ export class Transport {
   /** The replicated function the transport named `name` (its function metadata's) runs. */
   static target(this: void, name: string): string {
     return name.slice(Transport.MODULE.length + 1);
+  }
+
+  /**
+   * `ctx` as the replicated function its transport runs sees it: its `ctx.meta` answers that
+   * function's name and visibility, as Convex answers them for the function an application or a
+   * device calls, never the internal transport's.
+   */
+  static ctx<Ctx extends { meta: { getFunctionMetadata(): Promise<FunctionMetadata> } }>(
+    this: void,
+    ctx: Ctx,
+    visibility: FunctionVisibility,
+  ): Ctx {
+    const { meta } = ctx;
+    const getFunctionMetadata = async (): Promise<FunctionMetadata> => {
+      const transport = await meta.getFunctionMetadata();
+      return { ...transport, name: Transport.target(transport.name), visibility };
+    };
+    return { ...ctx, meta: { ...meta, getFunctionMetadata } };
   }
 
   /**

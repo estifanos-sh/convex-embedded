@@ -38,7 +38,8 @@ admitted record runs its replicated mutation once, through the mutation's transp
 the call has left less what settling a refusal spends (`Meter.SETTLE`). A mutation's transport is an internal mutation
 the bundler generates for each replicated mutation (`embeddedTransport/<module>`, beside its
 queries' transports, `pages.md`), which takes the mutation's own arguments and the reserved
-`embeddedTransport` (a record's replay, or a nested call's join) and runs the same handler: so the
+`embeddedTransport` (a record's replay, or a nested call's join) and runs the same handler, whose
+`ctx.meta.getFunctionMetadata()` answers the mutation's own name and visibility: so the
 mutation's own function registers exactly the arguments and return value its definition declares,
 and a call of it from a client or a function no replicated mutation runs is a hosted run. A record
 naming an internal mutation is refused `EMBEDDED_UNSUPPORTED`, as a device calls only public

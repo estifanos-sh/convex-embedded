@@ -221,6 +221,8 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
       return ran.value;
     },
   });
+  const visibility =
+    "isPublic" in registered && registered.isPublic === true ? "public" : "internal";
   const transport = internalQueryGeneric({
     args: args.extend({ [Transport.FIELD]: transportValidator }),
     returns: transportResultValidator,
@@ -231,8 +233,8 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         ...authored
       }: Record<string, unknown> & { [Transport.FIELD]: QueryTransport },
     ): Promise<QueryTransportResult> => {
-      const ctx = Meter.guard(called);
-      const name = Transport.target((await ctx.meta.getFunctionMetadata()).name);
+      const ctx = Transport.ctx(Meter.guard(called), visibility);
+      const { name } = await ctx.meta.getFunctionMetadata();
       if (transport.stack.includes(name)) return ineligible("cycle");
       if (componentIdentity(installation.component) !== transport.installation)
         return ineligible("foreign");

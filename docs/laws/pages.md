@@ -48,7 +48,9 @@ exporting each under its name, beside the application's `embedded.generated.ts`)
 query's own arguments and the reserved `embeddedTransport` (its installation, the stack of queries
 the run is nested in, and the page's boundary, measure, built fields and watch), runs the same
 handler, and answers its result with the rows and reads the run captured, or the run's refusal
-(`server/transport.ts`, `server/query.ts`). A replicated query a page's run calls is run through
+(`server/transport.ts`, `server/query.ts`). The handler's `ctx.meta.getFunctionMetadata()` answers
+the query's own name and visibility, never the transport's (`Transport.ctx`), as Convex answers
+them for the function a client calls. A replicated query a page's run calls is run through
 its own transport, which joins its rows and reads to the caller's; one already on the stack is
 refused `EMBEDDED_DEFINITION`. So the query's own function registers exactly the arguments and
 return value its definition declares, its static type under Convex's code generator is the
