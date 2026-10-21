@@ -30,7 +30,7 @@ export interface RunMutationOptions extends RunOptions {
   receipt?: string;
   /** The client span this mutation runs under, when one is open. */
   parent?: string;
-  pushCall?: { fn: string; rngSeed: string };
+  pushCall?: { fn: string };
   /** The scheduled job this run is: its commit completes the job, so it runs at most once. */
   job?: string;
 }

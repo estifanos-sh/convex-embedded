@@ -16,23 +16,21 @@ pub(crate) enum OriginKind {
     /// with its head: the documents hold the write, so only this record holds what a refusal
     /// restores. A row no pending write stands on has none.
     RemoteProjection = 14,
-    /// A row's queued base: its image in the first push the store held for it, which every image
-    /// a held push names the row with is kept against. A row no held push names has none.
+    /// A row's queued base: its image in the first push the store held for it since the queue was
+    /// last empty, which every image a held push names the row with is kept against. A partition
+    /// holding no push has none.
     QueuedBase = 15,
-    /// How many images the pushes the store holds keep against a row's queued base.
-    QueuedBaseUses = 16,
-    /// The runtimes the pushes a partition holds ran under, each held once, with how many pushes
-    /// name it; a partition holding no push has none.
+    /// The runtimes the pushes a partition holds ran under, each held once; a partition holding
+    /// no push has none.
     QueuedRuntimes = 17,
 }
 
 impl OriginKind {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 5] = [
         Self::PushEnvelope,
         Self::CandidatePolicy,
         Self::RemoteProjection,
         Self::QueuedBase,
-        Self::QueuedBaseUses,
         Self::QueuedRuntimes,
     ];
 
@@ -42,7 +40,6 @@ impl OriginKind {
             13 => Ok(Self::CandidatePolicy),
             14 => Ok(Self::RemoteProjection),
             15 => Ok(Self::QueuedBase),
-            16 => Ok(Self::QueuedBaseUses),
             17 => Ok(Self::QueuedRuntimes),
             _ => Err(StorageError::IncompatibleStore(format!(
                 "unknown originated record kind {value}"
@@ -234,7 +231,6 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
         OriginKind::CandidatePolicy => "candidate-policy-record",
         OriginKind::RemoteProjection => "remote-projection-record",
         OriginKind::QueuedBase => "queued-base-record",
-        OriginKind::QueuedBaseUses => "queued-base-uses-record",
         OriginKind::QueuedRuntimes => "queued-runtimes-record",
     }
 }

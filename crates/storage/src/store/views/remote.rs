@@ -14,13 +14,12 @@ fn missing_envelope() -> StorageError {
     StorageError::IncompatibleStore("a queued push names no envelope".to_owned())
 }
 
-scoped! { Remote, Session, Subscription, Envelope, Replay, Pending, Settlement, RemoteDoc, RemotePage, PageAttempt, HeldPage, Retired, Settled }
+scoped! { Remote, Session, Subscription, Envelope, Pending, Settlement, RemoteDoc, RemotePage, PageAttempt, HeldPage, Retired, Settled }
 
 subviews!(Remote {
     session: Session,
     subscription: Subscription,
     envelope: Envelope,
-    replay: Replay,
     pending: Pending,
     settlement: Settlement,
     doc: RemoteDoc,
@@ -266,64 +265,6 @@ impl Txn<'_> {
             .map(|push| crate::types::QueuedPush { push })
             .ok_or_else(missing_envelope)
             .map(Some)
-    }
-}
-
-impl Replay<'_> {
-    pub fn write(
-        &self,
-        mutation_id: &str,
-        expected_commit_seq: i64,
-        expected_replay_id: &str,
-        replay_id: &str,
-        now_ms: i64,
-    ) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-        if replay_id.is_empty() || replay_id == expected_replay_id {
-            return Err(StorageError::Unsatisfiable(
-                "remote replay id rotation requires a distinct non-empty id".to_owned(),
-            ));
-        }
-        let watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}");
-        let stored = txn.watermark_read(&watermark)?;
-        let commit_seq = stored
-            .as_ref()
-            .map(|row| row.commit_seq)
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable(format!(
-                    "push envelope {mutation_id} must exist before replay rotation"
-                ))
-            })?;
-        if commit_seq != expected_commit_seq {
-            return Err(StorageError::Unsatisfiable(format!(
-                "push replay commit sequence {expected_commit_seq} does not match queued sequence {commit_seq}"
-            )));
-        }
-        let mut push = txn.queued_push_held(mutation_id)?.ok_or_else(|| {
-            StorageError::Unsatisfiable(format!(
-                "push envelope {mutation_id} has no replay payload"
-            ))
-        })?;
-        if push.mutation_id != mutation_id {
-            return Err(StorageError::Unsatisfiable(
-                "rotated replay does not match its logical mutation id".to_owned(),
-            ));
-        }
-        if push.replay_id != expected_replay_id {
-            return Err(StorageError::Unsatisfiable(format!(
-                "push replay id changed from expected {expected_replay_id}"
-            )));
-        }
-        replay_id.clone_into(&mut push.replay_id);
-        let encoded = super::super::push_encode(&push);
-        txn.atomic(|| {
-            txn.watermark_write(&watermark, commit_seq, now_ms)?;
-            txn.origin_record_put(
-                mutation_id.as_bytes(),
-                &crate::types::Origin::PushEnvelope(encoded),
-            )
-        })
-        })
     }
 }
 

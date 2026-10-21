@@ -140,7 +140,8 @@ queued again in written order, through this version, as a push of no device run.
 and images are read through every rename; each row its call inserted gets an id this partition
 mints, which a rename records and every later call reads, and each hosted row an image names is
 named by the id this store gives it (the one a page that discloses it binds); its id paths come
-from the function's current validator (none when the function is gone); its seed is fresh; its
+from the function's current validator (none when the function is gone); its seed is its id, as
+every push's is; its
 after-images are its images, of the tables this version still replicates, which write no row and
 which only a refusal reads. The deployment's run decides what it writes, as for a record of no
 field (Head, "Fields"). A refusal settles it `rejected` with its typed code like any push, and

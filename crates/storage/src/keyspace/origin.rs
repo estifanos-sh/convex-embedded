@@ -110,6 +110,20 @@ impl Keys<'_> {
         Ok(())
     }
 
+    /// Deletes every record of `kind` `identity` holds in `generation`.
+    pub(crate) fn origin_clear(
+        &mut self,
+        generation: i64,
+        identity: &str,
+        kind: i64,
+    ) -> Result<(), StorageError> {
+        let prefix = self
+            .origin_identity(generation, identity)?
+            .ordinal(kind.cast_unsigned());
+        self.clear(&prefix);
+        Ok(())
+    }
+
     pub(crate) fn origin_read(
         &mut self,
         generation: i64,

@@ -230,7 +230,7 @@ enum class CallKind(val text: String) {
 
 data class Replay(val mutationId: String, val owner: String)
 
-data class PushCall(val mutationId: String, val function: String, val seed: String)
+data class PushCall(val mutationId: String, val function: String)
 
 data class CallRequest(val kind: dev.convex.embedded.wire.CallKind, val name: String, val args: ByteArray, val stand: dev.convex.embedded.wire.Stand, val internal: Boolean = false, val replay: dev.convex.embedded.wire.Replay? = null, val push: dev.convex.embedded.wire.PushCall? = null, val job: String? = null)
 
@@ -1409,14 +1409,12 @@ internal fun readReplay(input: Reader): Replay {
 internal fun writePushCall(out: Writer, value: PushCall) {
   out.str(value.mutationId)
   out.str(value.function)
-  out.str(value.seed)
 }
 
 internal fun readPushCall(input: Reader): PushCall {
   val f_mutationId = input.str()
   val f_function = input.str()
-  val f_seed = input.str()
-  return PushCall(mutationId = f_mutationId, function = f_function, seed = f_seed)
+  return PushCall(mutationId = f_mutationId, function = f_function)
 }
 
 internal fun writeCallRequest(out: Writer, value: CallRequest) {

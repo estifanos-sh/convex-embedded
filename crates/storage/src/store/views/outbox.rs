@@ -24,7 +24,6 @@ pub struct Replayed {
     pub inserts: Vec<String>,
     pub schema_hash: String,
     pub module_graph_hash: String,
-    pub seed: String,
 }
 
 impl Outbox<'_> {
@@ -122,7 +121,6 @@ impl Outbox<'_> {
                 };
                 let record = crate::push::Push {
                     mutation_id: replayed.id.clone(),
-                    replay_id: String::new(),
                     logical_fingerprint: String::new(),
                     commit_seq: 0,
                     runtime: crate::push::Runtime {
@@ -135,7 +133,6 @@ impl Outbox<'_> {
                     args: call.args,
                     id_paths: replayed.id_paths,
                     mutation_time: crate::clock::float(now_ms),
-                    random_seed: replayed.seed,
                     local_schedules: Vec::new(),
                     inserts: inserts
                         .iter()

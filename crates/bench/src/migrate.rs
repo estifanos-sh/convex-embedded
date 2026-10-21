@@ -160,7 +160,6 @@ fn push(
         push: (!device).then(|| RunPush {
             mutation_id: format!("m{at:08}"),
             function: "items:add".to_owned(),
-            seed: format!("s{at}"),
             id_paths: Vec::new(),
             schema_hash: "a".repeat(64),
             module_graph_hash: "0".repeat(64),

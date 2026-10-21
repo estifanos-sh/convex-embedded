@@ -661,7 +661,6 @@ fn mutate(
         push: Some(RunPush {
             mutation_id: mutation.to_owned(),
             function: "notes:put".to_owned(),
-            seed: "0".to_owned(),
             id_paths: Vec::new(),
             schema_hash: "0".repeat(64),
             module_graph_hash: "0".repeat(64),
@@ -773,7 +772,6 @@ fn typed_into(
         push: Some(RunPush {
             mutation_id: mutation.to_owned(),
             function: "notes:type".to_owned(),
-            seed: "0".to_owned(),
             id_paths: Vec::new(),
             schema_hash: "0".repeat(64),
             module_graph_hash: "0".repeat(64),
@@ -863,7 +861,6 @@ fn pushed(device: &Device, n: usize) -> Result<Vec<(String, i64)>, StorageError>
                 push: Some(RunPush {
                     mutation_id: mutation.clone(),
                     function: "notes:put".to_owned(),
-                    seed: "0".to_owned(),
                     id_paths: Vec::new(),
                     schema_hash: "0".repeat(64),
                     module_graph_hash: "0".repeat(64),

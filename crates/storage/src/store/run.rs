@@ -519,7 +519,6 @@ impl Run {
             mutation_id: push.mutation_id.clone(),
             record: crate::push::Push {
                 mutation_id: push.mutation_id.clone(),
-                replay_id: String::new(),
                 logical_fingerprint: String::new(),
                 commit_seq: 0,
                 runtime: crate::push::Runtime {
@@ -532,7 +531,6 @@ impl Run {
                 args: args.clone(),
                 id_paths: push.id_paths.clone(),
                 mutation_time: crate::clock::float(now_ms),
-                random_seed: push.seed.clone(),
                 local_schedules,
                 inserts,
                 reads: self

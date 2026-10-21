@@ -312,7 +312,6 @@ export interface Replay {
 export interface PushCall {
   mutationId: string;
   function: string;
-  seed: string;
 }
 export interface CallRequest {
   kind: CallKind;
@@ -1325,7 +1324,6 @@ function writeReplay(out: Writer, value: Replay): void {
 function writePushCall(out: Writer, value: PushCall): void {
   out.str(value.mutationId);
   out.str(value.function);
-  out.str(value.seed);
 }
 function writeCallRequest(out: Writer, value: CallRequest): void {
   writeCallKind(out, value.kind);

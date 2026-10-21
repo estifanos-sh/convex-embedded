@@ -3,6 +3,7 @@ use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use super::kinds::Kinds;
 use super::records::Tally;
+use crate::keyspace::key::{Fields, Key};
 use crate::types::push::Image;
 
 /// One of this replica's records as one field it writes keeps it, under its own key: the seq it
@@ -320,7 +321,7 @@ impl Unsent {
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = Bytes::new();
         out.bytes(&self.record.encode());
-        out.str(&self.mutation);
+        out.bytes(Key::default().packed(&self.mutation).as_bytes());
         out.byte(match self.status {
             Status::Held => 0,
             Status::Sent => 1,
@@ -351,7 +352,9 @@ impl Unsent {
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
         let record = Record::decode(reader.slice()?)?;
-        let mutation = reader.str()?;
+        let mutation = Fields::new(reader.slice()?, 0)
+            .packed()
+            .map_err(|_| unpacked())?;
         let status = match reader.tag(3)? {
             0 => Status::Held,
             1 => Status::Sent,
@@ -473,5 +476,15 @@ impl From<Replica> for super::Replica {
             base: stored.base,
             reclaimed: stored.reclaimed,
         }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn unpacked() -> Refusal {
+    Refusal {
+        at: 0,
+        expected: "a packed mutation id",
+        fault: value::Fault::Malformed,
     }
 }

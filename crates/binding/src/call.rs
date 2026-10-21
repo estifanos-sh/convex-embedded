@@ -1878,21 +1878,18 @@ impl Replay {
 pub struct PushCall {
     pub mutation_id: String,
     pub function: String,
-    pub seed: String,
 }
 
 impl PushCall {
     pub fn encode(&self, out: &mut Writer) {
         out.str(&self.mutation_id);
         out.str(&self.function);
-        out.str(&self.seed);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             mutation_id: input.str()?,
             function: input.str()?,
-            seed: input.str()?,
         })
     }
 }

@@ -218,7 +218,7 @@ final class Device: CorePerformer, @unchecked Sendable {
   ) -> Wire.CallRequest {
     Wire.CallRequest(
       kind: kind, name: name, args: args, stand: stand,
-      push: mutation.map { Wire.PushCall(mutationId: $0, function: name, seed: "rng:\(UUID().uuidString)") })
+      push: mutation.map { Wire.PushCall(mutationId: $0, function: name) })
   }
 
   /// What the core describes of a function: absent for one the pack does not register.

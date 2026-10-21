@@ -156,10 +156,26 @@ pub(super) fn push_encode(push: &crate::push::Push) -> Vec<u8> {
     out.finish()
 }
 
-/// The queued push record `bytes` hold.
-pub(super) fn push_decode(bytes: &[u8]) -> Result<crate::push::Push, StorageError> {
+/// The queued push record `bytes` hold under `mutation_id`, which the record leaves unnamed.
+pub(super) fn push_decode(
+    mutation_id: &str,
+    bytes: &[u8],
+) -> Result<crate::push::Push, StorageError> {
     let mut input = value::Reader::new(bytes);
-    crate::push::Push::decode(&mut input)
+    let mut push = crate::push::Push::decode(&mut input)
         .and_then(|push| input.finish().map(|()| push))
-        .map_err(|refusal| StorageError::IncompatibleStore(format!("queued push: {refusal}")))
+        .map_err(|refusal| StorageError::IncompatibleStore(format!("queued push: {refusal}")))?;
+    mutation_id.clone_into(&mut push.mutation_id);
+    Ok(push)
+}
+
+/// The mutation id a queued push's origin record is keyed by.
+pub(super) fn record_mutation(record: &OriginRecord) -> Result<&str, StorageError> {
+    std::str::from_utf8(&record.record_key).map_err(|_| unnamed_push())
+}
+
+#[cold]
+#[inline(never)]
+fn unnamed_push() -> StorageError {
+    StorageError::IncompatibleStore("a queued push's record names no mutation id".to_owned())
 }

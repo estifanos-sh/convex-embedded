@@ -2,7 +2,6 @@
 //! it, queued again under this version (docs/laws/contracts.md, "The outbox").
 
 use storage::{EmbeddedStore, Replayed, StorageError};
-use value::Hex;
 
 use super::registry::canonical;
 use super::Handlers;
@@ -36,7 +35,6 @@ impl Handlers {
                 inserts,
                 schema_hash: self.schema_hash.clone(),
                 module_graph_hash: self.module_graph_hash.clone(),
-                seed: format!("rng_{}", Hex::encode(&self.entropy.read()[..12])),
             })?;
         }
         Ok(queued)

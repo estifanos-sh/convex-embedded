@@ -510,7 +510,7 @@ export class EmbeddedClient implements QuerySource {
       const options: RunMutationOptions = { ...this.madeAs, parent: live.id };
       if (route.placement === "replicated") {
         options.mutationId = `${this.runnerId}:${this.nextMutationId++}`;
-        options.pushCall = { fn: name, rngSeed: randomId("rng") };
+        options.pushCall = { fn: name };
       }
       return runner.mutation(target, checked, options);
     });

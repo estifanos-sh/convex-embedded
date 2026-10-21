@@ -646,12 +646,10 @@ extension Wire {
   struct PushCall {
     var mutationId: String
     var function: String
-    var seed: String
 
-    init(mutationId: String, function: String, seed: String) {
+    init(mutationId: String, function: String) {
       self.mutationId = mutationId
       self.function = function
-      self.seed = seed
     }
   }
 
@@ -1842,14 +1840,12 @@ extension Wire {
   static func writePushCall(_ out: Writer, _ value: PushCall) throws {
     out.str(value.mutationId)
     out.str(value.function)
-    out.str(value.seed)
   }
 
   static func readPushCall(_ input: Reader) throws -> PushCall {
     let f_mutationId = try input.str()
     let f_function = try input.str()
-    let f_seed = try input.str()
-    return PushCall(mutationId: f_mutationId, function: f_function, seed: f_seed)
+    return PushCall(mutationId: f_mutationId, function: f_function)
   }
 
   static func writeCallRequest(_ out: Writer, _ value: CallRequest) throws {

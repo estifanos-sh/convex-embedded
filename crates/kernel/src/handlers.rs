@@ -45,10 +45,10 @@ pub(crate) use self::tracker::{Paged, ReadSet};
 
 pub(crate) use self::state::Pins;
 
-/// A replicated mutation's push: the function it names and what its replay draws from.
+/// A replicated mutation's push: the function it names and the runtime it runs under. Its
+/// mutation id is the seed its runs draw from.
 pub(crate) struct Push {
     pub(crate) function: String,
-    pub(crate) seed: String,
     pub(crate) schema_hash: String,
     pub(crate) module_graph_hash: String,
 }
@@ -633,9 +633,9 @@ impl Handlers {
             }
         }
         let seed = match (&call.options.push, call.kind) {
-            (Some((_, push)), Kind::Mutation) if placement != Placement::Local => {
+            (Some((mutation_id, _)), Kind::Mutation) if placement != Placement::Local => {
                 time = time.trunc();
-                seed_of(&push.seed)
+                seed_of(mutation_id)
             }
             _ => {
                 let mut seed = [0u8; 16];
@@ -693,7 +693,6 @@ impl Handlers {
                     push: push.map(|(mutation_id, push)| RunPush {
                         mutation_id: mutation_id.clone(),
                         function: push.function.clone(),
-                        seed: push.seed.clone(),
                         id_paths: paths.to_vec(),
                         schema_hash: push.schema_hash.clone(),
                         module_graph_hash: push.module_graph_hash.clone(),
@@ -1353,12 +1352,10 @@ impl Handlers {
         };
         if kind == Kind::Mutation && placement == Some(Placement::Replicated) {
             let id = format!("action_{}", Hex::encode(&self.entropy.read()[..12]));
-            let seed = format!("rng_{}", Hex::encode(&self.entropy.read()[..12]));
             options.push = Some((
                 id,
                 Push {
                     function: name.clone(),
-                    seed,
                     schema_hash: self.schema_hash.clone(),
                     module_graph_hash: self.module_graph_hash.clone(),
                 },

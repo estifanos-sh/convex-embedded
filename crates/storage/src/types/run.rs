@@ -26,7 +26,6 @@ pub struct RunCall {
 pub struct RunPush {
     pub mutation_id: String,
     pub function: String,
-    pub seed: String,
     pub id_paths: Vec<String>,
     pub schema_hash: String,
     pub module_graph_hash: String,

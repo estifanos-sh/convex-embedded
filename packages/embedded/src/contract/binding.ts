@@ -373,9 +373,9 @@ export const BINDING_DECLARATION = {
     CallKind: { values: ["query", "mutation", "action"] },
     // A mutation the application may replay under its id, and the worker whose receipt answers it.
     Replay: { fields: { mutationId: "str", owner: "str" } },
-    // A replicated mutation's push: its id, the function it names, and the seed the deployment's
-    // replay draws from.
-    PushCall: { fields: { mutationId: "str", function: "str", seed: "str" } },
+    // A replicated mutation's push: its id, which is also the seed its runs draw from, and the
+    // function it names.
+    PushCall: { fields: { mutationId: "str", function: "str" } },
     // A call of a function of the application's pack: the arguments' value encoding, what the
     // store must stand as, and what the call is beside that (a replay, a push, a job).
     // \`internal\` names the runtime's own calls, which may name an internal function.

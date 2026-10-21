@@ -201,7 +201,6 @@ fn request(kind: CallKind, name: &str, args: &Value, call: u32) -> CallRequest {
         push: (kind == CallKind::Mutation && !name.starts_with("local/")).then(|| PushCall {
             mutation_id: format!("bench:{call}"),
             function: name.to_owned(),
-            seed: format!("rng{call}"),
         }),
         job: None,
     }

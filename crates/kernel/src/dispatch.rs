@@ -49,7 +49,6 @@ fn options_of(
                 push.mutation_id.clone(),
                 Push {
                     function: push.function.clone(),
-                    seed: push.seed.clone(),
                     schema_hash: hashes.0.to_owned(),
                     module_graph_hash: hashes.1.to_owned(),
                 },

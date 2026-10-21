@@ -222,7 +222,6 @@ export class CoreRunner implements Runner {
         request.push = {
           mutationId: options.mutationId,
           function: options.pushCall.fn,
-          seed: options.pushCall.rngSeed,
         };
     }
     if (options.job !== undefined) request.job = options.job;

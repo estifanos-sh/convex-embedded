@@ -207,7 +207,6 @@ fn queue(
         push: Some(RunPush {
             mutation_id: mutation_id.to_owned(),
             function: "notes:add".to_owned(),
-            seed: "seed".to_owned(),
             id_paths: unresolved.map(|_| "/id".to_owned()).into_iter().collect(),
             schema_hash: "0".repeat(64),
             module_graph_hash: "0".repeat(64),

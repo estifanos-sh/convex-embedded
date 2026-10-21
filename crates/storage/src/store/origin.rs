@@ -1,4 +1,6 @@
-use super::{origin_hash, origin_key, OriginKind, RowHead, StorageError, Txn, ORIGIN_FLAGS_NONE};
+use super::{
+    origin_hash, origin_key, push_encode, OriginKind, RowHead, StorageError, Txn, ORIGIN_FLAGS_NONE,
+};
 use crate::push::{Image, Push, Runtime, Unset};
 use crate::types::{Origin, OriginRecord};
 use value::{Object, Value};
@@ -204,16 +206,12 @@ impl Txn<'_> {
 
     /// Holds `push` as the store keeps it: its runtime once among the partition's queued runtimes,
     /// and each image as what its write changed against its row's queued base, the row's image in
-    /// the first push the store held for it, which a row no held push names takes from this one.
-    /// Each push counts once on its runtime and each image once on its base.
+    /// the first push the queue held for it since it was last empty, which a row the queue holds
+    /// no base for takes from this one. Both stay until the queue empties ([`Self::queued_drain`]),
+    /// so a push writes neither unless it brings a runtime or a row the queue has not held.
     pub(super) fn queued_hold(&self, push: &mut Push) -> Result<(), StorageError> {
         let mut runtimes =
             self.queued_runtimes(self.driver.generation(), &self.identity_key.read())?;
-        let at = runtimes
-            .iter()
-            .position(|(runtime, uses)| *uses > 0 && *runtime == push.runtime)
-            .or_else(|| runtimes.iter().position(|(_, uses)| *uses == 0))
-            .unwrap_or(runtimes.len());
         let runtime = std::mem::replace(
             &mut push.runtime,
             Runtime {
@@ -222,15 +220,15 @@ impl Txn<'_> {
                 contract_id: String::new(),
             },
         );
-        match runtimes.get_mut(at) {
-            Some((held, uses)) => {
-                *held = runtime;
-                *uses = uses.saturating_add(1);
-            }
-            None => runtimes.push((runtime, 1)),
-        }
+        let at = if let Some(at) = runtimes.iter().position(|held| *held == runtime) {
+            at
+        } else {
+            let at = runtimes.len();
+            runtimes.push(runtime);
+            self.origin_record_put(&[], &Origin::QueuedRuntimes(runtimes))?;
+            at
+        };
         push.runtime_at = u32::try_from(at).map_err(|_| unheld())?;
-        self.origin_record_put(&[], &Origin::QueuedRuntimes(runtimes))?;
         let mut unset = Vec::new();
         for (at, image) in push.after_images.iter_mut().enumerate() {
             let Image::Value {
@@ -244,13 +242,12 @@ impl Txn<'_> {
             };
             let key = origin_key(&[table.as_bytes(), row_id.as_bytes()]);
             let whole = std::mem::replace(value, Value::Object(Object::new()));
-            let uses = match self.queued_base_read(&key)? {
+            match self.queued_base_read(&key)? {
                 None if matches!(whole, Value::Object(_)) => {
                     self.origin_record_put(&key, &Origin::QueuedBase(whole))?;
-                    0
                 }
                 None => return Err(unheld()),
-                Some((base, uses)) => {
+                Some(base) => {
                     let (changed, absent) = changed(&base, whole)?;
                     *value = Value::Object(changed);
                     if !absent.is_empty() {
@@ -259,66 +256,55 @@ impl Txn<'_> {
                             fields: absent,
                         });
                     }
-                    uses
                 }
-            };
-            self.origin_record_put(&key, &Origin::QueuedBaseUses(uses.saturating_add(1)))?;
+            }
         }
         push.unset = unset;
         Ok(())
     }
 
-    /// Lets `push` go from its runtime and each of its images from its row's queued base, and each
-    /// with its last.
-    pub(super) fn queued_release(&self, push: &Push) -> Result<(), StorageError> {
-        let mut runtimes =
-            self.queued_runtimes(self.driver.generation(), &self.identity_key.read())?;
-        if let Some((_, uses)) = usize::try_from(push.runtime_at)
-            .ok()
-            .and_then(|at| runtimes.get_mut(at))
-        {
-            *uses = uses.saturating_sub(1);
-        }
-        if runtimes.iter().all(|(_, uses)| *uses == 0) {
-            self.origin_delete(OriginKind::QueuedRuntimes, &[])?;
-        } else {
-            self.origin_record_put(&[], &Origin::QueuedRuntimes(runtimes))?;
-        }
-        for image in &push.after_images {
-            let Image::Value { table, row_id, .. } = image else {
-                continue;
-            };
-            let key = origin_key(&[table.as_bytes(), row_id.as_bytes()]);
-            let uses = self.queued_base_uses(&key)?;
-            if uses > 1 {
-                self.origin_record_put(&key, &Origin::QueuedBaseUses(uses.saturating_sub(1)))?;
-            } else {
-                self.origin_delete(OriginKind::QueuedBase, &key)?;
-                self.origin_delete(OriginKind::QueuedBaseUses, &key)?;
+    /// The queue of the active partition is empty: its runtimes and its rows' bases go with it.
+    pub(super) fn queued_drain(&self) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            if keys.remote_pending(&identity)? == 0 {
+                let generation = keys.generation;
+                keys.origin_clear(generation, &identity, OriginKind::QueuedBase as i64)?;
+                keys.origin_clear(generation, &identity, OriginKind::QueuedRuntimes as i64)?;
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Rebuilds `push`, as `identity`'s partition of `generation` holds it, whole: its runtime's
-    /// strings, and each image its row's queued base with what its write changed.
+    /// strings, its logical fingerprint, and each image its row's queued base with what its write
+    /// changed. Its mutation id is the one its decode named.
     pub(super) fn queued_read(
         &self,
         generation: i64,
         identity: &str,
         push: &mut Push,
     ) -> Result<(), StorageError> {
-        push.runtime = usize::try_from(push.runtime_at)
+        let at = push.runtime_at;
+        push.runtime = usize::try_from(at)
             .ok()
             .and_then(|at| {
                 self.queued_runtimes(generation, identity)
-                    .map(|mut runtimes| (at < runtimes.len()).then(|| runtimes.swap_remove(at).0))
+                    .map(|mut runtimes| (at < runtimes.len()).then(|| runtimes.swap_remove(at)))
                     .transpose()
             })
             .transpose()?
             .ok_or_else(unheld)?;
         let mut unset = std::mem::take(&mut push.unset).into_iter().peekable();
-        for (at, image) in push.after_images.iter_mut().enumerate() {
+        let mut images = std::mem::take(&mut push.after_images);
+        // The fingerprint costs the request, not the rows it wrote nor where the store holds its
+        // runtime, so neither the images nor `runtime_at` reach the hash.
+        push.runtime_at = 0;
+        push.logical_fingerprint.clear();
+        push.logical_fingerprint =
+            value::Hex::encode(&value::Domain::FINGERPRINT.hash(&push_encode(push)));
+        push.runtime_at = at;
+        for (at, image) in images.iter_mut().enumerate() {
             let Image::Value {
                 table,
                 row_id,
@@ -351,15 +337,16 @@ impl Txn<'_> {
             }
             *value = Value::Object(whole);
         }
+        push.after_images = images;
         Ok(())
     }
 
-    /// `identity`'s queued runtimes in `generation`, each with how many pushes name it.
+    /// `identity`'s queued runtimes in `generation`.
     fn queued_runtimes(
         &self,
         generation: i64,
         identity: &str,
-    ) -> Result<Vec<(Runtime, i64)>, StorageError> {
+    ) -> Result<Vec<Runtime>, StorageError> {
         let record = self.driver.keys(&mut |keys| {
             keys.origin_read(generation, identity, OriginKind::QueuedRuntimes as i64, &[])
         })?;
@@ -373,13 +360,8 @@ impl Txn<'_> {
         }
     }
 
-    /// The queued base of the row `key` names in the active partition, with how many images
-    /// stand on it.
-    fn queued_base_read(&self, key: &[u8]) -> Result<Option<(Object, i64)>, StorageError> {
-        let uses = self.queued_base_uses(key)?;
-        if uses == 0 {
-            return Ok(None);
-        }
+    /// The queued base of the row `key` names in the active partition.
+    fn queued_base_read(&self, key: &[u8]) -> Result<Option<Object>, StorageError> {
         let identity = self.identity_key.read();
         let record = self.driver.keys(&mut |keys| {
             keys.origin_read(
@@ -394,29 +376,8 @@ impl Txn<'_> {
             .map(|record| Origin::decode(record.kind, &record.payload))
             .transpose()?
         {
-            Some(Origin::QueuedBase(Value::Object(base))) => Ok(Some((base, uses))),
-            _ => Err(unheld()),
-        }
-    }
-
-    /// How many images stand on the queued base of the row `key` names in the active partition.
-    fn queued_base_uses(&self, key: &[u8]) -> Result<i64, StorageError> {
-        let identity = self.identity_key.read();
-        let record = self.driver.keys(&mut |keys| {
-            keys.origin_read(
-                keys.generation,
-                &identity,
-                OriginKind::QueuedBaseUses as i64,
-                key,
-            )
-        })?;
-        drop(identity);
-        match record
-            .map(|record| Origin::decode(record.kind, &record.payload))
-            .transpose()?
-        {
-            None => Ok(0),
-            Some(Origin::QueuedBaseUses(uses)) => Ok(uses),
+            None => Ok(None),
+            Some(Origin::QueuedBase(Value::Object(base))) => Ok(Some(base)),
             Some(_) => Err(unheld()),
         }
     }

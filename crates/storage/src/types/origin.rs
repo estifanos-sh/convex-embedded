@@ -50,11 +50,8 @@ pub(crate) enum Origin {
     },
     /// A row's queued base image.
     QueuedBase(value::Value),
-    /// How many queued images stand on a row's base.
-    QueuedBaseUses(i64),
-    /// A partition's queued runtimes, by the place a push names, each with how many pushes name
-    /// it: a place no push names any more is free for the next runtime.
-    QueuedRuntimes(Vec<(crate::push::Runtime, i64)>),
+    /// A partition's queued runtimes, by the place a push names.
+    QueuedRuntimes(Vec<crate::push::Runtime>),
 }
 
 impl Origin {
@@ -64,7 +61,6 @@ impl Origin {
             Self::Threshold(_) | Self::Marker => OriginKind::CandidatePolicy,
             Self::RemoteProjection { .. } => OriginKind::RemoteProjection,
             Self::QueuedBase(_) => OriginKind::QueuedBase,
-            Self::QueuedBaseUses(_) => OriginKind::QueuedBaseUses,
             Self::QueuedRuntimes(_) => OriginKind::QueuedRuntimes,
         }
     }
@@ -77,16 +73,14 @@ impl Origin {
             Self::Threshold(commit_seq) => record.flag(true).int(*commit_seq),
             Self::Marker => record.flag(false),
             Self::QueuedBase(image) => record.value(image),
-            Self::QueuedBaseUses(uses) => record.int(*uses),
             Self::QueuedRuntimes(runtimes) => {
                 runtimes
                     .iter()
-                    .fold(record.count(runtimes.len()), |record, (runtime, uses)| {
+                    .fold(record.count(runtimes.len()), |record, runtime| {
                         record
                             .text(&runtime.schema_hash)
                             .text(&runtime.module_graph_hash)
                             .text(&runtime.contract_id)
-                            .int(*uses)
                     })
             }
             Self::RemoteProjection { head, row } => {
@@ -139,19 +133,15 @@ impl Origin {
             }
             OriginKind::RemoteProjection => Self::projection(&mut values)?,
             OriginKind::QueuedBase => Self::QueuedBase(values.value()?),
-            OriginKind::QueuedBaseUses => Self::QueuedBaseUses(values.int()?),
             OriginKind::QueuedRuntimes => {
                 let count = values.count()?;
                 let mut runtimes = Vec::with_capacity(count.min(values.remaining()));
                 for _ in 0..count {
-                    runtimes.push((
-                        crate::push::Runtime {
-                            schema_hash: values.text()?,
-                            module_graph_hash: values.text()?,
-                            contract_id: values.text()?,
-                        },
-                        values.int()?,
-                    ));
+                    runtimes.push(crate::push::Runtime {
+                        schema_hash: values.text()?,
+                        module_graph_hash: values.text()?,
+                        contract_id: values.text()?,
+                    });
                 }
                 Self::QueuedRuntimes(runtimes)
             }

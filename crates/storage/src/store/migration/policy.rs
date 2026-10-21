@@ -5,9 +5,9 @@ use crate::keyspace::bootstrap::{DeleteState, PolicyState, CANDIDATE_QUEUE_POLIC
 use crate::keyspace::record::{Record, Values};
 use crate::push::{Image, Push};
 use crate::store::{
-    json_decode, origin_hash, origin_key, push_decode, MigrationStep, OriginCursor, OriginKind,
-    OriginRecord, StorageError, Txn, ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED,
-    ORIGIN_FLAG_QUARANTINED,
+    json_decode, origin_hash, origin_key, push_decode, record_mutation, MigrationStep,
+    OriginCursor, OriginKind, OriginRecord, StorageError, Txn, ORIGIN_FLAGS_NONE,
+    ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 use crate::types::{Origin, OriginDisposition};
 
@@ -448,7 +448,7 @@ impl Txn<'_> {
                 };
                 let selected = match Origin::decode(record.kind, &record.payload)? {
                     Origin::PushEnvelope(envelope) => {
-                        let push = push_decode(&envelope)?;
+                        let push = push_decode(record_mutation(record)?, &envelope)?;
                         let cut = push.commit_seq >= threshold;
                         // The cut push stays on the device as a rejected revision, so its call
                         // must not be replayed. A migration that fails leaves the push queued
@@ -560,7 +560,7 @@ fn threshold_decode(record: &OriginRecord) -> Result<i64, StorageError> {
 /// The queued push a record holds.
 fn envelope_decode(record: &OriginRecord) -> Result<Push, StorageError> {
     match Origin::decode(record.kind, &record.payload)? {
-        Origin::PushEnvelope(envelope) => push_decode(&envelope),
+        Origin::PushEnvelope(envelope) => push_decode(record_mutation(record)?, &envelope),
         _ => Err(json_decode("push envelope")),
     }
 }

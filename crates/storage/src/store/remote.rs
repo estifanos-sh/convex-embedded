@@ -288,17 +288,6 @@ impl Txn<'_> {
             ));
         }
         record.commit_seq = result.commit_seq;
-        // The first replay of a mutation is its own, and the logical fingerprint is the hash of the
-        // record as queued, before it names any replay: a later replay rotates the one and keeps
-        // the other. The after-images are what the write left, not what it asked, so the hash
-        // leaves them out and costs the request rather than the rows it wrote.
-        record.replay_id.clear();
-        record.logical_fingerprint.clear();
-        let after_images = std::mem::take(&mut record.after_images);
-        record.logical_fingerprint =
-            value::Hex::encode(&value::Domain::FINGERPRINT.hash(&push_encode(&record)));
-        record.after_images = after_images;
-        record.replay_id.clone_from(&mutation_id);
         let mutation_id = mutation_id.as_str();
         if !self
             .driver
@@ -308,6 +297,7 @@ impl Txn<'_> {
         }
         self.fields_bases_hold(mutation_id, &record.bases)?;
         self.queued_hold(&mut record)?;
+        record.mutation_id.clear();
         let encoded = push_encode(&record);
         self.watermark_write(
             &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"),
@@ -403,7 +393,7 @@ impl Txn<'_> {
                     mutation_id.as_bytes(),
                 )
             })?
-            .map(|bytes| push_decode(&bytes))
+            .map(|bytes| push_decode(mutation_id, &bytes))
             .transpose()
     }
 
@@ -739,11 +729,11 @@ impl Txn<'_> {
             .outbox_stage(crate::outbox::Frame::Settled(vec![op_id.to_owned()]))?;
         if let Some(push) = queued {
             self.fields_bases_release(op_id, &push.bases)?;
-            self.queued_release(push)?;
         }
         let push_watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}");
         self.watermark_delete(&push_watermark)?;
-        self.origin_delete(OriginKind::PushEnvelope, op_id.as_bytes())
+        self.origin_delete(OriginKind::PushEnvelope, op_id.as_bytes())?;
+        self.queued_drain()
     }
 
     pub(super) fn remote_settle_rejected_dirty(

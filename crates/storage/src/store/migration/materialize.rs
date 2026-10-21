@@ -3,10 +3,10 @@ use crate::keyspace::documents::Stored;
 use crate::keyspace::record::{Record, Values};
 use crate::push::Image;
 use crate::store::{
-    json_decode, millis, origin_disposition_decode, origin_hash, origin_key, push_decode, DocWrite,
-    FxHashSet, MigrationStep, OriginCursor, OriginKind, OriginRecord, RowChangeOp, RowHead, RowKey,
-    StorageError, TablePlacement, Txn, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
-    REMOTE_PUSH_ENVELOPE_PREFIX,
+    json_decode, millis, origin_disposition_decode, origin_hash, origin_key, push_decode,
+    record_mutation, DocWrite, FxHashSet, MigrationStep, OriginCursor, OriginKind, OriginRecord,
+    RowChangeOp, RowHead, RowKey, StorageError, TablePlacement, Txn, ORIGIN_FLAG_DISCARDED,
+    ORIGIN_FLAG_QUARANTINED, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::types::Origin;
 use value::Value;
@@ -149,7 +149,7 @@ impl Txn<'_> {
             Origin::PushEnvelope(envelope) => {
                 self.materialize_push_envelope(generation, record, &envelope)
             }
-            Origin::QueuedBase(_) | Origin::QueuedBaseUses(_) | Origin::QueuedRuntimes(_) => Ok(()),
+            Origin::QueuedBase(_) | Origin::QueuedRuntimes(_) => Ok(()),
             Origin::RemoteProjection { head, row } => {
                 self.materialize_remote_projection(&head, row)
             }
@@ -331,7 +331,7 @@ impl Txn<'_> {
         record: &OriginRecord,
         envelope: &[u8],
     ) -> Result<(), StorageError> {
-        let mut push = push_decode(envelope)?;
+        let mut push = push_decode(record_mutation(record)?, envelope)?;
         self.queued_read(generation, &record.identity_key, &mut push)?;
         let commit_seq = push.commit_seq;
         self.commit_seq_note(commit_seq);

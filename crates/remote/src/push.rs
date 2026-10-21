@@ -65,7 +65,6 @@ pub struct PushEnvelope {
     pub args: Value,
     pub id_paths: Vec<String>,
     pub mutation_time_hlc: f64,
-    pub rng_seed: String,
     /// The id the device minted for each row it inserted, by ordinal.
     pub id_allocations: Vec<String>,
     pub local_schedule_ids: Vec<String>,
@@ -141,7 +140,6 @@ impl PushEnvelope {
             args: push.args,
             id_paths: push.id_paths,
             mutation_time_hlc: push.mutation_time,
-            rng_seed: push.random_seed,
             local_schedule_ids: push.local_schedules,
             uploads,
         })
@@ -202,7 +200,7 @@ impl PushEnvelope {
                 "mutationTime",
                 Json::Owned(Value::Float64(self.mutation_time_hlc)),
             ),
-            ("randomSeed", Json::Text(&self.rng_seed)),
+            ("randomSeed", Json::Text(&self.mutation_id)),
             ("reads", rows(read)),
             ("record", Json::Owned(Value::Bytes(record.encode()))),
             (
@@ -259,7 +257,7 @@ impl PushEnvelope {
                 "mutationTime",
                 Json::Owned(Value::Float64(self.mutation_time_hlc)),
             ),
-            ("randomSeed", Json::Text(&self.rng_seed)),
+            ("randomSeed", Json::Text(&self.mutation_id)),
             ("reads", Json::List(Vec::new())),
             ("record", Json::Owned(Value::Bytes(header.encode()))),
             ("revisionCheckpoints", Json::List(Vec::new())),

@@ -264,7 +264,7 @@ impl MutationStatus {
 ///
 /// ```text
 ///   call ──accept──▶ (memory only) ──commit──▶ Queued ──apply──▶ Committed ──ack──▶ Absent
-///                         │                    │ (replayed under replay_id)
+///                         │                    │
 ///                         └──fail──▶ Failed    └──reject──▶ Rejected ──ack──▶ Absent
 ///   local-only commit, no push envelope ──────────────────────▶ Committed
 /// ```
@@ -285,8 +285,8 @@ pub enum Disposition {
     /// The handler failed locally; nothing it wrote committed.
     Failed { error: String },
     /// Committed locally with its push envelope queued. The deployment has not settled it; after
-    /// a restart the driver replays the same bytes under `replay_id`.
-    Queued { commit_seq: i64, replay_id: String },
+    /// a restart the driver sends the same bytes again.
+    Queued { commit_seq: i64 },
     /// Committed locally and no longer queued, with its receipt kept: applied by the deployment, or
     /// never replicated, as a device-placement mutation never is.
     Committed {

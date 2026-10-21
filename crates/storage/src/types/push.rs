@@ -211,7 +211,6 @@ impl Checkpoint {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Push {
     pub mutation_id: String,
-    pub replay_id: String,
     pub logical_fingerprint: String,
     pub commit_seq: i64,
     pub runtime: Runtime,
@@ -220,7 +219,6 @@ pub struct Push {
     pub args: Value,
     pub id_paths: Vec<String>,
     pub mutation_time: f64,
-    pub random_seed: String,
     pub local_schedules: Vec<String>,
     pub inserts: Vec<Insert>,
     pub reads: Vec<Read>,
@@ -234,7 +232,6 @@ pub struct Push {
 impl Push {
     pub fn encode(&self, out: &mut Writer) {
         out.str(&self.mutation_id);
-        out.str(&self.replay_id);
         out.str(&self.logical_fingerprint);
         out.i64(self.commit_seq);
         self.runtime.encode(out);
@@ -245,7 +242,6 @@ impl Push {
             out.str(v0);
         });
         out.f64(self.mutation_time);
-        out.str(&self.random_seed);
         out.list(&self.local_schedules, &mut |out, v0| {
             out.str(v0);
         });
@@ -273,7 +269,6 @@ impl Push {
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             mutation_id: input.str()?,
-            replay_id: input.str()?,
             logical_fingerprint: input.str()?,
             commit_seq: input.i64()?,
             runtime: Runtime::decode(input)?,
@@ -282,7 +277,6 @@ impl Push {
             args: Value::read(input)?,
             id_paths: input.list(&mut |input| input.str())?,
             mutation_time: input.f64()?,
-            random_seed: input.str()?,
             local_schedules: input.list(&mut |input| input.str())?,
             inserts: input.list(&mut |input| Insert::decode(input))?,
             reads: input.list(&mut |input| Read::decode(input))?,
