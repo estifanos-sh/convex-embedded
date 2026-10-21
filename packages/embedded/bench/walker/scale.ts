@@ -115,6 +115,20 @@ export class Scale {
         small: drops[0]?.[key] ?? 0,
         large: drops[1]?.[key] ?? 0,
       });
+    const drain = [await HeadCost.drain(300), await HeadCost.drain(3_000)];
+    for (const [name, unit, key] of [
+      ["drain walk", "order tests a tombstone", "tests"],
+      ["drain steps", "find steps a tombstone", "steps"],
+      ["drain reads", "documents a tombstone", "read"],
+    ] as const)
+      gates.push({
+        item: "C2",
+        name,
+        unit,
+        n: 300,
+        small: drain[0]?.[key] ?? 0,
+        large: drain[1]?.[key] ?? 0,
+      });
     gates.push({
       item: "C8",
       name: "searched render",

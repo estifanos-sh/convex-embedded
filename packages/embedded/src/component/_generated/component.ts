@@ -636,6 +636,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 _id: string;
                 count: number;
                 dropped: number;
+                droppedAt?: number;
                 field: string;
                 kind?: any;
                 last?: { seq: number; writer: string };
@@ -771,6 +772,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 _id: string;
                 count: number;
                 dropped: number;
+                droppedAt?: number;
                 field: string;
                 kind?: any;
                 last?: { seq: number; writer: string };
@@ -896,6 +898,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 _id: string;
                 count: number;
                 dropped: number;
+                droppedAt?: number;
                 field: string;
                 kind?: any;
                 last?: { seq: number; writer: string };
@@ -1057,6 +1060,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     _id: string;
                     count: number;
                     dropped: number;
+                    droppedAt?: number;
                     field: string;
                     kind?: any;
                     last?: { seq: number; writer: string };
@@ -1232,6 +1236,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 _id: string;
                 count: number;
                 dropped: number;
+                droppedAt?: number;
                 field: string;
                 kind?: any;
                 last?: { seq: number; writer: string };

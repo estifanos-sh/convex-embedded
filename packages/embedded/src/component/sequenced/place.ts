@@ -119,10 +119,14 @@ export class Place {
       rows.push(Rows.dropped(at, [new Op([], { kind: "drop", runs: dropped })]));
     }
     const purge = new Walk();
-    if (!swept)
-      whole = (await head.walk((text) => Drops.purge(text, floor, purge), meter)) && whole;
+    let outstanding = doc.droppedAt;
+    if (dropped.length > 0) outstanding = Math.min(outstanding ?? seq, seq);
+    const walks = !swept && outstanding !== undefined && outstanding <= floor;
+    const walked = walks && (await head.walk((text) => Drops.purge(text, floor, purge), meter));
+    whole = (!walks || walked) && whole;
+    let taken = walked;
     for (const [first, len] of purge.runs) {
-      const taken = await head.fit(
+      const took = await head.fit(
         (text) => {
           Collect.purge(text.order, first, len);
           return true;
@@ -130,13 +134,15 @@ export class Place {
         meter,
         Boolean,
       );
-      if (taken === undefined) {
+      if (took === undefined) {
         whole = false;
+        taken = false;
         break;
       }
     }
+    if (taken) outstanding = Number.isFinite(purge.least) ? purge.least : undefined;
     const left = dropped.length < due.runs.length || purge.stays > 0 || !whole;
-    await this.#publish(doc, head, { seq, rows }, left ? undefined : floor);
+    await this.#publish(doc, head, { seq, rows }, left ? undefined : floor, outstanding);
     if (floor > kept) {
       await Floors.move(this.ctx.db, doc.field, floor, floors);
       await Sweeps.wake(this.ctx, doc.field, floor);
@@ -263,7 +269,13 @@ export class Place {
   }
 
   /** Write the version the placements reached: its rows, its root, its log page and the head. */
-  async #publish(doc: Head, head: Descent, { seq, rows }: Placed, swept?: number): Promise<void> {
+  async #publish(
+    doc: Head,
+    head: Descent,
+    { seq, rows }: Placed,
+    swept?: number,
+    droppedAt = doc.droppedAt,
+  ): Promise<void> {
     if (rows.length === 0) return;
     const db = this.ctx.db;
     const store = head.store;
@@ -288,6 +300,7 @@ export class Place {
       roots: encoded,
       pages,
       ...(swept === undefined ? {} : { swept }),
+      droppedAt,
     });
     if (doc.search !== undefined) {
       await head.view(roots);

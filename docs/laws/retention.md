@@ -60,7 +60,13 @@ are purged once the floor has passed its drop and its `named` watermark (the new
 placement made it readable at as an origin, or as a tombstone in the gap an insertion point
 opens), and, at a text's head, once its drop stands at or below the lowest floor of the text's
 standing overrides, unless an override carries or names it: the items it parents take its place under its
-parent, and no origin naming it is rewritten. A device applies drops from its feed and purges on
+parent, and no origin naming it is rewritten. A head keeps the least seq a run of its text stands
+dropped at (`heads.droppedAt`), set by a drop and recomputed by each purge walk that finishes, and a
+batch whose floor is below it walks for no purge, so the walks over a drain of dropped runs cost
+what the runs cost, not what they cost again at each floor the drain passes through; a floor that
+moves again walks the tombstones again, which the order's summaries pass over unless they are due
+(a position cannot stand for the walk: an insert shifts it and a tombstone behind it comes due as the
+floor moves). A device applies drops from its feed and purges on
 its own events, once no pending record of its own stands below; when either side purges changes
 no result.
 

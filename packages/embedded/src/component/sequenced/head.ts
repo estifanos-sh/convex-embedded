@@ -20,6 +20,11 @@ export const headFields = {
   /** A text's floor at which its last batch left no tombstone a drop or purge may take. */
   swept: v.optional(v.number()),
   /**
+   * A text's least seq a run was dropped at that its order still holds: no purge is due while the
+   * floor is below it. Absent when it holds none.
+   */
+  droppedAt: v.optional(v.number()),
+  /**
    * The stored pages a `B` at its head reads whole: a text's view pages, any other kind's every
    * page its tops reach.
    */

@@ -634,6 +634,21 @@ export class Simulation {
     });
   }
 
+  /** Whether the floor has reached the head and its last batch left nothing a drop or purge may take. */
+  async drained(): Promise<boolean> {
+    const { result } = await this.deployment.run("drained", async (ctx: MutationCtx) => {
+      const head = await ctx.db
+        .query("heads")
+        .withIndex("by_field", (q) => q.eq("field", FIELD))
+        .unique();
+      const floor = await new Floors(ctx.db).row(FIELD);
+      return (
+        head !== null && floor !== null && head.swept === floor.floor && floor.floor >= head.seq - 1
+      );
+    });
+    return result;
+  }
+
   async drain(): Promise<void> {
     for (const [w, device] of this.devices.entries())
       if (device.inflight.length > 0) await this.sequence(w);

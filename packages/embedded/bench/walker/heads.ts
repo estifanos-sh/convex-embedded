@@ -10,18 +10,35 @@ import { Simulation } from "./component";
 
 export class HeadCost {
   static #steps = 0;
+  static #tests = 0;
 
   /** Run `work` while counting the order searches it makes. */
-  static async #counted<T>(work: () => Promise<T>): Promise<{ out: T; steps: number }> {
+  static async #counted<T>(
+    work: () => Promise<T>,
+  ): Promise<{ out: T; steps: number; tests: number }> {
     const find = Order.prototype.find;
     HeadCost.#steps = 0;
-    Order.prototype.find = function (this: Order, ...args: Parameters<Order["find"]>) {
+    HeadCost.#tests = 0;
+    Order.prototype.find = function (this: Order, from, to, test, hit, starts) {
       HeadCost.#steps += 1;
-      return find.apply(this, args);
+      return find.call(
+        this,
+        from,
+        to,
+        (summary) => {
+          HeadCost.#tests += 1;
+          return test(summary);
+        },
+        (run) => {
+          HeadCost.#tests += 1;
+          return hit(run);
+        },
+        starts,
+      );
     };
     try {
       const out = await work();
-      return { out, steps: HeadCost.#steps };
+      return { out, steps: HeadCost.#steps, tests: HeadCost.#tests };
     } finally {
       Order.prototype.find = find;
     }
@@ -34,6 +51,50 @@ export class HeadCost {
    * batch after it, which purges them, are measured per due tombstone.
    */
   static async drops(tombstones: number): Promise<{ steps: number; read: number }> {
+    const simulation = await HeadCost.#deleted(tombstones);
+    const read = simulation.batch.documentsRead;
+    const { steps } = await HeadCost.#counted(async () => {
+      for (let at = 0; at < 2; at++) {
+        await simulation.author(0, [[at, 0, "x"]]);
+        await simulation.sequence(0);
+      }
+    });
+    return {
+      steps: +(steps / tombstones).toFixed(2),
+      read: +((simulation.batch.documentsRead - read) / tombstones).toFixed(2),
+    };
+  }
+
+  /**
+   * The same text, drained whole: batch after batch, each the floor's next jump, until the head
+   * holds no tombstone and its floor stands at its seq. A jump is capped by what a batch's meter
+   * reads, a few hundred tombstones, so a drain of ten times the tombstones walks ten times, and
+   * each walk is metered per tombstone by the order's summary and run tests it makes.
+   */
+  static async drain(
+    tombstones: number,
+  ): Promise<{ steps: number; tests: number; read: number; batches: number }> {
+    const simulation = await HeadCost.#deleted(tombstones);
+    const read = simulation.batch.documentsRead;
+    let batches = 0;
+    const { steps, tests } = await HeadCost.#counted(async () => {
+      for (;;) {
+        await simulation.author(0, [[0, 0, "x"]]);
+        await simulation.sequence(0);
+        batches += 1;
+        if (await simulation.drained()) break;
+      }
+    });
+    return {
+      steps: +(steps / tombstones).toFixed(2),
+      tests: +(tests / tombstones).toFixed(2),
+      read: +((simulation.batch.documentsRead - read) / tombstones).toFixed(2),
+      batches,
+    };
+  }
+
+  /** `drops`' text, its second device away with its pin released. */
+  static async #deleted(tombstones: number): Promise<Simulation> {
     const simulation = new Simulation(2, Number.POSITIVE_INFINITY);
     await simulation.start();
     await simulation.author(0, [
@@ -49,17 +110,7 @@ export class HeadCost {
     await simulation.sequence(0);
     simulation.away.add(1);
     await simulation.pins();
-    const read = simulation.batch.documentsRead;
-    const { steps } = await HeadCost.#counted(async () => {
-      for (let at = 0; at < 2; at++) {
-        await simulation.author(0, [[at, 0, "x"]]);
-        await simulation.sequence(0);
-      }
-    });
-    return {
-      steps: +(steps / tombstones).toFixed(2),
-      read: +((simulation.batch.documentsRead - read) / tombstones).toFixed(2),
-    };
+    return simulation;
   }
 
   /**

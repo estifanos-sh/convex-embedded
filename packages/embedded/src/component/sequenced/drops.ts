@@ -11,7 +11,9 @@ import type { Text } from "../../sequence/v2/text";
  * it or names it: its children take its place, and it leaves. A walk passes over every
  * run the floor has not passed, so a batch walks only when its floor moved past the one its head
  * was swept at (`heads.swept`), and the runs retained then, which the floor keeps few, bound
- * the work.
+ * the work. The purge walk descends into every dropped run the floor has not reached, so a head
+ * keeps the least seq a run stands dropped at (`heads.droppedAt`) and no batch walks for a purge
+ * below it.
  */
 export class Drops {
   /**
@@ -62,7 +64,7 @@ export class Drops {
    * The dropped runs the floor has passed that no override holds, appended to `walk` for
    * `Collect.purge` to take; `walk.stays` counts how many such runs stay, held by an override or
    * named past the floor. A purge changes no other run's own state, so the walk decides every run
-   * on the order as it stands.
+   * on the order as it stands; `walk.least` is the least seq a run that stays is dropped at.
    */
   static purge(this: void, text: Text, floor: number, walk: Walk): void {
     const order = text.order;
@@ -74,7 +76,12 @@ export class Drops {
         walk.at,
         order.total,
         (summary) => summary.undropped < summary.total,
-        (run) => run.dropped !== undefined && run.dropped <= floor,
+        (run) => {
+          if (run.dropped === undefined) return false;
+          if (run.dropped <= floor) return true;
+          walk.least = Math.min(walk.least, run.dropped);
+          return false;
+        },
         true,
       );
       if (found === undefined) break;
@@ -87,7 +94,10 @@ export class Drops {
         !text.overrides.names(run.first, run.len)
       )
         walk.runs.push([spot.id, run.len]);
-      else walk.stays += 1;
+      else {
+        walk.stays += 1;
+        walk.least = Math.min(walk.least, run.dropped ?? floor);
+      }
       walk.at = found + run.len;
     }
   }
@@ -97,5 +107,6 @@ export class Drops {
 export class Walk {
   at = 0;
   stays = 0;
+  least = Number.POSITIVE_INFINITY;
   readonly runs: [Id, number][] = [];
 }
