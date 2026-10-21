@@ -70,16 +70,12 @@ fn store(dir: &Path, name: &str) -> Result<(Arc<EmbeddedStore>, value::Entropy),
     let path = dir.join(name);
     std::fs::remove_dir_all(&path).ok();
     std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
-    let inputs = crate::fixture::inputs::Inputs::open().map_err(|error| error.to_string())?;
+    let store_path = path.join("store").to_string_lossy().into_owned();
+    let inputs =
+        crate::fixture::inputs::Inputs::open(&store_path).map_err(|error| error.to_string())?;
     let mut entropy = value::Entropy::new(inputs.entropy);
-    let store = EmbeddedStore::open(
-        &path.join("store").to_string_lossy(),
-        "",
-        "",
-        entropy.read(),
-        value::Time::ZERO,
-    )
-    .map_err(|error| error.to_string())?;
+    let store = EmbeddedStore::open(&store_path, "", "", entropy.read(), value::Time::ZERO)
+        .map_err(|error| error.to_string())?;
     Ok((Arc::new(store), entropy))
 }
 

@@ -606,14 +606,9 @@ fn staged(dir: &Path, staged: Staged, n: usize) -> Result<u64, StorageError> {
         Staged::Patches => "patches",
         Staged::Window => "window",
     };
-    let inputs = crate::fixture::inputs::Inputs::open()?;
-    let store = EmbeddedStore::open(
-        &fresh(dir, &format!("scale-staged-{label}-{n}")),
-        "selector",
-        "identity",
-        inputs.entropy,
-        inputs.now,
-    )?;
+    let path = fresh(dir, &format!("scale-staged-{label}-{n}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
     store.migration().prepare(&items())?;
     if let Staged::Patches = staged {
         start(&store)?;
@@ -650,14 +645,9 @@ fn staged(dir: &Path, staged: Staged, n: usize) -> Result<u64, StorageError> {
 
 /// A 32-row page of the rows whose `_id` a bound holding all `n` admits.
 fn ids(dir: &Path, n: usize) -> Result<u64, StorageError> {
-    let inputs = crate::fixture::inputs::Inputs::open()?;
-    let store = EmbeddedStore::open(
-        &fresh(dir, &format!("scale-ids-{n}")),
-        "selector",
-        "identity",
-        inputs.entropy,
-        inputs.now,
-    )?;
+    let path = fresh(dir, &format!("scale-ids-{n}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
     store.migration().prepare(&items())?;
     start(&store)?;
     for at in 0..n {
@@ -697,14 +687,9 @@ fn ids(dir: &Path, n: usize) -> Result<u64, StorageError> {
 
 /// The bytes a run holds after `n` nested mutations each patched one row and were released.
 fn nested(dir: &Path, n: usize) -> Result<u64, StorageError> {
-    let inputs = crate::fixture::inputs::Inputs::open()?;
-    let store = EmbeddedStore::open(
-        &fresh(dir, &format!("scale-nested-{n}")),
-        "selector",
-        "identity",
-        inputs.entropy,
-        inputs.now,
-    )?;
+    let path = fresh(dir, &format!("scale-nested-{n}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
     store.migration().prepare(&items())?;
     start(&store)?;
     insert(&store, 0)?;
@@ -809,14 +794,9 @@ fn settle(
 }
 
 fn open_notes(dir: &Path, label: &str) -> Result<EmbeddedStore, StorageError> {
-    let inputs = crate::fixture::inputs::Inputs::open()?;
-    let store = EmbeddedStore::open(
-        &fresh(dir, label),
-        "selector",
-        "identity",
-        inputs.entropy,
-        inputs.now,
-    )?;
+    let path = fresh(dir, label);
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
     store.migration().prepare(&notes())?;
     Ok(store)
 }
@@ -1272,14 +1252,9 @@ fn wrong(expected: i64, found: i64) -> StorageError {
 /// The entries the engine steps onto and the allocations to count a table of `n` rows, and, with
 /// `staged`, the table in a run that inserted `staged` rows and deleted as many stored ones.
 fn count(dir: &Path, n: usize, staged: usize) -> Result<u64, StorageError> {
-    let inputs = crate::fixture::inputs::Inputs::open()?;
-    let store = EmbeddedStore::open(
-        &fresh(dir, &format!("scale-count-{n}-{staged}")),
-        "selector",
-        "identity",
-        inputs.entropy,
-        inputs.now,
-    )?;
+    let path = fresh(dir, &format!("scale-count-{n}-{staged}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
     store.migration().prepare(&items())?;
     commit(&store, n)?;
     if staged > 0 {
@@ -1341,14 +1316,9 @@ fn pop(store: &EmbeddedStore) -> Result<(), StorageError> {
 /// delete of its pending entry a scan of the queue from its prefix would step over until a merge
 /// drops it; a queue is read from its kept front.
 fn queue(dir: &Path, n: usize) -> Result<u64, StorageError> {
-    let inputs = crate::fixture::inputs::Inputs::open()?;
-    let store = EmbeddedStore::open(
-        &fresh(dir, &format!("scale-queue-{n}")),
-        "selector",
-        "identity",
-        inputs.entropy,
-        inputs.now,
-    )?;
+    let path = fresh(dir, &format!("scale-queue-{n}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
     store.migration().prepare(&schema())?;
     for at in 0..=n {
         store.schedule().write(&job(at))?;
@@ -1364,14 +1334,9 @@ fn queue(dir: &Path, n: usize) -> Result<u64, StorageError> {
 /// The bytes the store holds once `n` jobs finished together and their retention ended; the jobs
 /// are all there a tick before it ends.
 fn churn(dir: &Path, n: usize) -> Result<u64, StorageError> {
-    let inputs = crate::fixture::inputs::Inputs::open()?;
-    let store = EmbeddedStore::open(
-        &fresh(dir, &format!("scale-churn-{n}")),
-        "selector",
-        "identity",
-        inputs.entropy,
-        inputs.now,
-    )?;
+    let path = fresh(dir, &format!("scale-churn-{n}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
     store.migration().prepare(&schema())?;
     for at in 0..n {
         store.schedule().write(&job(at))?;
@@ -1435,14 +1400,9 @@ fn claim(
 /// The entries the engine's scans step onto to claim the next upload after a walk claimed and
 /// holds the `n` before it.
 fn uploads(dir: &Path, n: usize) -> Result<u64, StorageError> {
-    let inputs = crate::fixture::inputs::Inputs::open()?;
-    let store = EmbeddedStore::open(
-        &fresh(dir, &format!("scale-uploads-{n}")),
-        "selector",
-        "identity",
-        inputs.entropy,
-        inputs.now,
-    )?;
+    let path = fresh(dir, &format!("scale-uploads-{n}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
     store.migration().prepare(&schema())?;
     for at in 0..=n {
         upload(&store, at)?;
@@ -1711,21 +1671,32 @@ fn texts(dir: &Path) -> Result<bool, StorageError> {
     Ok(flat)
 }
 
-pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
-    let blocks = "allocations";
-    let mut flat = true;
-    flat &= super::flat(
+fn drains(dir: &Path) -> Result<bool, StorageError> {
+    Ok(super::flat(
         1,
         "drain",
-        blocks,
+        "allocations",
         1_000,
         drain(dir, 1_000)?,
         drain(dir, 10_000)?,
-    );
-    flat &= super::flat(2, "page", blocks, 500, page(dir, 500)?, page(dir, 5_000)?);
+    ))
+}
+
+fn pages(dir: &Path) -> Result<bool, StorageError> {
+    Ok(super::flat(
+        2,
+        "page",
+        "allocations",
+        500,
+        page(dir, 500)?,
+        page(dir, 5_000)?,
+    ))
+}
+
+fn pending(dir: &Path) -> Result<bool, StorageError> {
     let (small, small_peak) = kept(dir, 500)?;
     let (large, large_peak) = kept(dir, 5_000)?;
-    flat &= super::flat(2, "pending read", blocks, 500, small, large);
+    let mut flat = super::flat(2, "pending read", "allocations", 500, small, large);
     flat &= super::linear(
         2,
         "pending read peak",
@@ -1734,12 +1705,14 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
         small_peak,
         large_peak,
     );
-    flat &= texts(dir)?;
-    flat &= feeds(dir)?;
-    flat &= super::flat(
+    Ok(flat)
+}
+
+fn refusals(dir: &Path) -> Result<bool, StorageError> {
+    let mut flat = super::flat(
         3,
         "refusal pending",
-        blocks,
+        "allocations",
         500,
         refusal(dir, 1_000, 500)?,
         refusal(dir, 1_000, 5_000)?,
@@ -1747,13 +1720,16 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
     flat &= super::flat(
         3,
         "refusal text",
-        blocks,
+        "allocations",
         1_000,
         refusal(dir, 1_000, 200)?,
         refusal(dir, 10_000, 200)?,
     );
-    flat &= plans(dir)?;
-    flat &= super::flat(
+    Ok(flat)
+}
+
+fn counts(dir: &Path) -> Result<bool, StorageError> {
+    let mut flat = super::flat(
         "S1",
         "count",
         "entries stepped and allocations",
@@ -1769,28 +1745,63 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
         count(dir, 1_000, 500)?,
         count(dir, 10_000, 5_000)?,
     );
-    flat &= settles(dir)?;
-    flat &= super::flat(
+    Ok(flat)
+}
+
+fn places(dir: &Path) -> Result<bool, StorageError> {
+    Ok(super::flat(
         10,
         "place",
-        blocks,
+        "allocations",
         1_000,
         place(dir, 1_000)?,
         place(dir, 10_000)?,
-    );
-    flat &= super::flat(
+    ))
+}
+
+fn fields(dir: &Path) -> Result<bool, StorageError> {
+    Ok(super::flat(
         14,
         "fields",
         "allocations a field",
         1_000,
         written(dir, 1_000)?,
         written(dir, 10_000)?,
-    );
-    flat &= queues(dir)?;
-    flat &= bytes(dir)?;
-    flat &= appends(dir)?;
-    flat &= super::parity::run(dir)?;
-    flat &= super::composite::run(dir)?;
+    ))
+}
+
+/// A gate group: it prints its gates' lines and answers whether every one held.
+type Group<'a> = dyn Fn(&Path) -> Result<bool, StorageError> + 'a;
+
+/// Every gate group `store` runs, in its order; `reverse` runs them last to first, so each one's
+/// lines can be shown not to depend on what ran before it in the process.
+pub(crate) fn run(dir: &Path, reverse: bool) -> Result<(), StorageError> {
+    let composite = |dir: &Path| super::composite::run(dir, reverse);
+    let mut groups: [&Group<'_>; 16] = [
+        &drains,
+        &pages,
+        &pending,
+        &texts,
+        &feeds,
+        &refusals,
+        &plans,
+        &counts,
+        &settles,
+        &places,
+        &fields,
+        &queues,
+        &bytes,
+        &appends,
+        &super::parity::run,
+        &composite,
+    ];
+    if reverse {
+        groups.reverse();
+    }
+    let mut flat = true;
+    for group in groups {
+        flat &= group(dir)?;
+    }
     if flat {
         Ok(())
     } else {

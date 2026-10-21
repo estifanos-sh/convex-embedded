@@ -130,7 +130,7 @@ pub(crate) fn linear(
 #[cfg(not(target_arch = "wasm32"))]
 fn stores(
     args: &[String],
-    run: fn(&std::path::Path) -> Result<(), storage::StorageError>,
+    run: &dyn Fn(&std::path::Path) -> Result<(), storage::StorageError>,
 ) -> ExitCode {
     let dir = args.get(1).map_or_else(
         || std::env::temp_dir().join("device-harness"),
@@ -143,6 +143,12 @@ fn stores(
             ExitCode::FAILURE
         }
     }
+}
+
+/// Whether `args` asks a harness to run its gate groups last to first (`--reverse`), which shows
+/// each group's lines independent of what ran before it.
+fn reverse(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--reverse")
 }
 
 fn lines(lines: Result<Vec<String>, String>) -> ExitCode {
@@ -163,12 +169,12 @@ fn lines(lines: Result<Vec<String>, String>) -> ExitCode {
 pub(crate) fn run(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         #[cfg(not(target_arch = "wasm32"))]
-        Some("store") => stores(args, store::run),
+        Some("store") => stores(args, &|dir| store::run(dir, reverse(args))),
         #[cfg(not(target_arch = "wasm32"))]
-        Some("search") => stores(args, search::run),
+        Some("search") => stores(args, &search::run),
         #[cfg(not(target_arch = "wasm32"))]
-        Some("composite") => stores(args, |dir| {
-            if composite::run(dir)? {
+        Some("composite") => stores(args, &|dir| {
+            if composite::run(dir, reverse(args))? {
                 Ok(())
             } else {
                 Err(storage::StorageError::Invariant(
@@ -177,7 +183,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             }
         }),
         #[cfg(not(target_arch = "wasm32"))]
-        Some("feed") => stores(args, |dir| {
+        Some("feed") => stores(args, &|dir| {
             if store::feeds(dir)? {
                 Ok(())
             } else {
@@ -204,7 +210,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("rows") => rows::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] | search [dir] | composite [dir] | feed [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | host | rows | device <pack>"
+                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | host | rows | device <pack>"
             );
             ExitCode::FAILURE
         }

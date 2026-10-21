@@ -103,7 +103,7 @@ fn writer(store: &EmbeddedStore) -> Result<Writer, StorageError> {
 
 impl Device {
     pub(crate) fn open(path: &str) -> Result<Self, StorageError> {
-        let inputs = crate::fixture::inputs::Inputs::open()?;
+        let inputs = crate::fixture::inputs::Inputs::open(path)?;
         let store = EmbeddedStore::open(path, "selector", "identity", inputs.entropy, inputs.now)?;
         store.migration().prepare(&schema())?;
         let writer = writer(&store)?;
@@ -125,7 +125,7 @@ impl Device {
 
     /// A store another run wrote, opened as it stands.
     pub(crate) fn reopened(path: &str) -> Result<Self, StorageError> {
-        let inputs = crate::fixture::inputs::Inputs::open()?;
+        let inputs = crate::fixture::inputs::Inputs::open(path)?;
         let store = EmbeddedStore::open(path, "selector", "identity", inputs.entropy, inputs.now)?;
         store.migration().prepare(&schema())?;
         let writer = writer(&store)?;

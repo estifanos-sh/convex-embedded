@@ -537,7 +537,7 @@ impl Device {
     }
 
     fn reopened(path: &str, name: &str) -> Result<Self, StorageError> {
-        let inputs = crate::fixture::inputs::Inputs::open()?;
+        let inputs = crate::fixture::inputs::Inputs::open(path)?;
         let store = EmbeddedStore::open(path, "selector", "identity", inputs.entropy, inputs.now)?;
         store.migration().prepare(&schema())?;
         let writer = match store.fields().replica()?.writer {

@@ -139,7 +139,7 @@ fn strict() -> StoreSchema {
 }
 
 fn open(path: &str) -> Result<EmbeddedStore, StorageError> {
-    let inputs = crate::fixture::inputs::Inputs::open()?;
+    let inputs = crate::fixture::inputs::Inputs::open(path)?;
     EmbeddedStore::open(path, "selector", "identity", inputs.entropy, inputs.now)
 }
 

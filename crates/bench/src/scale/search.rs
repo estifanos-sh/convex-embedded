@@ -51,14 +51,9 @@ fn note(at: usize) -> String {
 }
 
 fn open(dir: &Path, label: &str) -> Result<EmbeddedStore, StorageError> {
-    let inputs = crate::fixture::inputs::Inputs::open()?;
-    let store = EmbeddedStore::open(
-        &fresh(dir, label),
-        "selector",
-        "identity",
-        inputs.entropy,
-        inputs.now,
-    )?;
+    let path = fresh(dir, label);
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
     store.migration().prepare(&notes())?;
     Ok(store)
 }

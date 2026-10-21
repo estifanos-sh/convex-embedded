@@ -650,10 +650,15 @@ fn parity(dir: &Path, shape: &Shape, steps: usize, seed: u64) -> Result<Tally, S
     Ok(tally)
 }
 
-pub(super) fn run(dir: &Path) -> Result<bool, StorageError> {
+/// Every kind's gates, in `shapes` order or, with `reverse`, last to first.
+pub(super) fn run(dir: &Path, reverse: bool) -> Result<bool, StorageError> {
     let blocks = "allocations";
     let mut pass = true;
-    for shape in shapes() {
+    let mut shapes = shapes();
+    if reverse {
+        shapes.reverse();
+    }
+    for shape in shapes {
         if shape.name != "tree" {
             for (own, gate) in [(false, "remote apply"), (true, "own apply")] {
                 let name = format!("{} {gate}", shape.name);
