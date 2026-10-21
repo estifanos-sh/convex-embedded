@@ -1,0 +1,96 @@
+---
+title: kernel
+description: The core, the device runtime that owns the store, the replication client, the handlers and every watch on one thread.
+---
+
+`crates/kernel` is the core every host drives. `Core` owns the store, the replication driver and
+its supervisor, the application's handlers (a warm QuickJS engine over the installed pack), the
+call gate and identity admission, the watches and the fan of their subscribers, the
+deployment-hosted calls on the session, the scheduler, upload URLs, schema setup, and the journal
+that replays a host's requests into a reopened store.
+
+One thread owns a `Core`: it is not `Sync`, and its clippy configuration bans mutexes, channels,
+threads and sleeping. The host advances it and nothing else does.
+
+## Where it sits
+
+- **Depends on:** `storage`, `remote`, `runtime`, `pack`, `binding`, `value`.
+- **Used by:** `node` (the addon and the browser module), `host` (the native loop, and through it
+  `mobile`), `bench`.
+
+## The two entry points
+
+- **`Core::call(now, request)`** answers one call of the table at once: store operations through
+  `binding::run`, reads through `answer_reads`, and transfer chunks.
+- **`Core::exchange(now, inputs)`** takes one turn: it decodes the queued `CoreInput`s, applies
+  them (frames go to the driver, everything else to the core), admits identities, serves calls,
+  runs owed watches, wakes sleeping actions, supervises the replication client and runs its turn,
+  runs due scheduled jobs, and does at most one bounded unit of store maintenance, migration or
+  close. It answers a `Step` (`Busy`, or `Idle` with the instant of its earliest clock) followed by
+  the effects the turn released. `Core::run` is the same for a host that already holds the inputs
+  decoded.
+
+## Main types
+
+| Type                    | Role                                                                                          |
+| ----------------------- | --------------------------------------------------------------------------------------------- |
+| `Core`, `Step`          | the core and what it owes after a turn                                                        |
+| `Handlers`              | opens the pack, runs queries, mutations and actions, finishes a mutation into the store       |
+| `Session`               | the core's half of the runtime port: `ctx.db`, ids, files, scheduling, nested calls           |
+| `Meter`                 | Convex's transaction limits, for replicated runs only                                         |
+| `Calls`                 | the call gate: serve, wait for a provider, refuse offline                                     |
+| `Identity`              | auth providers, their tokens, and which identity partition is current                         |
+| `Watches`, `Readers`    | each watch's read set, and the index from rows and index ranges to the watches that read them |
+| `Fan`                   | one watch per provider and request, shared by every subscriber                                |
+| `Outbox`                | the effect queue: answers, publications and settlements leave in order                        |
+| `Hosted`                | the deployment's own functions, called over the session                                       |
+| `Replication`, `Client` | the driver's supervisor, and the driver wrapped for the core                                  |
+| `Schedule`              | scheduled jobs and their fenced runs                                                          |
+| `Setup`                 | the schema migration of a newly installed pack, in bounded units                              |
+| `Journal`               | the inputs a reopened store is asked again                                                    |
+
+## A mutation
+
+A `Call` input passes the gate for the current identity. `Handlers` mints the mutation id from
+the device's entropy, validates the arguments, and opens a store run, which holds the store's gate
+until it ends. The engine runs the handler, seeded from the mutation id, over the `Session` port.
+`finish_mutation` checks the result against its validator and Convex's result bound, then one
+store transaction commits the rows and the push record. The core marks a pull owed, tells the
+watches what changed, and holds the call's answer in the outbox until every watch that change
+reaches has published.
+
+## A watch
+
+A `Watch` input joins the fan: a request already watched is shared, and its held answer handed
+over. Otherwise the watch is routed: a deployment query becomes a hosted subscription, a
+replicated or local query is queued. Running it records its read set in `Readers`. Online, a
+replicated query's answer is the deployment's retained copy, loading until that lands; offline,
+the local run is the answer. The outbox publishes the answer with the edits from the previous one
+(`edits.rs`). A query call (not a watch) is answered by a short-lived watch the core owns.
+
+## Invariants
+
+- **Order of answers**: one FIFO, and a commit's settlement leaves after the publications it
+  caused (Pages, "Watched answers"; enforced by `.ast-grep/rules/outbox-only.yml`).
+- **One watch per provider and request**, closed with its last subscriber (Pages).
+- **A query or mutation runs to its end within the turn; a mutation holds the gate; an action
+  holds none between effects** (Engine, "Handlers").
+- **Replicated runs are metered to Convex's limits; local runs are not** (Identity and lifecycle,
+  "Bounds"; Function metadata).
+- **A call runs only against an admitted identity** (Identity and lifecycle, "Identity partition",
+  "Partition switch").
+- **A store instance that ends is reopened on its path**, and the journal asks it again
+  (Settlement and durability).
+- **A close waits for every upload POST's receipt** (Files, "Durable").
+- **Time comes from the host**: the core's only clocks are the three the Principles name; it
+  computes the store's next deadline and the host wakes it there.
+
+## Where the cost lives
+
+- **A commit's reach:** `Readers` finds the watches a changed row reaches by lookup; index
+  windows sit in an interval tree, O(log readers + hits) per index.
+- **Settlement order:** owed watches and held answers are ordered maps, O(log watches).
+- **Publish:** the edits are O(size of both answers); each subscriber is named once.
+- **Sleeping actions and upload URLs** are kept in time order, so waking costs the due ones.
+- **Re-reading on an identity change** is O(watches).
+- Query rows cost what the store's executor touches (`crates/storage`).

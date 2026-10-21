@@ -1,0 +1,114 @@
+---
+title: storage
+description: The device store, typed keyspaces over the log-structured engine, reached through views that hold the store's lock.
+---
+
+`crates/storage` is the device's whole durable state. Documents and their indexes, search
+postings, collaborative fields, the ledger of mutations and their receipts, id mappings and
+revisions, the replication state (watermarks, held pages, retained results), scheduled jobs, file
+metadata, and the records that drive schema migration are all keyspaces of one `lsm` engine. Two
+things sit beside the engine: file bytes, in two append-only arenas, and the replicated writes not
+yet sent, in a two-file outbox whose format is frozen for good. The crate does no networking:
+`crates/remote` drives replication through it, and `crates/kernel` runs handlers against it.
+
+## Where it sits
+
+- **Depends on:** `lsm`, `sequence` (the field engine), `value`; `pack` in the browser build, where
+  the store's OPFS files also serve the pack.
+- **Used by:** `kernel`, `remote`, `binding`, `host`, `mobile`, `node`, `bench`.
+
+## Main types
+
+| Type                         | Role                                                                                                   |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `EmbeddedStore`              | the store: `open`, `close`, `job`, `delete`, and one view per receiver (`store.doc()`, `store.run()`…) |
+| `Txn`                        | the held operation lock; `Txn::atomic` runs one engine transaction and nested calls join it            |
+| `Driver`                     | owns the engine, the arenas, the open transaction, the staged outbox frames and the maintenance debt   |
+| `Keys`                       | typed keyspace work inside one engine transaction: `read`, `scan`, `visit`, `write`, `delete_range`    |
+| `Key`, `Record`              | the order-preserving tuple key, and the fixed-order column codec                                       |
+| `Plan`, `PlanAnswer`         | the query executor's input (index, bounds, order, limits) and output                                   |
+| `query::Expression`          | Convex's filter expression, evaluated over stored rows                                                 |
+| `Field`, `Fields`            | the collaborative-field store over the `sequence` engine                                               |
+| `Outbox`, `Frame`, `Carried` | the frozen outbox: `call`, `settled` and `bound` frames, and the calls a reset carries                 |
+| `Arenas`                     | file bytes in 1 MiB checksummed chunks                                                                 |
+| `Clock`                      | the store's creation clock, monotonic and durably floored                                              |
+| `StorageError`               | the crate's error, with its lexicon `code()` and `refusal()`                                           |
+
+## Views
+
+A caller never touches the engine. It asks the store for a receiver (`store.remote()`,
+`store.fields()`, `store.run()`, `store.schedule()`, and about twenty more), and each call on a
+view takes the store's operation lock as a `Txn` for its duration. A few reads (documents by id,
+the clock, the deployment record, files, ids) read a pinned snapshot of the engine instead, which
+takes no lock. Work a view does inside a transaction joins it; work outside one runs in its own
+engine transaction and commits at once.
+
+The run of a mutation is the one long-held view: `store.run().start` holds the store's gate until
+`finish` or `rewind`, so no replication job interleaves with a handler's reads and writes.
+
+## Inside
+
+- `store/`: `EmbeddedStore`, `Txn`, and every receiver's implementation: `core.rs` (open, close,
+  jobs, layout, commit), `documents.rs` and `plan.rs` (tables, scans and the executor), `run.rs`
+  (a mutation's run and staging), `fields.rs` and `collaborative.rs` (field writes),
+  `remote.rs` (applying pages and settlements), revisions, files, schedules, ids, migration, and
+  `views/`, one file per receiver.
+- `keyspace/`: one file per keyspace (documents, search, fields, content, schedules, mappings,
+  memberships, results, remote, replicas, revisions, ledger and others), plus the key and record
+  codecs and `records.txt`.
+- `fields/`: the field store on the `sequence` v2 engine: page rows, steps, pending records,
+  composite kinds and text.
+- `query/`: the filter expression. `types/`: the public data shapes. `json.rs`: the Convex JSON
+  codec. `opfs.rs`: the browser's files, over the worker's OPFS handles.
+
+## Commit and durability
+
+`Txn::atomic` opens one engine transaction. At commit the store raises its creation-time floor
+and commit-sequence mark inside the same transaction, writes the transaction's staged outbox
+frames first, then commits the engine. If the commit fails, the staged calls are settled as
+cancelled. A mutation's rows, its receipt, its push record and its envelope commit together; a
+settlement's id bindings, revisions and outbox frame commit together.
+
+## Opening
+
+`EmbeddedStore::open` checks the store's layout identity (the hashes of its manifests, including
+the digest of `records.txt`). A store it cannot read is emptied and reopened once, while the
+outbox is kept, so the writes it held are replayed into the new store; an outbox it cannot read
+is a refusal, never a deletion.
+
+## Invariants
+
+- **One transaction, one engine frame**; a mutation's reply and its record settle in one store
+  transaction (Settlement and durability, `docs/laws/settlement.md`; Shape, `docs/laws/shape.md`).
+- **The outbox.** A call's frame is written ahead of its commit, every fence syncs the outbox
+  before the log, compaction rewrites the live frames when dead bytes reach live bytes, and the
+  format never changes (Contracts, "The outbox").
+- **A panic in a store job ends the instance**: later calls answer `Ended`, and the core reopens
+  the store (Settlement and durability).
+- **A field is decoded per operation**: no decoded field is cached, so a read costs what it
+  returns, not the field's pending records (Read cost, `docs/laws/read-cost.md`).
+- **Files**: the arenas hold at most about twice the live bytes, and a chunk is written before
+  the commit that names it (Files, `docs/laws/files.md`).
+- **Queues read from a stored front**, so popped entries are never rescanned (Retention and
+  recovery, "Scheduled jobs").
+- **A mutation's run holds the gate**, so search and indexes see one consistent table (Search,
+  `docs/laws/search.md`).
+
+## Where the cost lives
+
+- **Documents:** a point read is one key. A creation-order or index scan walks the order or index
+  entries and reads each row: two engine touches a row. An update rewrites only the index entries
+  that changed. Table, index and field names are small ordinals cached in memory.
+- **Queries:** the executor walks the index in chunks that start at the page size and double up to
+  a cap, bounded by one engine step of bodies, and lays the open run's staged rows over the stored
+  ones. Rows are counted before filters, as Convex counts them.
+- **Search:** postings keyed by term then id; a query reads one key a term; an update moves only
+  the changed terms.
+- **Fields:** a read costs the value it returns times a logarithm; a write touches the pages its
+  edits reach (`fields/paged.rs`, `steps.rs`).
+- **Outbox:** an append is one write; opening reads both files; compaction is linear in live bytes,
+  amortised by its trigger.
+- **Maintenance:** each commit owes engine work, which the host runs between turns as bounded steps;
+  arena cleaning shares them.
+- **What grows:** the engine's levels, the arenas (at most about twice the live file bytes), the
+  outbox (at most about twice the live calls), and the in-memory name ordinals.

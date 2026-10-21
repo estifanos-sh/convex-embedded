@@ -1,0 +1,69 @@
+---
+title: value
+description: The binary codec, the Convex value, the one hash, and the generated limits every crate shares.
+---
+
+`crates/value` is the foundation every other crate stands on. It holds the binary codec every
+generated call is written with, the Convex `Value` every document, argument and result crosses a
+boundary as, the system's one hash, the host's reading of time, and the device's entropy. Its only
+dependency is `sha2`.
+
+## Where it sits
+
+- **Depends on:** nothing in the workspace.
+- **Used by:** `lsm`, `sequence`, `storage`, `remote`, `binding`, `runtime`, `kernel`, `mobile`
+  and `bench`; `node` reaches it through `binding`'s re-exports. Its TypeScript counterpart is
+  `packages/embedded/src/lib` (`Writer`, `Reader`, `Hasher`, the generated `LIMITS` and `Domain`).
+
+## Main types
+
+| Type                        | Role                                                                                                           |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `Value`                     | Null, Int64, Float64, Boolean, String, Bytes, Array, Object, and `CommitTs` (a placeholder resolved at commit) |
+| `Writer`                    | the encoder; also a measuring mode (counts bytes) and a hashing mode (feeds SHA-256 directly)                  |
+| `Reader`                    | the strict decoder: minimal varints, tags in range, UTF-8, ascending keys, no trailing bytes                   |
+| `Refusal`, `Fault`          | what a decode refused and where: truncated, non-canonical, overflow, trailing, malformed                       |
+| `Lax`                       | a varint reader without the minimality check, for bytes a checksum already holds (`lsm`'s frames)              |
+| `Encoded`, `Entries`        | a value kept as its validated bytes, and an iterator over an encoded object's fields                           |
+| `Object`                    | sorted fields; lookup is a binary search                                                                       |
+| `Minted`                    | a device id, `<table>\|<32 hex>`, encoded as the table and 16 raw bytes                                        |
+| `Shape`, `Validator`        | a table's row encoding (presence bitmap, then values in name order); a compiled Convex validator               |
+| `Parts`, `Message`          | a reply built from the writer's bytes plus pieces moved in without copying                                     |
+| `Hasher`, `Domain`, `Keyed` | domain-separated SHA-256 and HMAC-SHA256; `Hex`                                                                |
+| `Time`                      | a host's monotonic and wall readings, validated once                                                           |
+| `Entropy`                   | draws from a keyed hash over a counter, seeded by the host's 32 bytes at open; v4 UUIDs                        |
+| `Limits`, `Clocks`          | Convex's limits and the protocol's clock constants (generated)                                                 |
+
+## Generated files
+
+`node scripts/generate.ts` writes three files here: `limits.rs` (from
+`packages/embedded/src/contract/limits.ts`), `domain.rs` (from `contract/digest.ts`), and
+`digests.txt`, each domain's digest over fixed parts, which the generator checks Rust and
+TypeScript both reproduce. Everything else is hand-written. See
+[contracts and generated code](/architecture/contracts).
+
+## Invariants
+
+- **One representation.** A value has one canonical encoding, and the `Reader` refuses any other,
+  so two equal values have equal bytes and a hash of the bytes is a hash of the value (the
+  Principles' "a value keeps one representation").
+- **One hash.** Every digest goes through `Hasher` under a registered domain; only the generated
+  `domain.rs` can name one. Parts are framed with a big-endian length (Contracts law,
+  `docs/laws/contracts.md`).
+- **Limits are declared once.** Convex's limits and the protocol's bounds come from one
+  declaration, generated into Rust and TypeScript (Contracts; Identity and lifecycle, "Bounds").
+- **Time and entropy enter through the host.** Every core call takes one `Time`; the core reads no
+  clock and draws no randomness of its own (Shape, `docs/laws/shape.md`).
+- **`commitTs`.** A `CommitTs` placeholder is resolved in place to the commit's timestamp
+  (`docs/laws/commit-timestamps.md`).
+
+## Where the cost lives
+
+- Encode and decode are one pass over the value. `skip`, `span`, `measure` and `size` walk an
+  encoding without building it or allocating; `size` is Convex's document size, computed without
+  recursion.
+- A hashing `Writer` hashes as it encodes, never building the bytes first.
+- Decoding a list of like rows shares each field name (`Arc<str>`) across rows.
+- `Reader` refuses a count larger than the bytes left before it reserves anything, so a hostile
+  length costs nothing.
+- `Object` inserts shift a vector, bounded by Convex's 1,024 fields.

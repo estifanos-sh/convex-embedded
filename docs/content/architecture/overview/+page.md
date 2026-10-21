@@ -208,4 +208,6 @@ The laws in `docs/laws` are the internal specification both the device and the d
 each architecture page names the ones that govern its part. Every identity that must agree
 between two artifacts (the wire, the storage binding, the mobile bridge, the browser
 coordination, and the runtime's bytecode) is derived from declarations and compiled surfaces; see
-the contracts page.
+[contracts and generated code](/architecture/contracts). The
+[TypeScript package](/architecture/packages) page maps each directory of `packages/embedded/src`
+onto the crates, and each crate has a page of its own under Crates.

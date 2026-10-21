@@ -134,6 +134,75 @@
         {
           "title": "Overview",
           "slug": "/architecture/overview"
+        },
+        {
+          "title": "The TypeScript package",
+          "slug": "/architecture/packages"
+        },
+        {
+          "title": "Contracts and generated code",
+          "slug": "/architecture/contracts"
+        }
+      ]
+    },
+    {
+      "label": "Crates",
+      "items": [
+        {
+          "title": "value",
+          "slug": "/architecture/crates/value"
+        },
+        {
+          "title": "lsm",
+          "slug": "/architecture/crates/lsm"
+        },
+        {
+          "title": "storage",
+          "slug": "/architecture/crates/storage"
+        },
+        {
+          "title": "sequence",
+          "slug": "/architecture/crates/sequence"
+        },
+        {
+          "title": "remote",
+          "slug": "/architecture/crates/remote"
+        },
+        {
+          "title": "binding",
+          "slug": "/architecture/crates/binding"
+        },
+        {
+          "title": "kernel",
+          "slug": "/architecture/crates/kernel"
+        },
+        {
+          "title": "runtime",
+          "slug": "/architecture/crates/runtime"
+        },
+        {
+          "title": "pack",
+          "slug": "/architecture/crates/pack"
+        },
+        {
+          "title": "icu",
+          "slug": "/architecture/crates/icu"
+        },
+        {
+          "title": "host",
+          "slug": "/architecture/crates/host"
+        },
+        {
+          "title": "mobile",
+          "slug": "/architecture/crates/mobile"
+        },
+        {
+          "title": "node",
+          "slug": "/architecture/crates/node"
+        },
+        {
+          "title": "heap and bench",
+          "slug": "/architecture/crates/measurement"
         }
       ]
     }
