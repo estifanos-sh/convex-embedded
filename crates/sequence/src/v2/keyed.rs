@@ -504,9 +504,15 @@ impl Set {
             }
             (true, _) => {
                 let encoded = value.encode();
-                let mut bytes = Grammar::default();
-                bytes.byte(0x06).lp(&key).raw(&Values::hash(&encoded));
-                let mut added = leaf(key, bytes.0);
+                let prefix = u32::try_from(key.len()).unwrap_or(u32::MAX).to_be_bytes();
+                let hash = Values::hash(&encoded);
+                let bytes: Arc<[u8]> = std::iter::once(0x06)
+                    .chain(prefix)
+                    .chain(key.iter().copied())
+                    .chain(hash)
+                    .collect();
+                let mut added = leaf(key, Vec::new());
+                added.bytes = bytes;
                 added.data = data(Some(&encoded), claim);
                 vec![added]
             }

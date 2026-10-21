@@ -784,7 +784,7 @@ fn leaf_lines(n: u64) -> Result<Vec<String>, String> {
         .map(|((name, small, small_size), (_, large, large_size))| {
             let times = match name {
                 "size check" => 0,
-                "set add" => 12,
+                "set add" => 6,
                 _ => 4,
             };
             let bound = if times == 0 {

@@ -23,9 +23,45 @@ pub struct Key;
 impl Key {
     #[must_use]
     pub fn of(value: &Value) -> Vec<u8> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(Self::len(value));
         Self::write(value, &mut out);
         out
+    }
+
+    /// The byte length of `value`'s key, so a key is allocated once at its size.
+    #[must_use]
+    pub fn len(value: &Value) -> usize {
+        match value {
+            Value::Null | Value::CommitTs | Value::Boolean(_) | Value::Int64(0) => 1,
+            Value::Int64(value) => {
+                1 + match value {
+                    -128..=127 => 1,
+                    -32_768..=32_767 => 2,
+                    -2_147_483_648..=2_147_483_647 => 4,
+                    _ => 8,
+                }
+            }
+            Value::Float64(_) => 9,
+            Value::String(value) => 2 + Self::escaped_len(value.as_bytes()),
+            Value::Bytes(value) => 2 + Self::escaped_len(value),
+            Value::Array(items) => 2 + items.iter().map(Self::len).sum::<usize>(),
+            Value::Object(fields) => {
+                2 + fields
+                    .iter()
+                    .map(|(key, value)| {
+                        1 + Self::escaped_len(key.as_bytes())
+                            + usize::from(key.is_empty())
+                            + Self::len(value)
+                    })
+                    .sum::<usize>()
+            }
+        }
+    }
+
+    fn escaped_len(bytes: &[u8]) -> usize {
+        bytes.iter().fold(bytes.len(), |len, &byte| {
+            len + usize::from(byte == TERMINATOR)
+        })
     }
 
     /// `value`'s key appended to `out`.
