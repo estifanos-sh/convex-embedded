@@ -1,6 +1,6 @@
 use super::{
     FileMetadata, FxHashSet, HostedFile, IdMapping, IdMappingContent, PendingDownload, RemoteFile,
-    StorageError, Txn,
+    RemoteFileState, StorageError, Txn,
 };
 
 impl Txn<'_> {
@@ -45,7 +45,8 @@ impl Txn<'_> {
         })
     }
 
-    /// Records what the rows of `subscription`'s page name of the deployment's files: one whose
+    /// Records what the rows of `subscription`'s page name of the deployment's files: one the
+    /// deployment names unchanged keeps the holding, bytes and download it has; one whose
     /// bytes the device does not hold waits as a download, one the deployment no longer holds
     /// leaves the device with its bytes, and one no held page names any longer leaves the device
     /// while its id stays mapped. Answers the device's ids of the files that left, and whether any
@@ -60,6 +61,9 @@ impl Txn<'_> {
         let mut left = self.file_holdings_write(subscription, files)?;
         let mut waiting = false;
         for remote in files {
+            if remote.file == RemoteFileState::Unchanged {
+                continue;
+            }
             // A file this device deleted, or saw the deployment delete, never comes back: ids are
             // never reused.
             if self
@@ -78,19 +82,22 @@ impl Txn<'_> {
                 .driver
                 .keys(&mut |keys| keys.file_read(&identity, &local))?;
             match &remote.file {
-                None => {
+                RemoteFileState::Unchanged => {}
+                RemoteFileState::Gone => {
                     self.file_gone(&local, &remote.storage_id, held.is_some(), now)?;
                     if held.is_some() {
                         left.push(local);
                     }
                 }
-                Some(file) if held.as_ref().is_some_and(|held| held.sha256 == file.sha256) => {
+                RemoteFileState::Hosted(file)
+                    if held.as_ref().is_some_and(|held| held.sha256 == file.sha256) =>
+                {
                     self.driver.keys(&mut |keys| {
                         keys.download_delete(&identity, &local)?;
                         Ok(())
                     })?;
                 }
-                Some(file) => {
+                RemoteFileState::Hosted(file) => {
                     let download = PendingDownload {
                         local_storage_id: local,
                         storage_id: remote.storage_id.clone(),

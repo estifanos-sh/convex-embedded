@@ -6,6 +6,7 @@
  */
 import { Simulation } from "./component";
 import { FanCost } from "./fan";
+import { FilesCost } from "./files";
 import { QueueCost } from "./queue";
 import { SlotsCost } from "./slots";
 import { Race } from "./v2";
@@ -83,6 +84,19 @@ export class Scale {
         n: 200,
         small: await run(200),
         large: await run(2_000),
+      });
+    const [filesSmall, filesLarge] = [await FilesCost.run(200), await FilesCost.run(2_000)];
+    for (const [name, unit, count] of [
+      ["page file urls", "getUrl calls an answer", (cost: typeof filesSmall) => cost.urls],
+      ["page file bytes", "bytes an answer", (cost: typeof filesSmall) => cost.bytes],
+    ] as const)
+      gates.push({
+        item: "C6",
+        name,
+        unit,
+        n: 200,
+        small: count(filesSmall),
+        large: count(filesLarge),
       });
     gates.push({
       item: "20",

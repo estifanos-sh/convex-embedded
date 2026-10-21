@@ -282,22 +282,23 @@ impl PullPage {
 }
 
 /// A file a page's rows name: its hosted id and what the deployment holds of it, `null` once it
-/// holds no such file.
+/// holds no such file, or no `file` for one the page already named and the deployment still holds.
 struct PullFile;
 
 impl PullFile {
     fn decode(value: Value) -> RemoteResult<storage::RemoteFile> {
         let mut fields = Fields::exact(value, "page file", &["storageId", "file"])?;
         let storage_id = fields.string("storageId")?;
-        let file = match fields.required("file")? {
-            Value::Null => None,
-            file => {
+        let file = match fields.present("file") {
+            None => storage::RemoteFileState::Unchanged,
+            Some(Value::Null) => storage::RemoteFileState::Gone,
+            Some(file) => {
                 let mut file = Fields::exact(
                     file,
                     "hosted file",
                     &["sha256", "size", "contentType", "creationTime", "url"],
                 )?;
-                Some(storage::HostedFile {
+                storage::RemoteFileState::Hosted(storage::HostedFile {
                     sha256: file.string("sha256")?,
                     size: Self::count(&mut file, "size")?,
                     content_type: file.present_string("contentType")?,

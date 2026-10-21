@@ -154,19 +154,22 @@ const transportResultValidator = v.union(
 /**
  * A file a page's rows name, as the deployment holds it where it ran the page: its metadata (the
  * digest lowercase hex, the creation time in whole milliseconds) and the URL its bytes are read
- * from, or `null` once it holds no such file.
+ * from, `null` once it holds no such file, or absent for a file the page already held that the
+ * deployment still holds: named, with the device's holding left as it is.
  */
 const pageFileValidator = v.object({
   storageId: v.string(),
-  file: v.union(
-    v.null(),
-    v.object({
-      sha256: v.string(),
-      size: v.number(),
-      contentType: v.optional(v.string()),
-      creationTime: v.number(),
-      url: v.string(),
-    }),
+  file: v.optional(
+    v.union(
+      v.null(),
+      v.object({
+        sha256: v.string(),
+        size: v.number(),
+        contentType: v.optional(v.string()),
+        creationTime: v.number(),
+        url: v.string(),
+      }),
+    ),
   ),
 });
 

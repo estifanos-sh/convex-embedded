@@ -128,13 +128,24 @@ pub enum UploadLeaseWrite {
     },
 }
 
-/// A file the rows of a page name, as the deployment answered it while it ran the page: what it
-/// holds, or `None` once it holds no such file.
+/// A file the rows of a page name, as the deployment answered it while it ran the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteFile {
     /// The deployment's id of the file.
     pub storage_id: String,
-    pub file: Option<HostedFile>,
+    pub file: RemoteFileState,
+}
+
+/// What the deployment answered of a file a page names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteFileState {
+    /// The page already named it and the deployment still holds it: the device's holding, bytes
+    /// and pending download stay as they are.
+    Unchanged,
+    /// What the deployment holds of it.
+    Hosted(HostedFile),
+    /// The deployment holds no such file.
+    Gone,
 }
 
 /// A file the deployment holds: its metadata, and the URL its bytes are read from.

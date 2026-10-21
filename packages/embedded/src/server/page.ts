@@ -1038,7 +1038,11 @@ export class Page {
     return {
       pageId,
       ...live,
-      files: await this.files(ctx, run.rows),
+      files: await this.files(
+        ctx,
+        run.rows,
+        changed.map(({ row }) => row),
+      ),
       removed,
       continueCursor: run.continueCursor,
     };
@@ -1048,20 +1052,31 @@ export class Page {
    * Every file the page's rows name where their table's validator types a `v.id("_storage")`, as
    * this run reads it. The run is the page's watch, so a file deleted later runs it again, and
    * the answer that names it `null` takes it off every device holding it. A row discloses the
-   * files it names: the device holds a file only while a page it holds names it.
+   * files it names: the device holds a file only while a page it holds names it. Each file is
+   * read, which is what the watch depends on, but only a file a `changed` row names is sent whole
+   * with its URL: a file only unchanged rows name is already held under the page, and is named
+   * without its `file`, which leaves the device's holding as it is.
    */
-  private async files(ctx: Reader, rows: readonly QueryRow[]) {
-    const ids = new Set<string>();
-    for (const row of rows) {
-      const walk = this.installation.walks.get(row.table);
-      for (const reference of walk?.references(row.fields) ?? [])
-        if (reference.tables.includes("_storage")) ids.add(reference.id);
-    }
+  private async files(ctx: Reader, rows: readonly QueryRow[], changed: readonly QueryRow[]) {
+    const named = (list: readonly QueryRow[]) => {
+      const ids = new Set<string>();
+      for (const row of list) {
+        const walk = this.installation.walks.get(row.table);
+        for (const reference of walk?.references(row.fields) ?? [])
+          if (reference.tables.includes("_storage")) ids.add(reference.id);
+      }
+      return ids;
+    };
+    const fresh = named(changed);
     const files = [];
-    for (const id of [...ids].sort()) {
+    for (const id of [...named(rows)].sort()) {
       const storageId = ctx.db.system.normalizeId("_storage", id);
       if (storageId === null) continue;
       const stored = await ctx.db.system.get("_storage", storageId);
+      if (stored !== null && !fresh.has(id)) {
+        files.push({ storageId: id });
+        continue;
+      }
       const url = stored === null ? null : await ctx.storage.getUrl(storageId);
       files.push({
         storageId: id,
