@@ -432,6 +432,8 @@ pub(crate) struct RowsLane {
     fresh: BTreeSet<String>,
     /// Entries whose page the store refused, read whole again since and not yet landed.
     rereading: BTreeSet<String>,
+    /// Entries whose open the deployment did not grant, opened again since and not yet landed.
+    regranting: BTreeSet<String>,
     /// The page request on the wire, and the pass it belongs to; a reconcile asked for while one
     /// is under way runs once it ends.
     asking: Option<Asking>,
@@ -680,6 +682,7 @@ impl RowsLane {
             self.opening.remove(key);
             self.orphans.remove(key);
             self.rereading.remove(key);
+            self.regranting.remove(key);
             self.retried(&Due::Entry(key.clone()));
             self.pins.remove(key);
             self.repinning.remove(key);
@@ -1017,17 +1020,22 @@ impl RowsLane {
                 }
                 Due::Entry(scope) => {
                     self.mark(&scope, Mark::Failed, false);
-                    if self
-                        .standings
-                        .get(&scope)
-                        .is_some_and(|standing| standing.opens())
-                        && self.entry_pages(&scope).next().is_none()
-                    {
-                        self.opening.insert(scope);
-                        self.reopening = true;
-                    }
+                    self.reopen(scope);
                 }
             }
+        }
+    }
+
+    /// Opens an entry that may open and holds no page again on the turn's pass.
+    fn reopen(&mut self, scope: String) {
+        if self
+            .standings
+            .get(&scope)
+            .is_some_and(|standing| standing.opens())
+            && self.entry_pages(&scope).next().is_none()
+        {
+            self.opening.insert(scope);
+            self.reopening = true;
         }
     }
 
@@ -1061,6 +1069,7 @@ impl RowsLane {
             }
         }
         self.rereading.remove(&page.scope);
+        self.regranting.remove(&page.scope);
         let entry = page.scope.clone();
         let scope = page.primary().then(|| page.scope.clone());
         self.retried(&Due::Entry(entry));
@@ -1209,6 +1218,7 @@ impl RowsLane {
         self.landed.clear();
         self.orphans.clear();
         self.rereading.clear();
+        self.regranting.clear();
         self.due.clear();
         self.trying.clear();
         self.closing.clear();
@@ -2425,9 +2435,15 @@ impl RowsLane {
                     if self.forget(&page_id) {
                         self.superseded.push(Self::key(&page_id));
                     } else if held.primary() {
-                        // An open the deployment did not grant (its first, before it has a key)
-                        // holds nothing; the entry opens again and reads granted.
-                        self.retry(Due::Entry(held.scope.clone()));
+                        // An open the deployment did not grant holds nothing. The first, read
+                        // before the deployment had a key, made it: that answer is the event the
+                        // entry opens again on, and reads granted. One not granted again before
+                        // it lands waits for the reconnect clock.
+                        if self.regranting.insert(held.scope.clone()) {
+                            self.reopen(held.scope.clone());
+                        } else {
+                            self.retry(Due::Entry(held.scope.clone()));
+                        }
                     }
                     None
                 }
