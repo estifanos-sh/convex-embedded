@@ -441,7 +441,7 @@ impl Txn<'_> {
             let prefix = Self::prefix(keys, &identity, place)?;
             match txn.take(keys, touched, &identity, place, &prefix)? {
                 Some(held) if held.meta().ready && held.meta().seq == seq => {
-                    held.canonical().map(Some)
+                    held.canonical((keys, &prefix)).map(Some)
                 }
                 _ => Ok(None),
             }
@@ -564,9 +564,8 @@ impl Txn<'_> {
         let place = Self::place(field);
         self.fields_run(&mut |txn, keys, touched| {
             let prefix = Self::prefix(keys, &identity, place)?;
-            Ok(txn
-                .take(keys, touched, &identity, place, &prefix)?
-                .map_or(0, |held| held.tombstones()))
+            txn.take(keys, touched, &identity, place, &prefix)?
+                .map_or(Ok(0), |held| held.tombstones((keys, &prefix)))
         })
     }
 

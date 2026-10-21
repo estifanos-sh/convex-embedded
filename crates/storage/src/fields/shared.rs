@@ -19,7 +19,8 @@ use rustc_hash::FxHashSet;
 
 use sequence::v2::lane::Lane;
 use sequence::v2::rope::Rope;
-use sequence::v2::{Hashes, Key, Mint, OpForm, Placing, Roots, Tag, Text, FOLD};
+use sequence::v2::text::Lists;
+use sequence::v2::{Hashes, Key, Mint, Nodes, OpForm, Placing, Roots, Tag, Text, FOLD};
 use sequence::{v2, Diff, Entry, Kind, Own, Writer};
 use value::Value;
 
@@ -76,6 +77,12 @@ pub(crate) struct Shared {
     rich: bool,
     canonical: Text,
     overlay: Text,
+    /// The steps logged past the checkpoint the canonical version has yet to replay, from and
+    /// through: a read the kept overlay answers never reads them.
+    behind: Option<(u64, u64)>,
+    /// Whether the overlay was read from the pages the store keeps it in, which it then reads
+    /// the rest of its order from; else it shares the canonical version's.
+    drawn: bool,
     stage: Option<Stage>,
     /// The meta as the store last held it: an operation that leaves it writes nothing of it.
     saved: Vec<u8>,
@@ -116,10 +123,11 @@ impl Shared {
         let canonical = Self::version(
             (keys, prefix),
             &meta,
-            &meta.tops,
+            (&meta.tops, Some(&meta.lists)),
             meta.checkpoint,
-            meta.version,
+            meta.checkpoint,
         )?;
+        let behind = (meta.version > meta.checkpoint).then_some((meta.checkpoint, meta.version));
         let kept = meta
             .overlay
             .as_ref()
@@ -132,6 +140,8 @@ impl Shared {
             rich,
             overlay: canonical.clone(),
             canonical,
+            behind,
+            drawn: false,
             stage: None,
             saved,
             shown: BTreeMap::new(),
@@ -156,24 +166,46 @@ impl Shared {
     ) -> Result<Text, StorageError> {
         let roots = Roots::decode(&drawn.tops).map_err(|refusal| refused(&refusal))?;
         let paged = Paged::overlay(keys, prefix, meta.generation, drawn.stamp);
-        let mut text = Text::open(
+        Text::lazy(
             CONTAINER,
             &paged,
             &roots,
-            Default::default(),
+            Self::lists(&drawn.lists)?,
             matches!(meta.kind, Kind::Rich),
         )
-        .map_err(engine)?;
-        index(&mut text)?;
-        Ok(text)
+        .map_err(engine)
+    }
+
+    /// The overrides and marks a version's `lists` hold beside its tops: none before its first
+    /// checkpoint.
+    fn lists(bytes: &[u8]) -> Result<Lists, StorageError> {
+        if bytes.is_empty() {
+            return Ok(Default::default());
+        }
+        Text::read_lists(bytes).map_err(|refusal| refused(&refusal))
+    }
+
+    /// The pages the canonical version reads its order from.
+    fn pages<'a, 'k>(&self, keys: &'a Keys<'k>, prefix: &'a Prefix) -> Paged<'a, 'k> {
+        Paged::new(keys, prefix, self.meta.generation)
+    }
+
+    /// The pages the overlay reads its order from: the store's kept overlay over the canonical
+    /// version's once drawn from it, else the canonical version's, whose layout it shares.
+    fn reader<'a, 'k>(&self, keys: &'a Keys<'k>, prefix: &'a Prefix) -> Paged<'a, 'k> {
+        match (&self.meta.overlay, self.drawn) {
+            (Some(drawn), true) => Paged::overlay(keys, prefix, self.meta.generation, drawn.stamp),
+            _ => self.pages(keys, prefix),
+        }
     }
 
     /// Canonical version `to`: the checkpoint at `from` its `tops` name, read from its pages,
-    /// with the steps logged past it through `to` replayed.
+    /// with the steps logged past it through `to` replayed. With the checkpoint's `lists` its
+    /// order is read only where a step reaches; without, as an older checkpoint keeps none, whole.
     fn version(
         (keys, prefix): (&Keys<'_>, &Prefix),
         meta: &Meta,
-        tops: &[u8],
+        (tops, lists): (&[u8], Option<&[u8]>),
         from: u64,
         to: u64,
     ) -> Result<Text, StorageError> {
@@ -184,34 +216,52 @@ impl Shared {
         };
         let paged = Paged::new(keys, prefix, meta.generation);
         let rich = matches!(meta.kind, Kind::Rich);
-        let mut text =
-            Text::open(CONTAINER, &paged, &roots, Default::default(), rich).map_err(engine)?;
-        index(&mut text)?;
+        let mut text = if let Some(lists) = lists {
+            Text::lazy(CONTAINER, &paged, &roots, Self::lists(lists)?, rich).map_err(engine)?
+        } else {
+            let mut text =
+                Text::open(CONTAINER, &paged, &roots, Default::default(), rich).map_err(engine)?;
+            index(&mut text)?;
+            text
+        };
         for step in Step::read(keys, prefix, from, to)? {
-            Self::replay(&mut text, &step)?;
+            Self::replay(&mut text, &paged, &step).map_err(engine)?;
         }
         Ok(text)
     }
 
+    /// The canonical version with the steps logged past its checkpoint replayed, once an
+    /// operation reads it.
+    fn caught(&mut self, (keys, prefix): (&Keys<'_>, &Prefix)) -> Result<(), StorageError> {
+        let Some((from, to)) = self.behind.take() else {
+            return Ok(());
+        };
+        let pages = self.pages(keys, prefix);
+        for step in Step::read(keys, prefix, from, to)? {
+            Self::replay(&mut self.canonical, &pages, &step).map_err(engine)?;
+        }
+        Ok(())
+    }
+
     /// One logged step on `text`, as its answer page applied it.
-    fn replay(text: &mut Text, step: &Step) -> Result<(), StorageError> {
+    fn replay(text: &mut Text, nodes: &dyn Nodes, step: &Step) -> Result<(), sequence::Error> {
         for item in &step.items {
             match item {
                 Item::Apply { seq, owner, ops } => {
                     for (index, op) in ops.iter().enumerate() {
                         let tag = Tag::new(*seq, u32::try_from(index).unwrap_or(u32::MAX));
-                        text.apply(&op.form, tag, *owner).map_err(engine)?;
+                        text.reach(nodes, |text| text.apply(&op.form, tag, *owner))?;
                     }
                 }
                 Item::Place { placing, edits, .. } => {
-                    Self::place(text, edits, placing).map_err(engine)?;
+                    text.reach(nodes, |text| Self::place(text, edits, placing))?;
                 }
             }
         }
         if let Some(writer) = step.author {
-            text.expire(writer, step.pin).map_err(engine)?;
+            text.reach(nodes, |text| text.expire(writer, step.pin))?;
         }
-        Self::purge(text, step.pin)
+        Self::purge(text, nodes, step.pin)
     }
 
     /// The overlay again, once an operation reads it ([`Self::ready`]): what changes it between
@@ -247,16 +297,25 @@ impl Shared {
         // it is cloned: an answer's root check and the overlay then hash each page once, where a
         // clone of an unhashed version left the overlay and the canonical version to hash the same
         // pages apart.
+        self.caught((keys, prefix))?;
+        let pages = self.pages(keys, prefix);
         self.canonical
-            .root(&mut Hashes::default())
+            .reach(&pages, |text| text.root(&mut Hashes::default()))
             .map_err(engine)?;
         self.overlay = self.canonical.clone();
+        self.drawn = false;
         self.tip = None;
         let Some(writer) = writer else {
             return Ok(());
         };
         self.records.whole(keys, prefix)?;
-        let folded = Self::fold_on(&mut self.overlay, &self.records, &self.canonical, writer, 0)?;
+        let folded = Self::fold_on(
+            (&mut self.overlay, &pages),
+            &self.records,
+            &self.canonical,
+            writer,
+            0,
+        )?;
         self.meta.past = self.meta.past.saturating_add(folded);
         Ok(())
     }
@@ -273,6 +332,7 @@ impl Shared {
         let base = Self::drawn((keys, prefix), &self.meta, drawn)?;
         let from = drawn.through + 1;
         self.overlay = base.clone();
+        self.drawn = true;
         let Some((newest, _)) = self.records.tally().newest else {
             return Ok(());
         };
@@ -280,7 +340,14 @@ impl Shared {
             return Ok(());
         }
         drop(self.records.range(keys, prefix, from, newest)?);
-        let folded = Self::fold_on(&mut self.overlay, &self.records, &base, writer, from)?;
+        let reader = self.reader(keys, prefix);
+        let folded = Self::fold_on(
+            (&mut self.overlay, &reader),
+            &self.records,
+            &base,
+            writer,
+            from,
+        )?;
         self.meta.past = self.meta.past.saturating_add(folded);
         if self.standing == Standing::Stored {
             self.standing = Standing::Edited;
@@ -293,7 +360,7 @@ impl Shared {
     /// not hold: the overlay is then folded again from `base` without it, and every later record
     /// placed on a copy it can drop.
     fn fold_on(
-        overlay: &mut Text,
+        (overlay, nodes): (&mut Text, &dyn Nodes),
         records: &Records,
         base: &Text,
         writer: Writer,
@@ -309,15 +376,16 @@ impl Shared {
             weight += u64::try_from(held.edits.len()).unwrap_or(u64::MAX);
             let placing = Self::placing(writer, counter, held);
             let resolved = held.resolved().map_err(engine)?;
+            let place = |text: &mut Text| Self::place(text, &resolved, &placing);
             let outcome = if careful {
                 let mut next = overlay.clone();
-                let outcome = Self::place(&mut next, &resolved, &placing);
+                let outcome = next.reach(nodes, place);
                 if outcome.is_ok() {
                     *overlay = next;
                 }
                 outcome
             } else {
-                Self::place(overlay, &resolved, &placing)
+                overlay.reach(nodes, place)
             };
             match outcome {
                 Ok(_) => {
@@ -331,7 +399,9 @@ impl Shared {
                             if let Some(held) = records.holding(*at) {
                                 let placing = Self::placing(writer, *at, held);
                                 let resolved = held.resolved().map_err(engine)?;
-                                Self::place(overlay, &resolved, &placing).map_err(engine)?;
+                                overlay
+                                    .reach(nodes, |text| Self::place(text, &resolved, &placing))
+                                    .map_err(engine)?;
                             }
                         }
                     }
@@ -386,10 +456,11 @@ impl Shared {
                 }
                 _ => {
                     let text = if on == self.meta.version {
+                        self.caught((keys, prefix))?;
                         self.canonical.clone()
                     } else {
                         let (tops, from) = (first.tops.clone(), first.from);
-                        Self::version((keys, prefix), &self.meta, &tops, from, on)?
+                        Self::version((keys, prefix), &self.meta, (&tops, None), from, on)?
                     };
                     Replay {
                         on,
@@ -400,6 +471,7 @@ impl Shared {
                 }
             };
             let mut image = None;
+            let pages = self.pages(keys, prefix);
             let start = replay.through.map_or(0, |through| through + 1);
             for (at, held) in self.records.range(keys, prefix, start, wanted)? {
                 if held.settled.is_some_and(|settled| settled <= on) {
@@ -413,7 +485,8 @@ impl Shared {
                 }
                 let mut placed = replay.text.clone();
                 let resolved = held.resolved().map_err(engine)?;
-                match Self::place(&mut placed, &resolved, &Self::placing(writer, at, held)) {
+                let placing = Self::placing(writer, at, held);
+                match placed.reach(&pages, |text| Self::place(text, &resolved, &placing)) {
                     Ok(_) => {
                         replay.text = placed;
                         if at == wanted {
@@ -515,8 +588,12 @@ impl Shared {
     }
 
     /// The items the canonical version holds that no longer render.
-    pub(crate) fn tombstones(&self) -> u64 {
-        self.canonical.order.total() - self.canonical.order.visible()
+    pub(crate) fn tombstones(
+        &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
+    ) -> Result<u64, StorageError> {
+        self.caught((keys, prefix))?;
+        Ok(self.canonical.order.total() - self.canonical.order.visible())
     }
 
     pub(crate) const fn installing(&self) -> bool {
@@ -534,7 +611,7 @@ impl Shared {
         let mut out = Vec::with_capacity(2);
         for _ in 0..2 {
             self.ready((keys, prefix))?;
-            let root = self.overlay.root(&mut Hashes::default()).map_err(engine)?;
+            let root = self.root((keys, prefix))?;
             out.push((self.overlay.value().map_err(engine)?, root));
             self.fold(writer);
         }
@@ -547,6 +624,14 @@ impl Shared {
         })
     }
 
+    /// The overlay's view root.
+    fn root(&mut self, (keys, prefix): (&Keys<'_>, &Prefix)) -> Result<[u8; 32], StorageError> {
+        let reader = self.reader(keys, prefix);
+        self.overlay
+            .reach(&reader, |text| text.root(&mut Hashes::default()))
+            .map_err(engine)
+    }
+
     /// The overlay: what a handler reads.
     pub(crate) fn overlay(
         &mut self,
@@ -556,7 +641,11 @@ impl Shared {
         self.overlay.value().map_err(engine)
     }
 
-    pub(crate) fn canonical(&self) -> Result<Value, StorageError> {
+    pub(crate) fn canonical(
+        &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
+    ) -> Result<Value, StorageError> {
+        self.caught((keys, prefix))?;
         self.canonical.value().map_err(engine)
     }
 
@@ -622,6 +711,11 @@ impl Shared {
         let moved = self.standing == Standing::Moved && self.meta.overlay.is_some();
         if (!held || self.standing == Standing::Apart) && self.meta.overlay.take().is_some() {
             prefix.clear(Prefix::overlay(self.meta.generation), staged);
+            // An overlay stands apart only once folded again from the canonical version, so a
+            // drawn one still folded holds no pending record: it is the canonical version again.
+            if self.drawn && matches!(self.folding, Folding::Folded) {
+                self.folding = Folding::Due(None);
+            }
         }
         self.standing = Standing::Stored;
         if !held {
@@ -632,6 +726,8 @@ impl Shared {
             return Ok(());
         }
         let stamp = self.meta.overlay.as_ref().map_or(0, |drawn| drawn.stamp) + 1;
+        let reader = self.reader(keys, prefix);
+        self.overlay.reach(&reader, Text::project).map_err(engine)?;
         let mut paged = Paged::overlay(keys, prefix, self.meta.generation, stamp);
         let roots = if moved {
             if !retired.is_empty() {
@@ -657,10 +753,12 @@ impl Shared {
         };
         self.meta.weight = paged.weight();
         paged.close(staged);
+        self.drawn = true;
         self.meta.overlay = Some(Drawn {
             version: self.meta.version,
             stamp,
             tops: roots.encode(),
+            lists: self.overlay.lists(),
             through: self
                 .records
                 .tally()
@@ -727,14 +825,16 @@ impl Shared {
             own: true,
             names: false,
         };
-        let mut mint = Mint::new(writer, clock);
         self.tip = None;
         if self.standing == Standing::Stored {
             self.standing = Standing::Edited;
         }
+        let reader = self.reader(keys, prefix);
         let edits = self
             .overlay
-            .resolve(changes, &placing, &mut mint)
+            .reach(&reader, |text| {
+                text.resolve(changes.clone(), &placing, &mut Mint::new(writer, clock))
+            })
             .map_err(engine)?;
         if edits.is_empty() {
             return Ok(None);
@@ -879,6 +979,7 @@ impl Shared {
                 })?;
         }
         if let Some((from, to)) = renames.writers() {
+            self.caught((keys, prefix))?;
             self.canonical.reclaim(from, to);
             self.persist(keys, prefix, staged)?;
         }
@@ -911,14 +1012,20 @@ impl Shared {
         prefix: &Prefix,
         staged: &mut Writes,
     ) -> Result<(), StorageError> {
+        self.caught((keys, prefix))?;
         self.meta.version += 1;
         let mut paged = Paged::new(keys, prefix, self.meta.generation);
+        self.canonical
+            .reach(&paged, Text::project)
+            .map_err(engine)?;
         paged.stamp(self.meta.version);
         let roots = self
             .canonical
             .persist(&mut paged, &mut Hashes::default())
             .map_err(engine)?;
+        self.shed(keys, prefix, paged.retired())?;
         self.meta.tops = roots.encode();
+        self.meta.lists = self.canonical.lists();
         self.meta.checkpoint = self.meta.version;
         self.meta.logged = 0;
         self.meta.cost = paged.weight();
@@ -926,6 +1033,29 @@ impl Shared {
         let retained = self.retained((keys, prefix))?;
         Step::clear(prefix, staged, retained.unwrap_or(self.meta.version));
         paged.finish(staged, retained)
+    }
+
+    /// Before the rows a checkpoint retired are deleted, the texts held beside the canonical
+    /// version that may still share them read in each path to them (`Text::reach_rows`): the
+    /// overlay, while it stands folded, and the version a replay stopped at.
+    fn shed(
+        &mut self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        retired: &[Key],
+    ) -> Result<(), StorageError> {
+        if retired.is_empty() {
+            return Ok(());
+        }
+        if matches!(self.folding, Folding::Folded) {
+            let reader = self.reader(keys, prefix);
+            self.overlay.reach_rows(&reader, retired).map_err(engine)?;
+        }
+        if let Some(replay) = &mut self.replay {
+            let pages = Paged::new(keys, prefix, self.meta.generation);
+            replay.text.reach_rows(&pages, retired).map_err(engine)?;
+        }
+        Ok(())
     }
 
     /// One answer page's step: logged past the checkpoint while the steps since it weigh less
@@ -964,6 +1094,7 @@ impl Shared {
     ) -> Result<Fed, StorageError> {
         let mut own = Vec::new();
         let mut root = None;
+        self.caught((keys, prefix))?;
         if author.is_some() && self.records.count() > 0 {
             self.ready((keys, prefix))?;
         }
@@ -973,7 +1104,7 @@ impl Shared {
             .records
             .echoes((keys, prefix), author, entries, self.meta.seq)?
         {
-            Some(self.overlay.root(&mut Hashes::default()).map_err(engine)?)
+            Some(self.root((keys, prefix))?)
         } else {
             None
         };
@@ -1002,7 +1133,14 @@ impl Shared {
                     answer: entry.seq,
                 });
             }
-            match self.entry(author, entry, heads, (&mut own, &mut step.items)) {
+            let pages = (self.pages(keys, prefix), self.reader(keys, prefix));
+            match self.entry(
+                (&pages.0, &pages.1),
+                author,
+                entry,
+                heads,
+                (&mut own, &mut step.items),
+            ) {
                 Ok(()) => {}
                 Err(sequence::Error::Mismatch(what)) => return Ok(Fed::Mismatch(what)),
                 Err(error) => return Err(engine(error)),
@@ -1025,9 +1163,10 @@ impl Shared {
                 "an answer page that ends inside a batch".to_owned(),
             ));
         };
+        let pages = self.pages(keys, prefix);
         if self
             .canonical
-            .root(&mut Hashes::default())
+            .reach(&pages, |text| text.root(&mut Hashes::default()))
             .map_err(engine)?
             != root
         {
@@ -1041,13 +1180,14 @@ impl Shared {
                     held.settled = Some(version);
                 })?;
         }
-        step.pin = self.raise(author)?;
+        let reader = self.reader(keys, prefix);
+        step.pin = self.raise((&pages, &reader), author)?;
         self.step(keys, prefix, staged, &step)?;
         self.prune((keys, prefix, staged))?;
         let moved = match shown {
             Some(shown) => {
                 self.ready((keys, prefix))?;
-                self.overlay.root(&mut Hashes::default()).map_err(engine)? != shown
+                self.root((keys, prefix))? != shown
             }
             None => true,
         };
@@ -1064,20 +1204,21 @@ impl Shared {
     /// naming it (docs/laws/retention.md). A record standing below either may name it, or fold
     /// against an item its contraction would re-parent; every later one stands past both. The
     /// descent visits only subtrees holding dropped runs, which are few once each is purged.
-    fn purge(text: &mut Text, pin: u64) -> Result<(), StorageError> {
-        text.purge(pin).map(|_| ()).map_err(engine)
+    fn purge(text: &mut Text, nodes: &dyn Nodes, pin: u64) -> Result<(), sequence::Error> {
+        text.reach(nodes, |text| text.purge(pin)).map(|_| ())
     }
 
     /// One canonical entry on the canonical version.
     fn entry(
         &mut self,
+        pages: (&dyn Nodes, &dyn Nodes),
         author: Option<Writer>,
         entry: &Entry,
         heads: &BTreeMap<u64, Own>,
         (own, items): (&mut Vec<u64>, &mut Vec<Item>),
     ) -> Result<(), sequence::Error> {
         let Some(writer) = author else {
-            return self.apply(entry, entry.head_of.map(|(of, _)| of), items);
+            return self.apply(pages, entry, entry.head_of.map(|(of, _)| of), items);
         };
         if entry.writer == writer {
             if let Some(held) = self.records.holding(entry.counter) {
@@ -1091,8 +1232,8 @@ impl Shared {
                     names: true,
                 };
                 let (edits, clock) = (held.resolved()?, held.clock);
-                self.own(&edits, &placing, entry)?;
-                self.promote(entry, author);
+                self.own(pages.0, &edits, &placing, entry)?;
+                self.promote(pages.1, entry, author);
                 items.push(Item::Place {
                     placing,
                     minter: writer,
@@ -1120,7 +1261,7 @@ impl Shared {
                     own: true,
                     names: true,
                 };
-                self.own(&head.resolved, &placing, entry)?;
+                self.own(pages.0, &head.resolved, &placing, entry)?;
                 items.push(Item::Place {
                     placing,
                     minter: head.writer,
@@ -1130,17 +1271,20 @@ impl Shared {
                 return Ok(());
             }
         }
-        self.apply(entry, entry.head_of.map(|(of, _)| of), items)
+        self.apply(pages, entry, entry.head_of.map(|(of, _)| of), items)
     }
 
     /// This writer's own record or Head placed on its branch, which must give the entry's ops.
     fn own(
         &mut self,
+        nodes: &dyn Nodes,
         edits: &[v2::Edit],
         placing: &Placing,
         entry: &Entry,
     ) -> Result<(), sequence::Error> {
-        let placed = Self::place(&mut self.canonical, edits, placing)?;
+        let placed = self
+            .canonical
+            .reach(nodes, |text| Self::place(text, edits, placing))?;
         let same = placed.len() == entry.resolved.len()
             && placed
                 .iter()
@@ -1158,18 +1302,26 @@ impl Shared {
     /// The pin an answer page leaves the field at: the overrides it has passed expire and the drops
     /// it has passed are purged, on the overlay as well while it stands folded, which then stands a
     /// version on; an overlay not folded is folded again.
-    fn raise(&mut self, author: Option<Writer>) -> Result<u64, StorageError> {
+    fn raise(
+        &mut self,
+        (pages, reader): (&dyn Nodes, &dyn Nodes),
+        author: Option<Writer>,
+    ) -> Result<u64, StorageError> {
         let pin = self.pin();
         let kept = matches!(self.folding, Folding::Folded);
         if let Some(writer) = author {
-            self.canonical.expire(writer, pin).map_err(engine)?;
+            self.canonical
+                .reach(pages, |text| text.expire(writer, pin))
+                .map_err(engine)?;
             if kept {
-                self.overlay.expire(writer, pin).map_err(engine)?;
+                self.overlay
+                    .reach(reader, |text| text.expire(writer, pin))
+                    .map_err(engine)?;
             }
         }
-        Self::purge(&mut self.canonical, pin)?;
+        Self::purge(&mut self.canonical, pages, pin).map_err(engine)?;
         if kept {
-            Self::purge(&mut self.overlay, pin)?;
+            Self::purge(&mut self.overlay, reader, pin).map_err(engine)?;
             self.tip = None;
             if self.standing != Standing::Apart {
                 self.standing = Standing::Moved;
@@ -1182,7 +1334,7 @@ impl Shared {
 
     /// This replica's own record `entry` placed: the overlay lands it where its fold stands,
     /// and folds again when it does not hold it, a record whose fold stayed out.
-    fn promote(&mut self, entry: &Entry, author: Option<Writer>) {
+    fn promote(&mut self, nodes: &dyn Nodes, entry: &Entry, author: Option<Writer>) {
         if !matches!(self.folding, Folding::Folded) {
             return;
         }
@@ -1191,7 +1343,9 @@ impl Shared {
             .collect();
         if self
             .overlay
-            .promote(&ops, entry.writer, FOLD + entry.counter, entry.seq)
+            .reach(nodes, |text| {
+                text.promote(&ops, entry.writer, FOLD + entry.counter, entry.seq)
+            })
             .is_err()
         {
             self.fold(author);
@@ -1202,6 +1356,7 @@ impl Shared {
     /// drops out of every view from its seq on; on the overlay as well while it stands folded.
     fn apply(
         &mut self,
+        (pages, reader): (&dyn Nodes, &dyn Nodes),
         entry: &Entry,
         owner: Option<Writer>,
         items: &mut Vec<Item>,
@@ -1209,9 +1364,10 @@ impl Shared {
         let kept = matches!(self.folding, Folding::Folded);
         for (index, op) in entry.resolved.iter().enumerate() {
             let tag = Tag::new(entry.seq, u32::try_from(index).unwrap_or(u32::MAX));
-            self.canonical.apply(&op.form, tag, owner)?;
+            let apply = |text: &mut Text| text.apply(&op.form, tag, owner);
+            self.canonical.reach(pages, apply)?;
             if kept {
-                self.overlay.apply(&op.form, tag, owner)?;
+                self.overlay.reach(reader, apply)?;
             }
         }
         items.push(Item::Apply {
@@ -1294,6 +1450,7 @@ impl Shared {
             return Ok(Err("the snapshot's root".to_owned()));
         }
         index(&mut text)?;
+        text.file(&mut staging).map_err(engine)?;
         self.keep((keys, prefix, staged), writer, &|counter| {
             held.contains(&counter)
         })?;
@@ -1305,6 +1462,7 @@ impl Shared {
         self.meta.generation = next;
         self.meta.seq = seq;
         self.meta.tops = tops.to_vec();
+        self.meta.lists = text.lists();
         self.meta.version = self.meta.version.max(stage.version).max(seq);
         self.meta.checkpoint = self.meta.version;
         self.meta.logged = 0;
@@ -1314,6 +1472,7 @@ impl Shared {
         staging.drop_generation(old);
         staging.finish(staged, None)?;
         self.canonical = text;
+        self.behind = None;
         let mut out = Vec::new();
         for counter in held {
             if self.records.pending(keys, prefix, *counter)?.is_some() {

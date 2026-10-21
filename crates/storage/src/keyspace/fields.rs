@@ -6,6 +6,8 @@
 //!   position and the version that wrote it);
 //! - reclaim list: `[FieldGone]…[version][n]` → a page row or a generation's range the step at
 //!   that version stopped reaching, deleted by the next step;
+//! - run index: `[FieldRuns]…[generation][container][first id]` → the last clock of an order run
+//!   and where its leaf was filed, which a partly read order finds an item by;
 //! - records: `[FieldPending]…[counter]` → one of this replica's records as the field keeps it;
 //! - steps: `[FieldSteps]…[version]` → a canonical step past the field's checkpoint, which an
 //!   open replays on its pages;
@@ -119,6 +121,7 @@ impl Keys<'_> {
             order: at(Table::FieldOrder),
             view: at(Table::FieldView),
             gone: at(Table::FieldGone),
+            runs: at(Table::FieldRuns),
             pending: at(Table::FieldPending),
             steps: at(Table::FieldSteps),
             meta,

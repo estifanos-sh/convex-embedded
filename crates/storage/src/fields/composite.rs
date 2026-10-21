@@ -578,6 +578,7 @@ impl Composite {
             version: self.meta.version,
             stamp,
             tops,
+            lists: Vec::new(),
             through: self
                 .records
                 .tally()

@@ -140,6 +140,9 @@ pub(crate) struct Meta {
     /// kind's field tops (`v2::Field::persist`). The canonical version is the checkpoint with
     /// the steps logged past it replayed (`Step`).
     pub(crate) tops: Vec<u8>,
+    /// A plain text's overrides and own-authored-delete marks at its checkpoint (`Text::lists`),
+    /// which an open reads beside its tops rather than finding them in every run.
+    pub(crate) lists: Vec<u8>,
     /// The version its checkpoint was written at.
     pub(crate) checkpoint: u64,
     /// The bytes of the steps logged since the checkpoint, and the bytes the checkpoint wrote:
@@ -168,6 +171,8 @@ pub(crate) struct Drawn {
     pub(crate) version: u64,
     pub(crate) stamp: u64,
     pub(crate) tops: Vec<u8>,
+    /// Its overrides and marks, as `Meta::lists`.
+    pub(crate) lists: Vec<u8>,
     pub(crate) through: u64,
 }
 
@@ -193,6 +198,7 @@ impl Meta {
             generation: 0,
             version: 0,
             tops: Vec::new(),
+            lists: Vec::new(),
             checkpoint: 0,
             logged: 0,
             cost: 0,
@@ -214,6 +220,7 @@ impl Meta {
         out.u32(self.generation);
         out.u64(self.version);
         out.bytes(&self.tops);
+        out.bytes(&self.lists);
         out.u64(self.checkpoint);
         out.u64(self.logged);
         out.u64(self.cost);
@@ -222,6 +229,7 @@ impl Meta {
             out.u64(drawn.version);
             out.u64(drawn.stamp);
             out.bytes(&drawn.tops);
+            out.bytes(&drawn.lists);
             out.u64(drawn.through);
         });
         out.u64(self.past);
@@ -240,6 +248,7 @@ impl Meta {
         let generation = reader.u32()?;
         let version = reader.u64()?;
         let tops = reader.bytes()?;
+        let lists = reader.bytes()?;
         let checkpoint = reader.u64()?;
         let logged = reader.u64()?;
         let cost = reader.u64()?;
@@ -249,6 +258,7 @@ impl Meta {
                 version: reader.u64()?,
                 stamp: reader.u64()?,
                 tops: reader.bytes()?,
+                lists: reader.bytes()?,
                 through: reader.u64()?,
             })
         })?;
@@ -265,6 +275,7 @@ impl Meta {
             generation,
             version,
             tops,
+            lists,
             checkpoint,
             logged,
             cost,

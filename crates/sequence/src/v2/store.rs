@@ -11,6 +11,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 
 use crate::error::Error;
+use crate::id::Id;
 
 use super::order::OrderPage;
 use super::view::ViewPage;
@@ -139,6 +140,30 @@ pub trait Nodes {
     /// A row the roots written from now on no longer reach: collected once no retained root
     /// reads it.
     fn retire(&mut self, key: &Key) -> Result<(), Error>;
+    /// File each run `(first, len)` of an order leaf anchored on `leaf`, under the node anchored
+    /// on `parent`, as what `find` answers for its items: the runs of a leaf a persist wrote or
+    /// moved. `changed` when the leaf's runs changed, so one may have taken in runs filed before.
+    /// A store that opens no tree partly files nothing.
+    fn file(
+        &mut self,
+        _container: u32,
+        (_parent, _leaf): (&Id, &Id),
+        _runs: &[(Id, u32)],
+        _changed: bool,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// Where the order leaf holding `id` was last filed: its anchor and its parent's. A hint a
+    /// partly read tree checks against the pages it reads, never trusts.
+    fn find(&self, _container: u32, _id: &Id) -> Result<Option<(Id, Id)>, Error> {
+        Ok(None)
+    }
+
+    /// The newest row standing at `position`: a hint of a stored node's place, as `find`.
+    fn latest(&self, _position: &Position) -> Result<Option<Key>, Error> {
+        Ok(None)
+    }
 }
 
 /// Pages held in memory, every version kept until collected.

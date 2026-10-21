@@ -48,6 +48,7 @@ pub(crate) fn engine(error: sequence::Error) -> crate::error::StorageError {
         sequence::Error::Mismatch(what) | sequence::Error::Store(what) => {
             StorageError::Invariant(what)
         }
+        unreached @ sequence::Error::Unreached(_) => StorageError::Invariant(unreached.to_string()),
     }
 }
 

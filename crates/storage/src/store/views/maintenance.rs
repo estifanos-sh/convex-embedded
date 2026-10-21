@@ -49,6 +49,12 @@ impl Maintenance<'_> {
         self.store.driver.steps()
     }
 
+    /// The field pages the store decoded so far: of order trees, and of the rest. Counted for
+    /// the store's gates, which hold a read off the order tree and an open to its top.
+    pub fn pages(&self) -> (u64, u64) {
+        self.store.driver.pages()
+    }
+
     /// Bytes the engine holds in memory, each within its budget: its memtables and its block
     /// cache. What the store holds beside them is what grows with the work it holds.
     pub fn held(&self) -> Result<u64, StorageError> {

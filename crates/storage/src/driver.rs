@@ -5,7 +5,7 @@ use crate::arena::Arenas;
 use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::keyspace::names::Names;
-use crate::keyspace::{engine, Keys};
+use crate::keyspace::{engine, Keys, Pages};
 use crate::outbox::{Frame, Outbox};
 
 #[cold]
@@ -65,6 +65,7 @@ pub(crate) struct Driver {
     arenas: Arenas,
     open: Guarded<Open>,
     names: Guarded<Names>,
+    pages: Pages,
     generation: AtomicI64,
     ended: AtomicBool,
     /// Whether a commit returns only once it is durable: a FULL commit.
@@ -251,6 +252,7 @@ impl Driver {
                 frames: Vec::new(),
             }),
             names: Guarded::new(Names::default()),
+            pages: Pages::default(),
             generation: AtomicI64::new(0),
             ended: AtomicBool::new(false),
             full: AtomicBool::new(false),
@@ -278,6 +280,11 @@ impl Driver {
     /// Entries the engine's scans stepped onto so far, deletions included.
     pub(crate) fn steps(&self) -> u64 {
         self.engine.steps()
+    }
+
+    /// The field pages decoded so far: of order trees, and of the rest.
+    pub(crate) fn pages(&self) -> (u64, u64) {
+        self.pages.counts()
     }
 
     /// Bytes the engine holds in memory: its memtables and its block cache.
@@ -579,13 +586,13 @@ impl Driver {
         let mut open = self.open.lock();
         let generation = self.generation();
         if let Some(txn) = &mut open.txn {
-            let mut keys = Keys::new(txn, &self.names, generation);
+            let mut keys = Keys::new(txn, &self.names, &self.pages, generation);
             let done = work(&mut keys);
             keys.names_flush();
             return done;
         }
         let mut alone = self.engine.transaction();
-        let mut keys = Keys::new(&mut alone, &self.names, generation);
+        let mut keys = Keys::new(&mut alone, &self.names, &self.pages, generation);
         let done = work(&mut keys);
         keys.names_flush();
         let wrote = alone.staged();
@@ -625,7 +632,7 @@ impl Driver {
         snapshot: &mut lsm::Transaction,
         work: &mut dyn FnMut(&mut Keys<'_>) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        let mut keys = Keys::reading(snapshot, &self.names, self.generation());
+        let mut keys = Keys::reading(snapshot, &self.names, &self.pages, self.generation());
         let out = work(&mut keys)?;
         if snapshot.staged() {
             return Err(StorageError::Invariant(

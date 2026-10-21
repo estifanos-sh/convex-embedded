@@ -98,6 +98,9 @@ pub struct Placing {
     pub names: bool,
 }
 
+/// A text's overrides and own-authored-delete marks, which its container index lists.
+pub type Lists = (Held<Override>, Held<Mark>);
+
 /// An own-authored-delete mark as the container's index holds it, for expiry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Mark {
@@ -465,7 +468,7 @@ impl Text {
         self.content.slice(start, stop, &mut text);
         let mut pieces = Vec::new();
         let mut rest = text.as_str();
-        self.order.pieces(start, stop, &mut |first, len| {
+        self.order.cover(start, stop, &mut |first, len| {
             let cut = rest
                 .char_indices()
                 .nth(len as usize)
@@ -475,7 +478,7 @@ impl Text {
                 text: &rest[..cut],
             });
             rest = &rest[cut..];
-        });
+        })?;
         let mut leaves = Piece::leaves(&pieces);
         drop(pieces);
         // Leaves the stretch left as they were keep their place: only the changed ones are
@@ -532,10 +535,31 @@ impl Text {
         container: u32,
         nodes: &dyn Nodes,
         roots: &Roots,
+        lists: (Held<Override>, Held<Mark>),
+        rich: bool,
+    ) -> Result<Self, Error> {
+        let mut text = Self::lazy(container, nodes, roots, lists, false)?;
+        text.order.load(nodes)?;
+        if rich {
+            let view = View::open_of(container, Tree::Marks, nodes, roots.marks.as_ref())?;
+            text.rich = Some(Marks::open(view, &text.order)?);
+        }
+        Ok(text)
+    }
+
+    /// [`Self::open`] with its order read only where a walk steps (`Order::lazy`, `reach`); a
+    /// rich text, whose marks are found by their ends, reads its order whole.
+    pub fn lazy(
+        container: u32,
+        nodes: &dyn Nodes,
+        roots: &Roots,
         (overrides, marks): (Held<Override>, Held<Mark>),
         rich: bool,
     ) -> Result<Self, Error> {
-        let mut order = Order::open(container, nodes, roots.order.as_ref())?;
+        if rich {
+            return Self::open(container, nodes, roots, (overrides, marks), rich);
+        }
+        let mut order = Order::lazy(container, roots.order.as_ref())?;
         order.aliases = roots.aliases.clone();
         let view = View::open(container, nodes, roots.view.as_ref())?;
         let mut content = Rope::default();
@@ -543,21 +567,119 @@ impl Text {
             let text = Piece::decode(&leaf)?.text;
             content.insert(content.len(), text);
         }
-        let rich = if rich {
-            let view = View::open_of(container, Tree::Marks, nodes, roots.marks.as_ref())?;
-            Some(Marks::open(view, &order)?)
-        } else {
-            None
-        };
         Ok(Self {
             order,
             view,
             overrides,
             marks,
-            rich,
+            rich: None,
             content,
             stretches: Stretches::default(),
         })
+    }
+
+    /// `work` on this text, its order read from `nodes` wherever the work steps: on a copy while
+    /// a page is unread, read in and the work done again from the start each time it steps onto
+    /// one, so what it changed stands only once it ran on what it read. Whatever else `work`
+    /// changes it changes again on each run.
+    pub fn reach<T>(
+        &mut self,
+        nodes: &dyn Nodes,
+        mut work: impl FnMut(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut out = None;
+        self.reached(nodes, &mut |text| {
+            out = Some(work(text)?);
+            Ok(())
+        })?;
+        out.ok_or_else(|| Error::mismatch("a reach that ran no work"))
+    }
+
+    fn reached(
+        &mut self,
+        nodes: &dyn Nodes,
+        work: &mut dyn FnMut(&mut Self) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        loop {
+            if self.order.complete() {
+                return work(self);
+            }
+            let mut trial = self.clone();
+            match work(&mut trial) {
+                Err(Error::Unreached(miss)) => self.order.reach(nodes, &miss)?,
+                done => {
+                    *self = trial;
+                    return done;
+                }
+            }
+        }
+    }
+
+    /// [`Order::file`].
+    pub fn file(&self, nodes: &mut dyn Nodes) -> Result<(), Error> {
+        self.order.file(nodes)
+    }
+
+    /// Before a persist that retires `keys`: [`Order::reach_rows`].
+    pub fn reach_rows(&mut self, nodes: &dyn Nodes, keys: &[Key]) -> Result<(), Error> {
+        self.order.reach_rows(nodes, keys)
+    }
+
+    /// Its overrides and own-authored-delete marks, as a store keeps them beside its tops: what
+    /// a text opened in part cannot find without reading every run (`Lane::indexed`).
+    #[must_use]
+    pub fn lists(&self) -> Vec<u8> {
+        let mut out = value::Writer::new();
+        out.count(self.overrides.iter().count());
+        for held in self.overrides.iter() {
+            out.raw(&held.writer.0);
+            codec::id(&mut out, &held.first);
+            let after = match held.under {
+                super::tag::Under::Start => None,
+                super::tag::Under::After(id) => Some(id),
+            };
+            codec::opt_id(&mut out, after.as_ref());
+            held.placed.write(&mut out);
+            out.u64(held.pin);
+        }
+        out.count(self.marks.iter().count());
+        for mark in self.marks.iter() {
+            out.raw(&mark.writer.0);
+            out.u64(mark.seq);
+            codec::id(&mut out, &mark.first);
+            codec::id(&mut out, &mark.last);
+        }
+        out.finish()
+    }
+
+    /// The overrides and marks `lists` wrote.
+    pub fn read_lists(bytes: &[u8]) -> Result<Lists, value::Refusal> {
+        let mut reader = value::Reader::new(bytes);
+        let writer = |reader: &mut value::Reader<'_>| reader.array().map(Writer);
+        let count = reader.count()?;
+        let mut overrides = Vec::with_capacity(count.min(reader.rest().len()));
+        for _ in 0..count {
+            overrides.push(Override {
+                writer: writer(&mut reader)?,
+                first: codec::read_id(&mut reader)?,
+                under: codec::read_opt_id(&mut reader)?
+                    .map_or(super::tag::Under::Start, super::tag::Under::After),
+                placed: Tag::read(&mut reader)?,
+                pin: reader.u64()?,
+            });
+        }
+        let count = reader.count()?;
+        let mut marks = Vec::with_capacity(count.min(reader.rest().len()));
+        for _ in 0..count {
+            marks.push(Mark {
+                writer: writer(&mut reader)?,
+                seq: reader.u64()?,
+                first: codec::read_id(&mut reader)?,
+                last: codec::read_id(&mut reader)?,
+            });
+        }
+        reader.finish()?;
+        Ok((overrides.into_iter().collect(), marks.into_iter().collect()))
     }
 
     /// Apply another writer's canonical op: an insert right after its left, a delete interval,

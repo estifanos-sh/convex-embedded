@@ -1,4 +1,4 @@
-use sequence::v2::{Key, Tree};
+use sequence::v2::{Key, Position, Tree};
 
 use super::writes::Writes;
 
@@ -9,6 +9,7 @@ pub(crate) struct Prefix {
     pub(crate) order: Vec<u8>,
     pub(crate) view: Vec<u8>,
     pub(crate) gone: Vec<u8>,
+    pub(crate) runs: Vec<u8>,
     pub(crate) pending: Vec<u8>,
     pub(crate) steps: Vec<u8>,
 }
@@ -42,6 +43,23 @@ impl Prefix {
         key
     }
 
+    /// The run index of container `container` in `generation`.
+    pub(crate) fn runs(&self, generation: u32, container: u32) -> Vec<u8> {
+        let mut key = self.runs.clone();
+        key.extend_from_slice(&generation.to_be_bytes());
+        key.extend_from_slice(&container.to_be_bytes());
+        key
+    }
+
+    /// The rows of every version of the node at `position` in `generation`.
+    pub(crate) fn position(&self, generation: u32, position: &Position) -> Vec<u8> {
+        let mut out = value::Writer::new();
+        position.write(&mut out);
+        let mut row = self.pages(position.tree, generation);
+        row.extend_from_slice(&out.finish());
+        row
+    }
+
     /// The row of page `key` in `generation`.
     pub(crate) fn page(&self, generation: u32, key: &Key) -> Vec<u8> {
         let mut out = value::Writer::new();
@@ -70,20 +88,26 @@ impl Prefix {
         vec![0xFF; prefix.len() + 1]
     }
 
-    /// Delete generation `generation`'s pages.
+    /// Delete generation `generation`'s pages and run index.
     pub(crate) fn clear(&self, generation: u32, staged: &mut Writes) {
-        for tree in [Tree::Order, Tree::View] {
-            let pages = self.pages(tree, generation);
+        let mut runs = self.runs.clone();
+        runs.extend_from_slice(&generation.to_be_bytes());
+        for pages in [
+            self.pages(Tree::Order, generation),
+            self.pages(Tree::View, generation),
+            runs,
+        ] {
             staged.range(pages.clone(), Self::end(&pages));
         }
     }
 
     /// Every range a field's records sit in but its meta.
-    pub(crate) fn ranges(&self) -> [&Vec<u8>; 5] {
+    pub(crate) fn ranges(&self) -> [&Vec<u8>; 6] {
         [
             &self.order,
             &self.view,
             &self.gone,
+            &self.runs,
             &self.pending,
             &self.steps,
         ]

@@ -82,6 +82,24 @@ pub(crate) fn flat(
     pass
 }
 
+/// A gate held to none at either size: a path that must not touch what it counts. Prints its
+/// line.
+pub(crate) fn none(
+    item: impl Display,
+    name: &str,
+    unit: &str,
+    n: u64,
+    small: u64,
+    large: u64,
+) -> bool {
+    let pass = small == 0 && large == 0;
+    println!(
+        "{}",
+        gate(item, name, unit, (n, 10 * n), (small, large), "= 0", pass)
+    );
+    pass
+}
+
 /// A gate linear when its count at `10n` is at most twenty times its count at `n`, for a path its
 /// law costs by the value it is handed: a quadratic takes a hundred times. Prints its line.
 pub(crate) fn linear(

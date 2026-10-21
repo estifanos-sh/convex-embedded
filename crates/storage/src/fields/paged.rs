@@ -2,7 +2,8 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
-use sequence::v2::{Key, Nodes, OrderPage, Page, Tree, ViewPage};
+use sequence::v2::{Key, Nodes, OrderPage, Page, Position, Tree, ViewPage};
+use sequence::{Id, ID};
 use value::{Reader, Refusal, Writer as Bytes};
 
 use super::prefix::Prefix;
@@ -20,6 +21,12 @@ fn missing(key: &Key) -> sequence::Error {
 #[inline(never)]
 fn refused(refusal: &Refusal) -> sequence::Error {
     sequence::Error::Store(format!("a field's page: {refusal}"))
+}
+
+#[cold]
+#[inline(never)]
+fn failed(error: &StorageError) -> sequence::Error {
+    sequence::Error::Store(error.to_string())
 }
 
 /// The bit an overlay's page versions carry: a canonical version never reaches it, so a key
@@ -87,6 +94,22 @@ impl<'a, 'k> Paged<'a, 'k> {
         }
     }
 
+    /// The generations its lookups read, newest first: the overlay's own, then the canonical
+    /// version's it shares.
+    fn halves(&self) -> impl Iterator<Item = u32> {
+        let own = self.overlay.then(|| Prefix::overlay(self.generation));
+        own.into_iter().chain(std::iter::once(self.generation))
+    }
+
+    /// The generation its writes land under.
+    const fn half(&self) -> u32 {
+        if self.overlay {
+            Prefix::overlay(self.generation)
+        } else {
+            self.generation
+        }
+    }
+
     /// The version every later write is stamped with.
     pub(crate) fn stamp(&mut self, version: u64) {
         self.version = version;
@@ -150,10 +173,16 @@ impl<'a, 'k> Paged<'a, 'k> {
 
     /// The whole of generation `generation` is gone once the step that swapped past it commits.
     pub(crate) fn drop_generation(&mut self, generation: u32) {
-        for (at, tree) in [Tree::Order, Tree::View].into_iter().enumerate() {
+        let mut runs = self.prefix.runs.clone();
+        runs.extend_from_slice(&generation.to_be_bytes());
+        let ranges = [
+            self.prefix.pages(Tree::Order, generation),
+            self.prefix.pages(Tree::View, generation),
+            runs,
+        ];
+        for (at, lower) in ranges.into_iter().enumerate() {
             let mut row = Prefix::at(&self.prefix.gone, self.version);
             row.extend_from_slice(&(u32::MAX - u32::try_from(at).unwrap_or(0)).to_be_bytes());
-            let lower = self.prefix.pages(tree, generation);
             let mut out = Bytes::new();
             out.byte(1);
             out.bytes(&lower);
@@ -220,8 +249,9 @@ impl Nodes for Paged<'_, '_> {
         let bytes = self
             .keys
             .read(&self.row(key))
-            .map_err(|error| sequence::Error::Store(error.to_string()))?
+            .map_err(|error| failed(&error))?
             .ok_or_else(|| missing(key))?;
+        self.keys.pages.read(key.position.tree);
         let page = match key.position.tree {
             Tree::Order => Page::Order(OrderPage::decode(&bytes).map_err(|it| refused(&it))?),
             Tree::View | Tree::Marks | Tree::Directory => {
@@ -242,6 +272,94 @@ impl Nodes for Paged<'_, '_> {
         };
         self.put(key.clone(), page);
         Ok(key)
+    }
+
+    fn file(
+        &mut self,
+        container: u32,
+        (parent, leaf): (&Id, &Id),
+        runs: &[(Id, u32)],
+        changed: bool,
+    ) -> Result<(), sequence::Error> {
+        let base = self.prefix.runs(self.half(), container);
+        let row = |id: &Id| {
+            let mut key = base.clone();
+            key.extend_from_slice(&id.bytes());
+            key
+        };
+        for (first, len) in runs {
+            let last = first.add(len.saturating_sub(1));
+            let mut out = Bytes::new();
+            out.u64(last.clock);
+            out.raw(&leaf.bytes());
+            out.raw(&parent.bytes());
+            self.writes.put(row(first), out.finish());
+            if changed && *len > 1 {
+                self.writes.range(row(&first.add(1)), row(&last.add(1)));
+            }
+        }
+        Ok(())
+    }
+
+    fn find(&self, container: u32, id: &Id) -> Result<Option<(Id, Id)>, sequence::Error> {
+        for half in self.halves() {
+            let base = self.prefix.runs(half, container);
+            let mut lower = base.clone();
+            lower.extend_from_slice(&id.writer.0);
+            let mut upper = base;
+            upper.extend_from_slice(&id.bytes());
+            let mut found = None;
+            self.keys
+                .visit(
+                    Bound::Included(lower.as_slice()),
+                    Bound::Included(upper.as_slice()),
+                    lsm::Order::Desc,
+                    1,
+                    &mut |_, bytes| {
+                        let mut reader = Reader::new(bytes);
+                        found = (|| -> Result<_, Refusal> {
+                            let last = reader.u64()?;
+                            let leaf = reader.array()?;
+                            let parent = reader.array()?;
+                            Ok((last, leaf, parent))
+                        })()
+                        .ok();
+                    },
+                )
+                .map_err(|error| failed(&error))?;
+            let filed = found.and_then(|(last, leaf, parent): (u64, [u8; ID], [u8; ID])| {
+                Some((last, Id::decode(&leaf)?, Id::decode(&parent)?))
+            });
+            if let Some((_, leaf, parent)) = filed.filter(|(last, ..)| id.clock <= *last) {
+                return Ok(Some((leaf, parent)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn latest(&self, position: &Position) -> Result<Option<Key>, sequence::Error> {
+        for half in self.halves() {
+            let lower = self.prefix.position(half, position);
+            let upper = Prefix::end(&lower);
+            let head = self.prefix.pages(position.tree, half).len();
+            let mut found = None;
+            self.keys
+                .visit(
+                    Bound::Included(lower.as_slice()),
+                    Bound::Excluded(upper.as_slice()),
+                    lsm::Order::Desc,
+                    1,
+                    &mut |row, _| {
+                        let mut reader = Reader::new(row.get(head..).unwrap_or_default());
+                        found = Key::read(&mut reader).ok();
+                    },
+                )
+                .map_err(|error| failed(&error))?;
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
     }
 
     fn retire(&mut self, key: &Key) -> Result<(), sequence::Error> {

@@ -75,7 +75,9 @@ impl Samples {
     pub(crate) fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         match table {
             Table::FieldMeta => Self::metas(keys),
-            Table::FieldOrder | Table::FieldView | Table::FieldGone => Self::pages(keys, table),
+            Table::FieldOrder | Table::FieldView | Table::FieldGone | Table::FieldRuns => {
+                Self::pages(keys, table)
+            }
             Table::FieldRecords => Self::record(keys),
             Table::FieldPending => Self::pending(keys),
             Table::FieldPins => keys.field_pin_write(IDENTITY, "body", Some(7)),
@@ -115,6 +117,7 @@ impl Samples {
                 meta.generation = 2;
                 meta.version = 5;
                 meta.tops = vec![1, 2, 3];
+                meta.lists = vec![0, 0];
                 meta.checkpoint = 4;
                 meta.logged = 40;
                 meta.cost = 900;
@@ -122,6 +125,7 @@ impl Samples {
                     version: 5,
                     stamp: 2,
                     tops: vec![4, 5, 6],
+                    lists: vec![0, 0],
                     through: 9,
                 });
                 meta.past = 12;

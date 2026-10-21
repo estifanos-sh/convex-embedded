@@ -12,8 +12,10 @@
 //!   floor under `remote`; its peak is held linear, since each record grows the text it reads.
 //! - `remote` (2): an answer page and the field's next read with `n` records pending: another
 //!   writer's 32 entries apart from them (`remote apply`), or the device's own oldest record placed
-//!   (`own apply`), each in allocations and peak bytes; the peak is held linear as the read's is,
-//!   since the answer opens the same overlay.
+//!   (`own apply`), in allocations; the answer's peak is held flat, for it reaches only the pages
+//!   its entries name, and the read's linear, as `pending read`'s is. The pages the answer reads and
+//!   those one more keystroke reads after it are flat (a field opens at its top), and the read
+//!   reads no order page (`docs/laws/read-cost.md`).
 //! - `refusal` (3): one record refused with `n` records pending, and on a text `n` long.
 //! - `staged` (8, 9): a mutation's write and then its read of one table, once it staged `n` rows
 //!   there and read them in that order before: rows it inserted read by position
@@ -159,11 +161,28 @@ fn kept(dir: &Path, n: usize) -> Result<(u64, u64), StorageError> {
     Ok((usage.blocks, usage.peak))
 }
 
+/// What a remote change costs a field with `n` records pending.
+struct Remote {
+    /// The answer page and the read after it, in allocations.
+    blocks: u64,
+    /// The answer page's peak bytes.
+    answer: u64,
+    /// The read's peak bytes.
+    read: u64,
+    /// The pages the answer read.
+    pages: u64,
+    /// The order pages the read read.
+    order: u64,
+    /// The pages one more keystroke read after them.
+    keystroke: u64,
+}
+
 /// What a remote change costs a field with `n` records pending: an answer page and the read of the
-/// field after it, which stands the overlay on the version the page moved to. `own` places the
-/// device's own oldest record (the deployment's Head moving under the rest); otherwise the page
-/// is 32 entries of another writer, apart from where the pending records write.
-fn remote(dir: &Path, n: usize, own: bool) -> Result<(u64, u64), StorageError> {
+/// field after it, which stands the overlay on the version the page moved to, then one more
+/// keystroke. `own` places the device's own oldest record (the deployment's Head moving under the
+/// rest); otherwise the page is 32 entries of another writer, apart from where the pending records
+/// write.
+fn remote(dir: &Path, n: usize, own: bool) -> Result<Remote, StorageError> {
     let label = if own { "own" } else { "other" };
     let (mut deployment, mut device) = offline(dir, &format!("scale-remote-{label}-{n}"), 100, n)?;
     if own {
@@ -190,12 +209,32 @@ fn remote(dir: &Path, n: usize, own: bool) -> Result<(u64, u64), StorageError> {
         })
         .collect();
     let fields = device.store.fields();
-    let (usage, read) = HEAP.measure(|| -> Result<Value, StorageError> {
-        fields.answer(&device.field, entries, &heads)?;
-        fields.read(&device.field)
-    });
-    read?;
-    Ok((usage.blocks, usage.peak))
+    let maintenance = device.store.maintenance();
+    let before = maintenance.pages();
+    let (answer, answered) = HEAP.measure(|| fields.answer(&device.field, entries, &heads));
+    answered?;
+    let between = maintenance.pages();
+    let (read, value) = HEAP.measure(|| fields.read(&device.field));
+    let value = value?;
+    let after = maintenance.pages();
+    let Value::String(text) = value else {
+        return Err(StorageError::Invariant(
+            "a text field read no string".to_owned(),
+        ));
+    };
+    let counter = fields.replica()?.next;
+    let typed = Value::String(format!("k{text}"));
+    let start = maintenance.pages();
+    fields.author(counter, &format!("m:{counter}"), &[(device.field, typed)])?;
+    let end = maintenance.pages();
+    Ok(Remote {
+        blocks: answer.blocks + read.blocks,
+        answer: answer.peak,
+        read: read.peak,
+        pages: (between.0 - before.0) + (between.1 - before.1),
+        order: after.0 - between.0,
+        keystroke: (end.0 - start.0) + (end.1 - start.1),
+    })
 }
 
 fn refusal(dir: &Path, chars: usize, n: usize) -> Result<u64, StorageError> {
@@ -1542,6 +1581,59 @@ fn plans(dir: &Path) -> Result<bool, StorageError> {
     Ok(flat)
 }
 
+/// Gate 2's text rows: one remote page and one own page applied to a text that grew tenfold.
+fn texts(dir: &Path) -> Result<bool, StorageError> {
+    let blocks = "allocations";
+    let mut flat = true;
+    for (own, name) in [(false, "remote apply"), (true, "own apply")] {
+        let small = remote(dir, 500, own)?;
+        let large = remote(dir, 5_000, own)?;
+        flat &= super::flat(2, name, blocks, 500, small.blocks, large.blocks);
+        let named = |what: &str| format!("{name} {what}");
+        flat &= super::flat(
+            2,
+            &named("answer peak"),
+            "peak bytes",
+            500,
+            small.answer,
+            large.answer,
+        );
+        flat &= super::linear(
+            2,
+            &named("read peak"),
+            "peak bytes",
+            500,
+            small.read,
+            large.read,
+        );
+        flat &= super::flat(
+            2,
+            &named("pages"),
+            "pages read",
+            500,
+            small.pages,
+            large.pages,
+        );
+        flat &= super::none(
+            2,
+            &named("read order pages"),
+            "order pages read",
+            500,
+            small.order,
+            large.order,
+        );
+        flat &= super::flat(
+            2,
+            &named("keystroke pages"),
+            "pages read",
+            500,
+            small.keystroke,
+            large.keystroke,
+        );
+    }
+    Ok(flat)
+}
+
 pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
     let blocks = "allocations";
     let mut flat = true;
@@ -1554,18 +1646,18 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
         drain(dir, 10_000)?,
     );
     flat &= super::flat(2, "page", blocks, 500, page(dir, 500)?, page(dir, 5_000)?);
-    for (own, name) in [
-        (None, "pending read"),
-        (Some(false), "remote apply"),
-        (Some(true), "own apply"),
-    ] {
-        let measure = |n| own.map_or_else(|| kept(dir, n), |own| remote(dir, n, own));
-        let (small, small_peak) = measure(500)?;
-        let (large, large_peak) = measure(5_000)?;
-        flat &= super::flat(2, name, blocks, 500, small, large);
-        let peak = format!("{name} peak");
-        flat &= super::linear(2, &peak, "peak bytes", 500, small_peak, large_peak);
-    }
+    let (small, small_peak) = kept(dir, 500)?;
+    let (large, large_peak) = kept(dir, 5_000)?;
+    flat &= super::flat(2, "pending read", blocks, 500, small, large);
+    flat &= super::linear(
+        2,
+        "pending read peak",
+        "peak bytes",
+        500,
+        small_peak,
+        large_peak,
+    );
+    flat &= texts(dir)?;
     flat &= super::flat(
         3,
         "refusal pending",

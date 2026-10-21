@@ -8,13 +8,18 @@
 //! leaf, the parent-pointer walk for an id's place, run joining, and the lazy delete, retract and
 //! `named` tags a range write leaves on the nodes covering it. It lives in memory; `persist` writes
 //! the nodes changed since as pages, the page codec being only the persistence boundary.
+//!
+//! A tree opened `lazy` holds its top as a stub and reads a page only when a walk steps into it
+//! (`reach`): an item it looks up by id is found through where the store filed its leaf
+//! (`Nodes::find`), each hint checked against the pages read; one that leads nowhere reads the
+//! tree whole, which alone knows an item absent.
 
 use std::sync::Arc;
 
-use crate::error::Error;
+use crate::error::{Error, Miss};
 use crate::id::{Id, Writer, ID};
-use crate::shared::{Slab as _, Slots, ARC};
-use crate::tree::{At, Laid, Slot, Tree, Write};
+use crate::shared::{Map as _, Slab as _, Slots, Sorted, ARC};
+use crate::tree::{At, Slot, Tree, Write};
 
 use super::aliases::Aliases;
 use super::pack::Pack;
@@ -98,8 +103,8 @@ impl Spot {
 }
 
 /// A slot's last page: its key (a leaf's group's), the item it is anchored on (its own: a leaf's
-/// group is anchored on its first leaf's), the parent it named, a leaf's encoded size, and how
-/// many leaves its page holds.
+/// group is anchored on its first leaf's), the parent it named, a leaf's encoded size, how many
+/// leaves its page holds and which of them it is.
 #[derive(Clone, Debug)]
 struct Stored {
     key: Key,
@@ -107,6 +112,7 @@ struct Stored {
     under: Option<(u8, Id)>,
     bytes: u64,
     group: usize,
+    nth: usize,
 }
 
 /// The leaves of one stored page, and its last page while that still stands for them.
@@ -128,6 +134,22 @@ fn anchor_of(position: &Position) -> Result<Id, Error> {
     Id::decode(&position.anchor).ok_or_else(|| Error::mismatch("an order page anchored on no id"))
 }
 
+/// A slot as a map value: its handle, and whether it is a node.
+const fn code(slot: Slot) -> u32 {
+    match slot {
+        Slot::Leaf(leaf) => leaf << 1,
+        Slot::Node(node) => (node << 1) | 1,
+    }
+}
+
+const fn slot_of(code: u32) -> Slot {
+    if code & 1 == 0 {
+        Slot::Leaf(code >> 1)
+    } else {
+        Slot::Node(code >> 1)
+    }
+}
+
 /// One container's order tree.
 #[derive(Clone)]
 pub struct Order {
@@ -135,6 +157,12 @@ pub struct Order {
     tree: Tree<Run>,
     leaves: Slots<Option<Stored>>,
     nodes: Slots<Option<Stored>>,
+    /// The tree's summary while its root is a stub.
+    top: Option<Summary>,
+    /// Each stub by its page's level and anchor.
+    stubs: Sorted<(u8, Id), u32>,
+    /// Stubs standing in rows a version retired, which the next persist reads and writes again.
+    forgotten: Vec<Slot>,
     /// The field's reclaims, which a run's author is read through (`author`).
     pub aliases: Aliases,
 }
@@ -167,7 +195,276 @@ impl Order {
             tree: Tree::new(),
             leaves: Slots::default(),
             nodes: Slots::default(),
+            top: None,
+            stubs: Sorted::default(),
+            forgotten: Vec::new(),
             aliases: Aliases::default(),
+        }
+    }
+
+    /// The tree a version's top names, its root a stub: nothing is read until a walk steps in.
+    pub fn lazy(container: u32, top: Option<&Child>) -> Result<Self, Error> {
+        let mut order = Self::new(container);
+        let Some(top) = top else {
+            return Ok(order);
+        };
+        let anchor = anchor_of(&top.key.position)?;
+        let level = top.key.position.level;
+        order.tree = Tree::lazy(level + 1, top.lazy);
+        order.top = Some(top.summary);
+        let root = Slot::Node(order.tree.root());
+        order.keep(
+            root,
+            Some(Stored {
+                key: top.key.clone(),
+                anchor,
+                under: None,
+                bytes: 0,
+                group: 1,
+                nth: 0,
+            }),
+        );
+        order.stubs.insert((level, anchor), code(root));
+        Ok(order)
+    }
+
+    /// Whether every page of the tree is read.
+    #[must_use]
+    pub fn complete(&self) -> bool {
+        self.stubs.is_empty()
+    }
+
+    /// Read in what `miss` names: the stub, or the leaf holding the item and the nodes above it,
+    /// or, when no hint leads to it, every page, so the tree read whole knows it absent.
+    pub fn reach(&mut self, nodes: &dyn Nodes, miss: &Miss) -> Result<(), Error> {
+        match miss {
+            Miss::Slot(slot) => self.fill(nodes, *slot),
+            Miss::Id(id) => self.seek_id(nodes, id),
+        }
+    }
+
+    /// Read every page of the tree.
+    pub fn load(&mut self, nodes: &dyn Nodes) -> Result<(), Error> {
+        loop {
+            let Some(&(_, code)) = self.stubs.all().next() else {
+                return Ok(());
+            };
+            self.fill(nodes, slot_of(code))?;
+        }
+    }
+
+    /// Before a persist that retires `keys`, which this tree may share with the version that
+    /// retired them: read in the path to an item of each, so every slot standing in one is read
+    /// or a stub `unshare` sees.
+    pub fn reach_rows(&mut self, nodes: &dyn Nodes, keys: &[Key]) -> Result<(), Error> {
+        for key in keys {
+            if key.position.tree != super::store::Tree::Order
+                || key.position.container != self.container
+                || self.complete()
+            {
+                continue;
+            }
+            let mut at = key.clone();
+            let first = loop {
+                let page = nodes.read(&at)?;
+                match &page.order()?.body {
+                    Body::Leaf(leaves) => {
+                        break leaves
+                            .first()
+                            .and_then(|runs| runs.first())
+                            .map(|run| run.first)
+                    }
+                    Body::Branch(children) => match children.first() {
+                        Some(child) => at = child.key.clone(),
+                        None => break None,
+                    },
+                }
+            };
+            if let Some(id) = first {
+                self.seek_id(nodes, &id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The stub standing at `level` and `anchor`, if any.
+    fn stubbed(&self, level: u8, anchor: Id) -> Option<Slot> {
+        self.stubs
+            .below(&(level, anchor))
+            .filter(|(at, _)| *at == (level, anchor))
+            .map(|(_, code)| slot_of(code))
+    }
+
+    /// Read in the leaf holding `id` and the stubs above it: the leaf its store filed it in, that
+    /// leaf's parent, and each node above found by its newest page's parent, until one is a stub;
+    /// that stub and each below it on the way is read. A hint that leads nowhere, as one filed for
+    /// another version's layout may, reads the whole tree: a lookup misses only an item the
+    /// version does not hold, which a mismatched page names.
+    fn seek_id(&mut self, nodes: &dyn Nodes, id: &Id) -> Result<(), Error> {
+        if self.tree.find(*id).is_some() {
+            return Ok(());
+        }
+        let Some((leaf, parent)) = nodes.find(self.container, id)? else {
+            return self.load(nodes);
+        };
+        let mut chain = vec![(0, leaf), (1, parent)];
+        let lowest = loop {
+            if let Some(at) = chain
+                .iter()
+                .position(|(level, anchor)| self.stubbed(*level, *anchor).is_some())
+            {
+                break at;
+            }
+            let (level, anchor) = chain[chain.len() - 1];
+            let above = match nodes.latest(&self.position(level, &anchor))? {
+                Some(key) => nodes.read(&key)?.order()?.parent.clone(),
+                None => None,
+            };
+            let Some(above) = above else {
+                return self.load(nodes);
+            };
+            chain.push((above.level, anchor_of(&above)?));
+        };
+        for (level, anchor) in chain[..=lowest].iter().rev() {
+            match self.stubbed(*level, *anchor) {
+                Some(slot) => self.fill(nodes, slot)?,
+                None => {
+                    return self.load(nodes);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Read stub `slot` in from its page: a node's children as stubs of their own, or a leaf's
+    /// runs, with every stub leaf beside it its group's page holds.
+    fn fill(&mut self, nodes: &dyn Nodes, slot: Slot) -> Result<(), Error> {
+        if !self.tree.stub(slot) {
+            return Ok(());
+        }
+        let stored = self
+            .stored(slot)
+            .cloned()
+            .ok_or_else(|| Error::mismatch("an order stub with no page"))?;
+        let page = nodes.read(&stored.key)?;
+        let page = page.order()?;
+        match (slot, &page.body) {
+            (Slot::Node(node), Body::Branch(children)) => {
+                let level = page.position.level;
+                let leaves = level == 1;
+                let sums: Vec<(Summary, Lazy)> = children
+                    .iter()
+                    .map(|child| (child.summary, child.lazy))
+                    .collect();
+                let handles = self.tree.fill_node(node, &sums, leaves);
+                self.unstub(level, stored.anchor);
+                if node == self.tree.root() {
+                    self.top = None;
+                }
+                let under = Some((level, stored.anchor));
+                let mut at = 0;
+                while at < children.len() {
+                    let key = &children[at].key;
+                    let group = children[at..]
+                        .iter()
+                        .take_while(|child| child.key == *key)
+                        .count();
+                    let group = if leaves { group } else { 1 };
+                    for nth in 0..group {
+                        let child = &children[at + nth];
+                        let handle = handles[at + nth];
+                        let (slot, anchor) = if leaves {
+                            let anchor = match child.anchor {
+                                Some(anchor) => anchor,
+                                None => anchor_of(&child.key.position)?,
+                            };
+                            (Slot::Leaf(handle), anchor)
+                        } else {
+                            (Slot::Node(handle), anchor_of(&child.key.position)?)
+                        };
+                        self.keep(
+                            slot,
+                            Some(Stored {
+                                key: child.key.clone(),
+                                anchor,
+                                under,
+                                bytes: child.bytes,
+                                group,
+                                nth,
+                            }),
+                        );
+                        self.stubs.insert((level - 1, anchor), code(slot));
+                    }
+                    at += group;
+                }
+            }
+            (Slot::Leaf(leaf), Body::Leaf(units)) => {
+                if units.len() != stored.group {
+                    return Err(Error::mismatch(
+                        "a group page that its parent names otherwise",
+                    ));
+                }
+                let parent = self.tree.parent(slot);
+                let beside: Vec<u32> = self
+                    .tree
+                    .node(parent)
+                    .children
+                    .iter()
+                    .copied()
+                    .filter(|other| *other != leaf)
+                    .collect();
+                for handle in std::iter::once(leaf).chain(beside) {
+                    let held = Slot::Leaf(handle);
+                    if !self.tree.stub(held) {
+                        continue;
+                    }
+                    let Some(own) = self
+                        .stored(held)
+                        .filter(|own| own.key == stored.key)
+                        .cloned()
+                    else {
+                        continue;
+                    };
+                    let runs = units
+                        .get(own.nth)
+                        .ok_or_else(|| Error::mismatch("a leaf past its group's page"))?;
+                    self.tree.fill_leaf(handle, runs.clone());
+                    self.unstub(0, own.anchor);
+                }
+            }
+            _ => return Err(Error::mismatch("an order page of the other kind")),
+        }
+        Ok(())
+    }
+
+    fn unstub(&mut self, level: u8, anchor: Id) {
+        let at = (level, anchor);
+        self.stubs.remove(&at, &at);
+    }
+
+    /// Whether `id` is absent, which a tree read whole knows: else the item is unreached.
+    fn missing(&self, id: &Id) -> Result<Option<Spot>, Error> {
+        if self.complete() {
+            Ok(None)
+        } else {
+            Err(Error::unreached(Miss::Id(*id)))
+        }
+    }
+
+    /// Fails while the root is a stub: a walk reads the root first.
+    fn ready(&self) -> Result<(), Error> {
+        let root = Slot::Node(self.tree.root());
+        if self.tree.stub(root) {
+            return Err(Error::unreached(Miss::Slot(root)));
+        }
+        Ok(())
+    }
+
+    /// Fails with the stub the last walk stepped into.
+    fn walked(&self) -> Result<(), Error> {
+        match self.tree.faulted() {
+            Some(slot) => Err(Error::unreached(Miss::Slot(slot))),
+            None => Ok(()),
         }
     }
 
@@ -191,17 +488,23 @@ impl Order {
             + self.leaves.heap()
             + self.nodes.heap()
             + (self.leaves.len() + self.nodes.len()) * (ARC + ID)
+            + self.stubs.heap()
             + self.aliases.heap()
+    }
+
+    /// The tree's summary: its top's while its root is unread.
+    fn sum(&self) -> Summary {
+        self.top.unwrap_or_else(|| self.tree.total())
     }
 
     #[must_use]
     pub fn total(&self) -> u64 {
-        self.tree.total().total
+        self.sum().total
     }
 
     #[must_use]
     pub fn visible(&self) -> u64 {
-        self.tree.total().visible
+        self.sum().visible
     }
 
     /// Nodes walks stepped onto so far.
@@ -234,18 +537,18 @@ impl Order {
 
     /// The item at `total`.
     pub fn seek(&self, total: u64) -> Result<Option<Spot>, Error> {
-        Ok(self
-            .tree
-            .seek(&|sum| sum.total, total)
-            .map(|found| self.spot(found.at, &found.before, &found.tag)))
+        self.ready()?;
+        let found = self.tree.seek(&|sum| sum.total, total);
+        self.walked()?;
+        Ok(found.map(|found| self.spot(found.at, &found.before, &found.tag)))
     }
 
     /// The `rank`-th visible item.
     pub fn seek_visible(&self, rank: u64) -> Result<Option<Spot>, Error> {
-        Ok(self
-            .tree
-            .seek(&|sum| sum.visible, rank)
-            .map(|found| self.spot(found.at, &found.before, &found.tag)))
+        self.ready()?;
+        let found = self.tree.seek(&|sum| sum.visible, rank);
+        self.walked()?;
+        Ok(found.map(|found| self.spot(found.at, &found.before, &found.tag)))
     }
 
     /// Visible items before position `total`.
@@ -258,10 +561,12 @@ impl Order {
 
     /// Where `id` stands, through the run-start index and the walk up the parents.
     pub fn locate(&self, id: &Id) -> Result<Option<Spot>, Error> {
-        Ok(self.tree.find(*id).map(|at| {
-            let (before, lazy) = self.tree.prefix(at);
-            self.spot(at, &before, &lazy)
-        }))
+        self.ready()?;
+        let Some(at) = self.tree.find(*id) else {
+            return self.missing(id);
+        };
+        let (before, lazy) = self.tree.prefix(at);
+        Ok(Some(self.spot(at, &before, &lazy)))
     }
 
     /// The first position in `from..to` whose run `hit` accepts, descending only into subtrees
@@ -275,7 +580,10 @@ impl Order {
         hit: &dyn Fn(&Run) -> bool,
         starts: bool,
     ) -> Result<Option<u64>, Error> {
-        Ok(self.tree.search((from, to), test, hit, starts))
+        self.ready()?;
+        let found = self.tree.search((from, to), test, hit, starts);
+        self.walked()?;
+        Ok(found)
     }
 
     /// The end of the subtree of the item at `spot`: the first run that starts after it no
@@ -296,17 +604,24 @@ impl Order {
     /// Insert `run` right after the item `after` names (the container's start when none): a
     /// cursor a read of this version made.
     pub fn insert_after(&mut self, after: Option<&Spot>, run: Run) -> Result<(), Error> {
+        self.ready()?;
         let at = match after {
             Some(spot) => self.tree.after(spot.at),
-            None => self.tree.start(),
+            None => match self.tree.leftmost() {
+                Some(leaf) => At {
+                    leaf,
+                    span: 0,
+                    item: 0,
+                },
+                None => return self.walked(),
+            },
         };
         self.tree.insert(at, run);
         Ok(())
     }
 
     pub fn tag(&mut self, from: u64, to: u64, lazy: Lazy) -> Result<(), Error> {
-        self.tree.write(from, to, &mut Write::Tag(lazy));
-        Ok(())
+        self.write(from, to, &mut Write::Tag(lazy))
     }
 
     pub fn update(
@@ -315,23 +630,30 @@ impl Order {
         to: u64,
         change: &mut dyn FnMut(&mut Run),
     ) -> Result<(), Error> {
-        self.tree.write(from, to, &mut Write::Change(change));
-        Ok(())
+        self.write(from, to, &mut Write::Change(change))
     }
 
     pub fn remove(&mut self, from: u64, to: u64) -> Result<(), Error> {
-        self.tree.write(from, to, &mut Write::Remove);
-        Ok(())
+        self.write(from, to, &mut Write::Remove)
+    }
+
+    fn write(&mut self, from: u64, to: u64, write: &mut Write<'_, Run>) -> Result<(), Error> {
+        self.ready()?;
+        self.tree.write(from, to, write);
+        self.walked()
     }
 
     /// Every run in order, each with the tags over it applied: a whole-tree walk, for a
     /// snapshot or a harness's check.
     pub fn runs(&self) -> Result<Vec<Run>, Error> {
-        Ok(self.tree.runs())
+        self.ready()?;
+        let runs = self.tree.runs();
+        self.walked()?;
+        Ok(runs)
     }
 
     /// The visible items `from..to`, as id-consecutive pieces in order: each one's first id
-    /// and length.
+    /// and length, of a tree read whole.
     pub fn pieces(&self, from: u64, to: u64, out: &mut dyn FnMut(Id, u32)) {
         self.tree.each(
             &|sum| sum.visible,
@@ -340,6 +662,13 @@ impl Order {
                 out(run.first.add(offset), count);
             },
         );
+    }
+
+    /// [`Self::pieces`] of a tree that may be read in part.
+    pub fn cover(&self, from: u64, to: u64, out: &mut dyn FnMut(Id, u32)) -> Result<(), Error> {
+        self.ready()?;
+        self.pieces(from, to, out);
+        self.walked()
     }
 
     fn position(&self, level: u8, anchor: &Id) -> Position {
@@ -378,7 +707,8 @@ impl Order {
     /// holds it, else its first item.
     fn anchor(&self, slot: Slot) -> Option<Id> {
         let held = self.stored(slot).map(|stored| stored.anchor);
-        if let (false, Some(anchor)) = (self.tree.dirty(slot), held) {
+        // A stub holds the items its page did: a tag over it changes none of them.
+        if let (false, Some(anchor)) = (self.tree.dirty(slot) && !self.tree.stub(slot), held) {
             return Some(anchor);
         }
         match slot {
@@ -416,6 +746,21 @@ impl Order {
     /// consecutive sibling leaves grouped into pages of about `BUDGET` bytes, and retire the pages
     /// the tree stopped holding: the tree's top as its parent would name it.
     pub fn persist(&mut self, nodes: &mut dyn Nodes) -> Result<Option<Child>, Error> {
+        for slot in std::mem::take(&mut self.forgotten) {
+            self.fill(&*nodes, slot)?;
+            self.keep(slot, None);
+            self.tree.soil(slot);
+        }
+        let root = Slot::Node(self.tree.root());
+        if let (Some(summary), Some(stored)) = (self.top, self.stored(root)) {
+            return Ok(Some(Child {
+                key: stored.key.clone(),
+                summary,
+                lazy: self.tree.tag(),
+                bytes: 0,
+                anchor: None,
+            }));
+        }
         let mut retiring = Retiring::default();
         for slot in self.tree.freed() {
             if let Some(stored) = self.stored(slot).cloned() {
@@ -455,35 +800,45 @@ impl Order {
             return false;
         }
         let mut hit = Vec::new();
+        let mut stubs = Vec::new();
         let mut stack = vec![self.tree.root()];
         while let Some(node) = stack.pop() {
-            if self
-                .stored(Slot::Node(node))
-                .is_some_and(|stored| gone(&stored.key))
-            {
-                hit.push(Slot::Node(node));
+            let slot = Slot::Node(node);
+            let stub = self.tree.stub(slot);
+            if self.stored(slot).is_some_and(|stored| gone(&stored.key)) {
+                if stub { &mut stubs } else { &mut hit }.push(slot);
+            }
+            if stub {
+                continue;
             }
             let branch = self.tree.node(node);
             if branch.leaves {
                 for leaf in branch.children {
                     let slot = Slot::Leaf(*leaf);
                     if self.stored(slot).is_some_and(|stored| gone(&stored.key)) {
-                        hit.push(slot);
+                        if self.tree.stub(slot) {
+                            &mut stubs
+                        } else {
+                            &mut hit
+                        }
+                        .push(slot);
                     }
                 }
             } else {
                 stack.extend_from_slice(branch.children);
             }
         }
-        let changed = !hit.is_empty();
+        let changed = !hit.is_empty() || !stubs.is_empty();
         for slot in hit {
             self.keep(slot, None);
             self.tree.soil(slot);
         }
+        self.forgotten.extend(stubs);
         changed
     }
 
-    /// The bytes its leaves' pages encode to, counted until they pass `limit`.
+    /// The bytes its leaves' pages encode to, counted until they pass `limit`: of a tree read
+    /// whole.
     #[must_use]
     pub fn content(&self, limit: u64) -> u64 {
         if self.total() == 0 {
@@ -510,6 +865,9 @@ impl Order {
     /// Forget every page the tree was written in, retiring each in `into` when given, so the
     /// next persist writes every node.
     pub fn forget(&mut self, into: Option<&mut dyn Nodes>) -> Result<(), Error> {
+        if let Some(&(_, code)) = self.stubs.all().next() {
+            return Err(Error::unreached(Miss::Slot(slot_of(code))));
+        }
         let mut keys = std::collections::BTreeSet::new();
         for stored in self.leaves.all().chain(self.nodes.all()).flatten() {
             keys.insert(stored.key.clone());
@@ -584,6 +942,14 @@ impl Order {
         retiring: &mut Retiring,
     ) -> Result<Key, Error> {
         let slot = Slot::Node(node);
+        if self.tree.stub(slot) {
+            if let Some(stored) = self.stored(slot) {
+                if !self.tree.dirty(slot) && stored.under == parent {
+                    return Ok(stored.key.clone());
+                }
+            }
+            self.fill(&*nodes, slot)?;
+        }
         let anchor = self
             .anchor(slot)
             .ok_or_else(|| Error::mismatch("an order node with no item to anchor on"))?;
@@ -591,6 +957,9 @@ impl Order {
             if !self.tree.dirty(slot) && stored.anchor == anchor && stored.under == parent {
                 return Ok(stored.key.clone());
             }
+        }
+        if self.tree.node(node).leaves {
+            self.fill_moved(&*nodes, node, Some((level, anchor)))?;
         }
         let branch = self.tree.node(node);
         let leaves = branch.leaves;
@@ -606,9 +975,13 @@ impl Order {
         if leaves {
             let handles: Vec<u32> = held.iter().map(|child| child.0).collect();
             for group in self.groups(&handles, under) {
-                let key = match group.kept {
-                    Some(key) => key,
-                    None => self.group(nodes, &group.leaves, under, retiring)?,
+                let key = if let Some(key) = group.kept {
+                    key
+                } else {
+                    for leaf in &group.leaves {
+                        self.fill(&*nodes, Slot::Leaf(*leaf))?;
+                    }
+                    self.group(nodes, &group.leaves, under, retiring)?
                 };
                 let at = anchor_of(&key.position)?;
                 for leaf in &group.leaves {
@@ -654,10 +1027,38 @@ impl Order {
                 under: parent,
                 bytes: 0,
                 group: 1,
+                nth: 0,
             }),
         );
         self.tree.clean(slot);
         Ok(key)
+    }
+
+    /// Read in every stub leaf of `node` its page no longer stands for: one changed, or one whose
+    /// parent is no longer `here`, which a persist files again.
+    fn fill_moved(
+        &mut self,
+        nodes: &dyn Nodes,
+        node: u32,
+        here: Option<(u8, Id)>,
+    ) -> Result<(), Error> {
+        let moved: Vec<u32> = self
+            .tree
+            .node(node)
+            .children
+            .iter()
+            .copied()
+            .filter(|leaf| {
+                let slot = Slot::Leaf(*leaf);
+                self.tree.stub(slot)
+                    && (self.tree.dirty(slot)
+                        || self.stored(slot).and_then(|stored| stored.under) != here)
+            })
+            .collect();
+        for leaf in moved {
+            self.fill(nodes, Slot::Leaf(leaf))?;
+        }
+        Ok(())
     }
 
     /// Write `leaves` as one page under `under`: the group's key.
@@ -689,9 +1090,22 @@ impl Order {
         };
         let key = nodes.write(Page::Order(page))?;
         retiring.written.insert(key.clone());
-        for ((leaf, own), bytes) in leaves.iter().zip(anchors).zip(sizes) {
+        let parent = under.map(|(_, anchor)| anchor);
+        for (nth, ((leaf, own), bytes)) in leaves.iter().zip(anchors).zip(sizes).enumerate() {
             let slot = Slot::Leaf(*leaf);
-            if let Some(old) = self.stored(slot).map(|stored| stored.key.clone()) {
+            let stored = self.stored(slot);
+            let changed = self.tree.dirty(slot);
+            let moved = stored.is_none_or(|stored| stored.under != under || stored.anchor != own);
+            if let (true, Some(parent)) = (changed || moved, parent) {
+                let runs: Vec<(Id, u32)> = self
+                    .tree
+                    .leaf(*leaf)
+                    .iter()
+                    .map(|run| (run.first, run.len))
+                    .collect();
+                nodes.file(self.container, (&parent, &own), &runs, changed)?;
+            }
+            if let Some(old) = stored.map(|stored| stored.key.clone()) {
                 retiring.retired.push(old);
             }
             self.keep(
@@ -702,6 +1116,7 @@ impl Order {
                     under,
                     bytes,
                     group: leaves.len(),
+                    nth,
                 }),
             );
             self.tree.clean(slot);
@@ -711,106 +1126,32 @@ impl Order {
 
     /// The tree a version's top names, read whole from its pages.
     pub fn open(container: u32, nodes: &dyn Nodes, top: Option<&Child>) -> Result<Self, Error> {
-        let mut order = Self::new(container);
-        let Some(top) = top else {
-            return Ok(order);
-        };
-        let mut shape = Shape::default();
-        let root = shape.load(nodes, &top.key, None)?;
-        order.tree = Tree::assemble(shape.leaves, shape.nodes, root, top.lazy);
-        order.leaves = shape.stored_leaves.into_iter().collect();
-        order.nodes = shape.stored_nodes.into_iter().collect();
+        let mut order = Self::lazy(container, top)?;
+        order.load(nodes)?;
         Ok(order)
     }
-}
 
-/// A tree's shape as its pages hold it, read top down.
-#[derive(Default)]
-struct Shape {
-    leaves: Vec<Vec<Run>>,
-    nodes: Vec<Laid<Run>>,
-    stored_leaves: Vec<Option<Stored>>,
-    stored_nodes: Vec<Option<Stored>>,
-}
-
-impl Shape {
-    /// The node at `key`, and everything under it: its handle.
-    fn load(
-        &mut self,
-        nodes: &dyn Nodes,
-        key: &Key,
-        under: Option<(u8, Id)>,
-    ) -> Result<u32, Error> {
-        let page = nodes.read(key)?;
-        let page = page.order()?;
-        let anchor = anchor_of(&page.position)?;
-        let Body::Branch(children) = &page.body else {
-            return Err(Error::mismatch("an order node page holding leaves"));
-        };
-        let handle = self.nodes.len();
-        self.nodes.push(Laid {
-            children: Vec::new(),
-            sums: Vec::new(),
-            tags: Vec::new(),
-            leaves: false,
-        });
-        self.stored_nodes.push(Some(Stored {
-            key: key.clone(),
-            anchor,
-            under,
-            bytes: 0,
-            group: 1,
-        }));
-        let level = page.position.level;
-        let here = Some((level, anchor));
-        let leaves = level == 1;
-        let mut held = Vec::with_capacity(children.len());
-        let mut at = 0;
-        while at < children.len() {
-            let named = &children[at];
-            if !leaves {
-                let child = self.load(nodes, &named.key, here)?;
-                held.push((child, named.summary, named.lazy));
-                at += 1;
+    /// File every leaf's runs where its last page stands (`Nodes::file`): a tree read whole from
+    /// pages no persist of it wrote, as a snapshot's are.
+    pub fn file(&self, nodes: &mut dyn Nodes) -> Result<(), Error> {
+        for (leaf, stored) in (0u32..).zip(self.leaves.all()) {
+            let Some(Stored {
+                anchor,
+                under: Some((_, parent)),
+                ..
+            }) = stored
+            else {
                 continue;
-            }
-            let group = children[at..]
-                .iter()
-                .take_while(|child| child.key == named.key)
-                .count();
-            let page = nodes.read(&named.key)?;
-            let Body::Leaf(units) = &page.order()?.body else {
-                return Err(Error::mismatch("an order leaf key naming a node"));
             };
-            if units.len() != group {
-                return Err(Error::mismatch(
-                    "a group page that its parent names otherwise",
-                ));
-            }
-            for (runs, child) in units.iter().zip(&children[at..at + group]) {
-                self.leaves.push(runs.clone());
-                self.stored_leaves.push(Some(Stored {
-                    key: child.key.clone(),
-                    anchor: match child.anchor {
-                        Some(anchor) => anchor,
-                        None => anchor_of(&child.key.position)?,
-                    },
-                    under: here,
-                    bytes: child.bytes,
-                    group,
-                }));
-                let leaf = u32::try_from(self.leaves.len() - 1).unwrap_or(u32::MAX);
-                held.push((leaf, child.summary, child.lazy));
-            }
-            at += group;
+            let runs: Vec<(Id, u32)> = self
+                .tree
+                .leaf(leaf)
+                .iter()
+                .map(|run| (run.first, run.len))
+                .collect();
+            nodes.file(self.container, (parent, anchor), &runs, false)?;
         }
-        self.nodes[handle] = Laid {
-            children: held.iter().map(|child| child.0).collect(),
-            sums: held.iter().map(|child| child.1).collect(),
-            tags: held.iter().map(|child| child.2).collect(),
-            leaves,
-        };
-        Ok(u32::try_from(handle).unwrap_or(u32::MAX))
+        Ok(())
     }
 }
 
