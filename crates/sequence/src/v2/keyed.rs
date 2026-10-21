@@ -464,6 +464,28 @@ impl Set {
         Ok(out)
     }
 
+    /// The leaves holding a member, in order: a removal a fold claimed holds none.
+    pub fn live(&self) -> Result<Vec<Leaf>, Error> {
+        let mut out = self.view.all();
+        if out.iter().any(|leaf| leaf.data.is_none()) {
+            return Err(Error::mismatch("a set leaf with no member"));
+        }
+        out.retain(|leaf| {
+            leaf.data
+                .as_deref()
+                .is_some_and(|data| claimed(data).1.is_some())
+        });
+        Ok(out)
+    }
+
+    /// The member a live leaf holds.
+    pub fn decode(leaf: &Leaf) -> Result<Value, Error> {
+        match leaf.data.as_deref().map(claimed) {
+            Some((_, Some(member))) => Ok(Value::decode(member)?),
+            _ => Err(Error::mismatch("a set leaf with no member")),
+        }
+    }
+
     /// The leaves member `value` stands as: none once removed, unless a fold's `claim` keeps
     /// its removal.
     fn member(value: &Value, present: bool, claim: u64) -> Vec<Leaf> {

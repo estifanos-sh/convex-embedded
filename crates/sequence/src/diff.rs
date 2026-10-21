@@ -21,6 +21,7 @@
 //! diff.ts` is the same law, step for step.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use rustc_hash::FxHashMap;
@@ -33,6 +34,7 @@ use crate::id::{Id, Writer};
 use crate::key::Key;
 use crate::op::{Change, Edit, Step};
 use crate::schema::Kind;
+use crate::v2::{Leaf, Set};
 use crate::values::Values;
 
 /// A text's base against its written value: their lengths in scalars, the scalars they share at
@@ -181,8 +183,8 @@ pub trait Base {
     fn count(&self, path: &[Step]) -> f64;
     /// A cell's value, once one is assigned.
     fn cell(&self, path: &[Step]) -> Option<&Value>;
-    /// A set's members, by their Convex index key.
-    fn set(&self, path: &[Step]) -> Result<Cow<'_, BTreeMap<Vec<u8>, Value>>, Error>;
+    /// A set's member leaves in key order, each named by the member's Convex index key.
+    fn set(&self, path: &[Step]) -> Result<Vec<Leaf>, Error>;
     /// A map's plain keys.
     fn map(&self, path: &[Step]) -> Cow<'_, Object>;
     /// The items a list holds under `parent` (`None`: the list, or a tree's root), in order.
@@ -706,11 +708,7 @@ impl<'a> Diff<'a> {
                 }
             }
             Kind::Set => {
-                let held = if fresh {
-                    Cow::Owned(BTreeMap::new())
-                } else {
-                    base.set(path)?
-                };
+                let held = if fresh { Vec::new() } else { base.set(path)? };
                 self.set(path, &held, written)?;
             }
             Kind::Map(fields) => {
@@ -745,29 +743,48 @@ impl<'a> Diff<'a> {
         Ok(())
     }
 
-    fn set(
-        &mut self,
-        path: &[Step],
-        held: &BTreeMap<Vec<u8>, Value>,
-        written: &Value,
-    ) -> Result<(), Error> {
+    fn set(&mut self, path: &[Step], held: &[Leaf], written: &Value) -> Result<(), Error> {
         let Value::Array(items) = written else {
             return Err(Error::invalid("a set's value is an array"));
         };
-        let wanted: BTreeMap<Vec<u8>, &Value> =
-            items.iter().map(|value| (Key::of(value), value)).collect();
-        for (key, value) in held {
-            if !wanted.contains_key(key) {
+        let mut arena = Vec::new();
+        let mut spans = Vec::with_capacity(items.len());
+        for (at, item) in items.iter().enumerate() {
+            let start = arena.len();
+            Key::write(item, &mut arena);
+            spans.push((start, arena.len(), at));
+        }
+        spans.sort_unstable_by(|left, right| {
+            arena[left.0..left.1]
+                .cmp(&arena[right.0..right.1])
+                .then(left.2.cmp(&right.2))
+        });
+        let mut wanted: Vec<(&[u8], &Value)> = Vec::with_capacity(spans.len());
+        for (start, end, at) in spans {
+            let key = &arena[start..end];
+            if wanted.last().is_some_and(|(last, _)| *last == key) {
+                wanted.pop();
+            }
+            wanted.push((key, &items[at]));
+        }
+        let mut next = 0;
+        for leaf in held {
+            while next < wanted.len() && wanted[next].0 < &*leaf.key {
+                next += 1;
+            }
+            if wanted.get(next).is_none_or(|(key, _)| *key != &*leaf.key) {
                 self.push(
                     path,
                     Change::Remove {
-                        value: value.clone(),
+                        value: Set::decode(leaf)?,
                     },
                 );
             }
         }
+        let mut leaves = held.iter().peekable();
         for (key, value) in wanted {
-            if !held.contains_key(&key) {
+            while leaves.next_if(|leaf| &*leaf.key < key).is_some() {}
+            if leaves.peek().is_none_or(|leaf| &*leaf.key != key) {
                 self.push(
                     path,
                     Change::Add {
@@ -777,6 +794,16 @@ impl<'a> Diff<'a> {
             }
         }
         Ok(())
+    }
+
+    fn assign(&mut self, path: &[Step], key: &str, value: &Value) {
+        self.push(
+            path,
+            Change::Assign {
+                key: key.to_owned(),
+                value: value.clone(),
+            },
+        );
     }
 
     /// `fresh`: the map of an item this record places, whose plain fields its placement carries.
@@ -794,28 +821,44 @@ impl<'a> Diff<'a> {
         let base = self.base;
         if !fresh {
             let held = base.map(path);
-            let Value::Object(wrote) = plain(Some(kind), written) else {
+            let Value::Object(wrote) = written else {
                 return Ok(());
             };
-            let keys: BTreeSet<&str> = held.keys().chain(wrote.keys()).collect();
-            for key in keys {
-                match (held.get(key), wrote.get(key)) {
-                    (held, Some(value)) if held.is_none_or(|held| !Values::same(held, value)) => {
-                        self.push(
-                            path,
-                            Change::Assign {
-                                key: key.to_owned(),
-                                value: value.clone(),
-                            },
-                        );
+            let mut wrote = wrote
+                .iter()
+                .filter(|(key, _)| *key != "_id" && *key != "children" && kind.field(key).is_none())
+                .peekable();
+            let mut held = held.iter().peekable();
+            loop {
+                let order = match (held.peek(), wrote.peek()) {
+                    (None, None) => break,
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (Some((old, _)), Some((new, _))) => old.cmp(new),
+                };
+                match order {
+                    Ordering::Less => {
+                        if let Some((key, _)) = held.next() {
+                            self.push(
+                                path,
+                                Change::Unset {
+                                    key: key.to_owned(),
+                                },
+                            );
+                        }
                     }
-                    (Some(_), None) => self.push(
-                        path,
-                        Change::Unset {
-                            key: key.to_owned(),
-                        },
-                    ),
-                    _ => {}
+                    Ordering::Equal => {
+                        if let (Some((_, old)), Some((key, new))) = (held.next(), wrote.next()) {
+                            if !Values::same(old, new) {
+                                self.assign(path, key, new);
+                            }
+                        }
+                    }
+                    Ordering::Greater => {
+                        if let Some((key, new)) = wrote.next() {
+                            self.assign(path, key, new);
+                        }
+                    }
                 }
             }
         }

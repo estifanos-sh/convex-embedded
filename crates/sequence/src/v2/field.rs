@@ -1645,17 +1645,11 @@ impl crate::diff::Base for Field {
         }
     }
 
-    fn set(&self, path: &[Step]) -> Result<Cow<'_, BTreeMap<Vec<u8>, Value>>, Error> {
-        Ok(Cow::Owned(
-            match self.handle(path).map(|handle| &self.held(handle).body) {
-                Ok(Container::Set(set)) => set
-                    .members()?
-                    .into_iter()
-                    .map(|member| (crate::key::Key::of(&member), member))
-                    .collect(),
-                _ => BTreeMap::new(),
-            },
-        ))
+    fn set(&self, path: &[Step]) -> Result<Vec<super::view::Leaf>, Error> {
+        match self.handle(path).map(|handle| &self.held(handle).body) {
+            Ok(Container::Set(set)) => set.live(),
+            _ => Ok(Vec::new()),
+        }
     }
 
     fn map(&self, path: &[Step]) -> Cow<'_, Object> {

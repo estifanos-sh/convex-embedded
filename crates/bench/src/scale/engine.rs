@@ -21,6 +21,9 @@
 //!   holding its override, and the passes a pin's advance and a retention pass run over it
 //!   (`drops`, `frames`, `tombstones`, `expire`, `purge`): they visit the sibling lists holding
 //!   anything, never every one, so the order reads summed over every sibling list stay flat.
+//! - `assigns` (Q7): the edits a one-field write authors against a map of `n` plain fields, in
+//!   allocations.
+//! - `members` (Q8): the edits one more member authors against a set of `n`, in allocations.
 //! - `settle` (Q9): a record moving `k` items of a list of plain values, each retracted since or
 //!   moved since by another writer, and the laws its placements leave: linear in `k`.
 #![expect(
@@ -29,8 +32,8 @@
 )]
 
 use sequence::v2::{
-    Edit, Field, Hashes, Interval, ListEdit, MarkOp, Memory, Mint, Op, OpForm, Placing, Range, Tag,
-    Text, TextOp,
+    Edit, Field, Hashes, Interval, KeyedEdit, ListEdit, MarkOp, Memory, Mint, Op, OpForm, Placing,
+    Range, Tag, Text, TextOp,
 };
 use sequence::{Diff, Id, Kind, Writer};
 use value::{Object, Validator, Value};
@@ -501,6 +504,62 @@ fn settles(k: u64) -> Result<Cost, String> {
     })
 }
 
+/// A field of `kind` holding what `held` applies, then the allocator's blocks for the edits
+/// `written` authors against it.
+fn authored(kind: &Kind, held: Vec<KeyedEdit>, written: &Value) -> Result<Cost, String> {
+    let mut field = Field::new(kind).map_err(fail)?;
+    for (at, edit) in (1..).zip(held) {
+        field
+            .apply(
+                &Op {
+                    path: Vec::new(),
+                    form: OpForm::Keyed(edit),
+                },
+                Tag::new(at, 0),
+                None,
+            )
+            .map_err(fail)?;
+    }
+    let (usage, authored) = HEAP.measure(|| Diff::edits(&field, written, typist(), 1 << 20));
+    let edits = authored.map_err(fail)?;
+    if edits.len() != 1 {
+        return Err(format!("the write authors {} edits, not one", edits.len()));
+    }
+    Ok(Cost {
+        reads: 0,
+        blocks: usage.blocks,
+        bytes: 0,
+        steps: 0,
+    })
+}
+
+/// A map of `n` plain string fields, one of them written anew.
+fn assigns(n: u64) -> Result<Cost, String> {
+    let name = |at: u64| format!("k{at:08}");
+    let held = (0..n)
+        .map(|at| KeyedEdit::Assign {
+            key: name(at),
+            value: Value::String(format!("value {at}")),
+        })
+        .collect();
+    let mut written: Object = (0..n)
+        .map(|at| (name(at), Value::String(format!("value {at}"))))
+        .collect();
+    written.insert(name(n / 2), Value::String("anew".to_owned()));
+    authored(&Kind::Map(Vec::new()), held, &Value::Object(written))
+}
+
+/// A set of `n` string members, one more written.
+fn members(n: u64) -> Result<Cost, String> {
+    let member = |at: u64| Value::String(format!("member {at}"));
+    let held = (0..n)
+        .map(|at| KeyedEdit::Add { value: member(at) })
+        .collect();
+    let mut written: Vec<Value> = (0..n).map(member).collect();
+    written.push(Value::String("another".to_owned()));
+    authored(&Kind::Set, held, &Value::Array(written))
+}
+
 /// A gate's lines, as `run.ts --race scale` reads them (`gate` and its JSON): one for each count
 /// it measured, each flat when its count at `10n` is at most twice its count at `n`.
 fn line(
@@ -685,6 +744,8 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         line("Q5", "union", 100, union(100), union(1_000)),
         encode_lines(100_000),
         line("Q6", "sweeps", 600, sweeps(600)?, sweeps(6_000)?),
+        line("Q7", "assigns", 100, assigns(100)?, assigns(1_000)?),
+        line("Q8", "members", 500, members(500)?, members(5_000)?),
         linear("Q9", "settle", 1_000, settles(1_000)?, settles(10_000)?),
     ]
     .concat())

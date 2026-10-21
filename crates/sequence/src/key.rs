@@ -28,7 +28,8 @@ impl Key {
         out
     }
 
-    fn write(value: &Value, out: &mut Vec<u8>) {
+    /// `value`'s key appended to `out`.
+    pub fn write(value: &Value, out: &mut Vec<u8>) {
         match value {
             Value::Null | Value::CommitTs => out.push(NULL),
             Value::Boolean(value) => out.push(if *value { TRUE } else { FALSE }),
