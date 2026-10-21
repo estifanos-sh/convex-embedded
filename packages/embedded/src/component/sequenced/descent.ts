@@ -2,7 +2,7 @@ import { decodeRoots } from "../../sequence/v2/roots";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { type Key, Need, Pages, type Page, type Position } from "../../sequence/v2/store";
 import type { Writer } from "../../sequence/id";
-import { Text } from "../../sequence/v2/text";
+import { type Roots, Text } from "../../sequence/v2/text";
 import type { Meter } from "../meter";
 import type { MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
@@ -92,6 +92,39 @@ export class Descent<D extends QueryCtx["db"] = MutationCtx["db"]> {
       } catch (error) {
         if (!(await this.#signalled(error))) throw error;
       }
+    }
+  }
+
+  /**
+   * `read` for a walk that keeps its own place (`Walk`), so a load costs it nothing already done:
+   * whether `work` completed, `false` once `meter` holds no step back for the next load.
+   */
+  async walk(work: (text: Text) => void, meter: Meter): Promise<boolean> {
+    for (let loaded = false; ; loaded = true) {
+      if (loaded && (await meter.spent())) return false;
+      try {
+        work(this.text);
+        this.#last = undefined;
+        return true;
+      } catch (error) {
+        if (!(await this.#signalled(error))) throw error;
+      }
+    }
+  }
+
+  /**
+   * Load every page of the view the version `roots` names, a level of the tree at a time, so a
+   * render steps into no unloaded page and runs once rather than from the start at each.
+   */
+  async view(roots: Roots): Promise<void> {
+    let level = Store.tops(roots).filter((key) => key.position.tree === "view");
+    while (level.length > 0) {
+      const pages = await Promise.all(level.map((key) => this.store.fetch(key)));
+      level.forEach((key, at) => {
+        const page = pages[at];
+        if (page !== undefined) this.text.load(page, key);
+      });
+      level = pages.flatMap(Store.children);
     }
   }
 

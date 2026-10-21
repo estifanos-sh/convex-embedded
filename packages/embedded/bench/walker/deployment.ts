@@ -326,6 +326,7 @@ export class Txn {
           scheduledFunctionArgsBytes: { used: 0, remaining: LIMITS.scheduledArgumentBytes },
         }),
       },
+      runMutation: async () => undefined,
       scheduler: {
         runAfter: async (_delay: number, fn: unknown, args: unknown) => {
           txn.scheduled.push({ fn, args });

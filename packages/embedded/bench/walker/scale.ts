@@ -7,6 +7,7 @@
 import { Simulation } from "./component";
 import { FanCost } from "./fan";
 import { FilesCost } from "./files";
+import { HeadCost } from "./heads";
 import { MeterCost } from "./meter";
 import { QueueCost } from "./queue";
 import { SlotsCost } from "./slots";
@@ -86,6 +87,27 @@ export class Scale {
         small: await run(200),
         large: await run(2_000),
       });
+    const drops = [await HeadCost.drops(30), await HeadCost.drops(300)];
+    for (const [name, unit, key] of [
+      ["drops walk", "find steps a due tombstone", "steps"],
+      ["drops reads", "documents a due tombstone", "read"],
+    ] as const)
+      gates.push({
+        item: "C2",
+        name,
+        unit,
+        n: 30,
+        small: drops[0]?.[key] ?? 0,
+        large: drops[1]?.[key] ?? 0,
+      });
+    gates.push({
+      item: "C8",
+      name: "searched render",
+      unit: "renders from the start a batch",
+      n: 800,
+      small: await HeadCost.render(800),
+      large: await HeadCost.render(8_000),
+    });
     gates.push({
       item: "C8",
       name: "touch slices",

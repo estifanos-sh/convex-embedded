@@ -22,7 +22,8 @@ import { Retention } from "./retention";
 import { Sweeps } from "./sweeps";
 import { Rows } from "./rows";
 import { Texts } from "./texts";
-import { Drops } from "./drops";
+import { Collect } from "../../sequence/v2/collect";
+import { Drops, Walk } from "./drops";
 import { Named } from "./named";
 import { Search } from "./search";
 import { Ancestry } from "./ancestry";
@@ -99,11 +100,10 @@ export class Place {
     // every later delete lands past the floor, and every later drop too.
     const swept = doc.swept === floor;
     await head.standing.expiring(head.text, floor);
-    const due = await head.run((text) => {
-      Drops.expire(text, floor);
-      return swept ? [] : Drops.due(text, floor);
-    });
-    const free = await Named.free(this.ctx.db, doc.field, due);
+    await head.run((text) => Drops.expire(text, floor));
+    const due = new Walk();
+    let whole = swept || (await head.walk((text) => Drops.due(text, floor, due), meter));
+    const free = await Named.free(this.ctx.db, doc.field, due.runs);
     // As many of the runs due as the page has room for: the rest drop in a later batch.
     const room = LIMITS.documentBytes - bytes;
     let count = free.length;
@@ -111,14 +111,30 @@ export class Place {
       Log.row(Rows.dropped(seq + 1, [new Op([], { kind: "drop", runs: free.slice(0, count) })]));
     while (count > 0 && weigh(count) > room) count = Math.floor((count * room) / weigh(count));
     const dropped = free.slice(0, count);
-    if (dropped.length > 0) await head.run((text) => Drops.drop(text, dropped, seq + 1));
+    for (const run of dropped) await head.run((text) => Drops.drop(text, [run], seq + 1));
     if (dropped.length > 0) {
       seq += 1;
       const at = seq;
       rows.push(Rows.dropped(at, [new Op([], { kind: "drop", runs: dropped })]));
     }
-    const held = swept ? 0 : await head.run((text) => Drops.purge(text, floor));
-    const left = dropped.length < due.length || held > 0;
+    const purge = new Walk();
+    if (!swept)
+      whole = (await head.walk((text) => Drops.purge(text, floor, purge), meter)) && whole;
+    for (const [first, len] of purge.runs) {
+      const taken = await head.fit(
+        (text) => {
+          Collect.purge(text.order, first, len);
+          return true;
+        },
+        meter,
+        Boolean,
+      );
+      if (taken === undefined) {
+        whole = false;
+        break;
+      }
+    }
+    const left = dropped.length < due.runs.length || purge.stays > 0 || !whole;
     await this.#publish(doc, head, { seq, rows }, left ? undefined : floor);
     if (floor > kept) {
       await Floors.move(this.ctx.db, doc.field, floor, floors);
@@ -272,7 +288,9 @@ export class Place {
       pages,
       ...(swept === undefined ? {} : { swept }),
     });
-    if (doc.search !== undefined)
-      await new Search(this.ctx).write(doc.search, await head.run((read) => read.render()));
+    if (doc.search !== undefined) {
+      await head.view(roots);
+      await new Search(this.ctx).write(doc.search, await head.read((read) => read.render()));
+    }
   }
 }

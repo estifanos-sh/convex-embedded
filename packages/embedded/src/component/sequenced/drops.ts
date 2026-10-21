@@ -14,14 +14,15 @@ import type { Text } from "../../sequence/v2/text";
  * the work.
  */
 export class Drops {
-  /** The tombstones the floor has passed, which a drop may take: each run's first id and length. */
-  static due(this: void, text: Text, floor: number): [Id, number][] {
+  /**
+   * The tombstones the floor has passed, which a drop may take: each run's first id and length,
+   * appended to `walk`, which a walk cut by a load signal resumes from.
+   */
+  static due(this: void, text: Text, floor: number, walk: Walk): void {
     const order = text.order;
-    const out: [Id, number][] = [];
-    let at = 0;
     for (;;) {
       const found = order.find(
-        at,
+        walk.at,
         order.total,
         (summary) => summary.due <= floor && summary.undropped > summary.visible,
         (run) =>
@@ -36,10 +37,9 @@ export class Drops {
       const spot = order.seek(found);
       if (spot === undefined) break;
       const len = spot.run.len - spot.offset;
-      out.push([spot.id, len]);
-      at = found + len;
+      walk.runs.push([spot.id, len]);
+      walk.at = found + len;
     }
-    return out;
   }
 
   /**
@@ -59,19 +59,19 @@ export class Drops {
   }
 
   /**
-   * Purge the dropped runs the floor has passed that no override holds; answers how many such
-   * runs stay, held by an override or named past the floor.
+   * The dropped runs the floor has passed that no override holds, appended to `walk` for
+   * `Collect.purge` to take; `walk.stays` counts how many such runs stay, held by an override or
+   * named past the floor. A purge changes no other run's own state, so the walk decides every run
+   * on the order as it stands.
    */
-  static purge(this: void, text: Text, floor: number): number {
+  static purge(this: void, text: Text, floor: number, walk: Walk): void {
     const order = text.order;
     // A writer's frame reaches down to its overrides' floors, below the field's floor for a writer
     // that stood below it: a run dropped past the lowest of them may still be read through.
     const reach = Math.min(floor, text.overrides.least());
-    let stays = 0;
-    let at = 0;
     for (;;) {
       const found = order.find(
-        at,
+        walk.at,
         order.total,
         (summary) => summary.undropped < summary.total,
         (run) => run.dropped !== undefined && run.dropped <= floor,
@@ -85,14 +85,17 @@ export class Drops {
         (run.dropped ?? floor) <= reach &&
         run.named <= floor &&
         !text.overrides.names(run.first, run.len)
-      ) {
-        Collect.purge(order, spot.id, run.len);
-        at = found;
-      } else {
-        stays += 1;
-        at = found + run.len;
-      }
+      )
+        walk.runs.push([spot.id, run.len]);
+      else walk.stays += 1;
+      walk.at = found + run.len;
     }
-    return stays;
   }
+}
+
+/** Where a walk of a text's order stands, and what it found: it resumes after a load. */
+export class Walk {
+  at = 0;
+  stays = 0;
+  readonly runs: [Id, number][] = [];
 }
