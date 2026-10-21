@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use super::{
     value::{ConvexError, Value},
@@ -59,7 +60,7 @@ impl FunctionResult {
 /// has taken it up, only the digest, which still tells an unchanged answer from a new one.
 #[derive(Debug)]
 enum Held {
-    Whole(FunctionResult, [u8; 32]),
+    Whole(Arc<FunctionResult>, [u8; 32]),
     Taken([u8; 32]),
 }
 
@@ -86,7 +87,17 @@ impl QueryResults {
     #[must_use]
     pub fn get(&self, subscriber: &SubscriberId) -> Option<&FunctionResult> {
         match self.held(subscriber)? {
-            (_, Held::Whole(result, _)) => Some(result),
+            (_, Held::Whole(result, _)) => Some(&**result),
+            (_, Held::Taken(_)) => None,
+        }
+    }
+
+    /// The subscriber's latest result, shared with every other reader of it: one copy is held
+    /// however many hand it on.
+    #[must_use]
+    pub fn shared(&self, subscriber: &SubscriberId) -> Option<Arc<FunctionResult>> {
+        match self.held(subscriber)? {
+            (_, Held::Whole(result, _)) => Some(Arc::clone(result)),
             (_, Held::Taken(_)) => None,
         }
     }
@@ -134,7 +145,7 @@ impl QueryResults {
         self.stamped.insert(self.stamps, query);
         if let Some((before, _)) = self
             .results
-            .insert(query, (self.stamps, Held::Whole(result, digest)))
+            .insert(query, (self.stamps, Held::Whole(Arc::new(result), digest)))
         {
             self.stamped.remove(&before);
         }
@@ -153,7 +164,7 @@ impl QueryResults {
         let (_, held) = self.results.get_mut(&query)?;
         let digest = *held.digest();
         match std::mem::replace(held, Held::Taken(digest)) {
-            Held::Whole(result, _) => Some(result),
+            Held::Whole(result, _) => Some(Arc::unwrap_or_clone(result)),
             Held::Taken(_) => None,
         }
     }
@@ -163,7 +174,7 @@ impl QueryResults {
         let (stamp, held) = self.results.remove(&query)?;
         self.stamped.remove(&stamp);
         match held {
-            Held::Whole(result, _) => Some(result),
+            Held::Whole(result, _) => Some(Arc::unwrap_or_clone(result)),
             Held::Taken(_) => None,
         }
     }

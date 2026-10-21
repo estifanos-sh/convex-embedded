@@ -560,11 +560,12 @@ impl Client {
     /// Publishes each result of the deployment's queries one transition moved, together.
     fn results(
         &self,
-        results: Vec<(u64, remote::sync::FunctionResult)>,
+        results: Vec<(u64, Arc<remote::sync::FunctionResult>)>,
         outbox: &mut Outbox,
         watches: &Watches,
     ) {
         let at = watches.at();
+        let mut encoded: Option<(Arc<remote::sync::FunctionResult>, Vec<u8>)> = None;
         for (query, result) in results {
             let Ok(watch) = u32::try_from(query) else {
                 continue;
@@ -572,8 +573,15 @@ impl Client {
             let Some(path) = self.queries.get(&watch) else {
                 continue;
             };
-            let answer =
-                crate::hosted::answer(path, Ok(remote::ActionEnd::Answered(result)), false);
+            let bytes = match (&encoded, &*result) {
+                (Some((last, bytes)), _) if Arc::ptr_eq(last, &result) => Some(bytes.as_slice()),
+                (_, remote::sync::FunctionResult::Value(value)) => {
+                    encoded = Some((Arc::clone(&result), value.encode()));
+                    encoded.as_ref().map(|(_, bytes)| bytes.as_slice())
+                }
+                _ => None,
+            };
+            let answer = crate::hosted::answered(path, &result, bytes);
             outbox.publish(watch, at, Some(answer));
         }
     }

@@ -305,7 +305,7 @@ pub enum Effect {
     Tick(RemoteTick),
     /// The latest result of each of the host's queries one transition moved, together: Convex's
     /// consistent view of its query set.
-    Results(Vec<(u64, FunctionResult)>),
+    Results(Vec<(u64, Arc<FunctionResult>)>),
     Answer {
         call: u64,
         answer: Result<Answered, RemoteError>,

@@ -8,6 +8,7 @@
 //! and the deployment runs it once (convex-backend `crates/model/src/session_requests`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::sync::{
     FunctionResult, QueryId, SessionRequestSeqNumber, SubscriberId, SyncClient, Timestamp, UdfPath,
@@ -49,7 +50,7 @@ impl Hosted {
             Err(error) => {
                 session.effects.push(Effect::Results(vec![(
                     query,
-                    FunctionResult::ErrorMessage(error.to_string()),
+                    Arc::new(FunctionResult::ErrorMessage(error.to_string())),
                 )]));
                 return Ok(());
             }
@@ -61,10 +62,8 @@ impl Hosted {
             .insert(query);
         let results = session.base.latest_results();
         let stamp = results.stamp(&subscriber);
-        if let Some(result) = results.get(&subscriber) {
-            session
-                .effects
-                .push(Effect::Results(vec![(query, result.clone())]));
+        if let Some(result) = results.shared(&subscriber) {
+            session.effects.push(Effect::Results(vec![(query, result)]));
         }
         self.queries.insert(query, (subscriber, stamp));
         session.need()
@@ -157,9 +156,9 @@ impl Hosted {
                 if stamp == *last {
                     continue;
                 }
-                if let Some(result) = results.get(subscriber) {
+                if let Some(result) = results.shared(subscriber) {
                     *last = stamp;
-                    moved.push((*query, result.clone()));
+                    moved.push((*query, result));
                 }
             }
         }

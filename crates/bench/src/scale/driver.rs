@@ -41,6 +41,10 @@
 //!   opens one socket again and leaves the authentication's read waiting, the session kept. A
 //!   mutation of the host's asked for before the new provider's token is in goes only after
 //!   that token's `Authenticate`.
+//! - `hosted`: `n` of the host's subscriptions to one deployment query of a few hundred rows, its
+//!   result arriving once: the allocations, bytes allocated and peak bytes of the transition, and
+//!   the bytes the driver keeps afterwards, stay those of one result whatever `n` is, and a
+//!   subscriber joining late costs what an `Arc` costs, whatever the result holds.
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -1634,13 +1638,177 @@ fn held(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
+/// The host's `sharers` subscriptions to one deployment query of `rows` rows, the deployment's
+/// result arriving once and then one more subscriber joining: the transition's usage, with its
+/// peak the bytes held while every sharer's copy is handed on, and the bytes the driver keeps for
+/// the result afterwards, and the late subscription's usage.
+fn shared(
+    dir: &Path,
+    sharers: usize,
+    rows: usize,
+) -> Result<(heap::Usage, i64, heap::Usage), String> {
+    let (store, mut entropy) = store(dir, &format!("shared-{sharers}-{rows}"))?;
+    let mut driver = open(
+        store,
+        value::Entropy::new(entropy.read()),
+        Operations::default(),
+    )?;
+    let subscribe = |driver: &mut RemoteDriver, query: u64| {
+        driver.input(
+            value::Time::ZERO,
+            Input::Call {
+                call: 1_000_000 + query,
+                command: Command::Subscribe {
+                    query,
+                    path: "app:list".to_owned(),
+                    args: Object::new(),
+                },
+            },
+        );
+    };
+    for query in 0..sharers as u64 {
+        subscribe(&mut driver, query);
+    }
+    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Connected {
+            socket,
+            result: Ok(()),
+        },
+    );
+    let mut wire = None;
+    let mut query_set = 0;
+    for effect in driver.effects() {
+        let Effect::Send { frame, .. } = effect else {
+            continue;
+        };
+        let frame: serde_json::Value = serde_json::from_str(&frame).map_err(|e| e.to_string())?;
+        if frame["type"] != "ModifyQuerySet" {
+            continue;
+        }
+        query_set = u32::try_from(frame["newVersion"].as_u64().unwrap_or(0)).unwrap_or(0);
+        for add in frame["modifications"].as_array().into_iter().flatten() {
+            if add["udfPath"] == "app:list" {
+                wire = add["queryId"].as_u64();
+            }
+        }
+    }
+    let wire = wire.ok_or("the session never asked for the shared query")?;
+    let body = (0..rows)
+        .map(|at| {
+            format!(
+                r#"{{"_id":"r{at:08}","title":"a note's title {at}","body":"xxxxxxxxxxxxxxxx"}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let transition = format!(
+        r#"{{"type":"Transition","startVersion":{{"querySet":0,"identity":0,"ts":"{ts0}"}},"endVersion":{{"querySet":{query_set},"identity":0,"ts":"{ts1}"}},"modifications":[{{"type":"QueryUpdated","queryId":{wire},"value":[{body}],"logLines":[]}}]}}"#,
+        ts0 = Deployment::ts(0),
+        ts1 = Deployment::ts(1),
+    );
+    let before = HEAP.thread().live;
+    let (moved, results) = HEAP.measure(|| {
+        driver.input(
+            value::Time::ZERO,
+            Input::Frame {
+                socket,
+                text: &transition,
+            },
+        );
+        driver
+            .effects()
+            .iter()
+            .map(|effect| match effect {
+                Effect::Results(results) => results.len(),
+                _ => 0,
+            })
+            .sum::<usize>()
+    });
+    if results != sharers {
+        return Err(format!(
+            "{results} of {sharers} sharers were handed the result"
+        ));
+    }
+    let live = HEAP.thread().live - before;
+    let (late, ()) = HEAP.measure(|| {
+        subscribe(&mut driver, sharers as u64);
+        drop(driver.effects());
+    });
+    Ok((moved, live, late))
+}
+
+/// The gates of one deployment query many of the host's subscriptions share.
+fn sharing(dir: &Path) -> Result<bool, String> {
+    let (n, rows) = (100, 500);
+    let (small, large) = (shared(dir, n, rows)?, shared(dir, 10 * n, rows)?);
+    let more = shared(dir, n, 10 * rows)?;
+    let mut held = true;
+    held &= report(
+        "hosted: a transition",
+        "allocations",
+        n,
+        as_i64(usize::try_from(small.0.blocks).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(large.0.blocks).unwrap_or(usize::MAX)),
+        "<= 2x",
+        large.0.blocks <= 2 * small.0.blocks.max(1),
+    );
+    held &= report(
+        "hosted: a transition",
+        "bytes allocated",
+        n,
+        as_i64(usize::try_from(small.0.allocated).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(large.0.allocated).unwrap_or(usize::MAX)),
+        "<= 2x",
+        large.0.allocated <= 2 * small.0.allocated.max(1),
+    );
+    held &= report(
+        "hosted: handed on",
+        "peak bytes",
+        n,
+        as_i64(usize::try_from(small.0.peak).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(large.0.peak).unwrap_or(usize::MAX)),
+        "<= 2x",
+        large.0.peak <= 2 * small.0.peak.max(1),
+    );
+    held &= report(
+        "hosted: resident",
+        "result live bytes",
+        n,
+        small.1,
+        large.1,
+        "<= 2x",
+        large.1 <= 2 * small.1.max(1),
+    );
+    held &= report(
+        "hosted: a late subscriber",
+        "allocations",
+        rows,
+        as_i64(usize::try_from(small.2.blocks).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(more.2.blocks).unwrap_or(usize::MAX)),
+        "<= 2x",
+        more.2.blocks <= 2 * small.2.blocks.max(1),
+    );
+    held &= report(
+        "hosted: a late subscriber",
+        "bytes allocated",
+        rows,
+        as_i64(usize::try_from(small.2.allocated).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(more.2.allocated).unwrap_or(usize::MAX)),
+        "<= 2x",
+        more.2.allocated <= 2 * small.2.allocated.max(1),
+    );
+    Ok(held)
+}
+
 fn as_i64(value: usize) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
 pub(crate) fn run() -> ExitCode {
     let dir = std::env::temp_dir().join(format!("remote-driver-{}", std::process::id()));
-    let ran = held(&dir).and_then(|held| Ok(authenticated(&dir, 100)? && held));
+    let ran = held(&dir).and_then(|held| Ok(authenticated(&dir, 100)? && sharing(&dir)? && held));
     std::fs::remove_dir_all(&dir).ok();
     match ran {
         Ok(true) => ExitCode::SUCCESS,

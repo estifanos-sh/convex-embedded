@@ -394,7 +394,36 @@ enum Deployed {
 /// `EMBEDDED_HOSTED_INDETERMINATE` when the store's close took the socket, or `closing` says what
 /// was lost may have committed (docs/laws/errors.md).
 pub(crate) fn answer(path: &str, end: Result<ActionEnd, RemoteError>, closing: bool) -> CoreAnswer {
-    let threw = |message: String, data: Option<Value>| CoreAnswer::Threw {
+    match end {
+        Ok(ActionEnd::Answered(result)) => answered(path, &result, None),
+        Ok(ActionEnd::Lost) if closing => indeterminate(),
+        Ok(ActionEnd::Lost) => threw(path, LOST.to_owned(), None),
+        Err(error) => CoreAnswer::Failed {
+            failure: Failure::from(error),
+        },
+    }
+}
+
+/// The answer a deployment's `result` is: a value returned as its encoding, `encoded` when the
+/// caller already has it, or the failure it threw.
+pub(crate) fn answered(
+    path: &str,
+    result: &remote::sync::FunctionResult,
+    encoded: Option<&[u8]>,
+) -> CoreAnswer {
+    match result {
+        remote::sync::FunctionResult::Value(value) => CoreAnswer::Returned {
+            value: encoded.map_or_else(|| value.encode(), <[u8]>::to_vec),
+        },
+        remote::sync::FunctionResult::ConvexError(error) => {
+            threw(path, error.message.clone(), Some(error.data.clone()))
+        }
+        remote::sync::FunctionResult::ErrorMessage(message) => threw(path, message.clone(), None),
+    }
+}
+
+fn threw(path: &str, message: String, data: Option<Value>) -> CoreAnswer {
+    CoreAnswer::Threw {
         failure: Failure {
             code: None,
             refusal: None,
@@ -402,24 +431,6 @@ pub(crate) fn answer(path: &str, end: Result<ActionEnd, RemoteError>, closing: b
             name: None,
             data,
             path: Some(path.to_owned()),
-        },
-    };
-    match end {
-        Ok(ActionEnd::Answered(remote::sync::FunctionResult::Value(value))) => {
-            CoreAnswer::Returned {
-                value: value.encode(),
-            }
-        }
-        Ok(ActionEnd::Answered(remote::sync::FunctionResult::ConvexError(error))) => {
-            threw(error.message, Some(error.data))
-        }
-        Ok(ActionEnd::Answered(remote::sync::FunctionResult::ErrorMessage(message))) => {
-            threw(message, None)
-        }
-        Ok(ActionEnd::Lost) if closing => indeterminate(),
-        Ok(ActionEnd::Lost) => threw(LOST.to_owned(), None),
-        Err(error) => CoreAnswer::Failed {
-            failure: Failure::from(error),
         },
     }
 }
