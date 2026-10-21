@@ -914,6 +914,9 @@ fn leaves(n: u64) -> Result<Vec<(&'static str, u64, u64)>, String> {
     ])
 }
 
+/// What a leaf holds beside its value, which no value's size scales.
+const SLACK: u64 = 1024;
+
 fn leaf_lines(n: u64) -> Result<Vec<String>, String> {
     let (small, large) = (leaves(n)?, leaves(10 * n)?);
     Ok(small
@@ -922,15 +925,16 @@ fn leaf_lines(n: u64) -> Result<Vec<String>, String> {
         .map(|((name, small, small_size), (_, large, large_size))| {
             let times = match name {
                 "size check" => 0,
-                "set add" => 6,
+                "set add" => 3,
+                "map assign" => 2,
                 _ => 4,
             };
             let bound = if times == 0 {
                 "0".to_owned()
             } else {
-                format!("<= {times}x the encoding")
+                format!("<= {times}x the encoding + {SLACK}")
             };
-            let ok = small <= times * small_size && large <= times * large_size;
+            let ok = small <= times * small_size + SLACK && large <= times * large_size + SLACK;
             super::gate(
                 "Q10",
                 name,

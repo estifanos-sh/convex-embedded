@@ -26,7 +26,7 @@ use crate::id::{Id, Writer, SAFE, WRITER};
 
 use super::order::Child;
 use super::run::{Extra, Run};
-use super::store::{Key, Position, Tree};
+use super::store::{Key, Position, Span, Tree};
 use super::summary::{Lazy, Summary};
 use super::tag::{Tag, Under};
 
@@ -206,7 +206,7 @@ impl Pack {
                         tree: Tree::Order,
                         container: position.container,
                         level,
-                        anchor: Arc::from(&anchor.bytes()[..]),
+                        anchor: Span::from(&anchor.bytes()[..]),
                     },
                     version: Self::sum(reader, version)?,
                 }

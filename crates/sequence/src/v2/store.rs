@@ -27,6 +27,82 @@ pub enum Tree {
     Directory,
 }
 
+/// A run of a shared buffer, equal and ordered by the bytes it names: a leaf's key as the page
+/// that opens with it is anchored on it, without a copy.
+#[derive(Clone, Debug)]
+pub struct Span {
+    buf: Arc<[u8]>,
+    at: u32,
+    len: u32,
+}
+
+impl Span {
+    /// The run `at..at + len` of `buf`, clamped to it.
+    #[must_use]
+    pub fn within(buf: &Arc<[u8]>, at: usize, len: usize) -> Self {
+        let at = at.min(buf.len());
+        let len = len.min(buf.len() - at);
+        Self {
+            buf: Arc::clone(buf),
+            at: u32::try_from(at).unwrap_or(u32::MAX),
+            len: u32::try_from(len).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+impl Default for Span {
+    fn default() -> Self {
+        Self::from(&[][..])
+    }
+}
+
+impl From<&[u8]> for Span {
+    fn from(bytes: &[u8]) -> Self {
+        Self::within(&Arc::from(bytes), 0, bytes.len())
+    }
+}
+
+impl From<Vec<u8>> for Span {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::from(&bytes[..])
+    }
+}
+
+impl std::ops::Deref for Span {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        let at = self.at as usize;
+        &self.buf[at..at + self.len as usize]
+    }
+}
+
+impl PartialEq for Span {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for Span {}
+
+impl PartialOrd for Span {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Span {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (**self).cmp(&**other)
+    }
+}
+
+impl std::hash::Hash for Span {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (**self).hash(state);
+    }
+}
+
 /// A node's place: its tree, its container (a handle the field numbers its containers by), its
 /// level, and its anchor, an item (order) or a leaf key (view) its subtree holds and no other
 /// node of its level does.
@@ -35,7 +111,7 @@ pub struct Position {
     pub tree: Tree,
     pub container: u32,
     pub level: u8,
-    pub anchor: Arc<[u8]>,
+    pub anchor: Span,
 }
 
 /// One version of a node: its position and the version that wrote it.
@@ -70,7 +146,7 @@ impl Position {
             tree,
             container: reader.u32()?,
             level: reader.byte()?,
-            anchor: Arc::from(reader.bytes()?),
+            anchor: Span::from(reader.bytes()?),
         })
     }
 }

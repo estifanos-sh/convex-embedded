@@ -20,12 +20,46 @@ const ESCAPE: u8 = 0xff;
 
 pub struct Key;
 
+/// A fixed buffer a key is written into, front to back.
+struct Cursor<'a> {
+    out: &'a mut [u8],
+    at: usize,
+}
+
+impl Cursor<'_> {
+    fn push(&mut self, byte: u8) {
+        self.extend_from_slice(&[byte]);
+    }
+
+    fn extend_from_slice(&mut self, bytes: &[u8]) {
+        let end = self.at + bytes.len();
+        if let Some(room) = self.out.get_mut(self.at..end) {
+            room.copy_from_slice(bytes);
+        }
+        self.at = end;
+    }
+}
+
 impl Key {
     #[must_use]
     pub fn of(value: &Value) -> Vec<u8> {
-        let mut out = Vec::with_capacity(Self::len(value));
-        Self::write(value, &mut out);
+        let mut out = vec![0; Self::len(value)];
+        Self::fill(value, &mut out);
         out
+    }
+
+    /// `value`'s key written into `out`, which holds [`Self::len`] bytes.
+    pub fn fill(value: &Value, out: &mut [u8]) {
+        Self::cursor(value, &mut Cursor { out, at: 0 });
+    }
+
+    /// `value`'s key appended to `out`.
+    pub fn write(value: &Value, out: &mut Vec<u8>) {
+        let at = out.len();
+        out.resize(at + Self::len(value), 0);
+        if let Some(room) = out.get_mut(at..) {
+            Self::fill(value, room);
+        }
     }
 
     /// The byte length of `value`'s key, so a key is allocated once at its size.
@@ -64,8 +98,7 @@ impl Key {
         })
     }
 
-    /// `value`'s key appended to `out`.
-    pub fn write(value: &Value, out: &mut Vec<u8>) {
+    fn cursor(value: &Value, out: &mut Cursor<'_>) {
         match value {
             Value::Null | Value::CommitTs => out.push(NULL),
             Value::Boolean(value) => out.push(if *value { TRUE } else { FALSE }),
@@ -95,7 +128,7 @@ impl Key {
             Value::Array(items) => {
                 out.push(ARRAY);
                 for item in items {
-                    Self::write(item, out);
+                    Self::cursor(item, out);
                 }
                 out.push(TERMINATOR);
             }
@@ -107,7 +140,7 @@ impl Key {
                     if key.is_empty() {
                         out.push(ESCAPE);
                     }
-                    Self::write(value, out);
+                    Self::cursor(value, out);
                 }
                 out.push(TERMINATOR);
             }
@@ -115,7 +148,7 @@ impl Key {
     }
 
     /// An int64 in the fewest of 1, 2, 4 or 8 big-endian bytes, its tag that many steps from zero's.
-    fn integer(value: i64, out: &mut Vec<u8>) {
+    fn integer(value: i64, out: &mut Cursor<'_>) {
         let steps: u8 = match value {
             0 => {
                 out.push(ZERO);
@@ -136,7 +169,7 @@ impl Key {
     }
 
     /// `bytes` with every terminator escaped, then a terminator.
-    fn escaped(bytes: &[u8], out: &mut Vec<u8>) {
+    fn escaped(bytes: &[u8], out: &mut Cursor<'_>) {
         for &byte in bytes {
             out.push(byte);
             if byte == TERMINATOR {

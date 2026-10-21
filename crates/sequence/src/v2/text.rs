@@ -211,7 +211,7 @@ struct Piece<'a> {
 
 impl<'a> Piece<'a> {
     fn decode(leaf: &'a Leaf) -> Result<Self, Error> {
-        let bytes = &leaf.bytes;
+        let bytes = leaf.bytes();
         let first = bytes
             .get(1..=ID)
             .and_then(Id::decode)
@@ -230,12 +230,7 @@ impl<'a> Piece<'a> {
             .id(&first)
             .u16(u16::try_from(len).unwrap_or(u16::MAX))
             .lp(text.as_bytes());
-        Leaf {
-            key: Arc::from(&first.bytes()[..]),
-            weight: len,
-            bytes: Arc::from(bytes.0),
-            data: None,
-        }
+        Leaf::new(&first.bytes()[..], &bytes.0, len, None)
     }
 
     /// The pieces joined where id-consecutive and cut into leaves at clocks that are
@@ -538,7 +533,8 @@ impl Text {
         drop(pieces);
         // Leaves the stretch left as they were keep their place: only the changed ones are
         // replaced.
-        let same = |held: &Leaf, made: &Leaf| held.key == made.key && held.bytes == made.bytes;
+        let same =
+            |held: &Leaf, made: &Leaf| held.key() == made.key() && held.bytes() == made.bytes();
         let right = held.len() - kept;
         let before_edit = held
             .iter()
@@ -1353,7 +1349,7 @@ impl Text {
         let view = if self.view.leaves() > 0 { bytes } else { 0 };
         self.order.heap()
             + self.content.heap()
-            + self.view.heap(2 * ARC + 2 * ID + 7)
+            + self.view.heap(ARC + ID + 7)
             + view
             + self.overrides.heap()
             + self.marks.heap()

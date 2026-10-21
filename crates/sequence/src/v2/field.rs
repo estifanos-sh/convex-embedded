@@ -984,13 +984,7 @@ impl Field {
             if once && held {
                 continue;
             }
-            let key: Arc<[u8]> = Arc::from(key);
-            let entry = super::view::Leaf {
-                bytes: Arc::clone(&key),
-                key,
-                weight: 1,
-                data: Some(Arc::from(data)),
-            };
+            let entry = super::view::Leaf::new(&key, &key, 1, Some(&data));
             let to = at + u64::from(held);
             match runs.last_mut() {
                 Some((_, end, leaves)) if *end == at => {
@@ -1283,10 +1277,9 @@ impl Field {
         let mut siblings = Vec::new();
         for entry in &entries {
             let data = entry
-                .data
-                .as_deref()
+                .data()
                 .ok_or_else(|| Error::mismatch("a directory entry with no tops"))?;
-            let mut key = value::Reader::new(&entry.key);
+            let mut key = value::Reader::new(entry.key());
             let path = Self::unkeyed(&mut key)?;
             match data.split_first() {
                 Some((&CONTAINER, rest)) => {
@@ -1843,7 +1836,7 @@ impl Field {
             + self.holding.heap()
             + self.changed.heap()
             + self.lazy.heap()
-            + self.directory.heap(3 * ARC + 2 * ID)
+            + self.directory.heap(ARC + ID)
             + ARC
             + size_of::<Shapes>()
     }

@@ -377,12 +377,7 @@ pub struct List {
 
 /// An item's leaf before its slot is known: rebuilt, as every stale leaf, when a root is read.
 fn pending(item: &Id) -> Leaf {
-    Leaf {
-        key: Arc::from(&item.bytes()[..]),
-        weight: 1,
-        bytes: Arc::from(&[][..]),
-        data: None,
-    }
+    Leaf::new(&item.bytes()[..], &[], 1, None)
 }
 
 impl List {
@@ -391,7 +386,7 @@ impl List {
     /// values. An item's leaf names it and holds its slot's bytes, and a plain value's too.
     #[must_use]
     pub fn heap(&self) -> usize {
-        let leaf = 2 * ARC + ID + 1 + ID + 32;
+        let leaf = ARC + ID + 1 + ID + 32;
         let siblings: usize = self
             .siblings()
             .map(|sibling| {
@@ -704,7 +699,7 @@ impl List {
         let mut items = Vec::new();
         for sibling in self.siblings() {
             sibling.view.each(&mut |leaf| {
-                if let Some(item) = Id::decode(&leaf.key) {
+                if let Some(item) = Id::decode(leaf.key()) {
                     items.push(item);
                 }
             });
@@ -1702,12 +1697,7 @@ impl List {
                 };
                 bytes.raw(&children);
             }
-            let leaf = Leaf {
-                key: Arc::from(&item.bytes()[..]),
-                weight: 1,
-                bytes: Arc::from(bytes.0),
-                data,
-            };
+            let leaf = Leaf::new(&item.bytes()[..], &bytes.0, 1, data.as_deref());
             self.sibling(parent)
                 .view
                 .replace(spot.visible, spot.visible + 1, vec![leaf])?;
@@ -1943,9 +1933,9 @@ impl List {
         if self.plain {
             let mut kept = Ok(());
             view.each(&mut |leaf| {
-                let held = Id::decode(&leaf.key).zip(leaf.data.as_ref());
+                let held = Id::decode(leaf.key()).zip(leaf.data());
                 match held {
-                    Some((item, data)) => self.keep(item, Arc::clone(data)),
+                    Some((item, data)) => self.keep(item, Arc::from(data)),
                     None => kept = Err(Error::mismatch("a plain list leaf with no id or value")),
                 }
             });
@@ -2044,7 +2034,7 @@ impl List {
     pub fn each(&self, parent: Option<Id>, each: &mut dyn FnMut(Id)) {
         if let Some(sibling) = self.list(parent) {
             sibling.view.each(&mut |leaf| {
-                if let Some(id) = Id::decode(&leaf.key) {
+                if let Some(id) = Id::decode(leaf.key()) {
                     each(id);
                 }
             });
@@ -2066,7 +2056,7 @@ impl List {
             let mut out = Vec::with_capacity(self.count(parent));
             sibling
                 .view
-                .each(&mut |leaf| out.extend(Id::decode(&leaf.key)));
+                .each(&mut |leaf| out.extend(Id::decode(leaf.key())));
             out
         })
     }

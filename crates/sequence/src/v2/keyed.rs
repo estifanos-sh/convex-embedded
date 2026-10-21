@@ -9,6 +9,7 @@
 //! leaves: an entry, sequenced before every fold, leaves a claimed slot as the fold set it, and the
 //! record's own entry releases its claim.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -128,7 +129,7 @@ pub(super) fn find(
         let (_, leaf) = view
             .leaf(mid)?
             .ok_or_else(|| Error::mismatch("a view leaf past its count"))?;
-        match spelled(&leaf.key).cmp(spelled(name)) {
+        match spelled(leaf.key()).cmp(spelled(name)) {
             Ordering::Less => low = mid + 1,
             Ordering::Greater => high = mid,
             Ordering::Equal => return Ok((mid, true)),
@@ -178,16 +179,16 @@ fn claimed(data: &[u8]) -> (u64, Option<&[u8]>) {
 }
 
 /// The data of a slot holding `value` (none once unset), claimed by `claim` when it is a fold's.
-fn data(encoded: Option<&[u8]>, claim: u64) -> Option<Arc<[u8]>> {
+fn data(encoded: Option<&[u8]>, claim: u64) -> Option<Cow<'_, [u8]>> {
     if claim == 0 {
-        return encoded.map(Arc::from);
+        return encoded.map(Cow::Borrowed);
     }
     let mut out = vec![CLAIMED];
     out.extend_from_slice(&claim.to_be_bytes());
     if let Some(encoded) = encoded {
         out.extend_from_slice(encoded);
     }
-    Some(Arc::from(out))
+    Some(Cow::Owned(out))
 }
 
 /// The claim of the leaf at `at`, when the view holds one there.
@@ -197,17 +198,12 @@ fn claim(view: &View, at: u64, held: bool) -> Result<u64, Error> {
     }
     Ok(view
         .leaf(at)?
-        .and_then(|(_, leaf)| leaf.data.as_deref().map(|data| claimed(data).0))
+        .and_then(|(_, leaf)| leaf.data().map(|data| claimed(data).0))
         .unwrap_or(0))
 }
 
-pub(super) fn leaf(name: Vec<u8>, bytes: Vec<u8>) -> Leaf {
-    Leaf {
-        key: Arc::from(name),
-        weight: 1,
-        bytes: Arc::from(bytes),
-        data: None,
-    }
+pub(super) fn leaf(name: &[u8], bytes: &[u8], data: Option<&[u8]>) -> Leaf {
+    Leaf::new(name, bytes, 1, data)
 }
 
 /// A map: its plain keys' values, and the keys its schema declares nested, whose slots are their
@@ -226,18 +222,18 @@ pub struct Map {
 impl Map {
     /// The heap the map holds beside its own size: a leaf for each key, holding its name and its
     /// slot as bytes (a nested key's the root of its container, a plain key's its value, kept
-    /// twice more beside the one in the object).
+    /// once more beside the one in the object).
     #[must_use]
     pub fn heap(&self) -> usize {
         let nested: usize = self
             .nested
             .iter()
-            .map(|(key, _)| 2 * ARC + 2 * key.len() + NESTED)
+            .map(|(key, _)| ARC + key.len() + NESTED)
             .sum();
         self.view.heap(0)
             + nested
-            + self.plain.len() * (3 * ARC + PLAIN + size_of::<(Arc<str>, Value)>())
-            + 3 * self.plain.size()
+            + self.plain.len() * (ARC + PLAIN + size_of::<(Arc<str>, Value)>())
+            + 2 * self.plain.size()
             + self.stale.capacity() * size_of::<u64>()
     }
 
@@ -253,7 +249,7 @@ impl Map {
             map.touch(index);
             let name = named(key);
             let (at, _) = find(&map.view, &name, spelled)?;
-            map.view.replace(at, at, vec![leaf(name, Vec::new())])?;
+            map.view.replace(at, at, vec![leaf(&name, &[], None)])?;
         }
         Ok(map)
     }
@@ -274,11 +270,11 @@ impl Map {
         self.stale[word] |= 1 << (index % 64);
     }
 
-    fn put(&mut self, key: &str, bytes: Vec<u8>) -> Result<(), Error> {
+    fn put(&mut self, key: &str, bytes: &[u8]) -> Result<(), Error> {
         let name = named(key);
         let (at, held) = find(&self.view, &name, spelled)?;
         self.view
-            .replace(at, at + u64::from(held), vec![leaf(name, bytes)])
+            .replace(at, at + u64::from(held), vec![leaf(&name, bytes, None)])
     }
 
     /// Plain key `key` set to `value` (unset for none) by the fold at `claim`, or by an entry
@@ -294,16 +290,11 @@ impl Map {
         }
         let leaves = match (&value, claim) {
             (None, 0) => Vec::new(),
-            (None, _) => {
-                let mut put = leaf(name, Vec::new());
-                put.data = data(None, claim);
-                vec![put]
-            }
+            (None, _) => vec![leaf(&name, &[], data(None, claim).as_deref())],
             (Some(value), _) => {
                 let encoded = value.encode();
-                let mut put = leaf(name, Self::slot(key, &encoded));
-                put.data = data(Some(&encoded), claim);
-                vec![put]
+                let slot = Self::slot(key, &encoded);
+                vec![leaf(&name, &slot, data(Some(&encoded), claim).as_deref())]
             }
         };
         if held || !leaves.is_empty() {
@@ -332,9 +323,8 @@ impl Map {
         let leaves = match &value {
             Some(value) => {
                 let encoded = value.encode();
-                let mut put = leaf(name, Self::slot(key, &encoded));
-                put.data = data(Some(&encoded), 0);
-                vec![put]
+                let slot = Self::slot(key, &encoded);
+                vec![leaf(&name, &slot, Some(&encoded))]
             }
             None => Vec::new(),
         };
@@ -380,7 +370,7 @@ impl Map {
                 .ok_or_else(|| Error::mismatch("a nested key the map does not hold"))?;
             let mut bytes = Grammar::default();
             bytes.byte(0x05).lp(key.as_bytes()).raw(slot);
-            self.put(key, bytes.0)?;
+            self.put(key, &bytes.0)?;
         }
         let tree = self.view.digest(hashes);
         let mut parts = Grammar::default();
@@ -397,14 +387,13 @@ impl Map {
             stale: Vec::new(),
         };
         for held in map.view.all() {
-            let key = std::str::from_utf8(spelled(&held.key))
+            let key = std::str::from_utf8(spelled(held.key()))
                 .map_err(|_| Error::mismatch("a map leaf whose key is not UTF-8"))?;
             if map.place(key).is_some() {
                 continue;
             }
             let data = held
-                .data
-                .as_deref()
+                .data()
                 .ok_or_else(|| Error::mismatch("a map leaf with no value"))?;
             if let (_, Some(value)) = claimed(data) {
                 map.plain.insert(key, Value::decode(value)?);
@@ -439,7 +428,7 @@ impl Set {
     /// The heap the set holds beside its own size: a leaf for each member.
     #[must_use]
     pub fn heap(&self) -> usize {
-        self.view.heap(3 * ARC)
+        self.view.heap(ARC)
     }
 
     #[must_use]
@@ -460,8 +449,7 @@ impl Set {
         let mut out = Vec::new();
         for leaf in self.view.all() {
             let data = leaf
-                .data
-                .as_deref()
+                .data()
                 .ok_or_else(|| Error::mismatch("a set leaf with no member"))?;
             if let (_, Some(member)) = claimed(data) {
                 out.push(Value::decode(member)?);
@@ -473,49 +461,40 @@ impl Set {
     /// The leaves holding a member, in order: a removal a fold claimed holds none.
     pub fn live(&self) -> Result<Vec<Leaf>, Error> {
         let mut out = self.view.all();
-        if out.iter().any(|leaf| leaf.data.is_none()) {
+        if out.iter().any(|leaf| leaf.data().is_none()) {
             return Err(Error::mismatch("a set leaf with no member"));
         }
-        out.retain(|leaf| {
-            leaf.data
-                .as_deref()
-                .is_some_and(|data| claimed(data).1.is_some())
-        });
+        out.retain(|leaf| leaf.data().is_some_and(|data| claimed(data).1.is_some()));
         Ok(out)
     }
 
     /// The member a live leaf holds.
     pub fn decode(leaf: &Leaf) -> Result<Value, Error> {
-        match leaf.data.as_deref().map(claimed) {
+        match leaf.data().map(claimed) {
             Some((_, Some(member))) => Ok(Value::decode(member)?),
             _ => Err(Error::mismatch("a set leaf with no member")),
         }
     }
 
-    /// The leaves member `value` stands as: none once removed, unless a fold's `claim` keeps
-    /// its removal.
-    fn member(value: &Value, key: Vec<u8>, present: bool, claim: u64) -> Vec<Leaf> {
-        match (present, claim) {
-            (false, 0) => Vec::new(),
-            (false, _) => {
-                let mut removed = leaf(key, Vec::new());
-                removed.data = data(None, claim);
-                vec![removed]
-            }
-            (true, _) => {
-                let encoded = value.encode();
-                let prefix = u32::try_from(key.len()).unwrap_or(u32::MAX).to_be_bytes();
-                let hash = Values::hash(&encoded);
-                let bytes: Arc<[u8]> = std::iter::once(0x06)
-                    .chain(prefix)
-                    .chain(key.iter().copied())
-                    .chain(hash)
-                    .collect();
-                let mut added = leaf(key, Vec::new());
-                added.bytes = bytes;
-                added.data = data(Some(&encoded), claim);
-                vec![added]
-            }
+    /// The leaf member `value` stands as, its key written into the leaf where it is searched by.
+    fn added(value: &Value, claim: u64) -> Leaf {
+        let encoded = value.encode();
+        let len = Key::len(value);
+        let [a, b, c, d] = u32::try_from(len).unwrap_or(u32::MAX).to_be_bytes();
+        Leaf::filled(
+            &[0x06, a, b, c, d],
+            len,
+            &mut |out| Key::fill(value, out),
+            &Values::hash(&encoded),
+            data(Some(&encoded), claim).as_deref(),
+        )
+    }
+
+    /// The leaves a removed member stands as: none, unless a fold's `claim` keeps its removal.
+    fn removed(key: &[u8], claim: u64) -> Vec<Leaf> {
+        match claim {
+            0 => Vec::new(),
+            _ => vec![leaf(key, &[], data(None, claim).as_deref())],
         }
     }
 
@@ -527,12 +506,22 @@ impl Set {
             KeyedEdit::Remove { value } => (value, false),
             _ => return Err(Error::mismatch("an op a set does not take")),
         };
-        let key = Key::of(value);
-        let (at, held) = find(&self.view, &key, whole)?;
+        let added = present.then(|| Self::added(value, claim));
+        let searched;
+        let key = if let Some(leaf) = &added {
+            leaf.key()
+        } else {
+            searched = Key::of(value);
+            &searched
+        };
+        let (at, held) = find(&self.view, key, whole)?;
         if claim == 0 && self::claim(&self.view, at, held)? > 0 {
             return Ok(());
         }
-        let leaves = Self::member(value, key, present, claim);
+        let leaves = match added {
+            Some(leaf) => vec![leaf],
+            None => Self::removed(key, claim),
+        };
         if held || !leaves.is_empty() {
             self.view.replace(at, at + u64::from(held), leaves)?;
         }
@@ -549,10 +538,13 @@ impl Set {
         let present = self
             .view
             .leaf(at)?
-            .and_then(|(_, leaf)| leaf.data)
-            .is_some_and(|data| claimed(&data).1.is_some());
-        self.view
-            .replace(at, at + 1, Self::member(value, key, present, 0))
+            .is_some_and(|(_, leaf)| leaf.data().is_some_and(|data| claimed(data).1.is_some()));
+        let leaves = if present {
+            vec![Self::added(value, 0)]
+        } else {
+            Self::removed(&key, 0)
+        };
+        self.view.replace(at, at + 1, leaves)
     }
 
     /// `H(root, 0x06 ‖ tree(L))`.

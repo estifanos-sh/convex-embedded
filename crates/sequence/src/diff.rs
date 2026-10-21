@@ -769,10 +769,10 @@ impl<'a> Diff<'a> {
         }
         let mut next = 0;
         for leaf in held {
-            while next < wanted.len() && wanted[next].0 < &*leaf.key {
+            while next < wanted.len() && wanted[next].0 < leaf.key() {
                 next += 1;
             }
-            if wanted.get(next).is_none_or(|(key, _)| *key != &*leaf.key) {
+            if wanted.get(next).is_none_or(|(key, _)| *key != leaf.key()) {
                 self.push(
                     path,
                     Change::Remove {
@@ -783,8 +783,8 @@ impl<'a> Diff<'a> {
         }
         let mut leaves = held.iter().peekable();
         for (key, value) in wanted {
-            while leaves.next_if(|leaf| &*leaf.key < key).is_some() {}
-            if leaves.peek().is_none_or(|leaf| &*leaf.key != key) {
+            while leaves.next_if(|leaf| leaf.key() < key).is_some() {}
+            if leaves.peek().is_none_or(|leaf| leaf.key() != key) {
                 self.push(
                     path,
                     Change::Add {

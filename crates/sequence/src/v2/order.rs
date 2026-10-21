@@ -14,8 +14,6 @@
 //! (`Nodes::find`), each hint checked against the pages read; one that leads nowhere reads the
 //! tree whole, which alone knows an item absent.
 
-use std::sync::Arc;
-
 use crate::error::{Error, Miss};
 use crate::id::{Id, Writer, ID};
 use crate::shared::{Map as _, Slab as _, Slots, Sorted, ARC};
@@ -24,7 +22,7 @@ use crate::tree::{At, Slot, Tree, Write};
 use super::aliases::Aliases;
 use super::pack::Pack;
 use super::run::Run;
-use super::store::{Key, Nodes, Page, Position, BUDGET};
+use super::store::{Key, Nodes, Page, Position, Span, BUDGET};
 use super::summary::{Lazy, Summary};
 
 /// Children a page names at most, as the tree's leaves and nodes hold them.
@@ -677,7 +675,7 @@ impl Order {
             tree: super::store::Tree::Order,
             container: self.container,
             level,
-            anchor: Arc::from(&anchor.bytes()[..]),
+            anchor: Span::from(&anchor.bytes()[..]),
         }
     }
 

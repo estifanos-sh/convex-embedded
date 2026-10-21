@@ -18,23 +18,134 @@ use crate::digest::Digest;
 use crate::error::{Error, Miss};
 use crate::shared::ARC;
 
-use super::store::{Key, Nodes, Page, Position, Tree, BUDGET};
+use super::store::{Key, Nodes, Page, Position, Span, Tree, BUDGET};
 
 /// Items a page holds on average: a key's level is `⌊clz256(H) / 5⌋`, so a page closes after one
 /// of every `2^5` (`Digest::level`).
 const FAN: usize = 32;
 
 /// A leaf: its key (which names it and draws its level), its weight (scalars or items) and its
-/// bytes in the grammar.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// bytes in the grammar, and what it renders that its bytes hold only as a digest (a mark's
+/// value, an item's slot), kept beside them and never hashed. All of it is one buffer, the bytes
+/// first, then the key unless the bytes hold it, then the data, so a member held in the key, the
+/// bytes and the data exists once.
+#[derive(Clone, Debug)]
 pub struct Leaf {
-    pub key: Arc<[u8]>,
+    buf: Arc<[u8]>,
     pub weight: u64,
-    pub bytes: Arc<[u8]>,
-    /// What the leaf renders that its bytes hold only as a digest (a mark's value, an item's
-    /// slot), kept beside them and never hashed.
-    pub data: Option<Arc<[u8]>>,
+    key_at: u32,
+    key_len: u32,
+    bytes_len: u32,
+    data_at: Option<u32>,
 }
+
+/// Where a grammar puts a leaf's key within its bytes: at their start (a directory entry), after
+/// their tag (a map key's), after a tag and a length (a set member's).
+const KEY_AT: [usize; 3] = [1, 5, 0];
+
+fn narrow(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+impl Leaf {
+    /// A leaf of `head`, a key of `len` bytes `fill` writes, `tail` and `data`, in one buffer; its
+    /// bytes are all of them but the data, or, unshared, `head` alone.
+    #[must_use]
+    fn built(
+        head: &[u8],
+        len: usize,
+        fill: &mut dyn FnMut(&mut [u8]),
+        tail: &[u8],
+        shared: bool,
+        weight: u64,
+        data: Option<&[u8]>,
+    ) -> Self {
+        let size = head.len() + len + tail.len();
+        let data_bytes = data.unwrap_or_default();
+        let mut buf: Arc<[u8]> = std::iter::repeat_n(0, size + data_bytes.len()).collect();
+        if let Some(out) = Arc::get_mut(&mut buf) {
+            let (front, rest) = out.split_at_mut(head.len());
+            front.copy_from_slice(head);
+            let (key, rest) = rest.split_at_mut(len);
+            fill(key);
+            let (back, rest) = rest.split_at_mut(tail.len());
+            back.copy_from_slice(tail);
+            rest.copy_from_slice(data_bytes);
+        }
+        Self {
+            buf,
+            weight,
+            key_at: narrow(head.len()),
+            key_len: narrow(len),
+            bytes_len: narrow(if shared { size } else { head.len() }),
+            data_at: data.map(|_| narrow(size)),
+        }
+    }
+
+    /// A leaf whose bytes are `head`, a key of `len` bytes `fill` writes, `tail`.
+    #[must_use]
+    pub fn filled(
+        head: &[u8],
+        len: usize,
+        fill: &mut dyn FnMut(&mut [u8]),
+        tail: &[u8],
+        data: Option<&[u8]>,
+    ) -> Self {
+        Self::built(head, len, fill, tail, true, 1, data)
+    }
+
+    /// A leaf of `key`, `bytes` and `data`, the key shared with the bytes where they hold it.
+    #[must_use]
+    pub fn new(key: &[u8], bytes: &[u8], weight: u64, data: Option<&[u8]>) -> Self {
+        let fill = &mut |out: &mut [u8]| out.copy_from_slice(key);
+        for at in KEY_AT {
+            if bytes.get(at..).is_some_and(|rest| rest.starts_with(key)) {
+                let (head, tail) = (&bytes[..at], &bytes[at + key.len()..]);
+                return Self::built(head, key.len(), fill, tail, true, weight, data);
+            }
+        }
+        Self::built(bytes, key.len(), fill, &[], false, weight, data)
+    }
+
+    /// The key, shared with the leaf.
+    #[must_use]
+    pub fn span(&self) -> Span {
+        Span::within(&self.buf, self.key_at as usize, self.key_len as usize)
+    }
+
+    #[must_use]
+    pub fn key(&self) -> &[u8] {
+        let at = self.key_at as usize;
+        &self.buf[at..at + self.key_len as usize]
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.buf[..self.bytes_len as usize]
+    }
+
+    #[must_use]
+    pub fn data(&self) -> Option<&[u8]> {
+        self.data_at.map(|at| &self.buf[at as usize..])
+    }
+
+    /// The leaf with `data` in place of its own.
+    #[must_use]
+    pub fn with_data(&self, data: Option<&[u8]>) -> Self {
+        Self::new(self.key(), self.bytes(), self.weight, data)
+    }
+}
+
+impl PartialEq for Leaf {
+    fn eq(&self, other: &Self) -> bool {
+        self.weight == other.weight
+            && self.key() == other.key()
+            && self.bytes() == other.bytes()
+            && self.data() == other.data()
+    }
+}
+
+impl Eq for Leaf {}
 
 /// An item as a page's row holds it: a leaf, or a child page's key.
 #[derive(Clone, Debug)]
@@ -54,7 +165,7 @@ pub struct Item {
     pub weight: u64,
     pub leaves: u64,
     pub bytes: u64,
-    pub first: Option<Arc<[u8]>>,
+    pub first: Option<Span>,
 }
 
 /// A stored page: one page's items, or a group of consecutive level-0 pages' (`blocks`, how many
@@ -97,7 +208,7 @@ struct Stub {
 #[derive(Debug)]
 struct Row {
     key: Key,
-    pages: Vec<(Arc<[u8]>, u64)>,
+    pages: Vec<(Span, u64)>,
     read: OnceLock<Vec<Arc<Block>>>,
 }
 
@@ -170,11 +281,10 @@ impl Row {
         }
     }
 
-    fn anchor(&self, nth: usize) -> Arc<[u8]> {
-        self.pages.get(nth).map_or_else(
-            || Arc::clone(&self.key.position.anchor),
-            |page| Arc::clone(&page.0),
-        )
+    fn anchor(&self, nth: usize) -> Span {
+        self.pages
+            .get(nth)
+            .map_or_else(|| self.key.position.anchor.clone(), |page| page.0.clone())
     }
 
     /// Its pages from the row, their children stubs of rows of their own.
@@ -230,7 +340,7 @@ struct Slot {
 #[derive(Debug)]
 struct Block {
     level: u8,
-    anchor: Arc<[u8]>,
+    anchor: Span,
     slots: Vec<Slot>,
     stored: Mutex<Option<Stored>>,
 }
@@ -248,7 +358,7 @@ impl Clone for Block {
     fn clone(&self) -> Self {
         Self {
             level: self.level,
-            anchor: Arc::clone(&self.anchor),
+            anchor: self.anchor.clone(),
             slots: self.slots.clone(),
             stored: Mutex::new(self.stored()),
         }
@@ -256,7 +366,7 @@ impl Clone for Block {
 }
 
 impl Block {
-    fn new(level: u8, anchor: Arc<[u8]>, slots: Vec<Slot>, stored: Option<Stored>) -> Self {
+    fn new(level: u8, anchor: Span, slots: Vec<Slot>, stored: Option<Stored>) -> Self {
         Self {
             level,
             anchor,
@@ -326,10 +436,10 @@ impl Slot {
     }
 
     /// The key of the first leaf under the item.
-    fn first(&self) -> Arc<[u8]> {
+    fn first(&self) -> Span {
         match &self.held {
-            Held::Leaf(leaf) => Arc::clone(&leaf.key),
-            Held::Page(block) => Arc::clone(&block.anchor),
+            Held::Leaf(leaf) => leaf.span(),
+            Held::Page(block) => block.anchor.clone(),
             Held::Stub(stub) => stub.row.anchor(stub.nth),
         }
     }
@@ -508,18 +618,18 @@ impl View {
     /// its entries are (`Digest::sized`).
     fn level(tree: Tree, leaf: &Leaf) -> u8 {
         if tree != Tree::Directory {
-            return Digest::level(&leaf.key);
+            return Digest::level(leaf.key());
         }
-        let bytes = leaf.key.len() + leaf.data.as_ref().map_or(0, |data| data.len());
-        Digest::sized(&leaf.key, u64::try_from(bytes).unwrap_or(u64::MAX), BUDGET)
+        let bytes = leaf.key().len() + leaf.data().map_or(0, <[u8]>::len);
+        Digest::sized(leaf.key(), u64::try_from(bytes).unwrap_or(u64::MAX), BUDGET)
     }
 
-    fn position(&self, level: u8, anchor: &Arc<[u8]>) -> Position {
+    fn position(&self, level: u8, anchor: &Span) -> Position {
         Position {
             tree: self.tree,
             container: self.container,
             level,
-            anchor: Arc::clone(anchor),
+            anchor: anchor.clone(),
         }
     }
 
@@ -783,7 +893,7 @@ impl View {
         let mut left = index;
         let (old, lvl) = loop {
             match &slot.held {
-                Held::Leaf(held) if held.key == leaf.key => break (held.weight, slot.lvl),
+                Held::Leaf(held) if held.key() == leaf.key() => break (held.weight, slot.lvl),
                 Held::Leaf(_) => return Ok(Some(leaf)),
                 _ => {
                     let mut next = None;
@@ -999,9 +1109,7 @@ impl View {
         let lvl = slots.last().map_or(0, |slot| slot.lvl);
         let weight = slots.iter().map(|slot| slot.weight).sum();
         let leaves = slots.iter().map(|slot| slot.leaves).sum();
-        let anchor = slots
-            .first()
-            .map_or_else(|| Arc::from(&[][..]), Slot::first);
+        let anchor = slots.first().map_or_else(Span::default, Slot::first);
         Slot {
             held: Held::Page(Arc::new(Block::new(level, anchor, slots, None))),
             digest: None,
@@ -1019,7 +1127,7 @@ impl View {
         let digest = match &mut slot.held {
             Held::Leaf(leaf) => {
                 hashes.leaves += 1;
-                Digest::leaf(&leaf.bytes)
+                Digest::leaf(leaf.bytes())
             }
             Held::Stub(stub) => stub.digest,
             Held::Page(block) => {
@@ -1372,7 +1480,7 @@ impl View {
         Slot {
             held: Held::Page(Arc::new(Block::new(
                 block.level,
-                Arc::clone(&block.anchor),
+                block.anchor.clone(),
                 block.slots.iter().map(Self::unstored).collect(),
                 None,
             ))),
@@ -1536,8 +1644,8 @@ impl View {
         if level0 {
             grouping.stands.insert(stored.key.clone());
         }
-        let first = (level0 && block.anchor != stored.key.position.anchor)
-            .then(|| Arc::clone(&block.anchor));
+        let first =
+            (level0 && block.anchor != stored.key.position.anchor).then(|| block.anchor.clone());
         Ok(Item {
             node: Node::Page(stored.key),
             digest: slot.digest,
@@ -1565,11 +1673,11 @@ impl View {
             for slot in &block.slots {
                 let mut item = Self::item(slot)?;
                 if let Node::Leaf(leaf) = &mut item.node {
-                    if leaf.data.is_none() && self.lean() {
+                    if leaf.data().is_none() && self.lean() {
                         if let Some(stored) = block.stored() {
                             Self::rows(&*nodes, &[stored.key], grouping)?;
                         }
-                        leaf.data = Some(Self::held(leaf, grouping)?);
+                        *leaf = leaf.with_data(Some(&Self::held(leaf, grouping)?));
                     }
                 }
                 items.push(item);
@@ -1618,12 +1726,12 @@ impl View {
             let block = Arc::make_mut(block);
             for child in &mut block.slots {
                 match &mut child.held {
-                    Held::Leaf(leaf) if leaf.data.is_none() => {
-                        if grouping.data.is_empty() || !grouping.data.contains_key(&leaf.key) {
+                    Held::Leaf(leaf) if leaf.data().is_none() => {
+                        if grouping.data.is_empty() || !grouping.data.contains_key(leaf.key()) {
                             let loose = grouping.loose.clone();
                             View::rows(nodes, &loose, grouping)?;
                         }
-                        leaf.data = Some(View::held(leaf, grouping)?);
+                        *leaf = leaf.with_data(Some(&View::held(leaf, grouping)?));
                     }
                     Held::Leaf(_) => {}
                     Held::Page(_) | Held::Stub(_) => walk(child, nodes, grouping)?,
@@ -1645,13 +1753,10 @@ impl View {
             }
             let page = nodes.read(key)?;
             for item in &page.view()?.items {
-                if let Node::Leaf(Leaf {
-                    key,
-                    data: Some(data),
-                    ..
-                }) = &item.node
-                {
-                    grouping.data.insert(Arc::clone(key), Arc::clone(data));
+                if let Node::Leaf(leaf) = &item.node {
+                    if let Some(data) = leaf.data() {
+                        grouping.data.insert(Arc::from(leaf.key()), Arc::from(data));
+                    }
                 }
             }
         }
@@ -1662,7 +1767,7 @@ impl View {
     fn held(leaf: &Leaf, grouping: &Grouping) -> Result<Arc<[u8]>, Error> {
         grouping
             .data
-            .get(&leaf.key)
+            .get(leaf.key())
             .cloned()
             .ok_or_else(|| Error::mismatch("a directory leaf whose data no row holds"))
     }
@@ -1683,9 +1788,12 @@ impl View {
         let block = Arc::make_mut(block);
         for child in &mut block.slots {
             match &mut child.held {
-                Held::Leaf(leaf) => leaf.data = None,
+                Held::Leaf(leaf) => *leaf = leaf.with_data(None),
                 Held::Page(_) | Held::Stub(_) => Self::strip(child, written),
             }
+        }
+        if let Some(first) = block.slots.first() {
+            block.anchor = first.first();
         }
     }
 
@@ -1768,7 +1876,7 @@ impl View {
                         let anchor = named
                             .first
                             .as_ref()
-                            .map_or_else(|| Arc::clone(&key.position.anchor), Arc::clone);
+                            .map_or_else(|| key.position.anchor.clone(), Span::clone);
                         (anchor, named.bytes)
                     })
                     .collect(),
@@ -1851,7 +1959,7 @@ impl View {
                     named
                         .first
                         .as_ref()
-                        .map_or_else(|| Arc::clone(&key.position.anchor), Arc::clone),
+                        .map_or_else(|| key.position.anchor.clone(), Span::clone),
                     slots,
                     Some(Stored {
                         key: key.clone(),
@@ -1889,10 +1997,10 @@ impl Item {
         match &self.node {
             Node::Leaf(leaf) => {
                 out.byte(0);
-                out.bytes(&leaf.key);
+                out.bytes(leaf.key());
                 out.u64(leaf.weight);
-                out.bytes(&leaf.bytes);
-                out.option(leaf.data.as_ref(), &mut |out, data| out.bytes(data));
+                out.bytes(leaf.bytes());
+                out.option(leaf.data().as_ref(), &mut |out, data| out.bytes(data));
             }
             Node::Page(key) => {
                 out.byte(1);
@@ -1910,35 +2018,20 @@ impl Item {
     pub fn read(reader: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
         let (node, bytes, first) = match reader.tag(2)? {
             0 => {
-                let key: Arc<[u8]> = Arc::from(reader.slice()?);
+                let key = reader.slice()?;
                 let weight = reader.u64()?;
                 let bytes = reader.slice()?;
-                // A directory entry's bytes are its key: one buffer holds both.
-                let bytes = if *bytes == *key {
-                    Arc::clone(&key)
-                } else {
-                    Arc::from(bytes)
-                };
                 let data = if reader.bool()? {
-                    Some(Arc::from(reader.slice()?))
+                    Some(reader.slice()?)
                 } else {
                     None
                 };
-                (
-                    Node::Leaf(Leaf {
-                        key,
-                        weight,
-                        bytes,
-                        data,
-                    }),
-                    0,
-                    None,
-                )
+                (Node::Leaf(Leaf::new(key, bytes, weight, data)), 0, None)
             }
             _ => (
                 Node::Page(Key::read(reader)?),
                 reader.u64()?,
-                reader.option(&mut |reader| reader.bytes())?.map(Arc::from),
+                reader.option(&mut |reader| reader.bytes())?.map(Span::from),
             ),
         };
         let digest = reader.option(&mut |reader| {
@@ -1971,9 +2064,9 @@ const VALUED: u8 = 1 << 6;
 const DIGEST: usize = 32;
 /// `leaf`'s bytes but the value digest of its data that ends them, when they end with one.
 fn valued(leaf: &Leaf) -> Option<&[u8]> {
-    let data = leaf.data.as_deref()?;
-    let cut = leaf.bytes.len().checked_sub(DIGEST)?;
-    let (head, tail) = leaf.bytes.split_at(cut);
+    let data = leaf.data()?;
+    let cut = leaf.bytes().len().checked_sub(DIGEST)?;
+    let (head, tail) = leaf.bytes().split_at(cut);
     (*tail == Domain::VISIBLE_VALUE.hash(data)).then_some(head)
 }
 
@@ -2044,10 +2137,10 @@ impl ViewPage {
         let Some((leaf, lvl)) = leaves.get(at) else {
             return;
         };
-        let key = &leaf.key[..];
+        let key = leaf.key();
         let (mut back, mut shared) = (0usize, 0usize);
         for distance in 1..=WINDOW.min(at) {
-            let other = &leaves[at - distance].0.key;
+            let other = leaves[at - distance].0.key();
             let common = key
                 .iter()
                 .zip(other.iter())
@@ -2059,13 +2152,13 @@ impl ViewPage {
             }
         }
         let trimmed = valued(leaf);
-        let bytes = trimmed.unwrap_or(&leaf.bytes);
+        let bytes = trimmed.unwrap_or_else(|| leaf.bytes());
         let keyed = bytes.len() > key.len() && bytes[1..=key.len()] == *key;
         let mut head = u8::try_from(back).unwrap_or(0);
         if keyed {
             head |= KEYED;
         }
-        if leaf.data.is_some() {
+        if leaf.data().is_some() {
             head |= DATA;
         }
         if trimmed.is_some() {
@@ -2083,7 +2176,7 @@ impl ViewPage {
         } else {
             out.bytes(bytes);
         }
-        if let Some(data) = &leaf.data {
+        if let Some(data) = leaf.data() {
             out.bytes(data);
         }
         out.byte(*lvl);
@@ -2154,9 +2247,9 @@ impl ViewPage {
             };
             let shared = usize::try_from(reader.u64()?)
                 .ok()
-                .filter(|shared| *shared <= other.key.len())
+                .filter(|shared| *shared <= other.key().len())
                 .ok_or_else(|| reader.refusal_at(at, "a packed leaf's key"))?;
-            key.extend_from_slice(&other.key[..shared]);
+            key.extend_from_slice(&other.key()[..shared]);
         }
         key.extend_from_slice(&reader.bytes()?);
         let weight = reader.u64()?;
@@ -2171,21 +2264,16 @@ impl ViewPage {
             bytes.extend_from_slice(&rest);
             bytes
         };
-        let data: Option<Arc<[u8]>> = if head & DATA == 0 {
+        let data = if head & DATA == 0 {
             None
         } else {
-            Some(Arc::from(reader.bytes()?))
+            Some(reader.bytes()?)
         };
         if let (true, Some(data)) = (head & VALUED != 0, &data) {
             bytes.extend_from_slice(&Domain::VISIBLE_VALUE.hash(data));
         }
         Ok(Item {
-            node: Node::Leaf(Leaf {
-                key: Arc::from(key),
-                weight,
-                bytes: Arc::from(bytes),
-                data,
-            }),
+            node: Node::Leaf(Leaf::new(&key, &bytes, weight, data.as_deref())),
             digest: None,
             lvl: reader.byte()?,
             weight,

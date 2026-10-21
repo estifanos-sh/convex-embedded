@@ -156,7 +156,7 @@ impl Marks {
     /// its name, its bytes and its value, and its place in the index of stretches.
     #[must_use]
     pub fn heap(&self) -> usize {
-        self.spans.heap() + self.view.heap(3 * ARC + 3 * ID)
+        self.spans.heap() + self.view.heap(ARC + 3 * ID)
     }
 
     /// The marks a version's mark view holds, every stretch indexed where `order` places it.
@@ -175,7 +175,7 @@ impl Marks {
 
     /// The first scalar, last scalar and key a leaf names.
     fn decode(leaf: &Leaf) -> Result<(Id, Id, &str), Error> {
-        let bytes = &leaf.bytes;
+        let bytes = leaf.bytes();
         let id = |at: usize| {
             bytes
                 .get(at..at + ID)
@@ -200,18 +200,18 @@ impl Marks {
 
     /// What a leaf's stretch holds: a value, or (a claimed leaf) a value or none, and its claim.
     fn held(leaf: &Leaf) -> Result<Assigned, Error> {
-        let value = match leaf.data.as_deref() {
+        let value = match leaf.data() {
             Some(data) => Some(Arc::new(Value::decode(data).map_err(Error::Decode)?)),
             None => None,
         };
-        let claim = if leaf.bytes.first() == Some(&CLAIM) {
+        let claim = if leaf.bytes().first() == Some(&CLAIM) {
             let at = 1 + 2 * ID;
             let len = leaf
-                .bytes
+                .bytes()
                 .get(at..at + 4)
                 .and_then(|len| <[u8; 4]>::try_from(len).ok())
                 .map_or(0, |len| u32::from_be_bytes(len) as usize);
-            leaf.bytes
+            leaf.bytes()
                 .get(at + 4 + len..at + 12 + len)
                 .and_then(|claim| <[u8; 8]>::try_from(claim).ok())
                 .map(u64::from_be_bytes)
@@ -256,16 +256,11 @@ impl Marks {
                 .raw(&held.claim.to_be_bytes())
                 .byte(u8::from(held.value.is_some()));
         }
-        let data: Option<Arc<[u8]>> = held.value.as_ref().map(|value| Arc::from(value.encode()));
+        let data = held.value.as_ref().map(|value| value.encode());
         if let Some(data) = &data {
             bytes.raw(&Values::hash(data));
         }
-        Ok(Leaf {
-            key: Arc::from(name.0),
-            weight: 1,
-            bytes: Arc::from(bytes.0),
-            data,
-        })
+        Ok(Leaf::new(&name.0, &bytes.0, 1, data.as_deref()))
     }
 
     /// The view's first leaf at or after (`key`, `rank`): keys by their bytes, ranks read off
