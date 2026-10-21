@@ -17,9 +17,9 @@ pub enum Error {
     Mismatch(String),
     /// The page store failed to read or write.
     Store(String),
-    /// A walk reached what its tree has not read yet: its owner reads it and walks again
-    /// (`Text::reach`), so it never leaves the engine.
-    Unreached(Miss),
+    /// A walk reached what the order tree of page container `.0` has not read yet: its owner
+    /// reads it and walks again (`Text::reach`, `Field::reach`), so it never leaves the engine.
+    Unreached(u32, Miss),
 }
 
 /// What a walk of a partly read tree needs read: a stub it stepped into, or an item it looked up
@@ -46,8 +46,8 @@ impl Error {
     #[cold]
     #[inline(never)]
     #[must_use]
-    pub const fn unreached(miss: Miss) -> Self {
-        Self::Unreached(miss)
+    pub const fn unreached(container: u32, miss: Miss) -> Self {
+        Self::Unreached(container, miss)
     }
 
     #[cold]
@@ -70,8 +70,8 @@ impl fmt::Display for Error {
             Self::Invalid(what) | Self::Limit(what) => f.write_str(what),
             Self::Mismatch(what) => write!(f, "sequence: {what}"),
             Self::Store(what) => write!(f, "sequence: the page store failed: {what}"),
-            Self::Unreached(Miss::Slot(_)) => f.write_str("sequence: a page not read"),
-            Self::Unreached(Miss::Id(_)) => f.write_str("sequence: an item on a page not read"),
+            Self::Unreached(_, Miss::Slot(_)) => f.write_str("sequence: a page not read"),
+            Self::Unreached(_, Miss::Id(_)) => f.write_str("sequence: an item on a page not read"),
         }
     }
 }

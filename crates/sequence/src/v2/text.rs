@@ -606,7 +606,7 @@ impl Text {
             }
             let mut trial = self.clone();
             match work(&mut trial) {
-                Err(Error::Unreached(miss)) => self.order.reach(nodes, &miss)?,
+                Err(Error::Unreached(_, miss)) => self.order.reach(nodes, &miss)?,
                 done => {
                     *self = trial;
                     return done;
@@ -630,56 +630,16 @@ impl Text {
     #[must_use]
     pub fn lists(&self) -> Vec<u8> {
         let mut out = value::Writer::new();
-        out.count(self.overrides.iter().count());
-        for held in self.overrides.iter() {
-            out.raw(&held.writer.0);
-            codec::id(&mut out, &held.first);
-            let after = match held.under {
-                super::tag::Under::Start => None,
-                super::tag::Under::After(id) => Some(id),
-            };
-            codec::opt_id(&mut out, after.as_ref());
-            held.placed.write(&mut out);
-            out.u64(held.pin);
-        }
-        out.count(self.marks.iter().count());
-        for mark in self.marks.iter() {
-            out.raw(&mark.writer.0);
-            out.u64(mark.seq);
-            codec::id(&mut out, &mark.first);
-            codec::id(&mut out, &mark.last);
-        }
+        write_lists((&self.overrides, &self.marks), &mut out);
         out.finish()
     }
 
     /// The overrides and marks `lists` wrote.
     pub fn read_lists(bytes: &[u8]) -> Result<Lists, value::Refusal> {
         let mut reader = value::Reader::new(bytes);
-        let writer = |reader: &mut value::Reader<'_>| reader.array().map(Writer);
-        let count = reader.count()?;
-        let mut overrides = Vec::with_capacity(count.min(reader.rest().len()));
-        for _ in 0..count {
-            overrides.push(Override {
-                writer: writer(&mut reader)?,
-                first: codec::read_id(&mut reader)?,
-                under: codec::read_opt_id(&mut reader)?
-                    .map_or(super::tag::Under::Start, super::tag::Under::After),
-                placed: Tag::read(&mut reader)?,
-                pin: reader.u64()?,
-            });
-        }
-        let count = reader.count()?;
-        let mut marks = Vec::with_capacity(count.min(reader.rest().len()));
-        for _ in 0..count {
-            marks.push(Mark {
-                writer: writer(&mut reader)?,
-                seq: reader.u64()?,
-                first: codec::read_id(&mut reader)?,
-                last: codec::read_id(&mut reader)?,
-            });
-        }
+        let lists = read_lists(&mut reader)?;
         reader.finish()?;
-        Ok((overrides.into_iter().collect(), marks.into_iter().collect()))
+        Ok(lists)
     }
 
     /// Apply another writer's canonical op: an insert right after its left, a delete interval,
@@ -1338,4 +1298,55 @@ impl super::inline::Trees for Text {
         }
         Ok(())
     }
+}
+
+/// A sequence's overrides and own-authored-delete marks, as a store keeps them beside its tops.
+pub fn write_lists((overrides, marks): (&Held<Override>, &Held<Mark>), out: &mut value::Writer) {
+    out.count(overrides.iter().count());
+    for held in overrides.iter() {
+        out.raw(&held.writer.0);
+        codec::id(out, &held.first);
+        let after = match held.under {
+            super::tag::Under::Start => None,
+            super::tag::Under::After(id) => Some(id),
+        };
+        codec::opt_id(out, after.as_ref());
+        held.placed.write(out);
+        out.u64(held.pin);
+    }
+    out.count(marks.iter().count());
+    for mark in marks.iter() {
+        out.raw(&mark.writer.0);
+        out.u64(mark.seq);
+        codec::id(out, &mark.first);
+        codec::id(out, &mark.last);
+    }
+}
+
+/// The overrides and marks [`write_lists`] wrote.
+pub fn read_lists(reader: &mut value::Reader<'_>) -> Result<Lists, value::Refusal> {
+    let writer = |reader: &mut value::Reader<'_>| reader.array().map(Writer);
+    let count = reader.count()?;
+    let mut overrides = Vec::with_capacity(count.min(reader.rest().len()));
+    for _ in 0..count {
+        overrides.push(Override {
+            writer: writer(reader)?,
+            first: codec::read_id(reader)?,
+            under: codec::read_opt_id(reader)?
+                .map_or(super::tag::Under::Start, super::tag::Under::After),
+            placed: Tag::read(reader)?,
+            pin: reader.u64()?,
+        });
+    }
+    let count = reader.count()?;
+    let mut marks = Vec::with_capacity(count.min(reader.rest().len()));
+    for _ in 0..count {
+        marks.push(Mark {
+            writer: writer(reader)?,
+            seq: reader.u64()?,
+            first: codec::read_id(reader)?,
+            last: codec::read_id(reader)?,
+        });
+    }
+    Ok((overrides.into_iter().collect(), marks.into_iter().collect()))
 }

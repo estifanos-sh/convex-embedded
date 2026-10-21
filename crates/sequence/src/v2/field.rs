@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock};
 use value::{Object, Value};
 
 use crate::digest::{Digest, Grammar};
-use crate::error::Error;
+use crate::error::{Error, Miss};
 use crate::id::{Id, Writer, ID};
 use crate::op::{Change, Edit as Positional, Path, Step};
 use crate::schema::Kind;
@@ -100,6 +100,9 @@ pub struct Field {
     holding: Sorted<(Writer, u32), ()>,
     /// The containers changed since they were last written.
     changed: Sorted<u32, ()>,
+    /// The sequence containers whose order is read in part, by its page container: what a walk
+    /// stepping onto an unread page names (`Error::Unreached`).
+    lazy: Sorted<u32, u32>,
 }
 
 /// A directory entry's first byte: a container's tops, or a sibling list's.
@@ -132,6 +135,7 @@ impl Field {
             history: Sorted::default(),
             holding: Sorted::default(),
             changed: Sorted::default(),
+            lazy: Sorted::default(),
         };
         field.create(if matches!(kind, Kind::Value) { NONE } else { 0 }, None)?;
         Ok(field)
@@ -972,7 +976,7 @@ impl Field {
     /// does not hold it: the entries that stand together in the directory, held or new, replaced
     /// as one run, so a run of fresh containers rebuilds the pages it lands in once rather than
     /// once an entry.
-    fn file(&mut self, mut entries: Vec<(Vec<u8>, Vec<u8>, bool)>) -> Result<(), Error> {
+    fn enter(&mut self, mut entries: Vec<(Vec<u8>, Vec<u8>, bool)>) -> Result<(), Error> {
         entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let mut runs: Vec<(u64, u64, Vec<super::view::Leaf>)> = Vec::new();
         for (key, data, once) in entries {
@@ -1100,7 +1104,7 @@ impl Field {
             Self::entry(&path, &mut key);
             entries.push((key.finish(), data.finish(), once));
         }
-        self.file(entries)?;
+        self.enter(entries)?;
         let top = self.directory.persist(nodes, hashes)?;
         let mut out = value::Writer::new();
         out.option(top.as_ref(), &mut |out, top| top.write(out));
@@ -1111,6 +1115,153 @@ impl Field {
     /// The field of `kind` its tops name, read whole from its pages: every container its
     /// directory holds, made under its path, then every sibling list into its list.
     pub fn open(kind: &Kind, nodes: &dyn Nodes, tops: &[u8]) -> Result<Self, Error> {
+        Self::opened(kind, nodes, tops, None)
+    }
+
+    /// [`Self::open`] with each list's and plain text's order whose pages are rows read only
+    /// where a walk steps (`reach`), its overrides and marks the ones `lists` holds
+    /// ([`Self::lists`]); a tree's and a rich text's are read whole.
+    pub fn lazy(kind: &Kind, nodes: &dyn Nodes, tops: &[u8], lists: &[u8]) -> Result<Self, Error> {
+        let mut reader = value::Reader::new(lists);
+        let mut held = BTreeMap::new();
+        for _ in 0..reader.count()? {
+            let container = reader.u32()?;
+            held.insert(container, super::text::read_lists(&mut reader)?);
+        }
+        reader.finish()?;
+        Self::opened(kind, nodes, tops, Some(&mut held))
+    }
+
+    /// Every sequence container's overrides and own-authored-delete marks, by its order's page
+    /// container, as a store keeps them beside the field's tops for [`Self::lazy`]:
+    /// `count (u32(container) lists)*`.
+    #[must_use]
+    pub fn lists(&self) -> Vec<u8> {
+        let mut held = Vec::new();
+        for handle in Self::handles(&self.history) {
+            match &self.held(handle).body {
+                Container::Text(text) if !text.overrides.is_empty() || !text.marks.is_empty() => {
+                    held.push((text.order.container, (&text.overrides, &text.marks)));
+                }
+                Container::List(list) => held.extend(list.lists()),
+                _ => {}
+            }
+        }
+        let mut out = value::Writer::new();
+        out.count(held.len());
+        for (container, lists) in held {
+            out.u32(container);
+            super::text::write_lists(lists, &mut out);
+        }
+        out.finish()
+    }
+
+    /// `work` on this field, each order read in part read from `nodes` wherever the work steps,
+    /// as [`Text::reach`]: on a copy while a page is unread, read in and the work done again from
+    /// the start each time it steps onto one.
+    pub fn reach<T>(
+        &mut self,
+        nodes: &dyn Nodes,
+        mut work: impl FnMut(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut out = None;
+        self.reached(nodes, &mut |field| {
+            out = Some(work(field)?);
+            Ok(())
+        })?;
+        out.ok_or_else(|| Error::mismatch("a reach that ran no work"))
+    }
+
+    fn reached(
+        &mut self,
+        nodes: &dyn Nodes,
+        work: &mut dyn FnMut(&mut Self) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        loop {
+            if self.lazy.is_empty() {
+                return work(self);
+            }
+            let mut trial = self.clone();
+            match work(&mut trial) {
+                Err(Error::Unreached(container, miss)) => {
+                    self.fill_order(nodes, container, &miss)?;
+                }
+                done => {
+                    *self = trial;
+                    return done;
+                }
+            }
+        }
+    }
+
+    /// Read in what `miss` names in the order of page container `container`, which leaves the
+    /// lazy containers once read whole.
+    fn fill_order(&mut self, nodes: &dyn Nodes, container: u32, miss: &Miss) -> Result<(), Error> {
+        let handle = self
+            .lazy
+            .below(&container)
+            .filter(|(held, _)| *held == container)
+            .map(|(_, handle)| handle)
+            .ok_or_else(|| Error::mismatch("an order the field does not hold"))?;
+        let complete = match &mut self.node(handle).body {
+            Container::Text(text) => {
+                text.order.reach(nodes, miss)?;
+                text.order.complete()
+            }
+            Container::List(list) => {
+                list.reach(container, nodes, miss)?;
+                list.lazy().all(|held| held != container)
+            }
+            _ => return Err(Error::mismatch("an order in a container that holds none")),
+        };
+        if complete {
+            self.lazy.remove(&container, &container);
+        }
+        Ok(())
+    }
+
+    /// Before a persist that retires `keys`, which this field may share with the version that
+    /// retired them: [`Order::reach_rows`] on every order read in part.
+    pub fn reach_rows(&mut self, nodes: &dyn Nodes, keys: &[Key]) -> Result<(), Error> {
+        let lazy: Vec<(u32, u32)> = self.lazy.all().copied().collect();
+        for (container, handle) in lazy {
+            let complete = match &mut self.node(handle).body {
+                Container::Text(text) => {
+                    text.reach_rows(nodes, keys)?;
+                    text.order.complete()
+                }
+                Container::List(list) => {
+                    list.reach_rows(nodes, keys)?;
+                    list.lazy().all(|held| held != container)
+                }
+                _ => continue,
+            };
+            if complete {
+                self.lazy.remove(&container, &container);
+            }
+        }
+        Ok(())
+    }
+
+    /// File every order leaf's runs where its last page stands (`Order::file`): a field read
+    /// whole from pages no persist of it wrote, as a snapshot's are.
+    pub fn file(&self, nodes: &mut dyn Nodes) -> Result<(), Error> {
+        for node in self.nodes.all().filter(|node| !node.inline) {
+            match &node.body {
+                Container::Text(text) => text.file(nodes)?,
+                Container::List(list) => list.file(nodes)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn opened(
+        kind: &Kind,
+        nodes: &dyn Nodes,
+        tops: &[u8],
+        mut lists: Option<&mut BTreeMap<u32, super::text::Lists>>,
+    ) -> Result<Self, Error> {
         let mut reader = value::Reader::new(tops);
         let top = reader.option(&mut |reader| super::view::Item::read(reader))?;
         let next = reader.u32()?;
@@ -1126,6 +1277,7 @@ impl Field {
             history: Sorted::default(),
             holding: Sorted::default(),
             changed: Sorted::default(),
+            lazy: Sorted::default(),
         };
         let entries = field.directory.all();
         let mut siblings = Vec::new();
@@ -1139,7 +1291,7 @@ impl Field {
             match data.split_first() {
                 Some((&CONTAINER, rest)) => {
                     key.finish()?;
-                    field.restore(nodes, &path, rest)?;
+                    field.restore(nodes, &path, rest, lists.as_deref_mut())?;
                 }
                 Some((&SIBLING_ENTRY, rest)) => {
                     if key.byte()? != SIBLING {
@@ -1162,7 +1314,17 @@ impl Field {
             let Container::List(list) = &mut field.nodes[handle as usize].body else {
                 return Err(Error::mismatch("a sibling entry of no list"));
             };
-            list.restore(parent, nodes, &roots, inline.as_ref(), next)?;
+            let held = lists.as_deref_mut().map(|lists| {
+                roots
+                    .order
+                    .as_ref()
+                    .and_then(|top| lists.remove(&top.key.position.container))
+                    .unwrap_or_default()
+            });
+            list.restore(parent, nodes, (&roots, inline.as_ref()), next, held)?;
+            for container in list.lazy() {
+                field.lazy.insert(container, handle);
+            }
         }
         field.fill()?;
         field.directory.lean_out();
@@ -1276,7 +1438,13 @@ impl Field {
     /// A container a directory entry names: `kind ‖ tops`, and for a text, map or set the pages
     /// the entry holds, at `path`, under the container its path's prefix names, which the
     /// directory's order (shorter paths first) made already.
-    fn restore(&mut self, nodes: &dyn Nodes, path: &[Step], data: &[u8]) -> Result<(), Error> {
+    fn restore(
+        &mut self,
+        nodes: &dyn Nodes,
+        path: &[Step],
+        data: &[u8],
+        lists: Option<&mut BTreeMap<u32, super::text::Lists>>,
+    ) -> Result<(), Error> {
         let (parent, at) = self.placed(path)?;
         let shapes = Arc::clone(&self.shapes);
         let shape = shapes.get(at);
@@ -1304,16 +1472,18 @@ impl Field {
                     .map(|top| top.key.position.container)
                     .or_else(|| roots.view.as_ref().and_then(super::view::Item::container))
                     .unwrap_or_else(&mut fresh);
-                let mut text = Text::open(
-                    container,
+                let text = Self::text(
                     nodes,
                     &roots,
-                    (Held::default(), Held::default()),
-                    matches!(kind, Kind::Rich),
+                    (container, inline.is_none(), matches!(kind, Kind::Rich)),
+                    lists,
                 )?;
-                let (overrides, marks) = super::lane::Lane::indexed(&text.order)?;
-                text.overrides = overrides;
-                text.marks = marks;
+                if !text.order.complete() {
+                    self.lazy.insert(
+                        container,
+                        u32::try_from(self.nodes.len()).unwrap_or(u32::MAX),
+                    );
+                }
                 Container::Text(Box::new(text))
             }
             Kind::List(item) => Container::List(Box::new(List::new(
@@ -1406,6 +1576,29 @@ impl Field {
     }
 
     /// A text's, map's or set's tops and the pages its entry holds.
+    fn text(
+        nodes: &dyn Nodes,
+        roots: &Roots,
+        (container, paged, rich): (u32, bool, bool),
+        lists: Option<&mut BTreeMap<u32, super::text::Lists>>,
+    ) -> Result<Text, Error> {
+        if let (Some(lists), true, false) = (lists, paged, rich) {
+            let held = lists.remove(&container).unwrap_or_default();
+            return Text::lazy(container, nodes, roots, held, false);
+        }
+        let mut text = Text::open(
+            container,
+            nodes,
+            roots,
+            (Held::default(), Held::default()),
+            rich,
+        )?;
+        let (overrides, marks) = super::lane::Lane::indexed(&text.order)?;
+        text.overrides = overrides;
+        text.marks = marks;
+        Ok(text)
+    }
+
     fn paged(reader: &mut value::Reader<'_>, inline: &mut Option<Inline>) -> Result<Roots, Error> {
         let roots = Roots::read(reader)?;
         *inline = Inline::read(reader)?;
@@ -1726,6 +1919,7 @@ impl Field {
             + self.history.heap()
             + self.holding.heap()
             + self.changed.heap()
+            + self.lazy.heap()
             + self.directory.heap(3 * ARC + 2 * ID)
             + ARC
             + size_of::<Shapes>()

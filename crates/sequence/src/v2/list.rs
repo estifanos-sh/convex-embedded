@@ -21,7 +21,7 @@ use std::sync::Arc;
 use value::{Domain, Reader, Refusal, Value, Writer as Bytes};
 
 use crate::digest::{Digest, Grammar};
-use crate::error::Error;
+use crate::error::{Error, Miss};
 use crate::id::{Id, Writer, ID};
 use crate::op::Change;
 use crate::shared::{btree, Map as _, Slab as _, Slots, Sorted, ARC};
@@ -39,7 +39,7 @@ use super::order::{Order, Spot};
 use super::resolve::{Interval, Range, Resolve};
 use super::run::Run;
 use super::tag::Tag;
-use super::text::{Mark, Placed, Placing, Roots};
+use super::text::{Lists, Mark, Placed, Placing, Roots};
 use super::view::{Hashes, Leaf, View};
 
 /// A list or tree edit as a record carries it.
@@ -432,8 +432,12 @@ impl List {
         list
     }
 
-    /// The list holding placement `key`.
+    /// The list holding placement `key`: a list's one for a list, which files no keys, so its
+    /// order alone answers whether it holds `key`.
     pub fn holder(&self, key: &Id) -> Result<Option<Id>, Error> {
+        if !self.tree {
+            return Ok(None);
+        }
         self.keys
             .below(key)
             .filter(|(first, (len, _))| {
@@ -441,6 +445,14 @@ impl List {
             })
             .map(|(_, (_, parent))| parent)
             .ok_or_else(|| Error::mismatch("a placement the list does not hold"))
+    }
+
+    /// File a run of placement keys under the list holding it: a tree's, whose lists `holder`
+    /// tells apart.
+    fn index(&mut self, first: Id, len: u32, parent: Option<Id>) {
+        if self.tree {
+            self.keys.insert(first, (len, parent));
+        }
     }
 
     fn slot(&self, parent: Option<Id>) -> Option<usize> {
@@ -569,9 +581,8 @@ impl List {
     }
 
     /// Whether the list holds `item`'s first placement.
-    #[must_use]
-    pub fn holds(&self, item: &Id) -> bool {
-        self.tail(item).is_ok()
+    pub fn holds(&self, item: &Id) -> Result<bool, Error> {
+        Ok(found(self.tail(item))?.is_some())
     }
 
     /// Whether a node above `item` has been collected: a node retracted past every record's
@@ -579,8 +590,11 @@ impl List {
     pub fn orphan(&self, item: &Id) -> Result<bool, Error> {
         let mut seen = HashSet::new();
         let mut at = *item;
-        while let (true, Ok((Some(node), _))) = (seen.insert(at), self.tail(&at)) {
-            if !self.holds(&node) {
+        while seen.insert(at) {
+            let Some((Some(node), _)) = found(self.tail(&at))? else {
+                break;
+            };
+            if !self.holds(&node)? {
                 return Ok(true);
             }
             at = node;
@@ -600,7 +614,7 @@ impl List {
     /// The node `item` renders under: its newest placement's list's, while that placement
     /// renders; none at a root.
     fn parent(&self, item: &Id) -> Result<Option<Id>, Error> {
-        if !self.holds(item) {
+        if !self.holds(item)? {
             return Ok(None);
         }
         let (parent, spot) = self.tail(item)?;
@@ -638,7 +652,7 @@ impl List {
             }
             // A node collection took out was retracted past every record's reach, and
             // every node under it with it.
-            if !self.holds(&node) {
+            if !self.holds(&node)? {
                 return Ok(Some(Tag::default()));
             }
             let (above, held) = self.tail(&node)?;
@@ -767,7 +781,7 @@ impl List {
             let slot = self.made(parent);
             self.note(slot, Some(placing.writer));
         }
-        self.keys.insert(first, (len, parent));
+        self.index(first, len, parent);
         let (items, op) = match content {
             Arrival::Values(values) => {
                 let items: Vec<Id> = (0..len).map(|offset| first.add(offset)).collect();
@@ -1094,7 +1108,7 @@ impl List {
         self.sibling(back)
             .order
             .insert_after(cursor.as_ref(), run)?;
-        self.keys.insert(revert, (1, back));
+        self.index(revert, 1, back);
         self.link(item, &revert)?;
         self.show(back, rank, &[*item])?;
         out.push(Placed {
@@ -1544,7 +1558,7 @@ impl List {
                     },
                 )?;
             }
-            self.keys.insert(*key, (len, parent));
+            self.index(*key, len, parent);
             let placed: Vec<Id> = match content {
                 Content::Item(item) => {
                     self.link(item, key)?;
@@ -1620,7 +1634,7 @@ impl List {
         }
         let mut done = HashSet::new();
         while let Some((depth, item)) = heap.pop() {
-            if !done.insert(item) || !self.holds(&item) {
+            if !done.insert(item) || !self.holds(&item)? {
                 continue;
             }
             let (parent, spot) = self.tail(&item)?;
@@ -1745,10 +1759,7 @@ impl List {
     pub fn purge(&mut self, first: &Id, len: u32) -> Result<bool, Error> {
         let (parent, spot) = self.spot(first)?;
         if let Some(latest) = spot.run.extra.as_ref().and_then(|extra| extra.latest) {
-            if self
-                .spot(&latest)
-                .is_ok_and(|(_, tail)| tail.run.dropped.is_none())
-            {
+            if found(self.spot(&latest))?.is_some_and(|(_, tail)| tail.run.dropped.is_none()) {
                 return Ok(false);
             }
         }
@@ -1861,16 +1872,19 @@ impl List {
         Ok(out)
     }
 
-    /// A sibling list a persisted version holds, under `parent`: its runs filed by key, its
-    /// writers' overrides and marks read off them, and a plain list's values off its leaves; its
-    /// pages are `inline`'s while its directory entry holds them.
+    /// A sibling list a persisted version holds, under `parent`: a tree's runs filed by key, its
+    /// writers' overrides and marks, and a plain list's values off its leaves; its pages are
+    /// `inline`'s while its directory entry holds them. Given its overrides and marks as the
+    /// store kept them (`lists`), a list's order whose pages are rows is read only where a walk
+    /// steps (`Order::lazy`, `Field::reach`); else it is read whole and they are read off its
+    /// runs.
     pub fn restore(
         &mut self,
         parent: Option<Id>,
         nodes: &dyn super::store::Nodes,
-        roots: &Roots,
-        inline: Option<&Inline>,
+        (roots, inline): (&Roots, Option<&Inline>),
         next: &mut u32,
+        lists: Option<Lists>,
     ) -> Result<(), Error> {
         let held = inline.is_some();
         let nodes: &dyn super::store::Nodes = match inline {
@@ -1886,13 +1900,22 @@ impl List {
                 *next += 1;
                 *next - 1
             });
-        let mut order = Order::open(container, nodes, roots.order.as_ref())?;
+        let lazy = lists.filter(|_| !self.tree && !held);
+        let mut order = match lazy {
+            Some(_) => Order::lazy(container, roots.order.as_ref())?,
+            None => Order::open(container, nodes, roots.order.as_ref())?,
+        };
         order.aliases = roots.aliases.clone();
         self.aliases = roots.aliases.clone();
         let view = View::open(container, nodes, roots.view.as_ref())?;
-        let (overrides, marks) = Lane::indexed(&order)?;
-        for run in order.runs()? {
-            self.keys.insert(run.first, (run.len, parent));
+        let (overrides, marks) = match lazy {
+            Some(lists) => lists,
+            None => Lane::indexed(&order)?,
+        };
+        if self.tree {
+            for run in order.runs()? {
+                self.keys.insert(run.first, (run.len, parent));
+            }
         }
         if self.plain {
             let mut kept = Ok(());
@@ -1936,6 +1959,64 @@ impl List {
         Ok(())
     }
 
+    /// The order trees read in part, by their page containers.
+    pub fn lazy(&self) -> impl Iterator<Item = u32> + '_ {
+        self.siblings()
+            .filter(|sibling| !sibling.order.complete())
+            .map(|sibling| sibling.order.container)
+    }
+
+    /// Read in what `miss` names in the order of page container `container`
+    /// ([`Order::reach`]).
+    pub fn reach(
+        &mut self,
+        container: u32,
+        nodes: &dyn super::store::Nodes,
+        miss: &Miss,
+    ) -> Result<(), Error> {
+        for slot in 0..self.lists.len() {
+            if self.lists[slot].order.container == container {
+                return self.lists[slot].order.reach(nodes, miss);
+            }
+        }
+        Err(Error::mismatch("an order the list does not hold"))
+    }
+
+    /// Before a persist that retires `keys`: [`Order::reach_rows`] on every order read in part.
+    pub fn reach_rows(
+        &mut self,
+        nodes: &dyn super::store::Nodes,
+        keys: &[super::store::Key],
+    ) -> Result<(), Error> {
+        for slot in 0..self.lists.len() {
+            if !self.lists[slot].order.complete() {
+                self.lists[slot].order.reach_rows(nodes, keys)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Order::file`], for every sibling list whose pages are rows.
+    pub fn file(&self, nodes: &mut dyn super::store::Nodes) -> Result<(), Error> {
+        for sibling in self.siblings().filter(|sibling| !sibling.inline) {
+            sibling.order.file(nodes)?;
+        }
+        Ok(())
+    }
+
+    /// Each sibling list holding overrides or own-authored-delete marks: its page container and
+    /// them.
+    pub fn lists(&self) -> impl Iterator<Item = (u32, (&Held<Override>, &Held<Mark>))> {
+        self.history()
+            .filter(|sibling| !sibling.overrides.is_empty() || !sibling.marks.is_empty())
+            .map(|sibling| {
+                (
+                    sibling.order.container,
+                    (&sibling.overrides, &sibling.marks),
+                )
+            })
+    }
+
     /// Each item `parent` holds, in order, read without building a list of them.
     pub fn each(&self, parent: Option<Id>, each: &mut dyn FnMut(Id)) {
         if let Some(sibling) = self.list(parent) {
@@ -1965,6 +2046,16 @@ impl List {
                 .each(&mut |leaf| out.extend(Id::decode(&leaf.key)));
             out
         })
+    }
+}
+
+/// What `outcome` found: none when it found nothing, but a page not read yet, which its owner
+/// reads before it asks again.
+fn found<T>(outcome: Result<T, Error>) -> Result<Option<T>, Error> {
+    match outcome {
+        Ok(found) => Ok(Some(found)),
+        Err(unreached @ Error::Unreached(..)) => Err(unreached),
+        Err(_) => Ok(None),
     }
 }
 

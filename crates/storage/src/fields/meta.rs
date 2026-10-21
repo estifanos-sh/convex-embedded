@@ -140,8 +140,9 @@ pub(crate) struct Meta {
     /// kind's field tops (`v2::Field::persist`). The canonical version is the checkpoint with
     /// the steps logged past it replayed (`Step`).
     pub(crate) tops: Vec<u8>,
-    /// A plain text's overrides and own-authored-delete marks at its checkpoint (`Text::lists`),
-    /// which an open reads beside its tops rather than finding them in every run.
+    /// The overrides and own-authored-delete marks at its checkpoint, a plain text's
+    /// (`Text::lists`) or each sequence container's of any other kind (`Field::lists`), which an
+    /// open reads beside its tops rather than finding them in every run.
     pub(crate) lists: Vec<u8>,
     /// The version its checkpoint was written at.
     pub(crate) checkpoint: u64,

@@ -12,7 +12,12 @@ between operations is one a snapshot is being installed into, whose staged pages
 it holds until the answer's last page. A field read again is opened from its pages, its overlay,
 once an operation reads it, from the overlay's with the records past the newest one they fold
 placed on: a read or an edit with `n` records pending costs the value, the records past the kept
-pages and a logarithmic factor, never the `n` records. The overlay's pages are written again as the
+pages and a logarithmic factor, never the `n` records. A field opens at its tops: the order tree of
+a plain text, and of each list and plain text a field of another kind holds in rows, is read only
+where a walk steps onto it, an item it looks up found through the run index each persist files
+(`FieldRuns`), and its overrides and own-authored-delete marks are the ones its version keeps
+beside its tops (`Meta::lists`); a rich text's, a tree's and those of the older version a pending
+record's after-image replays are still read whole. The overlay's pages are written again as the
 canonical version is checkpointed, once the records folded past them, summed over every operation
 that folded them, weigh as much as their pages did: a record's page bytes may be many times its own
 (a set member's), so its own bytes alone could never pay for the pages, and every operation would

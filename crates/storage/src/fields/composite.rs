@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use sequence::v2::{Field, Hashes, Key, Mint, Page, Placing, Tag, FOLD};
+use sequence::v2::{Field, Hashes, Key, Mint, Nodes, Page, Placing, Tag, FOLD};
 use sequence::{v2, Diff, Entry, Own, Writer};
 use value::Value;
 
@@ -60,6 +60,9 @@ pub(crate) struct Composite {
     pub(crate) records: Records,
     canonical: Field,
     overlay: Field,
+    /// Whether the overlay was read from the pages the store keeps it in, which it then reads
+    /// the rest of its orders from; else it shares the canonical version's.
+    drawn: bool,
     stage: Option<Stage>,
     /// The meta as the store last held it: an operation that leaves it writes nothing of it.
     saved: Vec<u8>,
@@ -95,7 +98,7 @@ impl Composite {
         let canonical = Self::version(
             (keys, prefix),
             &meta,
-            &meta.tops,
+            (&meta.tops, Some(&meta.lists)),
             meta.checkpoint,
             meta.version,
         )?;
@@ -110,6 +113,7 @@ impl Composite {
             records,
             overlay: canonical.clone(),
             canonical,
+            drawn: false,
             stage: None,
             saved,
             shown: BTreeMap::new(),
@@ -128,35 +132,37 @@ impl Composite {
     }
 
     /// Canonical version `to`: the checkpoint at `from` its `tops` name, read from its pages,
-    /// with the steps logged past it through `to` replayed.
+    /// with the steps logged past it through `to` replayed. With the checkpoint's `lists` its
+    /// orders are read only where a step reaches (`Field::lazy`); without, as a pending record's
+    /// older checkpoint keeps none, whole.
     fn version(
         (keys, prefix): (&Keys<'_>, &Prefix),
         meta: &Meta,
-        tops: &[u8],
+        (tops, lists): (&[u8], Option<&[u8]>),
         from: u64,
         to: u64,
     ) -> Result<Field, StorageError> {
         let paged = Paged::new(keys, prefix, meta.generation);
-        let mut field = if tops.is_empty() {
-            Field::new(&meta.kind)
-        } else {
-            Field::open(&meta.kind, &paged, tops)
+        let mut field = match (tops.is_empty(), lists.filter(|lists| !lists.is_empty())) {
+            (true, _) => Field::new(&meta.kind),
+            (false, Some(lists)) => Field::lazy(&meta.kind, &paged, tops, lists),
+            (false, None) => Field::open(&meta.kind, &paged, tops),
         }
         .map_err(engine)?;
         for step in Step::read(keys, prefix, from, to)? {
-            Self::replay(&mut field, &step).map_err(engine)?;
+            Self::replay(&mut field, &paged, &step).map_err(engine)?;
         }
         Ok(field)
     }
 
     /// One logged step on `field`, as its answer page applied it.
-    fn replay(field: &mut Field, step: &Step) -> Result<(), sequence::Error> {
+    fn replay(field: &mut Field, nodes: &dyn Nodes, step: &Step) -> Result<(), sequence::Error> {
         for item in &step.items {
             match item {
                 Item::Apply { seq, owner, ops } => {
                     for (index, op) in ops.iter().enumerate() {
                         let tag = Tag::new(*seq, u32::try_from(index).unwrap_or(u32::MAX));
-                        field.apply(op, tag, *owner)?;
+                        field.reach(nodes, |field| field.apply(op, tag, *owner))?;
                     }
                 }
                 Item::Place {
@@ -165,14 +171,49 @@ impl Composite {
                     clock,
                     edits,
                 } => {
-                    field.place(edits, placing, &mut Mint::new(*minter, *clock))?;
+                    field.reach(nodes, |field| {
+                        field.place(edits, placing, &mut Mint::new(*minter, *clock))
+                    })?;
                 }
             }
         }
         if let Some(writer) = step.author {
-            field.expire(writer, step.pin)?;
+            field.reach(nodes, |field| field.expire(writer, step.pin))?;
         }
-        field.purge(step.pin)
+        field.reach(nodes, |field| field.purge(step.pin))
+    }
+
+    /// The pages the canonical version reads its orders from.
+    fn pages<'a, 'k>(&self, keys: &'a Keys<'k>, prefix: &'a Prefix) -> Paged<'a, 'k> {
+        Paged::new(keys, prefix, self.meta.generation)
+    }
+
+    /// The pages the overlay reads its orders from: the store's kept overlay over the canonical
+    /// version's once drawn from it, else the canonical version's, whose layout it shares.
+    fn reader<'a, 'k>(&self, keys: &'a Keys<'k>, prefix: &'a Prefix) -> Paged<'a, 'k> {
+        match (&self.meta.overlay, self.drawn) {
+            (Some(drawn), true) => Paged::overlay(keys, prefix, self.meta.generation, drawn.stamp),
+            _ => self.pages(keys, prefix),
+        }
+    }
+
+    /// The overlay's view root.
+    fn root(&mut self, (keys, prefix): (&Keys<'_>, &Prefix)) -> Result<[u8; 32], StorageError> {
+        let reader = self.reader(keys, prefix);
+        self.overlay
+            .reach(&reader, |field| field.root(&mut Hashes::default()))
+            .map_err(engine)
+    }
+
+    /// The canonical version's view root.
+    fn canonical_root(
+        &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
+    ) -> Result<[u8; 32], StorageError> {
+        let pages = self.pages(keys, prefix);
+        self.canonical
+            .reach(&pages, |field| field.root(&mut Hashes::default()))
+            .map_err(engine)
     }
 
     /// The overlay again, once an operation reads it ([`Self::ready`]): what changes it between
@@ -208,16 +249,22 @@ impl Composite {
         // it is cloned: an answer's root check and the overlay then hash each page once, where a
         // clone of an unhashed version left the overlay and the canonical version to hash the same
         // pages apart.
-        self.canonical
-            .root(&mut Hashes::default())
-            .map_err(engine)?;
+        self.canonical_root((keys, prefix))?;
         self.overlay = self.canonical.clone();
+        self.drawn = false;
         self.tip = None;
         let Some(writer) = writer else {
             return Ok(());
         };
         self.records.whole(keys, prefix)?;
-        let folded = Self::fold_on(&mut self.overlay, &self.records, &self.canonical, writer, 0)?;
+        let pages = self.pages(keys, prefix);
+        let folded = Self::fold_on(
+            (&mut self.overlay, &pages),
+            &self.records,
+            &self.canonical,
+            writer,
+            0,
+        )?;
         self.meta.past = self.meta.past.saturating_add(folded);
         Ok(())
     }
@@ -232,9 +279,15 @@ impl Composite {
             return Err(broken("a kept overlay"));
         };
         let paged = Paged::overlay(keys, prefix, self.meta.generation, drawn.stamp);
-        let base = Field::open(&self.meta.kind, &paged, &drawn.tops).map_err(engine)?;
+        let base = if drawn.lists.is_empty() {
+            Field::open(&self.meta.kind, &paged, &drawn.tops)
+        } else {
+            Field::lazy(&self.meta.kind, &paged, &drawn.tops, &drawn.lists)
+        }
+        .map_err(engine)?;
         let from = drawn.through + 1;
         self.overlay = base.clone();
+        self.drawn = true;
         let Some((newest, _)) = self.records.tally().newest else {
             return Ok(());
         };
@@ -242,7 +295,13 @@ impl Composite {
             return Ok(());
         }
         drop(self.records.range(keys, prefix, from, newest)?);
-        let folded = Self::fold_on(&mut self.overlay, &self.records, &base, writer, from)?;
+        let folded = Self::fold_on(
+            (&mut self.overlay, &paged),
+            &self.records,
+            &base,
+            writer,
+            from,
+        )?;
         self.meta.past = self.meta.past.saturating_add(folded);
         if self.standing == Standing::Stored {
             self.standing = Standing::Edited;
@@ -254,7 +313,7 @@ impl Composite {
     /// `overlay`, which stands on `base`, on the overlay itself until a record does not hold,
     /// then on copies.
     fn fold_on(
-        overlay: &mut Field,
+        (overlay, nodes): (&mut Field, &dyn Nodes),
         records: &Records,
         base: &Field,
         writer: Writer,
@@ -269,17 +328,19 @@ impl Composite {
             }
             weight += u64::try_from(held.edits.len()).unwrap_or(u64::MAX);
             let placing = Self::placing(writer, counter, held);
-            let mut mint = Mint::new(writer, held.clock);
             let resolved = held.resolved().map_err(engine)?;
+            let place = |field: &mut Field| {
+                field.place(&resolved, &placing, &mut Mint::new(writer, held.clock))
+            };
             let outcome = if careful {
                 let mut next = overlay.clone();
-                let outcome = next.place(&resolved, &placing, &mut mint);
+                let outcome = next.reach(nodes, place);
                 if outcome.is_ok() {
                     *overlay = next;
                 }
                 outcome
             } else {
-                overlay.place(&resolved, &placing, &mut mint)
+                overlay.reach(nodes, place)
             };
             match outcome {
                 Ok(_) => {
@@ -292,12 +353,15 @@ impl Composite {
                         for at in &placed {
                             if let Some(held) = records.holding(*at) {
                                 let placing = Self::placing(writer, *at, held);
+                                let resolved = held.resolved().map_err(engine)?;
                                 overlay
-                                    .place(
-                                        &held.resolved().map_err(engine)?,
-                                        &placing,
-                                        &mut Mint::new(writer, held.clock),
-                                    )
+                                    .reach(nodes, |field| {
+                                        field.place(
+                                            &resolved,
+                                            &placing,
+                                            &mut Mint::new(writer, held.clock),
+                                        )
+                                    })
                                     .map_err(engine)?;
                             }
                         }
@@ -350,7 +414,7 @@ impl Composite {
                         self.canonical.clone()
                     } else {
                         let (tops, from) = (first.tops.clone(), first.from);
-                        Self::version((keys, prefix), &self.meta, &tops, from, on)?
+                        Self::version((keys, prefix), &self.meta, (&tops, None), from, on)?
                     };
                     Replay {
                         on,
@@ -361,6 +425,7 @@ impl Composite {
                 }
             };
             let mut image = None;
+            let pages = self.pages(keys, prefix);
             let start = replay.through.map_or(0, |through| through + 1);
             for (at, held) in self.records.range(keys, prefix, start, wanted)? {
                 if held.settled.is_some_and(|settled| settled <= on) {
@@ -375,7 +440,9 @@ impl Composite {
                 let mut placed = replay.field.clone();
                 let placing = Self::placing(writer, at, held);
                 let resolved = held.resolved().map_err(engine)?;
-                match placed.place(&resolved, &placing, &mut Mint::new(writer, held.clock)) {
+                match placed.reach(&pages, |field| {
+                    field.place(&resolved, &placing, &mut Mint::new(writer, held.clock))
+                }) {
                     Ok(_) => {
                         replay.field = placed;
                         if at == wanted {
@@ -478,7 +545,7 @@ impl Composite {
         let mut out = Vec::with_capacity(2);
         for _ in 0..2 {
             self.ready((keys, prefix))?;
-            let root = self.overlay.root(&mut Hashes::default()).map_err(engine)?;
+            let root = self.root((keys, prefix))?;
             out.push((self.overlay.value().map_err(engine)?, root));
             self.fold(writer);
         }
@@ -538,6 +605,11 @@ impl Composite {
         let moved = self.standing == Standing::Moved && self.meta.overlay.is_some();
         if (!held || self.standing == Standing::Apart) && self.meta.overlay.take().is_some() {
             prefix.clear(Prefix::overlay(self.meta.generation), staged);
+            // An overlay stands apart only once folded again from the canonical version, so a
+            // drawn one still folded holds no pending record: it is the canonical version again.
+            if self.drawn && matches!(self.folding, Folding::Folded) {
+                self.folding = Folding::Due(None);
+            }
         }
         self.standing = Standing::Stored;
         if !held {
@@ -548,6 +620,10 @@ impl Composite {
             return Ok(());
         }
         let stamp = self.meta.overlay.as_ref().map_or(0, |drawn| drawn.stamp) + 1;
+        let reader = self.reader(keys, prefix);
+        self.overlay
+            .reach(&reader, |field| field.root(&mut Hashes::default()))
+            .map_err(engine)?;
         let mut paged = Paged::overlay(keys, prefix, self.meta.generation, stamp);
         paged.reading(&self.written);
         let tops = if moved {
@@ -574,11 +650,12 @@ impl Composite {
         };
         self.meta.weight = paged.weight();
         paged.close(staged);
+        self.drawn = true;
         self.meta.overlay = Some(Drawn {
             version: self.meta.version,
             stamp,
             tops,
-            lists: Vec::new(),
+            lists: self.overlay.lists(),
             through: self
                 .records
                 .tally()
@@ -620,9 +697,12 @@ impl Composite {
             names: false,
         };
         self.tip = None;
+        let reader = self.reader(keys, prefix);
         let resolved = self
             .overlay
-            .resolve(changes, &placing, &mut Mint::new(writer, clock))
+            .reach(&reader, |field| {
+                field.resolve(changes.clone(), &placing, &mut Mint::new(writer, clock))
+            })
             .map_err(engine)?;
         if resolved.is_empty() {
             return Ok(None);
@@ -800,12 +880,15 @@ impl Composite {
         staged: &mut Writes,
     ) -> Result<(), StorageError> {
         self.meta.version += 1;
+        self.canonical_root((keys, prefix))?;
         let mut paged = Paged::new(keys, prefix, self.meta.generation);
         paged.stamp(self.meta.version);
         self.meta.tops = self
             .canonical
             .persist(&mut paged, &mut Hashes::default())
             .map_err(engine)?;
+        self.shed(keys, prefix, paged.retired())?;
+        self.meta.lists = self.canonical.lists();
         self.meta.checkpoint = self.meta.version;
         self.meta.logged = 0;
         self.meta.cost = paged.weight();
@@ -814,6 +897,29 @@ impl Composite {
         let retained = self.retained((keys, prefix))?;
         Step::clear(prefix, staged, retained.unwrap_or(self.meta.version));
         paged.finish(staged, retained)
+    }
+
+    /// Before the rows a checkpoint retired are deleted, the fields held beside the canonical
+    /// version that may still share them read in each path to them (`Field::reach_rows`): the
+    /// overlay, while it stands folded, and the version a replay stopped at.
+    fn shed(
+        &mut self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        retired: &[Key],
+    ) -> Result<(), StorageError> {
+        if retired.is_empty() {
+            return Ok(());
+        }
+        if matches!(self.folding, Folding::Folded) {
+            let reader = self.reader(keys, prefix);
+            self.overlay.reach_rows(&reader, retired).map_err(engine)?;
+        }
+        if let Some(replay) = &mut self.replay {
+            let pages = Paged::new(keys, prefix, self.meta.generation);
+            replay.field.reach_rows(&pages, retired).map_err(engine)?;
+        }
+        Ok(())
     }
 
     /// One answer page's step: logged past the checkpoint while the steps since it weigh less
@@ -859,7 +965,7 @@ impl Composite {
             .echoes((keys, prefix), author, entries, self.meta.seq)?
         {
             self.ready((keys, prefix))?;
-            Some(self.overlay.root(&mut Hashes::default()).map_err(engine)?)
+            Some(self.root((keys, prefix))?)
         } else {
             None
         };
@@ -888,7 +994,14 @@ impl Composite {
                     answer: entry.seq,
                 });
             }
-            match self.entry(author, entry, heads, (&mut own, &mut step.items)) {
+            let pages = (self.pages(keys, prefix), self.reader(keys, prefix));
+            match self.entry(
+                (&pages.0, &pages.1),
+                author,
+                entry,
+                heads,
+                (&mut own, &mut step.items),
+            ) {
                 Ok(()) => {}
                 Err(sequence::Error::Mismatch(what)) => return Ok(Fed::Mismatch(what)),
                 Err(error) => return Err(engine(error)),
@@ -912,12 +1025,7 @@ impl Composite {
                 "an answer page that ends inside a batch".to_owned(),
             ));
         };
-        if self
-            .canonical
-            .root(&mut Hashes::default())
-            .map_err(engine)?
-            != root
-        {
+        if self.canonical_root((keys, prefix))? != root {
             return Ok(Fed::Mismatch("the visible root".to_owned()));
         }
         // Placed at the version this step writes: kept while an after-image folds it.
@@ -928,7 +1036,8 @@ impl Composite {
                     held.settled = Some(version);
                 })?;
         }
-        step.pin = self.raise(author)?;
+        let (pages, reader) = (self.pages(keys, prefix), self.reader(keys, prefix));
+        step.pin = self.raise((&pages, &reader), author)?;
         self.step(keys, prefix, staged, &step)?;
         self.prune((keys, prefix, staged))?;
         if self.records.count() == 0 && matches!(self.folding, Folding::Folded) {
@@ -937,7 +1046,7 @@ impl Composite {
         let moved = match shown {
             Some(shown) => {
                 self.ready((keys, prefix))?;
-                self.overlay.root(&mut Hashes::default()).map_err(engine)? != shown
+                self.root((keys, prefix))? != shown
             }
             None => true,
         };
@@ -947,13 +1056,19 @@ impl Composite {
     /// One canonical entry on the canonical version.
     fn entry(
         &mut self,
+        pages: (&dyn Nodes, &dyn Nodes),
         author: Option<Writer>,
         entry: &Entry,
         heads: &BTreeMap<u64, Own>,
         (own, items): (&mut Vec<u64>, &mut Vec<Item>),
     ) -> Result<(), sequence::Error> {
         let Some(writer) = author else {
-            return self.apply(entry, (author, entry.head_of.map(|(of, _)| of)), items);
+            return self.apply(
+                pages,
+                entry,
+                (author, entry.head_of.map(|(of, _)| of)),
+                items,
+            );
         };
         if entry.writer == writer {
             if let Some(held) = self.records.holding(entry.counter) {
@@ -967,8 +1082,8 @@ impl Composite {
                     names: true,
                 };
                 let (edits, clock) = (held.resolved()?, held.clock);
-                self.own(&edits, &placing, Mint::new(writer, clock), entry)?;
-                self.promote(entry, author);
+                self.own(pages.0, &edits, &placing, (writer, clock), entry)?;
+                self.promote(pages.1, entry, author);
                 items.push(Item::Place {
                     placing,
                     minter: writer,
@@ -996,8 +1111,13 @@ impl Composite {
                     own: true,
                     names: true,
                 };
-                let mint = Mint::new(head.writer, head.clock);
-                self.own(&head.resolved, &placing, mint, entry)?;
+                self.own(
+                    pages.0,
+                    &head.resolved,
+                    &placing,
+                    (head.writer, head.clock),
+                    entry,
+                )?;
                 items.push(Item::Place {
                     placing,
                     minter: head.writer,
@@ -1007,18 +1127,26 @@ impl Composite {
                 return Ok(());
             }
         }
-        self.apply(entry, (author, entry.head_of.map(|(of, _)| of)), items)
+        self.apply(
+            pages,
+            entry,
+            (author, entry.head_of.map(|(of, _)| of)),
+            items,
+        )
     }
 
     /// This writer's own record or Head placed on its branch, which must give the entry's ops.
     fn own(
         &mut self,
+        nodes: &dyn Nodes,
         edits: &[v2::Edit],
         placing: &Placing,
-        mut mint: Mint,
+        (minter, clock): (Writer, u64),
         entry: &Entry,
     ) -> Result<(), sequence::Error> {
-        let placed = self.canonical.place(edits, placing, &mut mint)?;
+        let placed = self.canonical.reach(nodes, |field| {
+            field.place(edits, placing, &mut Mint::new(minter, clock))
+        })?;
         let same = placed.len() == entry.resolved.len()
             && placed
                 .iter()
@@ -1035,18 +1163,30 @@ impl Composite {
 
     /// The pin an answer page leaves the field at, as a text's (`shared::raise`): on the overlay
     /// as well while it stands folded, which then stands a version on.
-    fn raise(&mut self, author: Option<Writer>) -> Result<u64, StorageError> {
+    fn raise(
+        &mut self,
+        (pages, reader): (&dyn Nodes, &dyn Nodes),
+        author: Option<Writer>,
+    ) -> Result<u64, StorageError> {
         let pin = self.pin();
         let kept = matches!(self.folding, Folding::Folded);
         if let Some(writer) = author {
-            self.canonical.expire(writer, pin).map_err(engine)?;
+            self.canonical
+                .reach(pages, |field| field.expire(writer, pin))
+                .map_err(engine)?;
             if kept {
-                self.overlay.expire(writer, pin).map_err(engine)?;
+                self.overlay
+                    .reach(reader, |field| field.expire(writer, pin))
+                    .map_err(engine)?;
             }
         }
-        self.canonical.purge(pin).map_err(engine)?;
+        self.canonical
+            .reach(pages, |field| field.purge(pin))
+            .map_err(engine)?;
         if kept {
-            self.overlay.purge(pin).map_err(engine)?;
+            self.overlay
+                .reach(reader, |field| field.purge(pin))
+                .map_err(engine)?;
             self.tip = None;
             if self.standing != Standing::Apart {
                 self.standing = Standing::Moved;
@@ -1059,18 +1199,20 @@ impl Composite {
 
     /// This replica's own record `entry` placed: the overlay promotes what its fold placed, and
     /// folds again when the fold stands apart from the entry (`Field::promote`).
-    fn promote(&mut self, entry: &Entry, author: Option<Writer>) {
+    fn promote(&mut self, nodes: &dyn Nodes, entry: &Entry, author: Option<Writer>) {
         if !matches!(self.folding, Folding::Folded) {
             return;
         }
         if self
             .overlay
-            .promote(
-                &entry.resolved,
-                entry.writer,
-                FOLD + entry.counter,
-                entry.seq,
-            )
+            .reach(nodes, |field| {
+                field.promote(
+                    &entry.resolved,
+                    entry.writer,
+                    FOLD + entry.counter,
+                    entry.seq,
+                )
+            })
             .is_err()
         {
             self.fold(author);
@@ -1081,6 +1223,7 @@ impl Composite {
     /// folds again when an op does not apply there (an item a fold moved since, say).
     fn apply(
         &mut self,
+        (pages, reader): (&dyn Nodes, &dyn Nodes),
         entry: &Entry,
         (author, owner): (Option<Writer>, Option<Writer>),
         items: &mut Vec<Item>,
@@ -1088,8 +1231,9 @@ impl Composite {
         let mut kept = matches!(self.folding, Folding::Folded);
         for (index, op) in entry.resolved.iter().enumerate() {
             let tag = Tag::new(entry.seq, u32::try_from(index).unwrap_or(u32::MAX));
-            self.canonical.apply(op, tag, owner)?;
-            if kept && self.overlay.apply(op, tag, owner).is_err() {
+            let apply = |field: &mut Field| field.apply(op, tag, owner);
+            self.canonical.reach(pages, apply)?;
+            if kept && self.overlay.reach(reader, apply).is_err() {
                 self.fold(author);
                 kept = false;
             }
@@ -1167,6 +1311,7 @@ impl Composite {
             prefix.clear(next, staged);
             return Ok(Err("the snapshot's root".to_owned()));
         }
+        field.file(&mut staging).map_err(engine)?;
         self.keep((keys, prefix, staged), writer, &|counter| {
             held.contains(&counter)
         })?;
@@ -1178,6 +1323,7 @@ impl Composite {
         self.meta.generation = next;
         self.meta.seq = seq;
         self.meta.tops = tops.to_vec();
+        self.meta.lists = field.lists();
         self.meta.version = self.meta.version.max(stage.version).max(seq);
         self.meta.checkpoint = self.meta.version;
         self.meta.logged = 0;

@@ -7,8 +7,11 @@
 //!   (a list's past 64 move its last item first) so the read's own cost stays the same at both
 //!   `n`: another writer's 32 entries apart from where the pending records write, or
 //!   the device's own oldest record placed, each in allocations and peak bytes. The peak is held
-//!   linear as `pending read`'s is (`store.rs`), since the answer opens the overlay holding every
-//!   pending record.
+//!   linear as `pending read`'s is (`store.rs`), since the answer folds every pending record. The
+//!   read after the answer reads no order page (`docs/laws/read-cost.md`).
+//! - `<kind> own apply pages` (a list and a map): the order pages that answer reads at 2,000 and
+//!   20,000 records pending, where both hold the list's orders as rows: flat, for a field's orders
+//!   open at their tops and read only the pages its entries reach (`Field::lazy`).
 //! - `overlay parity <kind> remote`: the overlay the store keeps between operations against a fold
 //!   of every pending record on the same canonical version, after every step of a seeded history
 //!   of the device's writes, another writer's, the device's pushes (merged, and as Heads its run
@@ -463,9 +466,21 @@ impl Bench {
     }
 }
 
+/// What an answer page and the next read cost a field with `n` records pending.
+struct Applied {
+    /// The answer page and the read after it, in allocations.
+    blocks: u64,
+    /// Their peak bytes.
+    peak: u64,
+    /// The order pages the answer read.
+    pages: u64,
+    /// The order pages the read read.
+    read: u64,
+}
+
 /// What an answer page and the next read cost a field of `shape` with `n` records pending: another
 /// writer's 32 entries, or (`own`) the device's own oldest record placed.
-fn apply(dir: &Path, shape: &Shape, n: usize, own: bool) -> Result<(u64, u64), StorageError> {
+fn apply(dir: &Path, shape: &Shape, n: usize, own: bool) -> Result<Applied, StorageError> {
     let label = if own { "own" } else { "other" };
     let mut bench = Bench::open(
         dir,
@@ -485,15 +500,26 @@ fn apply(dir: &Path, shape: &Shape, n: usize, own: bool) -> Result<(u64, u64), S
     let fields = bench.store().fields();
     fields.read(&bench.field)?;
     let (entries, heads) = bench.page(32)?;
+    let maintenance = bench.store().maintenance();
+    let mut counted = [(0, 0); 3];
     let (usage, read) = HEAP.measure(|| -> Result<Value, StorageError> {
+        counted[0] = maintenance.pages();
         match fields.answer(&bench.field, entries, &heads)? {
             Fed::Applied { .. } => {}
             fed => return Err(StorageError::Invariant(format!("an answer page: {fed:?}"))),
         }
-        fields.read(&bench.field)
+        counted[1] = maintenance.pages();
+        let read = fields.read(&bench.field);
+        counted[2] = maintenance.pages();
+        read
     });
     read?;
-    Ok((usage.blocks, usage.peak))
+    Ok(Applied {
+        blocks: usage.blocks,
+        peak: usage.peak,
+        pages: counted[1].0 - counted[0].0,
+        read: counted[2].0 - counted[1].0,
+    })
 }
 
 #[derive(Default)]
@@ -631,12 +657,31 @@ pub(super) fn run(dir: &Path) -> Result<bool, StorageError> {
         if shape.name != "tree" {
             for (own, gate) in [(false, "remote apply"), (true, "own apply")] {
                 let name = format!("{} {gate}", shape.name);
-                let (small, small_peak) = apply(dir, &shape, 500, own)?;
-                let (large, large_peak) = apply(dir, &shape, 5_000, own)?;
-                pass &= super::flat(2, &name, blocks, 500, small, large);
+                let small = apply(dir, &shape, 500, own)?;
+                let large = apply(dir, &shape, 5_000, own)?;
+                pass &= super::flat(2, &name, blocks, 500, small.blocks, large.blocks);
                 let peak = format!("{name} peak");
-                pass &= super::linear(2, &peak, "peak bytes", 500, small_peak, large_peak);
+                pass &= super::linear(2, &peak, "peak bytes", 500, small.peak, large.peak);
+                let read = format!("{name} read order pages");
+                pass &= super::none(2, &read, "order pages read", 500, small.read, large.read);
             }
+        }
+        if matches!(shape.name, "list" | "map") {
+            // Past 500 records a list's orders are rows rather than its directory's entry, so
+            // the pages an answer reaches are counted where both sizes hold them as rows.
+            let small = apply(dir, &shape, 2_000, true)?;
+            let large = apply(dir, &shape, 20_000, true)?;
+            let name = format!("{} own apply pages", shape.name);
+            pass &= super::flat(
+                2,
+                &name,
+                "order pages read",
+                2_000,
+                small.pages,
+                large.pages,
+            );
+            let read = format!("{} own apply read order pages", shape.name);
+            pass &= super::none(2, &read, "order pages read", 2_000, small.read, large.read);
         }
         let mut tally = Tally::default();
         for seed in 1..=8u64 {

@@ -447,7 +447,7 @@ impl Order {
         if self.complete() {
             Ok(None)
         } else {
-            Err(Error::unreached(Miss::Id(*id)))
+            Err(Error::unreached(self.container, Miss::Id(*id)))
         }
     }
 
@@ -455,7 +455,7 @@ impl Order {
     fn ready(&self) -> Result<(), Error> {
         let root = Slot::Node(self.tree.root());
         if self.tree.stub(root) {
-            return Err(Error::unreached(Miss::Slot(root)));
+            return Err(Error::unreached(self.container, Miss::Slot(root)));
         }
         Ok(())
     }
@@ -463,7 +463,7 @@ impl Order {
     /// Fails with the stub the last walk stepped into.
     fn walked(&self) -> Result<(), Error> {
         match self.tree.faulted() {
-            Some(slot) => Err(Error::unreached(Miss::Slot(slot))),
+            Some(slot) => Err(Error::unreached(self.container, Miss::Slot(slot))),
             None => Ok(()),
         }
     }
@@ -837,10 +837,13 @@ impl Order {
         changed
     }
 
-    /// The bytes its leaves' pages encode to, counted until they pass `limit`: of a tree read
-    /// whole.
+    /// The bytes its leaves' pages encode to, counted until they pass `limit`. A tree read in part
+    /// stands in rows, as it was opened from, and counts as past any limit: it keeps them.
     #[must_use]
     pub fn content(&self, limit: u64) -> u64 {
+        if !self.complete() {
+            return u64::MAX;
+        }
         if self.total() == 0 {
             return 0;
         }
@@ -866,7 +869,7 @@ impl Order {
     /// next persist writes every node.
     pub fn forget(&mut self, into: Option<&mut dyn Nodes>) -> Result<(), Error> {
         if let Some(&(_, code)) = self.stubs.all().next() {
-            return Err(Error::unreached(Miss::Slot(slot_of(code))));
+            return Err(Error::unreached(self.container, Miss::Slot(slot_of(code))));
         }
         let mut keys = std::collections::BTreeSet::new();
         for stored in self.leaves.all().chain(self.nodes.all()).flatten() {
