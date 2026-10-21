@@ -64,7 +64,7 @@ export class ProcessClient extends EmbeddedClient {
     }
     const pack = placed.value;
     const hosted = this.hosted;
-    const opening = this.tracer.open("runtime.open", { runner: "local", durable: true });
+    const opening = this.tracer.open("runtime.open", { runner: "local" });
     let runner: Runner;
     const migrated = store.functions.migrated(() => opening.event("store-setup"));
     try {
@@ -72,7 +72,6 @@ export class ProcessClient extends EmbeddedClient {
       runner = await CoreRunner.open(store, schema, {
         pack,
         trace: this.tracer,
-        manifest: source.manifest,
         moduleGraphHash,
         remote: hosted !== undefined,
       });
@@ -90,12 +89,7 @@ export class ProcessClient extends EmbeddedClient {
       if (hosted !== undefined) {
         const remote = store.remote;
         opening.event("remote-attach");
-        stops = [
-          runner.connection?.subscribe((frame) => this.apply(frame)),
-          remote.ended((error) => {
-            if (storeReopen(error)) this.reopen();
-          }),
-        ];
+        stops = [runner.connection?.subscribe((frame) => this.apply(frame))];
         // A start under another provider authenticates the running session in place; the core
         // starts a new one only where the identity it negotiates moves the store's partition.
         const start = () =>

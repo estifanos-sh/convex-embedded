@@ -308,19 +308,11 @@ export class DataTab implements Tab {
 
   private renderHead(): void {
     const { loaded } = this;
-    const { local } = this.client[handle].connection.get();
     if (loaded === undefined) return;
     replace(
       this.head,
       el("strong", { text: loaded.table }),
       el("span", { text: `${loaded.rows.length} loaded` }),
-      local.status === "ready" && !local.durable
-        ? el("span", {
-            className: "ce-status",
-            dataset: { tone: "error" },
-            text: "In memory: lost on reload (see runtime.open)",
-          })
-        : null,
       loaded.loading ? el("span", { text: "loading" }) : null,
       button("Clear local data", () => void this.clear(), "ce-button-danger"),
     );

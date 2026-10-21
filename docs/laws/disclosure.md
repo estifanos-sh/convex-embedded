@@ -44,7 +44,8 @@ held page discloses it, so a record in a field no page reads never stalls the re
 push mints the deployment's secret, so a field the device held unsealed is sealed by its first). A
 device loads every field its pages disclose as the rows land, and holds
 a field no held page discloses only as its manifest, never as its empty value: a query or watch
-reading it loads while connected, its own page disclosing the field, and answers once it lands;
+reading it loads while connected, its own page disclosing the field, and answers once it lands
+(the core holds a one-shot query as a watch until its first whole answer, on every host);
 offline it is refused `EMBEDDED_FIELD_PENDING`; and a mutation reading or writing it, a blind
 `patch` included, is refused `EMBEDDED_FIELD_PENDING` with nothing committed, online or offline,
 since no page authorizes its history and its record would stand on a state the device never held. A mutation cannot run twice without discarding its effects, so it

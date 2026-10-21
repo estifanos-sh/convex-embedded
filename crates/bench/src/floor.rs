@@ -127,7 +127,6 @@ fn call(id: u32, kind: CallKind, name: &str, args: Vec<u8>) -> CoreInput<'_> {
             stand: Stand::Any,
             internal: false,
             replay: None,
-            push: None,
             job: None,
         },
     }

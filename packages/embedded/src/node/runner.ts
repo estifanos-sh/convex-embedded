@@ -62,7 +62,6 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
    */
   async open(): Promise<void> {
     this.ensureOpen();
-    if (this.uncertain) throw this.uncertain;
     const application = await (this.application ??= this.load());
     this.runtime = application.identity.runtime(this.init.path);
     this.error = undefined;

@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, VecDeque};
 
 use binding::{CoreAnswer, CoreEffect, Writer};
 
+use crate::journal::REPLAYED;
+
 #[derive(Default)]
 pub struct Outbox {
     released: Writer,
@@ -18,11 +20,26 @@ pub struct Outbox {
     /// The settlements of commits some watch still owes an answer for, in the order of their
     /// sequences.
     held: VecDeque<(u64, u32, CoreAnswer)>,
+    /// The core's own watches whose first answer settles a query call, by the watch, with the call.
+    firsts: BTreeMap<u32, u32>,
+    /// The core's own watches that answered their call, which the core lets go of.
+    answered: Vec<u32>,
 }
 
 impl Outbox {
-    /// Answers the host's call `call`.
+    /// Answers the host's call `call`. The core's own replay of an input is answered to no host:
+    /// a refusal of one is traced.
     pub fn settle(&mut self, call: u32, answer: CoreAnswer) {
+        if call == REPLAYED {
+            if let CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure } = answer {
+                CoreEffect::Trace {
+                    span: "store.reopen".to_owned(),
+                    error: failure.message,
+                }
+                .encode(&mut self.released);
+            }
+            return;
+        }
         CoreEffect::Settle { call, answer }.encode(&mut self.released);
     }
 
@@ -56,15 +73,53 @@ impl Outbox {
     /// settlement no watch still precedes.
     pub(crate) fn answer(&mut self, watch: u32, publication: Option<(i64, Option<CoreAnswer>)>) {
         if let Some((at, answer)) = publication {
-            CoreEffect::Publish { watch, at, answer }.encode(&mut self.released);
+            self.publish(watch, at, answer);
         }
         self.pay(watch);
     }
 
     /// Publishes the answer of a watch that owes none for any commit: the deployment's result of
-    /// its query.
+    /// its query. A watch of the core's own settles its call with its first answer instead.
     pub(crate) fn publish(&mut self, watch: u32, at: i64, answer: Option<CoreAnswer>) {
+        if let Some(call) = self.firsts.get(&watch).copied() {
+            if let Some(answer) = answer {
+                self.firsts.remove(&watch);
+                self.answered.push(watch);
+                self.settle(call, answer);
+            }
+            return;
+        }
         CoreEffect::Publish { watch, at, answer }.encode(&mut self.released);
+    }
+
+    /// The core's own watch `watch` answers the query call `call` with its first answer.
+    pub(crate) fn first(&mut self, watch: u32, call: u32) {
+        self.firsts.insert(watch, call);
+    }
+
+    /// The core's own watches that answered their calls since the last ask.
+    pub(crate) fn answered(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.answered)
+    }
+
+    /// The core's own watch answering `call`, which no longer waits for it.
+    pub(crate) fn abandon(&mut self, call: u32) -> Option<u32> {
+        let watch = self
+            .firsts
+            .iter()
+            .find_map(|(watch, waiting)| (*waiting == call).then_some(*watch))?;
+        self.firsts.remove(&watch);
+        Some(watch)
+    }
+
+    /// Answers every call a watch of the core's own still owes with `answer`: the store closes.
+    /// Answers those watches, which the core lets go of.
+    pub(crate) fn end_firsts(&mut self, answer: &CoreAnswer) -> Vec<u32> {
+        let firsts = std::mem::take(&mut self.firsts);
+        for call in firsts.values() {
+            self.settle(*call, answer.clone());
+        }
+        firsts.into_keys().collect()
     }
 
     /// The watch owes nothing: it answered, or is gone.
@@ -91,6 +146,16 @@ impl Outbox {
             if *count == 0 {
                 self.oldest.remove(&at);
             }
+        }
+    }
+
+    /// The store instance ended and the core reopens it: every settlement a watch of the ended
+    /// instance held is released, since no watch of it answers again.
+    pub(crate) fn reopened(&mut self) {
+        self.owed.clear();
+        self.oldest.clear();
+        while let Some((_, call, answer)) = self.held.pop_front() {
+            self.settle(call, answer);
         }
     }
 

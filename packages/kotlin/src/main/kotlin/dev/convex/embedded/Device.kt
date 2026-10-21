@@ -8,28 +8,22 @@ import dev.convex.embedded.mobile.Performer
 import dev.convex.embedded.mobile.Settle
 import dev.convex.embedded.wire.CallKind
 import dev.convex.embedded.wire.CallRequest
-import dev.convex.embedded.wire.Calls
 import dev.convex.embedded.wire.Contract
 import dev.convex.embedded.wire.CoreAnswer
 import dev.convex.embedded.wire.CoreEffect
 import dev.convex.embedded.wire.CoreInput
 import dev.convex.embedded.wire.Failure
-import dev.convex.embedded.wire.PushCall
-import dev.convex.embedded.wire.Read
 import dev.convex.embedded.wire.Reply
-import dev.convex.embedded.wire.ReadAnswer
 import dev.convex.embedded.wire.RemoteOptions
 import dev.convex.embedded.wire.Stand
 import dev.convex.embedded.wire.Status
 import dev.convex.embedded.wire.Transport
-import dev.convex.embedded.wire.Value
 import dev.convex.embedded.wire.Writer
 import dev.convex.embedded.wire.readEffect
 import dev.convex.embedded.wire.writeInput
 import android.util.Log
 import dev.convex.android.EmbeddedStore
 import java.nio.ByteBuffer
-import java.util.UUID
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -68,9 +62,6 @@ internal class StoreFailure(val failure: Failure) : Exception(failure.message) {
 /** The deployment a device replicates with, when it has one. */
 internal class Deployment(val url: String, val clientId: String)
 
-/** One function of the application's pack, as the core describes it. */
-internal class Described(val name: String, val kind: String, val internal: Boolean, val local: Boolean)
-
 /** The handler of one watch: the answers the core releases to its subscriber, `null` while it loads. */
 internal interface Watching {
   fun publish(answer: CoreAnswer?)
@@ -97,13 +88,10 @@ internal class Device private constructor(
   val host = executor.asCoroutineDispatcher()
   val scope = CoroutineScope(SupervisorJob() + host)
 
-  private val calls = Calls(this)
   private var issued = 0L
   private val answers = HashMap<Long, CompletableDeferred<CoreAnswer>>()
   private val watches = HashMap<Long, Watching>()
   private var watched = 0L
-  private val ids = UUID.randomUUID().toString()
-  private var mutations = 0L
 
   /** The state of the host. */
   var state: State = State.Open
@@ -118,8 +106,6 @@ internal class Device private constructor(
   val sockets = Sockets(this)
   val transfers = Transfers(this)
   val identity = Identity(this)
-  var functions: Map<String, Described> = emptyMap()
-    private set
   /** Where replication stands, each time the core reports it moved. */
   var onStatus: ((Status) -> Unit)? = null
 
@@ -216,21 +202,9 @@ internal class Device private constructor(
     give(CoreInput.Unwatch(watch))
   }
 
-  fun mutationId(): String = "$ids:${mutations++}"
-
   /** A call's request: its name, its arguments' encoding and what the store must stand as. */
-  fun request(kind: CallKind, name: String, args: ByteArray, mutation: String? = null): CallRequest =
-    CallRequest(
-      kind = kind,
-      name = name,
-      args = args,
-      stand = identity.stand,
-      push = mutation?.let { PushCall(it, name, "rng:${UUID.randomUUID()}") },
-    )
-
-  /** What the core describes of a function: absent for one the pack does not register. */
-  fun described(name: String): Described? =
-    functions[if (name.endsWith(":default")) name.dropLast(8) else name]
+  fun request(kind: CallKind, name: String, args: ByteArray): CallRequest =
+    CallRequest(kind = kind, name = name, args = args, stand = identity.stand)
 
   /** The effects a turn released, behind the byte that says whether more is owed and the instant the core next wakes at. */
   private fun effects(reply: ByteArray): List<CoreEffect> {
@@ -270,10 +244,7 @@ internal class Device private constructor(
       is CoreEffect.Status -> onStatus?.invoke(effect.status)
       is CoreEffect.Publish -> watches[effect.watch]?.publish(effect.answer)
       is CoreEffect.Fetch -> transfers.fetch(effect.op, effect.request)
-      is CoreEffect.Ended -> {
-        Log.e("ConvexEmbedded", effect.failure.message)
-        if (effect.failure.code in REOPEN) fail(StoreFailure(effect.failure))
-      }
+      is CoreEffect.Ended -> Log.e("ConvexEmbedded", effect.failure.message)
     }
   }
 
@@ -337,26 +308,8 @@ internal class Device private constructor(
 
   private suspend fun start() {
     ask { CoreInput.Install(it, app.root, emptyList()) }
-    functions = describe(calls.read(listOf(Read.Functions)))
     give(CoreInput.Jobs(local = deployment != null))
     replicate()
-  }
-
-  private fun describe(answers: List<ReadAnswer>): Map<String, Described> {
-    val value = (answers.singleOrNull() as? ReadAnswer.Value)?.value as? Value.Arr ?: return emptyMap()
-    val found = HashMap<String, Described>()
-    for (item in value.items) {
-      val fields = (item as? Value.Obj)?.fields ?: continue
-      val name = (fields["name"] as? Value.Str)?.value ?: continue
-      val kind = (fields["kind"] as? Value.Str)?.value ?: continue
-      found[name] = Described(
-        name,
-        kind,
-        internal = (fields["internal"] as? Value.Bool)?.value == true,
-        local = (fields["placement"] as? Value.Str)?.value == "local",
-      )
-    }
-    return found
   }
 
   companion object {
@@ -392,7 +345,5 @@ internal class Device private constructor(
 
     private const val UNAUTHENTICATED = "unauthenticated"
     private val ENDED = Failure(code = "EMBEDDED_STORE_ENDED", message = "the store was closed")
-    /** The terminal failures of a store its owner must reopen. */
-    private val REOPEN = listOf("EMBEDDED_COMMIT_INDETERMINATE", "EMBEDDED_STORE_ENDED")
   }
 }

@@ -72,7 +72,7 @@ unreadable.
 
 Files. Two files beside the store's pool, the storage path with `-outbox-0` and `-outbox-1`
 appended (in the same directory natively; in a browser two more OPFS files the worker opens with
-the pool). A memory store keeps them in memory. A reset (`client.reset`, deleting the store)
+the pool). A reset (`client.reset`, deleting the store)
 deletes them with the store; an open that empties an unreadable store leaves them.
 
 Format, version 2 (version 1 is the same but for a call's `images`, which it never wrote).

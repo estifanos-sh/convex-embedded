@@ -36,7 +36,6 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     let device = try await opening.device()
     let encoded = try Self.encode(args)
     return try await device.on {
-      try Self.callable(device, name, .query)
       let watch = device.watching(Watcher(subscriber))
       device.give(
         .watch(
@@ -77,31 +76,11 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
   {
     let device = try await opening.device()
     let encoded = try Self.encode(args)
-    let request = try await device.on {
-      try Self.callable(device, name, kind)
-      let replicated = kind == .mutation && device.described(name)?.local == false
-      return device.request(kind, name, encoded, mutation: replicated ? device.mutationId() : nil)
-    }
+    let request = try await device.on { device.request(kind, name, encoded) }
     do {
       return try Self.value(try await device.ask { .call(call: $0, request: request) })
     } catch {
       throw Self.failure(error)
-    }
-  }
-
-  /// A call names a function the pack registers, of the kind it is made as, which is public; an
-  /// action the pack does not register is the deployment's, which the core runs on its session.
-  private static func callable(_ device: Device, _ name: String, _ kind: Wire.CallKind) throws {
-    guard let described = device.described(name) else {
-      if kind == .action { return }
-      throw coded("EMBEDDED_INVALID_ARGUMENT", "not a registered function: \(name)")
-    }
-    guard described.kind == kind.rawValue else {
-      throw coded("EMBEDDED_INVALID_ARGUMENT", "\(name) is not a \(kind.rawValue)")
-    }
-    if described.internal == true {
-      throw coded(
-        "EMBEDDED_INVALID_ARGUMENT", "\(name) is internal and cannot be called from the public client.")
     }
   }
 

@@ -49,11 +49,6 @@ export class Worker {
   private readonly closing = new Once();
   /** The leader term that fences every replication frame this runtime produces. */
   term?: { leader: string; incarnation: string };
-  /**
-   * Set by the owner of this store instance. Called when a page commit's outcome is unknown: the
-   * owner reopens the same store under a new term, which resolves the page against its receipt.
-   */
-  reopen?: (error: unknown) => void;
   readonly stops = new Map<number, () => void>();
   readonly remote: WorkerRemote;
 
@@ -94,7 +89,6 @@ export class Worker {
       return await CoreRunner.open(store, bundle.storeSchema, {
         pack: { root: bundle.root, files: [] },
         moduleGraphHash: bundle.moduleGraphHash,
-        manifest: bundle.manifest,
         remote,
         trace,
       });

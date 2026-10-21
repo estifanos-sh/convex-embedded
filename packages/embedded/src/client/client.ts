@@ -18,9 +18,8 @@ import type {
 import type { ConvexReactClient, MutationOptions, Watch, WatchQueryOptions } from "convex/react";
 import type { FunctionReference as RuntimeReference } from "./functions";
 import { functionName } from "./service";
-import type { Runner, RunnerRoute, Standing } from "./runner";
+import type { Runner, Standing } from "./runner";
 import type { AuthSource } from "../storage/types";
-import type { RunMutationOptions } from "./runner";
 import type { StopOnUpdate } from "./watch";
 import { Queries, type QuerySource, type QueryWatch } from "./queries";
 import { Logger, type ConvexLogger } from "./logger";
@@ -33,22 +32,17 @@ import type {
 } from "../local/types";
 import {
   EMBEDDED_LOCAL_REFERENCE,
-  LOCAL_FUNCTION_PREFIX,
   LOCAL_UNCONFIGURED_ERROR,
   Registration,
 } from "../local/registration";
-import { fieldPending, storeReopen } from "../lib/error";
 import {
   EmbeddedClosedError,
   EmbeddedInvalidArgumentError,
   EmbeddedUnsupportedError,
-  EmbeddedHostedDependencyError,
-  EmbeddedHostedWriteIndeterminateError,
   EmbeddedOfflineError,
   StoreEndedError,
   reportListenerError,
 } from "../lib/error";
-import { randomId } from "../lib/random";
 import { handle } from "./handle";
 import { OtelMirror, type OpenTelemetry } from "./otel";
 import { Signal } from "../lib/signal";
@@ -58,7 +52,6 @@ import {
   type ConnectionFrame,
   type EmbeddedConnectionError,
   type EmbeddedConnectionState,
-  type EmbeddedReplicationConnectionState,
   type SessionState,
 } from "./connection";
 import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./trace";
@@ -99,8 +92,6 @@ export interface ConvexEmbeddedRemoteOptions {
  * @internal
  */
 export interface EmbeddedRunner extends Runner {
-  /** Whether its store survives a reload; a runner that never says opened a durable one. */
-  readonly durable?: boolean;
   open?(): Promise<void>;
   reset?(): Promise<void>;
 }
@@ -136,8 +127,6 @@ export interface ClientState {
 
 type FunctionKind = "query" | "mutation" | "action";
 type LocalFunction = PublicLocalQuery | PublicLocalMutation | PublicLocalAction;
-type LocalRoute = Extract<RunnerRoute, { execution: "local" }>;
-const DEVICE_ROUTE: LocalRoute = Object.freeze({ execution: "local", placement: "local" });
 /** A reference to a function of `Kind`, either kind Convex's client takes. */
 type Ref<Kind extends FunctionKind> = FunctionReference<Kind> | FunctionReference_future<Kind>;
 type QueryReference = Ref<"query"> | PublicLocalQuery;
@@ -177,10 +166,7 @@ export class EmbeddedClient implements QuerySource {
   // `close` lets them commit before the store goes.
   private readonly inflight = new Set<Promise<void>>();
   private opened = false;
-  private readonly runnerId = randomId("client");
   private readonly closing = new Once();
-  private nextMutationId = 1;
-  private readonly localRoutes = new Map<string, LocalRoute>();
   private readonly watches = new Set<QueryWatch>();
   private started!: Promise<ClientState>;
   protected readonly settings: EmbeddedClientOptions;
@@ -211,13 +197,7 @@ export class EmbeddedClient implements QuerySource {
   private readonly unsaved: UnsavedWarning;
   private readonly log: ConvexLogger;
   private resetPromise: Promise<void> | undefined;
-  private reopening: Promise<void> | undefined;
-  // The uncertain commit's error, held against the closing and starting frames of the reopen so
-  // it stays visible until the reopened loop reports how the page resolved.
-  private uncertain: EmbeddedReplicationConnectionState | undefined;
-  // A reopen that could not close the uncertain store leaves it open and untrusted; operations
-  // refuse with this failure instead of committing into it.
-  private stranded: { error: unknown } | undefined;
+  private resetting: Promise<void> | undefined;
   /**
    * The client's own spans and every runtime span published through it. The runner's spans are
    * forwarded only while this trace has a listener: a worker runtime posts each span it produces
@@ -373,7 +353,9 @@ export class EmbeddedClient implements QuerySource {
   }
 
   /**
-   * Executes a query locally when its placement permits, otherwise on the hosted deployment.
+   * Runs a query in the core, which answers the device's from the store and the deployment's with
+   * its subscription's first result; a collaborative field it reads that the device holds only as
+   * a manifest is waited for while the deployment is reachable (docs/laws/disclosure.md).
    *
    * @typeParam Query Query reference or public local query declaration.
    * @param query Callable query reference.
@@ -394,54 +376,14 @@ export class EmbeddedClient implements QuerySource {
     const target = reference(query, runner.local.configured);
     const name = functionName(target);
     const checked = this.args(args[0]);
-    return await this.record("query", name, checked, async (live) => {
-      const route = await this.route(runner, name, checked, "query");
-      live.set({ route: route.execution });
-      if (route.execution === "hosted") {
-        if (this.hosted === undefined) throw new EmbeddedOfflineError();
-        return this.loaded(query, checked);
-      }
-      try {
-        return await runner.query(target, checked, this.madeAs);
-      } catch (error) {
-        if (!fieldPending(error)) throw error;
-        return await this.loaded(query, checked);
-      }
-    });
+    return await this.record("query", name, checked, async () =>
+      runner.query(target, checked, this.madeAs),
+    );
   }
 
   /**
-   * The query's first answer: the deployment's for one of its own queries, or, for the device's,
-   * once every collaborative field it reads has reached the device: its watch's page discloses
-   * each field the device holds only as a manifest, and loads it while connected; offline the
-   * watch answers `EMBEDDED_FIELD_PENDING`. The client's close ends the wait `EMBEDDED_CLOSED`.
-   */
-  private async loaded(
-    query: QueryReference,
-    args: Record<string, Value | undefined>,
-  ): Promise<unknown> {
-    const watch = this.queries.watch(query, args);
-    let stop: (() => void) | undefined;
-    const answered = new Promise((resolve, reject) => {
-      stop = watch.onUpdate(() => {
-        try {
-          const value = watch.localQueryResult();
-          if (value === undefined) return;
-          resolve(value);
-        } catch (error) {
-          reject(error);
-        }
-      });
-    });
-    try {
-      return await this.beforeClose(answered);
-    } finally {
-      stop?.();
-    }
-  }
-
-  /**
-   * Executes a mutation locally when its placement permits, otherwise on the hosted deployment.
+   * Runs a mutation in the core: the device's commits locally, the deployment's is sent on the
+   * replication session.
    *
    * @typeParam Mutation Mutation reference or public local mutation declaration.
    * @param mutation Callable mutation reference.
@@ -491,29 +433,19 @@ export class EmbeddedClient implements QuerySource {
     const name = functionName(target);
     const checked = this.args(arg);
     return await this.record("mutation", name, checked, async (live) => {
-      const route = await this.route(runner, name, checked, "mutation");
-      live.set({ route: route.execution });
-      if (route.execution === "hosted") {
-        handedOff();
-        const lift =
-          optimisticUpdate === undefined
-            ? undefined
-            : this.queries.apply(optimisticUpdate, arg ?? {});
-        try {
-          return await this.runHosted(
-            () => runner.mutation(target, route.args, this.madeAs),
-            "mutation",
-          );
-        } finally {
-          lift?.();
-        }
+      if (!(await runner.hosted(name))) {
+        return runner.mutation(target, checked, { ...this.madeAs, parent: live.id });
       }
-      const options: RunMutationOptions = { ...this.madeAs, parent: live.id };
-      if (route.placement === "replicated") {
-        options.mutationId = `${this.runnerId}:${this.nextMutationId++}`;
-        options.pushCall = { fn: name };
+      handedOff();
+      const lift =
+        optimisticUpdate === undefined
+          ? undefined
+          : this.queries.apply(optimisticUpdate, arg ?? {});
+      try {
+        return await runner.mutation(target, checked, this.madeAs);
+      } finally {
+        lift?.();
       }
-      return runner.mutation(target, checked, options);
     });
   }
 
@@ -654,7 +586,6 @@ export class EmbeddedClient implements QuerySource {
   private async shutdown(): Promise<void> {
     this.ended = true;
     this.unsaved.close();
-    this.uncertain = undefined;
     this.apply({
       local: { status: "closed" },
       replication: { status: "closed" },
@@ -665,8 +596,8 @@ export class EmbeddedClient implements QuerySource {
     const { runner } = this.settings;
     return (
       this.opened
-        ? // A reopen in flight replaces `started`; the store to close is the one it leaves open.
-          (this.reopening ?? Promise.resolve())
+        ? // A reset in flight replaces `started`; the store to close is the one it leaves open.
+          (this.resetting ?? Promise.resolve())
             .then(() => this.started)
             .then(
               async ({ close }) => {
@@ -697,11 +628,9 @@ export class EmbeddedClient implements QuerySource {
       async ({ runner }) => {
         await this.installing;
         const target = reference(query, runner.local.configured);
-        const name = functionName(target);
-        const route = await this.route(runner, name, args, "query");
         const stop = runner.watch(
           target,
-          route.execution === "hosted" ? route.args : args,
+          args,
           (value) => publish(value, undefined),
           (error) => publish(undefined, error),
           this.madeAs,
@@ -735,13 +664,13 @@ export class EmbeddedClient implements QuerySource {
     this.resetPromise = erasing.finally(() => {
       this.resetPromise = undefined;
     });
-    this.reopening = erasing.catch(() => undefined);
+    this.resetting = erasing.catch(() => undefined);
     return this.resetPromise;
   }
 
   private async erase(): Promise<void> {
     if (this.ended) throw new EmbeddedClosedError();
-    await this.reopening;
+    await this.resetting;
     const watches = Array.from(this.watches);
     const { runner } = this.settings;
     const wasOpen = this.opened;
@@ -754,7 +683,6 @@ export class EmbeddedClient implements QuerySource {
       );
       if (live) {
         await runner.reset();
-        this.localRoutes.clear();
         return;
       }
     }
@@ -765,9 +693,6 @@ export class EmbeddedClient implements QuerySource {
       await state?.release();
     }
     await this.delete();
-    this.stranded = undefined;
-    this.uncertain = undefined;
-    this.localRoutes.clear();
     if (this.ended) throw new EmbeddedClosedError();
     if (!wasOpen) return this.start();
     this.apply({
@@ -785,53 +710,9 @@ export class EmbeddedClient implements QuerySource {
     for (const watch of watches) watch.attach();
   }
 
-  /**
-   * Recovers from a page commit whose outcome the store could not report. The store is closed and
-   * reopened through the same source, which keeps its path and identity partition; the fresh
-   * store resolves the uncertain page against its durable receipt before replication resumes.
-   * Nothing is deleted: a reopen that fails leaves the store as it was and blocks replication.
-   */
-  protected reopen(): void {
-    if (this.ended || this.reopening !== undefined) return;
-    this.uncertain = this.state.get().replication;
-    this.reopening = (async () => {
-      const watches = Array.from(this.watches);
-      try {
-        const state = await this.started;
-        await Promise.allSettled(this.inflight);
-        await Promise.all(watches.map((watch) => watch.detach()));
-        // An ended store answers its own close with its end, which is the reopen this is.
-        await state.close().catch((error: unknown) => {
-          if (!storeReopen(error)) throw error;
-        });
-        if (this.ended) return;
-        this.started = this.launch();
-        await this.started;
-      } catch (error) {
-        this.uncertain = undefined;
-        this.stranded = { error };
-        if (this.ended) return;
-        this.apply({
-          local: { error: connectionError(error, "EMBEDDED_RUNTIME"), status: "failed" },
-          replication: {
-            error: connectionError(error, "EMBEDDED_RUNTIME", "Embedded store failed to reopen"),
-            status: "blocked",
-          },
-        });
-        return;
-      }
-      if (this.ended) return;
-      this.apply(this.readyFrame);
-      for (const watch of watches) watch.attach();
-    })().finally(() => {
-      this.reopening = undefined;
-    });
-  }
-
-  /** The client's state once any reopen in flight has finished. */
+  /** The client's state once any reset in flight has finished. */
   private async current(): Promise<ClientState> {
-    await this.reopening;
-    if (this.stranded !== undefined) throw this.stranded.error;
+    await this.resetting;
     return await this.started;
   }
 
@@ -945,13 +826,8 @@ export class EmbeddedClient implements QuerySource {
       this.log.error(`[CONVEX M(${functionName})] ${code}: ${message} (mutation ${mutationId})`);
     const current = this.state.get();
     const local = frame.local ?? current.local;
-    let replication = frame.replication ?? current.replication;
+    const replication = frame.replication ?? current.replication;
     const session = frame.session ?? current.session;
-    if (this.uncertain !== undefined && frame.replication !== undefined) {
-      const { status } = frame.replication;
-      if (status === "closed" || status === "starting") replication = this.uncertain;
-      else this.uncertain = undefined;
-    }
     if (this.ended && (local.status !== "closed" || replication.status !== "closed")) return;
     const next = Object.freeze({
       local: Object.freeze(local),
@@ -962,7 +838,7 @@ export class EmbeddedClient implements QuerySource {
   }
 
   private get readyFrame(): ConnectionFrame {
-    return { local: { durable: this.settings.runner?.durable ?? true, status: "ready" } };
+    return { local: { status: "ready" } };
   }
 
   private failLocalStart(cause: unknown): void {
@@ -989,75 +865,6 @@ export class EmbeddedClient implements QuerySource {
 
   private ensureNotClosed(): void {
     if (this.ended) throw new EmbeddedClosedError();
-  }
-
-  // A route that resolved local once stays local: placement is a property of the function. A
-  // hosted route blocked on a local id waits for the remote turn that maps it, however long that
-  // takes, and fails once no pending write can map it.
-  private async route(
-    runner: Runner,
-    name: string,
-    args: Record<string, unknown>,
-    kind: "query" | "mutation",
-  ): Promise<Extract<RunnerRoute, { execution: "local" | "hosted" }>> {
-    // The runtime routes every `local/` name to the device registry, which runs it or refuses it.
-    if (name.startsWith(LOCAL_FUNCTION_PREFIX)) return DEVICE_ROUTE;
-    const key = `${kind}:${name}`;
-    const cached = this.localRoutes.get(key);
-    if (cached) return cached;
-    while (true) {
-      let wake: (() => void) | undefined;
-      const changed = new Promise<void>((resolve) => {
-        wake = resolve;
-      });
-      // Read before the route: a turn consumed while it runs has already moved the count.
-      const turn = runner.turns.get();
-      const stopTurns = runner.turns.subscribe(() => wake?.());
-      const stopChanges = runner.changes.subscribe(() => wake?.());
-      try {
-        const route = await runner.route(name, args, kind, this.madeAs);
-        if (route.execution === "local") this.localRoutes.set(key, route);
-        if (route.execution === "unmapped") throw new EmbeddedHostedDependencyError();
-        if (route.execution !== "blocked") return route;
-        if (!this.hosted) throw new EmbeddedOfflineError();
-        if (runner.turns.get() === turn) await changed;
-      } finally {
-        stopTurns();
-        stopChanges();
-      }
-    }
-  }
-
-  // A hosted call waits as Convex's client does: for its reply, which the replication session
-  // resends a mutation for across reconnects. Only this client's close ends it sooner, and a write
-  // it ends is indeterminate: the deployment may have committed it.
-  private async runHosted(run: () => Promise<unknown>, write?: "mutation"): Promise<unknown> {
-    if (this.hosted === undefined) throw new EmbeddedOfflineError();
-    return await this.beforeClose(run(), write);
-  }
-
-  /** `running`, unless the client closes first: a write the close ends is indeterminate. */
-  private async beforeClose<T>(running: Promise<T>, write?: "mutation"): Promise<T> {
-    let stop: (() => void) | undefined;
-    const closed = new Promise<never>((_, reject) => {
-      const ended = (state: EmbeddedConnectionState): void => {
-        if (state.local.status !== "closed") return;
-        reject(
-          write === undefined
-            ? new EmbeddedClosedError()
-            : new EmbeddedHostedWriteIndeterminateError(
-                `Hosted ${write} did not return a definitive result before the client closed.`,
-              ),
-        );
-      };
-      stop = this.state.subscribe(ended);
-      ended(this.state.get());
-    });
-    try {
-      return await Promise.race([running, closed]);
-    } finally {
-      stop?.();
-    }
   }
 
   /** Writes Convex's view of the connection where one of its facts moved. */

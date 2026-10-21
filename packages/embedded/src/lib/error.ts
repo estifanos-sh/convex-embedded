@@ -263,8 +263,8 @@ export class IndeterminateMutationError extends EmbeddedError {
 }
 
 /**
- * A call on a store instance that a failed durable sync ended. The runtime reopens the same
- * storage; the call itself did nothing and may be issued again.
+ * A call on a store instance that a failed durable sync ended. The core reopens the same storage
+ * (docs/laws/settlement.md); the call itself did nothing and may be issued again.
  *
  * @internal
  */
@@ -276,7 +276,8 @@ export class StoreEndedError extends EmbeddedError {
 }
 
 /**
- * This browsing context offers no durable storage the store can use; `check` names what it lacks.
+ * This browsing context offers no Origin Private File System the store can use, so the client does
+ * not open: `check` names what it lacks.
  *
  * @internal
  */
@@ -286,7 +287,7 @@ export class StorageUnavailableError extends EmbeddedError {
     message: string,
     options?: ErrorOptions,
   ) {
-    super("EMBEDDED_STORAGE", message, options);
+    super("EMBEDDED_UNSUPPORTED", message, options);
     this.name = "ConvexEmbeddedStorageUnavailableError";
   }
 }
@@ -545,8 +546,8 @@ export class EmbeddedHostedWriteIndeterminateError extends EmbeddedError {
 }
 
 /**
- * The error names a store instance its owner must reopen: a commit whose durable sync failed, or
- * any later call on the instance that failure ended.
+ * The error names a store instance that ended: a commit whose durable sync failed, or any call on
+ * the instance after it. A reset lets go of such an instance before it deletes the store.
  *
  * @internal
  */

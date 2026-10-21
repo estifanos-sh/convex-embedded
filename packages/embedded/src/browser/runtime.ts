@@ -8,7 +8,6 @@ import {
   errorMessage,
   StorageUnavailableError,
 } from "../lib/error";
-import { record, text } from "../lib/record";
 import { WasmArtifact, type WasmSource } from "./artifact";
 import { Opfs, type OpfsDebug, type Placement } from "./opfs";
 import { Program } from "./program";
@@ -24,7 +23,6 @@ export interface WorkerStorage {
   /** The deployment's URL, the empty one when the page configured none. */
   deployment: string;
   storagePath: string;
-  memoryStoragePath?: string;
   wasm?: WasmSource;
   /** The artifact's module, when the worker started compiling it before this runtime loaded. */
   program?: Promise<Program>;
@@ -32,10 +30,10 @@ export interface WorkerStorage {
   cell?: WorkerCell;
 }
 
-/** A store's OPFS root and the acquisition of its files, `undefined` for a store in memory. */
+/** A store's OPFS root and the acquisition of its files. */
 export interface WorkerCell {
   readonly opfs: Opfs;
-  readonly acquired: Promise<void> | undefined;
+  readonly acquired: Promise<void>;
 }
 
 /** The bundle a browser's worker runs, with the device pack's files it places before it installs. */
@@ -64,7 +62,8 @@ const STARTING: ConnectionFrame = { local: { status: "starting" } };
 /**
  * The browser's worker runtime: the store instance in OPFS on the WASM module, and its candidate
  * setup, each milestone reported on the `runtime.open` span and the page's local connection
- * state. A store OPFS cannot hold opens in memory instead (`durable: false`).
+ * state. A browsing context without OPFS is refused `EMBEDDED_UNSUPPORTED`, naming the check it
+ * failed: the store is durable or it does not open.
  */
 export class BrowserWorker {
   /**
@@ -88,7 +87,6 @@ export class BrowserWorker {
         program: preload.program,
         cell: preload.cell,
         storagePath: request.storagePath,
-        memoryStoragePath: `:memory:${request.storagePath}`,
         deployment: request.remote?.url ?? "",
       },
       bundle,
@@ -141,8 +139,7 @@ export class BrowserWorker {
       upstream: (span) => page()?.span(span),
       observed: () => page()?.observed() === true,
     });
-    const opening = trace.open("runtime.open", { runner: "worker", durable: true });
-    let durable = true;
+    const opening = trace.open("runtime.open", { runner: "worker" });
     const progress = (event: { name: string; attributes?: Attributes }): void => {
       opening.event(event.name, event.attributes);
       page()?.frame(STARTING);
@@ -162,30 +159,18 @@ export class BrowserWorker {
     const opfs = options.cell?.opfs ?? new Opfs();
     opfs.debug = phase;
     const performers = { dialer: new BrowserDialer(), transfer: new BrowserTransfer() };
-    if (options.deployment !== "") performers.dialer.prime(options.deployment);
     let store: NativeStore | undefined;
     let installing: Promise<void> | undefined;
     try {
-      let storagePath = options.storagePath;
+      const { storagePath } = options;
       const program = options.program ?? Program.open(options.wasm, phase);
-      if (!storagePath.startsWith(":memory:")) {
-        phase("worker:opfs:cell:start");
-        try {
-          await (options.cell?.acquired ??
-            program.then(({ metadata }) => opfs.database(storagePath, metadata.files)));
-        } catch (error) {
-          if (options.memoryStoragePath === undefined || storageFault(error) !== "unavailable") {
-            throw error;
-          }
-          storagePath = options.memoryStoragePath;
-          durable = false;
-          opening.set({
-            durable,
-            storage_check: storageCheck(error),
-            storage_error: errorMessage(error),
-          });
-          phase("degraded", { kind: "memory-storage", error: errorMessage(error) });
-        }
+      phase("worker:opfs:cell:start");
+      try {
+        await (options.cell?.acquired ??
+          program.then(({ metadata }) => opfs.database(storagePath, metadata.files)));
+      } catch (error) {
+        if (error instanceof StorageUnavailableError) opening.set({ storage_check: error.check });
+        throw error;
       }
       phase("worker:wasm:load:start");
       const wasm = await WasmArtifact.open(options.wasm, {
@@ -193,6 +178,8 @@ export class BrowserWorker {
         opfs,
         program: await program,
       });
+      const sync = options.deployment === "" ? undefined : wasm.sync(options.deployment);
+      if (sync !== undefined) performers.dialer.prime(sync);
       installing = loading.then((bundle) =>
         opfs.install(options.storagePath, bundle.pack, wasm.instance),
       );
@@ -215,7 +202,7 @@ export class BrowserWorker {
       );
       opening.event("ready");
       trace.close(opening);
-      page()?.frame({ local: { durable, status: "ready" } });
+      page()?.frame({ local: { status: "ready" } });
       worker = new Worker(
         trace,
         options.page,
@@ -232,7 +219,10 @@ export class BrowserWorker {
       return worker;
     } catch (error) {
       opening.event("degraded", {
-        kind: storageFault(error) === "corrupt" ? "corrupt" : "failed",
+        kind:
+          error instanceof EmbeddedError && error.code === "EMBEDDED_STORE_INCOMPATIBLE"
+            ? "corrupt"
+            : "failed",
         error: errorMessage(error),
       });
       trace.close(opening, error);
@@ -243,36 +233,4 @@ export class BrowserWorker {
       throw error;
     }
   }
-}
-
-const UNAVAILABLE_STORAGE_NAMES = new Set([
-  "InvalidStateError",
-  "NotAllowedError",
-  "NotSupportedError",
-  "QuotaExceededError",
-  "SecurityError",
-  "UnknownError",
-]);
-
-/**
- * What a storage open failure says about the store: `unavailable` means this browsing context
- * cannot provide OPFS at all, so a temporary store may stand in; `corrupt` means the path holds
- * bytes no engine store holds. Live-owner contention is neither.
- */
-export function storageFault(error: unknown): "unavailable" | "corrupt" | undefined {
-  const name = text(record(error)?.name);
-  if (
-    error instanceof StorageUnavailableError ||
-    (name !== undefined && UNAVAILABLE_STORAGE_NAMES.has(name))
-  )
-    return "unavailable";
-  if (error instanceof EmbeddedError && error.code === "EMBEDDED_STORE_INCOMPATIBLE")
-    return "corrupt";
-  return undefined;
-}
-
-/** The OPFS check an `unavailable` fault failed: the API absent, refused, or a DOM error's name. */
-export function storageCheck(error: unknown): string {
-  if (error instanceof StorageUnavailableError) return error.check;
-  return text(record(error)?.name) ?? "unknown";
 }

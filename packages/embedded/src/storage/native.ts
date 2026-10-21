@@ -211,7 +211,6 @@ export class NativeStore implements StoreBinding {
       },
       reported: (listener) => this.host.reported(listener),
       turned: (listener) => this.host.turned(listener),
-      ended: (listener) => this.host.ended(listener),
       network: async (online) => remote.network(online),
       token: { read: () => this.host.token },
     };

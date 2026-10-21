@@ -10,12 +10,8 @@ import type { ConnectionFrame } from "../client/connection";
 import type { AdmissionCode, CapabilityCode } from "../lib/refusal";
 import type { Program } from "../browser/program";
 
-/**
- * A connection frame the worker produces; `fence` names the leader term that produced it, and
- * `turned` marks the frame of a remote turn the store consumed.
- */
+/** A connection frame the worker produces; `fence` names the leader term that produced it. */
 export interface WorkerFrame extends ConnectionFrame {
-  readonly turned?: true;
   readonly fence?: { readonly leader: string; readonly incarnation: string };
 }
 import type { RunnerPath } from "../client/runner";

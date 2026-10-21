@@ -96,7 +96,9 @@ ignoring it: the options that configure a socket or a token clock the device doe
 `authRefreshTokenLeewaySeconds`, `expectAuth`, `initialAuthTokenReuse`; the replication socket is
 opened where the store runs, and the core fetches a token when the deployment asks for one),
 `prewarmQuery`'s `extendSubscriptionFor` (a prewarmed query is held until its first answer, not for
-a time), and the paginated watch of `usePaginatedQuery_experimental` ("Pages"). A device-only
+a time), and the paginated watch of `usePaginatedQuery_experimental` ("Pages"). A browsing
+context without OPFS is refused `EMBEDDED_UNSUPPORTED` naming OPFS: the store is durable or it
+does not open ("Settlement and durability"). A device-only
 client's `url` is `EMBEDDED_OFFLINE`: it has no deployment.
 
 A failure crosses the core's wire as a record, never as text a host parses: `Failure` carries the

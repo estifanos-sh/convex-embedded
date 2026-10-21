@@ -230,9 +230,7 @@ enum class CallKind(val text: String) {
 
 data class Replay(val mutationId: String, val owner: String)
 
-data class PushCall(val mutationId: String, val function: String)
-
-data class CallRequest(val kind: dev.convex.embedded.wire.CallKind, val name: String, val args: ByteArray, val stand: dev.convex.embedded.wire.Stand, val internal: Boolean = false, val replay: dev.convex.embedded.wire.Replay? = null, val push: dev.convex.embedded.wire.PushCall? = null, val job: String? = null)
+data class CallRequest(val kind: dev.convex.embedded.wire.CallKind, val name: String, val args: ByteArray, val stand: dev.convex.embedded.wire.Stand, val internal: Boolean = false, val replay: dev.convex.embedded.wire.Replay? = null, val job: String? = null)
 
 data class Header(val name: String, val value: String)
 
@@ -1406,17 +1404,6 @@ internal fun readReplay(input: Reader): Replay {
   return Replay(mutationId = f_mutationId, owner = f_owner)
 }
 
-internal fun writePushCall(out: Writer, value: PushCall) {
-  out.str(value.mutationId)
-  out.str(value.function)
-}
-
-internal fun readPushCall(input: Reader): PushCall {
-  val f_mutationId = input.str()
-  val f_function = input.str()
-  return PushCall(mutationId = f_mutationId, function = f_function)
-}
-
 internal fun writeCallRequest(out: Writer, value: CallRequest) {
   writeCallKind(out, value.kind)
   out.str(value.name)
@@ -1424,7 +1411,6 @@ internal fun writeCallRequest(out: Writer, value: CallRequest) {
   writeStand(out, value.stand)
   out.bool(value.internal)
   out.option(value.replay) { o0 -> writeReplay(out, o0) }
-  out.option(value.push) { o0 -> writePushCall(out, o0) }
   out.option(value.job) { o0 -> out.str(o0) }
 }
 
@@ -1435,9 +1421,8 @@ internal fun readCallRequest(input: Reader): CallRequest {
   val f_stand = readStand(input)
   val f_internal = input.bool()
   val f_replay = input.option { readReplay(input) }
-  val f_push = input.option { readPushCall(input) }
   val f_job = input.option { input.str() }
-  return CallRequest(kind = f_kind, name = f_name, args = f_args, stand = f_stand, internal = f_internal, replay = f_replay, push = f_push, job = f_job)
+  return CallRequest(kind = f_kind, name = f_name, args = f_args, stand = f_stand, internal = f_internal, replay = f_replay, job = f_job)
 }
 
 internal fun writeHeader(out: Writer, value: Header) {

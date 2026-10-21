@@ -67,6 +67,28 @@ pub extern "C" fn contract_id() -> *mut u8 {
     text(storage::CURRENT_WIRE_CONTRACT_ID)
 }
 
+/// The URL the replication client dials for the deployment a request names (its URL), or none
+/// for one the client refuses.
+///
+/// # Safety
+///
+/// `request` and `len` must name a block `binding_alloc` returned, handed over once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sync_url(request: *mut u8, len: usize) -> *mut u8 {
+    // SAFETY: the caller hands over a block `binding_alloc` returned.
+    let request = unsafe { memory::request(request, len) };
+    let url = Reader::new(&request)
+        .str()
+        .ok()
+        .and_then(|deployment| kernel::sync_url(&deployment));
+    let mut out = Reply::ok(11 + url.as_ref().map_or(0, String::len));
+    out.bool(url.is_some());
+    if let Some(url) = &url {
+        out.str(url);
+    }
+    memory::reply(out.message())
+}
+
 /// Opens the core a request names (its store's path, then its selector and default identity
 /// keys), answering its handle.
 ///

@@ -21,7 +21,6 @@ import {
 import type { Worker } from "../../worker/runtime";
 import { Opfs } from "../opfs";
 import { Program } from "../program";
-import { Awaiting } from "../../worker/awaiting";
 import { Leader, type RunnerState } from "../../worker/leader";
 import { Peer } from "./peer";
 import {
@@ -106,7 +105,6 @@ export class Coordinator {
   /** The door a leader listens on for `attach`. */
   private door: Peer | undefined;
   private promotion: Promise<void> | undefined;
-  private reopening: Promise<void> | undefined;
   private erasing: Promise<void> | undefined;
   /** Set by the leader's `resetting` frame: requests wait for the next term's attach. */
   private paused = false;
@@ -173,7 +171,6 @@ export class Coordinator {
     this.compiling = init.compiling === true;
     this.runner = {
       activeMutations: 0,
-      awaiting: new Awaiting(),
       gone: new AbortController(),
       confirm: (mutationIds) => this.confirmed(mutationIds),
       id: this.workerId,
@@ -234,7 +231,7 @@ export class Coordinator {
     // A follower's page asks the leader it follows; the runner this worker leads with must
     // remember the answer, since a promotion attaches it to a leader that never heard it.
     if (request.op === "observe") this.runner.observed = request.spans;
-    // A reopen or failover hands the next leader every watch the page holds.
+    // A reset or failover hands the next leader every watch the page holds.
     if (request.op === "watch.open") this.desired.set(request.watchId, request);
     if (request.op === "watch.close") this.desired.delete(request.watchId);
     if (request.op === "install") {
@@ -287,7 +284,6 @@ export class Coordinator {
   }
 
   private async wipe(): Promise<void> {
-    await this.reopening;
     if (this.state.kind !== "leader") {
       throw new EmbeddedInvariantError("Only the leader of a storage scope resets its store.");
     }
@@ -667,7 +663,6 @@ export class Coordinator {
       }
       const current = leader;
       this.state = { kind: "leader", leader: current };
-      runtime.reopen = () => this.reopen(current);
       this.door = this.listen(channelName(this.scope, "door"));
       this.control?.send({ op: "lead", term });
       leader.attach(this.runner);
@@ -707,31 +702,6 @@ export class Coordinator {
       },
       () => undefined,
     );
-  }
-
-  /**
-   * Replaces a leader whose store could not report a page commit's outcome. Closing it fences its
-   * term; the promotion that follows reopens the same storage path under a higher fence,
-   * resolves the page against its receipt, and replays the requests and watches the page holds.
-   * A reopen that fails ends the runtime the way an abandoned store does; nothing is deleted.
-   */
-  private reopen(leader: Leader): void {
-    if (this.closing.started || this.reopening !== undefined) return;
-    if (this.state.kind !== "leader" || this.state.leader !== leader) return;
-    this.reopening = (async () => {
-      this.unlead();
-      this.state = { kind: "promoting" };
-      this.promotion = undefined;
-      // An ended store answers its own close with its end, which is the reopen this is.
-      await leader.close().catch((error: unknown) => {
-        if (!storeReopen(error)) throw error;
-      });
-      await this.promote();
-    })()
-      .catch((error: unknown) => this.dead(toError(error)))
-      .finally(() => {
-        this.reopening = undefined;
-      });
   }
 
   private dead(error: Error): void {
@@ -839,10 +809,10 @@ async function openBundledRuntime(
       : Program.open();
   program.catch(() => undefined);
   const opfs = new Opfs();
-  const acquired = request.storagePath.startsWith(":memory:")
-    ? undefined
-    : Program.metadata().then(({ files }) => opfs.database(request.storagePath, files));
-  acquired?.catch(() => undefined);
+  const acquired = Program.metadata().then(({ files }) =>
+    opfs.database(request.storagePath, files),
+  );
+  acquired.catch(() => undefined);
   // Convex refuses to run functions on a page unless this flag is set on its window.
   Reflect.set(globalThis, "__convexAllowFunctionsInBrowser", true);
   const embedded = import("virtual:convex-embedded");
@@ -907,10 +877,10 @@ function indeterminate(): Error {
   return error;
 }
 
-// `route` only decides where a call runs; a subscription or hint frame is idempotent, while an
-// auth answer belongs to the leader that asked.
+// A subscription or hint frame is idempotent, while an auth answer belongs to the leader that
+// asked.
 function replaySafe(request: WorkerRequest): boolean {
   if (request.op === "reset") return true;
   if (request.op !== "call") return request.op !== "auth";
-  return request.path === "route" || REPLAY_SAFE.has(request.path);
+  return REPLAY_SAFE.has(request.path);
 }

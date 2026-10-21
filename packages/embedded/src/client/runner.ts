@@ -1,6 +1,6 @@
 import type { UserIdentity } from "convex/server";
 import type { AuthSource, TableDef } from "../storage/types";
-import type { Signal, Source } from "../lib/signal";
+import type { Source } from "../lib/signal";
 import type { Commit } from "./change";
 import type { ConnectionFrame } from "./connection";
 import type { FunctionReference } from "./functions";
@@ -22,6 +22,7 @@ export interface RunOptions {
 }
 
 export interface RunMutationOptions extends RunOptions {
+  /** The id a page's request crosses to its worker under, which a replay of it carries again. */
   mutationId?: string;
   /**
    * The worker that may replay this call under its id. Its answer is kept as that worker's
@@ -30,16 +31,9 @@ export interface RunMutationOptions extends RunOptions {
   receipt?: string;
   /** The client span this mutation runs under, when one is open. */
   parent?: string;
-  pushCall?: { fn: string };
   /** The scheduled job this run is: its commit completes the job, so it runs at most once. */
   job?: string;
 }
-
-export type RunnerRoute =
-  | { execution: "local"; placement: "replicated" | "local" }
-  | { execution: "hosted"; args: Record<string, unknown> }
-  | { execution: "blocked" }
-  | { execution: "unmapped" };
 
 /**
  * How a page's claim on a shared replication session ranks within one leader's term, lowest
@@ -73,13 +67,11 @@ export interface Runner {
     ): Promise<void>;
   };
   readonly local: { readonly configured: boolean; readonly ready?: Promise<void> };
-  /** Routes as `options.provider`: the ids it maps are those of that identity's partition. */
-  route(
-    ref: FunctionReference,
-    args: Record<string, unknown>,
-    kind: "query" | "mutation",
-    options?: RunOptions,
-  ): Promise<RunnerRoute>;
+  /**
+   * Whether the function `name` is the deployment's alone, which the core runs on the replication
+   * session: a mutation of it lays its optimistic update over the queries until it returns.
+   */
+  hosted(name: string): Promise<boolean>;
   query(
     ref: FunctionReference,
     args?: Record<string, unknown>,
@@ -126,11 +118,6 @@ export interface Runner {
   readonly trace: Trace;
   /** Every change that reached the store, with its source; local mechanics, never public. */
   readonly changes: Source<Commit>;
-  /**
-   * How many remote turns this runtime has consumed. A turn that settles a write or finishes an
-   * upload may commit no row, so this, not `changes`, is what moves when one does.
-   */
-  readonly turns: Signal<number>;
   /** Where the runtime's replication stands, as the core reports it, in connection frames. */
   readonly connection?: Source<ConnectionFrame>;
   readonly remote?: {
@@ -181,15 +168,7 @@ export type RunnerPath = Paths<
   Required<
     Omit<
       Runner,
-      | "identity"
-      | "local"
-      | "trace"
-      | "changes"
-      | "turns"
-      | "connection"
-      | "close"
-      | "rescope"
-      | "watch"
+      "identity" | "local" | "trace" | "changes" | "connection" | "close" | "rescope" | "watch"
     > & { identity: Pick<Runner["identity"], "read"> }
   >
 >;
@@ -215,6 +194,7 @@ export type RunnerCall<P extends RunnerPath> = Call<Runner, P>;
 export const REPLAY_SAFE: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
   "identity.read",
   "flush",
+  "hosted",
   "mutation",
   "query",
   "remote.claim",

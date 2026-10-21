@@ -8,16 +8,6 @@ struct Deployment {
   let clientId: String
 }
 
-/// One function of the application's pack, as the core describes it.
-struct Described: Decodable {
-  let name: String
-  let kind: String
-  let `internal`: Bool?
-  let placement: String?
-
-  var local: Bool { placement == "local" }
-}
-
 /// The handler of one watch: the answers the core releases to its subscriber, nil while it loads.
 protocol Watching: AnyObject {
   func publish(_ answer: Wire.CoreAnswer?)
@@ -37,8 +27,6 @@ final class Device: CorePerformer, @unchecked Sendable {
   }
 
   static let log = Logger(subsystem: "dev.convex.embedded", category: "store")
-  /// The terminal failures of a store its owner must reopen.
-  private static let reopen: Set<String> = ["EMBEDDED_COMMIT_INDETERMINATE", "EMBEDDED_STORE_ENDED"]
   private static let ended = Wire.Failure(code: "EMBEDDED_STORE_ENDED", message: "the store was closed")
   private static let unauthenticated = "unauthenticated"
   /// The index of the store's `setup` call, as the generated `requestSetup` writes it.
@@ -53,9 +41,6 @@ final class Device: CorePerformer, @unchecked Sendable {
   private var issued: UInt32 = 0
   private var watches: [UInt32: Watching] = [:]
   private var watched: UInt32 = 0
-  private let ids = UUID().uuidString
-  private var mutations = 0
-  private(set) var functions: [String: Described] = [:]
   private var sources: [UInt32: TokenSource?] = [:]
   private var providers: UInt32 = 0
   /// The provider calls run as, or 0 before the application installed one.
@@ -123,8 +108,6 @@ final class Device: CorePerformer, @unchecked Sendable {
     out.raw(placed.store)
     try Wire.Reply.read(try await core.call(out.finish())) { _ in }
     _ = try await ask { .install(call: $0, root: placed.root, files: []) }
-    let answers = try await Wire.Calls(transport: core).read(reads: [.functions])
-    functions = try Self.describe(answers)
     run { self.give(.jobs(local: self.deployment != nil)) }
     if deployment != nil {
       reachability.pathUpdateHandler = { [weak self] path in
@@ -133,13 +116,6 @@ final class Device: CorePerformer, @unchecked Sendable {
       reachability.start(queue: queue)
     }
     await replicate()
-  }
-
-  private static func describe(_ answers: [Wire.ReadAnswer]) throws -> [String: Described] {
-    guard answers.count == 1, case .value(let value?) = answers[0] else { return [:] }
-    let json = try Core.json(value.encoded)
-    let described = try JSONDecoder().decode([Described].self, from: Data(json.utf8))
-    return Dictionary(described.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
   }
 
   /// Runs `work` on the queue.
@@ -207,23 +183,9 @@ final class Device: CorePerformer, @unchecked Sendable {
     give(.unwatch(watch: watch))
   }
 
-  func mutationId() -> String {
-    defer { mutations += 1 }
-    return "\(ids):\(mutations)"
-  }
-
   /// A call's request: its name, its arguments' encoding and what the store must stand as.
-  func request(
-    _ kind: Wire.CallKind, _ name: String, _ args: [UInt8], mutation: String? = nil
-  ) -> Wire.CallRequest {
-    Wire.CallRequest(
-      kind: kind, name: name, args: args, stand: stand,
-      push: mutation.map { Wire.PushCall(mutationId: $0, function: name) })
-  }
-
-  /// What the core describes of a function: absent for one the pack does not register.
-  func described(_ name: String) -> Described? {
-    functions[name.hasSuffix(":default") ? String(name.dropLast(8)) : name]
+  func request(_ kind: Wire.CallKind, _ name: String, _ args: [UInt8]) -> Wire.CallRequest {
+    Wire.CallRequest(kind: kind, name: name, args: args, stand: stand)
   }
 
   var stand: Wire.Stand { provider == 0 ? .any : .provider(provider: provider) }
@@ -366,9 +328,8 @@ final class Device: CorePerformer, @unchecked Sendable {
     case .publish(let watch, _, let answer): watches[watch]?.publish(answer)
     case .ended(let failure):
       Self.log.error("\(failure.message, privacy: .public)")
-      if let code = failure.code, Self.reopen.contains(code) { fail(Wire.Refused(failure: failure)) }
     case .connect, .send, .taken, .close, .auth, .upload, .download, .cancel, .fetch, .identity,
-      .moved, .trace, .tick:
+      .moved, .trace, .tick, .migrated:
       return
     }
   }

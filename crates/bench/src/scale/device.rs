@@ -37,7 +37,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{
-    CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, PushCall, RemoteOptions, Reply, Stand,
+    CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, RemoteOptions, Reply, Stand,
 };
 use kernel::{Core, Time};
 use value::{Object, Value};
@@ -182,7 +182,7 @@ impl Driven {
         let call = self.next_call();
         self.drive(vec![CoreInput::Call {
             call,
-            request: request(kind, name, args, call),
+            request: request(kind, name, args),
         }])?;
         let Some(answer) = self.settled(call) else {
             return Ok(None);
@@ -220,8 +220,8 @@ fn now(step: u32) -> Time {
     Time::decode(f64::from(step), WALL_MS + f64::from(step)).unwrap_or(Time::ZERO)
 }
 
-/// A call of `name`: a mutation is a replicated one's, which the store queues as a push.
-fn request(kind: CallKind, name: &str, args: &Value, call: u32) -> CallRequest {
+/// A call of `name`: the core pushes a replicated mutation under an id it mints.
+fn request(kind: CallKind, name: &str, args: &Value) -> CallRequest {
     CallRequest {
         kind,
         name: name.to_owned(),
@@ -229,10 +229,6 @@ fn request(kind: CallKind, name: &str, args: &Value, call: u32) -> CallRequest {
         stand: Stand::Any,
         internal: false,
         replay: None,
-        push: (kind == CallKind::Mutation && !name.starts_with("local/")).then(|| PushCall {
-            mutation_id: format!("bench:{call}"),
-            function: name.to_owned(),
-        }),
         job: None,
     }
 }
@@ -406,7 +402,7 @@ fn watches(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
         inputs.push(CoreInput::Watch {
             watch,
             provider: 0,
-            request: request(CallKind::Query, "history:get", &id(note), watch),
+            request: request(CallKind::Query, "history:get", &id(note)),
             hosted: true,
         });
     }
@@ -425,7 +421,7 @@ fn actions(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
         let call = driven.next_call();
         inputs.push(CoreInput::Call {
             call,
-            request: request(CallKind::Action, "hosted:wait", &id(note), call),
+            request: request(CallKind::Action, "hosted:wait", &id(note)),
         });
     }
     driven.drive(inputs)?;
@@ -436,7 +432,6 @@ fn actions(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
             CallKind::Mutation,
             "notes:create",
             &Value::Object(Object::new()),
-            call,
         ),
     }])
 }
@@ -460,7 +455,6 @@ fn queued(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
                 CallKind::Mutation,
                 "notes:create",
                 &Value::Object(Object::new()),
-                call,
             ),
         }])
     };
@@ -474,13 +468,13 @@ fn queued(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
         inputs.push(CoreInput::Watch {
             watch,
             provider: 0,
-            request: request(CallKind::Query, "hosted:query", &id(note.clone()), watch),
+            request: request(CallKind::Query, "hosted:query", &id(note.clone())),
             hosted: true,
         });
         let call = driven.next_call();
         inputs.push(CoreInput::Call {
             call,
-            request: request(CallKind::Mutation, "hosted:mutate", &id(note), call),
+            request: request(CallKind::Mutation, "hosted:mutate", &id(note)),
         });
     }
     driven.drive(inputs)?;
@@ -497,7 +491,7 @@ fn ticked(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
         .collect::<Result<Vec<_>, _>>()?;
     let mut inputs = Vec::new();
     for (watch, note) in (1..=n).zip(notes) {
-        let mut asked = request(CallKind::Query, "hosted:query", &id(note.clone()), watch);
+        let mut asked = request(CallKind::Query, "hosted:query", &id(note.clone()));
         asked.stand = Stand::Partition {
             key: "elsewhere".to_owned(),
         };
@@ -510,7 +504,7 @@ fn ticked(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
         let call = driven.next_call();
         inputs.push(CoreInput::Call {
             call,
-            request: request(CallKind::Mutation, "hosted:mutate", &id(note), call),
+            request: request(CallKind::Mutation, "hosted:mutate", &id(note)),
         });
     }
     driven.drive(inputs)?;
@@ -550,7 +544,7 @@ fn watch_query(driven: &mut Driven, watch: u32, name: &str, args: &Value) -> Res
     driven.drive(vec![CoreInput::Watch {
         watch,
         provider: 0,
-        request: request(CallKind::Query, name, args, watch),
+        request: request(CallKind::Query, name, args),
         hosted: false,
     }])
 }
@@ -930,7 +924,7 @@ fn retained_rerun(pack: &str, dir: &Path, rows: u32, covered: bool) -> Result<Re
     driven.drive(vec![CoreInput::Watch {
         watch: 1,
         provider: 0,
-        request: request(CallKind::Query, "watch:window", &args, 1),
+        request: request(CallKind::Query, "watch:window", &args),
         hosted: true,
     }])?;
     played.answer(&mut driven)?;

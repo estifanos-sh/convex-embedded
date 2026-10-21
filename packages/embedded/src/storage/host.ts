@@ -22,7 +22,6 @@ export class Host {
   private readonly reports = new Set<(status: Status) => void>();
   private readonly turns = new Set<(tick: RemoteTick) => void>();
   private readonly migrations = new Set<(phase: string, records: number) => void>();
-  private readonly ends = new Set<(error: Error) => void>();
   /** The providers not replaced: a cleared one has no source, and its token is none. */
   private readonly sources = new Map<number, AuthSource | undefined>();
   /** The providers just replaced, which the core may still report signed out. */
@@ -84,11 +83,6 @@ export class Host {
     return () => this.migrations.delete(listener);
   }
 
-  ended(listener: (error: Error) => void): () => void {
-    this.ends.add(listener);
-    return () => this.ends.delete(listener);
-  }
-
   /** Where replication stands now. */
   report(status: Status): void {
     for (const listener of this.reports) listener(status);
@@ -102,11 +96,6 @@ export class Host {
   /** A unit of the store's migration to the installed schema ran. */
   migrate(phase: string, records: number): void {
     for (const listener of this.migrations) listener(phase, records);
-  }
-
-  /** Replication ended by `error`, which no restart outlives. */
-  end(error: Error): void {
-    for (const listener of this.ends) listener(error);
   }
 
   /** The store moved to the identity partition `key`. */

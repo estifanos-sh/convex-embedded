@@ -373,11 +373,9 @@ export const BINDING_DECLARATION = {
     CallKind: { values: ["query", "mutation", "action"] },
     // A mutation the application may replay under its id, and the worker whose receipt answers it.
     Replay: { fields: { mutationId: "str", owner: "str" } },
-    // A replicated mutation's push: its id, which is also the seed its runs draw from, and the
-    // function it names.
-    PushCall: { fields: { mutationId: "str", function: "str" } },
     // A call of a function of the application's pack: the arguments' value encoding, what the
-    // store must stand as, and what the call is beside that (a replay, a push, a job).
+    // store must stand as, and what the call is beside that (a replay, a job). The core decides
+    // where it runs and mints a replicated mutation's push id as it takes the call.
     // \`internal\` names the runtime's own calls, which may name an internal function.
     CallRequest: {
       fields: {
@@ -387,7 +385,6 @@ export const BINDING_DECLARATION = {
         stand: "Stand",
         internal: "flag",
         replay: "Replay?",
-        push: "PushCall?",
         job: "str?",
       },
     },
@@ -543,8 +540,8 @@ export const BINDING_DECLARATION = {
         // A bounded unit of the store's migration to the installed pack's schema ran: \`phase\`
         // names it and \`records\` counts what it moved, for the host's trace.
         migrated: { phase: "str", records: "u32" },
-        // Replication ended by a failure no restart outlives: a deployment this build cannot
-        // speak to, or a store its owner must reopen. It stays ended until the next \`start\`.
+        // The core ended by a failure no restart outlives: a deployment this build cannot speak
+        // to, which ends replication until the next \`start\`, or a store it could not reopen.
         ended: { failure: "Failure" },
       },
     },

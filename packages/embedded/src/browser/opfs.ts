@@ -89,8 +89,7 @@ const HELD_ACCESS_HANDLE: ReadonlySet<string | undefined> = new Set([
  * Acquisition retries within one budget per root, because a predecessor worker releases its
  * handles asynchronously. Once the root has answered, a file's failure is contention or a
  * transient fault (WebKit's `UnknownError` names "an unknown transient reason"), never a context
- * without OPFS; escaping as one, it would open an empty temporary store in place of the durable
- * one the root holds.
+ * without OPFS, which only the root's refusal is: a context without OPFS does not open a store.
  */
 export class Opfs {
   private nextHandle = 0;
@@ -386,7 +385,6 @@ async function navigatorRoot(): Promise<DirectoryHandle> {
   try {
     return await navigator.storage.getDirectory();
   } catch (cause) {
-    if (errorName(cause) !== "UnknownError") throw cause;
     throw new StorageUnavailableError(
       "opfs-refused",
       "ConvexEmbeddedClient browser storage is unavailable in this browsing context. Open the site in a context that provides OPFS, then reload and try again.",

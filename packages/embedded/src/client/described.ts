@@ -3,9 +3,6 @@ import type { ValidatorJSON } from "convex/values";
 import { EmbeddedInvalidArgumentError, EmbeddedUnsupportedError } from "../lib/error";
 import { record } from "../lib/record";
 import { Walk } from "../schema/id";
-import type { StoreBinding } from "../storage/binding";
-import type { IdMapping } from "../storage/types";
-import { owner } from "./doc";
 import type { FunctionPlacement, FunctionReference } from "./functions";
 import { functionName } from "./service";
 
@@ -44,52 +41,14 @@ export class Described {
   }
 }
 
-type Blocked = readonly [table: string, id: string];
-
-function hostedId(mapping: IdMapping | undefined): string | undefined {
-  return mapping === undefined || mapping.mapping === "local" ? undefined : mapping.convexId;
-}
-
-// A local-only id blocks the whole value and is named in `blocked`; an absent field is dropped,
-// which is what it means.
-async function hostedValue(
-  store: StoreBinding,
-  value: unknown,
-  blocked: Blocked[],
-): Promise<unknown> {
-  if (typeof value === "string") {
-    const table = owner(value);
-    const mapping = table === undefined ? undefined : await store.id.read(table, value);
-    if (table === undefined || mapping === undefined) return value;
-    const hosted = hostedId(mapping);
-    if (hosted === undefined) blocked.push([table, value]);
-    return hosted;
-  }
-  if (Array.isArray(value)) {
-    const items = await Promise.all(value.map((item) => hostedValue(store, item, blocked)));
-    return items.includes(undefined) ? undefined : items;
-  }
-  if (value === null || typeof value !== "object" || value instanceof ArrayBuffer) return value;
-  const entries = await Promise.all(
-    Object.entries(value)
-      .filter(([, child]) => child !== undefined)
-      .map(async ([key, child]) => [key, await hostedValue(store, child, blocked)] as const),
-  );
-  if (entries.some(([, child]) => child === undefined)) return undefined;
-  return Object.fromEntries(entries);
-}
-
 /**
- * The application's functions as the core's engine holds them (`__script.describe`) and the
- * bundler's manifest declares them: where each runs, and what a call of one is routed to.
+ * The application's functions as the core's engine holds them (`__script.describe`): where each
+ * runs, and what it declares.
  */
 export class Functions {
   private readonly described = new Map<string, Described>();
 
-  constructor(
-    described: readonly unknown[],
-    readonly manifest?: RuntimeFunctionManifest,
-  ) {
+  constructor(described: readonly unknown[]) {
     for (const item of described) {
       const fields = record(item);
       const name = fields?.name;
@@ -125,36 +84,6 @@ export class Functions {
     if (path !== null)
       throw new EmbeddedUnsupportedError(`Unsupported component function reference: ${path}`);
     return functionName(ref);
-  }
-
-  /** What the bundler's manifest declares for a root function, when a manifest was given. */
-  declared(fullName: string): RuntimeFunctionManifest[string][string] | undefined {
-    const [file, name] = Functions.split(fullName);
-    return this.manifest?.[file]?.[name];
-  }
-
-  /**
-   * The arguments as a hosted call carries them: every local id swapped for its hosted id;
-   * `pending` while a local-only id still has a write pending that may map it, and `unmapped`
-   * once one has none, so it never will. Mappings only ever appear, so an id that mapped between
-   * the reads is read again at once.
-   */
-  async hosted(
-    store: StoreBinding,
-    value: Record<string, unknown>,
-  ): Promise<Record<string, unknown> | "pending" | "unmapped"> {
-    while (true) {
-      const blocked: Blocked[] = [];
-      const args = record(await hostedValue(store, value, blocked));
-      if (args !== undefined) return args;
-      let mapped = false;
-      for (const [table, id] of blocked) {
-        if (await store.id.pending(table, id)) continue;
-        if (hostedId(await store.id.read(table, id)) === undefined) return "unmapped";
-        mapped = true;
-      }
-      if (!mapped) return "pending";
-    }
   }
 
   /** The reference's name for a message; a reference that has none is shown whole. */

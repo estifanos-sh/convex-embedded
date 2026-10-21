@@ -3,7 +3,7 @@ import { gather, type Incoming, type Outgoing, type Transfer } from "../storage/
 import type { Dialer, Line } from "../storage/socket";
 import type { ConnectionFrame } from "../client/connection";
 import type { Standing } from "../client/runner";
-import { EmbeddedError, storeReopen } from "../lib/error";
+import { EmbeddedError } from "../lib/error";
 import type { RemoteTransportHost, RemoteTransportIngress } from "../storage/types";
 import { type RemoteInit, type WorkerFrame, type WorkerResponse } from "./protocol";
 import type { Performers, Worker } from "./runtime";
@@ -67,10 +67,6 @@ export class WorkerRemote {
     this.transfer = transfer;
     this.ingress = host.store.remoteIngress;
     host.runner.connection?.subscribe((frame) => this.relay(frame));
-    host.runner.turns.subscribe(() => this.relay({ turned: true }));
-    host.store.remote.ended((error) => {
-      if (storeReopen(error)) host.reopen?.(error);
-    });
   }
 
   /** Whether replication runs. */
@@ -148,20 +144,15 @@ export class WorkerRemote {
     const attached = this.attached;
     if (attached === undefined || this.host.closed) return;
     const { init } = attached;
-    try {
-      await this.host.store.remote.start({
-        ...(this.provider === 0 ? {} : { provider: this.provider }),
-        convexClientHeader: init.convexClientHeader,
-        moduleGraphHash: init.moduleGraphHash,
-        contractId: init.contractId,
-        schemaHash: init.schemaHash,
-        transport: this.transport,
-        url: init.url,
-      });
-    } catch (error) {
-      if (storeReopen(error)) this.host.reopen?.(error);
-      throw error;
-    }
+    await this.host.store.remote.start({
+      ...(this.provider === 0 ? {} : { provider: this.provider }),
+      convexClientHeader: init.convexClientHeader,
+      moduleGraphHash: init.moduleGraphHash,
+      contractId: init.contractId,
+      schemaHash: init.schemaHash,
+      transport: this.transport,
+      url: init.url,
+    });
   }
 
   /** Ends replication; `closeRemote: false` leaves the store's remote, which is gone, alone. */
@@ -183,7 +174,7 @@ export class WorkerRemote {
   };
 
   /** Hands every page what the core reported, fenced by this leader's term. */
-  private relay(frame: ConnectionFrame & { turned?: true }): void {
+  private relay(frame: ConnectionFrame): void {
     const { host } = this;
     const fenced: WorkerFrame = {
       ...frame,

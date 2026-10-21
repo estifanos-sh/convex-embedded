@@ -9,7 +9,7 @@ import type {
 } from "../client/runner";
 import type { Committed, StopOnUpdate } from "../client/watch";
 import { functionName } from "../client/service";
-import { failed, type ConnectionFrame } from "../client/connection";
+import type { ConnectionFrame } from "../client/connection";
 import type { EmbeddedRunner } from "../client/client";
 import type { AuthSource } from "../storage/types";
 import type { FunctionReference } from "../client/functions";
@@ -98,12 +98,9 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   protected link: L | undefined;
   /** What ended the current generation, when it was not a suspension. */
   protected error: Error | undefined;
-  protected uncertain: IndeterminateMutationError | undefined;
   protected nextId = 1;
   private nextWatchId = 1;
   protected observed = false;
-  /** Whether the worker opened its store in memory, which dies with it. */
-  protected memory = false;
   private readonly pending = new Map<number, PendingRequest>();
   protected readonly watches = new Map<number, Watch>();
   /** The id of the watch each query is shared under, by name, arguments and provider. */
@@ -167,13 +164,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     return this.invoke("flush", []);
   }
 
-  route(
-    ref: FunctionReference,
-    args: Record<string, unknown>,
-    kind: "query" | "mutation",
-    options: RunOptions = {},
-  ) {
-    return this.invoke("route", [functionName(ref), args, kind, provided(options)]);
+  hosted(name: string) {
+    return this.invoke("hosted", [name]);
   }
 
   query(ref: FunctionReference, args: Record<string, unknown> = {}, options: RunOptions = {}) {
@@ -192,7 +184,6 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       {
         ...provided(options),
         mutationId: options.mutationId ?? `${this.current().runnerId}:${this.nextId++}`,
-        ...(options.pushCall === undefined ? {} : { pushCall: options.pushCall }),
       },
     ]);
   }
@@ -226,13 +217,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
 
   readonly changes = this.trace.commits;
 
-  readonly turns = new Signal<number>(0);
-
   readonly connection = new Signal<ConnectionFrame>({});
-
-  get durable(): boolean {
-    return !this.memory;
-  }
 
   invalidate(): void {}
 
@@ -439,20 +424,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
         return this.trace.publish(message.span);
       case "connection": {
         this.lead(message.frame.fence?.incarnation);
-        const local = message.frame.local;
-        if (local?.status === "ready" && !local.durable) this.memory = true;
         this.connection.write(message.frame);
-        if (message.frame.turned === true) this.turns.write(this.turns.get() + 1);
-        const replication = message.frame.replication;
-        if (
-          replication?.status === "error" &&
-          replication.error.code === "EMBEDDED_COMMIT_INDETERMINATE"
-        ) {
-          const error = new IndeterminateMutationError(replication.error.message);
-          this.uncertain = error;
-          this.connection.write(failed(error));
-          this.fail(link, error);
-        }
         return;
       }
       case "auth":

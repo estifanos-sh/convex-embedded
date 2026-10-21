@@ -12,6 +12,7 @@ interface Exports {
   core_call: Export;
   core_exchange: Export;
   core_close: Export;
+  sync_url: Export;
   pack_verifier_open: Export;
   pack_verifier_update: Export;
   pack_verifier_finish: Export;
@@ -71,6 +72,7 @@ export class WasmInstance {
         core_call: bind("core_call"),
         core_exchange: bind("core_exchange"),
         core_close: bind("core_close"),
+        sync_url: bind("sync_url"),
         pack_verifier_open: bind("pack_verifier_open"),
         pack_verifier_update: bind("pack_verifier_update"),
         pack_verifier_finish: bind("pack_verifier_finish"),

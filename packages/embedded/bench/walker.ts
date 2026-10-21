@@ -59,8 +59,7 @@
  * - `publish` counts what republishing a watched answer of `n` and `10n` rows spends, as
  *   `walker/publish.ts` does (H1, H7, H8);
  * - `shells` counts the results an answer reads under one optimistic update over `n` and `10n`
- *   watched queries, and the frames a turn posts over `n` and `10n` tabs of which one waits, as
- *   `walker/shells.ts` does;
+ *   watched queries, as `walker/shells.ts` does;
  * - `ingress` counts the input buffers and text moves `n` and `10n` turns of one frame each
  *   spend, as `walker/ingress.ts` does (H3, H10);
  * - `frames` prints the wire fixtures, as `crates/bench/src/derive/frames.rs` does;

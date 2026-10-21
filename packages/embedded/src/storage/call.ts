@@ -309,10 +309,6 @@ export interface Replay {
   mutationId: string;
   owner: string;
 }
-export interface PushCall {
-  mutationId: string;
-  function: string;
-}
 export interface CallRequest {
   kind: CallKind;
   name: string;
@@ -320,7 +316,6 @@ export interface CallRequest {
   stand: Stand;
   internal?: boolean;
   replay?: Replay;
-  push?: PushCall;
   job?: string;
 }
 export interface Header {
@@ -1321,10 +1316,6 @@ function writeReplay(out: Writer, value: Replay): void {
   out.str(value.mutationId);
   out.str(value.owner);
 }
-function writePushCall(out: Writer, value: PushCall): void {
-  out.str(value.mutationId);
-  out.str(value.function);
-}
 function writeCallRequest(out: Writer, value: CallRequest): void {
   writeCallKind(out, value.kind);
   out.str(value.name);
@@ -1335,11 +1326,6 @@ function writeCallRequest(out: Writer, value: CallRequest): void {
   else {
     out.byte(1);
     writeReplay(out, value.replay);
-  }
-  if (value.push === undefined || value.push === null) out.byte(0);
-  else {
-    out.byte(1);
-    writePushCall(out, value.push);
   }
   if (value.job === undefined || value.job === null) out.byte(0);
   else {

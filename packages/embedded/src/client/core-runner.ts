@@ -3,7 +3,6 @@ import type { CallRequest } from "../storage/call";
 import type { Placed, RemoteTick, StoreSchema } from "../storage/types";
 import { Writer } from "../lib/writer";
 import { Signal, type Source } from "../lib/signal";
-import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { LOCAL_FUNCTION_PREFIX } from "../local/registration";
 import { Answers } from "./answers";
 import { Change, type Commit } from "./change";
@@ -12,7 +11,7 @@ import { Core, type CoreOptions } from "./core";
 import { Functions } from "./described";
 import { STORAGE_TABLES, Uploads } from "./file";
 import type { FunctionReference } from "./functions";
-import type { Runner, RunnerRoute, RunMutationOptions, RunOptions } from "./runner";
+import type { Runner, RunMutationOptions, RunOptions } from "./runner";
 import { Rows } from "./rows";
 import { describe } from "./tick";
 import type { Trace } from "./trace";
@@ -22,20 +21,18 @@ import type { OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./wa
 interface RunnerOptions extends Omit<CoreOptions, "functions"> {
   /** Where the host placed the application's installed pack (`docs/laws/engine.md`). */
   pack: Placed;
-  manifest?: ConstructorParameters<typeof Functions>[1];
 }
 
 /**
  * The runner over a store whose core runs the application's functions (`crates/kernel`): each
- * call is one input the core answers once its handler ended, and each watch is a query the core
- * runs and answers, online from the deployment's copy of what it reads; what stays here is routing
- * a call to the device or the deployment, and the devtools' window into the store.
+ * call is one input the core answers once its handler ended, wherever the core runs it, and each
+ * watch is a query the core runs and answers, online from the deployment's copy of what it reads;
+ * what stays here is the devtools' window into the store.
  */
 export class CoreRunner implements Runner {
   readonly local: Runner["local"];
   readonly trace: Trace;
   readonly changes: Source<Commit>;
-  readonly turns = new Signal<number>(0);
   readonly connection = new Signal<ConnectionFrame>({});
   readonly rows: Runner["rows"];
   readonly schema: Runner["schema"];
@@ -91,14 +88,9 @@ export class CoreRunner implements Runner {
     schema: StoreSchema,
     options: RunnerOptions,
   ): Promise<CoreRunner> {
-    const { pack, manifest, ...rest } = options;
+    const { pack, ...rest } = options;
     await store.functions.install(pack);
-    const runner = new CoreRunner(
-      store,
-      new Functions(await store.functions.read(), manifest),
-      schema,
-      rest,
-    );
+    const runner = new CoreRunner(store, new Functions(await store.functions.read()), schema, rest);
     store.schedule.run(runner.core.remoteEnabled);
     runner.enter();
     return runner;
@@ -115,11 +107,10 @@ export class CoreRunner implements Runner {
   }
 
   /**
-   * A replication turn: its count moves, the tables it changed reach the trace, and the writes it
-   * settled refused reach every client.
+   * A replication turn: the tables it changed reach the trace, and the writes it settled refused
+   * reach every client.
    */
   private turn(tick: RemoteTick): void {
-    this.turns.write(this.turns.get() + 1);
     if (tick.tables.length > 0) this.trace.change("remote", tick.tables);
     describe(this.trace, tick);
     const refused = tick.events.flatMap((event) =>
@@ -155,49 +146,9 @@ export class CoreRunner implements Runner {
     return this.store.identity;
   }
 
-  /** A route maps ids beside every other call; a call the application made as a provider waits for it. */
-  async route(
-    ref: FunctionReference,
-    args: Record<string, unknown>,
-    kind: "query" | "mutation",
-    _options: RunOptions = {},
-  ): Promise<RunnerRoute> {
-    const { functions } = this.core;
-    const name = Functions.address(ref);
-    const local = name.startsWith(LOCAL_FUNCTION_PREFIX);
-    const declared = local ? undefined : functions.declared(name);
-    if (!local && functions.manifest && !declared) {
-      throw new EmbeddedInvalidArgumentError(`unknown embedded function: ${name}`);
-    }
-    if (declared) {
-      if (declared.kind !== kind)
-        throw new EmbeddedInvalidArgumentError(`${Functions.describe(ref)} is not a ${kind}`);
-      if (declared.visibility !== "public") {
-        throw new EmbeddedInvalidArgumentError(
-          `${Functions.describe(ref)} is internal and cannot be called from the public client.`,
-        );
-      }
-      if (declared.placement === "remote") {
-        return CoreRunner.hosted(await functions.hosted(this.store, args));
-      }
-    }
-    const fn = functions.require(name);
-    if (fn.kind !== kind) {
-      throw new EmbeddedInvalidArgumentError(
-        fn.placement === "local"
-          ? `${name} is a local ${fn.kind} and cannot be called as a ${kind}.`
-          : `${Functions.describe(ref)} is not a ${kind}`,
-      );
-    }
-    return { execution: "local", placement: fn.placement === "local" ? "local" : "replicated" };
-  }
-
-  private static hosted(
-    hosted: Record<string, unknown> | "pending" | "unmapped",
-  ): Exclude<RunnerRoute, { execution: "local" }> {
-    if (hosted === "pending") return { execution: "blocked" };
-    if (hosted === "unmapped") return { execution: "unmapped" };
-    return { execution: "hosted", args: hosted };
+  /** Whether `name` is the deployment's alone: the pack holds no function of it (`Handlers::hosted`). */
+  async hosted(name: string): Promise<boolean> {
+    return !name.startsWith(LOCAL_FUNCTION_PREFIX) && this.core.functions.get(name) === undefined;
   }
 
   /** The request a call of `ref` is: its arguments' encoding, and what the store must stand as. */
@@ -215,15 +166,8 @@ export class CoreRunner implements Runner {
       stand: this.core.stand(options.provider),
       ...(options.allowInternal === true ? { internal: true } : {}),
     };
-    if (kind === "mutation" && options.mutationId !== undefined) {
-      if (options.receipt !== undefined)
-        request.replay = { mutationId: options.mutationId, owner: options.receipt };
-      if (options.pushCall !== undefined)
-        request.push = {
-          mutationId: options.mutationId,
-          function: options.pushCall.fn,
-        };
-    }
+    if (kind === "mutation" && options.mutationId !== undefined && options.receipt !== undefined)
+      request.replay = { mutationId: options.mutationId, owner: options.receipt };
     if (options.job !== undefined) request.job = options.job;
     return request;
   }

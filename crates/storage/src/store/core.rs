@@ -213,6 +213,13 @@ impl EmbeddedStore {
     ///
     /// Only an unwinding artifact catches here: where a panic aborts (the browser module), it
     /// traps, and the host that owns the instance answers in its place.
+    /// Whether the instance ended: a durable sync failed or a job panicked, and every later job
+    /// answers `EMBEDDED_STORE_ENDED` until its owner reopens the path.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        self.driver.ended()
+    }
+
     pub fn job(&self, work: &mut dyn FnMut(&Self)) -> Result<(), StorageError> {
         if self.driver.ended() {
             return Err(StorageError::Ended);

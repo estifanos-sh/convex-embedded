@@ -108,7 +108,6 @@ export class WorkerRunner extends PortRunner<Link> {
    */
   async open(): Promise<void> {
     this.ensureOpen();
-    if (this.uncertain) throw this.uncertain;
     if (this.runtime === undefined) {
       for (const [type, listener] of this.listeners) this.global.addEventListener?.(type, listener);
       if (this.init.remote !== undefined && this.global.navigator?.onLine === false) {
@@ -163,8 +162,7 @@ export class WorkerRunner extends PortRunner<Link> {
     }
     // A frozen page's tasks may never run again, so no flush or close could be awaited here, and
     // none is needed: every acknowledged commit's frame is already written to its OPFS file, which
-    // outlives the worker (docs/laws/settlement.md). Only an in-memory store's bytes die with it.
-    if (this.memory) return;
+    // outlives the worker (docs/laws/settlement.md).
     this.terminate(
       new EmbeddedError("EMBEDDED_RUNTIME", "ConvexEmbeddedClient worker was suspended."),
     );
@@ -172,10 +170,9 @@ export class WorkerRunner extends PortRunner<Link> {
 
   async resume(): Promise<void> {
     if (this.state !== "suspended") return;
-    if (this.uncertain) return;
     this.state = "active";
     this.error = undefined;
-    const link = this.memory && this.link ? this.link : this.spawn();
+    const link = this.spawn();
     this.link = link;
     for (const [watchId, watch] of this.watches) this.startWatch(link, watchId, watch);
     if (this.networkOnline !== undefined) {

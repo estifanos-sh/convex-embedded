@@ -9,7 +9,6 @@ import {
 import { Once } from "../lib/once";
 import type { NativeStore } from "../storage/native";
 import { fence as canonicalFence } from "../browser/coordinator/protocol";
-import { Awaiting } from "../worker/awaiting";
 import { Leader, type RunnerState } from "../worker/leader";
 import { asError } from "../worker/port";
 import {
@@ -44,8 +43,8 @@ export interface ThreadPort {
 type WatchOpen = Extract<WorkerRequest, { op: "watch.open" }>;
 
 /**
- * Where the thread is: waiting for the main thread's `init`; opening its store (the first open, a
- * reopen after an indeterminate commit, or a reset), with requests held until it serves; serving
+ * Where the thread is: waiting for the main thread's `init`; opening its store (the first open, or a
+ * reset), with requests held until it serves; serving
  * them through its leader; failed to open, refusing them with that failure; or closed.
  */
 type ThreadState =
@@ -60,8 +59,7 @@ type ThreadState =
  * handlers, its store reads and writes and its replication, off the application's main thread,
  * which reaches it only through its port (docs/laws/settlement.md). It serves one runner, the
  * main thread's, through one leader of the store's term, the browser worker's serving layer, and
- * holds every watch the main thread asked for, so a reopen or reset hands the next leader each
- * one. It ends only on the main thread's `close`, answered once the store closed; its loop then
+ * holds every watch the main thread asked for, so a reset hands the next leader each one. It ends only on the main thread's `close`, answered once the store closed; its loop then
  * empties and the thread exits.
  */
 export class Thread {
@@ -71,7 +69,7 @@ export class Thread {
   /** Requests that arrived while the store was opening, answered once it serves. */
   private readonly held: WorkerRequest[] = [];
   private readonly desired = new Map<number, WatchOpen>();
-  /** The highest fence this thread's store wrote: a reopen's term rises above it. */
+  /** The highest fence this thread's store wrote: a reset's term rises above it. */
   private fence: string | undefined;
   private readonly closing = new Once();
   private closeRequestId: number | undefined;
@@ -149,7 +147,6 @@ export class Thread {
     const post = (response: WorkerResponse) => this.post(response);
     this.runner = {
       activeMutations: 0,
-      awaiting: new Awaiting(),
       gone: new AbortController(),
       confirm: () => undefined,
       id: init.runnerId,
@@ -195,7 +192,7 @@ export class Thread {
       upstream: (span) => pageOf().span(span),
       observed: () => pageOf().observed(),
     });
-    const opening = trace.open("runtime.open", { runner: "thread", durable: true });
+    const opening = trace.open("runtime.open", { runner: "thread" });
     let store: NativeStore | undefined;
     let leader: Leader | undefined;
     try {
@@ -219,7 +216,7 @@ export class Thread {
       worker = new Worker(trace, page, local, opened, host.performers, () => undefined);
       opening.event("ready");
       trace.close(opening);
-      page.frame({ local: { durable: true, status: "ready" } });
+      page.frame({ local: { status: "ready" } });
       const current = new Leader(
         worker,
         { fence, leaderId: init.runnerId },
@@ -231,7 +228,6 @@ export class Thread {
         await current.close();
         throw new EmbeddedClosedError();
       }
-      worker.reopen = () => void this.reopen(current);
       this.state = { kind: "serving", init, leader: current };
       current.attach(runner);
       if (init.remote !== undefined) current.ensureRemote(init.remote, runner.post);
@@ -256,26 +252,6 @@ export class Thread {
       if (request.op === "watch.open" && this.desired.get(request.watchId) === request) continue;
       this.route(request);
     }
-  }
-
-  /**
-   * Replaces a leader whose store could not report a commit's outcome: closing it fences its term,
-   * and the reopen under a higher fence resolves the commit against its receipt and serves every
-   * watch the main thread holds. A reopen that fails ends the thread; nothing is deleted.
-   */
-  private async reopen(leader: Leader): Promise<void> {
-    const { state } = this;
-    if (state.kind !== "serving" || state.leader !== leader) return;
-    this.state = { kind: "opening", init: state.init };
-    try {
-      await leader.close().catch((error: unknown) => {
-        if (!storeReopen(error)) throw error;
-      });
-      await this.promote(state.init);
-    } catch (error) {
-      return this.dead(asError(error));
-    }
-    this.replay();
   }
 
   /**

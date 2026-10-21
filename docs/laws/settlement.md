@@ -205,8 +205,7 @@ A refused write is never lost, and it is recovered through revisions alone:
 | Retention | A revision is kept until the application `remove`s it; nothing collects one, and the active one is never removed. A deleted row's revisions are kept too: collecting its fields ("Retention and recovery") never touches one.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 `flush` fences local durability only: `client.flush()` resolves once every write the client
-committed before it is synced, in the browser by the store's leader for every tab, and at once on a
-store in memory (`durable: false`), with nothing to sync. The store's own calls (`flush`, the
+committed before it is synced, in the browser by the store's leader for every tab. The store's own calls (`flush`, the
 leader's fence, `reset` and `close`) are inputs to the core, each answered by a `Settle` under its
 call; a fence's sync runs in a unit of `Core::exchange` on the core's thread, and the `Settle` of
 the `flush` or `close` it serves is released only after the sync returns. One sync answers every
@@ -223,7 +222,13 @@ finishes the merges under way, one bounded step (`lsm::STEP`) per unit of `Core:
 close holds the core no longer than a maintenance step; its `Settle` answers once the store has
 closed, and rejects rather than drops a failure. A `flush`, fence or `reset` given after the close answers `EMBEDDED_STORE_ENDED`, and a second `close` answers as the first did. The host frees the core only after that `Settle`. A failed
 durable sync ends the store instance: that call answers `EMBEDDED_COMMIT_INDETERMINATE`, every
-later call answers `EMBEDDED_STORE_ENDED`, and the owner reopens the same path. A panic inside a
+later call answers `EMBEDDED_STORE_ENDED`, and the core reopens the same path, on every host: it
+stops the instance's replication client, opens a new instance at the path and keys it opened, and
+gives it again what the host asked of the old one and has not withdrawn (the installed pack, its
+jobs, its token providers, its replication options and its watches), so the host serves on with
+no step of its own and the reopened store decides whether the commit landed. A call that arrives
+while the instance stops answers `EMBEDDED_STORE_ENDED`; a reopen that fails ends the core with
+the `ended` effect. A panic inside a
 store job ends it the same way, on every host: that call answers `EMBEDDED_INVARIANT` naming the
 panic, and nothing waits on the dead job. The native artifacts unwind, so the Node addon's core
 and the mobile library's core catch it at the job boundary (`EmbeddedStore::job`) and
@@ -274,9 +279,9 @@ again after a failure once the reconnect clock lets it, after the store moved to
 partition, and under a `start` whose options differ (another provider), and holds every start
 while the store holds an identity and the options name no provider, so a session never signs a
 held identity out before a provider is installed or cleared. Two failures end replication until
-the next `start`, each reported once by the `ended` effect: a deployment this build cannot speak
-to (`EMBEDDED_PROTOCOL_MISMATCH`), and a store its owner must reopen
-(`EMBEDDED_COMMIT_INDETERMINATE`, `EMBEDDED_STORE_ENDED`).
+the next `start`, reported once by the `ended` effect: a deployment this build cannot speak to
+(`EMBEDDED_PROTOCOL_MISMATCH`). A store that ended is not one: the core reopens it and starts
+replication again on the new instance.
 
 Inbound frames are bounded by the driver taking them. A host queues each frame its socket
 received under the driver's number for the socket, and the driver takes the next only on the
@@ -415,8 +420,8 @@ access handle, which sets the file's bytes (File System Standard, `write()`; Chr
 `base::File::Write`, WebKit's `FileHandle::write` and Firefox's file stream write them to the
 file, outside the worker), and `flush()` only makes written bytes survive a power cut. So a
 terminated worker's acknowledged commits are in the file, as a crashed tab's are, and a mutation
-posted to it and not answered settles indeterminate. A store running in memory (`durable: false`) holds
-its bytes in the worker, so its worker is kept through a suspension.
+posted to it and not answered settles indeterminate. A browsing context without OPFS opens no
+store: the client is refused `EMBEDDED_UNSUPPORTED` naming OPFS and the check that failed.
 
 A Node or Bun client runs its store, the application's handlers and replication on a
 `worker_threads` Worker it owns, and its main thread holds none of them: it posts each call and
@@ -459,8 +464,7 @@ write the device holds unsettled included.
 A device-only client (no `url`) reports nothing in flight: its writes never leave it. Replication `online` is `idle` only while nothing is
 queued, in flight or owed: a merged record whose entries the feed has not brought back holds the
 replica's next batch, so replication reads `queued` until they land
-(`RemotePending.settlements`), and a local commit reads `queued` until a turn reports. A `ready` local state carries `durable`: `false` only where the
-browser gives no durable storage and the store runs in memory, which opens anyway, with no error; the `runtime.open` span names the check that failed and its
-error. Node, mobile and an OPFS store report `true`. Diagnostics are spans published to
+(`RemotePending.settlements`), and a local commit reads `queued` until a turn reports. A `ready`
+local state is a durable store on every host. Diagnostics are spans published to
 `trace.subscribe` when they open and close; connection state is never derived from one. A listener
 observes a committed transition and cannot change it by throwing.

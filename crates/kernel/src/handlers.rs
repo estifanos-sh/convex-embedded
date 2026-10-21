@@ -47,6 +47,9 @@ pub(crate) use self::tracker::{Paged, ReadSet};
 
 pub(crate) use self::state::Pins;
 
+/// What every device-only function's path begins with (`local/registration.ts`).
+const LOCAL_PREFIX: &str = "local/";
+
 /// A replicated mutation's push: the function it names and the runtime it runs under. Its
 /// mutation id is the seed its runs draw from.
 pub(crate) struct Push {
@@ -416,6 +419,23 @@ impl Handlers {
         (&self.schema_hash, &self.module_graph_hash)
     }
 
+    /// The push a call of `name` carries when it names a replicated mutation: the core mints its
+    /// id, which is also the seed its runs draw from, as it takes the call.
+    pub(crate) fn push(&mut self, name: &str) -> Option<(String, Push)> {
+        let function = self.registry.get(canonical(name))?;
+        if function.kind != Kind::Mutation || function.placement != Placement::Replicated {
+            return None;
+        }
+        Some((
+            Hex::encode(&self.entropy.read()[..16]),
+            Push {
+                function: name.to_owned(),
+                schema_hash: self.schema_hash.clone(),
+                module_graph_hash: self.module_graph_hash.clone(),
+            },
+        ))
+    }
+
     pub(crate) const fn registry(&self) -> &Registry {
         &self.registry
     }
@@ -428,9 +448,10 @@ impl Handlers {
 
     /// Whether the pack registers `name` as a local function, which the device runs; any other
     /// action is the deployment's.
-    /// Whether `name` is the deployment's alone: the pack holds no function of that name.
+    /// Whether `name` is the deployment's alone: the pack holds no function of that name, and it
+    /// does not name a device-only one, which the device runs or refuses.
     pub(crate) fn hosted(&self, name: &str) -> bool {
-        self.registry.get(canonical(name)).is_none()
+        !name.starts_with(LOCAL_PREFIX) && self.registry.get(canonical(name)).is_none()
     }
 
     pub(crate) fn local(&self, name: &str) -> bool {

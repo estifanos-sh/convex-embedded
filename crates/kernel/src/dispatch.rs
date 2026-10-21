@@ -3,8 +3,8 @@
 //! runs here and its answer goes to the host for its subscribers; a scheduled job runs here too.
 
 use binding::{
-    CallKind, CallRequest, CoreAnswer, CoreEffect, FetchReply, FetchRequest, Header, HostFailure,
-    Stand,
+    CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, FetchReply, FetchRequest, Header,
+    HostFailure, Stand,
 };
 use runtime::Kind;
 use value::{Time, Value};
@@ -21,6 +21,9 @@ use crate::Core;
 const JOB: u32 = u32::MAX;
 /// The id a watch's run answers under.
 const WATCH: u32 = u32::MAX - 1;
+/// The watches the core opens for itself to answer a query call carry this bit, which no host's
+/// watch numbering reaches.
+const FIRST: u32 = 1 << 31;
 
 fn kind_of(kind: CallKind) -> Kind {
     match kind {
@@ -35,7 +38,7 @@ fn options_of(
     identity: Option<Value>,
     partition: String,
     token: Option<String>,
-    hashes: (&str, &str),
+    push: Option<(String, Push)>,
     pins: Pins,
 ) -> Options {
     Options {
@@ -44,16 +47,7 @@ fn options_of(
             .replay
             .as_ref()
             .map(|replay| (replay.mutation_id.clone(), replay.owner.clone())),
-        push: request.push.as_ref().map(|push| {
-            (
-                push.mutation_id.clone(),
-                Push {
-                    function: push.function.clone(),
-                    schema_hash: hashes.0.to_owned(),
-                    module_graph_hash: hashes.1.to_owned(),
-                },
-            )
-        }),
+        push,
         job: request.job.clone(),
         pins,
         token,
@@ -97,6 +91,9 @@ fn uncaught(done: &Done) -> String {
 impl Core {
     /// Runs every call the store stands where it needs.
     pub(crate) fn serve_calls(&mut self, now: Time) {
+        if self.installing() {
+            return;
+        }
         let open = self.is_open();
         for ready in self.calls.serve(open, &mut self.outbox) {
             self.run_call(now, ready);
@@ -118,16 +115,66 @@ impl Core {
         {
             return self.hosted_action(call, request);
         }
-        if request.kind == CallKind::Mutation
-            && self
-                .handlers
-                .as_ref()
-                .is_some_and(|handlers| handlers.hosted(&request.name))
-        {
-            return self.hosted_mutation(call, request);
+        let hosted = self
+            .handlers
+            .as_ref()
+            .is_some_and(|handlers| handlers.hosted(&request.name));
+        match request.kind {
+            CallKind::Mutation if hosted => return self.hosted_mutation(call, request),
+            CallKind::Query if hosted => return self.first_answer(call, request),
+            _ => {}
         }
-        let advanced = self.start_call(now, call, &request, identity, partition, Pins::default());
+        let mut advanced =
+            self.start_call(now, call, &request, identity, partition, Pins::default());
+        // A field the device holds only as a manifest loads while the deployment is reachable:
+        // the query answers once it lands, as a watch of it does; offline it is refused
+        // (docs/laws/disclosure.md).
+        if request.kind == CallKind::Query && self.watches.online() {
+            if let Some(at) = advanced
+                .settled
+                .iter()
+                .position(|settled| settled.call == call && pending(&settled.ran.done))
+            {
+                advanced.settled.remove(at);
+                self.absorb(now, advanced);
+                return self.first_answer(call, request);
+            }
+        }
         self.absorb(now, advanced);
+    }
+
+    /// Whether the store is being set up for the pack an install named: the calls and watches
+    /// that came wait for the functions it installs, as a reopened store's do.
+    fn installing(&self) -> bool {
+        self.setup.as_ref().is_some_and(|setup| !setup.answered())
+    }
+
+    /// Answers the query call `call` with the first answer of a watch of it the core opens for
+    /// itself, as Convex's client answers a query with its subscription's first result: the
+    /// deployment's for one of its own queries, and, for the device's, once every field it reads
+    /// has landed.
+    fn first_answer(&mut self, call: u32, request: CallRequest) {
+        self.next_first = self.next_first.wrapping_add(1) & !FIRST;
+        let watch = FIRST | self.next_first;
+        self.outbox.first(watch, call);
+        let provider = match request.stand {
+            Stand::Provider { provider } => provider,
+            Stand::Any | Stand::Partition { .. } => 0,
+        };
+        let hosted = self.configured();
+        self.watch(CoreInput::Watch {
+            watch,
+            provider,
+            request,
+            hosted,
+        });
+    }
+
+    /// Lets go of the core's own watches that answered their calls.
+    pub(crate) fn release_firsts(&mut self) {
+        for watch in self.outbox.answered() {
+            self.watch(CoreInput::Unwatch { watch });
+        }
     }
 
     /// An action of the deployment's: its arguments, a Convex object, wait to be sent on the
@@ -193,7 +240,12 @@ impl Core {
             return unready(call);
         };
         let token = self.session_token.clone().filter(|_| identity.is_some());
-        let options = options_of(request, identity, partition, token, handlers.hashes(), pins);
+        let push = if request.kind == CallKind::Mutation && request.job.is_none() {
+            handlers.push(&request.name)
+        } else {
+            None
+        };
+        let options = options_of(request, identity, partition, token, push, pins);
         let mut cx = Context {
             store: &self.store,
             urls: &mut self.urls,
@@ -313,6 +365,11 @@ impl Core {
 
     /// Runs the watches' queries that owe a run, and publishes what each answers.
     pub(crate) fn run_watches(&mut self, now: Time) {
+        // An ended instance answers no watch: the reopened one runs them all.
+        self.notice();
+        if self.installing() || self.reopening {
+            return;
+        }
         while let Some(due) = self.watches.next() {
             let outcome = if self.calls.serves(&due.request.stand) {
                 let identity = self.calls.identity();
@@ -384,7 +441,6 @@ impl Core {
             stand: Stand::Any,
             internal: true,
             replay: None,
-            push: None,
             job: Some(job_id.clone()),
         };
         let identity = self.calls.identity();
@@ -429,6 +485,16 @@ fn not_object() -> CoreAnswer {
             "EMBEDDED_INVALID_ARGUMENT",
             "The arguments to a Convex function must be an object.",
         ),
+    }
+}
+
+/// Whether a run was refused for a field the device holds only as a manifest.
+fn pending(done: &Done) -> bool {
+    match done {
+        Done::Threw(failure) | Done::Failed(failure) => {
+            failure.code.as_deref() == Some("EMBEDDED_FIELD_PENDING")
+        }
+        Done::Returned(_) | Done::Rejected { .. } => false,
     }
 }
 

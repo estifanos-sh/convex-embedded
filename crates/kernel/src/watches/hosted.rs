@@ -219,7 +219,8 @@ pub(super) enum Shown {
 
 impl Watches {
     /// Whether a watch answers now from the store only: offline, or a store that replicates not.
-    fn online(&self) -> bool {
+    /// Whether the deployment is reachable: a field the device holds only as a manifest loads.
+    pub(crate) fn online(&self) -> bool {
         self.hosts.replicates && self.hosts.link == Link::Reachable
     }
 

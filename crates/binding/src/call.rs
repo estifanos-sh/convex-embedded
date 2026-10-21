@@ -1875,26 +1875,6 @@ impl Replay {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct PushCall {
-    pub mutation_id: String,
-    pub function: String,
-}
-
-impl PushCall {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.mutation_id);
-        out.str(&self.function);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            mutation_id: input.str()?,
-            function: input.str()?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct CallRequest {
     pub kind: CallKind,
     pub name: String,
@@ -1902,7 +1882,6 @@ pub struct CallRequest {
     pub stand: Stand,
     pub internal: bool,
     pub replay: Option<Replay>,
-    pub push: Option<PushCall>,
     pub job: Option<String>,
 }
 
@@ -1914,9 +1893,6 @@ impl CallRequest {
         self.stand.encode(out);
         out.bool(self.internal);
         out.option(self.replay.as_ref(), &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.option(self.push.as_ref(), &mut |out, v0| {
             v0.encode(out);
         });
         out.option(self.job.as_ref(), &mut |out, v0| {
@@ -1932,7 +1908,6 @@ impl CallRequest {
             stand: Stand::decode(input)?,
             internal: input.bool()?,
             replay: input.option(&mut |input| Replay::decode(input))?,
-            push: input.option(&mut |input| PushCall::decode(input))?,
             job: input.option(&mut |input| input.str())?,
         })
     }

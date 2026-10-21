@@ -18,17 +18,16 @@ interface Early {
  * unsent, and it cannot stop reading, so each frame is handed over as it arrives. A socket still
  * connecting closes once it opens: closing it earlier is an error in the browser.
  *
- * The worker dials its deployment as it boots (`early`), so the socket opens while the store
- * does; the driver's first dial of that URL adopts it, and a first dial of another URL, or one
- * after it went, closes it and dials afresh.
+ * The worker dials its deployment once its module loaded (`early`), at the URL the core names, so
+ * the socket opens while the store does; the driver's first dial of that URL adopts it, and a
+ * first dial of another URL, or one after it went, closes it and dials afresh.
  */
 export class BrowserDialer implements Dialer {
   private early: Early | undefined;
 
-  /** Dials `deployment`'s sync URL now, for the driver's first dial to adopt. */
-  prime(deployment: string): void {
-    const url = BrowserDialer.sync(deployment);
-    if (url === undefined || this.early !== undefined) return;
+  /** Dials the sync URL `url` the core names now, for the driver's first dial to adopt. */
+  prime(url: string): void {
+    if (this.early !== undefined) return;
     const early: Early = {
       url,
       socket: new WebSocket(url),
@@ -113,19 +112,5 @@ export class BrowserDialer implements Dialer {
         else close();
       },
     };
-  }
-
-  /**
-   * The sync URL the core dials for `deployment` (`crates/remote/src/config.rs`, `DeploymentUrl`),
-   * or none for one the core refuses.
-   */
-  private static sync(deployment: string): string | undefined {
-    const at = deployment.indexOf("://");
-    if (at === -1) return undefined;
-    const http = deployment.slice(0, at).toLowerCase();
-    const scheme = http === "https" ? "wss" : http === "http" ? "ws" : undefined;
-    const authority = deployment.slice(at + 3).replace(/\/$/, "");
-    if (scheme === undefined || authority === "" || /[/?#@\\\s]/.test(authority)) return undefined;
-    return `${scheme}://${authority}/api/sync`;
   }
 }

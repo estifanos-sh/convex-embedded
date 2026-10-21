@@ -643,16 +643,6 @@ extension Wire {
     }
   }
 
-  struct PushCall {
-    var mutationId: String
-    var function: String
-
-    init(mutationId: String, function: String) {
-      self.mutationId = mutationId
-      self.function = function
-    }
-  }
-
   struct CallRequest {
     var kind: CallKind
     var name: String
@@ -660,17 +650,15 @@ extension Wire {
     var stand: Stand
     var `internal`: Bool
     var replay: Replay?
-    var push: PushCall?
     var job: String?
 
-    init(kind: CallKind, name: String, args: [UInt8], stand: Stand, `internal`: Bool = false, replay: Replay? = nil, push: PushCall? = nil, job: String? = nil) {
+    init(kind: CallKind, name: String, args: [UInt8], stand: Stand, `internal`: Bool = false, replay: Replay? = nil, job: String? = nil) {
       self.kind = kind
       self.name = name
       self.args = args
       self.stand = stand
       self.`internal` = `internal`
       self.replay = replay
-      self.push = push
       self.job = job
     }
   }
@@ -1837,17 +1825,6 @@ extension Wire {
     return Replay(mutationId: f_mutationId, owner: f_owner)
   }
 
-  static func writePushCall(_ out: Writer, _ value: PushCall) throws {
-    out.str(value.mutationId)
-    out.str(value.function)
-  }
-
-  static func readPushCall(_ input: Reader) throws -> PushCall {
-    let f_mutationId = try input.str()
-    let f_function = try input.str()
-    return PushCall(mutationId: f_mutationId, function: f_function)
-  }
-
   static func writeCallRequest(_ out: Writer, _ value: CallRequest) throws {
     try Wire.writeCallKind(out, value.kind)
     out.str(value.name)
@@ -1855,7 +1832,6 @@ extension Wire {
     try Wire.writeStand(out, value.stand)
     out.bool(value.`internal`)
     try out.option(value.replay) { o0 in try Wire.writeReplay(out, o0) }
-    try out.option(value.push) { o0 in try Wire.writePushCall(out, o0) }
     try out.option(value.job) { o0 in out.str(o0) }
   }
 
@@ -1866,9 +1842,8 @@ extension Wire {
     let f_stand = try Wire.readStand(input)
     let f_internal = try input.bool()
     let f_replay = try input.option { try Wire.readReplay(input) }
-    let f_push = try input.option { try Wire.readPushCall(input) }
     let f_job = try input.option { try input.str() }
-    return CallRequest(kind: f_kind, name: f_name, args: f_args, stand: f_stand, internal: f_internal, replay: f_replay, push: f_push, job: f_job)
+    return CallRequest(kind: f_kind, name: f_name, args: f_args, stand: f_stand, internal: f_internal, replay: f_replay, job: f_job)
   }
 
   static func writeHeader(_ out: Writer, _ value: Header) throws {

@@ -1,5 +1,5 @@
 import { record } from "../lib/record";
-import { EmbeddedError, EmbeddedInvariantError, storeReopen } from "../lib/error";
+import { EmbeddedError, EmbeddedInvariantError } from "../lib/error";
 import type { Span } from "../client/trace";
 import { Patch, type WatchPatch } from "../client/patch";
 import { assertSameRuntimeIdentity } from "./identity";
@@ -21,13 +21,10 @@ import type { Worker } from "./runtime";
 import type { Peer } from "../browser/coordinator/peer";
 import type { Message } from "../browser/coordinator/protocol";
 import { Once } from "../lib/once";
-import { Awaiting } from "./awaiting";
 
 /** One page's runner as the leader serves it: the local page's, or a follower's over its peer. */
 export interface RunnerState {
   activeMutations: number;
-  /** Whether the page may wait on a remote turn, which is posted to it only then. */
-  awaiting: Awaiting;
   /** Aborted when the page behind the runner is gone: its calls that have not begun never run. */
   gone: AbortController;
   /** Told which of the runner's acknowledged answers had their receipts deleted. */
@@ -171,7 +168,6 @@ export class Leader {
     const existing = this.runners.get(message.workerId);
     const runner: RunnerState = existing ?? {
       activeMutations: 0,
-      awaiting: new Awaiting(),
       gone: new AbortController(),
       confirm: (mutationIds) => peer.send({ mutationIds, op: "acked", term: this.term }),
       id: message.workerId,
@@ -221,10 +217,7 @@ export class Leader {
             });
             return;
           }
-          const result =
-            call.path === "route"
-              ? await this.route(runner, call)
-              : await this.call(call, runner.gone.signal);
+          const result = await this.call(call, runner.gone.signal);
           runner.post({ id: call.id, op: "result", result });
           return;
         }
@@ -464,8 +457,7 @@ export class Leader {
       const mutationIds = [...ids];
       try {
         await this.runtime.store.mutation.receipt.delete(owner, mutationIds);
-      } catch (error) {
-        this.ended(error);
+      } catch {
         hold(this.failed, owner, mutationIds);
         continue;
       }
@@ -493,26 +485,6 @@ export class Leader {
     await this.runtime.close();
   }
 
-  /**
-   * One port call resolved on the leader's runner by walking the path. A mutation is the one
-   * path the transport says more about: its acceptance is an event, and one id runs once across
-   * every runner that asks for it.
-   */
-  private async route(
-    runner: RunnerState,
-    call: Extract<WorkerRequest, { op: "call" }>,
-  ): Promise<unknown> {
-    runner.awaiting.begin();
-    let blocked = false;
-    try {
-      const route = await this.call(call, runner.gone.signal);
-      blocked = record(route)?.execution === "blocked";
-      return route;
-    } finally {
-      runner.awaiting.end(blocked);
-    }
-  }
-
   private async call(
     { args: given, path }: Extract<WorkerRequest, { op: "call" }>,
     gone: AbortSignal,
@@ -527,21 +499,7 @@ export class Leader {
         )
       );
     }
-    try {
-      return await walk(this.runtime.runner, path, args);
-    } catch (error) {
-      this.ended(error);
-      throw error;
-    }
-  }
-
-  /**
-   * A store instance whose durable sync failed answers that commit as indeterminate and every
-   * later call as ended, and never serves again; its owner reopens the same path, and the
-   * reopened store decides whether the commit landed.
-   */
-  private ended(error: unknown): void {
-    if (storeReopen(error)) this.runtime.reopen?.(error);
+    return await walk(this.runtime.runner, path, args);
   }
 
   private async mutation(
@@ -568,10 +526,7 @@ export class Leader {
                 args,
                 { ...record(options), receipt: owner },
               ]),
-            ).then(resolve, (error: unknown) => {
-              this.ended(error);
-              reject(error);
-            });
+            ).then(resolve, reject);
           }),
           reject: (error) => rejectRunning(error),
         };
@@ -725,15 +680,11 @@ export class Leader {
     }
   }
 
-  // Replication frames reach only clients that configured replication, and a turn only the
-  // pages that may wait on it.
+  // Replication frames reach only clients that configured replication.
   private frame(frame: WorkerFrame): void {
     for (const runner of this.runners.values()) {
-      if (frame.turned === true && !runner.awaiting.waits) continue;
-      if (runner.remoteConfigured || frame.replication === undefined) {
-        if (frame.turned === true) runner.awaiting.settle();
+      if (runner.remoteConfigured || frame.replication === undefined)
         runner.post({ frame, op: "connection" });
-      }
     }
   }
 
@@ -765,12 +716,11 @@ function hold(held: Map<string, Set<string>>, owner: string, mutationIds: Iterab
 /** Calls the receiver `path` names on the runner. */
 /**
  * The arguments of a call that has not begun, with the signal that ends it when its page is gone:
- * the options a query, route, action or devtools read carries last. A mutation takes none, for a
+ * the options a query, action or devtools read carries last. A mutation takes none, for a
  * write the app made runs and commits with its answer dropped.
  */
 function abandonable(path: RunnerPath, args: unknown[], signal: AbortSignal): unknown[] {
-  if (path !== "query" && path !== "route" && path !== "action" && path !== "rows.read")
-    return args;
+  if (path !== "query" && path !== "action" && path !== "rows.read") return args;
   const options = record(args.at(-1));
   return options === undefined ? args : [...args.slice(0, -1), { ...options, signal }];
 }

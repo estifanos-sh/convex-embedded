@@ -310,8 +310,6 @@ export interface RemoteSurface {
   reported(listener: (status: Status) => void): () => void;
   /** What each replication turn did. */
   turned(listener: (tick: RemoteTick) => void): () => void;
-  /** Replication ended by a failure no restart outlives; it stays ended until the next `start`. */
-  ended(listener: (error: Error) => void): () => void;
   /**
    * The host's network went up or down. Up ends every wait on the reconnect clock at once, as
    * Convex's client reconnects on the browser's `online` event; down lets go of the socket and

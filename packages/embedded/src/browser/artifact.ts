@@ -6,6 +6,8 @@ import { WasmInstance } from "./instance";
 import { Icu } from "./icu";
 import { Program } from "./program";
 import { Wasi } from "./wasi";
+import { Writer } from "../lib/writer";
+import { reply } from "../storage/call";
 
 /** Where the packaged artifact is served from; each omitted location is the package's own. */
 export interface WasmSource {
@@ -38,6 +40,18 @@ export class WasmArtifact {
 
   get stderr(): string {
     return this.lines.join("\n");
+  }
+
+  /** The URL the core's replication client dials for `deployment`, or none for one it refuses. */
+  sync(deployment: string): string | undefined {
+    const { instance } = this;
+    const request = new Writer();
+    request.str(deployment);
+    const bytes = request.finish();
+    return reply(
+      instance.reply(instance.exports.sync_url(instance.put(bytes), bytes.length)),
+      (input) => (input.bool() ? input.str() : undefined),
+    );
   }
 
   static async open(source: WasmSource = {}, options: WasmOpenOptions = {}): Promise<WasmArtifact> {

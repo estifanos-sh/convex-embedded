@@ -200,7 +200,7 @@ export class Performer {
         this.host.migrate(effect.phase, effect.records);
         return;
       case "ended":
-        this.host.end(embeddedFailure(effect.failure));
+        this.host.fault("replication.ended", effect.failure.message);
         return;
     }
   }

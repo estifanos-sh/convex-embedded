@@ -42,7 +42,7 @@ export class StoreSubject implements Subject, Fields {
   readonly decoder = this.app.decoder;
   private readonly NativeWorker = globalThis.Worker;
   private readonly workers = new Set<Worker>();
-  /** The store's state as it opened: `ready` and whether durable. */
+  /** The store's state as it opened. */
   storage = "unopened";
 
   constructor(
@@ -74,7 +74,7 @@ export class StoreSubject implements Subject, Fields {
     };
   }
 
-  /** Opens the client; a store that is not ready and durable aborts the race. */
+  /** Opens the client; a store that is not ready aborts the race. */
   async open(durability: Durability = "grouped"): Promise<void> {
     this.durability = durability;
     localStorage.setItem("convex-embedded.storageId", this.storageId);
@@ -83,8 +83,8 @@ export class StoreSubject implements Subject, Fields {
     this.client = client;
     const local = client[handle].connection.get().local;
     this.storage = JSON.stringify(local);
-    if (local.status !== "ready" || !local.durable) {
-      throw new Error(`the embedded store opened ${this.storage}, not ready and durable`);
+    if (local.status !== "ready") {
+      throw new Error(`the embedded store opened ${this.storage}, not ready`);
     }
   }
 

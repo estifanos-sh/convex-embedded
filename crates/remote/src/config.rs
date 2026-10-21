@@ -68,7 +68,7 @@ impl DeploymentUrl {
     }
 
     #[must_use]
-    pub(crate) fn sync_url(&self) -> String {
+    pub fn sync_url(&self) -> String {
         self.sync.clone()
     }
 }

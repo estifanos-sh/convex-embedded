@@ -1,21 +1,21 @@
 //! The deployment's own functions the application calls, run on the replication session's socket
 //! and never on the device, so one socket carries all of an application's traffic. An action is
-//! Convex's `client.action` (`remote::Command::Action`), which the device never replays: a local
-//! id in its arguments is sent as the hosted id it maps to; an id whose pending write may still map
-//! it waits for the commit or the settlement that does, and one that never will is refused
-//! `EMBEDDED_DEPENDENCY_FAILED`. With no deployment, or none the session reaches, the action is
-//! refused `EMBEDDED_OFFLINE` (docs/laws/errors.md).
+//! Convex's `client.action` (`remote::Command::Action`), which the device never replays. A local id
+//! in the arguments of an action, a mutation or a watched query is sent as the hosted id it maps
+//! to; an id whose pending write may still map it waits for the commit or the settlement that
+//! does, and one that never will is refused `EMBEDDED_DEPENDENCY_FAILED`. With no deployment, or
+//! none the session reaches, the action is refused `EMBEDDED_OFFLINE` (docs/laws/errors.md).
 //!
 //! A query a watch names that the application's pack does not hold joins the session's query set
 //! (`remote::Command::Subscribe`) while the store stands in the identity the watch is made as, and
 //! each result the deployment sends is the watch's answer. A mutation of the deployment's
 //! (`remote::Command::Mutation`) waits for a session as Convex's client waits for its socket, and
-//! answers once the session's queries read its commit. Their arguments arrive mapped to hosted ids.
-//! A mutation a session's driver ended before its answer goes on the next under the request id it
-//! was numbered with, on the store's one session, so the deployment runs it once; a worker that
-//! may replay it keeps that number as its receipt, and the replay goes again under it. Only one
-//! the store's close took after a socket did is `EMBEDDED_HOSTED_INDETERMINATE`: nothing is left to
-//! send it again.
+//! answers once the session's queries read its commit. A mutation a session's driver ended before
+//! its answer goes on the next under the request id it was numbered with, on the store's one
+//! session, so the deployment runs it once; a worker that may replay it keeps that number as its
+//! receipt, and the replay goes again under it. Only one the store's close took after a socket
+//! did is `EMBEDDED_HOSTED_INDETERMINATE`: nothing is left to send it again; one the close took
+//! before it was sent answers `EMBEDDED_STORE_ENDED`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -80,6 +80,18 @@ impl Asked {
     pub(crate) fn receipt(&self) -> Option<&(String, String)> {
         self.receipt.as_ref()
     }
+
+    /// The call sent with `args`, its local ids swapped for hosted ones.
+    fn with(self, args: Value) -> Self {
+        Self { args, ..self }
+    }
+}
+
+/// What waits for a row's id to map: an action or a mutation to send, or a watch to subscribe.
+enum Parked {
+    Action(Asked),
+    Mutation(Asked),
+    Watch(u32),
 }
 
 /// A watch of the deployment's query: what it subscribes, and the identity it is made as.
@@ -94,9 +106,9 @@ struct Query {
 #[derive(Default)]
 pub(crate) struct Hosted {
     waiting: Vec<Asked>,
-    /// The actions waiting for an id of theirs to map, by the row, as table and local id, whose
-    /// mapping they wait on: only the event that maps or drops that row sends them again.
-    awaiting: BTreeMap<(String, String), Vec<Asked>>,
+    /// The calls and watches waiting for an id of theirs to map, by the row, as table and local
+    /// id, whose mapping they wait on: only the event that maps or drops that row sends them again.
+    awaiting: BTreeMap<(String, String), Vec<Parked>>,
     /// The actions waiting for a session that is stopping or about to start: only a session's
     /// start or end sends them again.
     sessions: Vec<Asked>,
@@ -115,7 +127,7 @@ pub(crate) struct Hosted {
     visits: u64,
 }
 
-/// What an action's arguments are once their local ids are swapped for the hosted ids they map to.
+/// What a call's arguments are once their local ids are swapped for the hosted ids they map to.
 enum Mapped {
     Ready(Value),
     /// The row, as table and local id, whose pending write may map it.
@@ -148,18 +160,45 @@ impl Hosted {
         }
     }
 
-    /// The row `id` of `table` was mapped, or dropped: the actions waiting on it are sent again.
+    /// The row `id` of `table` was mapped, or dropped: what waits on it is sent again.
     pub(crate) fn mapped(&mut self, table: &str, id: &str) {
         if self.awaiting.is_empty() {
             return;
         }
-        if let Some(asked) = self.awaiting.remove(&(table.to_owned(), id.to_owned())) {
-            self.waiting.extend(asked);
-            self.stirred = true;
+        if let Some(parked) = self.awaiting.remove(&(table.to_owned(), id.to_owned())) {
+            self.unpark(parked);
         }
     }
 
-    /// An upload completed or was dropped, which writes no row: every action waiting on a file's
+    fn unpark(&mut self, parked: Vec<Parked>) {
+        for parked in parked {
+            match parked {
+                Parked::Action(asked) => self.waiting.push(asked),
+                Parked::Mutation(asked) => self.mutations.push(asked),
+                Parked::Watch(watch) => {
+                    if self.queries.contains_key(&watch) {
+                        self.unsent.insert(watch);
+                    }
+                }
+            }
+        }
+        self.stirred = true;
+    }
+
+    fn park(&mut self, row: (String, String), parked: Parked) {
+        let held = self.awaiting.entry(row).or_default();
+        if let Parked::Watch(watch) = &parked {
+            if held
+                .iter()
+                .any(|held| matches!(held, Parked::Watch(other) if other == watch))
+            {
+                return;
+            }
+        }
+        held.push(parked);
+    }
+
+    /// An upload completed or was dropped, which writes no row: everything waiting on a file's
     /// id is sent again.
     pub(crate) fn uploaded(&mut self) {
         let start = ("_storage".to_owned(), String::new());
@@ -171,9 +210,8 @@ impl Hosted {
             .cloned()
             .collect();
         for file in files {
-            if let Some(asked) = self.awaiting.remove(&file) {
-                self.waiting.extend(asked);
-                self.stirred = true;
+            if let Some(parked) = self.awaiting.remove(&file) {
+                self.unpark(parked);
             }
         }
     }
@@ -244,9 +282,12 @@ impl Hosted {
     pub(crate) fn abandon(&mut self, call: u32) {
         self.waiting.retain(|asked| asked.call != call);
         self.sessions.retain(|asked| asked.call != call);
-        self.awaiting.retain(|_, asked| {
-            asked.retain(|asked| asked.call != call);
-            !asked.is_empty()
+        self.awaiting.retain(|_, parked| {
+            parked.retain(|parked| match parked {
+                Parked::Action(asked) => asked.call != call,
+                Parked::Mutation(_) | Parked::Watch(_) => true,
+            });
+            !parked.is_empty()
         });
     }
 
@@ -288,9 +329,17 @@ impl Core {
     }
 
     fn send_actions(&mut self, open: bool, deployed: Deployed) {
-        if !open {
-            for asked in std::mem::take(&mut self.hosted.awaiting).into_values() {
-                self.hosted.waiting.extend(asked);
+        if !open || matches!(deployed, Deployed::None) {
+            for parked in std::mem::take(&mut self.hosted.awaiting).into_values() {
+                for parked in parked {
+                    match parked {
+                        Parked::Action(asked) => self.hosted.waiting.push(asked),
+                        Parked::Mutation(asked) => self.hosted.mutations.push(asked),
+                        Parked::Watch(watch) => {
+                            self.hosted.unsent.insert(watch);
+                        }
+                    }
+                }
             }
             let sessions = std::mem::take(&mut self.hosted.sessions);
             self.hosted.waiting.extend(sessions);
@@ -301,33 +350,21 @@ impl Core {
                 self.outbox.settle(asked.call, crate::calls::ended());
                 continue;
             }
-            let args = match mapped(&self.store, &asked.args) {
-                Ok(Mapped::Ready(args)) => args,
-                Ok(Mapped::Pending(row)) => {
-                    self.hosted.awaiting.entry(row).or_default().push(asked);
-                    continue;
-                }
-                Ok(Mapped::Unmapped) => {
-                    self.outbox.settle(asked.call, unmapped());
-                    continue;
-                }
-                Err(error) => {
-                    self.outbox.settle(
-                        asked.call,
-                        CoreAnswer::Failed {
-                            failure: Failure::from(error),
-                        },
-                    );
-                    continue;
-                }
+            if matches!(deployed, Deployed::None) {
+                self.outbox.settle(asked.call, undeployed());
+                continue;
+            }
+            let Some(asked) = self.map_args(asked, Parked::Action) else {
+                continue;
             };
+            let args = asked.args;
             match (&mut self.client, deployed) {
                 (_, Deployed::None) => self.outbox.settle(asked.call, undeployed()),
                 (ClientState::Active(client), _) if client.running() => {
                     client.action(asked.call, asked.path, args);
                 }
                 (_, Deployed::Starting) => {
-                    self.hosted.sessions.push(asked);
+                    self.hosted.sessions.push(Asked { args, ..asked });
                 }
                 (_, Deployed::Unreachable) => self.outbox.settle(asked.call, unreachable()),
             }
@@ -339,11 +376,55 @@ impl Core {
     fn send_mutations(&mut self, open: bool, deployed: Deployed) {
         for asked in std::mem::take(&mut self.hosted.mutations) {
             self.hosted.visits += 1;
-            match (&mut self.client, deployed) {
-                _ if !open => self.outbox.settle(asked.call, crate::calls::ended()),
-                (_, Deployed::None) => self.outbox.settle(asked.call, undeployed()),
-                (ClientState::Active(client), _) if client.running() => client.mutation(asked),
-                _ => self.hosted.mutations.push(asked),
+            if !open {
+                self.outbox.settle(asked.call, crate::calls::ended());
+                continue;
+            }
+            if matches!(deployed, Deployed::None) {
+                self.outbox.settle(asked.call, undeployed());
+                continue;
+            }
+            let running = matches!(&self.client, ClientState::Active(client) if client.running());
+            if !running {
+                self.hosted.mutations.push(asked);
+                continue;
+            }
+            // One a session numbered went with its hosted ids already.
+            let asked = if asked.request.is_some() {
+                asked
+            } else {
+                let Some(asked) = self.map_args(asked, Parked::Mutation) else {
+                    continue;
+                };
+                asked
+            };
+            if let ClientState::Active(client) = &mut self.client {
+                client.mutation(asked);
+            }
+        }
+    }
+
+    /// `asked` with its arguments' local ids swapped for hosted ones, or `None` once it is parked
+    /// on a row whose mapping is pending or answered: it never maps, or the store failed.
+    fn map_args(&mut self, asked: Asked, park: fn(Asked) -> Parked) -> Option<Asked> {
+        match mapped(&self.store, &asked.args) {
+            Ok(Mapped::Ready(args)) => Some(asked.with(args)),
+            Ok(Mapped::Pending(row)) => {
+                self.hosted.park(row, park(asked));
+                None
+            }
+            Ok(Mapped::Unmapped) => {
+                self.outbox.settle(asked.call, unmapped());
+                None
+            }
+            Err(error) => {
+                self.outbox.settle(
+                    asked.call,
+                    CoreAnswer::Failed {
+                        failure: Failure::from(error),
+                    },
+                );
+                None
             }
         }
     }
@@ -368,7 +449,21 @@ impl Core {
                 (ClientState::Active(client), _)
                     if client.running() && self.calls.serves(&query.stand) =>
                 {
-                    client.subscribe(watch, query.path.clone(), query.args.clone());
+                    let path = query.path.clone();
+                    match mapped(&self.store, &query.args) {
+                        Ok(Mapped::Ready(args)) => client.subscribe(watch, path, args),
+                        Ok(Mapped::Pending(row)) => self.hosted.park(row, Parked::Watch(watch)),
+                        Ok(Mapped::Unmapped) => {
+                            let at = self.watches.at();
+                            self.outbox.publish(watch, at, Some(unmapped()));
+                        }
+                        Err(error) => {
+                            let at = self.watches.at();
+                            let failure = Failure::from(error);
+                            self.outbox
+                                .publish(watch, at, Some(CoreAnswer::Failed { failure }));
+                        }
+                    }
                 }
                 _ => {
                     self.hosted.unsent.insert(watch);

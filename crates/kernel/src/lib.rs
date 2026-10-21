@@ -18,6 +18,7 @@ mod files;
 mod handlers;
 mod hosted;
 mod identity;
+mod journal;
 mod outbox;
 mod reads;
 mod replication;
@@ -49,6 +50,7 @@ use crate::files::Urls;
 use crate::handlers::Handlers;
 use crate::hosted::Hosted;
 use crate::identity::{Identity, Stage};
+use crate::journal::Journal;
 pub use crate::outbox::Outbox;
 use crate::reads::{Reads, Tally};
 use crate::replication::Replication;
@@ -67,6 +69,15 @@ pub enum Step {
 }
 
 const IDLE: Step = Step::Idle { wake: None };
+
+/// The URL the replication client dials for `deployment`, or none for one it refuses: a host may
+/// dial it while the store opens, for the client's first dial to adopt.
+#[must_use]
+pub fn sync_url(deployment: &str) -> Option<String> {
+    remote::DeploymentUrl::parse(deployment)
+        .ok()
+        .map(|url| url.sync_url())
+}
 
 pub struct Core {
     owner: PhantomData<Cell<()>>,
@@ -97,6 +108,8 @@ pub struct Core {
     /// The scheduled job the core runs, and its kind.
     running_job: Option<(String, storage::ScheduledFunctionKind)>,
     next_wait: u32,
+    /// The last of the core's own watches that answer a query call.
+    next_first: u32,
     tally: Tally,
     /// The token the session's provider last handed it, which a run's request metadata names.
     session_token: Option<String>,
@@ -107,6 +120,18 @@ pub struct Core {
     failure: Option<Failure>,
     asked: Asked,
     phase: Phase,
+    /// Where the store lives and the keys it was opened with, which a reopen opens again.
+    opened: Opened,
+    /// What the host asked that a reopened instance is asked again.
+    journal: Journal,
+    /// The store instance ended under the core, which closes it and reopens the same path.
+    reopening: bool,
+}
+
+struct Opened {
+    path: String,
+    selector_key: String,
+    default_identity_key: String,
 }
 
 /// The host's calls on the store itself, held until the unit that answers them.
@@ -206,6 +231,7 @@ impl Core {
             awaiting: BTreeMap::new(),
             running_job: None,
             next_wait: 0,
+            next_first: 0,
             store,
             entropy,
             client: ClientState::default(),
@@ -223,6 +249,13 @@ impl Core {
             failure: None,
             asked: Asked::default(),
             phase: Phase::Open,
+            opened: Opened {
+                path: path.to_owned(),
+                selector_key: selector_key.to_owned(),
+                default_identity_key: default_identity_key.to_owned(),
+            },
+            journal: Journal::default(),
+            reopening: false,
         })
     }
 
@@ -418,6 +451,13 @@ impl Core {
             }
             self.step(now)
         };
+        // The turn that notices the end owes the next, which stops the instance.
+        let step = if self.notice() { Step::Busy } else { step };
+        if self.reopening {
+            // The instance's end is what every failure it raised says; the reopen answers it.
+            self.failure = None;
+        }
+        self.release_firsts();
         let effects = self.outbox.release();
         if effects.is_empty() {
             if let Some(error) = self.failure.take() {
@@ -555,6 +595,7 @@ impl Core {
     }
 
     fn take(&mut self, now: Time, input: CoreInput) {
+        self.journal.note(&input);
         match input {
             CoreInput::Start { call, options } => self.start(call, options),
             CoreInput::Stop { call } => self.stop(call),
@@ -635,6 +676,7 @@ impl Core {
                 self.asked.closes.push(call);
                 if self.phase == Phase::Open {
                     self.phase = Phase::Stopping;
+                    self.end_firsts();
                     self.hosted.stir();
                     if let ClientState::Active(client) = &mut self.client {
                         client.close();
@@ -642,6 +684,13 @@ impl Core {
                 }
             }
             input => self.give(input),
+        }
+    }
+
+    /// Refuses every query call a watch of the core's own still answers: the store stops.
+    fn end_firsts(&mut self) {
+        for watch in self.outbox.end_firsts(&calls::ended()) {
+            self.watch(CoreInput::Unwatch { watch });
         }
     }
 
@@ -765,6 +814,9 @@ impl Core {
     fn order(&mut self, input: CoreInput) {
         if let CoreInput::Abandon { call } = &input {
             self.hosted.abandon(*call);
+            if let Some(watch) = self.outbox.abandon(*call) {
+                self.watch(CoreInput::Unwatch { watch });
+            }
         }
         let before = self.calls.moves();
         self.calls
@@ -889,6 +941,7 @@ impl Core {
     /// the host comes back for the next.
     fn advance(&mut self, now: Time) -> Result<Step, StorageError> {
         match self.phase {
+            Phase::Stopping if self.reopening => Ok(IDLE),
             Phase::Open | Phase::Stopping if self.setup.is_some() => self.migrate(now),
             Phase::Open | Phase::Stopping => self.maintain(),
             Phase::Closing => {
@@ -897,6 +950,10 @@ impl Core {
                     return Ok(Step::Busy);
                 }
                 self.phase = Phase::Closed;
+                if self.reopening && self.asked.closes.is_empty() {
+                    self.reopen(now);
+                    return Ok(Step::Busy);
+                }
                 let answer = closed.map(|_| ()).map_err(Failure::from);
                 for call in std::mem::take(&mut self.asked.closes) {
                     self.outbox.settle(call, done(answer.clone()));
@@ -1015,6 +1072,64 @@ impl Core {
             .err()
             .unwrap_or(StorageError::Ended);
         self.outbox.settle(setup.call, failed(&error.into()));
+    }
+
+    /// Whether the store instance ended under the core just now: from then on the core stops it
+    /// and reopens the path.
+    pub(crate) fn notice(&mut self) -> bool {
+        let ended = self.phase == Phase::Open && self.store.ended();
+        if ended {
+            self.end_instance();
+        }
+        ended
+    }
+
+    /// The store instance ended under the core, by a failed durable sync or a panic in a store job:
+    /// it stops as a close does, every call taken from now on refused `EMBEDDED_STORE_ENDED`, and
+    /// once it has stopped the core reopens the same path (docs/laws/settlement.md).
+    fn end_instance(&mut self) {
+        self.reopening = true;
+        self.phase = Phase::Stopping;
+        self.end_firsts();
+        self.hosted.stir();
+        if let ClientState::Active(client) = &mut self.client {
+            client.close();
+        }
+    }
+
+    /// Opens the path the ended instance held and asks it what the host asked that one: the
+    /// reopened store resolves what the ended one could not report against what it made durable.
+    /// The replication client's operations carry over, so no id the host still holds is numbered
+    /// again, nor the reconnect clock started afresh. A reopen that fails leaves the store ended.
+    fn reopen(&mut self, now: Time) {
+        self.reopening = false;
+        let entropy = self.entropy.read();
+        let opened = Self::open(
+            &self.opened.path,
+            &self.opened.selector_key,
+            &self.opened.default_identity_key,
+            entropy,
+            now,
+        );
+        let mut fresh = match opened {
+            Ok(fresh) => fresh,
+            Err(error) => {
+                self.outbox.effect(&binding::CoreEffect::Ended {
+                    failure: error.into(),
+                });
+                return;
+            }
+        };
+        self.outbox.reopened();
+        std::mem::swap(&mut fresh.outbox, &mut self.outbox);
+        std::mem::swap(&mut fresh.client, &mut self.client);
+        fresh.next_wait = self.next_wait;
+        fresh.next_first = self.next_first;
+        let journal = std::mem::take(&mut self.journal);
+        *self = fresh;
+        for input in journal.replay() {
+            self.take(now, input);
+        }
     }
 
     fn maintain(&self) -> Result<Step, StorageError> {

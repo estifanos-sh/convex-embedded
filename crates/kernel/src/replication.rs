@@ -17,13 +17,9 @@ use crate::client::{exited, Client, Negotiation, Report, NOBODY};
 use crate::watches::Link;
 use crate::{done, failed, ClientState, Core};
 
-/// The failures no restart outlives: a deployment this build cannot speak to, and a store its
-/// owner must reopen.
-const TERMINAL: [&str; 3] = [
-    "EMBEDDED_PROTOCOL_MISMATCH",
-    "EMBEDDED_COMMIT_INDETERMINATE",
-    "EMBEDDED_STORE_ENDED",
-];
+/// The failure no restart outlives: a deployment this build cannot speak to. A store that ended
+/// is not one: the core reopens it and starts replication again on the new instance.
+const TERMINAL: [&str; 1] = ["EMBEDDED_PROTOCOL_MISMATCH"];
 
 #[derive(Default)]
 pub(crate) struct Replication {
