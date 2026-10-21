@@ -56,7 +56,18 @@ and the device sends the rest in its next; the first record of a call that cross
 refused `limitExceeded`, since no fresher call would hold it. A record whose push would cross
 Convex's limit on a function's arguments travels as a stub (its counter and clock, the mutation and
 the size) and is refused `limitExceeded` with Convex's text, which spends its counter so the records
-behind it run. A batch names its replica's pending records once: a record's are those and the
+behind it run. A record whose admission or read-ahead throws is refused `EMBEDDED_REJECTED`, as a
+record whose run throws is (`#prepare` admits the segment's first record alone before it blames
+it), and a nested call that folds a batch's records stops only at a Convex limit, so the only
+failure of a call left untyped is Convex's own rollback of it (its time or memory limit, a conflict
+past its retries). Convex's client rejects a mutation its deployment failed rather than send it
+again, and a device ends such a failure in a typed answer the same way: its next call, once the
+reconnect clock lets it, carries its front record alone, and when a call of one record fails
+untyped, the next carries that record as a stub (as an oversized one travels) naming the failure
+(`failed`), which the deployment refuses `EMBEDDED_REJECTED` with Convex's words for it without
+running it, spending its counter; the device keeps it as a `rejected` revision and the records
+behind it run. Each failure is the tick's `push.error`, and the refusal it ends in is logged as
+any refused write is. A batch names its replica's pending records once: a record's are those and the
 batch's records before it, and each field's `B` folds on only the batch-mates since the record
 before it read the field. Each answer carries the record's
 settlement and every row the deployment's run of its handler wrote, as the deployment holds it:
@@ -168,7 +179,8 @@ across placements is refused `EMBEDDED_INVALID_ARGUMENT`.
 Mutations resolve locally;
 nothing waits on a verdict. A write its settlement refuses is logged by every client of its store
 through the client's `logger`, as Convex's client logs a failed mutation (`[CONVEX M(<function>)]`,
-its code and reason), so a refusal is never silent. When a write resolves, every subscribed watch it changed has already
+the code and words of the `ConvexError` data its refusal carries, which the deployment's redaction
+leaves out of its reason, else its settlement code and reason), so a refusal is never silent. When a write resolves, every subscribed watch it changed has already
 answered at or after it, and no answer read before it follows, on every runner: in process, and
 across a browser worker's leader and its followers. The core holds the order (`outbox.rs`): a commit
 reaches the watches whose reads it hits, each reruns pinned at the commit or later, and a run a

@@ -104,6 +104,8 @@ interface Prepared {
   /** Each record's `B` reads by their stored pages (`sequencer.prepare`). */
   readonly pages: readonly number[];
   readonly crossed?: string;
+  /** What the admission of the segment's first record alone threw: its record is refused. */
+  readonly failed?: unknown;
 }
 
 /** The endpoint as Convex names it in a refusal of its arguments. */
@@ -229,6 +231,12 @@ export class Push {
           );
         break;
       }
+      if ("failed" in prepared) {
+        predicted = false;
+        const refusal = await Push.#refusal(ctx, prepared.failed, undefined);
+        answers.push(await this.#refuse(ctx, request, writer, pushed, push, refusal));
+        continue;
+      }
       const answered = prepared.answers[at - prepared.from];
       if (answered !== null && answered !== undefined) {
         predicted = false;
@@ -263,6 +271,15 @@ export class Push {
         predicted = false;
         const reason = Limit.arguments(PUSH, pushed.oversize);
         answers.push(await this.#refuse(ctx, request, writer, pushed, push, Push.#limited(reason)));
+        continue;
+      }
+      if (pushed.failed !== undefined) {
+        predicted = false;
+        const refusal: Refused = {
+          code: "EMBEDDED_REJECTED",
+          reason: Push.#bounded(pushed.failed),
+        };
+        answers.push(await this.#refuse(ctx, request, writer, pushed, push, refusal));
         continue;
       }
       const { args, ...rest } = pushed;
@@ -347,7 +364,8 @@ export class Push {
         { transactionLimits: Push.#half(await meter.residual(Meter.SETTLE)) },
       );
       return to;
-    } catch {
+    } catch (error) {
+      if ((await Push.#limit(meter, error)) === undefined) throw error;
       return from;
     }
   }
@@ -420,8 +438,11 @@ export class Push {
    * alone, and each record reads its own. Each segment is one query, so none folds more records
    * than one batch, and the call reads ahead again as it reaches the end of the last. Admission
    * alone runs under what the call has left less a refusal's reserve, so a segment no transaction
-   * holds is a typed limit, never an untyped failure of the whole call. The first segment reads on
-   * the push's own snapshot (`useStaleSnapshot`, which convex-backend's `clone_for_snapshot_query`
+   * holds is a typed limit, never an untyped failure of the whole call; admission that throws
+   * otherwise is tried again for the segment's first record alone, which ends the segment there,
+   * or, when that throws too, is that record's (`failed`), refused as its run's throw would be.
+   * The first segment reads on the push's own snapshot (`useStaleSnapshot`, which convex-backend's
+   * `clone_for_snapshot_query`
    * takes at the transaction's begin timestamp), outside its conflicts and its budget: before any
    * record runs the push has written nothing it reads, so it reads what the transaction would. What
    * a later commit could change under it the transaction reads again: the admission row its
@@ -460,25 +481,28 @@ export class Push {
         )),
       };
     } catch {
-      const limits = await meter.residual(Meter.SETTLE);
-      try {
-        return {
-          from,
-          ...(await ctx.runQuery(
-            component.sequencer.prepare,
-            {
-              writer,
-              ...caller,
-              records: records.map((record) => ({ ...record, rows: [] })),
-            },
-            { transactionLimits: limits, ...snapshot },
-          )),
-        };
-      } catch (error) {
-        const crossed = await meter.refuse(error);
-        if (crossed === undefined) throw error;
-        return { from, answers: [], reads: [], pages: [], crossed: crossed.data.message };
+      // Admission alone, of the segment and then of its first record: a record whose admission
+      // throws is refused, and the records beside it go on, as a record whose run throws is.
+      const alone = records.map((record) => ({ ...record, rows: [] }));
+      let failed: unknown;
+      for (const admitted of alone.length > 1 ? [alone, alone.slice(0, 1)] : [alone]) {
+        try {
+          return {
+            from,
+            ...(await ctx.runQuery(
+              component.sequencer.prepare,
+              { writer, ...caller, records: admitted },
+              { transactionLimits: await meter.residual(Meter.SETTLE), ...snapshot },
+            )),
+          };
+        } catch (error) {
+          const crossed = await meter.refuse(error);
+          if (crossed !== undefined)
+            return { from, answers: [], reads: [], pages: [], crossed: crossed.data.message };
+          failed = error;
+        }
       }
+      return { from, answers: [], reads: [], pages: [], failed };
     }
   }
 

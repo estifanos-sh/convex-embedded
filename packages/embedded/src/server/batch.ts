@@ -49,6 +49,13 @@ export const pushedValidator = v.object({
    */
   oversize: v.optional(v.number()),
   /**
+   * Set on a record a call carrying it alone the deployment failed untyped: why, as Convex
+   * answered its device. It travels as the same stub and is refused `EMBEDDED_REJECTED` with that
+   * reason, as Convex's client rejects a mutation its deployment failed, which spends its counter
+   * so the records behind it run.
+   */
+  failed: v.optional(v.string()),
+  /**
    * The seq each collaborative field its run read or wrote stood at, by `fieldRef`: every field of
    * each row its run read, as a mutation builds them all, and each field it wrote blindly. The
    * deployment reads these from immutable documents; a field its own run reads that the device's

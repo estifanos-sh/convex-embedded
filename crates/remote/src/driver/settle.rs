@@ -89,11 +89,12 @@ impl Settlement<'_> {
                 })?)
         })?;
         let mut tick = RemoteTick::default();
-        let cause = self
-            .answer
-            .reason
-            .as_deref()
-            .map(|reason| RemoteMutationCause::new(code.map(RejectionCode::as_str), reason));
+        let cause = self.answer.reason.as_deref().map(|reason| {
+            match self.answer.data.as_ref().and_then(described) {
+                Some((inner, message)) => RemoteMutationCause::new(Some(inner), message),
+                None => RemoteMutationCause::new(code.map(RejectionCode::as_str), reason),
+            }
+        });
         if let Some(cause) = &cause {
             tick.push_error(cause.describe());
         }
@@ -286,6 +287,20 @@ impl<'a> Rows<'a> {
             .doc()
             .read(table, &local_id)?
             .map(|_| local_id))
+    }
+}
+
+/// The code and words a refusal's `ConvexError` data carries, which the deployment's redaction of
+/// its reason (`[Request ID: <id>] Server Error`) leaves out (docs/laws/errors.md).
+fn described(data: &value::Value) -> Option<(&str, &str)> {
+    let value::Value::Object(fields) = data else {
+        return None;
+    };
+    match (fields.get("code"), fields.get("message")) {
+        (Some(value::Value::String(code)), Some(value::Value::String(message))) => {
+            Some((code.as_str(), message.as_str()))
+        }
+        _ => None,
     }
 }
 

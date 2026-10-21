@@ -23,7 +23,6 @@ import { Hex } from "../lib/digest";
 import { memberKey } from "./capture";
 import type { Installation } from "./installation";
 import {
-  assertReplicated,
   completeQueryRows,
   invokeQueryCapture,
   pageRowsValidator,
@@ -32,6 +31,7 @@ import {
   type QueryRow,
   type Refused,
   type Start,
+  unplaced,
 } from "./query";
 import type { Read } from "./reads";
 import { StartCursor } from "./start";
@@ -384,7 +384,6 @@ export class Page {
 
   /** The pieces an open tiles its page into, read at `ctx`'s snapshot. */
   private async opened(ctx: Reader, scope: Scope, request: OpenRequest) {
-    assertReplicated(this.installation.manifest, request.functionName, "query");
     const args = record(request.args);
     if (args === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Embedded page arguments must be an object.");
@@ -849,6 +848,22 @@ export class Page {
     numItems: number | undefined,
     { measure }: { measure?: Boundary } = {},
   ): Promise<Run> {
+    // A query the deployment does not place as a replicated one (a deployment older or newer than
+    // its device's bundle) refuses its page as a run that threw would, so the call answers.
+    const missing = unplaced(this.installation.manifest, span.query, "query");
+    if (missing !== undefined)
+      return {
+        span,
+        numItems,
+        result: null,
+        rows: [],
+        reads: [],
+        paged: undefined,
+        count: 0,
+        continueCursor: null,
+        isDone: true,
+        refused: missing,
+      };
     const pagination = record(span.args.paginationOpts);
     const { endCursor: _asked, ...options } = pagination ?? {};
     const args =

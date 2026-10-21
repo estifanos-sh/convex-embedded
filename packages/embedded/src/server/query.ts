@@ -1,6 +1,7 @@
 import {
   EMBEDDED_ERROR_CODES,
   EmbeddedDefinitionError,
+  type EmbeddedErrorCode,
   hostedError,
   RedactedError,
   redacted,
@@ -611,42 +612,56 @@ function transported(value: unknown): QueryTransportResult {
 
 /**
  * Refuses a call from a replicated function to an app function the manifest does not place as a
- * replicated one of `kind`. A name the manifest omits is refused when it arrived as a reference
- * from a handler; as the wire's own target, a device's record or page naming a function this
- * deployment was not deployed with, it is refused with Convex's text for a call of a function a
- * deployment lacks, so the record settles refused and its page is refused, typed.
+ * replicated one of `kind` (`unplaced`).
  */
 export function assertReplicated(
   manifest: FunctionManifest | undefined,
   target: FunctionReference<"query" | "mutation", "public" | "internal"> | string,
   kind: "query" | "mutation",
 ): void {
+  const refusal = unplaced(manifest, target, kind);
+  if (refusal !== undefined) throw hostedError(refusal.code, refusal.message);
+}
+
+/**
+ * Why the manifest does not place `target` as a replicated function of `kind`, or nothing when it
+ * does. A name the manifest omits is refused when it arrived as a reference from a handler; as the
+ * wire's own target, a device's record or page naming a function this deployment was not deployed
+ * with, it is refused with Convex's text for a call of a function a deployment lacks, so the record
+ * settles refused and its page is refused, typed.
+ */
+export function unplaced(
+  manifest: FunctionManifest | undefined,
+  target: FunctionReference<"query" | "mutation", "public" | "internal"> | string,
+  kind: "query" | "mutation",
+): { code: EmbeddedErrorCode; message: string } | undefined {
   const name = typeof target === "string" ? target : getFunctionName(target);
   const separator = name.indexOf(":");
   const moduleId = separator < 0 ? name : name.slice(0, separator);
   const exportName = separator < 0 ? "default" : name.slice(separator + 1);
   const declared = manifest?.[moduleId]?.[exportName];
   if (declared === undefined) {
-    if (typeof target === "string") {
-      if (manifest === undefined) return;
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        `Could not find public function for '${name}'. Did you forget to run \`npx convex dev\` or \`npx convex deploy\`?`,
-      );
-    }
-    throw hostedError(
-      "EMBEDDED_UNSUPPORTED",
-      `Embedded replicated functions cannot call app function ${name} without trusted placement metadata.`,
-    );
+    if (typeof target === "string")
+      return manifest === undefined
+        ? undefined
+        : {
+            code: "EMBEDDED_INVALID_ARGUMENT",
+            message: `Could not find public function for '${name}'. Did you forget to run \`npx convex dev\` or \`npx convex deploy\`?`,
+          };
+    return {
+      code: "EMBEDDED_UNSUPPORTED",
+      message: `Embedded replicated functions cannot call app function ${name} without trusted placement metadata.`,
+    };
   }
-  if (declared.kind !== kind || declared.placement !== "replicated") {
-    throw hostedError(
-      "EMBEDDED_UNSUPPORTED",
-      typeof target === "string"
-        ? `Embedded ${kind} replication cannot invoke ${declared.placement} ${declared.kind} ${name}.`
-        : `Embedded replicated functions cannot call ${declared.placement} ${declared.kind} ${name}.`,
-    );
-  }
+  if (declared.kind !== kind || declared.placement !== "replicated")
+    return {
+      code: "EMBEDDED_UNSUPPORTED",
+      message:
+        typeof target === "string"
+          ? `Embedded ${kind} replication cannot invoke ${declared.placement} ${declared.kind} ${name}.`
+          : `Embedded replicated functions cannot call ${declared.placement} ${declared.kind} ${name}.`,
+    };
+  return undefined;
 }
 
 /**

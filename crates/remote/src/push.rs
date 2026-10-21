@@ -220,18 +220,35 @@ impl PushEnvelope {
     }
 
     /// The entry of a record no call can carry: a call carrying it alone measures `bytes`, past
-    /// Convex's argument bound. It names the record's counter and first clock and the mutation,
-    /// with no edits, arguments or effects, and `oversize`, which the deployment answers
-    /// `limitExceeded` in Convex's words, spending the counter, so the device archives the record
-    /// as it archives any refusal.
+    /// Convex's argument bound. The deployment answers it `limitExceeded` in Convex's words.
     pub(crate) fn oversize<'a>(&'a self, record: &Record, bytes: usize) -> Json<'a> {
+        self.stub(
+            record,
+            (
+                "oversize",
+                Json::Owned(count(u64::try_from(bytes).unwrap_or(u64::MAX))),
+            ),
+        )
+    }
+
+    /// The entry of a record a call carrying it alone the deployment failed untyped with `reason`:
+    /// the deployment answers it `EMBEDDED_REJECTED` with that reason, as Convex's client rejects
+    /// a mutation its deployment failed rather than send it again.
+    pub(crate) fn failed<'a>(&'a self, record: &Record, reason: &'a str) -> Json<'a> {
+        self.stub(record, ("failed", Json::Text(reason)))
+    }
+
+    /// A stub of the record: its counter and first clock and the mutation, with no edits,
+    /// arguments or effects, and `why` it travels so, which the deployment refuses without running
+    /// it, spending the counter, so the device archives the record as it archives any refusal.
+    fn stub<'a>(&'a self, record: &Record, why: (&'static str, Json<'a>)) -> Json<'a> {
         let header = Record {
             counter: record.counter,
             clock: record.clock,
             since: record.since,
             fields: Vec::new(),
         };
-        Json::Object(vec![
+        let mut entry = vec![
             ("args", Json::Owned(Value::Object(value::Object::default()))),
             ("bases", Json::List(Vec::new())),
             ("functionName", Json::Text(&self.function)),
@@ -242,17 +259,15 @@ impl PushEnvelope {
                 "mutationTime",
                 Json::Owned(Value::Float64(self.mutation_time_hlc)),
             ),
-            (
-                "oversize",
-                Json::Owned(count(u64::try_from(bytes).unwrap_or(u64::MAX))),
-            ),
             ("randomSeed", Json::Text(&self.rng_seed)),
             ("reads", Json::List(Vec::new())),
             ("record", Json::Owned(Value::Bytes(header.encode()))),
             ("revisionCheckpoints", Json::List(Vec::new())),
             ("schedules", Json::List(Vec::new())),
             ("uploads", Json::List(Vec::new())),
-        ])
+        ];
+        entry.push(why);
+        Json::Object(entry)
     }
 }
 

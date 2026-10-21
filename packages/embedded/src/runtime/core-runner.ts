@@ -128,7 +128,7 @@ export class CoreRunner implements Runner {
             {
               mutationId: event.settlement.mutationId,
               functionName: event.settlement.functionName,
-              code: event.settlement.code,
+              code: event.settlement.cause?.code ?? event.settlement.code,
               message: event.settlement.cause?.message ?? event.settlement.code,
             },
           ]

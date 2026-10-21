@@ -77,6 +77,44 @@ enum Next {
     },
 }
 
+/// What the deployment failing a call untyped (Convex rolled it back with no typed answer: its
+/// time or memory limit, a conflict past its retries, a failure outside every record's run) leaves
+/// the next call to carry. Convex's client rejects a mutation its deployment failed rather than
+/// send it again; the device first finds the record the failure is the run of, so the records
+/// beside it are not refused with it.
+#[derive(Clone, Default)]
+enum Failed {
+    #[default]
+    None,
+    /// A call of several records failed: the next carries the queue's front record alone.
+    Alone,
+    /// A call of the record at `counter` alone failed, with `reason`: the next carries it as its
+    /// `failed` stub, which the deployment refuses `EMBEDDED_REJECTED` without running it.
+    Refuse { counter: u64, reason: String },
+}
+
+impl Failed {
+    /// As many records as one call carries: as many as one Convex array holds, or the front record
+    /// alone after a failure.
+    const fn carries(&self) -> usize {
+        match self {
+            Self::None => Limits::ARRAY_ITEMS,
+            Self::Alone | Self::Refuse { .. } => 1,
+        }
+    }
+
+    /// The entry of `record`, the record at `counter`: its stub once a call of it alone failed.
+    fn entry<'a>(&'a self, envelope: &'a PushEnvelope, record: &Record, counter: u64) -> Json<'a> {
+        match self {
+            Self::Refuse {
+                counter: refused,
+                reason,
+            } if *refused == counter => envelope.failed(record, reason),
+            Self::None | Self::Alone | Self::Refuse { .. } => envelope.pushed(record),
+        }
+    }
+}
+
 /// Where a replica a push of which was answered reclaimed stands.
 enum Reclaim {
     /// A record at or below the counter the deployment settled through is unanswered: it goes
@@ -109,6 +147,8 @@ pub(crate) struct PushLane {
     /// The deployment failed the last call without a typed answer: the next waits for the
     /// reconnect clock.
     retry: Retry,
+    /// What that failure leaves the next call to carry.
+    failure: Failed,
     /// What a settle that failed had settled, durably, for the host to see before the driver
     /// ends.
     carried: RemoteTick,
@@ -330,11 +370,20 @@ impl PushLane {
         };
         let value = match result {
             FunctionResult::Value(value) => value,
-            // Convex rolled the call back (an OCC conflict it could not retry past, a crash),
-            // writing nothing: its records go again as they stand once the clock fires, and the
-            // deployment answers any it settled meanwhile with its receipt. Only a typed answer
-            // settles a record.
-            FunctionResult::ErrorMessage(_) => {
+            // Convex rolled the call back, writing nothing: once the clock fires, a call of
+            // several records carries its front record alone, and a call of one record carries
+            // it as the stub the deployment refuses, so every failure ends in a typed answer.
+            FunctionResult::ErrorMessage(message) => {
+                let reason = crate::tick::bounded_cause(&message);
+                tick.push_error(format!("{WIRE_ENDPOINT_PUSH} failed: {reason}"));
+                self.failure = match (call.sent.front(), call.sent.len()) {
+                    (Some(front), 1) => Failed::Refuse {
+                        counter: front.counter,
+                        reason,
+                    },
+                    (Some(_), _) => Failed::Alone,
+                    (None, _) => Failed::None,
+                };
                 self.unpinned
                     .extend(call.pins.drain(..).map(|pin| pin.field));
                 self.call = None;
@@ -347,6 +396,7 @@ impl PushLane {
         };
         self.committed_at = committed_at;
         self.retry = Retry::Clear;
+        self.failure = Failed::None;
         let (answers, pinned) = RecordAnswer::decode_batch(value)?;
         if pinned.len() > call.pins.len() {
             return Err(RemoteError::protocol(
@@ -641,6 +691,7 @@ impl PushLane {
         let writer = Writer::replica(replica.as_str());
         let remainder = self.remainder || feeds.waiting();
         let current = session.config.runtime.clone();
+        let failed = self.failure.clone();
         let frame = Batch {
             deployment: session.config.deployment_url.origin(),
             replica: &replica,
@@ -654,7 +705,7 @@ impl PushLane {
         .measure();
         let (ready, pending, base, cut) = match session
             .store
-            .write(move |store| Self::next(store, writer, remainder, &current, frame))?
+            .write(move |store| Self::next(store, writer, remainder, &current, frame, &failed))?
         {
             Next::Hold => {
                 self.pin(session, pins)?;
@@ -753,14 +804,16 @@ impl PushLane {
     /// batch inserts, or a file whose upload the store holds, ends the batch before it: it goes
     /// once those are mapped. A batch holds as many records as one Convex array and as many as
     /// the call's arguments hold within Convex's bound, `frame` being the call's without them; a
-    /// record that alone crosses it goes as its `oversize` entry. Only the records the call carries
-    /// are marked sent.
+    /// record that alone crosses it goes as its `oversize` entry. After a call the deployment
+    /// failed untyped (`failed`) the batch is its front record alone, as the stub the deployment
+    /// refuses once a call of it alone failed. Only the records the call carries are marked sent.
     fn next(
         store: &EmbeddedStore,
         writer: Writer,
         remainder: bool,
         runtime: &RuntimeWireIdentity,
         frame: usize,
+        failed: &Failed,
     ) -> RemoteResult<Next> {
         let fields = store.fields();
         if !remainder && fields.answered()? {
@@ -789,7 +842,7 @@ impl PushLane {
         let mut from = 0;
         let mut queued = Some(front);
         while let Some(item) = queued.take() {
-            if ready.len() == Limits::ARRAY_ITEMS {
+            if ready.len() == failed.carries() {
                 cut = true;
                 break;
             }
@@ -817,7 +870,7 @@ impl PushLane {
             from = counter + 1;
             record.counter = counter.saturating_sub(base);
             record.since = record.since.saturating_sub(base);
-            let entry = envelope.pushed(&record);
+            let entry = failed.entry(&envelope, &record, counter);
             let mut bytes = entry.measure();
             let mut text = String::new();
             if used + bytes > room {
