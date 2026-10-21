@@ -5,11 +5,22 @@ import kotlin.Exception
 /**
  * An exception that may be thrown or included in a [Result] when an unexpected error occurs calling
  * a Convex backend function.
+ *
+ * A failure that carries one of Convex Embedded's error codes has its [code], and the [refusal] it
+ * names when it names one; both are null for a failure of the deployment's own.
  */
-class ServerError(message: String, cause: Exception? = null) : Exception(message, cause) {
+class ServerError(
+    message: String,
+    cause: Exception? = null,
+    val code: String? = null,
+    val refusal: String? = null,
+) : Exception(message, cause) {
     companion object {
         fun from(exception: ClientException.ServerException): ServerError =
             ServerError(exception.msg, exception)
+
+        fun from(exception: ClientException.EmbeddedException): ServerError =
+            ServerError(exception.msg, exception, exception.code, exception.refusal)
     }
 }
 
@@ -47,5 +58,5 @@ fun ClientException.toError() = when (this) {
     is ClientException.ConvexException -> ConvexError.from(this)
     is ClientException.InternalException -> InternalError.from(this)
     is ClientException.ServerException -> ServerError.from(this)
-    is ClientException.EmbeddedException -> ServerError(msg, this)
+    is ClientException.EmbeddedException -> ServerError.from(this)
 }

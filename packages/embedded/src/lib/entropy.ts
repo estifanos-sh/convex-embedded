@@ -93,7 +93,16 @@ export async function withEntropy<T>(
   // name one more "bound ", every replicated mutation.
   const uuid = crypto ? Object.getOwnPropertyDescriptor(crypto, "randomUUID") : undefined;
   const fill = crypto ? Object.getOwnPropertyDescriptor(crypto, "getRandomValues") : undefined;
-  Date.now = () => Math.trunc(mutationTime);
+  const realDate = Date;
+  const dateDescriptor = Object.getOwnPropertyDescriptor(globalThis, "Date");
+  const frozen = Math.trunc(mutationTime);
+  Date.now = () => frozen;
+  // The device's `Date` (`crates/runtime`, `date`) reads the run's clock for `new Date()` and
+  // `Date()` and builds the original's instance whatever `new.target` is; so does this.
+  globalThis.Date = new Proxy(realDate, {
+    construct: (target, args) => Reflect.construct(target, args.length === 0 ? [frozen] : args),
+    apply: (target) => new target(frozen).toString(),
+  });
   Math.random = () => stream.random();
   if (crypto) {
     crypto.randomUUID = () => stream.uuid();
@@ -102,7 +111,8 @@ export async function withEntropy<T>(
   try {
     return await run();
   } finally {
-    Date.now = realNow;
+    if (dateDescriptor) Object.defineProperty(globalThis, "Date", dateDescriptor);
+    realDate.now = realNow;
     Math.random = realRandom;
     if (crypto) {
       if (uuid) Object.defineProperty(crypto, "randomUUID", uuid);

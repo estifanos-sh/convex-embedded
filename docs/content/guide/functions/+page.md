@@ -45,7 +45,7 @@ The device pushes its writes in order, and the deployment admits each once, by i
 counter, so a resend is answered as the first send was. The deployment runs the same handler on
 what it holds, and that run is the truth: the device's rows take what it wrote, so for plain
 fields the later write wins unless the handler reads and decides. The run sees the device's
-clock and draws: `Date.now()` is the time the device ran the mutation, and `Math.random`,
+clock and draws: `Date.now()`, `new Date()` and `Date()` are the time the device ran the mutation, and `Math.random`,
 `crypto.randomUUID` and `crypto.getRandomValues` draw what they drew on the device.
 
 A run the handler throws on settles `EMBEDDED_REJECTED`, one that crosses a Convex limit or a

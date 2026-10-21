@@ -28,7 +28,7 @@ final class Device: CorePerformer, @unchecked Sendable {
   }
 
   static let log = Logger(subsystem: "dev.convex.embedded", category: "store")
-  private static let ended = Wire.Failure(code: "EMBEDDED_STORE_ENDED", message: "the store was closed")
+  private static let ended = Wire.Failure(code: "EMBEDDED_CLOSED", message: "method called after shutdown began")
   private static let unauthenticated = "unauthenticated"
   /// The index of the store's `setup` call, as the generated `requestSetup` writes it.
   private static let setup: UInt32 = 0

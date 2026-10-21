@@ -351,6 +351,6 @@ internal class Device private constructor(
     }
 
     private const val UNAUTHENTICATED = "unauthenticated"
-    private val ENDED = Failure(code = "EMBEDDED_STORE_ENDED", message = "the store was closed")
+    private val ENDED = Failure(code = "EMBEDDED_CLOSED", message = "method called after shutdown began")
   }
 }

@@ -9,8 +9,8 @@ Every error the package throws is an `EmbeddedError` with a stable `code`; the d
 `ConvexError` whose `data.code` is the same code. Branch on the code, never on the message. An
 application's own error is rethrown as its handler threw it, and a `ConvexError` its handler threw
 on the deployment keeps its `data`, as Convex keeps it. On iOS a coded failure is
-`ClientError.EmbeddedError(msg:code:refusal:)`; on Android it is a `ServerError` whose `cause` is
-a `ClientException.EmbeddedException` carrying `code` and `refusal`.
+`ClientError.EmbeddedError(msg:code:refusal:)`; on Android it is a `ServerError` carrying `code` and
+`refusal`.
 
 The demo's error boundary branches on the code of a store that failed to open and offers to reset
 it:
@@ -45,8 +45,8 @@ function OlderStoreNotice(): ReactElement {
 | `EMBEDDED_OFFLINE`              | a hosted call with no deployment configured, or a hosted action the deployment cannot be reached for                                                    |
 | `EMBEDDED_DEPENDENCY_FAILED`    | a hosted call names a local id no pending write will ever map to the deployment                                                                         |
 | `EMBEDDED_HOSTED_INDETERMINATE` | the client closed after a socket took a hosted mutation or action and before its answer; the deployment may have run it                                 |
-| `EMBEDDED_CLOSED`               | a call after `close()`, or a hosted query the close ended                                                                                               |
-| `EMBEDDED_NOT_OPEN`             | a Node or Bun call before the client's worker started                                                                                                   |
+| `EMBEDDED_CLOSED`               | a call after `close()` on every host, or a hosted query the close ended                                                                                 |
+| `EMBEDDED_NOT_OPEN`             | a browser, Node or Bun call before the client's worker started (iOS, Android and React Native open with the client, so have no such call)               |
 | `EMBEDDED_STORE_INCOMPATIBLE`   | the store holds an outbox of unsent writes this version cannot read; `reset()` it                                                                       |
 | `EMBEDDED_COMMIT_INDETERMINATE` | a durable sync failed; the commit may or may not have landed, and the reopened store decides                                                            |
 | `EMBEDDED_STORE_ENDED`          | the call reached a store that had ended and did nothing; issue it again once the store has reopened                                                     |
