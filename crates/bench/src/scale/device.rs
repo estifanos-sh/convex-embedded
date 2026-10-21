@@ -16,6 +16,8 @@
 //!   the walk seeking to its range's near end and stopping at its far end.
 //! - `search overlay`: a mutation's search stream over the rows it staged costs what it does with
 //!   one chunk when it reads ten rows' chunks: the staged rows are encoded once a stream.
+//! - `held actions`, `completions` (`runs.rs`): the effect entries the engine examines per query run
+//!   and per completed effect while `n` actions each await an effect nothing answers.
 //! - `page read`: a point read of a row `n` bytes long allocates in proportion to `n`, the page the
 //!   store reads it as decoded where it stands and not joined whole first.
 
@@ -30,7 +32,7 @@ use value::{Object, Value};
 
 use crate::HEAP;
 
-const WALL_MS: f64 = 1_792_238_400_000.0;
+pub(super) const WALL_MS: f64 = 1_792_238_400_000.0;
 
 struct Driven {
     core: Core,
@@ -500,7 +502,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             small,
             large,
         );
-        Ok(pass)
+        Ok(pass & super::runs::run(pack, &dir, u64::from(n))?)
     })();
     std::fs::remove_dir_all(&dir).ok();
     match measured {

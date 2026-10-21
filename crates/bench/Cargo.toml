@@ -22,7 +22,7 @@ runtime = ["dep:pack", "dep:runtime", "runtime/compile"]
 # A native host's process charge for one store, stage by stage (`floor.rs`).
 floor = ["runtime", "device"]
 # The core over an application's pack: the device scale gates (`scale/device.rs`).
-device = ["dep:binding", "dep:host", "dep:kernel", "dep:pack"]
+device = ["dep:binding", "dep:host", "dep:kernel", "dep:pack", "dep:runtime"]
 
 [dependencies]
 lsm = { workspace = true }

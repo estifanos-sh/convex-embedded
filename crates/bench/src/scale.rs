@@ -30,6 +30,8 @@ mod host;
 mod lsm;
 #[cfg(not(target_arch = "wasm32"))]
 mod parity;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod runs;
 #[cfg(not(target_arch = "wasm32"))]
 mod search;
 #[cfg(not(target_arch = "wasm32"))]

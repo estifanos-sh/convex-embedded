@@ -1,6 +1,8 @@
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::ptr::{self, NonNull};
 
+use std::collections::BTreeMap;
+
 use rustc_hash::FxHashMap;
 
 use crate::budget;
@@ -62,26 +64,36 @@ pub(crate) struct State {
     #[cfg(feature = "compile")]
     describe: JSValue,
     names: FxHashMap<Box<str>, JSValue>,
-    effects: Vec<Waiting>,
+    effects: FxHashMap<u64, Waiting>,
+    /// The effects each run awaits, by run, so a held run's wait is read without a scan.
+    outstanding: FxHashMap<u64, u32>,
     next_effect: u64,
-    pending: Vec<Held>,
+    /// Effect entries examined by a lookup, which the scale gate counts.
+    visits: u64,
+    pending: BTreeMap<u64, Held>,
     /// Port answers whose promises settle once the job queue drains, in the order they were made.
     deferred: Vec<Deferred>,
-    /// Promises rejected with no handler yet, with their reasons, as QuickJS reports them.
-    rejected: Vec<[JSValue; 2]>,
+    /// Promises rejected with no handler yet, as QuickJS reports them.
+    rejected: Vec<Unhandled>,
     pub(crate) natives: Natives,
+}
+
+/// A promise rejected with no handler yet, with its reason and the run whose JavaScript rejected
+/// it: only that run fails for it.
+struct Unhandled {
+    run: RunId,
+    promise: JSValue,
+    reason: JSValue,
 }
 
 /// An effect a run awaits: the run, and the resolving functions of the promise it awaits.
 struct Waiting {
-    effect: Effect,
     run: RunId,
     settle: [JSValue; 2],
 }
 
 /// A run whose promise is pending across engine calls: an action awaiting its effects.
 struct Held {
-    run: RunId,
     kind: Kind,
     promise: JSValue,
     spent: u64,
@@ -249,9 +261,11 @@ impl Engine {
             #[cfg(feature = "compile")]
             describe: JSValue::UNDEFINED,
             names: FxHashMap::default(),
-            effects: Vec::new(),
+            effects: FxHashMap::default(),
+            outstanding: FxHashMap::default(),
             next_effect: 0,
-            pending: Vec::new(),
+            visits: 0,
+            pending: BTreeMap::new(),
             deferred: Vec::new(),
             rejected: Vec::new(),
             natives: Natives::open(entries, chunks),
@@ -374,7 +388,7 @@ impl Engine {
             return Err(ScriptError::load(self.exception()));
         }
         self.drain()?;
-        self.forget_rejections();
+        self.forget_rejections(RunId(0));
         // SAFETY: `evaluated` is the promise a module's evaluation answers, freed once.
         let failed = unsafe {
             let failed = sys::JS_IsPromise(evaluated)
@@ -496,18 +510,24 @@ impl Engine {
     ) -> Result<(), ScriptError> {
         let ctx = self.ctx();
         let state = state(ctx);
-        let Some(at) = state.effects.iter().position(|held| held.effect == effect) else {
-            return Err(ScriptError::engine("an effect the engine is not awaiting"));
-        };
-        let Waiting {
+        state.visits += 1;
+        let Some(Waiting {
             run,
             settle: [resolve, reject],
             ..
-        } = state.effects.swap_remove(at);
+        }) = state.effects.remove(&effect.0)
+        else {
+            return Err(ScriptError::engine("an effect the engine is not awaiting"));
+        };
+        if let Some(count) = state.outstanding.get_mut(&run.0) {
+            *count -= 1;
+            if *count == 0 {
+                state.outstanding.remove(&run.0);
+            }
+        }
         let (kind, base, budget) = state
             .pending
-            .iter()
-            .find(|held| held.run == run)
+            .get(&run.0)
             .map_or((Kind::Action, 0, None), |held| {
                 (held.kind, held.spent, held.budget)
             });
@@ -538,25 +558,22 @@ impl Engine {
         let segment = &self::state(ctx).segment;
         let spent = segment.spent();
         if segment.ended() {
-            if let Some(at) = self::state(ctx)
-                .pending
-                .iter()
-                .position(|held| held.run == run)
-            {
-                let held = self::state(ctx).pending.swap_remove(at);
+            if let Some(held) = self::state(ctx).pending.remove(&run.0) {
                 // SAFETY: the pending promise is a live value the state owned.
                 unsafe { sys::JS_FreeValue(ctx, held.promise) };
             }
             self.exceeded(run);
-        } else if let Some(held) = self::state(ctx)
-            .pending
-            .iter_mut()
-            .find(|held| held.run == run)
-        {
+        } else if let Some(held) = self::state(ctx).pending.get_mut(&run.0) {
             held.spent = spent;
         }
         self.settle_pending();
         drained
+    }
+
+    /// Effect entries the engine's lookups have examined.
+    #[must_use]
+    pub fn visits(&self) -> u64 {
+        state(self.ctx()).visits
     }
 
     /// The heap QuickJS holds now. It walks every object, so it is a measurement's, never a run's.
@@ -689,7 +706,7 @@ impl Engine {
         if result.is_exception() {
             // SAFETY: the context holds the exception the call threw.
             let thrown = unsafe { sys::JS_GetException(ctx) };
-            self.forget_rejections();
+            self.forget_rejections(run);
             self.threw(run, thrown);
             return;
         }
@@ -700,13 +717,17 @@ impl Engine {
         };
         if pending {
             let held = state(ctx);
-            held.pending.push(Held {
-                run,
-                kind,
-                promise: result,
-                spent: held.segment.spent(),
-                budget: held.segment.budget,
-            });
+            let spent = held.segment.spent();
+            let budget = held.segment.budget;
+            held.pending.insert(
+                run.0,
+                Held {
+                    kind,
+                    promise: result,
+                    spent,
+                    budget,
+                },
+            );
             return;
         }
         self.settle(run, result);
@@ -730,11 +751,11 @@ impl Engine {
             }
         };
         if !fulfilled {
-            self.forget_rejections();
+            self.forget_rejections(run);
             self.threw(run, value);
             return;
         }
-        if let Some(reason) = self.take_rejection() {
+        if let Some(reason) = self.take_rejection(run) {
             // SAFETY: `value` is owned here.
             unsafe { sys::JS_FreeValue(ctx, value) };
             self.threw(run, reason);
@@ -747,24 +768,30 @@ impl Engine {
     /// promise nothing can settle: one that awaits no effect.
     fn settle_pending(&mut self) {
         let ctx = self.ctx();
-        let mut at = 0;
-        while let Some(held) = state(ctx).pending.get(at) {
-            let (run, promise) = (held.run, held.promise);
-            // SAFETY: each pending promise is a live value the state owns.
-            let pending = unsafe { sys::JS_PromiseState(ctx, promise) } == sys::JS_PROMISE_PENDING;
-            let awaits = state(ctx).effects.iter().any(|waiting| waiting.run == run);
-            if pending && awaits {
-                at += 1;
+        let ready: Vec<u64> = state(ctx)
+            .pending
+            .iter()
+            .filter(|(run, held)| {
+                // SAFETY: each pending promise is a live value the state owns.
+                let pending =
+                    unsafe { sys::JS_PromiseState(ctx, held.promise) } == sys::JS_PROMISE_PENDING;
+                !pending || !state(ctx).outstanding.contains_key(run)
+            })
+            .map(|(run, _)| *run)
+            .collect();
+        for run in ready {
+            let Some(Held { promise, .. }) = state(ctx).pending.remove(&run) else {
                 continue;
-            }
-            state(ctx).pending.swap_remove(at);
+            };
+            // SAFETY: the promise is a live value the state owned.
+            let pending = unsafe { sys::JS_PromiseState(ctx, promise) } == sys::JS_PROMISE_PENDING;
             if pending {
                 // SAFETY: the promise is owned here once removed from the state.
                 unsafe { sys::JS_FreeValue(ctx, promise) };
-                self.forget_rejections();
-                self.failed(run, NEVER);
+                self.forget_rejections(RunId(run));
+                self.failed(RunId(run), NEVER);
             } else {
-                self.settle(run, promise);
+                self.settle(RunId(run), promise);
             }
         }
     }
@@ -779,7 +806,7 @@ impl Engine {
     /// Finishes a run that ended past every catch: its budget spent, or Convex's uncatchable
     /// developer error, whose text is its failure's whole message.
     fn exceeded(&mut self, run: RunId) {
-        self.forget_rejections();
+        self.forget_rejections(run);
         let failed = state(self.ctx()).segment.failed.take();
         if let Some(port) = self.port() {
             match &failed {
@@ -833,7 +860,7 @@ impl Engine {
                 unsafe { sys::JS_FreeValue(ctx, thrown) };
                 self.exceeded(run);
             } else {
-                self.forget_rejections();
+                self.forget_rejections(run);
                 self.threw(run, thrown);
             }
             return;
@@ -963,24 +990,26 @@ impl Engine {
         let rejected = &mut state(ctx).rejected;
         if let Some(at) = rejected
             .iter()
-            .position(|[held, _]| held.ptr() == promise.ptr())
+            .position(|held| held.promise.ptr() == promise.ptr())
         {
-            let [held, reason] = rejected.remove(at);
+            let held = rejected.remove(at);
             // SAFETY: both are references the tracker took.
             unsafe {
-                sys::JS_FreeValue(ctx, held);
-                sys::JS_FreeValue(ctx, reason);
+                sys::JS_FreeValue(ctx, held.promise);
+                sys::JS_FreeValue(ctx, held.reason);
             }
         }
     }
 
-    /// The reason of the first promise rejected with no handler, which fails its run; every other
-    /// one is dropped.
-    fn take_rejection(&mut self) -> Option<JSValue> {
+    /// The reason of the first promise `run` rejected with no handler, which fails it; its other
+    /// such promises are dropped, and another run's stay with it.
+    fn take_rejection(&mut self, run: RunId) -> Option<JSValue> {
         let ctx = self.ctx();
-        let rejected = std::mem::take(&mut state(ctx).rejected);
         let mut first = None;
-        for [promise, reason] in rejected {
+        for Unhandled {
+            promise, reason, ..
+        } in state(ctx).rejected.extract_if(.., |held| held.run == run)
+        {
             // SAFETY: both are references the tracker took; the first reason is handed on.
             unsafe {
                 sys::JS_FreeValue(ctx, promise);
@@ -994,8 +1023,8 @@ impl Engine {
         first
     }
 
-    fn forget_rejections(&mut self) {
-        if let Some(reason) = self.take_rejection() {
+    fn forget_rejections(&mut self, run: RunId) {
+        if let Some(reason) = self.take_rejection(run) {
             // SAFETY: the reason is owned here.
             unsafe { sys::JS_FreeValue(self.ctx(), reason) };
         }
@@ -1065,15 +1094,18 @@ impl Drop for Engine {
             for (_, name) in state.names.drain() {
                 sys::JS_FreeValue(ctx, name);
             }
-            for Waiting {
-                settle: [resolve, reject],
-                ..
-            } in state.effects.drain(..)
+            for (
+                _,
+                Waiting {
+                    settle: [resolve, reject],
+                    ..
+                },
+            ) in state.effects.drain()
             {
                 sys::JS_FreeValue(ctx, resolve);
                 sys::JS_FreeValue(ctx, reject);
             }
-            for held in state.pending.drain(..) {
+            for held in std::mem::take(&mut state.pending).into_values() {
                 sys::JS_FreeValue(ctx, held.promise);
             }
             for deferred in state.deferred.drain(..) {
@@ -1081,9 +1113,9 @@ impl Drop for Engine {
                 sys::JS_FreeValue(ctx, deferred.other);
                 sys::JS_FreeValue(ctx, deferred.value);
             }
-            for [promise, reason] in state.rejected.drain(..) {
-                sys::JS_FreeValue(ctx, promise);
-                sys::JS_FreeValue(ctx, reason);
+            for held in state.rejected.drain(..) {
+                sys::JS_FreeValue(ctx, held.promise);
+                sys::JS_FreeValue(ctx, held.reason);
             }
             state.natives.shim.close(ctx);
             sys::JS_FreeContext(ctx);
@@ -1318,27 +1350,29 @@ unsafe extern "C" fn track(
     opaque: *mut c_void,
 ) {
     // SAFETY: the opaque is the engine's state, live as long as its runtime.
-    let rejected = unsafe { &mut (*opaque.cast::<State>()).rejected };
+    let state = unsafe { &mut *opaque.cast::<State>() };
+    let rejected = &mut state.rejected;
     if handled {
         if let Some(at) = rejected
             .iter()
-            .position(|[held, _]| held.ptr() == promise.ptr())
+            .position(|held| held.promise.ptr() == promise.ptr())
         {
-            let [held, reason] = rejected.remove(at);
+            let held = rejected.remove(at);
             // SAFETY: both are references the tracker took.
             unsafe {
-                sys::JS_FreeValue(ctx, held);
-                sys::JS_FreeValue(ctx, reason);
+                sys::JS_FreeValue(ctx, held.promise);
+                sys::JS_FreeValue(ctx, held.reason);
             }
         }
         return;
     }
     // SAFETY: both are live values of the context, kept by their own references.
     unsafe {
-        rejected.push([
-            sys::JS_DupValue(ctx, promise),
-            sys::JS_DupValue(ctx, reason),
-        ]);
+        rejected.push(Unhandled {
+            run: state.segment.run,
+            promise: sys::JS_DupValue(ctx, promise),
+            reason: sys::JS_DupValue(ctx, reason),
+        });
     }
 }
 
@@ -1494,11 +1528,9 @@ unsafe extern "C" fn effect(
     let port = unsafe { &mut *port.as_ptr() };
     match port.effect(op.cast_unsigned(), &state.encoder.out, id) {
         Ok(()) => {
-            state.effects.push(Waiting {
-                effect: id,
-                run: state.segment.run,
-                settle: funcs,
-            });
+            let run = state.segment.run;
+            state.effects.insert(id.0, Waiting { run, settle: funcs });
+            *state.outstanding.entry(run.0).or_default() += 1;
             promise
         }
         Err(rejected) => {
