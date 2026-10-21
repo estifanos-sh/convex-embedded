@@ -24,18 +24,18 @@ const SYSTEM_SIZE: usize = 2 + (ID.len() + 1 + 2) + (CREATION_TIME.len() + 1 + 9
 /// or object: its records from the first to the second and its strings' text from the third to
 /// the fourth, which a write that carries it back copies (`Writer.stored`); a row has none.
 #[derive(Clone, Copy)]
-pub(crate) struct Mark {
-    pub(crate) depth: u32,
-    pub(crate) bytes: f64,
-    pub(crate) binary: bool,
-    pub(crate) size: f64,
-    pub(crate) records: [f64; 4],
+pub struct Mark {
+    pub depth: u32,
+    pub bytes: f64,
+    pub binary: bool,
+    pub size: f64,
+    pub records: [f64; 4],
 }
 
 /// What a walk of rows hands its host, in document order. A row's own field names are handed by
 /// their index among the names the walk was given, then `_creationTime` and `_id`, so a host
 /// names each once a page; a nested object's and an extra field's names are handed whole.
-pub(crate) trait Sink {
+pub trait Sink {
     fn row(&mut self);
     fn field(&mut self, index: usize);
     fn key(&mut self, name: &str);
@@ -83,13 +83,13 @@ impl<'a> Text<'a> {
     }
 }
 
-pub(crate) struct Rows;
+pub struct Rows;
 
 impl Rows {
     /// Walks every row `bytes` holds under the shape whose names `names` joins with NULs, in
     /// ascending order, into `sink`; the first byte that is not a row's canonical encoding is
     /// refused.
-    pub(crate) fn walk(names: &str, bytes: &[u8], sink: &mut dyn Sink) -> Result<(), Refusal> {
+    pub fn walk(names: &str, bytes: &[u8], sink: &mut dyn Sink) -> Result<(), Refusal> {
         let shape: Vec<&str> = if names.is_empty() {
             Vec::new()
         } else {
@@ -105,6 +105,7 @@ impl Rows {
         let mut input = Reader::new(rows);
         let rows_at = bytes.len() - rows.len();
         let mut text = Text { text, at: 0 };
+        let mut open: Vec<(bool, usize)> = Vec::new();
         let mut slots: Vec<(&str, Slot)> = Vec::with_capacity(shape.len() + 2);
         while input.at() < rows.len() {
             let id = text.string(&mut input)?;
@@ -137,7 +138,7 @@ impl Rows {
                 slots.extend(system.next_if(|(held, _)| *held < *name));
                 slots.extend(system.next_if(|(held, _)| *held < *name));
                 slots.push((name, Slot::Shape(index, row.at(), text.at)));
-                Self::skip(&mut row, &mut text)?;
+                Self::skip(&mut row, &mut text, &mut open)?;
             }
             slots.extend(system);
             let extras = row.count()?;
@@ -153,7 +154,7 @@ impl Rows {
                 }
                 last = Some(name);
                 slots.push((name, Slot::Extra(row.at(), text.at)));
-                Self::skip(&mut row, &mut text)?;
+                Self::skip(&mut row, &mut text, &mut open)?;
             }
             row.finish()?;
             if extras > 0 {
@@ -226,10 +227,15 @@ impl Rows {
     }
 
     /// Reads past one value of a row, and past the text of each string it holds.
-    fn skip(input: &mut Reader<'_>, text: &mut Text<'_>) -> Result<(), Refusal> {
+    fn skip(
+        input: &mut Reader<'_>,
+        text: &mut Text<'_>,
+        open: &mut Vec<(bool, usize)>,
+    ) -> Result<(), Refusal> {
         // Each open array or object, with how many values it has left; an object's values each
         // follow their name.
-        let mut open: Vec<(bool, usize)> = vec![(false, 1)];
+        open.clear();
+        open.push((false, 1));
         while let Some((named, left)) = open.last_mut() {
             if *left == 0 {
                 open.pop();

@@ -148,6 +148,9 @@ impl Hosted {
 
     /// The row `id` of `table` was mapped, or dropped: the actions waiting on it are sent again.
     pub(crate) fn mapped(&mut self, table: &str, id: &str) {
+        if self.awaiting.is_empty() {
+            return;
+        }
         if let Some(asked) = self.awaiting.remove(&(table.to_owned(), id.to_owned())) {
             self.waiting.extend(asked);
             self.stirred = true;
@@ -157,10 +160,12 @@ impl Hosted {
     /// An upload completed or was dropped, which writes no row: every action waiting on a file's
     /// id is sent again.
     pub(crate) fn uploaded(&mut self) {
+        let start = ("_storage".to_owned(), String::new());
         let files: Vec<(String, String)> = self
             .awaiting
-            .keys()
-            .filter(|(table, _)| table == "_storage")
+            .range(start..)
+            .map(|(file, _)| file)
+            .take_while(|(table, _)| table == "_storage")
             .cloned()
             .collect();
         for file in files {

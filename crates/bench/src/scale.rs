@@ -13,6 +13,8 @@
 //!   (`tick.rs`, the `device` feature);
 //! - `host`: the allocations of a native host loop reading one turn's effects as their number and
 //!   their answers grow (`host.rs`, the `device` feature);
+//! - `rows`: the allocations of the mobile library's walk of a page's rows as the rows grow
+//!   (`rows.rs`, the `device` feature);
 //! - `device <pack>`: the core's waiting watches and hosted calls (`device.rs`, the `device`
 //!   feature).
 
@@ -30,6 +32,8 @@ mod host;
 mod lsm;
 #[cfg(not(target_arch = "wasm32"))]
 mod parity;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod rows;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod runs;
 #[cfg(not(target_arch = "wasm32"))]
@@ -168,9 +172,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("tick") => tick::run(),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("host") => host::run(),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("rows") => rows::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] | search [dir] | composite [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | host | device <pack>"
+                "usage: bench scale store [dir] | search [dir] | composite [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | host | rows | device <pack>"
             );
             ExitCode::FAILURE
         }

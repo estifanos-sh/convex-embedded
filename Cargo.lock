@@ -171,6 +171,7 @@ dependencies = [
  "kernel",
  "loro",
  "lsm",
+ "mobile",
  "pack",
  "remote",
  "runtime",

@@ -12,7 +12,7 @@ mod ffi;
 mod jni;
 mod performer;
 mod place;
-mod rows;
+pub mod rows;
 
 #[cfg(any(target_os = "android", feature = "abi"))]
 pub use android::*;
