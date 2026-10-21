@@ -21,6 +21,7 @@ import {
 import type { Worker } from "../../worker/runtime";
 import { Opfs } from "../opfs";
 import { Program } from "../program";
+import { Awaiting } from "../../worker/awaiting";
 import { Leader, type RunnerState } from "../../worker/leader";
 import { Peer } from "./peer";
 import {
@@ -172,6 +173,7 @@ export class Coordinator {
     this.compiling = init.compiling === true;
     this.runner = {
       activeMutations: 0,
+      awaiting: new Awaiting(),
       gone: new AbortController(),
       confirm: (mutationIds) => this.confirmed(mutationIds),
       id: this.workerId,

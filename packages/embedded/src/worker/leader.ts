@@ -1,6 +1,5 @@
 import { record } from "../lib/record";
 import { EmbeddedError, EmbeddedInvariantError, storeReopen } from "../lib/error";
-import type { ConnectionFrame } from "../runtime/connection";
 import type { Span } from "../runtime/trace";
 import { Patch, type WatchPatch } from "../runtime/patch";
 import { assertSameRuntimeIdentity } from "./identity";
@@ -12,6 +11,7 @@ import {
   type RuntimeIdentity,
   type SerializedError,
   type Term,
+  type WorkerFrame,
   type WorkerRequest,
   type WorkerResponse,
 } from "./protocol";
@@ -26,10 +26,13 @@ import type { Worker } from "./runtime";
 import type { Peer } from "../browser/coordinator/peer";
 import type { Message } from "../browser/coordinator/protocol";
 import { Once } from "../lib/once";
+import { Awaiting } from "./awaiting";
 
 /** One page's runner as the leader serves it: the local page's, or a follower's over its peer. */
 export interface RunnerState {
   activeMutations: number;
+  /** Whether the page may wait on a remote turn, which is posted to it only then. */
+  awaiting: Awaiting;
   /** Aborted when the page behind the runner is gone: its calls that have not begun never run. */
   gone: AbortController;
   /** Told which of the runner's acknowledged answers had their receipts deleted. */
@@ -173,6 +176,7 @@ export class Leader {
     const existing = this.runners.get(message.workerId);
     const runner: RunnerState = existing ?? {
       activeMutations: 0,
+      awaiting: new Awaiting(),
       gone: new AbortController(),
       confirm: (mutationIds) => peer.send({ mutationIds, op: "acked", term: this.term }),
       id: message.workerId,
@@ -222,7 +226,10 @@ export class Leader {
             });
             return;
           }
-          const result = await this.call(call, runner.gone.signal);
+          const result =
+            call.path === "route"
+              ? await this.route(runner, call)
+              : await this.call(call, runner.gone.signal);
           runner.post({ id: call.id, op: "result", result });
           return;
         }
@@ -496,6 +503,21 @@ export class Leader {
    * path the transport says more about: its acceptance is an event, and one id runs once across
    * every runner that asks for it.
    */
+  private async route(
+    runner: RunnerState,
+    call: Extract<WorkerRequest, { op: "call" }>,
+  ): Promise<unknown> {
+    runner.awaiting.begin();
+    let blocked = false;
+    try {
+      const route = await this.call(call, runner.gone.signal);
+      blocked = record(route)?.execution === "blocked";
+      return route;
+    } finally {
+      runner.awaiting.end(blocked);
+    }
+  }
+
   private async call(
     { args: given, path }: Extract<WorkerRequest, { op: "call" }>,
     gone: AbortSignal,
@@ -708,10 +730,13 @@ export class Leader {
     }
   }
 
-  // Replication frames reach only clients that configured replication.
-  private frame(frame: ConnectionFrame): void {
+  // Replication frames reach only clients that configured replication, and a turn only the
+  // pages that may wait on it.
+  private frame(frame: WorkerFrame): void {
     for (const runner of this.runners.values()) {
+      if (frame.turned === true && !runner.awaiting.waits) continue;
       if (runner.remoteConfigured || frame.replication === undefined) {
+        if (frame.turned === true) runner.awaiting.settle();
         runner.post({ frame, op: "connection" });
       }
     }

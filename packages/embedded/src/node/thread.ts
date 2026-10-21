@@ -9,6 +9,7 @@ import {
 import { Once } from "../lib/once";
 import type { NativeStore } from "../storage/native";
 import { fence as canonicalFence } from "../browser/coordinator/protocol";
+import { Awaiting } from "../worker/awaiting";
 import { Leader, type RunnerState } from "../worker/leader";
 import { asError } from "../worker/port";
 import {
@@ -148,6 +149,7 @@ export class Thread {
     const post = (response: WorkerResponse) => this.post(response);
     this.runner = {
       activeMutations: 0,
+      awaiting: new Awaiting(),
       gone: new AbortController(),
       confirm: () => undefined,
       id: init.runnerId,

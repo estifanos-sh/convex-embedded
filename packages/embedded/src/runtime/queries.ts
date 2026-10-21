@@ -40,10 +40,13 @@ interface Result {
  * (convex-js `browser/sync/local_state.ts`, `optimistic_updates_impl.ts`): one subscription per
  * query however many watches listen, its latest result readable by any watch of the same query
  * while one listens, and the optimistic updates of the mutations still in flight laid over the
- * results, run again in order whenever a result lands.
+ * results, run again in order whenever a result lands. An update reads the results it asks for
+ * and nothing else: an answer costs what the updates touch, however many queries are watched.
  */
 export class Queries {
   private readonly entries = new Map<string, QueryWatch>();
+  /** The same watches under their function's name, which `getAllQueries` reads. */
+  private readonly names = new Map<string, Map<string, QueryWatch>>();
   private readonly updates: Array<{ id: number; run: (store: OptimisticLocalStore) => void }> = [];
   /** The results the updates set, by key: what each watch reads instead of its own. */
   private overlay = new Map<string, Result>();
@@ -63,12 +66,23 @@ export class Queries {
     if (entry === undefined) {
       entry = new QueryWatch(this.source, query, args, () => this.landed(key));
       this.entries.set(key, entry);
+      let named = this.names.get(entry.name);
+      if (named === undefined) {
+        named = new Map();
+        this.names.set(entry.name, named);
+      }
+      named.set(key, entry);
     }
     const stop = entry.onUpdate(callback);
     const listened = entry;
     return () => {
       stop();
-      if (listened.idle && this.entries.get(key) === listened) this.entries.delete(key);
+      if (listened.idle && this.entries.get(key) === listened) {
+        this.entries.delete(key);
+        const named = this.names.get(listened.name);
+        named?.delete(key);
+        if (named?.size === 0) this.names.delete(listened.name);
+      }
     };
   }
 
@@ -106,13 +120,8 @@ export class Queries {
    * overlaid result moved, and `landed`, whose own result did.
    */
   private lay(landed?: string): void {
-    const results = new Map<string, Result>();
-    for (const [key, entry] of this.entries) {
-      const value = entry.settled;
-      if (value !== undefined) results.set(key, { name: entry.name, args: entry.args, value });
-    }
     const set = new Map<string, Result>();
-    const store = new LocalStore(results, set);
+    const store = new LocalStore(this.entries, this.names, set);
     for (const { run } of this.updates) {
       try {
         run(store);
@@ -183,7 +192,8 @@ class QueryHandle implements Watch<unknown> {
 /** Convex's `OptimisticLocalStore` over the results as they landed and the ones updates set. */
 class LocalStore implements OptimisticLocalStore {
   constructor(
-    private readonly results: Map<string, Result>,
+    private readonly entries: ReadonlyMap<string, QueryWatch>,
+    private readonly names: ReadonlyMap<string, ReadonlyMap<string, QueryWatch>>,
     private readonly set: Map<string, Result>,
   ) {}
 
@@ -193,7 +203,8 @@ class LocalStore implements OptimisticLocalStore {
   ): undefined | FunctionReturnType<Query>;
   getQuery(query: FunctionReference, args?: Record<string, Value>): unknown {
     const key = Queries.key(query, args ?? {});
-    return (this.set.get(key) ?? this.results.get(key))?.value;
+    const set = this.set.get(key);
+    return set === undefined ? this.entries.get(key)?.settled : set.value;
   }
 
   getAllQueries<Query extends QueryRef>(
@@ -202,7 +213,10 @@ class LocalStore implements OptimisticLocalStore {
   getAllQueries(query: FunctionReference): { args: Args; value: unknown }[] {
     const name = Queries.name(query);
     const all = new Map<string, Result>();
-    for (const [key, result] of this.results) if (result.name === name) all.set(key, result);
+    for (const [key, entry] of this.names.get(name) ?? []) {
+      const value = entry.settled;
+      if (value !== undefined) all.set(key, { name, args: entry.args, value });
+    }
     for (const [key, result] of this.set) if (result.name === name) all.set(key, result);
     return [...all.values()].map(({ args, value }) => ({ args, value }));
   }

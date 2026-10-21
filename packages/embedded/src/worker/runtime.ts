@@ -1,4 +1,3 @@
-import type { ConnectionFrame } from "../runtime/connection";
 import { CoreRunner } from "../runtime/core-runner";
 import type { RuntimeFunctionManifest } from "../runtime/described";
 import type { Runner } from "../runtime/runner";
@@ -8,6 +7,7 @@ import type { NativeStore } from "../storage/native";
 import type { Transfer } from "../storage/transfer";
 import type { StoreSchema } from "../storage/types";
 import { Once } from "../lib/once";
+import type { WorkerFrame } from "./protocol";
 import { WorkerRemote } from "./remote";
 
 /** What the application's bundle gives the runtime: its functions and its schema. */
@@ -25,7 +25,7 @@ export interface WorkerBundle {
 /** The page side of the worker: where spans and connection frames go. */
 export interface WorkerPage {
   span(span: Span): void;
-  frame(frame: ConnectionFrame): void;
+  frame(frame: WorkerFrame): void;
   /** Whether any page currently listens to spans; unforwarded spans cost nothing. */
   observed(): boolean;
 }
