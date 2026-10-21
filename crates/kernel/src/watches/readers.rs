@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use binding::WatchChange;
+use binding::{Scalar, WatchChange};
 use storage::ColValue;
 use value::Value;
 
@@ -41,6 +41,62 @@ impl Matcher {
                 .collect(),
         }
     }
+
+    /// Whether this is the conversion of `matcher`.
+    fn converts(&self, matcher: &ReadMatch) -> bool {
+        self.fields == matcher.fields
+            && self.bounds.len() == matcher.bounds.len()
+            && self
+                .bounds
+                .iter()
+                .zip(&matcher.bounds)
+                .all(|(held, read)| match (held, read) {
+                    (storage::Bound::Eq { value: held }, binding::Bound::Eq { value: read }) => {
+                        same(held, read)
+                    }
+                    (
+                        storage::Bound::Range {
+                            lower,
+                            lower_inclusive,
+                            upper,
+                            upper_inclusive,
+                        },
+                        binding::Bound::Range {
+                            lower: read_lower,
+                            lower_inclusive: read_lower_inclusive,
+                            upper: read_upper,
+                            upper_inclusive: read_upper_inclusive,
+                        },
+                    ) => {
+                        lower_inclusive == read_lower_inclusive
+                            && upper_inclusive == read_upper_inclusive
+                            && limit(lower.as_ref(), read_lower.as_ref())
+                            && limit(upper.as_ref(), read_upper.as_ref())
+                    }
+                    _ => false,
+                })
+    }
+}
+
+fn limit(held: Option<&ColValue>, read: Option<&Scalar>) -> bool {
+    match (held, read) {
+        (Some(held), Some(read)) => same(held, read),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn same(held: &ColValue, read: &Scalar) -> bool {
+    match (held, read) {
+        (ColValue::Null, Scalar::Null)
+        | (ColValue::Undefined, Scalar::Undefined)
+        | (ColValue::PendingCommitTs, Scalar::CommitTs) => true,
+        (ColValue::Text(held), Scalar::Text { value }) => held == value,
+        (ColValue::Real(held), Scalar::Real { value }) => held.to_bits() == value.to_bits(),
+        (ColValue::Integer(held), Scalar::Int { value }) => held == value,
+        (ColValue::Bool(held), Scalar::Bool { value }) => held == value,
+        _ => false,
+    }
 }
 
 struct Index {
@@ -51,7 +107,7 @@ struct Index {
 type ByTable<T> = BTreeMap<String, T>;
 type ByRow<T> = BTreeMap<Arc<str>, T>;
 type Set = BTreeSet<Reader>;
-type Scans = BTreeMap<Vec<u8>, BTreeMap<(Reader, usize), Matcher>>;
+type Scans = BTreeMap<Vec<u8>, BTreeMap<Reader, Vec<Matcher>>>;
 
 #[derive(Default)]
 pub(crate) struct Readers {
@@ -151,17 +207,29 @@ impl Readers {
                 }
             }
         }
-        if old.points != new.points {
-            for at in 0..old.points.len().max(new.points.len()) {
-                let (left, right) = (old.points.get(at), new.points.get(at));
-                if left == right {
-                    continue;
+        let mut olds = old.points.iter().peekable();
+        let mut news = new.points.iter().peekable();
+        loop {
+            let order = match (olds.peek(), news.peek()) {
+                (None, None) => break,
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(left), Some(right)) => left.order(right),
+            };
+            match order {
+                Ordering::Less => {
+                    if let Some(point) = olds.next() {
+                        self.delete_point(reader, point);
+                    }
                 }
-                if let Some(point) = left {
-                    self.delete_point(reader, at, point);
+                Ordering::Greater => {
+                    if let Some(point) = news.next() {
+                        self.add_point(reader, point);
+                    }
                 }
-                if let Some(point) = right {
-                    self.add_point(reader, at, point);
+                Ordering::Equal => {
+                    olds.next();
+                    news.next();
                 }
             }
         }
@@ -254,12 +322,12 @@ impl Readers {
     }
 
     fn add_points(&mut self, reader: Reader, reads: &ReadSet) {
-        for (at, point) in reads.points.iter().enumerate() {
-            self.add_point(reader, at, point);
+        for point in &reads.points {
+            self.add_point(reader, point);
         }
     }
 
-    fn add_point(&mut self, reader: Reader, at: usize, point: &ReadPoint) {
+    fn add_point(&mut self, reader: Reader, point: &ReadPoint) {
         let value = ColValue::from(point.value.clone());
         self.points
             .entry(point.table.clone())
@@ -268,23 +336,35 @@ impl Readers {
             .or_default()
             .entry(key(&value))
             .or_default()
-            .insert((reader, at), Matcher::new(&point.r#match));
+            .entry(reader)
+            .or_default()
+            .push(Matcher::new(&point.r#match));
     }
 
     fn delete_points(&mut self, reader: Reader, reads: &ReadSet) {
-        for (at, point) in reads.points.iter().enumerate() {
-            self.delete_point(reader, at, point);
+        for point in &reads.points {
+            self.delete_point(reader, point);
         }
     }
 
-    fn delete_point(&mut self, reader: Reader, at: usize, point: &ReadPoint) {
+    fn delete_point(&mut self, reader: Reader, point: &ReadPoint) {
         let value = key(&ColValue::from(point.value.clone()));
         let Some(fields) = self.points.get_mut(&point.table) else {
             return;
         };
         if let Some(values) = fields.get_mut(&point.field) {
             if let Some(entries) = values.get_mut(&value) {
-                entries.remove(&(reader, at));
+                if let Some(matchers) = entries.get_mut(&reader) {
+                    if let Some(at) = matchers
+                        .iter()
+                        .position(|held| held.converts(&point.r#match))
+                    {
+                        matchers.swap_remove(at);
+                    }
+                    if matchers.is_empty() {
+                        entries.remove(&reader);
+                    }
+                }
                 if entries.is_empty() {
                     values.remove(&value);
                 }
@@ -409,8 +489,8 @@ impl Readers {
             let Some(value) = ColValue::of(order::field(document, field)) else {
                 continue;
             };
-            for ((reader, _), matcher) in values.get(&key(&value)).into_iter().flatten() {
-                if !into.contains(reader) && held.meets(matcher) {
+            for (reader, matchers) in values.get(&key(&value)).into_iter().flatten() {
+                if !into.contains(reader) && matchers.iter().any(|matcher| held.meets(matcher)) {
                     into.insert(*reader);
                 }
             }

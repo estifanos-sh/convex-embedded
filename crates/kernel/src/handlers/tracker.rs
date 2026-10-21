@@ -2,6 +2,7 @@
 //! wholesale reruns on any row of it; a point read reruns on that row; an index-bounded scan or a
 //! page reruns when a written row's after image falls inside its bounds or window.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -61,12 +62,86 @@ pub(crate) struct ReadFields {
     pub(crate) fields: Vec<String>,
 }
 
+/// A scan's leading equality. A read set holds its points in [`ReadPoint::order`], each once, so
+/// a rerun's points merge-walk against the last run's.
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadPoint {
     pub(crate) table: String,
     pub(crate) field: String,
     pub(crate) value: Scalar,
     pub(crate) r#match: ReadMatch,
+}
+
+impl ReadPoint {
+    pub(crate) fn order(&self, other: &Self) -> Ordering {
+        self.table
+            .cmp(&other.table)
+            .then_with(|| self.field.cmp(&other.field))
+            .then_with(|| scalar_order(&self.value, &other.value))
+            .then_with(|| self.r#match.fields.cmp(&other.r#match.fields))
+            .then_with(|| {
+                let (left, right) = (&self.r#match.bounds, &other.r#match.bounds);
+                left.iter()
+                    .zip(right)
+                    .map(|(left, right)| bound_order(left, right))
+                    .find(|order| order.is_ne())
+                    .unwrap_or_else(|| left.len().cmp(&right.len()))
+            })
+    }
+}
+
+fn scalar_order(left: &Scalar, right: &Scalar) -> Ordering {
+    const fn rank(scalar: &Scalar) -> u8 {
+        match scalar {
+            Scalar::Null => 0,
+            Scalar::Undefined => 1,
+            Scalar::Text { .. } => 2,
+            Scalar::Real { .. } => 3,
+            Scalar::Int { .. } => 4,
+            Scalar::Bool { .. } => 5,
+            Scalar::CommitTs => 6,
+        }
+    }
+    match (left, right) {
+        (Scalar::Text { value: left }, Scalar::Text { value: right }) => left.cmp(right),
+        (Scalar::Real { value: left }, Scalar::Real { value: right }) => left.total_cmp(right),
+        (Scalar::Int { value: left }, Scalar::Int { value: right }) => left.cmp(right),
+        (Scalar::Bool { value: left }, Scalar::Bool { value: right }) => left.cmp(right),
+        _ => rank(left).cmp(&rank(right)),
+    }
+}
+
+fn limit_order(left: Option<&Scalar>, right: Option<&Scalar>) -> Ordering {
+    match (left, right) {
+        (Some(left), Some(right)) => scalar_order(left, right),
+        _ => left.is_some().cmp(&right.is_some()),
+    }
+}
+
+fn bound_order(left: &binding::Bound, right: &binding::Bound) -> Ordering {
+    use binding::Bound::{Eq, Range};
+    match (left, right) {
+        (Eq { value: left }, Eq { value: right }) => scalar_order(left, right),
+        (
+            Range {
+                lower,
+                lower_inclusive,
+                upper,
+                upper_inclusive,
+            },
+            Range {
+                lower: other_lower,
+                lower_inclusive: other_lower_inclusive,
+                upper: other_upper,
+                upper_inclusive: other_upper_inclusive,
+            },
+        ) => limit_order(lower.as_ref(), other_lower.as_ref())
+            .then_with(|| lower_inclusive.cmp(other_lower_inclusive))
+            .then_with(|| limit_order(upper.as_ref(), other_upper.as_ref()))
+            .then_with(|| upper_inclusive.cmp(other_upper_inclusive)),
+        (Eq { .. }, Range { .. }) => Ordering::Less,
+        (Range { .. }, Eq { .. }) => Ordering::Greater,
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -192,6 +267,8 @@ impl Tracker {
                 });
             }
         }
+        points.sort_by(ReadPoint::order);
+        points.dedup_by(|left, right| left.order(right).is_eq());
         for (table, index, fields, interval, matching) in self.windows {
             windows.push(ReadWindow {
                 table,

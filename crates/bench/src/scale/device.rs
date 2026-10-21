@@ -555,7 +555,24 @@ fn write_stab(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
 /// The allocations a rerun of one watch of `p` point reads takes when one of them moves, beyond
 /// those of a rerun that moves none.
 fn point_refile(pack: &str, dir: &Path, p: u32) -> Result<u64, String> {
-    let mut driven = Driven::open(pack, &dir.join(format!("refile-{p}")))?;
+    refile(pack, dir, p, "watch:points", "1000000:cccc", "refile")
+}
+
+/// The allocations a rerun of one watch of `p` point reads takes when it reads one more, between
+/// two it already read, beyond those of a rerun that reads the same.
+fn point_insert(pack: &str, dir: &Path, p: u32) -> Result<u64, String> {
+    refile(pack, dir, p, "watch:inserted", "1:cccc", "insert")
+}
+
+fn refile(
+    pack: &str,
+    dir: &Path,
+    p: u32,
+    query: &str,
+    moving: &str,
+    label: &str,
+) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("{label}-{p}")))?;
     driven.call(
         CallKind::Mutation,
         "watch:seed",
@@ -564,12 +581,12 @@ fn point_refile(pack: &str, dir: &Path, p: u32) -> Result<u64, String> {
     watch_query(
         &mut driven,
         1,
-        "watch:points",
+        query,
         &watch_args("r", &[("count", f64::from(p))]),
     )?;
     bump(&mut driven, "r:ctl", "0:aaaaaa")?;
     let unmoved = bump(&mut driven, "r:ctl", "0:bbbbbb")?;
-    let moved = bump(&mut driven, "r:ctl", "1000000:cccc")?;
+    let moved = bump(&mut driven, "r:ctl", moving)?;
     Ok(moved.saturating_sub(unmoved))
 }
 
@@ -642,6 +659,18 @@ fn watch_laws(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         "D12",
         "point re-file",
         "allocations per changed point of a rerun, beyond an unchanged one",
+        u64::from(points),
+        small,
+        large,
+    );
+    let (small, large) = (
+        point_insert(pack, dir, points)?,
+        point_insert(pack, dir, 10 * points)?,
+    );
+    pass &= super::flat(
+        "D15",
+        "point insert",
+        "allocations per point a rerun adds among its others, beyond an unchanged rerun",
         u64::from(points),
         small,
         large,

@@ -58,3 +58,27 @@ export const points = replicated.query({
     return found;
   },
 });
+
+/**
+ * The same `count` points of `run`, led by one more at `n = 0.5` while the control row's body
+ * leads with 1: rewriting that row inserts a point among the others.
+ */
+export const inserted = replicated.query({
+  args: { run: v.string(), count: v.number() },
+  handler: async (ctx, { run, count }) => {
+    const control = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", `${run}:ctl`).eq("n", 0))
+      .unique();
+    const extra = control !== null && Number(control.body.split(":")[0]) === 1;
+    let found = 0;
+    for (let at = extra ? -1 : 0; at < count; at += 1) {
+      const row = await ctx.db
+        .query("watch")
+        .withIndex("by_run", (q) => q.eq("run", run).eq("n", at < 0 ? 0.5 : at))
+        .unique();
+      if (row !== null) found += 1;
+    }
+    return found;
+  },
+});
