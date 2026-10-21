@@ -10,6 +10,9 @@
 //! - `feeds`: `n` followed fields that each wait for a snapshot while the push of a record of the
 //!   replica in them is unanswered: a frame that answers nothing costs the allocations it did with
 //!   one, whatever the fields waiting hold (Principle 3: a wait ends on its event).
+//! - `refused`: `n` fields whose snapshot the deployment refused under the capability they hold:
+//!   a frame that answers nothing costs the allocations it did with one, each field waiting for a
+//!   page to disclose another capability.
 //! - `frame`: one inbound frame of `n` bytes, from the buffer it arrived in to the driver's answer:
 //!   the bytes allocated stay those of a frame of one byte, the frame being lent and never copied.
 //! - `drain-fields`: the turn that settles one push while `n` other fields are held for records no
@@ -41,7 +44,10 @@ use remote::{
     Command, DeploymentUrl, Effect, Input, Operations, RemoteConfig, RemoteDriver, RemoteScope,
     RemoteSubscription,
 };
-use storage::{EmbeddedStore, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite, Value};
+use storage::{
+    EmbeddedStore, RemoteHeldPage, RemotePageReceipt, RemotePageWrite, RunEffects, RunFinish,
+    RunPush, RunRoom, RunStart, RunWrite, Value,
+};
 use value::Object;
 
 use crate::fixture::device::{field_at, schema};
@@ -319,6 +325,98 @@ fn feeds(dir: &Path, n: usize) -> Result<u64, String> {
     Ok(usage.blocks)
 }
 
+/// The allocations of one frame that answers nothing while `n` fields hold a snapshot the
+/// deployment refused under the capability they hold: each waits for a page to disclose another.
+/// The store holds a page the driver has not read again, which keeps the fields it restores.
+fn refused(dir: &Path, n: usize) -> Result<u64, String> {
+    let (store, entropy) = store(dir, &format!("refused-{n}"))?;
+    (|| {
+        store.migration().prepare(&schema())?;
+        let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
+        store.fields().bind(writer)?;
+        for at in 0..n {
+            let field = field_at(at);
+            store.fields().create(&field)?;
+            store.fields().hold(&field, 5, Some([1; 16]))?;
+        }
+        let page = RemoteHeldPage {
+            subscription: "s".to_owned(),
+            scope: "notes:list".to_owned(),
+            function: "notes:list".to_owned(),
+            args: Value::Object(Object::new()),
+            position: String::new(),
+            answered: false,
+            cursor: None,
+            last: None,
+            epoch: 0,
+            result_key: "notes:list".to_owned(),
+        };
+        store
+            .remote()
+            .page()
+            .attempt()
+            .write("s", &"0".repeat(64))?;
+        store.remote().held().write(
+            RemotePageWrite {
+                subscription: "s".to_owned(),
+                members: Vec::new(),
+                projections: Vec::new(),
+                files: Vec::new(),
+                received_time: 1,
+                results: Vec::new(),
+                kept: false,
+                observed: None,
+            },
+            &RemotePageReceipt {
+                page_id: "0".repeat(64),
+            },
+            &page,
+        )?;
+        Ok::<_, storage::StorageError>(())
+    })()
+    .map_err(|error| error.to_string())?;
+    let (mut driver, socket) = linked(store, entropy)?;
+    let ping = || Input::Frame {
+        socket,
+        text: "{\"type\":\"Ping\"}",
+    };
+    driver.input(value::Time::ZERO, ping());
+    let mut refusals = 0;
+    while let Some(request) = opened(&driver.effects()) {
+        refusals += 1;
+        driver.input(
+            value::Time::ZERO,
+            Input::Frame {
+                socket,
+                text: &format!(
+                    r#"{{"type":"MutationResponse","requestId":{request},"success":false,"result":"refused","errorData":"refused"}}"#
+                ),
+            },
+        );
+    }
+    if refusals != n {
+        return Err(format!("{refusals} snapshots were refused of {n}"));
+    }
+    driver.input(value::Time::ZERO, ping());
+    driver.effects();
+    let (usage, ()) = HEAP.measure(|| driver.input(value::Time::ZERO, ping()));
+    Ok(usage.blocks)
+}
+
+/// The gate of snapshots the deployment refused: a frame beside the fields waiting on a page.
+fn refusing(dir: &Path, n: usize) -> Result<bool, String> {
+    let (small, large) = (refused(dir, n)?, refused(dir, 10 * n)?);
+    Ok(report(
+        "refused snapshots: a frame",
+        "allocations",
+        n,
+        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
+        "<= 2x",
+        large <= 2 * small.max(1),
+    ))
+}
+
 /// The bytes allocated taking one inbound frame of `n` bytes from the buffer it arrived in to the
 /// driver's answer: the host's decode of the frame and the driver's turn over it.
 fn framed(dir: &Path, n: usize) -> Result<u64, String> {
@@ -397,6 +495,18 @@ fn pins(dir: &Path, n: usize) -> Result<u64, String> {
         ));
     }
     Ok(usage.blocks)
+}
+
+/// The id of the snapshot open the driver last put on the wire.
+fn opened(effects: &[Effect]) -> Option<u64> {
+    effects.iter().rev().find_map(|effect| {
+        let Effect::Send { frame, .. } = effect else {
+            return None;
+        };
+        let frame: serde_json::Value = serde_json::from_str(frame).ok()?;
+        (frame["type"] == "Mutation" && frame["args"][0]["request"]["kind"] == "open")
+            .then(|| frame["requestId"].as_u64())?
+    })
 }
 
 /// The id of the mutation the driver last put on the wire and the pins it carries.
@@ -1015,6 +1125,7 @@ fn followed(dir: &Path, n: usize) -> Result<bool, String> {
         large <= 2 * small.max(1),
     );
     held &= watched(dir)?;
+    held &= refusing(dir, n)?;
     Ok(held)
 }
 

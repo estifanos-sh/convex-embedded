@@ -395,6 +395,7 @@ impl Feeds {
                     self.redisclosing.remove(&reference);
                     self.pinning.insert(reference.clone());
                 }
+                self.raised(&reference);
             } else {
                 self.pinning.insert(reference.clone());
                 self.held.insert(reference, feed);
@@ -571,6 +572,7 @@ impl Feeds {
                         self.pinning.insert(reference.clone());
                     }
                 }
+                self.raised(&reference);
             } else {
                 self.pinning.insert(reference.clone());
                 self.draining.insert(reference.clone());
@@ -705,6 +707,7 @@ impl Feeds {
             match result {
                 FunctionResult::Value(value) => {
                     self.answer(session, &mut tick, &reference, FeedPage::decode(value)?)?;
+                    self.raised(&reference);
                     if !self.waiting.contains(&reference) {
                         session.base.settle(subscriber);
                     }
@@ -852,6 +855,13 @@ impl Feeds {
     /// The deployment refused `reference`'s snapshot under `capability`: it opens again once a
     /// page discloses the field under another, and the pages that disclose it are read again.
     fn refuse(&mut self, reference: &str, capability: Capability) {
+        let current = self
+            .held
+            .get(reference)
+            .and_then(|feed| feed.capability.as_ref());
+        if current == Some(&capability) {
+            self.looking.remove(reference);
+        }
         self.reopening.insert(reference.to_owned(), capability);
         self.stale.extend(
             self.pages
@@ -859,6 +869,21 @@ impl Feeds {
                 .filter(|(_, references)| references.contains(reference))
                 .map(|(page, _)| page.clone()),
         );
+    }
+
+    /// A page disclosed `reference` under a capability other than the one its snapshot was
+    /// refused under: the field is looked at again.
+    fn raised(&mut self, reference: &str) {
+        let Some(refused) = self.reopening.get(reference) else {
+            return;
+        };
+        let current = self
+            .held
+            .get(reference)
+            .and_then(|feed| feed.capability.as_ref());
+        if self.due.contains(reference) && current != Some(refused) {
+            self.looking.insert(reference.to_owned());
+        }
     }
 
     /// Whether a record of this replica pending in `reference` is one its push has not answered:
