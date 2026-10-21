@@ -3,6 +3,7 @@ import type { WithoutSystemFields } from "convex/server";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { IndexKey } from "../server/key";
+import { Ends } from "./ends";
 import { Meter } from "./meter";
 import type { Doc, Id, MutationCtx } from "./server";
 
@@ -16,22 +17,26 @@ export interface Range {
   readonly hi: ArrayBuffer;
 }
 
-const LAYERS = "by_topic_and_layer_and_lo";
-const SPANS = "by_topic_and_lo_and_hi";
+const GROUPS = "by_topic_and_hi_and_lo";
 
 /**
  * The holders on each topic, of every replica, kept so the fan finds exactly the ones whose page
- * holds a key. Holders of one range share it (`ranges`), and a topic's ranges are filed in layers,
- * each a range in the lowest layer none of whose ranges it crosses: a layer's ranges are
- * disjoint, so the one range of a layer that can hold a key is its last starting below it. A
- * stab costs a read a layer and the holders it finds, and the layers are as many as the most
- * distinct ranges that cross one another, whatever the pages and replicas holding them.
+ * holds a key. Holders of one range share it (`ranges`), and the ranges ending at one key are a
+ * group that never moves, whose least `lo` the topic's end tree holds (`Ends`): a key lies in one
+ * of a group's ranges exactly when the group ends at or past it and its least is below it. A stab
+ * reads the tree's nodes over the groups it hits and the ranges it finds; a range placed below its
+ * group's least, or dropped as its least, writes its end key's leaf and climbs only while a least
+ * or a node's width moves, and any other range touches no node.
  */
 export class Holders {
+  readonly #ends: Ends;
+
   constructor(
     private readonly ctx: MutationCtx,
     private readonly meter = new Meter(ctx),
-  ) {}
+  ) {
+    this.#ends = new Ends(ctx);
+  }
 
   /**
    * Files `held` for `pageId` under `generation`, in the range it reads, filed first when no
@@ -45,7 +50,6 @@ export class Holders {
   ): Promise<boolean> {
     if (await this.meter.spent()) return false;
     const range = await this.#range(held);
-    if (range === undefined) return false;
     const document = {
       ...held,
       replicaId,
@@ -62,45 +66,35 @@ export class Holders {
     await this.ctx.db.insert("holders", document);
   }
 
-  /** The range `held` reads, filed in the lowest layer it fits when no holder reads it yet. */
-  async #range(held: Held): Promise<Id<"ranges"> | undefined> {
-    const db = this.ctx.db;
-    const same = await db
+  /**
+   * The range `held` reads, filed in its group when no holder reads it yet. Only the group's
+   * ranges at or below `lo` are read, so a range above its group's least reads one.
+   */
+  async #range(held: Held): Promise<Id<"ranges">> {
+    const below = await this.ctx.db
       .query("ranges")
-      .withIndex(SPANS, (q) => q.eq("topic", held.topic).eq("lo", held.lo).eq("hi", held.hi))
+      .withIndex(GROUPS, (q) => q.eq("topic", held.topic).eq("hi", held.hi).lte("lo", held.lo))
+      .order("desc")
       .first();
-    if (same !== null) return same._id;
-    for (let layer = 0; ; layer += 1) {
-      if (await this.meter.spent()) return undefined;
-      const last = await db
-        .query("ranges")
-        .withIndex(LAYERS, (q) => q.eq("topic", held.topic).eq("layer", layer).lt("lo", held.hi))
-        .order("desc")
-        .first();
-      if (last !== null && Holders.crosses(last, held)) continue;
-      return await db.insert("ranges", { topic: held.topic, layer, lo: held.lo, hi: held.hi });
-    }
+    if (below !== null && Holders.compare(below.lo, held.lo) === 0) return below._id;
+    const id = await this.ctx.db.insert("ranges", { topic: held.topic, lo: held.lo, hi: held.hi });
+    if (below === null) await this.#ends.lower(held.topic, held.hi, held.lo);
+    return id;
   }
 
   /**
-   * The ranges on `topic` holding `key`: in each layer, the last starting below it, when it
-   * reaches the key.
+   * The ranges on `topic` holding `key`, each group's from its highest `lo` down, so dropping
+   * them in this order moves the group's least only at its last.
    */
   async stab(topic: ArrayBuffer, key: ArrayBuffer): Promise<Spread[]> {
-    const db = this.ctx.db;
-    const top = await db
-      .query("ranges")
-      .withIndex(LAYERS, (q) => q.eq("topic", topic))
-      .order("desc")
-      .first();
     const out: Spread[] = [];
-    for (let layer = 0; top !== null && layer <= top.layer; layer += 1) {
-      const last = await db
+    for (const hi of await this.#ends.stab(topic, key)) {
+      const hits = await this.ctx.db
         .query("ranges")
-        .withIndex(LAYERS, (q) => q.eq("topic", topic).eq("layer", layer).lt("lo", key))
+        .withIndex(GROUPS, (q) => q.eq("topic", topic).eq("hi", hi).lt("lo", key))
         .order("desc")
-        .first();
-      if (last !== null && Holders.holds(last, key)) out.push(last);
+        .collect();
+      out.push(...hits);
     }
     return out;
   }
@@ -112,17 +106,25 @@ export class Holders {
       .query("holders")
       .withIndex("by_range", (q) => q.eq("range", holder.range))
       .first();
-    if (left === null) await this.ctx.db.delete("ranges", holder.range);
+    if (left !== null) return;
+    const range = await this.ctx.db.get("ranges", holder.range);
+    if (range !== null) await this.drop(range);
+  }
+
+  /** Deletes `range`, raising its group's least in the tree when it was the least. */
+  async drop(range: Spread): Promise<void> {
+    await this.ctx.db.delete("ranges", range._id);
+    const least = await this.ctx.db
+      .query("ranges")
+      .withIndex(GROUPS, (q) => q.eq("topic", range.topic).eq("hi", range.hi))
+      .first();
+    if (least !== null && Holders.compare(least.lo, range.lo) < 0) return;
+    await this.#ends.raise(range.topic, range.hi, least?.lo);
   }
 
   /** Whether `key` lies in `range`: past its `lo`, up to its `hi`. */
   static holds(range: Range, key: ArrayBuffer): boolean {
     return Holders.compare(range.lo, key) < 0 && Holders.compare(key, range.hi) <= 0;
-  }
-
-  /** Whether two ranges share a key. */
-  static crosses(left: Range, right: Range): boolean {
-    return Holders.compare(left.lo, right.hi) < 0 && Holders.compare(right.lo, left.hi) < 0;
   }
 
   static compare(left: ArrayBuffer, right: ArrayBuffer): number {

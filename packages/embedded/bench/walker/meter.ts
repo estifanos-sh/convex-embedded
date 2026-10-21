@@ -15,7 +15,7 @@ export class MeterCost {
     const topic = new Uint8Array(32).fill(7).buffer;
     const bound = new Uint8Array(4).buffer;
     await deployment.run("fill", async (ctx: MutationCtx) => {
-      const range = await ctx.db.insert("ranges", { topic, layer: 0, lo: bound, hi: bound });
+      const range = await ctx.db.insert("ranges", { topic, lo: bound, hi: bound });
       for (let at = 0; at < count; at++)
         await ctx.db.insert("holders", {
           topic,

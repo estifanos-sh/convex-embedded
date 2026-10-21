@@ -528,17 +528,30 @@ export default defineSchema({
     .index("by_table", ["table"]),
 
   /**
-   * A range `lo < key <= hi` some holder on a topic reads, filed in the lowest `layer` none of whose
-   * ranges it crosses, so a layer's ranges are disjoint (`Holders`). Deleted with its last holder.
+   * A range `lo < key <= hi` some holder on a topic reads (`Holders`), shared by every holder
+   * reading it and deleted with its last. The ranges ending at one key are a group, its least
+   * `lo` the first of `by_topic_and_hi_and_lo`, which the topic's end tree holds (`ends`).
    */
   ranges: defineTable({
     topic: v.bytes(),
-    layer: v.number(),
     lo: v.bytes(),
     hi: v.bytes(),
-  })
-    .index("by_topic_and_layer_and_lo", ["topic", "layer", "lo"])
-    .index("by_topic_and_lo_and_hi", ["topic", "lo", "hi"]),
+  }).index("by_topic_and_hi_and_lo", ["topic", "hi", "lo"]),
+
+  /**
+   * A node of a topic's end tree (`Ends`): at level 0 each entry an end key of the topic's ranges
+   * and the least `lo` ending there, above it each entry a child node by its `key` and the least
+   * under it. A node's `key` bounds the end keys under it from below, the empty key for the first
+   * node of a level, so a level's node holding a key is the last at or below it.
+   */
+  ends: defineTable({
+    topic: v.bytes(),
+    level: v.number(),
+    key: v.bytes(),
+    entries: v.array(
+      v.object({ key: v.bytes(), least: v.bytes(), child: v.optional(v.id("ends")) }),
+    ),
+  }).index("by_topic_and_level_and_key", ["topic", "level", "key"]),
 
   /**
    * The row-sync epoch, one document once `rows.rotate` first runs (epoch 0 before): every page

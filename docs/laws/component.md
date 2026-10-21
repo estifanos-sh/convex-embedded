@@ -62,6 +62,20 @@ Nothing is added to an app table's schema.
   the admission row) carries it on its first queue row, and the batch that places that row deletes
   the replica's records below it as far as its meter allows (`component/sequenced/release.ts`), a
   later move taking the rest, so a push spends nothing on it but that point.
+- A page's holders (`holders`) each name the range they read (`ranges`, one a distinct topic,
+  `lo` and `hi`, shared by every holder reading it and deleted with its last), and the ranges ending
+  at one key on a topic are a group that never moves, its least `lo` the first of its index range.
+  A topic's end keys are a B+-tree (`ends`, `component/ends.ts`): a leaf entry is an end key and its
+  group's least `lo`, an inner entry a child, the lower bound of the end keys under it and their
+  least; every node but the root holds 2 to 4 entries (`Ends.WIDTH`), so the tree is at most
+  `log2(n)` levels deep for `n` end keys in whatever order ranges come and go. A stab reads the
+  root, the path to its key and the nodes over the groups whose ranges hold it, then those ranges.
+  A range placed at or above its group's least reads one range and writes no node; one below it,
+  or a new end key, reads its leaf by its level's index and climbs only while a least or a node's
+  width moves (a split or merge adds its neighbour), and dropping a group's least does the same.
+  The fan drops a stab's hits from each group's highest `lo` down, so a group's least moves once.
+  No operation's documents grow with the ranges that cross, and placements whose end keys fall in
+  different leaves share no document.
 - A snapshot hold (`snapshots`) is one a replica and field: a replica's open of a field replaces
   the hold its earlier open left, so a retried or abandoned open pins collection no further than
   the replica's newest.

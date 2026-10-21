@@ -184,7 +184,8 @@ export class Txn {
     const txn = this;
     const tables = this.tables;
     return {
-      get: async (id: string) => {
+      get: async (...ref: [string] | [string, string]) => {
+        const id = ref[ref.length - 1] as string;
         txn.spent.databaseQueries += 1;
         const doc = tables.table(id.split("|")[0] as string).docs.get(id);
         return doc === undefined ? null : txn.#read(doc);
@@ -200,7 +201,11 @@ export class Txn {
         txn.#undo.push(() => table.docs.delete(id));
         return id;
       },
-      patch: async (id: string, value: Record<string, Value>) => {
+      patch: async (
+        ...ref: [string, Record<string, Value>] | [string, string, Record<string, Value>]
+      ) => {
+        const id = ref[ref.length - 2] as string;
+        const value = ref[ref.length - 1] as Record<string, Value>;
         const table = tables.table(id.split("|")[0] as string);
         const held = table.docs.get(id);
         if (held === undefined) throw new Error(`patch of no document ${id}`);

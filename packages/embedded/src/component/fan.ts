@@ -186,7 +186,7 @@ export class Fan {
         await this.ctx.db.delete("holders", member._id);
         await this.#flags.mark(member.pageId, member.generation);
       }
-      await this.ctx.db.delete("ranges", range._id);
+      await this.#holders.drop(range);
     }
     return true;
   }

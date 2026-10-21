@@ -195,6 +195,14 @@ answered waits unread (`Fed::Wait`), and a snapshot whose `pending` would name o
 until the push answers it; the push lane sends meanwhile, whatever records await their entries.
 Two live copies of one store each rotate on their first reclaimed answer.
 
+A page's holders are collected in metered slices: a page's stale generations (`rows.prune`), a
+retired epoch or replica's pages (`Collection`), and the fan's dirtied holders (`Fan`). A range
+goes with its last holder and is dropped through its topic's end tree (`Holders.drop`, `Ends`):
+one root-to-leaf path read, and only the nodes whose least or entries move written, so each drop
+costs O(log n) documents for a topic of n end keys, a slice stops at its meter between whole drops,
+and the tree's leasts always agree with the ranges left. The fan drops a group's hits from the
+highest `lo` down, so a group's least moves, and the tree is written, at most once a group.
+
 ## Scheduled jobs
 
 A scheduled job that succeeded, failed or was canceled stays in the store for exactly as long as

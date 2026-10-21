@@ -69,7 +69,7 @@ export class Scale {
       small: held[0] ?? 0,
       large: held[1] ?? 0,
     });
-    for (const shape of ["replicas", "tilings"] as const)
+    for (const shape of ["replicas", "tilings", "crossing"] as const)
       gates.push({
         item: shape === "replicas" ? "17" : "15",
         name: `fan ${shape}`,
@@ -78,6 +78,14 @@ export class Scale {
         small: await FanCost.run(shape, 100),
         large: await FanCost.run(shape, 1_000),
       });
+    gates.push({
+      item: "15",
+      name: "fan placing",
+      unit: "documents a crossing range placed",
+      n: 100,
+      small: await FanCost.place(100),
+      large: await FanCost.place(1_000),
+    });
     for (const [name, unit, run] of [
       ["queue listing", "documents a listing", (count: number) => QueueCost.reads(count)],
       [
