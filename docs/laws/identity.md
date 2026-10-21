@@ -68,11 +68,21 @@ unplace's target), and applies only where they hold, so no op lands by position 
   `pause` and `resume`): the session sends `Authenticate` with the new provider's token on the
   socket it holds and reads the identity the deployment accepts, its connection, query set and
   reconnect state carrying on, so the change counts no connection (`connectionCount`) and no
-  failure (`connectionRetries`). Where that identity keeps the store in its partition (the same
-  subject, a refreshed token, signed out to signed out) the session continues; where it moves the
-  store to another partition, the session ends and one started on that partition replaces it (its
-  replica, pulls and pushes), as does a session the store moved under any other way. That end is
-  deliberate: it arms no reconnect backoff and counts no failure. The core does all of it itself
+  failure (`connectionRetries`). A socket still opening opens again under the new provider's
+  token, and the replaced provider's is forgotten. Until the deployment answers that identity the
+  session is paused, as convex-js pauses its socket: it dispatches no push, walks no upload or
+  download, and takes up nothing its round trips or held queries answer (no page, row or field
+  is written), holding those answers. A push or upload request it sent before is answered on the
+  socket that took it, and a connection opened during the pause sends none of them again, so none
+  goes under the new identity's token. Where that identity keeps the store in its partition (the
+  same subject, a refreshed token, signed out to signed out) the session takes the answers up,
+  sends again what a new connection passed by, and continues; where it moves the store to another
+  partition, the session drops them and ends, its unanswered writes staying queued in the
+  partition they were made in for that partition's next session,
+  and one started on that partition replaces it (its replica, pulls and pushes), as does a session
+  the store moved under any other way. That end is deliberate: it arms no reconnect backoff and
+  counts no failure. A session that cannot read the identity starts again under the new
+  provider. The core does all of it itself
   (`crates/kernel/src/replication.rs`), a host only naming the provider. A write the left
   partition holds unpushed stays with it and lands once, under the identity it was made under.
   An application holding state across the move (an open document) drops it when the move is
@@ -98,10 +108,14 @@ unplace's target), and applies only where they hold, so no op lands by position 
   then a null forced refresh, which signs the device out) or the deployment refuses its token
   (a forced refresh after the deployment's `AuthError` returns the token it just refused, or the
   deployment refuses fresh tokens past Convex's two confirmation attempts: the session runs
-  unauthenticated, and the identity it negotiates is signed out); a plain reconnect resends the
+  unauthenticated, and the identity it negotiates is signed out). An `AuthError` of an identity
+  version the session has moved past, or one the token update did not cause while a token waits
+  for the deployment's confirmation, is not the current token's, and neither refuses it nor
+  restarts the socket (convex-js `AuthenticationManager.onAuthError`); a plain reconnect resends the
   last token and asks the provider for no refresh, as Convex's client does; a provider waiting for the deployment reports nothing.
   A replication session is bound to the partition it found on its first store job, or the one its
-  own identity negotiation moved the store to, and none of its store jobs runs once anything else
+  own identity negotiation moved the store to (never one an in-place authentication's
+  negotiation moved it to: that ends the session), and none of its store jobs runs once anything else
   moved the store (the session's store, `crates/remote/src/store.rs`), so it never pushes,
   uploads or pulls one partition's data under another identity's token. A POST's answer is the
   one store write that crosses a move: it keeps its receipt only on its own upload, in the

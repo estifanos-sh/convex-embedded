@@ -32,6 +32,12 @@
 //! - `pending`: a pull answered with what remains pending while `n` pushed mutations are queued,
 //!   each with its record unresolved: the entries the store's scans step onto and the allocations
 //!   stay those of one pending mutation, whatever is pending.
+//! - `authenticate`: `n` held pages that all change while the session authenticates in place
+//!   (docs/laws/identity.md, Partition switch): none is taken up before the identity read answers;
+//!   an identity that keeps the store's partition takes every one up, and one that moves it ends
+//!   the driver closed with none taken up. A count, held at `n` and `10n`. A push sent before the
+//!   authentication is not sent again by a connection opened during it: an identity that moves
+//!   the store sends it never, one that keeps it sends it once.
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -725,6 +731,8 @@ struct Deployment {
     socket: u32,
     version: (u32, u64),
     watching: Vec<(u64, String)>,
+    /// The session's `embedded:identity` read, once it asks.
+    identity: Option<u64>,
     acks: usize,
     blocks: u64,
 }
@@ -834,6 +842,7 @@ impl Deployment {
                             let id = request["pageId"].as_str().unwrap_or("").to_owned();
                             self.watching.push((query, id));
                         }
+                        Some("identity") => self.identity = Some(query),
                         _ => {}
                     }
                 }
@@ -867,11 +876,221 @@ impl Deployment {
 /// The allocations of the turns that take up two transitions that change each of `n` watched
 /// pages, the second arriving while the first's acknowledgements are unanswered.
 fn burst(dir: &Path, n: usize) -> Result<u64, String> {
-    let (store, mut entropy) = store(dir, &format!("burst-{n}"))?;
+    let mut deployment = watching(dir, &format!("burst-{n}"), n, None)?;
+    let updates = deployment
+        .watching
+        .iter()
+        .map(|(query, id)| {
+            let at = id.trim_start_matches("pg").parse::<usize>().unwrap_or(0);
+            (*query, Deployment::page(Some(id), at, "g", "y"))
+        })
+        .collect::<Vec<_>>();
+    let query_set = deployment.version.0;
+    deployment.transition(query_set, &updates);
+    let again = deployment
+        .watching
+        .iter()
+        .map(|(query, id)| {
+            let at = id.trim_start_matches("pg").parse::<usize>().unwrap_or(0);
+            (*query, Deployment::page(Some(id), at, "k", "z"))
+        })
+        .collect::<Vec<_>>();
+    deployment.transition(query_set, &again);
+    deployment.drain()?;
+    if deployment.acks < n {
+        return Err(format!(
+            "{} of {n} changed pages were acknowledged",
+            deployment.acks
+        ));
+    }
+    Ok(deployment.blocks)
+}
+
+/// The changed pages taken up while `n` held pages all change during an in-place authentication:
+/// before the identity read answers, after an answer that keeps the store's partition, and after
+/// one that moves it, which must end the driver closed.
+fn authenticate(dir: &Path, n: usize) -> Result<(usize, usize, usize), String> {
+    let mut taken = [0; 3];
+    for (moves, key) in [(false, ""), (true, "user|moved")] {
+        let name = format!("authenticate-{n}-{moves}");
+        let mut deployment = watching(dir, &name, n, Some("unauthenticated"))?;
+        deployment.driver.input(
+            value::Time::ZERO,
+            Input::Call {
+                call: 3,
+                command: Command::Authenticate { provider: None },
+            },
+        );
+        deployment.drain()?;
+        let identity = deployment
+            .identity
+            .ok_or("the session read no identity as it authenticated")?;
+        let updates = deployment
+            .watching
+            .iter()
+            .map(|(query, id)| {
+                let at = id.trim_start_matches("pg").parse::<usize>().unwrap_or(0);
+                (*query, Deployment::page(Some(id), at, "a", "w"))
+            })
+            .collect::<Vec<_>>();
+        let query_set = deployment.version.0;
+        deployment.transition(query_set, &updates);
+        deployment.drain()?;
+        taken[0] += deployment.acks;
+        let named = if moves {
+            r#"{"tokenIdentifier":"moved"}"#
+        } else {
+            "null"
+        };
+        let answer = format!(
+            r#"{{"contractId":"{}","identityKey":"{key}","identity":{named},"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
+            storage::CURRENT_WIRE_CONTRACT_ID
+        );
+        deployment.transition(query_set, &[(identity, answer)]);
+        if moves {
+            let effects = deployment.driver.effects();
+            let ended = effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Ended(Ok(()))));
+            if !ended {
+                return Err("an identity that moved the store left the driver running".to_owned());
+            }
+            taken[2] += effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::Send { frame, .. } if frame.contains("\"ack\"")))
+                .count();
+        } else {
+            deployment.drain()?;
+            taken[1] += deployment.acks;
+        }
+    }
+    Ok((taken[0], taken[1], taken[2]))
+}
+
+/// The mutation frames among `effects`.
+fn mutations(effects: &[Effect]) -> usize {
+    effects
+        .iter()
+        .filter(|effect| matches!(effect, Effect::Send { frame, .. } if frame.contains(r#""type":"Mutation""#)))
+        .count()
+}
+
+/// The push frames a driver sends while it authenticates in place with a push unanswered, its
+/// socket dropping and opening again during the pause, and then once the identity read answers,
+/// keeping the store's partition or, with `moves`, moving it.
+fn resent(dir: &Path, moves: bool) -> Result<(usize, usize), String> {
+    let (store, entropy) = store(dir, &format!("resent-{moves}"))?;
+    (|| {
+        store.migration().prepare(&schema())?;
+        store.identity().write("unauthenticated", None)?;
+        let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
+        store.fields().bind(writer)?;
+        queue(&store, "pushed", None)
+    })()
+    .map_err(|error| error.to_string())?;
+    let (mut driver, socket) = linked(store, entropy)?;
+    if mutations(&driver.effects()) == 0 {
+        return Err("the driver sent no push before it authenticated".to_owned());
+    }
+    let now = value::Time::ZERO;
+    driver.input(
+        now,
+        Input::Call {
+            call: 3,
+            command: Command::Authenticate { provider: None },
+        },
+    );
+    driver.input(
+        now,
+        Input::Closed {
+            socket,
+            reason: "dropped".to_owned(),
+        },
+    );
+    driver.input(now, Input::Network(true));
+    let mut effects = driver.effects();
+    let socket = connected(&effects).ok_or("the driver did not connect again")?;
+    driver.input(
+        now,
+        Input::Connected {
+            socket,
+            result: Ok(()),
+        },
+    );
+    driver.input(
+        now,
+        Input::Call {
+            call: 4,
+            command: Command::Identity,
+        },
+    );
+    effects.append(&mut driver.effects());
+    let paused = mutations(&effects);
+    let read = effects
+        .iter()
+        .rev()
+        .filter_map(|effect| match effect {
+            Effect::Send { frame, .. } => serde_json::from_str::<serde_json::Value>(frame).ok(),
+            _ => None,
+        })
+        .filter(|frame| frame["type"] == "ModifyQuerySet")
+        .find_map(|frame| {
+            let added = frame["modifications"]
+                .as_array()?
+                .iter()
+                .find(|add| add["args"][0]["request"]["kind"] == "identity")?;
+            Some((added["queryId"].as_u64()?, frame["newVersion"].as_u64()?))
+        });
+    let (query, version) = read.ok_or("the session read no identity")?;
+    let (key, named) = if moves {
+        ("user|moved", r#"{"tokenIdentifier":"moved"}"#)
+    } else {
+        ("", "null")
+    };
+    let text = format!(
+        r#"{{"type":"Transition","startVersion":{{"querySet":0,"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{version},"identity":0,"ts":"{}"}},"modifications":[{{"type":"QueryUpdated","queryId":{query},"value":{{"contractId":"{}","identityKey":"{key}","identity":{named},"deployment":{{"name":"d","region":null,"class":"s"}}}},"logLines":[]}}]}}"#,
+        Deployment::ts(0),
+        Deployment::ts(1),
+        storage::CURRENT_WIRE_CONTRACT_ID
+    );
+    driver.input(
+        now,
+        Input::Frame {
+            socket,
+            text: &text,
+        },
+    );
+    let effects = driver.effects();
+    let ended = effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::Ended(Ok(()))));
+    if ended != moves {
+        return Err(format!(
+            "the driver ended {ended} for an identity that moved {moves}"
+        ));
+    }
+    Ok((paused, mutations(&effects)))
+}
+
+/// A driver whose scope holds `n` pages, every one watched, its store standing in `partition`
+/// when one is named.
+fn watching(
+    dir: &Path,
+    name: &str,
+    n: usize,
+    partition: Option<&str>,
+) -> Result<Deployment, String> {
+    let (store, mut entropy) = store(dir, name)?;
     store
         .migration()
         .prepare(&schema())
         .map_err(|error| error.to_string())?;
+    if let Some(partition) = partition {
+        store
+            .identity()
+            .write(partition, None)
+            .map_err(|error| error.to_string())?;
+    }
     let mut driver = open(
         store,
         value::Entropy::new(entropy.read()),
@@ -924,6 +1143,7 @@ fn burst(dir: &Path, n: usize) -> Result<u64, String> {
         socket,
         version: (0, 0),
         watching: Vec::new(),
+        identity: None,
         acks: 0,
         blocks: 0,
     };
@@ -936,33 +1156,7 @@ fn burst(dir: &Path, n: usize) -> Result<u64, String> {
     }
     deployment.acks = 0;
     deployment.blocks = 0;
-    let updates = deployment
-        .watching
-        .iter()
-        .map(|(query, id)| {
-            let at = id.trim_start_matches("pg").parse::<usize>().unwrap_or(0);
-            (*query, Deployment::page(Some(id), at, "g", "y"))
-        })
-        .collect::<Vec<_>>();
-    let query_set = deployment.version.0;
-    deployment.transition(query_set, &updates);
-    let again = deployment
-        .watching
-        .iter()
-        .map(|(query, id)| {
-            let at = id.trim_start_matches("pg").parse::<usize>().unwrap_or(0);
-            (*query, Deployment::page(Some(id), at, "k", "z"))
-        })
-        .collect::<Vec<_>>();
-    deployment.transition(query_set, &again);
-    deployment.drain()?;
-    if deployment.acks < n {
-        return Err(format!(
-            "{} of {n} changed pages were acknowledged",
-            deployment.acks
-        ));
-    }
-    Ok(deployment.blocks)
+    Ok(deployment)
 }
 
 fn owners(dir: &Path, n: usize) -> Result<(usize, i64, usize), String> {
@@ -1193,6 +1387,43 @@ fn watched(dir: &Path) -> Result<bool, String> {
     ))
 }
 
+/// The gates of an in-place authentication: no held page taken up before the identity read
+/// answers, and every one once it keeps the store's partition.
+fn authenticated(dir: &Path, n: usize) -> Result<bool, String> {
+    let mut held = true;
+    let (before, kept, moved) = authenticate(dir, n)?;
+    let (before_m, kept_m, moved_m) = authenticate(dir, 10 * n)?;
+    held &= report(
+        "authenticate: taken up before the identity",
+        "pages",
+        n,
+        as_i64(before + moved),
+        as_i64(before_m + moved_m),
+        "none",
+        before + moved + before_m + moved_m == 0,
+    );
+    held &= report(
+        "authenticate: taken up in the partition kept",
+        "pages",
+        n,
+        as_i64(kept),
+        as_i64(kept_m),
+        "every one",
+        kept == n && kept_m == 10 * n,
+    );
+    let ((paused, kept), (paused_m, moved)) = (resent(dir, false)?, resent(dir, true)?);
+    held &= report(
+        "authenticate: a push sent again during it",
+        "frames",
+        1,
+        as_i64(paused + paused_m),
+        as_i64(paused + paused_m + moved),
+        "none (then once, kept)",
+        paused + paused_m + moved == 0 && kept == 1,
+    );
+    Ok(held)
+}
+
 fn held(dir: &Path) -> Result<bool, String> {
     let n = 100;
     let (ops, live, blocks, stale) = sessions(dir, n)?;
@@ -1302,7 +1533,7 @@ fn as_i64(value: usize) -> i64 {
 
 pub(crate) fn run() -> ExitCode {
     let dir = std::env::temp_dir().join(format!("remote-driver-{}", std::process::id()));
-    let ran = held(&dir);
+    let ran = held(&dir).and_then(|held| Ok(authenticated(&dir, 100)? && held));
     std::fs::remove_dir_all(&dir).ok();
     match ran {
         Ok(true) => ExitCode::SUCCESS,

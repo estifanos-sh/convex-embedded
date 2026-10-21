@@ -13,7 +13,7 @@ use remote::{RemoteConfig, RemoteError, RemotePending, TickEvent};
 use storage::{Queued, StorageError};
 use value::{Entropy, Time};
 
-use crate::client::{exited, Client, Report, NOBODY};
+use crate::client::{exited, Client, Negotiation, Report, NOBODY};
 use crate::watches::Link;
 use crate::{done, failed, ClientState, Core};
 
@@ -50,9 +50,9 @@ pub(crate) struct Replication {
     status: Option<Status>,
 }
 
-/// An identity read of the session in flight: none, one of the provider it started under or of
-/// one the store does not yet serve, or one of a provider it authenticated with in place, whose
-/// answer keeps the session bound to the partition it attached in.
+/// An identity read of the session in flight: none, one of a provider the store does not yet
+/// serve, or one of a provider it authenticated with in place, whose answer the session takes up
+/// in the partition it is bound to or, where it moves the store, ends on.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Reading {
     #[default]
@@ -130,7 +130,8 @@ impl Core {
     /// socket it holds, as Convex's `setAuth` does (convex-js `AuthenticationManager.setConfig`,
     /// `WebSocketManager.pause` and `resume`): the connection count and the reconnect clock carry
     /// on. The session stays only while the store stays in its partition: an identity that moves
-    /// it ends the session (`supervise`), and the next one starts in the partition it moved to.
+    /// it ends the session (`Command::Authenticate`), and the next one starts in the partition it
+    /// moved to.
     fn authenticate(&mut self, provider: Option<u32>) {
         let ClientState::Active(client) = &mut self.client else {
             return;
@@ -274,11 +275,11 @@ impl Core {
     /// What the client's run reported: its turns go to the host's trace and decide the pull
     /// owed next and the diagnostic held, its identity read attaches the session, and its end
     /// is a failure to start again after, or one no restart outlives.
-    pub(crate) fn reported(&mut self, session: Option<u32>, report: Report) {
+    pub(crate) fn reported(&mut self, report: Report) {
         let Report {
             tick,
             connections,
-            identity,
+            identities,
             exit,
             unsent,
         } = report;
@@ -332,35 +333,8 @@ impl Core {
             }
             self.outbox.effect(&CoreEffect::Tick { tick: tick.into() });
         }
-        match identity {
-            Some(Ok(accepted)) => {
-                self.negotiated(session, std::slice::from_ref(&accepted));
-                let replication = &mut self.replication;
-                if replication.attach == Attach::Reading {
-                    replication.attach = Attach::Attached;
-                    replication.fault = None;
-                    replication.failures = 0;
-                    replication.owe();
-                }
-                // The read binds the session to the partition it moved the store to, unless the
-                // session authenticated in place, which a move ends instead.
-                if replication.reading != Reading::Authenticate {
-                    replication.moves = None;
-                }
-                replication.reading = Reading::Idle;
-            }
-            // The driver's end answers the read too, and is reported on its own.
-            Some(Err(RemoteError::Exited(_) | RemoteError::Closed)) | None => {}
-            Some(Err(error)) => {
-                let failure = Failure::from(error);
-                self.replication.reading = Reading::Idle;
-                if self.terminal(&failure) {
-                    self.end(failure);
-                } else if self.replication.attach == Attach::Reading {
-                    self.replication.fail(failure);
-                    self.restart();
-                }
-            }
+        for negotiation in identities {
+            self.identified(negotiation);
         }
         if exit.is_some() {
             self.hosted.ended();
@@ -371,6 +345,55 @@ impl Core {
                 self.end(failure);
             } else {
                 self.replication.fail(failure);
+            }
+        }
+    }
+
+    /// One answer of the session's identity read, in the order the run reported them: each was
+    /// written to the store before it came, so each is negotiated, under the provider it was read
+    /// for.
+    fn identified(&mut self, negotiation: Negotiation) {
+        let Negotiation {
+            provider,
+            authenticated,
+            answer,
+        } = negotiation;
+        let read = if authenticated {
+            Reading::Authenticate
+        } else {
+            Reading::Identity
+        };
+        if self.replication.reading == read {
+            self.replication.reading = Reading::Idle;
+        }
+        match answer {
+            Ok(accepted) => {
+                self.negotiated(provider, std::slice::from_ref(&accepted));
+                let replication = &mut self.replication;
+                if replication.attach == Attach::Reading {
+                    replication.attach = Attach::Attached;
+                    replication.fault = None;
+                    replication.failures = 0;
+                    replication.owe();
+                }
+                // The read binds the session to the partition it moved the store to; a session
+                // authenticated in place ends itself on an identity that moves it.
+                replication.moves = None;
+            }
+            // The driver's end answers the read too, and is reported on its own.
+            Err(RemoteError::Exited(_) | RemoteError::Closed) => {}
+            Err(error) => {
+                let failure = Failure::from(error);
+                if self.terminal(&failure) {
+                    self.end(failure);
+                } else if self.replication.attach == Attach::Reading {
+                    self.replication.fail(failure);
+                    self.restart();
+                } else if authenticated {
+                    // A session paused for an identity it could not read starts again, under the
+                    // provider it was asked for; the new session's read counts what fails.
+                    self.restart();
+                }
             }
         }
     }

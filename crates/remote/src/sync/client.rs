@@ -82,6 +82,9 @@ pub struct SyncClient {
     older_auth: bool,
     /// The identity the last `Authenticate` queued on this connection named a user.
     authenticated: bool,
+    /// Mutations a new connection does not send again until [`Self::resume`], each with whether
+    /// a restart passed it by: their owner made them under an identity the session is moving off.
+    withheld: BTreeMap<SessionRequestSeqNumber, bool>,
 }
 
 impl Default for SyncClient {
@@ -113,6 +116,7 @@ impl SyncClient {
             older_mutations: BTreeSet::new(),
             older_auth: false,
             authenticated: false,
+            withheld: BTreeMap::new(),
         }
     }
 
@@ -286,6 +290,33 @@ impl SyncClient {
         self.next_request_id
     }
 
+    /// Holds the unanswered mutations `requests` back from every new connection until
+    /// [`Self::resume`]: one already handed to a socket is answered there, and none goes again
+    /// under the identity the session authenticates as next.
+    pub fn withhold(&mut self, requests: impl IntoIterator<Item = SessionRequestSeqNumber>) {
+        for request in requests {
+            if self.mutations.contains_key(&request) {
+                self.withheld.entry(request).or_insert(false);
+            }
+        }
+    }
+
+    /// Lets the withheld mutations go: each a restart passed by, still unanswered, is queued again
+    /// in request order.
+    pub fn resume(&mut self) {
+        for (request, passed) in std::mem::take(&mut self.withheld) {
+            if let Some((message, _)) = self.mutations.get(&request).filter(|_| passed) {
+                self.outgoing.push_back(message.clone());
+            }
+        }
+    }
+
+    /// The identity version the last `Authenticate` queued on this connection moves to.
+    #[must_use]
+    pub const fn identity_version(&self) -> IdentityVersion {
+        self.identity_version
+    }
+
     /// Queue an action requested at the wall instant `at`, handing back the request id its answer
     /// will carry. Request ids are one sequence with the mutations', as Convex's client numbers them.
     pub fn action(
@@ -363,9 +394,13 @@ impl SyncClient {
             self.older_auth = true;
         }
         self.older_queries = self.keys.keys().copied().collect();
+        for (request, passed) in &mut self.withheld {
+            *passed = self.mutations.contains_key(request);
+        }
         self.older_mutations = self
             .mutations
             .keys()
+            .filter(|request| !self.withheld.contains_key(request))
             .chain(self.actions.keys())
             .copied()
             .collect();
@@ -390,6 +425,7 @@ impl SyncClient {
         let mut mutations = self
             .mutations
             .iter()
+            .filter(|(id, _)| !self.withheld.contains_key(id))
             .map(|(id, (message, _))| (*id, message))
             .peekable();
         let mut actions = self

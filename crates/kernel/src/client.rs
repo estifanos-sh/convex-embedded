@@ -40,6 +40,8 @@ pub(crate) struct Client {
     state: State,
     /// The token provider the session authenticates with.
     provider: Option<u32>,
+    /// Whether the identity read in flight is an in-place `Authenticate`'s.
+    authenticating: bool,
     /// The path of each action the session runs, by its call: an error it ends with names it.
     actions: BTreeMap<u32, String>,
     /// Each mutation the session runs, by its call, kept whole: one the session ends before its
@@ -53,15 +55,25 @@ pub(crate) struct Client {
 }
 
 /// What the client's runs did since the supervisor last took it: the turns' ticks folded in
-/// order, the sockets that opened, the identity read's answer, and how the driver ended.
+/// order, the sockets that opened, the identity reads' answers in order, and how the driver
+/// ended.
 #[derive(Default)]
 pub(crate) struct Report {
     pub(crate) tick: Option<RemoteTick>,
     pub(crate) connections: u32,
-    pub(crate) identity: Option<Result<AcceptedIdentity, RemoteError>>,
+    pub(crate) identities: Vec<Negotiation>,
     pub(crate) exit: Option<Result<(), RemoteExit>>,
     /// The mutations the driver ended before sending, in the order they came.
     pub(crate) unsent: Vec<Asked>,
+}
+
+/// An answer of the session's identity read: the provider the session authenticated with when it
+/// came, whether it answers an in-place `Authenticate`, and what the deployment accepted. Every
+/// answer is kept, since the driver wrote the store's identity before it reported one.
+pub(crate) struct Negotiation {
+    pub(crate) provider: Option<u32>,
+    pub(crate) authenticated: bool,
+    pub(crate) answer: Result<AcceptedIdentity, RemoteError>,
 }
 
 /// Where the driver stands: running, asked to stop by the host's call, ended on its own (its calls
@@ -92,16 +104,13 @@ impl Client {
             frames: VecDeque::new(),
             state: State::Running,
             provider,
+            authenticating: false,
             actions: BTreeMap::new(),
             mutations: BTreeMap::new(),
             queries: BTreeMap::new(),
             closing: false,
             report: Report::default(),
         })
-    }
-
-    pub(crate) const fn provider(&self) -> Option<u32> {
-        self.provider
     }
 
     pub(crate) fn report(&mut self) -> Report {
@@ -416,13 +425,19 @@ impl Client {
         };
         // The session is the new provider's from the input that moves it on: an identity the run
         // read before it answered the provider it replaced.
-        if let Input::Call {
-            command: Command::Authenticate { provider },
-            ..
-        } = &input
-        {
-            self.provider = *provider;
-            self.report.identity = None;
+        match &input {
+            Input::Call {
+                command: Command::Authenticate { provider },
+                ..
+            } => {
+                self.provider = *provider;
+                self.authenticating = true;
+            }
+            Input::Call {
+                command: Command::Identity,
+                ..
+            } => self.authenticating = false,
+            _ => {}
         }
         if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.driver.input(now, input))) {
             self.driver
@@ -483,17 +498,22 @@ impl Client {
             }
             Effect::Answer { call, .. } if call == NOBODY => return,
             Effect::Answer { call, answer } if call == IDENTITY => {
-                self.report.identity = match answer {
-                    Ok(Answered::Identity(accepted)) => Some(Ok(accepted)),
+                let answer = match answer {
+                    Ok(Answered::Identity(accepted)) => Ok(accepted),
                     Ok(
                         Answered::Tick(_)
                         | Answered::Action(_)
                         | Answered::Mutation(_)
                         | Answered::Unanswered { .. }
                         | Answered::Done,
-                    ) => None,
-                    Err(error) => Some(Err(error)),
+                    ) => return,
+                    Err(error) => Err(error),
                 };
+                self.report.identities.push(Negotiation {
+                    provider: self.provider,
+                    authenticated: self.authenticating,
+                    answer,
+                });
                 return;
             }
             Effect::Answer { call, answer } => {

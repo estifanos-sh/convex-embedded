@@ -246,20 +246,21 @@ impl Uploads {
     /// upload's receipt. The lane's own POST binds it while the store stands where it claimed the
     /// upload; a failed transfer ends the walk, releasing its upload for the next, which waits for
     /// the clock. A POST an earlier driver issued, or one whose partition the store left, lets
-    /// its claim go for that partition's next walk, owed now. Only a failure of the store ends
-    /// the driver.
+    /// its claim go for that partition's next walk, owed now, as does the lane's own without
+    /// `hold`, which ends its walk. Only a failure of the store ends the driver.
     pub(super) fn uploaded(
         &mut self,
         session: &mut Session,
         op: OpId,
         posted: &Posted,
         reply: Result<RemoteUploadReply, String>,
+        hold: bool,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let own = matches!(self.step, Step::Posting { op: posting, .. } if posting == op);
         let settled = session
             .store
-            .settle(posted, reply, own, session.clock.now_ms())?;
+            .settle(posted, reply, own && hold, session.clock.now_ms())?;
         if !own {
             self.owed = true;
             return Ok(tick);

@@ -382,6 +382,14 @@ impl Operations {
             .count()
     }
 
+    /// The lanes' mutations unanswered: pushes, and uploads' reservations and bindings.
+    pub(crate) fn lanes(&self) -> impl Iterator<Item = SessionRequestSeqNumber> + '_ {
+        self.mutations
+            .iter()
+            .filter(|(_, waiter)| matches!(waiter, Waiter::Push | Waiter::Upload))
+            .map(|(request, _)| *request)
+    }
+
     /// The host's mutations unanswered, taken off the table, by request: the driver is ending.
     pub(crate) fn hosted_mutations(&mut self) -> Vec<(SessionRequestSeqNumber, u64)> {
         let mut hosted = Vec::new();

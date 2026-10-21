@@ -143,7 +143,15 @@ pub enum Command {
     /// Authenticates the session under `provider` on the socket it holds, as Convex's `setAuth`
     /// does (convex-js `AuthenticationManager.setConfig`): the connection, its query set and its
     /// reconnect state carry on. Answered as `Identity` is, for the new provider's token; an
-    /// identity read of the provider it replaces answers that the read closed.
+    /// identity read of the provider it replaces answers that the read closed. Until an identity
+    /// read answers, the session is paused as convex-js pauses its socket: it dispatches no push,
+    /// walks no upload or download, writes no page, row or field, and holds the answers its lanes'
+    /// round trips receive. The lanes' mutations already sent are answered on the socket that took
+    /// them, and a new connection sends none of them again. An identity that keeps the store in
+    /// the partition the session is bound to takes the answers up and sends again what a new
+    /// connection passed by; one that moves the store ends the driver, closed, with them dropped,
+    /// the writes left queued in the partition they were made in (docs/laws/identity.md,
+    /// Partition switch).
     Authenticate { provider: Option<u32> },
     /// A change to the scope.
     Scope(RemoteScope),
@@ -333,6 +341,10 @@ pub struct RemoteDriver {
     /// Set while a page write lost to a crash leaves replay fenced: until the scope is written
     /// and every held query's page has landed again.
     fenced: bool,
+    /// From `Command::Authenticate` until an identity read answers: the lanes are paused, and the
+    /// answers their round trips receive are `held`, in order.
+    authenticating: bool,
+    held: Vec<(Waiter, FunctionResult, Option<f64>)>,
     /// Whether rows applied settlements wrote may still wait to leave the device: set by every
     /// settlement, and from the start, since a store reopened may hold some.
     settled_waiting: bool,
@@ -369,6 +381,8 @@ impl RemoteDriver {
             last_observed_pending: None,
             attempts_checked: false,
             fenced: false,
+            authenticating: false,
+            held: Vec::new(),
             settled_waiting: true,
             scope_written: false,
             ended: None,
@@ -625,7 +639,9 @@ impl RemoteDriver {
                     Received::Answered(answered) => self.route(answered, tick)?,
                     Received::Transition => {
                         self.ready(tick)?;
-                        self.hosted.transitioned(&mut self.session);
+                        if self.ended.is_none() {
+                            self.hosted.transitioned(&mut self.session);
+                        }
                     }
                     Received::Nothing => {}
                 }
@@ -667,10 +683,13 @@ impl RemoteDriver {
                 if let Some(Host::Post(posted)) =
                     self.session.ops.complete(op, Completion::Upload)?
                 {
-                    tick.merge(
-                        self.uploads
-                            .uploaded(&mut self.session, op, &posted, result)?,
-                    );
+                    tick.merge(self.uploads.uploaded(
+                        &mut self.session,
+                        op,
+                        &posted,
+                        result,
+                        !self.authenticating,
+                    )?);
                 }
             }
             Input::Downloaded { op, result } => {
@@ -763,7 +782,7 @@ impl RemoteDriver {
             Command::Pull { local_progress } => {
                 self.require_attempts_resolved()?;
                 self.session.need()?;
-                if local_progress && !self.fenced {
+                if local_progress && !self.fenced && !self.authenticating {
                     tick.merge(self.uploads.drain(&mut self.session)?);
                 }
                 self.downloads.owe();
@@ -772,6 +791,9 @@ impl RemoteDriver {
             }
             Command::Identity => self.session.identity(call)?,
             Command::Authenticate { provider } => {
+                self.authenticating = true;
+                let lanes = self.session.ops.lanes().collect::<Vec<_>>();
+                self.session.base.withhold(lanes);
                 for replaced in self.session.authenticate(call, provider)? {
                     self.answer(replaced, Err(RemoteError::Closed));
                 }
@@ -922,9 +944,12 @@ impl RemoteDriver {
 
     /// Takes up each query round trip whose result a transition brought.
     fn ready(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
-        while let Some((subscriber, waiter)) =
-            self.session.ops.ready(self.session.base.latest_results())
-        {
+        while self.ended.is_none() {
+            let Some((subscriber, waiter)) =
+                self.session.ops.ready(self.session.base.latest_results())
+            else {
+                break;
+            };
             let Some(result) = self.session.base.take(subscriber) else {
                 continue;
             };
@@ -940,6 +965,15 @@ impl RemoteDriver {
         at: Option<f64>,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
+        if self.authenticating
+            && matches!(
+                waiter,
+                Waiter::Push | Waiter::Page | Waiter::Snapshot | Waiter::Upload
+            )
+        {
+            self.held.push((waiter, result, at));
+            return Ok(());
+        }
         match waiter {
             Waiter::Push => {
                 self.pushes.answered(result, at);
@@ -967,7 +1001,30 @@ impl RemoteDriver {
                 self.answer(call, Ok(Answered::Mutation(ActionEnd::Answered(result))));
             }
             Waiter::Identity { call } => {
-                let answer = self.session.identity_answered(&result);
+                let answer = Session::identity_answer(&result);
+                let leaving = self.authenticating
+                    && answer.as_ref().is_ok_and(|(accepted, _)| {
+                        self.session.store.leaves(&accepted.identity_key)
+                    });
+                if leaving {
+                    // The claims go back in the partition they were taken in, before the move.
+                    self.uploads.abandon(&mut self.session)?;
+                }
+                let answer = answer.and_then(|(accepted, deployment)| {
+                    let moved = self
+                        .session
+                        .identity_adopt(&accepted, deployment, !leaving)?;
+                    Ok((accepted, moved))
+                });
+                if leaving {
+                    self.held.clear();
+                    self.answer(
+                        call,
+                        answer.map(|(accepted, _)| Answered::Identity(accepted)),
+                    );
+                    self.finish(Ok(()));
+                    return Ok(());
+                }
                 if matches!(answer, Ok((_, true))) {
                     self.downloads.abandon(&mut self.session);
                 }
@@ -982,7 +1039,15 @@ impl RemoteDriver {
                         .feeds
                         .moved(&mut self.session, &accepted.identity_key);
                 }
+                let authenticated = answer.is_ok() && self.authenticating;
                 self.answer(call, answer.map(Answered::Identity));
+                if authenticated {
+                    self.authenticating = false;
+                    self.session.base.resume();
+                    for (waiter, result, at) in std::mem::take(&mut self.held) {
+                        self.continued(waiter, result, at, tick)?;
+                    }
+                }
             }
         }
         Ok(())
@@ -992,6 +1057,16 @@ impl RemoteDriver {
     /// bring the pages in line, land the page writes they staged, and release what settled.
     fn turn(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         self.require_attempts_resolved()?;
+        if !self.authenticating {
+            self.lanes(tick)?;
+        }
+        self.unreachable();
+        tick.sent += self.session.flush()?;
+        self.tick_release(tick)
+    }
+
+    /// The lanes' part of a turn, which an in-place authentication pauses.
+    fn lanes(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         self.settle_and_dispatch(tick)?;
         // A scope write waits for the rows lane to finish its pass, and the reconcile a pull asked
         // for waits behind the scope writes made before it, as the host made them.
@@ -1020,9 +1095,7 @@ impl RemoteDriver {
             tick.merge(self.uploads.drain(&mut self.session)?);
         }
         tick.merge(self.downloads.drain(&mut self.session)?);
-        self.unreachable();
-        tick.sent += self.session.flush()?;
-        self.tick_release(tick)
+        Ok(())
     }
 
     /// Takes up what the inbox lists, then lands every page write the lane staged, taking up what
@@ -1115,7 +1188,9 @@ impl RemoteDriver {
         if tick.settled() {
             self.settled_waiting = true;
         }
-        self.settled_release(tick)?;
+        if !self.authenticating {
+            self.settled_release(tick)?;
+        }
         tick.pending = Some(self.pending_read()?);
         tick.stale = self.session.ops.stale;
         Ok(())

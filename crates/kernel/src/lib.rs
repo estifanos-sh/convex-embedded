@@ -392,9 +392,8 @@ impl Core {
                     client.run(now, &mut self.outbox, &mut self.watches, frames);
                     self.watches.took(&lens);
                     self.watches.report(&mut self.outbox);
-                    let session = client.provider();
                     let report = client.report();
-                    self.reported(session, report);
+                    self.reported(report);
                 }
             }
             if let Err(error) = self.admit() {

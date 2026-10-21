@@ -10,7 +10,9 @@ use crate::{RemoteError, RemoteResult};
 /// The store as the driver sees it on the core's thread: every job runs where it is asked for,
 /// inline, since the core feeds the driver only while no run holds the store's gate. A session
 /// authenticates as one identity, so a job runs only while the store stands in the partition the
-/// session is bound to: the one it found on its first job, or the one [`Self::bind`] names.
+/// session is bound to: the one it found on its first job, or the one [`Self::bind`] names. A
+/// session that authenticated in place is never bound to another: the negotiation that moves
+/// the store ends it.
 pub(crate) struct Store {
     held: Arc<EmbeddedStore>,
     jobs: Cell<usize>,
@@ -54,6 +56,14 @@ impl Store {
     pub(crate) fn bind(&self, partition: &str) -> bool {
         let before = self.partition.borrow_mut().replace(partition.to_owned());
         before.is_some_and(|before| before != partition)
+    }
+
+    /// Whether binding the session to `partition` would leave the one it is bound to.
+    pub(crate) fn leaves(&self, partition: &str) -> bool {
+        self.partition
+            .borrow()
+            .as_deref()
+            .is_some_and(|bound| bound != partition)
     }
 
     /// The one non-generic job body. The work runs as one [`EmbeddedStore::job`], so one that

@@ -161,6 +161,10 @@ pub(crate) struct Session {
     /// identical to the token just refused ends the provider as Convex's `isNewAuth` does.
     auth_stale: bool,
     auth_refused: bool,
+    /// A user token was sent and no transition has confirmed it yet: Convex's
+    /// `waitingForServerConfirmationOf{Fresh,Cached}Token`, while which an `AuthError` the token
+    /// update did not cause is not the token's.
+    confirming: bool,
     connection_count: u32,
     /// The session every connection resumes, the store's one for its life
     /// (`storage::EmbeddedStore::remote().session()`): the deployment knows a mutation sent again,
@@ -204,6 +208,7 @@ impl Session {
             auth_rejections: 0,
             auth_stale: false,
             auth_refused: false,
+            confirming: false,
             connection_count: 0,
             id: SessionId::new(Uuid::from_bytes(id)),
             numbered,
@@ -367,6 +372,7 @@ impl Session {
         } else {
             self.token.clone()
         };
+        self.confirming = matches!(token, Some(AuthenticationToken::User(_)));
         self.base.restart(token);
         Some(true)
     }
@@ -517,7 +523,22 @@ impl Session {
                 self.results_ts = Some(server_ts_ms(end_version.ts));
                 if end_version.identity > start_version.identity {
                     self.auth_rejections = 0;
+                    self.confirming = false;
                 }
+            }
+            // As convex-js `AuthenticationManager.onAuthError`: an error the token update did not
+            // cause while a token waits for confirmation, or one of an identity version the session
+            // has moved past (`isCurrentOrNewerAuthVersion(baseVersion + 1)`), is not the current
+            // token's, and neither refuses it nor restarts the socket.
+            ServerMessage::AuthError {
+                base_version,
+                auth_update_attempted,
+                ..
+            } if (*auth_update_attempted == Some(false) && self.confirming)
+                || base_version
+                    .is_some_and(|base| base.saturating_add(1) < self.base.identity_version()) =>
+            {
+                return Received::Nothing;
             }
             ServerMessage::AuthError { .. } => {
                 self.auth_rejections += 1;
@@ -600,7 +621,10 @@ impl Session {
     /// Authenticates the session under `provider` from now on, on the link it holds, and reads
     /// the identity the deployment accepts for its token for the host's call `call`. A token or
     /// read the replaced provider still waits on is let go, so no answer of its reaches the new
-    /// provider; the other calls it held are returned, for their caller to answer.
+    /// provider; the other calls it held are returned, for their caller to answer. The replaced
+    /// provider's token is forgotten, and a socket still opening is opened again under the new
+    /// provider's, as convex-js holds its socket paused until the new token is in: no connection
+    /// authenticates with the token of a provider the application replaced.
     pub(crate) fn authenticate(
         &mut self,
         call: u64,
@@ -610,6 +634,8 @@ impl Session {
         self.auth_rejections = 0;
         self.auth_stale = false;
         self.auth_refused = false;
+        self.confirming = false;
+        self.token = None;
         let mut replaced = Vec::new();
         for (held, query) in self.ops.calls() {
             if let Some(query) = query {
@@ -619,12 +645,20 @@ impl Session {
                 replaced.push(held);
             }
         }
-        if let Link::Token { op } = self.link {
-            self.ops.abandon(op);
-            self.begin()?;
+        match self.link {
+            Link::Token { op } => {
+                self.ops.abandon(op);
+                self.begin()?;
+            }
+            Link::Connecting { socket } => {
+                self.ops.abandon(socket);
+                self.effects.push(Effect::Close { socket });
+                self.silence.off();
+                self.begin()?;
+            }
+            Link::Down(_) | Link::Open { .. } | Link::Ended => {}
         }
         if provider.is_none() {
-            self.token = None;
             self.base.authenticate(AuthenticationToken::None);
         }
         self.identity(call)?;
@@ -634,6 +668,7 @@ impl Session {
     /// The token the identity call asked for: the session authenticates with it, then reads.
     pub(crate) fn identity_token(&mut self, call: u64, token: Option<String>) -> RemoteResult<()> {
         let token = token.map_or(AuthenticationToken::None, AuthenticationToken::User);
+        self.confirming = matches!(token, AuthenticationToken::User(_));
         self.token = Some(token.clone());
         self.base.authenticate(token);
         self.identity_read(call)
@@ -648,17 +683,25 @@ impl Session {
         Ok(())
     }
 
-    /// What `embedded:identity` answered: the store takes its partition and deployment, and the
-    /// session is bound to that partition.
-    pub(crate) fn identity_answered(
-        &mut self,
+    /// What `embedded:identity` answered: the identity it accepts and the deployment it names.
+    pub(crate) fn identity_answer(
         result: &FunctionResult,
-    ) -> RemoteResult<(AcceptedIdentity, bool)> {
+    ) -> RemoteResult<(AcceptedIdentity, Value)> {
         let FunctionResult::Value(value) = result else {
             return Err(function_result_error(WIRE_ENDPOINT_PULL, result));
         };
         let accepted = parse_identity_response(value, &[CURRENT_WIRE_CONTRACT_ID])?;
-        let deployment = parse_deployment(value)?;
+        Ok((accepted, parse_deployment(value)?))
+    }
+
+    /// The store takes the partition and deployment `embedded:identity` answered, and, with
+    /// `bind`, the session is bound to that partition. Whether it left another one.
+    pub(crate) fn identity_adopt(
+        &mut self,
+        accepted: &AcceptedIdentity,
+        deployment: Value,
+        bind: bool,
+    ) -> RemoteResult<bool> {
         self.config
             .runtime
             .contract_id
@@ -669,8 +712,7 @@ impl Session {
             store.deployment().write(&deployment)?;
             Ok(store.identity().write(&key, identity.as_ref())?)
         })?;
-        let moved = self.store.bind(&accepted.identity_key);
-        Ok((accepted, moved))
+        Ok(bind && self.store.bind(&accepted.identity_key))
     }
 }
 
