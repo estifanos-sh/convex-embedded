@@ -237,14 +237,15 @@ export class Kinds3 {
     // A divergent run's handler writes its other arguments' mutation of the value its `B` holds.
     let written = rec.written;
     if (this.diverge > 0 && rec.counter % this.diverge === this.diverge - 1) {
-      const { field: held } = await Composite.open(
+      const { reach } = Composite.open(
         ctx.db,
         FIELD,
         this.kind,
         Bytes.of(read.state ?? new ArrayBuffer(0)),
       );
+      const value = await reach.read((field) => field.value());
       try {
-        written = Apps.mutate(this.name, held.value(), Apps.diverge(rec.params));
+        written = Apps.mutate(this.name, value, Apps.diverge(rec.params));
       } catch {
         // The app's mutation reads a shape `B` may not hold yet: it writes the device's value.
       }
@@ -474,12 +475,17 @@ export class Kinds3 {
         .withIndex("by_field", (q) => q.eq("field", FIELD))
         .unique();
       if (doc === null) throw new Error("no head");
-      const { field } = await new Kinds(ctx.db, FIELD, this.kind).open(Kinds.head(doc));
+      const reach = await new Kinds(ctx.db, FIELD, this.kind).open(Kinds.head(doc));
+      const head = await reach.run((field) => ({
+        json: field.json(),
+        value: field.value(),
+        root: Bytes.hex(field.root(new Hashes())),
+      }));
       const rendered = await (await Rope.open(ctx.db, FIELD)).value();
-      if (rendered !== field.json()) throw new Error("the rendered copy is not the head's");
-      if (!Values.equal(jsonToConvex(JSON.parse(rendered)), field.value()))
+      if (rendered !== head.json) throw new Error("the rendered copy is not the head's");
+      if (!Values.equal(jsonToConvex(JSON.parse(rendered)), head.value))
         throw new Error("the rendered copy is not the head's value");
-      return { value: field.value(), root: Bytes.hex(field.root(new Hashes())) };
+      return { value: head.value, root: head.root };
     });
     return result;
   }

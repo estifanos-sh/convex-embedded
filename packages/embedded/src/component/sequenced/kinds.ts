@@ -8,23 +8,30 @@ import { Hashes } from "../../sequence/v2/view";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import type { Head } from "./fields";
+import { Ids } from "./ids";
+import { Reach } from "./reach";
 import { Store } from "./store";
 import { Texts, type Walked } from "./texts";
 
-/** A version of a field of any kind but text: its seq, its tops, and every page it reaches. */
+/**
+ * A version of a field of any kind but text: its seq, its tops, the lists beside them
+ * (`Field.lists`), and every page it reaches.
+ */
 export interface Version {
   readonly seq: number;
   readonly tops: Uint8Array;
+  readonly lists: Uint8Array;
   /** The stored pages its tops reach, which a read of it takes whole. */
   readonly pages: number;
 }
 
 /**
  * A field of any kind but text as the deployment stores it (docs/laws/component.md): one version a
- * batch, a `versions` row naming its tops (`Field.persist`), over the field's order, view and
- * directory pages, rows written once at their tree position, as a text's are. The field is held
- * whole, within the inline bounds, so a read of a version takes every page it reaches, a level of
- * its trees at a time, and writes no `ids`: nothing looks an id up in it.
+ * batch, a `versions` row naming its tops (`Field.persist`) and the overrides and marks of its
+ * history containers beside them (`Field.lists`), over the field's order, view and directory
+ * pages, rows written once at their tree position and its order leaves filed in `ids`, as a
+ * text's are. A version is opened in part (`Field.lazy`, `Reach`): a read takes the pages its steps
+ * touch.
  */
 export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
   constructor(
@@ -36,44 +43,52 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
   /** The version a field's head names. */
   static head(this: void, doc: Head): Version {
     if (doc.tops === undefined) throw new EmbeddedInvariantError("sequencer: a field with no tops");
-    return { seq: doc.seq, tops: Bytes.of(doc.tops), pages: doc.pages ?? 0 };
+    return {
+      seq: doc.seq,
+      tops: Bytes.of(doc.tops),
+      lists: doc.lists === undefined ? Kinds.#unlisted : Bytes.of(doc.lists),
+      pages: doc.pages ?? 0,
+    };
   }
 
   /** The version a `versions` row of a field of any kind but text names. */
   static version(this: void, row: Doc<"versions">): Version {
     if (row.tops === undefined)
       throw new EmbeddedInvariantError(`sequencer: ${row.field}'s version is a text's`);
-    return { seq: row.seq, tops: Bytes.of(row.tops), pages: row.pages };
+    return {
+      seq: row.seq,
+      tops: Bytes.of(row.tops),
+      lists: row.lists === undefined ? Kinds.#unlisted : Bytes.of(row.lists),
+      pages: row.pages,
+    };
   }
 
+  /** No reclaims and no history container: a field's lists before its first version. */
+  static readonly #unlisted = new Uint8Array([0, 0]);
+
   /**
-   * The field `version` holds, read whole: its directory's pages, then the pages of every
-   * container its directory names, each tree a level at a time. Its store holds every page it
-   * read, so a write stamped past the version replaces them.
+   * The field `version` holds, opened in part: no page read but those `pages` carries, unless
+   * `views`, when its directory's and every container's view pages are read whole first, a level
+   * of each tree at a time, and only its orders are read in part.
    */
   async open(
     version: Version,
     pages?: ReadonlyMap<string, Page>,
-  ): Promise<{ readonly field: Field; readonly store: Store<D> }> {
-    const { store, roots } = await this.#directory(version, pages);
-    await Kinds.#fetch(
-      store,
-      roots.flatMap((held) => Store.tops(held)),
-    );
-    return { field: Field.open(this.kind, store, version.tops), store };
-  }
-
-  /** A version's store with its directory read, and the roots its directory names. */
-  async #directory(
-    version: Version,
-    pages?: ReadonlyMap<string, Page>,
-  ): Promise<{ readonly store: Store<D>; readonly roots: Roots[]; readonly top: Key[] }> {
+    views = false,
+  ): Promise<Reach<D>> {
     const store = new Store(this.db, this.field, "", version.seq, undefined, pages);
-    store.indexed = false;
-    const directory = Field.directory(version.tops);
-    const top = directory === undefined ? [] : [directory];
-    await Kinds.#fetch(store, top);
-    return { store, roots: Field.roots(store, version.tops), top };
+    const ids = new Ids(this.db, this.field, version.seq);
+    if (views) {
+      const directory = Field.directory(version.tops);
+      await Kinds.#fetch(store, directory === undefined ? [] : [directory]);
+      await Kinds.#fetch(
+        store,
+        Field.roots(store, version.tops).flatMap((held) =>
+          Store.tops(held).filter((key) => key.position.tree !== "order"),
+        ),
+      );
+    }
+    return new Reach(store, ids, Field.lazy(this.kind, store, version.tops, version.lists, ids));
   }
 
   static async #fetch<D extends QueryCtx["db"]>(
@@ -99,7 +114,7 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     this: void,
     db: QueryCtx["db"],
     field: string,
-    version: Version,
+    version: Pick<Version, "seq" | "tops">,
     writer: string,
     after: Uint8Array,
   ): Promise<{ pages: Uint8Array[]; next: Uint8Array; done: boolean }> {
@@ -138,31 +153,35 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
   }
 
   /**
-   * Write `field`, opened from a version of `pages` pages through `store`, as the version at `seq`:
-   * the pages it changed as rows at `seq`, the rows they replaced journaled, and its `versions`
-   * row.
+   * Write the field `reach` holds, opened from a version of `pages` pages, as the version at
+   * `seq`: the pages it changed as rows at `seq`, the rows they replaced journaled, its order
+   * leaves filed in `ids`, and its `versions` row; and its root.
    */
   static async write(
     this: void,
     db: MutationCtx["db"],
     name: string,
-    store: Store<MutationCtx["db"]>,
-    field: Field,
+    reach: Reach<MutationCtx["db"]>,
     seq: number,
     pages: number,
-  ): Promise<Version> {
+  ): Promise<{ readonly version: Version; readonly root: Uint8Array }> {
+    const store = reach.store;
     store.stamp(seq);
-    const hashes = new Hashes();
-    const tops = field.persist(store, hashes);
+    const { tops, lists, root } = await reach.run((field) => {
+      const hashes = new Hashes();
+      const tops = field.persist(store, hashes);
+      return { tops, lists: field.lists(), root: field.root(hashes) };
+    });
     await store.flush();
-    const version = { seq, tops, pages: pages + store.rows };
+    const version = { seq, tops, lists, pages: pages + store.rows };
     await db.insert("versions", {
       field: name,
       seq,
       tops: Bytes.buffer(tops),
-      root: Bytes.buffer(field.root(hashes)),
+      lists: Bytes.buffer(lists),
+      root: Bytes.buffer(root),
       pages: version.pages,
     });
-    return version;
+    return { version, root };
   }
 }

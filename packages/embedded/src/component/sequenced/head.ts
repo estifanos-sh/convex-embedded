@@ -26,8 +26,10 @@ export const headFields = {
   pages: v.optional(v.number()),
   /** A text's version tops at its seq (`sequence/v2/roots.ts`): the order's and the view's. */
   roots: v.optional(v.bytes()),
-  /** Any other kind's version tops at its seq (`Field.persist`), whose pages it reads whole. */
+  /** Any other kind's version tops at its seq (`Field.persist`), whose pages it reads in part. */
   tops: v.optional(v.bytes()),
+  /** Beside them, its history containers' overrides and marks (`Field.lists`). */
+  lists: v.optional(v.bytes()),
   /** A text's row and its name there: a hosted read of a row reads its texts' heads in one range. */
   table: v.optional(v.string()),
   rowId: v.optional(v.string()),

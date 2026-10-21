@@ -17,7 +17,10 @@ a plain text, and of each list and plain text a field of another kind holds in r
 where a walk steps onto it, an item it looks up found through the run index each persist files
 (`FieldRuns`), and its overrides and own-authored-delete marks are the ones its version keeps
 beside its tops (`Meta::lists`); a rich text's, a tree's and those of the older version a pending
-record's after-image replays are still read whole. The overlay's pages are written again as the
+record's after-image replays are still read whole. The deployment opens a field of another kind
+in part too ("App tables and the component"): a batch reads the directory entries, view and order
+pages its records touch and the paths above them, a `B` its directory and views whole and its
+orders where its steps reach, and a compile what its `B`'s frame does not carry. The overlay's pages are written again as the
 canonical version is checkpointed, once the records folded past them, summed over every operation
 that folded them, weigh as much as their pages did: a record's page bytes may be many times its own
 (a set member's), so its own bytes alone could never pay for the pages, and every operation would

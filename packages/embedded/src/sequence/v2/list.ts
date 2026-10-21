@@ -36,10 +36,10 @@ import type { Content, ListEdit, ListOp } from "./ops";
 import { type Range, Resolve } from "./resolve";
 import { Run } from "./run";
 import { Slots } from "./slots";
-import { Pages, type Nodes } from "./store";
+import { type Key, type Locator, type Nodes, type Page, Pages, type Position } from "./store";
 import { Lazy } from "./summary";
 import { Tag } from "./tag";
-import type { Placed, Placing, Roots } from "./text";
+import type { Lists, Placed, Placing, Roots } from "./text";
 import { type Hashes, type Leaf, Row, View } from "./view";
 
 /** Where a moved item stood at the head before its move: its list and the item before it there. */
@@ -203,8 +203,12 @@ export class List {
     this.#unsaved.set(parent?.key ?? "", parent);
   }
 
-  /** The list holding placement `key`, when the list holds it. */
+  /**
+   * The list holding placement `key`, when the list holds it: a list's one for a list, which files
+   * no keys, so its order alone answers whether it holds `key`.
+   */
   #holding(key: Id): Keyed | undefined {
+    if (!this.tree) return { first: key, len: 1, parent: undefined };
     const at = this.#keyed.floor(key);
     const held = at === undefined ? undefined : this.#keys.get(at);
     return held !== undefined && key.clock < held.first.clock + held.len ? held : undefined;
@@ -269,8 +273,9 @@ export class List {
     this.#valued.set(item, this.#values.push([item, value]));
   }
 
+  /** File a run of placement keys under the list holding it: a tree's, whose lists `holder` tells apart. */
   #file(first: Id, len: number, parent: Id | undefined): void {
-    this.#keyed.set(first, this.#keys.push({ first, len, parent }));
+    if (this.tree) this.#keyed.set(first, this.#keys.push({ first, len, parent }));
   }
 
   /** Placement `key`, where it stands, and its list, when the list holds it. */
@@ -1090,40 +1095,49 @@ export class List {
   }
 
   /**
-   * A sibling list a persisted version holds, under `parent`: its runs filed by key, its writers'
-   * overrides and marks read off them, and a plain list's values off its leaves; its pages are
-   * `inline`'s while its directory entry holds them.
+   * A sibling list a persisted version holds, under `parent`: a tree's runs filed by key, its
+   * writers' overrides and marks, and a plain list's values off its leaves; its pages are
+   * `inline`'s while its directory entry holds them. Given its overrides and marks as the store
+   * kept them (`lists`), a list's trees whose pages are rows are read only where a walk steps
+   * (`Order.open`, `View.open`; a plain list's view whole, for its values), `locator` placing the
+   * ids no loaded leaf holds, from the pages `nodes` holds read already; else they are read whole
+   * and the overrides and marks read off its runs.
    */
   restore(
     parent: Id | undefined,
     nodes: Nodes,
-    roots: Roots,
-    inline: Inline | undefined,
+    [roots, inline]: readonly [Roots, Inline | undefined],
     next: { next: number },
+    lists?: Lists,
+    locator?: Locator,
   ): void {
     let container = written(roots);
     if (container === undefined) {
       container = next.next;
       next.next += 1;
     }
-    const order = Order.open(container, roots.order);
+    const lazy = this.tree || inline !== undefined ? undefined : lists;
+    const order = Order.open(container, roots.order, lazy === undefined ? undefined : locator);
     order.aliases = roots.aliases;
     this.#aliases = roots.aliases;
     const view = View.open(container, roots.view);
-    const tops = [
-      roots.order?.key,
-      roots.view?.node.kind === "page" ? roots.view.node.key : undefined,
-    ];
-    Pages.walk(
-      inline ?? nodes,
-      tops.filter((key) => key !== undefined),
-      (page, key) => {
-        if (page.tree === "order") order.load(page, key);
-        else view.load(page, key);
-      },
-    );
-    const [overrides, marks] = Lane.indexed(order);
-    for (const run of order.runs()) this.#file(run.first, run.len, parent);
+    const orders = roots.order === undefined ? [] : [roots.order.key];
+    const views = roots.view?.node.kind === "page" ? [roots.view.node.key] : [];
+    const load = (page: Page, key: Key): void => {
+      if (page.tree === "order") order.load(page, key);
+      else view.load(page, key);
+    };
+    if (lazy === undefined) Pages.walk(inline ?? nodes, [...orders, ...views], load);
+    else {
+      Pages.held(nodes, orders, load);
+      if (this.plain) Pages.walk(nodes, views, load);
+      else Pages.held(nodes, views, load);
+    }
+    const [overrides, marks] =
+      lazy === undefined
+        ? Lane.indexed(order)
+        : [new Held(OVERRIDE, lazy[0]), new Held(MARK, lazy[1])];
+    if (this.tree) for (const run of order.runs()) this.#file(run.first, run.len, parent);
     if (this.plain)
       for (const leaf of view.all()) {
         const item = Id.decode(leaf.key);
@@ -1144,6 +1158,29 @@ export class List {
       const at = this.#lists.push(sibling);
       if (parent !== undefined) this.#siblings.set(parent, at);
     }
+  }
+
+  /** Fill the unloaded page at `key`'s position, of the sibling list its container names. */
+  load(page: Page, key: Key): void {
+    const sibling = this.#container(key.position.container);
+    if (sibling === undefined) return;
+    if (page.tree === "order") sibling.order.load(page, key);
+    else sibling.view.load(page, key);
+  }
+
+  /** Whether the sibling list a position's container names holds its page loaded. */
+  knows(position: Position): boolean {
+    const sibling = this.#container(position.container);
+    if (sibling === undefined) return false;
+    return position.tree === "order" ? sibling.order.knows(position) : sibling.view.knows(position);
+  }
+
+  #container(container: number): Sibling | undefined {
+    for (let slot = 0; slot < this.#lists.length; slot++) {
+      const sibling = this.#lists.get(slot);
+      if (sibling.order.container === container) return sibling;
+    }
+    return undefined;
   }
 
   /** Visit the items list `parent` renders, in order, building nothing. */

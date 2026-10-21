@@ -15,7 +15,7 @@
 //! subtree, which no entry applied to a fold in place could repeat (docs/laws/conflicts.md,
 //! Placements).
 
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
 
 use value::{Domain, Reader, Refusal, Value, Writer as Bytes};
@@ -1715,24 +1715,6 @@ impl List {
     #[must_use]
     pub fn settled(&self) -> bool {
         self.history.all().next().is_none()
-    }
-
-    /// Each sibling list's view tree digest, by its parent: what a tree node's leaf holds of its
-    /// children.
-    pub fn trees(&mut self, hashes: &mut Hashes) -> BTreeMap<Option<Id>, [u8; 32]> {
-        let mut out = BTreeMap::new();
-        for slot in 0..self.lists.len() {
-            let sibling = &mut self.lists[slot];
-            out.insert(sibling.parent, sibling.view.digest(hashes));
-        }
-        out
-    }
-
-    /// Give each item's leaf, in every sibling list, the bytes `bytes` answers (`View::derive`).
-    pub fn derive(&mut self, bytes: &mut dyn FnMut(&Leaf) -> Option<Arc<[u8]>>) {
-        for slot in 0..self.lists.len() {
-            self.lists[slot].view.derive(bytes);
-        }
     }
 
     /// Drop placements `first..first + len` at head seq `seq`, each stretch of them one sibling

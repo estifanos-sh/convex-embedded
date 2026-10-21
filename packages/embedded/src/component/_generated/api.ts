@@ -56,6 +56,7 @@ import type * as sequenced_overlay from "../sequenced/overlay.js";
 import type * as sequenced_owns from "../sequenced/owns.js";
 import type * as sequenced_pins from "../sequenced/pins.js";
 import type * as sequenced_place from "../sequenced/place.js";
+import type * as sequenced_reach from "../sequenced/reach.js";
 import type * as sequenced_reads from "../sequenced/reads.js";
 import type * as sequenced_release from "../sequenced/release.js";
 import type * as sequenced_rendered from "../sequenced/rendered.js";
@@ -135,6 +136,7 @@ const fullApi: ApiFromModules<{
   "sequenced/owns": typeof sequenced_owns;
   "sequenced/pins": typeof sequenced_pins;
   "sequenced/place": typeof sequenced_place;
+  "sequenced/reach": typeof sequenced_reach;
   "sequenced/reads": typeof sequenced_reads;
   "sequenced/release": typeof sequenced_release;
   "sequenced/rendered": typeof sequenced_rendered;

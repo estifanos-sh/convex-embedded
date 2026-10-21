@@ -995,30 +995,6 @@ impl View {
         Ok(view)
     }
 
-    /// Give each leaf `bytes` answers for its bytes, in place: its pages, their digests and
-    /// their rows stand as they were, the leaves' bytes being what they hashed to (`ViewPage`
-    /// derived bytes).
-    pub fn derive(&mut self, bytes: &mut dyn FnMut(&Leaf) -> Option<Arc<[u8]>>) {
-        if let Some(top) = &mut self.top {
-            Self::derived(top, bytes);
-        }
-    }
-
-    fn derived(slot: &mut Slot, bytes: &mut dyn FnMut(&Leaf) -> Option<Arc<[u8]>>) {
-        match &mut slot.held {
-            Held::Leaf(leaf) => {
-                if let Some(filled) = bytes(leaf) {
-                    leaf.bytes = filled;
-                }
-            }
-            Held::Page(block) => {
-                for child in &mut Arc::make_mut(block).slots {
-                    Self::derived(child, bytes);
-                }
-            }
-        }
-    }
-
     /// The bytes its level-0 pages encode to, counted until they pass `limit`.
     pub fn content(&self, limit: u64) -> Result<u64, Error> {
         let mut total = 0;
@@ -1031,7 +1007,7 @@ impl View {
                 continue;
             };
             if block.level == 0 {
-                total += Self::bytes(block, self.tree != Tree::Directory)?;
+                total += Self::bytes(block)?;
             } else {
                 stack.extend(&block.slots);
             }
@@ -1105,7 +1081,7 @@ impl View {
     }
 
     /// A level-0 page's encoded size: its row's while it has not changed.
-    fn bytes(block: &Block, derive: bool) -> Result<u64, Error> {
+    fn bytes(block: &Block) -> Result<u64, Error> {
         if let Some(stored) = block.stored() {
             return Ok(stored.bytes);
         }
@@ -1116,13 +1092,13 @@ impl View {
             };
             leaves.push((leaf, slot.lvl));
         }
-        Ok(ViewPage::size(&leaves, derive))
+        Ok(ViewPage::size(&leaves))
     }
 
     /// A level-1 page's children in stored rows: consecutive pages, each row as many as fit
     /// `BUDGET` bytes (one at least), and whether a group's row still stands for it: every page
     /// of it unchanged, and all of that row.
-    fn groups(slots: &[Slot], derive: bool) -> Result<Vec<Group>, Error> {
+    fn groups(slots: &[Slot]) -> Result<Vec<Group>, Error> {
         let mut out = Vec::new();
         let mut open: Vec<Arc<Block>> = Vec::new();
         let mut bytes = 0;
@@ -1130,7 +1106,7 @@ impl View {
             let Held::Page(block) = &slot.held else {
                 return Err(Error::mismatch("a view page level out of order"));
             };
-            let size = Self::bytes(block, derive)?;
+            let size = Self::bytes(block)?;
             if !open.is_empty() && bytes + size > BUDGET {
                 out.push(Self::close(std::mem::take(&mut open)));
                 bytes = 0;
@@ -1172,7 +1148,7 @@ impl View {
                 self.group(nodes, std::slice::from_ref(block), grouping)?;
             } else {
                 if block.level == 1 {
-                    for group in Self::groups(&block.slots, self.tree != Tree::Directory)? {
+                    for group in Self::groups(&block.slots)? {
                         match group.kept {
                             Some(key) => {
                                 grouping.stands.insert(key);
@@ -1230,7 +1206,7 @@ impl View {
         let mut sizes = Vec::with_capacity(blocks.len());
         for block in blocks {
             counts.push(block.slots.len());
-            sizes.push(Self::bytes(block, self.tree != Tree::Directory)?);
+            sizes.push(Self::bytes(block)?);
             for slot in &block.slots {
                 let mut item = Self::item(slot)?;
                 if let Node::Leaf(leaf) = &mut item.node {
@@ -1557,48 +1533,6 @@ const DATA: u8 = 1 << 5;
 const VALUED: u8 = 1 << 6;
 /// A value digest's bytes.
 const DIGEST: usize = 32;
-/// A leaf's bytes end with what its container's children give (`derived`), written without it.
-const DERIVED: u8 = 1 << 7;
-/// The grammar tags of a list item's, a tree node's and a map key's leaf.
-const ITEM: u8 = 0x03;
-const NODE: u8 = 0x04;
-const MAP: u8 = 0x05;
-/// An id's bytes.
-const ID: usize = 25;
-
-/// The bytes a leaf's grammar ends with that its container's children give back: a map key's
-/// nested container slot (`0x05 lp(name) 0x01 kind root`), a list item's (`0x03 id 0x01 kind
-/// root`), and a tree node's with its children's tree (`0x04 id 0x01 kind root tree`). The field
-/// fills them again from its containers' roots once it opens (`Field::open`).
-fn derived(bytes: &[u8]) -> usize {
-    let tail = tail(bytes.first().copied());
-    if tail == 0 {
-        return 0;
-    }
-    let slot = if bytes.first() == Some(&MAP) {
-        let Some(length) = bytes.get(1..5) else {
-            return 0;
-        };
-        5 + u32::from_be_bytes([length[0], length[1], length[2], length[3]]) as usize
-    } else {
-        1 + ID
-    };
-    if bytes.len() == slot + 2 + tail && bytes.get(slot) == Some(&1) {
-        tail
-    } else {
-        0
-    }
-}
-
-/// The derived bytes a leaf whose grammar starts with `tag` ends with.
-fn tail(tag: Option<u8>) -> usize {
-    match tag {
-        Some(MAP | ITEM) => DIGEST,
-        Some(NODE) => 2 * DIGEST,
-        _ => 0,
-    }
-}
-
 /// `leaf`'s bytes but the value digest of its data that ends them, when they end with one.
 fn valued(leaf: &Leaf) -> Option<&[u8]> {
     let data = leaf.data.as_deref()?;
@@ -1636,12 +1570,7 @@ impl ViewPage {
             .collect();
         if let Some(leaves) = leaves {
             out.byte(1);
-            Self::pack(
-                &mut out,
-                blocks,
-                &leaves,
-                self.position.tree != Tree::Directory,
-            );
+            Self::pack(&mut out, blocks, &leaves);
         } else {
             out.byte(0);
             out.count(blocks.len());
@@ -1657,25 +1586,25 @@ impl ViewPage {
     }
 
     /// The encoded size of one page's leaves packed as a row of their own.
-    fn size(leaves: &[(&Leaf, u8)], derive: bool) -> u64 {
+    fn size(leaves: &[(&Leaf, u8)]) -> u64 {
         let mut out = value::Writer::measure();
-        Self::pack(&mut out, &[leaves.len()], leaves, derive);
+        Self::pack(&mut out, &[leaves.len()], leaves);
         u64::try_from(out.size()).unwrap_or(u64::MAX)
     }
 
-    fn pack(out: &mut value::Writer, blocks: &[usize], leaves: &[(&Leaf, u8)], derive: bool) {
+    fn pack(out: &mut value::Writer, blocks: &[usize], leaves: &[(&Leaf, u8)]) {
         out.count(blocks.len());
         let mut at = 0;
         for count in blocks {
             out.count(*count);
             for _ in 0..*count {
-                Self::leaf(out, leaves, at, derive);
+                Self::leaf(out, leaves, at);
                 at += 1;
             }
         }
     }
 
-    fn leaf(out: &mut value::Writer, leaves: &[(&Leaf, u8)], at: usize, derive: bool) {
+    fn leaf(out: &mut value::Writer, leaves: &[(&Leaf, u8)], at: usize) {
         let Some((leaf, lvl)) = leaves.get(at) else {
             return;
         };
@@ -1694,12 +1623,7 @@ impl ViewPage {
             }
         }
         let trimmed = valued(leaf);
-        let derived = if trimmed.is_none() && derive {
-            derived(&leaf.bytes)
-        } else {
-            0
-        };
-        let bytes = trimmed.unwrap_or(&leaf.bytes[..leaf.bytes.len() - derived]);
+        let bytes = trimmed.unwrap_or(&leaf.bytes);
         let keyed = bytes.len() > key.len() && bytes[1..=key.len()] == *key;
         let mut head = u8::try_from(back).unwrap_or(0);
         if keyed {
@@ -1710,9 +1634,6 @@ impl ViewPage {
         }
         if trimmed.is_some() {
             head |= VALUED;
-        }
-        if derived > 0 {
-            head |= DERIVED;
         }
         out.byte(head);
         if back > 0 {
@@ -1736,7 +1657,7 @@ impl ViewPage {
     pub fn write_leaves(out: &mut value::Writer, leaves: &[(&Leaf, u8)]) {
         out.count(leaves.len());
         for at in 0..leaves.len() {
-            Self::leaf(out, leaves, at, true);
+            Self::leaf(out, leaves, at);
         }
     }
 
@@ -1821,13 +1742,6 @@ impl ViewPage {
         };
         if let (true, Some(data)) = (head & VALUED != 0, &data) {
             bytes.extend_from_slice(&Domain::VISIBLE_VALUE.hash(data));
-        }
-        if head & DERIVED != 0 {
-            let tail = tail(bytes.first().copied());
-            if tail == 0 {
-                return Err(reader.refusal_at(at, "a derived leaf of no slot"));
-            }
-            bytes.resize(bytes.len() + tail, 0);
         }
         Ok(Item {
             node: Node::Leaf(Leaf {

@@ -138,12 +138,13 @@ by that law before it runs it (`Tops.reserve`): the version's stored view pages,
 `(commands + 1) × (h + LEVELS)`, `h` the order's height and `LEVELS` the `ids` levels. A call its
 meter cut hands its fold on as the writer's fold cursor (`folds`, `sequencer.fold`): a root over
 the pages the fold changed, in the writer's own space over the shared tree, so a drain folds each
-record once, whatever the calls it is cut into. A field of any other kind is read whole, within the
-inline bounds (`fits`): its `B` is the newest version at or below S (`Kinds`), every page it
-reaches read a level of its trees at a time, the log past it stepped on (the writer's own entries
-placed as its own, every other applied) and `O` folded on (`Composite.read`), handed to the compile
-as a frame of the pages it changed and to the handler as the value it renders; a push reserves the
-version's pages for it. Its pages pack its small containers into its directory's rows ("App tables
+record once, whatever the calls it is cut into. A field of any other kind is opened in part
+(`Field.lazy`, `Reach`): its `B` is the newest version at or below S (`Kinds`), its directory's and
+every container's view pages read a level of their trees at a time and its orders only where its
+steps reach, the log past it stepped on (the writer's own entries placed as its own, every other
+applied) and `O` folded on (`Composite.read`), handed to the compile as a frame of the pages it
+changed and read and to the handler as the value it renders; a push reserves the version's pages
+for it. Its pages pack its small containers into its directory's rows ("App tables
 and the component"), so it costs about its stored bytes over the page budget in documents. A batch
 names the replica's pending records once, and each record's `B` folds on only the batch-mates since
 the record before it read the field.

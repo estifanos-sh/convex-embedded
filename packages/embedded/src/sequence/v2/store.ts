@@ -144,6 +144,29 @@ export class Pages {
     return page.items.flatMap((item) => (item.node.kind === "page" ? [item.node.key] : []));
   }
 
+  /**
+   * Every page `tops` reach that `nodes` holds read already, a level at a time from the tops, each
+   * handed to `load`: what a tree opened in part takes without a read.
+   */
+  static held(
+    this: void,
+    nodes: Nodes,
+    tops: readonly Key[],
+    load: (page: Page, key: Key) => void,
+  ): void {
+    let level = tops;
+    while (level.length > 0) {
+      const next: Key[] = [];
+      for (const key of level) {
+        const page = nodes.held(key);
+        if (page === undefined) continue;
+        load(page, key);
+        next.push(...Pages.children(page));
+      }
+      level = next;
+    }
+  }
+
   /** Every page `tops` reach, read through `nodes` a level at a time, each handed to `load`. */
   static walk(
     this: void,
@@ -166,6 +189,8 @@ export class Pages {
 
 export interface Nodes {
   read(key: Key): Page;
+  /** The page at `key` when it has been read already, else none: it reads nothing. */
+  held(key: Key): Page | undefined;
   /** Write a new version of the page's position. */
   write(page: Page): Key;
   /** A row the roots written from now on no longer reach: collected once no retained root reads it. */
@@ -218,6 +243,10 @@ export class Memory implements Nodes {
     if (page === undefined)
       throw new EmbeddedInvariantError(`sequence: the page store failed: no node at ${key.key}`);
     return page;
+  }
+
+  held(key: Key): Page | undefined {
+    return this.#rows.get(key.key);
   }
 
   write(page: Page): Key {

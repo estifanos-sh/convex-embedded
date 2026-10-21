@@ -46,6 +46,10 @@ class Rows implements Nodes, Locator {
     return this.memory.read(key);
   }
 
+  held(key: Key): Page | undefined {
+    return this.memory.held(key);
+  }
+
   write(page: Page): Key {
     const key = this.memory.write(page);
     this.head.set(page.position.key, key);

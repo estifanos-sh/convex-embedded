@@ -20,6 +20,10 @@ export class Overlay implements Nodes {
     return page;
   }
 
+  held(key: Key): Page | undefined {
+    return this.#pages.get(key.key);
+  }
+
   write(page: Page): Key {
     const key = new Key(page.position, FRAME);
     this.#pages.set(key.key, page);

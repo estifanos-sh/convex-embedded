@@ -91,7 +91,8 @@ export function find(
  * containers' roots.
  */
 export class Mapping {
-  plain = new Map<string, Value>();
+  /** Its plain keys' values, read off its leaves when first asked (`plain`). */
+  #plain: Map<string, Value> | undefined;
   /** Nested keys whose leaf must be rebuilt before a root is read. */
   #stale = new Set<string>();
 
@@ -104,6 +105,7 @@ export class Mapping {
   /** A map whose schema declares `nested` keys, each with its kind's tag. */
   static of(this: void, container: number, nested: ReadonlyMap<string, number>): Mapping {
     const map = new Mapping(new View(container), nested);
+    map.#plain = new Map();
     for (const key of nested.keys()) {
       const name = named(key);
       const [at] = find(map.view, name, spelled);
@@ -116,7 +118,7 @@ export class Mapping {
   /** The same map, its view shared until either changes it. */
   clone(): Mapping {
     const out = new Mapping(this.view.clone(), this.nested);
-    out.plain = new Map(this.plain);
+    out.#plain = this.#plain === undefined ? undefined : new Map(this.#plain);
     out.#stale = new Set(this.#stale);
     return out;
   }
@@ -158,8 +160,8 @@ export class Mapping {
           ? []
           : [new Row(name, 1, new Uint8Array(0), data(undefined, claim))];
     if (held || leaves.length > 0) this.view.replace(at, at + (held ? 1 : 0), leaves);
-    if (value === undefined) this.plain.delete(edit.key);
-    else this.plain.set(edit.key, value);
+    if (value === undefined) this.#plain?.delete(edit.key);
+    else this.#plain?.set(edit.key, value);
   }
 
   /**
@@ -177,18 +179,25 @@ export class Mapping {
     return Digest.root(new Grammar().byte(0x05).raw(this.view.digest(hashes)));
   }
 
-  /** The map a persisted view holds: its plain keys' values beside their leaves. */
+  /** The map a persisted view holds, its plain keys' values read off its leaves when asked. */
   static open(this: void, view: View, nested: ReadonlyMap<string, number>): Mapping {
-    const map = new Mapping(view, nested);
-    for (const held of view.all()) {
+    return new Mapping(view, nested);
+  }
+
+  /** Its plain keys' values, beside their leaves: a whole read of its view. */
+  get plain(): ReadonlyMap<string, Value> {
+    if (this.#plain !== undefined) return this.#plain;
+    const plain = new Map<string, Value>();
+    for (const held of this.view.all()) {
       const key = decoder.decode(spelled(held.key));
-      if (nested.has(key)) continue;
+      if (this.nested.has(key)) continue;
       if (held.data === undefined)
         throw new EmbeddedInvariantError("sequence: a map leaf with no value");
       const [, value] = claimed(held.data);
-      if (value !== undefined) map.plain.set(key, Values.decode(value));
+      if (value !== undefined) plain.set(key, Values.decode(value));
     }
-    return map;
+    this.#plain = plain;
+    return plain;
   }
 
   /** The nested keys whose leaves a root must rebuild. */

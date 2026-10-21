@@ -8,7 +8,9 @@ import type { MutationCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Fields, type Head } from "./fields";
 import { Floors } from "./floors";
+import { Ids } from "./ids";
 import { Kinds } from "./kinds";
+import { Reach } from "./reach";
 import { type Place, Rendered } from "./rendered";
 import type { Searched } from "./search";
 import { Secret } from "./secret";
@@ -81,8 +83,13 @@ export class Writes extends Fields {
     } else {
       const empty = new Field(kind);
       const store = new Store(this.db, field, "", 0);
-      store.indexed = false;
-      const version = await Kinds.write(this.db, field, store, empty, 0, 0);
+      const { version } = await Kinds.write(
+        this.db,
+        field,
+        new Reach(store, new Ids(this.db, field, 0), empty),
+        0,
+        0,
+      );
       await this.db.insert("heads", {
         ...head,
         kind,
@@ -90,6 +97,7 @@ export class Writes extends Fields {
         rowId: place.rowId,
         name: place.field,
         tops: Bytes.buffer(version.tops),
+        lists: Bytes.buffer(version.lists),
         pages: version.pages,
       });
       await new Rendered(this.db).start(place, field, empty.json());

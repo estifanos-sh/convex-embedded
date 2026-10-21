@@ -1,0 +1,125 @@
+import { EmbeddedInvariantError } from "../../lib/error";
+import type { Field } from "../../sequence/v2/field";
+import { type Key, Need, Pages, type Page, type Position } from "../../sequence/v2/store";
+import type { QueryCtx } from "../server";
+import { type Ids, Lookup } from "./ids";
+import { Missing, Store } from "./store";
+
+/**
+ * A field of any kind but text as a batch, a `B` or a compile reads it (docs/laws/component.md):
+ * opened in part (`Field.lazy`), each piece of work run again once what it signalled for is read,
+ * so it reads the directory entries, view and order pages its steps touch and the path above each,
+ * never the whole field. A page an open in part lacks is a `Need`: the page at its key, or the
+ * order leaf `ids` placed an id in and each parent above it up to one the field holds; an id no
+ * loaded leaf holds is a `Lookup`, read from `ids`; a page a whole read reaches is `Missing`, read
+ * with every page below it, a level at a time.
+ */
+export class Reach<D extends QueryCtx["db"] = QueryCtx["db"]> {
+  /** The last read signalled, so work asking for one twice breaks rather than spins. */
+  #last: string | undefined;
+
+  constructor(
+    readonly store: Store<D>,
+    readonly ids: Ids,
+    public field: Field,
+  ) {}
+
+  /**
+   * Run `work` on a clone of the field, reading what it signals for and running it again; the field
+   * becomes the clone once `work` completes. A clone shares nothing it writes, so a run cut by a
+   * signal leaves the field as it was, but for what it read.
+   */
+  async run<T>(work: (field: Field) => T): Promise<T> {
+    for (;;) {
+      const trial = this.field.clone();
+      try {
+        const out = work(trial);
+        this.field = trial;
+        this.#last = undefined;
+        return out;
+      } catch (error) {
+        if (!(await this.#signalled(error))) throw error;
+      }
+    }
+  }
+
+  /**
+   * `run` for work whose every step is whole or none (a container restored, a page loaded): on the
+   * field itself, which no step clones.
+   */
+  async read<T>(work: (field: Field) => T): Promise<T> {
+    for (;;) {
+      try {
+        const out = work(this.field);
+        this.#last = undefined;
+        return out;
+      } catch (error) {
+        if (!(await this.#signalled(error))) throw error;
+      }
+    }
+  }
+
+  /** `run`, the field taking what `work` answers only when `keep` does: else `undefined`. */
+  async fit<T>(work: (field: Field) => T, keep: (out: T) => boolean): Promise<T | undefined> {
+    for (;;) {
+      const trial = this.field.clone();
+      try {
+        const out = work(trial);
+        this.#last = undefined;
+        if (!keep(out)) return undefined;
+        this.field = trial;
+        return out;
+      } catch (error) {
+        if (!(await this.#signalled(error))) throw error;
+      }
+    }
+  }
+
+  /** Read what `error` signals for, when it is a signal; one asked for twice breaks. */
+  async #signalled(error: unknown): Promise<boolean> {
+    const lookup = Lookup.decode(error);
+    const need = Need.decode(error);
+    const missing = error instanceof Missing ? error.key : undefined;
+    const named =
+      lookup !== undefined
+        ? `id ${lookup.id.writer.hex}:${lookup.id.clock}`
+        : need !== undefined
+          ? `${need.kind} ${need.key?.key ?? need.position.key}`
+          : missing === undefined
+            ? undefined
+            : `whole ${missing.key}`;
+    if (named === undefined) return false;
+    if (named === this.#last)
+      throw new EmbeddedInvariantError(`sequencer: ${named} asked for again`);
+    this.#last = named;
+    if (lookup !== undefined) await this.ids.fetch(lookup.id);
+    else if (need !== undefined) await this.#load(need);
+    else if (missing !== undefined) await this.#whole(missing);
+    return true;
+  }
+
+  /** Load the page `need` names, or the version's leaf at its position and its parents unloaded. */
+  async #load(need: Need): Promise<void> {
+    if (need.key !== undefined) {
+      this.field.load(await this.store.fetch(need.key), need.key);
+      return;
+    }
+    const chain: (readonly [Page, Key])[] = [];
+    let position: Position | undefined = need.position;
+    while (position !== undefined && !this.field.knows(position)) {
+      const { page, key } = await this.store.at(position, this.ids.version);
+      chain.push([page, key]);
+      position = Pages.order(page).parent;
+    }
+    for (const [page, key] of chain.reverse()) this.field.load(page, key);
+  }
+
+  /** Read the page at `key` and every page below it, a level at a time. */
+  async #whole(key: Key): Promise<void> {
+    let level = [key];
+    while (level.length > 0) {
+      const pages = await Promise.all(level.map((held) => this.store.fetch(held)));
+      level = pages.flatMap(Store.children);
+    }
+  }
+}

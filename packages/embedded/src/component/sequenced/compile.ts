@@ -240,7 +240,7 @@ export class Compile {
         code: "EMBEDDED_INVALID_ARGUMENT",
         message: `the base of ${write.field} holds no field`,
       });
-    const { field, pages } = await Composite.open(db, write.field, write.kind, Bytes.of(state));
+    const { reach, pages } = Composite.open(db, write.field, write.kind, Bytes.of(state));
     const placing = {
       writer,
       base,
@@ -250,8 +250,18 @@ export class Compile {
       names: false,
     };
     try {
-      const changes = Diff.edits(field, write.written, mint.writer, mint.clock);
-      return { edits: field.resolve(changes, placing, mint), pages };
+      const changes = await reach.read((field) =>
+        Diff.edits(field, write.written, mint.writer, mint.clock),
+      );
+      // A run cut by a load runs again on the field as it stood, the mint's walk with it.
+      const start = mint.clock;
+      const edits = await reach.run((field) => {
+        const walk = new Mint(mint.writer, start);
+        const out = field.resolve(changes, placing, walk);
+        mint.clock = walk.clock;
+        return out;
+      });
+      return { edits, pages };
     } catch (error) {
       if (error instanceof EmbeddedError)
         throw new ConvexError({

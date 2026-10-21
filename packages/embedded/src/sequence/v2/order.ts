@@ -652,8 +652,12 @@ export class Order {
     return top;
   }
 
-  /** The bytes its leaves' pages encode to, counted until they pass `limit`. */
+  /**
+   * The bytes its leaves' pages encode to, counted until they pass `limit`. A tree
+   * read in part stands in rows, as it was opened from, and counts as past any limit: it keeps them.
+   */
   content(limit: number): number {
+    if (!this.#tree.loaded(nodeSlot(this.#tree.root))) return Number.POSITIVE_INFINITY;
     if (this.total === 0) return 0;
     let total = 0;
     const stack = [this.#tree.root];
@@ -661,6 +665,9 @@ export class Order {
       const handle = stack.pop();
       if (handle === undefined || total > limit) return total;
       const branch = this.#tree.node(handle);
+      for (const child of branch.children)
+        if (!this.#tree.loaded(branch.leaves ? leafSlot(child) : nodeSlot(child)))
+          return Number.POSITIVE_INFINITY;
       if (branch.leaves) for (const leaf of branch.children) total += this.#bytes(leaf);
       else for (const child of branch.children) stack.push(child);
     }

@@ -8,9 +8,10 @@ Nothing is added to an app table's schema.
 - A collaborative field's head lives in the component (`heads`, `component/sequenced/fields.ts`):
   its kind and seq, the row and name it renders under, its version's tops (a text's `roots`: the
   order's, the view's, a rich text's mark view's, and the field's aliases; any other kind's `tops`,
-  `Field.persist`: its directory's top and the next page container) and how many stored pages a
-  `B` at its head reads whole (`pages`: a text's view pages, any other kind's every page its tops
-  reach). A text's standing overrides and own-authored-delete marks are rows of their own (`tracks`, `component/sequenced/standing.ts`), one an entry with the seq it was placed
+  `Field.persist`: its directory's top and the next page container, and beside them its `lists`,
+  `Field.lists`: the reclaims it took and each history container's overrides and
+  own-authored-delete marks by its order's page container) and how many stored pages a `B` at its
+  head reads whole (`pages`: a text's view pages, any other kind's every page its tops reach). A text's standing overrides and own-authored-delete marks are rows of their own (`tracks`, `component/sequenced/standing.ts`), one an entry with the seq it was placed
   at, its floor and the ids an override names: the placement that places an entry writes its row,
   and the one whose floor expires it, or a reclaim that renames it, deletes or rewrites it. A
   placement reads the writers it places and those its new floor may expire, and of every other
@@ -19,11 +20,11 @@ Nothing is added to an app table's schema.
   `Outside`; a `B` reads its own writer's placed at or below its version. So a batch
   costs the entries it changes, never every writer's, and no head read carries them.
   Everything else is documents of its own, written once and never changed: each version
-  (`versions`, one a batch: a text's `roots`, any other kind's `tops`); its order and view pages
+  (`versions`, one a batch: a text's `roots`, any other kind's `tops` and `lists`); its order and view pages
   (`orderPages`, `viewPages`), each version of a
   node a row at its tree position, `(field, space, position, from)`, a parent naming its children's
   exact keys, so a reader follows keys from a root and reads no range a batch writes; its id index
-  (`ids`), a row a writer's bucket of clocks at one level as a version left it, naming the page that
+  (`ids`, every order a version of any kind writes), a row a writer's bucket of clocks at one level as a version left it, naming the page that
   holds each piece (`component/sequenced/segments.ts`, `ids.ts`), so an id at version V is one read
   a level; each version's retirement entry, naming the rows it replaced (`pageRetirements`); and
   every field's log (`logPages`, one page a sequencer batch). A writer's fold cursor (`folds`) is
@@ -35,10 +36,19 @@ Nothing is added to an app table's schema.
   (24 KiB) by their entries' bytes (`Digest.sized`). A container whose level-0 pages fit the budget
   lives in its entry, a map's or set's as its leaves and top digest, a text's or sibling list's as
   its pages, so the directory's rows pack small containers as they pack its entries; past the
-  budget it takes rows of its own, and moves back as it shrinks. A view leaf's bytes that its data
-  or its nested container gives back (a value's digest, a nested container's slot root, a tree
-  node's children's tree) are left out of every stored page and restored on open, so a field's
-  stored bytes are about its values, ids and keys. Only a placement moves a field's head row and
+  budget it takes rows of its own, and moves back as it shrinks. A view leaf is stored with its
+  bytes, a nested container's slot root and a tree node's children's tree among them, so a page
+  read alone rehashes without opening the containers its other leaves name. The deployment opens
+  such a field in part (`Field.lazy`, `component/sequenced/reach.ts`): its directory from its top,
+  each container restored off its entry when a step first reaches it, the same body for every
+  clone of the open, its trees read only where a walk steps, a page it lacks a signal its caller
+  reads before running the step again, and an id no loaded order leaf holds found through `ids`; a
+  tree's lists, a rich text's trees and a plain list's view are read whole. A history container's
+  overrides and marks are its `lists`', so a pass over history restores the containers they name
+  and no other. A batch that changes `t` containers of a field of `P` pages reads the directory's
+  path to each entry, each tree's path to what it changes and each container's above it:
+  O(t · log P) documents, the pages it decodes the same. A reclaim restores every container, once:
+  the field keeps the reclaims it took and takes none again. Only a placement moves a field's head row and
   writes its versions past seq 0: a sequencer batch, or a hosted write in its own transaction; a
   push writes its own records, queue rows and their `queueNames` rows (one for each id a queued text record names, indexed by field, writer and clock, deleted with the queue row), its replica's admission row, and, for a field its
   run starts, the empty head and seq-0 version (`Writes.create`). The call's first read-ahead reads on

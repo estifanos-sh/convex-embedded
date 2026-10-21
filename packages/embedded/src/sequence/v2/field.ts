@@ -27,7 +27,7 @@ import { Values } from "../values";
 import { Aliases } from "./aliases";
 import { Codec } from "./codec";
 import { Inline } from "./inline";
-import { find, keyOf, Mapping, Members, whole } from "./keyed";
+import { find, Mapping, Members, whole } from "./keyed";
 import { FOLD } from "./integrate";
 import { Lane } from "./lane";
 import { List, Settle, UNWRITTEN, written } from "./list";
@@ -38,9 +38,17 @@ import { Ids, type Order } from "./order";
 import { decodeRoots, encodeRoots, readRoots } from "./roots";
 import { Starts } from "../starts";
 import { Slots } from "./slots";
-import { BUDGET, type Key as PageKey, type Nodes, Pages } from "./store";
+import {
+  BUDGET,
+  type Key as PageKey,
+  type Locator,
+  type Nodes,
+  type Page,
+  Pages,
+  type Position,
+} from "./store";
 import { Tag } from "./tag";
-import { type Placed, type Placing, type Roots, Text } from "./text";
+import { type Lists, type Placed, type Placing, type Roots, Text } from "./text";
 import { Hashes, Item, type Leaf, Row, View } from "./view";
 
 /** A container's content. */
@@ -157,7 +165,15 @@ const scalars = (text: string): number => {
   return count;
 };
 
+/**
+ * The owner of a node as the version a field was opened from holds it, which no field changes in
+ * place: the first change copies it, and the copy keeps it as its `origin` (`Field.edits`).
+ */
+const PRISTINE: object = Object.freeze({});
+
 class Node {
+  /** The node as the version held it, for a copy of one a field opened. */
+  origin: Node | undefined;
   /** Changed since its root was last read, and so every container above it. */
   dirty = true;
   /** Changed since it was last written, and so every container above it. */
@@ -176,7 +192,7 @@ class Node {
     /** A map's nested keys' containers. */
     public keys: Map<string, number>,
     /** The field that may change it in place. */
-    readonly owner: object,
+    public owner: object,
   ) {}
 
   copy(owner: object): Node {
@@ -193,9 +209,52 @@ class Node {
     out.root = this.root;
     out.shown = this.shown;
     out.inline = this.inline;
+    out.origin = this.owner === PRISTINE ? this : this.origin;
     return out;
   }
 }
+
+/**
+ * What a field opened in part reads its containers through (`Field.lazy`): the version's pages,
+ * the id index its lists' and texts' orders place ids by, and each history container's sequences'
+ * overrides and marks by their order's page container, by its directory key (`Field.lists`).
+ */
+interface Lazy {
+  readonly nodes: Nodes;
+  readonly locator: Locator | undefined;
+  /** The version's directory top page, when its tops name one. */
+  readonly directory: PageKey | undefined;
+  readonly listed: ReadonlyMap<string, ReadonlyMap<number, Lists>>;
+  /**
+   * Each container as the version holds it, by its directory key, made once for every clone, so a
+   * clone a load signal cut short leaves what it read for the next one (`Restored`).
+   */
+  readonly restored: Map<string, Restored>;
+  /** The same containers by the page container a load names. */
+  readonly opened: Map<number, Container>;
+  /**
+   * The next page container no clone of the field took: each takes from it, so a container one
+   * restored and another takes up holds a number no other of them gave out.
+   */
+  next: number;
+}
+
+/**
+ * A container as a version's directory entry restores it: its body, which no field changes in
+ * place, whether its entry holds its pages, its root, and the page container past those it took.
+ */
+interface Restored {
+  readonly body: Container;
+  readonly inline: boolean;
+  readonly root: Uint8Array;
+  readonly next: number;
+}
+
+/** No overrides and no marks. */
+const UNLISTED: Lists = [[], []];
+
+/** A directory key as a map key. */
+const named = (key: Uint8Array): string => String.fromCharCode(...key);
 
 /** The magnitude within which an integer sum is exact in any order. */
 const EXACT = 2 ** 53;
@@ -226,6 +285,12 @@ export class Field implements Base {
   #holding = new Map<string, { readonly writer: Writer; readonly handles: Starts }>();
   /** The containers changed since they were last written. */
   #changed = new Starts();
+  /** What an open in part reads containers through, as a step first reaches each. */
+  #lazy: Lazy | undefined;
+  /** Whether every container the version's lists name is restored, its history filed (`#indexed`). */
+  #listed = false;
+  /** The reclaims taken over every container (`reclaim`), kept beside the tops (`lists`). */
+  #reclaims = Aliases.empty;
 
   constructor(
     readonly kind: Kind,
@@ -243,6 +308,9 @@ export class Field implements Base {
     out.#directory = this.#directory.clone();
     out.#history = this.#history.clone();
     out.#changed = this.#changed.clone();
+    out.#lazy = this.#lazy;
+    out.#listed = this.#listed;
+    out.#reclaims = this.#reclaims;
     out.#holding = new Map(
       Array.from(this.#holding, ([hex, { writer, handles }]) => [
         hex,
@@ -261,8 +329,7 @@ export class Field implements Base {
   #create(path: Path, kind: Kind, parent: readonly [number, Link] | undefined): number | undefined {
     if (kind.kind === "value") return undefined;
     const handle = this.#nodes.length;
-    const page = this.#next;
-    this.#next += 1;
+    const page = this.#take();
     let body: Container;
     switch (kind.kind) {
       case "text":
@@ -303,38 +370,61 @@ export class Field implements Base {
     return handle;
   }
 
+  /** The next page container: past every one the field or a clone of its open took. */
+  #take(): number {
+    const lazy = this.#lazy;
+    const at = Math.max(this.#next, lazy?.next ?? 0);
+    this.#next = at + 1;
+    if (lazy !== undefined) lazy.next = at + 1;
+    return at;
+  }
+
   /** The container at `path`: a step at a time, a map's key or a list's item. */
   #handle(path: Path): number {
-    let at = 0;
-    for (const step of path) {
-      const next = "key" in step ? this.#held(at).keys.get(step.key) : this.#item(at, step.item);
-      if (next === undefined) return invariant("a container the field does not hold");
-      at = next;
-    }
-    return at;
+    const at = this.#find(path);
+    return at ?? invariant("a container the field does not hold");
   }
 
   /** The container at `path`, or none the field holds there. */
   #find(path: Path): number | undefined {
+    this.#top();
     let at = 0;
     for (const step of path) {
-      const next = "key" in step ? this.#held(at).keys.get(step.key) : this.#item(at, step.item);
+      const next = "key" in step ? this.#key(at, step.key) : this.#item(at, step.item);
       if (next === undefined) return undefined;
       at = next;
     }
     return at;
   }
 
+  /** The root container, restored first in a field opened in part. */
+  #top(): void {
+    if (this.#nodes.length === 0 && this.#restored([]) === undefined)
+      invariant("a field with no root container");
+  }
+
+  /** The container of map `handle`'s nested key `key`. */
+  #key(handle: number, key: string): number | undefined {
+    const node = this.#held(handle);
+    return node.keys.get(key) ?? this.#restored(child(node.path, { key }));
+  }
+
+  /** Every nested key's container of map `handle`, each restored. */
+  #keys(handle: number): (readonly [string, number])[] {
+    const node = this.#held(handle);
+    if (this.#lazy !== undefined && node.kind.kind === "map")
+      for (const [key, nested] of node.kind.fields)
+        if (nested.kind !== "value") this.#key(handle, key);
+    return [...this.#held(handle).keys];
+  }
+
   /** The container of list `handle`'s item `item`. */
   #item(handle: number, item: Id): number | undefined {
     const at = this.#items.floor(item);
     const link = at === undefined ? undefined : this.#nodes.get(at).parent;
-    return link !== undefined &&
-      link[0] === handle &&
-      "item" in link[1] &&
-      link[1].item.equals(item)
-      ? at
-      : undefined;
+    if (link !== undefined && link[0] === handle && "item" in link[1] && link[1].item.equals(item))
+      return at;
+    return this.#restored(child(this.#held(handle).path, { item }));
   }
 
   #held(handle: number): Node {
@@ -605,6 +695,7 @@ export class Field implements Base {
 
   /** The field's view root. */
   root(hashes: Hashes): Uint8Array {
+    this.#top();
     return this.#rooted(0, hashes);
   }
 
@@ -620,42 +711,50 @@ export class Field implements Base {
   #rooted(handle: number, hashes: Hashes): Uint8Array {
     const held = this.#held(handle);
     if (!held.dirty) return held.root;
-    let root: Uint8Array;
+    const slots = new Map<string, Uint8Array>();
     const body = held.body;
-    if (body.kind === "list") {
-      const slots = new Map<string, Uint8Array>();
+    if (body.kind === "list")
       for (const item of body.list.stale()) {
         const at = this.#item(handle, item);
         if (at !== undefined) slots.set(item.key, this.#slot(at, hashes));
       }
-      const own = this.#node(handle).body;
-      if (own.kind !== "list") return invariant("a list that is not one");
-      root = own.list.root(slots, hashes);
-    } else if (body.kind === "map") {
-      const slots = new Map<string, Uint8Array>();
+    else if (body.kind === "map")
       for (const key of body.map.stale()) {
-        const at = held.keys.get(key);
+        const at = this.#key(handle, key);
         if (at === undefined) return invariant("a nested key the map does not hold");
         slots.set(key, this.#slot(at, hashes));
       }
-      const own = this.#node(handle).body;
-      if (own.kind !== "map") return invariant("a map that is not one");
-      root = own.map.root(slots, hashes);
-    } else {
-      const tag = Schema.tag(held.kind);
-      const own = this.#node(handle).body;
-      if (own.kind === "text") root = own.text.root(hashes);
-      else if (own.kind === "set") root = own.set.root(hashes);
-      else if (own.kind === "count")
-        root = Digest.root(new Grammar().byte(tag).byte(0).value(own.count));
-      else if (own.kind === "cell" && own.cell !== undefined)
-        root = Digest.root(new Grammar().byte(tag).byte(0).value(own.cell));
-      else root = new Uint8Array(32);
-    }
     const node = this.#node(handle);
+    const root = Field.#digest(node.kind, node.body, slots, hashes);
     node.dirty = false;
     node.root = root;
     return root;
+  }
+
+  /** A container's root, its stale items' or nested keys' slots in `slots` (`#slot`). */
+  static #digest(
+    this: void,
+    kind: Kind,
+    body: Container,
+    slots: ReadonlyMap<string, Uint8Array>,
+    hashes: Hashes,
+  ): Uint8Array {
+    switch (body.kind) {
+      case "list":
+        return body.list.root(slots, hashes);
+      case "map":
+        return body.map.root(slots, hashes);
+      case "text":
+        return body.text.root(hashes);
+      case "set":
+        return body.set.root(hashes);
+      case "count":
+        return Digest.root(new Grammar().byte(Schema.tag(kind)).byte(0).value(body.count));
+      case "cell":
+        return body.cell === undefined
+          ? new Uint8Array(32)
+          : Digest.root(new Grammar().byte(Schema.tag(kind)).byte(0).value(body.cell));
+    }
   }
 
   /** Every sequence container's orders: a text's, or each of a list's or tree's sibling lists. */
@@ -671,6 +770,7 @@ export class Field implements Base {
    * in every sequence container.
    */
   purge(pin: number): void {
+    this.#indexed();
     for (const handle of this.#history.keys()) {
       const body = this.#node(handle).body;
       let purged = false;
@@ -687,6 +787,7 @@ export class Field implements Base {
    * base a queued record stands on), in a run no placement past the floor names.
    */
   drops(floor: number, low: number): Op[] {
+    this.#indexed();
     const out: Op[] = [];
     for (const handle of this.#history.keys()) {
       const runs: (readonly [Id, number])[] = [];
@@ -741,6 +842,7 @@ export class Field implements Base {
    * the writer of every own-authored-delete mark.
    */
   frames(): readonly [(readonly [Writer, number])[], Writer[]] {
+    this.#indexed();
     const overrides: (readonly [Writer, number])[] = [];
     const marks: Writer[] = [];
     for (const handle of this.#history.keys()) {
@@ -757,6 +859,7 @@ export class Field implements Base {
 
   /** The placements and scalars every sequence container holds that no longer render. */
   tombstones(): number {
+    this.#indexed();
     let out = 0;
     for (const handle of this.#history.keys())
       for (const order of this.#orders(handle)) out += order.total - order.visible;
@@ -768,6 +871,7 @@ export class Field implements Base {
    * sequence container.
    */
   expire(writer: Writer, pin: number): number {
+    this.#indexed();
     let gone = 0;
     const holding = this.#holding.get(writer.hex)?.handles;
     for (const handle of holding?.keys() ?? []) {
@@ -799,9 +903,11 @@ export class Field implements Base {
 
   /**
    * A reclaim (docs/laws/retention.md): the fresh writer `to` takes `from`'s frame in every
-   * container.
+   * container, once: the field keeps the reclaims it took (`lists`), so it takes none again.
    */
   reclaim(from: Writer, to: Writer): void {
+    if (this.#reclaims.of(from).equals(this.#reclaims.of(to))) return;
+    this.#every();
     for (let handle = 0; handle < this.#nodes.length; handle++) {
       const kind = this.#held(handle).body.kind;
       if (kind !== "text" && kind !== "list") continue;
@@ -811,6 +917,7 @@ export class Field implements Base {
       else if (own.kind === "list") own.list.reclaim(from, to);
       this.#save(handle);
     }
+    this.#reclaims = this.#reclaims.add(from, to);
     const moved = this.#holding.get(from.hex);
     if (moved === undefined) return;
     this.#holding.delete(from.hex);
@@ -876,7 +983,8 @@ export class Field implements Base {
   persist(nodes: Nodes, hashes: Hashes): Uint8Array {
     this.root(hashes);
     const entries: (readonly [Uint8Array, Uint8Array, boolean])[] = [];
-    const next = { next: this.#next };
+    const lazy = this.#lazy;
+    const next = { next: Math.max(this.#next, lazy?.next ?? 0) };
     const view = (item: Item | undefined): Uint8Array =>
       encodeRoots({ order: undefined, view: item, marks: undefined, aliases: Aliases.empty });
     const changed = this.#changed.keys();
@@ -953,6 +1061,7 @@ export class Field implements Base {
       ]);
     }
     this.#next = next.next;
+    if (lazy !== undefined) lazy.next = Math.max(lazy.next, next.next);
     for (const [key, data, once] of entries) this.#file(key, data, once);
     const top = this.#directory.persist(nodes, hashes);
     return Bytes.encode((out) => {
@@ -1029,107 +1138,321 @@ export class Field implements Base {
       if (data === undefined) return invariant("a directory entry with no tops");
       const key = new Reader(entry.key);
       const path = Field.#unkeyed(key);
-      const rest = data.subarray(1);
       if (data[0] === CONTAINER) {
         key.finish();
-        field.#restore(nodes, path, rest);
-      } else if (data[0] === SIBLING_ENTRY) {
-        if (key.byte() !== SIBLING) return invariant("a sibling entry keyed by no list");
-        const parent = Codec.readOptId(key);
-        key.finish();
-        const tops = new Reader(rest);
-        const roots = readRoots(tops);
-        const inline = Inline.read(tops);
-        tops.finish();
-        siblings.push([path, parent, roots, inline]);
-      } else return invariant("a directory entry of no kind");
+        field.#restore(nodes, path, entry.key, data.subarray(1));
+      } else siblings.push([path, ...Field.#entryTops(key, data)]);
     }
     const cursor = { next: field.#next };
     for (const [path, parent, roots, inline] of siblings) {
       const body = field.#nodes.get(field.#handle(path)).body;
       if (body.kind !== "list") return invariant("a sibling entry of no list");
-      body.list.restore(parent, nodes, roots, inline, cursor);
+      body.list.restore(parent, nodes, [roots, inline], cursor);
     }
     field.#next = cursor.next;
-    field.#fill();
-    field.#index();
+    for (let handle = 0; handle < field.#nodes.length; handle++) field.#index(handle);
+    field.root(new Hashes());
+    for (let handle = 0; handle < field.#nodes.length; handle++)
+      field.#held(handle).owner = PRISTINE;
     return field;
   }
 
   /**
-   * File every sequence container an open finds holding history, and each writer whose overrides or
+   * The field of `kind` its tops name, read in part: its directory opened from its top, and each
+   * container restored off its entry as a step first reaches it, its trees read only where a walk
+   * steps (`Order.open`, `View.open`), each page they lack a load signal (`load`), `locator`
+   * placing the ids no loaded order leaf holds; a tree's lists, a rich text's trees and a plain
+   * list's view are read whole. Each history container's overrides and marks are the ones `lists`
+   * holds (`lists`), never read off its runs. It reads nothing `nodes` does not hold already.
+   */
+  static lazy(
+    this: void,
+    kind: Kind,
+    nodes: Nodes,
+    held: Uint8Array,
+    lists: Uint8Array,
+    locator: Locator | undefined,
+  ): Field {
+    const reader = new Reader(held);
+    const top = Codec.readOption(reader, () => Item.read(reader));
+    const next = reader.u32();
+    reader.finish();
+    const field = new Field(kind, false);
+    field.#next = next;
+    field.#directory = View.open(0, top, "directory");
+    const directory = top?.node.kind === "page" ? top.node.key : undefined;
+    Pages.held(nodes, directory === undefined ? [] : [directory], (page, key) =>
+      field.#directory.load(Pages.view(page), key),
+    );
+    const listed = new Map<string, Map<number, Lists>>();
+    const read = new Reader(lists);
+    field.#reclaims = Aliases.read(read);
+    for (let count = read.count(); count > 0; count--) {
+      const key = named(read.bytes());
+      const held = new Map<number, Lists>();
+      for (let each = read.count(); each > 0; each--) held.set(read.u32(), Text.readLists(read));
+      listed.set(key, held);
+    }
+    read.finish();
+    field.#lazy = {
+      nodes,
+      locator,
+      directory,
+      listed,
+      restored: new Map(),
+      opened: new Map(),
+      next,
+    };
+    return field;
+  }
+
+  /**
+   * What a store keeps beside the field's tops for `lazy`: its reclaims, then every history
+   * container's sequences' overrides and own-authored-delete marks by their order's page container,
+   * by its directory key: `aliases count (lp(key) count (u32(container) lists)*)*`.
+   */
+  lists(): Uint8Array {
+    this.#indexed();
+    const handles = this.#history.keys();
+    return Bytes.encode((out) => {
+      this.#reclaims.write(out);
+      out.count(handles.length);
+      for (const handle of handles) {
+        const node = this.#held(handle);
+        out.bytes(Bytes.encode((key) => Field.#entry(key, node.path)));
+        const body = node.body;
+        const held =
+          body.kind === "text" ? [body.text] : body.kind === "list" ? body.list.siblings() : [];
+        out.count(held.length);
+        for (const each of held) {
+          out.u32(each.order.container);
+          Text.writeLists(out, [[...each.overrides], [...each.marks]]);
+        }
+      }
+    });
+  }
+
+  /** Fill the unloaded page at `key`'s position, of the directory or of the container it names. */
+  load(page: Page, key: PageKey): void {
+    if (key.position.tree === "directory") {
+      this.#directory.load(Pages.view(page), key);
+      return;
+    }
+    const body = this.#lazy?.opened.get(key.position.container);
+    if (body?.kind === "text") body.text.load(page, key);
+    else if (body?.kind === "list") body.list.load(page, key);
+    else if (body?.kind === "map") body.map.view.load(Pages.view(page), key);
+    else if (body?.kind === "set") body.set.view.load(Pages.view(page), key);
+  }
+
+  /** Whether the directory or the container a position names holds its page loaded. */
+  knows(position: Position): boolean {
+    if (position.tree === "directory") return this.#directory.knows(position);
+    const body = this.#lazy?.opened.get(position.container);
+    if (body?.kind === "text") return body.text.knows(position);
+    if (body?.kind === "list") return body.list.knows(position);
+    if (body?.kind === "map") return body.map.view.knows(position);
+    if (body?.kind === "set") return body.set.view.knows(position);
+    return false;
+  }
+
+  /**
+   * File sequence container `handle` when it holds history, and each writer whose overrides or
    * own-authored-delete marks it holds.
    */
-  #index(): void {
-    for (let handle = 0; handle < this.#nodes.length; handle++) {
-      const body = this.#held(handle).body;
-      if (body.kind !== "text" && body.kind !== "list") continue;
-      if (!this.#settled(handle)) this.#history.set(handle, 1);
-      const held = body.kind === "text" ? [body.text] : body.list.siblings();
-      for (const each of held)
-        for (const writer of [...each.overrides.writers(), ...each.marks.writers()])
-          this.#hold(handle, writer);
-    }
+  #index(handle: number): void {
+    const body = this.#held(handle).body;
+    if (body.kind !== "text" && body.kind !== "list") return;
+    if (!this.#settled(handle)) this.#history.set(handle, 1);
+    const held = body.kind === "text" ? [body.text] : body.list.siblings();
+    for (const each of held)
+      for (const writer of [...each.overrides.writers(), ...each.marks.writers()])
+        this.#hold(handle, writer);
   }
 
   /**
-   * Give every map key's and list item's leaf the slot its pages left out, read off its nested
-   * container's root, and a tree node's its children's tree (`ViewPage` derived bytes): each root
-   * reads its container's stored digests, so no page is hashed.
+   * Restore every container the version's lists name, before a pass over the containers that hold
+   * history (`frames`, `tombstones`, `drops`, `expire`, `purge`, `lists`): no other holds any.
    */
-  #fill(): void {
-    const hashes = new Hashes();
-    for (let handle = 0; handle < this.#nodes.length; handle++) {
-      const node = this.#held(handle);
-      const body = node.body;
-      if (body.kind === "map" && node.keys.size > 0)
-        body.map.view.fill((leaf) => {
-          const at = node.keys.get(keyOf(leaf.key));
-          if (at === undefined) return undefined;
-          return new Grammar().byte(0x05).raw(leaf.key).raw(this.#slot(at, hashes)).bytes;
-        });
-      else if (body.kind === "list" && !body.list.plain) {
-        const list = body.list;
-        for (const sibling of list.siblings())
-          sibling.view.fill((leaf) => {
-            const item = Id.decode(leaf.key);
-            const at = item === undefined ? undefined : this.#item(handle, item);
-            if (item === undefined || at === undefined) return undefined;
-            const bytes = new Grammar()
-              .byte(list.tree ? 0x04 : 0x03)
-              .id(item)
-              .raw(this.#slot(at, hashes));
-            if (list.tree) {
-              const children = list.list(item);
-              bytes.raw(
-                children === undefined ? Digest.tree(undefined) : children.view.digest(hashes),
-              );
-            }
-            return bytes.bytes;
-          });
-      }
-    }
+  #indexed(): void {
+    const lazy = this.#lazy;
+    if (lazy === undefined || this.#listed) return;
+    for (const name of lazy.listed.keys())
+      this.#handle(Field.#unkeyed(new Reader(Uint8Array.from(name, (at) => at.charCodeAt(0)))));
+    this.#listed = true;
+  }
+
+  /** Restore every container the directory names, its pages read whole first. */
+  #every(): void {
+    const lazy = this.#lazy;
+    if (lazy === undefined) return;
+    const keys = lazy.directory === undefined ? [] : [lazy.directory];
+    Pages.walk(lazy.nodes, keys, (page, key) => this.#directory.load(Pages.view(page), key));
+    for (const entry of this.#directory.all())
+      if (entry.data?.[0] === CONTAINER) this.#handle(Field.#unkeyed(new Reader(entry.key)));
+  }
+
+  /** The container at `path` its directory entry names, restored, when the field reads in part. */
+  #restored(path: Path): number | undefined {
+    const lazy = this.#lazy;
+    const kind = Schema.at(this.kind, path);
+    if (lazy === undefined || kind === undefined || kind.kind === "value") return undefined;
+    const key = Bytes.encode((out) => Field.#entry(out, path));
+    const data = this.#filed(key);
+    if (data === undefined) return undefined;
+    if (data[0] !== CONTAINER) return invariant("a container's entry of no container");
+    return this.#restore(lazy.nodes, path, key, data.subarray(1));
+  }
+
+  /** The data of the directory's entry `key`, when it holds one. */
+  #filed(key: Uint8Array): Uint8Array | undefined {
+    const [at, held] = find(this.#directory, key, whole);
+    if (!held) return undefined;
+    const out: Leaf[] = [];
+    this.#directory.span(at, at + 1, out);
+    return out[0]?.data ?? invariant("a directory entry with no tops");
+  }
+
+  /** A sibling list's entry: its parent, read off its key past its list's path, and its tops. */
+  static #entryTops(
+    this: void,
+    key: Reader,
+    data: Uint8Array,
+  ): readonly [Id | undefined, Roots, Inline | undefined] {
+    if (data[0] !== SIBLING_ENTRY) return invariant("a directory entry of no kind");
+    if (key.byte() !== SIBLING) return invariant("a sibling entry keyed by no list");
+    const parent = Codec.readOptId(key);
+    key.finish();
+    const tops = new Reader(data.subarray(1));
+    const roots = readRoots(tops);
+    const inline = Inline.read(tops);
+    tops.finish();
+    return [parent, roots, inline];
   }
 
   /**
-   * A container a directory entry names: `kind ‖ tops`, and for a text, map or set the pages the
-   * entry holds, at `path`, under the container its path's prefix names, which the directory's
-   * order (shorter paths first) made already.
+   * The sibling lists list `path` files: a list's one, or every one of a tree, whose entries are
+   * the directory's keys past the list's path and `0x02`.
    */
-  #restore(nodes: Nodes, path: Path, data: Uint8Array): void {
+  #siblings(path: Path, tree: boolean): (readonly [Id | undefined, Roots, Inline | undefined])[] {
+    const out: (readonly [Id | undefined, Roots, Inline | undefined])[] = [];
+    const entry = (key: Uint8Array, data: Uint8Array): void => {
+      const reader = new Reader(key);
+      Field.#unkeyed(reader);
+      out.push(Field.#entryTops(reader, data));
+    };
+    if (!tree) {
+      const key = Field.#sibling(path, undefined);
+      const data = this.#filed(key);
+      if (data !== undefined) entry(key, data);
+      return out;
+    }
+    const prefix = Bytes.encode((key) => {
+      Field.#entry(key, path);
+      key.byte(SIBLING);
+    });
+    const directory = this.#directory;
+    for (let [at] = find(directory, prefix, whole); at < directory.leaves; at++) {
+      const leaves: Leaf[] = [];
+      directory.span(at, at + 1, leaves);
+      const leaf = leaves[0];
+      if (leaf === undefined || !prefix.every((byte, index) => leaf.key[index] === byte)) break;
+      entry(leaf.key, leaf.data ?? invariant("a directory entry with no tops"));
+    }
+    return out;
+  }
+
+  /**
+   * A container a directory entry names, `kind ‖ tops` (`data`), at `path` under the container its
+   * path's prefix names: whole when the field is read whole, the directory's order (shorter paths
+   * first) having made its parent already; else made once for every clone (`Lazy.restored`), a
+   * list's sibling lists with it, its root its tops'.
+   */
+  #restore(nodes: Nodes, path: Path, key: Uint8Array, data: Uint8Array): number {
     const kind = Schema.at(this.kind, path);
     if (kind === undefined) return invariant("a directory entry the schema does not hold");
-    const tag = data[0];
-    if (tag === undefined) return invariant("a directory entry with no kind");
-    if (tag !== Schema.tag(kind)) return invariant("a directory entry of another kind");
-    const rest = data.subarray(1);
+    if (data[0] === undefined) return invariant("a directory entry with no kind");
+    if (data[0] !== Schema.tag(kind)) return invariant("a directory entry of another kind");
+    const step = path[path.length - 1];
+    const above = step === undefined ? undefined : this.#handle(path.slice(0, -1));
+    const lazy = this.#lazy;
+    const name = named(key);
+    let made = lazy?.restored.get(name);
+    if (made === undefined) {
+      made = this.#made(nodes, kind, path, data.subarray(1), lazy?.listed.get(name));
+      if (lazy !== undefined) {
+        lazy.restored.set(name, made);
+        for (const container of Field.#containers(made.body)) lazy.opened.set(container, made.body);
+      }
+    }
+    this.#next = Math.max(this.#next, made.next);
+    const handle = this.#nodes.length;
+    let parent: readonly [number, Link] | undefined;
+    if (step !== undefined && above !== undefined) {
+      if ("key" in step) {
+        this.#node(above).keys.set(step.key, handle);
+        parent = [above, { key: step.key }];
+      } else {
+        this.#items.set(step.item, handle);
+        parent = [above, { item: step.item }];
+      }
+    }
+    const node = new Node(
+      path,
+      kind,
+      made.body,
+      parent,
+      new Map(),
+      lazy === undefined ? this.#owner : PRISTINE,
+    );
+    node.unsaved = false;
+    node.inline = made.inline;
+    this.#nodes.push(node);
+    if (lazy !== undefined) {
+      node.dirty = false;
+      node.root = made.root;
+      this.#index(handle);
+    }
+    return handle;
+  }
+
+  /** The page containers a container's trees read their pages under. */
+  static #containers(this: void, body: Container): number[] {
+    switch (body.kind) {
+      case "text":
+        return [body.text.order.container];
+      case "list":
+        return body.list.siblings().map((sibling) => sibling.order.container);
+      case "map":
+        return [body.map.view.container];
+      case "set":
+        return [body.set.view.container];
+      default:
+        return [];
+    }
+  }
+
+  /**
+   * The content of a container of `kind` at `path` its entry's tops (`data`) name, and in a field
+   * read in part its sibling lists' and its root, its sequences' overrides and marks the ones
+   * `listed` holds by their page container. A container its tops write no page under takes one.
+   */
+  #made(
+    nodes: Nodes,
+    kind: Kind,
+    path: Path,
+    data: Uint8Array,
+    listed: ReadonlyMap<number, Lists> | undefined,
+  ): Restored {
+    const lazy = this.#lazy;
+    const cursor = { next: Math.max(this.#next, lazy?.next ?? 0) };
     const fresh = (): number => {
-      this.#next += 1;
-      return this.#next - 1;
+      cursor.next += 1;
+      return cursor.next - 1;
     };
     let inline: Inline | undefined;
     const paged = (): Roots => {
-      const reader = new Reader(rest);
+      const reader = new Reader(data);
       const roots = readRoots(reader);
       inline = Inline.read(reader);
       reader.finish();
@@ -1140,35 +1463,55 @@ export class Field implements Base {
       case "text":
       case "rich": {
         const roots = paged();
-        const text = Text.open(written(roots) ?? fresh(), roots, [], [], kind.kind === "rich");
+        const container = written(roots) ?? fresh();
+        const rich = kind.kind === "rich";
+        if (lazy !== undefined && inline === undefined && !rich) {
+          const [overrides, marks] = listed?.get(container) ?? UNLISTED;
+          const text = Text.open(container, roots, overrides, marks, false, lazy.locator);
+          Pages.held(nodes, tops(roots), (page, key) => text.load(page, key));
+          body = { kind: "text", text };
+          break;
+        }
+        const text = Text.open(container, roots, [], [], rich);
         Pages.walk(inline ?? nodes, tops(roots), (page, key) => text.load(page, key));
         [text.overrides, text.marks] = Lane.indexed(text.order);
         body = { kind: "text", text };
         break;
       }
       case "list":
-        body = { kind: "list", list: new List(fresh(), false, kind.item.kind === "value") };
+      case "tree": {
+        const tree = kind.kind === "tree";
+        const list = new List(fresh(), tree, kind.kind === "list" && kind.item.kind === "value");
+        if (lazy !== undefined)
+          for (const [parent, roots, held] of this.#siblings(path, tree))
+            list.restore(
+              parent,
+              nodes,
+              [roots, held],
+              cursor,
+              tree ? undefined : (listed?.get(written(roots) ?? UNWRITTEN) ?? UNLISTED),
+              lazy.locator,
+            );
+        body = { kind: "list", list };
         break;
-      case "tree":
-        body = { kind: "list", list: new List(fresh(), true, false) };
-        break;
+      }
       case "map":
         body = {
           kind: "map",
-          map: Mapping.open(this.#keyedView(nodes, rest), Field.#nested(kind.fields)),
+          map: Mapping.open(this.#keyedView(nodes, data), Field.#nested(kind.fields)),
         };
         break;
       case "set":
-        body = { kind: "set", set: new Members(this.#keyedView(nodes, rest)) };
+        body = { kind: "set", set: new Members(this.#keyedView(nodes, data)) };
         break;
       case "count": {
-        const reader = new Reader(rest);
+        const reader = new Reader(data);
         const count = reader.f64();
         body = { kind: "count", count, claim: reader.done ? 0 : Number(reader.u64()) };
         break;
       }
       case "cell": {
-        const reader = new Reader(rest);
+        const reader = new Reader(data);
         const cell = Codec.readOptValue(reader);
         body = { kind: "cell", cell, claim: reader.done ? 0 : Number(reader.u64()) };
         break;
@@ -1176,23 +1519,16 @@ export class Field implements Base {
       case "value":
         return invariant("a directory entry for a plain value");
     }
-    const handle = this.#nodes.length;
-    let parent: readonly [number, Link] | undefined;
-    const step = path[path.length - 1];
-    if (step !== undefined) {
-      const above = this.#handle(path.slice(0, -1));
-      if ("key" in step) {
-        this.#node(above).keys.set(step.key, handle);
-        parent = [above, { key: step.key }];
-      } else {
-        this.#items.set(step.item, handle);
-        parent = [above, { item: step.item }];
-      }
-    }
-    const node = new Node(path, kind, body, parent, new Map(), this.#owner);
-    node.unsaved = false;
-    node.inline = inline !== undefined;
-    this.#nodes.push(node);
+    if (lazy !== undefined) lazy.next = Math.max(lazy.next, cursor.next);
+    return {
+      body,
+      inline: inline !== undefined,
+      root:
+        lazy === undefined
+          ? new Uint8Array(32)
+          : Field.#digest(kind, body, new Map(), new Hashes()),
+      next: cursor.next,
+    };
   }
 
   /**
@@ -1210,11 +1546,15 @@ export class Field implements Base {
     reader.finish();
     const container = roots.view?.container();
     if (container === undefined) return invariant("a map's or set's rows with no top");
-    return opened(container, nodes, roots.view);
+    if (this.#lazy === undefined) return opened(container, nodes, roots.view);
+    const view = View.open(container, roots.view);
+    Pages.held(nodes, tops(roots), (page, key) => view.load(Pages.view(page), key));
+    return view;
   }
 
   /** The value the field renders: a whole-value read. */
   value(): Value {
+    this.#top();
     return this.#render(0, 0);
   }
 
@@ -1243,7 +1583,7 @@ export class Field implements Base {
           fits(depth + 1, Values.nesting(value));
           out[key] = value;
         }
-        for (const [key, at] of node.keys) {
+        for (const [key, at] of this.#keys(handle)) {
           const nested = this.#held(at).body;
           if (nested.kind === "cell" && nested.cell === undefined) continue;
           out[key] = this.#render(at, depth + 1);
@@ -1298,6 +1638,7 @@ export class Field implements Base {
    * node's `children` after that, so a member's place is its key's or its item's rank.
    */
   json(): string {
+    this.#top();
     return this.#json(0, 0);
   }
 
@@ -1340,7 +1681,7 @@ export class Field implements Base {
   /** A map leaf as its member: none for a cell no write assigned or a slot a fold unset. */
   #member(handle: number, leaf: Leaf, depth: number): string | undefined {
     const [key, value] = Mapping.entry(leaf);
-    const at = this.#held(handle).keys.get(key);
+    const at = this.#key(handle, key);
     let json: string;
     if (at !== undefined) {
       const nested = this.#held(at).body;
@@ -1394,16 +1735,16 @@ export class Field implements Base {
   }
 
   /**
-   * The edits that take `before`'s rendered JSON (`json`) to this field's, each in `before`'s
-   * members (`Spliced`). `before` is a clone this field was taken from, so a container neither
-   * changed is one node in both and is passed over, and a changed one's members are read off its
-   * views' changed pages (`View.changes`): the edits cost what changed and a logarithmic path.
-   * Neighbouring stretches of one container's members are one edit, so no two edits meet.
+   * The edits that take the rendered JSON (`json`) of the version the field was opened from to
+   * this field's, each in the version's members (`Spliced`). A container no change reached is the
+   * version's node and is passed over, and a changed one's members are read off its views' changed
+   * pages against the version's (`View.changes`): the edits cost what changed and a logarithmic
+   * path. Neighbouring stretches of one container's members are one edit, so no two edits meet.
    */
-  edits(before: Field): Spliced[] {
+  edits(): Spliced[] {
     this.root(new Hashes());
     const edits: Spliced[] = [];
-    this.#edits(before, 0, [], 0, edits);
+    this.#edits(0, [], 0, edits);
     const out: Spliced[] = [];
     for (const edit of edits) {
       const last = out.at(-1);
@@ -1422,22 +1763,23 @@ export class Field implements Base {
     return out;
   }
 
-  #edits(
-    before: Field,
-    handle: number,
-    path: readonly number[],
-    depth: number,
-    out: Spliced[],
-  ): void {
+  /** Container `handle` as the version held it: none for one made since. */
+  #was(handle: number): Node | undefined {
     const node = this.#held(handle);
-    if (node === before.#held(handle)) return;
+    return node.owner === PRISTINE ? node : node.origin;
+  }
+
+  #edits(handle: number, path: readonly number[], depth: number, out: Spliced[]): void {
+    const node = this.#held(handle);
+    const then = this.#was(handle);
+    if (node === then) return;
     const body = node.body;
-    const was = before.#held(handle).body;
-    if (body.kind === "map") this.#mapEdits(before, handle, path, depth, out);
-    else if (body.kind === "list") {
+    const was = then?.body;
+    if (body.kind === "map" && was?.kind === "map") this.#mapEdits(handle, path, depth, out);
+    else if (body.kind === "list" && was?.kind === "list") {
       fits(depth, 1);
-      this.#listEdits(before, handle, undefined, path, depth + 1, out);
-    } else if (body.kind === "set" && was.kind === "set")
+      this.#listEdits(handle, undefined, path, depth + 1, out);
+    } else if (body.kind === "set" && was?.kind === "set")
       for (const change of body.set.view.changes(was.set.view)) {
         const member = (leaf: Leaf): string[] => {
           const value = Members.member(leaf);
@@ -1455,18 +1797,11 @@ export class Field implements Base {
     else out.push({ path, value: this.#json(handle, depth) });
   }
 
-  #mapEdits(
-    before: Field,
-    handle: number,
-    path: readonly number[],
-    depth: number,
-    out: Spliced[],
-  ): void {
-    const node = this.#held(handle);
-    const body = node.body;
-    const was = before.#held(handle).body;
-    if (body.kind !== "map" || was.kind !== "map") return invariant("a map that is not one");
-    const unset = before.#unset(handle);
+  #mapEdits(handle: number, path: readonly number[], depth: number, out: Spliced[]): void {
+    const body = this.#held(handle).body;
+    const was = this.#was(handle)?.body;
+    if (body.kind !== "map" || was?.kind !== "map") return invariant("a map that is not one");
+    const unset = this.#unset(handle, true);
     const member = (at: number): number => at - unset.filter((held) => held < at).length;
     for (const change of body.map.view.changes(was.map.view)) {
       if (change.kind === "region") {
@@ -1480,16 +1815,16 @@ export class Field implements Base {
       }
       const at = member(change.at);
       const [key, value] = Mapping.entry(change.leaf);
-      const nested = node.keys.get(key);
+      const nested = this.#key(handle, key);
       if (nested === undefined) {
         if (value !== undefined)
           out.push({ path: [...path, at], value: encoded(depth + 1, value) });
         continue;
       }
       const now = this.#held(nested).body;
-      const then = before.#held(nested).body;
-      if (now.kind !== "cell" || then.kind !== "cell")
-        this.#edits(before, nested, [...path, at], depth + 1, out);
+      const then = this.#was(nested)?.body;
+      if (now.kind !== "cell" || then?.kind !== "cell")
+        this.#edits(nested, [...path, at], depth + 1, out);
       else if (then.cell !== undefined || now.cell !== undefined)
         out.push({
           path,
@@ -1500,24 +1835,27 @@ export class Field implements Base {
     }
   }
 
-  /** The leaves of map `handle`'s nested cells no write assigned, which it does not render. */
-  #unset(handle: number): number[] {
-    const node = this.#held(handle);
-    const body = node.body;
-    if (body.kind !== "map") return [];
+  /**
+   * The leaves of map `handle`'s nested cells no write assigned, which it does not render: as the
+   * version held them when `then`.
+   */
+  #unset(handle: number, then: boolean): number[] {
+    const node = then ? this.#was(handle) : this.#held(handle);
+    const body = node?.body;
+    if (body?.kind !== "map") return [];
     const out: number[] = [];
-    for (const [key, at] of node.keys) {
-      const nested = this.#held(at).body;
-      if (nested.kind === "cell" && nested.cell === undefined) out.push(body.map.rank(key));
+    for (const [key, at] of this.#keys(handle)) {
+      const nested = (then ? this.#was(at) : this.#held(at))?.body;
+      if (nested?.kind === "cell" && nested.cell === undefined) out.push(body.map.rank(key));
     }
     return out.sort((a, b) => a - b);
   }
 
-  /** The members map `handle` renders. */
-  #size(handle: number): number {
-    const body = this.#held(handle).body;
-    if (body.kind !== "map") return invariant("the members of a container that is no map");
-    return body.map.view.leaves - this.#unset(handle).length;
+  /** The members map `handle` renders, as the version held them when `then`. */
+  #size(handle: number, then: boolean): number {
+    const body = (then ? this.#was(handle) : this.#held(handle))?.body;
+    if (body?.kind !== "map") return invariant("the members of a container that is no map");
+    return body.map.view.leaves - this.#unset(handle, then).length;
   }
 
   /**
@@ -1526,7 +1864,6 @@ export class Field implements Base {
    * for a tree node, its children's.
    */
   #listEdits(
-    before: Field,
     handle: number,
     parent: Id | undefined,
     path: readonly number[],
@@ -1534,8 +1871,8 @@ export class Field implements Base {
     out: Spliced[],
   ): void {
     const body = this.#held(handle).body;
-    const was = before.#held(handle).body;
-    if (body.kind !== "list" || was.kind !== "list") return invariant("a list that is not one");
+    const was = this.#was(handle)?.body;
+    if (body.kind !== "list" || was?.kind !== "list") return invariant("a list that is not one");
     const list = body.list;
     const now = list.list(parent)?.view ?? new View(list.container);
     const then = was.list.list(parent)?.view ?? new View(list.container);
@@ -1563,9 +1900,9 @@ export class Field implements Base {
         continue;
       }
       const held = [...path, change.at];
-      this.#edits(before, at, held, depth, out);
+      this.#edits(at, held, depth, out);
       if (list.tree && this.#held(at).body.kind === "map")
-        this.#listEdits(before, handle, item, [...held, before.#size(at) + 1], depth + 2, out);
+        this.#listEdits(handle, item, [...held, this.#size(at, true) + 1], depth + 2, out);
     }
   }
 

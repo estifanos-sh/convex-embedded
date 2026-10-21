@@ -934,7 +934,7 @@ export const read = query({
       page = await Kinds.snapshot(
         ctx.db,
         hold.field,
-        { seq: hold.seq, tops: Bytes.of(hold.tops), pages: 0 },
+        { seq: hold.seq, tops: Bytes.of(hold.tops) },
         hold.writer,
         after,
       );

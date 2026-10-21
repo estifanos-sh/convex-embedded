@@ -1326,7 +1326,6 @@ impl Field {
                 field.lazy.insert(container, handle);
             }
         }
-        field.fill()?;
         field.directory.lean_out();
         field.index();
         Ok(field)
@@ -1357,82 +1356,6 @@ impl Field {
                 self.holding.insert((writer, handle), ());
             }
         }
-    }
-
-    /// Give every map key's and list item's leaf the slot its pages left out, read off its
-    /// nested container's root, and a tree node's its children's tree (`ViewPage` derived
-    /// bytes): each root reads its container's stored digests, so no page is hashed.
-    fn fill(&mut self) -> Result<(), Error> {
-        let mut hashes = Hashes::default();
-        for handle in 0..u32::try_from(self.nodes.len()).unwrap_or(u32::MAX) {
-            let node = self.held(handle);
-            match &node.body {
-                Container::Map(map) if !node.keys.is_empty() => {
-                    let keys: Vec<(Arc<str>, u32)> = map
-                        .nested
-                        .iter()
-                        .zip(&*node.keys)
-                        .filter(|(_, at)| **at != NONE)
-                        .map(|((key, _), at)| (Arc::clone(key), *at))
-                        .collect();
-                    let mut filled = BTreeMap::new();
-                    for (key, at) in keys {
-                        let mut bytes = Grammar::default();
-                        bytes
-                            .byte(0x05)
-                            .lp(key.as_bytes())
-                            .raw(&self.slot(at, &mut hashes)?);
-                        filled.insert(super::keyed::named(&key), Arc::<[u8]>::from(bytes.0));
-                    }
-                    if let Container::Map(map) = &mut self.node(handle).body {
-                        map.view
-                            .derive(&mut |leaf| filled.get(&leaf.key[..]).cloned());
-                    }
-                }
-                Container::List(list) if !list.plain => {
-                    let tree = list.tree;
-                    let mut items = Vec::new();
-                    for sibling in list.siblings() {
-                        sibling.view.each(&mut |leaf| {
-                            if let Some(item) = Id::decode(&leaf.key) {
-                                items.push(item);
-                            }
-                        });
-                    }
-                    let children = match &mut self.node(handle).body {
-                        Container::List(list) if tree => list.trees(&mut hashes),
-                        _ => BTreeMap::new(),
-                    };
-                    let mut filled = BTreeMap::new();
-                    for item in items {
-                        let Some(at) = self.item(handle, &item) else {
-                            continue;
-                        };
-                        let mut bytes = Grammar::default();
-                        bytes
-                            .byte(if tree { 0x04 } else { 0x03 })
-                            .id(&item)
-                            .raw(&self.slot(at, &mut hashes)?);
-                        if tree {
-                            bytes.raw(
-                                &children
-                                    .get(&Some(item))
-                                    .copied()
-                                    .unwrap_or_else(|| Digest::tree(None)),
-                            );
-                        }
-                        filled.insert(item, Arc::<[u8]>::from(bytes.0));
-                    }
-                    if let Container::List(list) = &mut self.node(handle).body {
-                        list.derive(&mut |leaf| {
-                            Id::decode(&leaf.key).and_then(|item| filled.get(&item).cloned())
-                        });
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok(())
     }
 
     /// A container a directory entry names: `kind ‖ tops`, and for a text, map or set the pages

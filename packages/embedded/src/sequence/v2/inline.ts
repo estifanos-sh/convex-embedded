@@ -73,6 +73,10 @@ export class Inline implements Nodes {
     return held.page;
   }
 
+  held(key: Key): Page | undefined {
+    return this.#pages.get(key.key)?.page;
+  }
+
   write(page: Page): Key {
     const key = new Key(page.position, 0);
     this.#pages.set(key.key, {

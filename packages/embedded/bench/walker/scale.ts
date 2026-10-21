@@ -190,6 +190,9 @@ export class Scale {
     const [few, many] = [await CompositeCost.run(200, true), await CompositeCost.run(2_000, true)];
     for (const [name, unit, count] of [
       ["composite batch renders", "JSON units a batch", (cost: Cost) => cost.rendered],
+      ["composite batch reads", "documents a batch", (cost: Cost) => cost.batch],
+      ["composite batch decodes", "pages decoded a batch", (cost: Cost) => cost.decoded],
+      ["composite B order pages", "order pages a B", (cost: Cost) => cost.orders],
       ["composite compile reads", "documents a compile", (cost: Cost) => cost.compile],
     ] as const)
       gates.push({

@@ -53,11 +53,6 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
   pages = 0;
   /** How many stored pages of every tree the last `flush` added to the version, less those it retired. */
   rows = 0;
-  /**
-   * Whether a flush files its order leaves in `ids`: a text's, whose order a reader loads a path
-   * at a time; never a field read whole, which no lookup reads.
-   */
-  indexed = true;
   /** Documents read and written, and bytes read. */
   reads = 0;
   bytes = 0;
@@ -183,15 +178,18 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
   }
 
   /** Every row read, with its key. */
-  held(): (readonly [Key, Page])[] {
+  fetched(): (readonly [Key, Page])[] {
     return [...this.#rows.values()].map(({ key, page }) => [key, page]);
   }
 
   read(key: Key): Page {
-    const page =
-      this.#rows.get(key.key)?.page ?? this.#written.get(key.key) ?? this.seeded.get(key.key);
+    const page = this.held(key);
     if (page === undefined) throw new Missing(key);
     return page;
+  }
+
+  held(key: Key): Page | undefined {
+    return this.#rows.get(key.key)?.page ?? this.#written.get(key.key) ?? this.seeded.get(key.key);
   }
 
   write(page: Page): Key {
@@ -328,12 +326,7 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     const before = new Map<string, { position: Position; runs: readonly Run[] }>();
     const after = new Map<string, { position: Position; runs: readonly Run[] }>();
     for (const key of this.#retired.values())
-      if (
-        this.indexed &&
-        this.space === "" &&
-        key.position.tree === "order" &&
-        key.position.level === 0
-      ) {
+      if (this.space === "" && key.position.tree === "order" && key.position.level === 0) {
         const page = await this.fetch(key);
         if (page.tree === "order" && page.body.kind === "leaf")
           before.set(key.position.key, { position: key.position, runs: page.body.runs });
@@ -366,7 +359,7 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
       views -= dropped;
       rows -= dropped;
     }
-    if (this.indexed) await this.#file(before, after);
+    await this.#file(before, after);
     this.pages = views;
     this.rows = rows;
     // One entry a version, but for one past a document's bound.

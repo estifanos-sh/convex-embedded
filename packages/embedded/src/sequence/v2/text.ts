@@ -22,11 +22,14 @@ import type { Value } from "convex/values";
 
 import type { Hasher } from "../../lib/digest";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
+import type { Reader } from "../../lib/reader";
+import type { Writer as Bytes } from "../../lib/writer";
 import { Digest, Grammar, RICH, TEXT } from "../digest";
-import { ID, Id, type Writer } from "../id";
+import { ID, Id, WRITER, Writer } from "../id";
 import type { Change } from "../op";
 import { Values } from "../values";
 import type { Aliases } from "./aliases";
+import { Codec } from "./codec";
 import { Collect } from "./collect";
 import { Frame, type Override } from "./frame";
 import { Held, MARK, OVERRIDE } from "./held";
@@ -85,6 +88,9 @@ export interface Mark {
   readonly first: Id;
   readonly last: Id;
 }
+
+/** A sequence's overrides and own-authored-delete marks. */
+export type Lists = readonly [readonly Override[], readonly Mark[]];
 
 /**
  * Id-consecutive scalars, and a leaf of them, `0x01 ‖ scalar(first) ‖ u16be(n) ‖ lp(utf8)`: its
@@ -478,6 +484,54 @@ export class Text {
       marks: this.rich?.view.persist(nodes, hashes),
       aliases: this.order.aliases,
     };
+  }
+
+  /**
+   * A sequence's overrides and marks as a store keeps them beside its tops: `count (writer id
+   * opt(under) tag u64(pin))* count (writer u64(seq) id id)*`.
+   */
+  static writeLists(this: void, out: Bytes, [overrides, marks]: Lists): void {
+    out.count(overrides.length);
+    for (const held of overrides) {
+      out.raw(held.writer.bytes);
+      Codec.id(out, held.first);
+      Codec.optId(out, held.under.kind === "after" ? held.under.id : undefined);
+      held.placed.write(out);
+      out.u64(BigInt(held.pin));
+    }
+    out.count(marks.length);
+    for (const mark of marks) {
+      out.raw(mark.writer.bytes);
+      out.u64(BigInt(mark.seq));
+      Codec.id(out, mark.first);
+      Codec.id(out, mark.last);
+    }
+  }
+
+  /** The overrides and marks `writeLists` wrote. */
+  static readLists(this: void, reader: Reader): Lists {
+    const overrides: Override[] = [];
+    for (let count = reader.count(); count > 0; count--) {
+      const writer = new Writer(reader.take(WRITER).slice());
+      const first = Codec.readId(reader);
+      const after = Codec.readOptId(reader);
+      overrides.push({
+        writer,
+        first,
+        under: after === undefined ? { kind: "start" } : { kind: "after", id: after },
+        placed: Tag.read(reader),
+        pin: Number(reader.u64()),
+      });
+    }
+    const marks: Mark[] = [];
+    for (let count = reader.count(); count > 0; count--)
+      marks.push({
+        writer: new Writer(reader.take(WRITER).slice()),
+        seq: Number(reader.u64()),
+        first: Codec.readId(reader),
+        last: Codec.readId(reader),
+      });
+    return [overrides, marks];
   }
 
   /**

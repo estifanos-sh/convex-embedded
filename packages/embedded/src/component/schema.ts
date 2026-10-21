@@ -184,8 +184,10 @@ export default defineSchema({
     seq: v.number(),
     /** A text's version tops (`sequence/v2/roots.ts`): the order's, the view's and the marks'. */
     roots: v.optional(v.bytes()),
-    /** Any other kind's version tops (`Field.persist`), whose pages it reads whole. */
+    /** Any other kind's version tops (`Field.persist`), whose pages it reads in part. */
     tops: v.optional(v.bytes()),
+    /** Beside them, its history containers' overrides and marks (`Field.lists`). */
+    lists: v.optional(v.bytes()),
     /** Any other kind's root at `seq`, which a snapshot's open answers reading none of its pages. */
     root: v.optional(v.bytes()),
     /**
