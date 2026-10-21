@@ -480,11 +480,17 @@ struct Applied {
 
 /// What an answer page and the next read cost a field of `shape` with `n` records pending: another
 /// writer's 32 entries, or (`own`) the device's own oldest record placed.
-fn apply(dir: &Path, shape: &Shape, n: usize, own: bool) -> Result<Applied, StorageError> {
+fn apply(
+    dir: &Path,
+    shape: &Shape,
+    n: usize,
+    own: bool,
+    salt: usize,
+) -> Result<Applied, StorageError> {
     let label = if own { "own" } else { "other" };
     let mut bench = Bench::open(
         dir,
-        &format!("scale-composite-{}-{label}-{n}", shape.name),
+        &format!("scale-composite-{}-{label}-{n}-{salt}", shape.name),
         &shape.kind,
     )?;
     for at in 0..n {
@@ -650,6 +656,9 @@ fn parity(dir: &Path, shape: &Shape, steps: usize, seed: u64) -> Result<Tally, S
     Ok(tally)
 }
 
+/// The store names an own apply's pages are counted under.
+const SALTS: usize = 4;
+
 /// Every kind's gates, in `shapes` order or, with `reverse`, last to first.
 pub(super) fn run(dir: &Path, reverse: bool) -> Result<bool, StorageError> {
     let blocks = "allocations";
@@ -662,8 +671,8 @@ pub(super) fn run(dir: &Path, reverse: bool) -> Result<bool, StorageError> {
         if shape.name != "tree" {
             for (own, gate) in [(false, "remote apply"), (true, "own apply")] {
                 let name = format!("{} {gate}", shape.name);
-                let small = apply(dir, &shape, 500, own)?;
-                let large = apply(dir, &shape, 5_000, own)?;
+                let small = apply(dir, &shape, 500, own, 0)?;
+                let large = apply(dir, &shape, 5_000, own, 0)?;
                 pass &= super::flat(2, &name, blocks, 500, small.blocks, large.blocks);
                 let peak = format!("{name} peak");
                 pass &= super::linear(2, &peak, "peak bytes", 500, small.peak, large.peak);
@@ -673,20 +682,20 @@ pub(super) fn run(dir: &Path, reverse: bool) -> Result<bool, StorageError> {
         }
         if matches!(shape.name, "list" | "map") {
             // Past 500 records a list's orders are rows rather than its directory's entry, so
-            // the pages an answer reaches are counted where both sizes hold them as rows.
-            let small = apply(dir, &shape, 2_000, true)?;
-            let large = apply(dir, &shape, 20_000, true)?;
+            // the pages an answer reaches are counted where both sizes hold them as rows. The
+            // store's name seeds its replica id, which decides where the device's items fall in
+            // the order's pages, so each size runs under several and the most any reads is gated.
+            let (mut pages, mut read) = ((0, 0), (0, 0));
+            for salt in 0..SALTS {
+                let small = apply(dir, &shape, 2_000, true, salt)?;
+                let large = apply(dir, &shape, 20_000, true, salt)?;
+                pages = (pages.0.max(small.pages), pages.1.max(large.pages));
+                read = (read.0.max(small.read), read.1.max(large.read));
+            }
             let name = format!("{} own apply pages", shape.name);
-            pass &= super::flat(
-                2,
-                &name,
-                "order pages read",
-                2_000,
-                small.pages,
-                large.pages,
-            );
-            let read = format!("{} own apply read order pages", shape.name);
-            pass &= super::none(2, &read, "order pages read", 2_000, small.read, large.read);
+            pass &= super::flat(2, &name, "order pages read", 2_000, pages.0, pages.1);
+            let name = format!("{} own apply read order pages", shape.name);
+            pass &= super::none(2, &name, "order pages read", 2_000, read.0, read.1);
         }
         let mut tally = Tally::default();
         for seed in 1..=8u64 {

@@ -1320,6 +1320,12 @@ export class Tree<U, S, T, K> {
     return this.#leaf(leaf).units;
   }
 
+  /** The node a loaded slot hangs from; none for the root. */
+  parent(slot: Slot): number | undefined {
+    const held = slot.leaf ? this.#leaves.peek(slot.handle) : this.#nodes.peek(slot.handle);
+    return held === undefined || held.parent === NIL ? undefined : held.parent;
+  }
+
   /** Whether a slot changed since its owner last wrote it out; an unloaded one never did. */
   dirty(slot: Slot): boolean {
     const held = slot.leaf ? this.#leaves.peek(slot.handle) : this.#nodes.peek(slot.handle);

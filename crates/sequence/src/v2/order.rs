@@ -14,6 +14,8 @@
 //! (`Nodes::find`), each hint checked against the pages read; one that leads nowhere reads the
 //! tree whole, which alone knows an item absent.
 
+use std::sync::Arc;
+
 use crate::error::{Error, Miss};
 use crate::id::{Id, Writer, ID};
 use crate::shared::{Map as _, Slab as _, Slots, Sorted, ARC};
@@ -147,6 +149,9 @@ const fn slot_of(code: u32) -> Slot {
         Slot::Node(code >> 1)
     }
 }
+
+/// A page a seek read to find the node above, by its key.
+type Read = (Key, Arc<Page>);
 
 /// One container's order tree.
 #[derive(Clone)]
@@ -306,30 +311,35 @@ impl Order {
         let Some((leaf, parent)) = nodes.find(self.container, id)? else {
             return self.load(nodes);
         };
-        let mut chain = vec![(0, leaf), (1, parent)];
+        let mut chain: Vec<(u8, Id, Option<Read>)> = vec![(0, leaf, None), (1, parent, None)];
         let lowest = loop {
             if let Some(at) = chain
                 .iter()
-                .position(|(level, anchor)| self.stubbed(*level, *anchor).is_some())
+                .position(|(level, anchor, _)| self.stubbed(*level, *anchor).is_some())
             {
                 break at;
             }
-            let (level, anchor) = chain[chain.len() - 1];
-            let above = match nodes.latest(&self.position(level, &anchor))? {
-                Some(key) => nodes.read(&key)?.order()?.parent.clone(),
-                None => None,
-            };
-            let Some(above) = above else {
+            let last = chain.len() - 1;
+            let (level, anchor, _) = chain[last];
+            let Some(key) = nodes.latest(&self.position(level, &anchor))? else {
                 return self.load(nodes);
             };
-            chain.push((above.level, anchor_of(&above)?));
+            let page = nodes.read(&key)?;
+            let Some(above) = page.order()?.parent.clone() else {
+                return self.load(nodes);
+            };
+            chain[last].2 = Some((key, page));
+            chain.push((above.level, anchor_of(&above)?, None));
         };
-        for (level, anchor) in chain[..=lowest].iter().rev() {
-            match self.stubbed(*level, *anchor) {
-                Some(slot) => self.fill(nodes, slot)?,
-                None => {
-                    return self.load(nodes);
+        for (level, anchor, read) in chain[..=lowest].iter().rev() {
+            let Some(slot) = self.stubbed(*level, *anchor) else {
+                return self.load(nodes);
+            };
+            match read {
+                Some((key, page)) if self.stored(slot).is_some_and(|it| it.key == *key) => {
+                    self.fill_from(slot, page)?;
                 }
+                _ => self.fill(nodes, slot)?,
             }
         }
         Ok(())
@@ -341,11 +351,22 @@ impl Order {
         if !self.tree.stub(slot) {
             return Ok(());
         }
+        let key = self
+            .stored(slot)
+            .map(|stored| stored.key.clone())
+            .ok_or_else(|| Error::mismatch("an order stub with no page"))?;
+        self.fill_from(slot, &*nodes.read(&key)?)
+    }
+
+    /// Read stub `slot` in from `page`, the page its stored key names.
+    fn fill_from(&mut self, slot: Slot, page: &Page) -> Result<(), Error> {
+        if !self.tree.stub(slot) {
+            return Ok(());
+        }
         let stored = self
             .stored(slot)
             .cloned()
             .ok_or_else(|| Error::mismatch("an order stub with no page"))?;
-        let page = nodes.read(&stored.key)?;
         let page = page.order()?;
         match (slot, &page.body) {
             (Slot::Node(node), Body::Branch(children)) => {
@@ -703,7 +724,9 @@ impl Order {
     }
 
     /// The item a slot's position is anchored on: the one its last page was, while it still
-    /// holds it, else its first item.
+    /// holds it; else one a node above it is anchored on, which it holds; else its first item.
+    /// A split that carries a node's anchor to a fresh leaf or node names the fresh one by it, so
+    /// the node above keeps its position, and every page naming that position as its parent stands.
     fn anchor(&self, slot: Slot) -> Option<Id> {
         let held = self.stored(slot).map(|stored| stored.anchor);
         // A stub holds the items its page did: a tag over it changes none of them.
@@ -713,32 +736,42 @@ impl Order {
         match slot {
             Slot::Leaf(leaf) => {
                 let units = self.tree.leaf(leaf);
-                if let Some(anchor) =
-                    held.filter(|anchor| units.iter().any(|run| run.offset(anchor).is_some()))
-                {
-                    return Some(anchor);
-                }
-                units.first().map(|run| run.first)
+                let holds = |anchor: &Id| units.iter().any(|run| run.offset(anchor).is_some());
+                held.filter(holds)
+                    .or_else(|| self.above(slot).find(holds))
+                    .or_else(|| units.first().map(|run| run.first))
             }
             Slot::Node(node) => {
                 let branch = self.tree.node(node);
-                let leaves = branch.leaves;
-                let mut first = None;
-                for child in branch.children {
-                    let child = if leaves {
-                        Slot::Leaf(*child)
-                    } else {
-                        Slot::Node(*child)
-                    };
-                    let anchor = self.anchor(child);
-                    if anchor.is_some() && anchor == held {
-                        return held;
-                    }
-                    first = first.or(anchor);
-                }
-                first
+                let anchors: Vec<Id> = branch
+                    .children
+                    .iter()
+                    .filter_map(|child| {
+                        self.anchor(if branch.leaves {
+                            Slot::Leaf(*child)
+                        } else {
+                            Slot::Node(*child)
+                        })
+                    })
+                    .collect();
+                let holds = |anchor: &Id| anchors.contains(anchor);
+                held.filter(holds)
+                    .or_else(|| self.above(slot).find(holds))
+                    .or_else(|| anchors.first().copied())
             }
         }
+    }
+
+    /// The items the nodes above `slot` were last anchored on, nearest first.
+    fn above(&self, slot: Slot) -> impl Iterator<Item = Id> + '_ {
+        let root = self.tree.root();
+        let mut node = (slot != Slot::Node(root)).then(|| self.tree.parent(slot));
+        std::iter::from_fn(move || {
+            let at = node?;
+            node = (at != root).then(|| self.tree.parent(Slot::Node(at)));
+            Some(self.stored(Slot::Node(at)).map(|stored| stored.anchor))
+        })
+        .flatten()
     }
 
     /// Write every node changed since the last persist as a page at the store's version,

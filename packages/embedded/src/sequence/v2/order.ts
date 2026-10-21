@@ -589,23 +589,38 @@ export class Order {
   }
 
   /**
-   * The item a slot's position is anchored on: the one its last page was, while it still holds it,
-   * else its first item.
+   * The item a slot's position is anchored on: the one its last page was, while it still holds it;
+   * else one a node above it is anchored on, which it holds; else its first item. A split that
+   * carries a node's anchor to a fresh leaf or node names the fresh one by it, so the node above
+   * keeps its position, and every page naming that position as its parent stands.
    */
   #anchor(slot: Slot): Id | undefined {
     const held = this.#stored(slot)?.anchor;
     if (!this.#tree.dirty(slot) && held !== undefined) return held;
+    let holds: (anchor: Id) => boolean;
+    let first: Id | undefined;
     if (slot.leaf) {
       const units = this.#tree.leaf(slot.handle);
-      if (held !== undefined && units.some((run) => run.offset(held) !== undefined)) return held;
-      return units[0]?.first;
+      holds = (anchor) => units.some((run) => run.offset(anchor) !== undefined);
+      first = units[0]?.first;
+    } else {
+      const branch = this.#tree.node(slot.handle);
+      const anchors: Id[] = [];
+      for (const child of branch.children) {
+        const anchor = this.#anchor(branch.leaves ? leafSlot(child) : nodeSlot(child));
+        if (anchor !== undefined) anchors.push(anchor);
+      }
+      holds = (anchor) => anchors.some((held) => held.equals(anchor));
+      first = anchors[0];
     }
-    const branch = this.#tree.node(slot.handle);
-    let first: Id | undefined;
-    for (const child of branch.children) {
-      const anchor = this.#anchor(branch.leaves ? leafSlot(child) : nodeSlot(child));
-      if (anchor !== undefined && held !== undefined && anchor.equals(held)) return held;
-      first ??= anchor;
+    if (held !== undefined && holds(held)) return held;
+    for (
+      let node = this.#tree.parent(slot);
+      node !== undefined;
+      node = this.#tree.parent(nodeSlot(node))
+    ) {
+      const above = this.#stored(nodeSlot(node))?.anchor;
+      if (above !== undefined && holds(above)) return above;
     }
     return first;
   }

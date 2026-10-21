@@ -156,7 +156,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "c07a948a0ae21611dd5cb931d10f8ee3b5a790d993c25c6c4fcab299d09b716f";
+export const moduleGraphHash = "9338270d1b52f9e6cb9dbb9766148eed4161889bc90065426abdbeffa78beca3";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the
