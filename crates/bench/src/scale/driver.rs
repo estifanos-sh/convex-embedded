@@ -22,6 +22,10 @@
 //!   of the take-up that reads the page out of it, stay those of one row whatever `n` is.
 //! - `scope`: a scope of `n` entries opening: the operations outstanding once its first page is
 //!   asked for are one round trip, whatever the scope holds.
+//! - `watch burst`: `n` held pages whose watches all answer twice in two transitions while no
+//!   acknowledgement of the first has been answered: the allocations to take every page up and
+//!   acknowledge it grow with the pages (at most 20x for 10x), the pages waiting on their
+//!   acknowledgements being looked at again only when it is sent, never on every turn.
 //! - `pending`: a pull answered with what remains pending while `n` pushed mutations are queued,
 //!   each with its record unresolved: the entries the store's scans step onto and the allocations
 //!   stay those of one pending mutation, whatever is pending.
@@ -604,6 +608,253 @@ fn answered(dir: &Path, n: usize) -> Result<u64, String> {
     Ok(usage.blocks)
 }
 
+/// A deployment for the rows lane: it answers the driver's frames as the sync endpoint does, one
+/// page of one row per scope entry, and later updates every page it watches in one transition.
+struct Deployment {
+    driver: RemoteDriver,
+    socket: u32,
+    version: (u32, u64),
+    watching: Vec<(u64, String)>,
+    acks: usize,
+    blocks: u64,
+}
+
+impl Deployment {
+    fn ts(ts: u64) -> String {
+        const DIGITS: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let bytes = ts.to_le_bytes();
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let word = chunk.iter().enumerate().fold(0_u32, |word, (at, byte)| {
+                word | u32::from(*byte) << (16 - 8 * at)
+            });
+            for at in 0..=chunk.len() {
+                out.push(char::from(DIGITS[(word >> (18 - 6 * at) & 63) as usize]));
+            }
+            for _ in chunk.len() + 1..4 {
+                out.push('=');
+            }
+        }
+        out
+    }
+
+    fn feed(&mut self, text: &str) {
+        let (usage, ()) = HEAP.measure(|| {
+            self.driver.input(
+                value::Time::ZERO,
+                Input::Frame {
+                    socket: self.socket,
+                    text,
+                },
+            );
+        });
+        self.blocks += usage.blocks;
+    }
+
+    fn transition(&mut self, query_set: u32, updates: &[(u64, String)]) {
+        let (set, ts) = self.version;
+        let modifications = updates
+            .iter()
+            .map(|(query, value)| {
+                format!(
+                    r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let text = format!(
+            r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{query_set},"identity":0,"ts":"{}"}},"modifications":[{modifications}]}}"#,
+            Self::ts(ts),
+            Self::ts(ts + 1)
+        );
+        self.version = (query_set, ts + 1);
+        self.feed(&text);
+    }
+
+    fn page(page_id: Option<&str>, at: usize, hash: &str, body: &str) -> String {
+        let id = page_id.map_or_else(String::new, |id| format!(r#""pageId":"{id}","#));
+        format!(
+            r#"{{{id}"members":[{{"table":"notes","rowId":"r{at}"}}],"changes":[{{"op":"put","table":"notes","rowId":"r{at}","plainHash":"{hash}","fields":{{"body":"{body}"}}}}],"merge":[],"files":[]}}"#
+        )
+    }
+
+    fn drain(&mut self) -> Result<(), String> {
+        loop {
+            let effects = self.driver.effects();
+            let frames = effects
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    Effect::Send { frame, .. } => Some(frame),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            if frames.is_empty() {
+                return Ok(());
+            }
+            for frame in frames {
+                self.answer(&frame)?;
+            }
+        }
+    }
+
+    fn answer(&mut self, frame: &str) -> Result<(), String> {
+        let frame: serde_json::Value = serde_json::from_str(frame).map_err(|e| e.to_string())?;
+        match frame["type"].as_str() {
+            Some("ModifyQuerySet") => {
+                let new = u32::try_from(frame["newVersion"].as_u64().unwrap_or(0)).unwrap_or(0);
+                let mut updates = Vec::new();
+                for add in frame["modifications"].as_array().into_iter().flatten() {
+                    if add["type"] != "Add" {
+                        continue;
+                    }
+                    let query = add["queryId"].as_u64().unwrap_or(0);
+                    let request = &add["args"][0]["request"];
+                    match request["kind"].as_str() {
+                        Some("open") => {
+                            let at = request["args"]["n"].as_u64().unwrap_or(0);
+                            let at = usize::try_from(at).unwrap_or(0);
+                            let page = Self::page(None, at, "h", "x");
+                            updates.push((
+                                query,
+                                format!(r#"{{"pages":[{page}],"registration":{{"at":{at}}}}}"#),
+                            ));
+                        }
+                        Some("watch") => {
+                            let id = request["pageId"].as_str().unwrap_or("").to_owned();
+                            self.watching.push((query, id));
+                        }
+                        _ => {}
+                    }
+                }
+                self.transition(new, &updates);
+            }
+            Some("Mutation") => {
+                let request = &frame["args"][0]["request"];
+                let id = frame["requestId"].as_u64().unwrap_or(0);
+                let result = match request["kind"].as_str() {
+                    Some("hold") => {
+                        let at = request["registration"]["at"].as_u64().unwrap_or(0);
+                        format!(r#"{{"held":[{{"pageId":"pg{at}"}}]}}"#)
+                    }
+                    Some("ack") => {
+                        self.acks += 1;
+                        r#"{"pages":[]}"#.to_owned()
+                    }
+                    _ => "{}".to_owned(),
+                };
+                let text = format!(
+                    r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{result}}}"#
+                );
+                self.feed(&text);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// The allocations of the turns that take up two transitions that change each of `n` watched
+/// pages, the second arriving while the first's acknowledgements are unanswered.
+fn burst(dir: &Path, n: usize) -> Result<u64, String> {
+    let (store, mut entropy) = store(dir, &format!("burst-{n}"))?;
+    store
+        .migration()
+        .prepare(&schema())
+        .map_err(|error| error.to_string())?;
+    let mut driver = open(
+        store,
+        value::Entropy::new(entropy.read()),
+        Operations::default(),
+    )?;
+    let hold = (0..n)
+        .map(|at| RemoteSubscription {
+            pull_fn: "notes:list".to_owned(),
+            pull_args: Value::Object(
+                std::iter::once((
+                    "n".to_owned(),
+                    Value::Float64(f64::from(u32::try_from(at).unwrap_or(0))),
+                ))
+                .collect(),
+            ),
+            result_cache_key: format!("notes:list:{at}"),
+            cursor: None,
+            end: None,
+        })
+        .collect();
+    driver.input(
+        value::Time::ZERO,
+        Input::Call {
+            call: 1,
+            command: Command::Scope(RemoteScope {
+                hold,
+                release: Vec::new(),
+            }),
+        },
+    );
+    driver.input(
+        value::Time::ZERO,
+        Input::Call {
+            call: 2,
+            command: Command::Pull {
+                local_progress: false,
+            },
+        },
+    );
+    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Connected {
+            socket,
+            result: Ok(()),
+        },
+    );
+    let mut deployment = Deployment {
+        driver,
+        socket,
+        version: (0, 0),
+        watching: Vec::new(),
+        acks: 0,
+        blocks: 0,
+    };
+    deployment.drain()?;
+    if deployment.watching.len() != n {
+        return Err(format!(
+            "{} of {n} pages are watched",
+            deployment.watching.len()
+        ));
+    }
+    deployment.acks = 0;
+    deployment.blocks = 0;
+    let updates = deployment
+        .watching
+        .iter()
+        .map(|(query, id)| {
+            let at = id.trim_start_matches("pg").parse::<usize>().unwrap_or(0);
+            (*query, Deployment::page(Some(id), at, "g", "y"))
+        })
+        .collect::<Vec<_>>();
+    let query_set = deployment.version.0;
+    deployment.transition(query_set, &updates);
+    let again = deployment
+        .watching
+        .iter()
+        .map(|(query, id)| {
+            let at = id.trim_start_matches("pg").parse::<usize>().unwrap_or(0);
+            (*query, Deployment::page(Some(id), at, "k", "z"))
+        })
+        .collect::<Vec<_>>();
+    deployment.transition(query_set, &again);
+    deployment.drain()?;
+    if deployment.acks < n {
+        return Err(format!(
+            "{} of {n} changed pages were acknowledged",
+            deployment.acks
+        ));
+    }
+    Ok(deployment.blocks)
+}
+
 fn owners(dir: &Path, n: usize) -> Result<(usize, i64, usize), String> {
     let (store, mut entropy) = store(dir, &format!("owners-{n}"))?;
     let mut operations = Operations::default();
@@ -763,6 +1014,7 @@ fn followed(dir: &Path, n: usize) -> Result<bool, String> {
         "<= 2x",
         large <= 2 * small.max(1),
     );
+    held &= watched(dir)?;
     Ok(held)
 }
 
@@ -815,6 +1067,19 @@ fn answer(n: usize) -> Result<(u64, u64), String> {
     });
     watched.map_err(|error| error.to_string())?;
     Ok((received.blocks, taken.blocks))
+}
+
+/// The gate of a burst of changed watched pages.
+fn watched(dir: &Path) -> Result<bool, String> {
+    let (small, large) = (burst(dir, 200)?, burst(dir, 2_000)?);
+    Ok(super::linear(
+        "L2",
+        "watch burst: a changed page",
+        "allocations",
+        200,
+        small,
+        large,
+    ))
 }
 
 fn held(dir: &Path) -> Result<bool, String> {

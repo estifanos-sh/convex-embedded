@@ -470,6 +470,12 @@ pub(crate) struct RowsLane {
     /// than `seen`, the newest result stamp the lane has looked through, and those whose answer a
     /// turn has yet to record as taken.
     untaken: BTreeSet<String>,
+    /// The watched pages in `untaken`'s place that wait on an event, each holding a result not
+    /// taken up: those with a write staged or rows owed to the deployment, woken when the write
+    /// is dropped or the rows are sent, and those fenced, woken once the results reach the fence.
+    /// A turn never looks at them again before.
+    parked: BTreeSet<String>,
+    fenced: BTreeSet<(Timestamp, String)>,
     seen: u64,
     /// The rows of each watch answer whose write is staged, by page and the write's generation:
     /// acknowledged to the deployment only once the store holds them.
@@ -571,7 +577,10 @@ impl RowsLane {
     fn forget(&mut self, page_id: &str) -> bool {
         self.untold(page_id);
         self.landed.remove(page_id);
-        self.fences.remove(page_id);
+        if let Some(Some(at)) = self.fences.remove(page_id) {
+            self.fenced.remove(&(at, page_id.to_owned()));
+        }
+        self.parked.remove(page_id);
         self.retried(&Due::Page(page_id.to_owned()));
         if let Some(at) = self.answered.remove(page_id) {
             self.answered_order.remove(&(at, page_id.to_owned()));
@@ -1109,6 +1118,8 @@ impl RowsLane {
             || results
                 .since(self.seen)
                 .any(|query| self.watching.contains_key(&query))
+            || !self.parked.is_empty()
+            || !self.fenced.is_empty()
             || self.untaken.iter().any(|page_id| {
                 self.watches.get(page_id).is_some_and(|watch| {
                     results
@@ -1133,6 +1144,8 @@ impl RowsLane {
         self.watching.clear();
         self.unheld.clear();
         self.untaken.clear();
+        self.parked.clear();
+        self.fenced.clear();
         self.staged.clear();
         self.acks.clear();
         self.unwatched = self.pages.keys().cloned().collect();
@@ -1556,7 +1569,14 @@ impl RowsLane {
         let ((watched, results), fault) = self.watch_answers(session);
         if !watched.is_empty() {
             let taken = Self::taken(&watched);
-            tick.merge(self.apply(session, pulls, watched)?);
+            match self.apply(session, pulls, watched) {
+                Ok(applied) => tick.merge(applied),
+                Err(error) => {
+                    self.untaken
+                        .extend(results.into_iter().map(|(page_id, _)| page_id));
+                    return Err(error);
+                }
+            }
             self.stage_acks(taken);
             self.took(session, results);
             return fault.map_or(Ok(None), Err);
@@ -1565,6 +1585,7 @@ impl RowsLane {
             return Err(fault);
         }
         while let Some((page_id, members)) = self.acks.pop_first() {
+            self.unpark(&page_id);
             if self.pages.contains_key(&page_id) {
                 let request = PageRequest::Ack {
                     page_id: page_id.clone(),
@@ -1736,7 +1757,7 @@ impl RowsLane {
                 if let Then::Rerun { batch } = &then {
                     let fence = session.base.max_observed_timestamp();
                     for page_id in batch {
-                        self.fences.insert(page_id.clone(), fence);
+                        self.fence(page_id.clone(), fence);
                     }
                 }
                 let snapshot = if read.is_none() { at } else { snapshot };
@@ -1814,8 +1835,7 @@ impl RowsLane {
             }
             Then::Rerun { batch } => self.rerun(session, pulls, &batch, answers),
             Then::Ack { page_id } => {
-                self.fences
-                    .insert(page_id, session.base.max_observed_timestamp());
+                self.fence(page_id, session.base.max_observed_timestamp());
                 Ok(RemoteTick::default())
             }
         }
@@ -2011,6 +2031,7 @@ impl RowsLane {
                 session.base.unsubscribe(watch.subscriber_id);
                 self.watching.remove(&watch.subscriber_id.query());
                 self.untaken.remove(&page_id);
+                self.parked.remove(&page_id);
                 self.current.remove(&page_id);
                 changed = true;
             }
@@ -2059,30 +2080,28 @@ impl RowsLane {
             }
         }
         self.seen = results.latest();
+        let reached = session.base.version().ts;
+        while self.fenced.first().is_some_and(|(at, _)| *at <= reached) {
+            if let Some((_, page_id)) = self.fenced.pop_first() {
+                self.untaken.insert(page_id);
+            }
+        }
         let mut answers = (Vec::new(), Vec::new());
         let mut rebase = None;
         let mut settled = Vec::new();
         let mut fault = None;
-        let mut pending = std::mem::take(&mut self.untaken).into_iter();
-        while let Some(page_id) = pending.next() {
-            // A take-up holds one batch of answers and the history they need; the rest wait,
-            // untaken, for the turns after it.
-            if answers.0.len() == PAGE_BATCH {
-                self.untaken.insert(page_id);
-                self.untaken.extend(pending);
+        // A take-up holds one batch of answers and the history they need; the rest wait,
+        // untaken, for the turns after it.
+        while answers.0.len() < PAGE_BATCH {
+            let Some(page_id) = self.untaken.pop_first() else {
                 break;
-            }
-            match self.watch_answer(session, &page_id, &mut answers, &mut rebase, &mut settled) {
-                Ok(false) => {}
-                Ok(true) => {
-                    self.untaken.insert(page_id);
-                }
-                Err(error) => {
-                    self.untaken.insert(page_id);
-                    self.untaken.extend(pending);
-                    fault = Some(error);
-                    break;
-                }
+            };
+            if let Err(error) =
+                self.watch_answer(session, &page_id, &mut answers, &mut rebase, &mut settled)
+            {
+                self.untaken.insert(page_id);
+                fault = Some(error);
+                break;
             }
         }
         for subscriber_id in settled {
@@ -2095,8 +2114,25 @@ impl RowsLane {
         (answers, fault)
     }
 
-    /// Takes up the latest answer of `page_id`'s watch into `answers` or `rebase`; whether it
-    /// stays to be recorded as taken. A watch whose answer is taken here joins `settled`.
+    /// Records `at` as the fence of `page_id`'s next watch answer. A page parked behind the
+    /// fence it had is looked at again against the new one.
+    fn fence(&mut self, page_id: String, at: Option<Timestamp>) {
+        if let Some(Some(before)) = self.fences.insert(page_id.clone(), at) {
+            if self.fenced.remove(&(before, page_id.clone())) {
+                self.untaken.insert(page_id);
+            }
+        }
+    }
+
+    /// Looks at `page_id`'s watch again: what it waited on has ended.
+    fn unpark(&mut self, page_id: &str) {
+        if self.parked.remove(page_id) {
+            self.untaken.insert(page_id.to_owned());
+        }
+    }
+
+    /// Takes up the latest answer of `page_id`'s watch into `answers` or `rebase`. A watch whose
+    /// answer is taken here joins `settled`; one with a result it cannot take up yet is parked.
     fn watch_answer(
         &mut self,
         session: &mut Session,
@@ -2104,34 +2140,36 @@ impl RowsLane {
         answers: &mut Answers,
         rebase: &mut Option<i64>,
         settled: &mut Vec<SubscriberId>,
-    ) -> RemoteResult<bool> {
+    ) -> RemoteResult<()> {
         let Some(watch) = self.watches.get_mut(page_id) else {
-            return Ok(false);
+            return Ok(());
         };
-        let owed = (page_id.to_owned(), 0)..=(page_id.to_owned(), u64::MAX);
-        if self.acks.contains_key(page_id) || self.staged.range(owed).next().is_some() {
-            return Ok(true);
-        }
-        if let Some(fence) = self.fences.get(page_id) {
-            if fence.is_some_and(|fence| session.base.version().ts < fence) {
-                return Ok(true);
-            }
-            self.fences.remove(page_id);
-        }
         let results = session.base.latest_results();
         let Some(latest) = results
             .stamp(&watch.subscriber_id)
             .filter(|latest| Some(*latest) != watch.taken)
         else {
-            return Ok(false);
+            return Ok(());
         };
+        let owed = (page_id.to_owned(), 0)..=(page_id.to_owned(), u64::MAX);
+        if self.acks.contains_key(page_id) || self.staged.range(owed).next().is_some() {
+            self.parked.insert(page_id.to_owned());
+            return Ok(());
+        }
+        if let Some(fence) = self.fences.get(page_id) {
+            if let Some(at) = fence.filter(|at| session.base.version().ts < *at) {
+                self.fenced.insert((at, page_id.to_owned()));
+                return Ok(());
+            }
+            self.fences.remove(page_id);
+        }
         match results.get(&watch.subscriber_id) {
             Some(FunctionResult::Value(_)) => {}
             Some(result) => return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, result)),
-            None => return Ok(false),
+            None => return Ok(()),
         }
         let Some(FunctionResult::Value(value)) = session.base.lift(watch.subscriber_id) else {
-            return Ok(false);
+            return Ok(());
         };
         match Watch::decode(value)? {
             Watched::Rebase(epoch) => *rebase = Some(epoch),
@@ -2149,13 +2187,13 @@ impl RowsLane {
                         .0
                         .push((answer.at(session.results_ts), held.asked()));
                     answers.1.push((page_id.to_owned(), latest));
-                    return Ok(true);
+                    return Ok(());
                 }
             }
         }
         watch.taken = Some(latest);
         settled.push(watch.subscriber_id);
-        Ok(false)
+        Ok(())
     }
 
     /// The rows each watch answer in `watched` brought the store, as the deployment is told of
@@ -2247,6 +2285,7 @@ impl RowsLane {
     /// Lets go of the rows owed to the deployment for `page_id`: the page was read whole again or
     /// is gone.
     fn untold(&mut self, page_id: &str) {
+        self.unpark(page_id);
         self.acks.remove(page_id);
         self.staged
             .extract_if(
