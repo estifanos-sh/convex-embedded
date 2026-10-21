@@ -478,6 +478,12 @@ impl Core {
         self.handlers.as_ref().map_or(0, Handlers::visits)
     }
 
+    /// The hosted calls `send_hosted` has examined, which the scale gates count.
+    #[must_use]
+    pub const fn hosted_visits(&self) -> u64 {
+        self.hosted.visits()
+    }
+
     /// Frees a core whose host asked no `Close`, or never saw it answered: the client ends with
     /// it, its effects never performed, and the store closes here to its end, in the units a
     /// `Close` takes. A core whose `Close` was answered is already closed.

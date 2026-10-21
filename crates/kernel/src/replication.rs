@@ -287,7 +287,6 @@ impl Core {
         let replication = &mut self.replication;
         replication.connections = replication.connections.saturating_add(connections);
         if let Some(tick) = tick {
-            self.hosted.stir();
             for event in &tick.events {
                 match event {
                     TickEvent::Row(row) => self.hosted.mapped(&row.table, &row.id),

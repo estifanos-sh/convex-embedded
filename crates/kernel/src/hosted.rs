@@ -111,6 +111,8 @@ pub(crate) struct Hosted {
     /// The calls' epoch the unsent watches were last judged at: a gate or the identity the store
     /// stands in moving since may let one go.
     judged: u32,
+    /// The waiting entries `send_hosted` has examined, which the scale gates count.
+    visits: u64,
 }
 
 /// What an action's arguments are once their local ids are swapped for the hosted ids they map to.
@@ -253,6 +255,10 @@ impl Hosted {
         self.mutations.len()
     }
 
+    pub(crate) const fn visits(&self) -> u64 {
+        self.visits
+    }
+
     pub(crate) fn quiet(&self) -> bool {
         self.waiting.is_empty()
             && self.sessions.is_empty()
@@ -290,6 +296,7 @@ impl Core {
             self.hosted.waiting.extend(sessions);
         }
         for asked in std::mem::take(&mut self.hosted.waiting) {
+            self.hosted.visits += 1;
             if !open {
                 self.outbox.settle(asked.call, crate::calls::ended());
                 continue;
@@ -331,6 +338,7 @@ impl Core {
     /// they wait for one, as Convex's client holds a mutation until its socket opens.
     fn send_mutations(&mut self, open: bool, deployed: Deployed) {
         for asked in std::mem::take(&mut self.hosted.mutations) {
+            self.hosted.visits += 1;
             match (&mut self.client, deployed) {
                 _ if !open => self.outbox.settle(asked.call, crate::calls::ended()),
                 (_, Deployed::None) => self.outbox.settle(asked.call, undeployed()),
@@ -348,6 +356,7 @@ impl Core {
         }
         let unsent = std::mem::take(&mut self.hosted.unsent);
         for watch in unsent {
+            self.hosted.visits += 1;
             let Some(query) = self.hosted.queries.get(&watch) else {
                 continue;
             };

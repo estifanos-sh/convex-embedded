@@ -10,6 +10,9 @@
 //!   commit of a row none of them names costs the allocations it did with one waiting.
 //! - `queued hosted calls`: `n` hosted mutations queued for a session and `n` hosted queries
 //!   waiting to be sent on one: a commit of a row none names costs the allocations it did with one.
+//! - `hosted calls through a tick`: `n` hosted queries held for an identity the store is not in and
+//!   `n` hosted mutations with the running session: a tick of that session examines the entries
+//!   it examined with one, since nothing a tick carries lets a held call go.
 //! - `system get`: a point read of one of `n` scheduled jobs through `db.system.get` costs what it
 //!   does with one job.
 //! - `system take`: `db.system.query` of the jobs table, `take(1)`, costs what it does with one job.
@@ -464,6 +467,44 @@ fn queued(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     Ok(commit(&mut driven)?.saturating_sub(bare))
 }
 
+/// The hosted entries one turn of the running session's tick examines while `n` hosted queries
+/// wait on an identity the store does not stand in and `n` hosted mutations are with the session.
+fn ticked(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("ticked-{n}")))?;
+    let notes = (0..n)
+        .map(|_| driven.note())
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut inputs = Vec::new();
+    for (watch, note) in (1..=n).zip(notes) {
+        let mut asked = request(CallKind::Query, "hosted:query", &id(note.clone()), watch);
+        asked.stand = Stand::Partition {
+            key: "elsewhere".to_owned(),
+        };
+        inputs.push(CoreInput::Watch {
+            watch,
+            provider: 0,
+            request: asked,
+            hosted: true,
+        });
+        let call = driven.next_call();
+        inputs.push(CoreInput::Call {
+            call,
+            request: request(CallKind::Mutation, "hosted:mutate", &id(note), call),
+        });
+    }
+    driven.drive(inputs)?;
+    driven.drive(Vec::new())?;
+    let before = driven.core.hosted_visits();
+    driven.drive(vec![CoreInput::Connected {
+        socket: 1,
+        failure: Some(binding::HostFailure {
+            kind: binding::HostFailureKind::Refused,
+            message: "the gate's host refuses".to_owned(),
+        }),
+    }])?;
+    Ok(driven.core.hosted_visits() - before)
+}
+
 fn watch_args(run: &str, fields: &[(&str, f64)]) -> Value {
     let mut args = Object::new();
     args.insert("run", Value::String(run.to_owned()));
@@ -620,7 +661,17 @@ fn hosted_laws(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         pending,
         pending_large,
     );
+    let (ticks, ticks_large) = (ticked(pack, dir, n)?, ticked(pack, dir, 10 * n)?);
+    let ticking = super::flat(
+        "D14",
+        "hosted calls through a tick",
+        "hosted entries examined by a running session's tick",
+        u64::from(n),
+        ticks,
+        ticks_large,
+    );
     Ok(waiting
+        & ticking
         & super::flat(
             "D13",
             "queued hosted calls",
