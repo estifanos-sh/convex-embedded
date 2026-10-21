@@ -81,6 +81,7 @@ import { Head } from "./walker/head";
 import { Race } from "./walker/v2";
 import { PublishCost } from "./walker/publish";
 import { ShellCost } from "./walker/shells";
+import { CloneCost } from "./walker/clones";
 import { IngressCost } from "./walker/ingress";
 import { Scale } from "./walker/scale";
 
@@ -197,6 +198,10 @@ if (command === "v2" && rest[0] === "head" && rest[1] !== undefined) {
   if (!flat) process.exitCode = 1;
 } else if (command === "shells") {
   const { lines, flat } = await ShellCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "clones") {
+  const { lines, flat } = await CloneCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "ingress") {

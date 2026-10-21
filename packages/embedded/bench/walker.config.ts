@@ -16,6 +16,8 @@ export default defineConfig({
     minify: false,
     target: "node24",
     rollupOptions: {
+      // The worker's bundled runtime, which the follower relay (`walker/clones.ts`) never opens.
+      external: ["virtual:convex-embedded"],
       input: { walker: fileURLToPath(new URL("./walker.ts", import.meta.url)) },
       output: { entryFileNames: "[name].mjs" },
     },

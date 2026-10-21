@@ -979,6 +979,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["walker v2 chains (g9)", "node", ["--no-warnings", walker, "v2", "chains"]],
     ["walker publish", "node", ["--no-warnings", walker, "publish"]],
     ["walker shells", "node", ["--no-warnings", walker, "shells"]],
+    ["walker clones", "node", ["--no-warnings", walker, "clones"]],
     ["walker ingress", "node", ["--no-warnings", walker, "ingress"]],
   ] as const;
   const ran = runs.map(([harness, program, args]) => {

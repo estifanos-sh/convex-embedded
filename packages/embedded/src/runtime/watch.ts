@@ -217,11 +217,11 @@ export class Watch {
       return undefined;
     }
     const lease = this.core.objects.lease();
-    if (decoded.files.size === 0) {
+    if (decoded.spots.length === 0) {
       this.deliver(watcher, at, { kind: "value", value: decoded.value }, lease);
       return undefined;
     }
-    return this.answers.swapped(decoded.value, decoded.files, lease).then(
+    return this.answers.swapped(decoded, lease).then(
       (value) => {
         if (watcher.publications !== publication || !this.live(watcher)) lease.release();
         else this.deliver(watcher, at, { kind: "value", value }, lease);

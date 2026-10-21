@@ -44,12 +44,29 @@ export class Reader {
   readonly #held: Held = { value: null, bytes: 0, depth: 0, binary: false, size: 0 };
   /** Field names read so far by their hash, so a name every row repeats is built once. */
   #names = new Map<number, string>();
+  #spots: Spot[] = [];
 
-  /** `see` is handed each string {@link value} reads, as it is read. */
+  /** `see` is handed each string {@link value} reads, as it is read, and picks out the spotted. */
   constructor(
     private readonly message: Uint8Array,
-    private readonly see?: (text: string) => void,
+    private readonly see?: (text: string) => boolean,
   ) {}
+
+  /** Where each string `see` picked out stands in what {@link value} read, in reading order. */
+  get spots(): readonly Spot[] {
+    return this.#spots;
+  }
+
+  /**
+   * Places the spot of a string just read at `holder[key]`. A string is a leaf, so a spot still
+   * unplaced is the last one, of the value just read, and its container places it.
+   */
+  private place(holder: unknown[] | Record<string, unknown>, key: number | string): void {
+    const last = this.#spots[this.#spots.length - 1];
+    if (last === undefined || last.holder !== undefined) return;
+    last.holder = holder;
+    last.key = key;
+  }
 
   /** A view over the message, made when a float is first read: most messages hold none. */
   private get view(): DataView {
@@ -586,6 +603,7 @@ export class Reader {
       }
       last = key;
       put(values, key, this.nested(depth + 1));
+      this.place(values, key);
     }
     return values;
   }
@@ -604,6 +622,7 @@ export class Reader {
     }
     const run = new Reader(this.bytes(), this.see);
     run.#names = this.#names;
+    run.#spots = this.#spots;
     const from = this.at;
     const text = this.bytes();
     try {
@@ -613,7 +632,10 @@ export class Reader {
       this.refuse("UTF-8 text");
     }
     run.#unread = text.length;
-    for (let index = 0; index < count; index++) out.push(read(run));
+    for (let index = 0; index < count; index++) {
+      out.push(read(run));
+      this.place(out, out.length - 1);
+    }
     run.finish();
     if (run.#cursor !== run.#text?.length || run.#unread !== 0)
       run.refuse("a run's text read whole by its records");
@@ -647,7 +669,7 @@ export class Reader {
         return true;
       case Tag.STRING: {
         const text = this.#text === undefined ? this.plain(start) : this.string();
-        this.see?.(text);
+        if (this.see?.(text) === true) this.#spots.push({ holder: undefined, key: 0, text });
         return text;
       }
       case Tag.ID:
@@ -667,7 +689,10 @@ export class Reader {
             if (this.message[this.at] === Tag.RECORDS) {
               this.at += 1;
               this.run(count - items.length, items, (run) => run.nested(depth + 1));
-            } else items.push(this.nested(depth + 1));
+            } else {
+              items.push(this.nested(depth + 1));
+              this.place(items, items.length - 1);
+            }
           }
           return items;
         }
@@ -680,6 +705,8 @@ export class Reader {
           this.at = start;
           this.refuse("a run of one value standing as a value");
         }
+        const last = this.#spots[this.#spots.length - 1];
+        if (last?.holder === one) last.holder = undefined;
         return one[0] ?? null;
       }
       default:
@@ -687,6 +714,16 @@ export class Reader {
         return this.refuse("a value tag");
     }
   }
+}
+
+/**
+ * Where a string a reader's `see` picked out stands in the value read: at `holder[key]`, or the
+ * value itself while `holder` is undefined.
+ */
+export interface Spot {
+  holder: unknown[] | Record<string, unknown> | undefined;
+  key: number | string;
+  readonly text: string;
 }
 
 /** A field {@link Reader.held} read, frozen, and what holding it costs. */
