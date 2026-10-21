@@ -36,6 +36,11 @@ from its rope ("App tables and the component"), and a mutation's run its `B` ("F
 text's marks are a view tree of runs beside its text's, so a read of one renders the runs it
 returns and no mark history.
 
+A query of a virtual system table (`_storage`, `_scheduled_functions`) walks the store by its
+index, `by_creation` or `by_id`, from its range's near end in the query's order, and stops at the
+first row past the far end, so a bounded range reads the rows it returns and one more, never the
+rows before it (`system_seek` and `system_beyond`, `crates/kernel/src/handlers/query.rs`).
+
 The engine and the core count what reads cost as plain integers, read by `Read::Counts`: lookups and
 scans asked of the engine, entries scans stepped onto, segment blocks found cached and blocks decoded
 from files, and the reads, pages and page bytes the core answered. Counts are reported, never gated.

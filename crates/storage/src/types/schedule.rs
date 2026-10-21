@@ -143,13 +143,14 @@ impl ScheduledState {
 }
 
 /// One page of the jobs or files the device holds, read by creation time (`created`) or by id,
-/// in `order` and strictly past `time` and `id`. By creation time, a `time` with no `id` stands
-/// before every entry created then; by id, `time` is ignored.
+/// in `order` and strictly past `time` and `id`, or at or past them with `inclusive`. By creation
+/// time, a `time` with no `id` names every entry created then; by id, `time` is ignored.
 #[derive(Debug, Clone)]
 pub struct Walk<'a> {
     pub created: bool,
     pub order: super::Order,
     pub time: Option<i64>,
     pub id: Option<&'a str>,
+    pub inclusive: bool,
     pub limit: usize,
 }

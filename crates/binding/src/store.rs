@@ -177,6 +177,7 @@ impl Walk {
             },
             time: self.time,
             id: self.id.as_deref(),
+            inclusive: false,
             limit: self.limit as usize,
         }
     }

@@ -34,3 +34,31 @@ export const jobsFirst = local.query({
   args: {},
   handler: async (ctx) => (await ctx.db.system.query("_scheduled_functions").take(1)).length,
 });
+
+/**
+ * The jobs each bounded range of the jobs table holds past job `id`'s creation, before any job's,
+ * and at its creation from either end, a row of each at most: `[0, 0, 0, 1, 1]`.
+ */
+export const jobsRanged = local.query({
+  args: { id: v.id("_scheduled_functions") },
+  handler: async (ctx, { id }) => {
+    const job = await ctx.db.system.get("_scheduled_functions", id);
+    if (job === null) return null;
+    const at = job._creationTime;
+    const jobs = () => ctx.db.system.query("_scheduled_functions");
+    const ranges = [
+      jobs().withIndex("by_creation_time", (q) => q.gt("_creationTime", at)),
+      jobs().withIndex("by_creation_time", (q) => q.lt("_creationTime", 0)),
+      jobs()
+        .withIndex("by_creation_time", (q) => q.lt("_creationTime", 0))
+        .order("desc"),
+      jobs().withIndex("by_creation_time", (q) => q.gte("_creationTime", at)),
+      jobs()
+        .withIndex("by_creation_time", (q) => q.lte("_creationTime", at))
+        .order("desc"),
+    ];
+    const counts: number[] = [];
+    for (const range of ranges) counts.push((await range.take(1)).length);
+    return counts;
+  },
+});

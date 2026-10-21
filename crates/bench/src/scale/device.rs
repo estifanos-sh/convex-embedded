@@ -11,6 +11,11 @@
 //! - `system get`: a point read of one of `n` scheduled jobs through `db.system.get` costs what it
 //!   does with one job.
 //! - `system take`: `db.system.query` of the jobs table, `take(1)`, costs what it does with one job.
+//! - `system range`: `db.system.query` of the jobs table over a creation-time range at the
+//!   table's far end, or before its start, from either end: each costs what it does with one job,
+//!   the walk seeking to its range's near end and stopping at its far end.
+//! - `search overlay`: a mutation's search stream over the rows it staged costs what it does with
+//!   one chunk when it reads ten rows' chunks: the staged rows are encoded once a stream.
 //! - `page read`: a point read of a row `n` bytes long allocates in proportion to `n`, the page the
 //!   store reads it as decoded where it stands and not joined whole first.
 
@@ -255,6 +260,64 @@ fn system_take(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     .map(|(blocks, _)| blocks)
 }
 
+/// The allocations of five bounded ranges of `n` scheduled jobs, each read `take(1)`.
+fn system_range(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let (mut driven, last) = jobs(pack, &dir.join(format!("range-{n}")), n)?;
+    let counts = driven
+        .call(CallKind::Query, "local/jobs:jobsRanged", &id(last.clone()))?
+        .ok_or_else(|| "jobsRanged did not settle".to_owned())?;
+    let expected = [0.0, 0.0, 0.0, 1.0, 1.0].map(Value::Float64);
+    if counts.as_array() != Some(&expected[..]) {
+        return Err(format!("jobsRanged over {n} jobs miscounted a range"));
+    }
+    measured(
+        &mut driven,
+        CallKind::Query,
+        "local/jobs:jobsRanged",
+        &id(last),
+    )
+    .map(|(blocks, _)| blocks)
+}
+
+/// The bytes a mutation's search stream allocates past the fifty 16 KiB rows the mutation staged
+/// before it: the mutation run with the stream less the mutation run without it. The stream reads
+/// its `n` matching rows a row at a time, in as many chunks as `n` has doublings.
+fn search_overlay(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("search-{n}")))?;
+    let text = |held: &str| Value::String(held.to_owned());
+    let mut seed = Object::new();
+    seed.insert("run", text("scale"));
+    seed.insert("n", Value::Float64(f64::from(n)));
+    seed.insert("title", text("alpha"));
+    driven.call(CallKind::Mutation, "titles:seedMany", &Value::Object(seed))?;
+    let staged = |search: bool| {
+        let mut args = Object::new();
+        args.insert("run", text("scale"));
+        args.insert("query", text("alpha"));
+        args.insert("staged", Value::Float64(50.0));
+        args.insert("size", Value::Float64(16_384.0));
+        args.insert("search", Value::Boolean(search));
+        Value::Object(args)
+    };
+    let found = driven.call(CallKind::Mutation, "titles:stagedSearch", &staged(true))?;
+    if found != Some(Value::Float64(f64::from(n))) {
+        return Err(format!("stagedSearch over {n} titles did not count {n}"));
+    }
+    let (_, without) = measured(
+        &mut driven,
+        CallKind::Mutation,
+        "titles:stagedSearch",
+        &staged(false),
+    )?;
+    let (_, with) = measured(
+        &mut driven,
+        CallKind::Mutation,
+        "titles:stagedSearch",
+        &staged(true),
+    )?;
+    Ok(with.saturating_sub(without))
+}
+
 /// The bytes allocated reading an issue whose description is `n` bytes: the store hands the
 /// handler its row as a page, read once.
 fn page_read(pack: &str, dir: &Path, n: usize) -> Result<u64, String> {
@@ -399,6 +462,30 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             "system take",
             "allocations per take(1)",
             u64::from(jobs),
+            small,
+            large,
+        );
+        let (small, large) = (
+            system_range(pack, &dir, jobs)?,
+            system_range(pack, &dir, 10 * jobs)?,
+        );
+        pass &= super::flat(
+            "D3",
+            "system range",
+            "allocations per five bounded take(1)",
+            u64::from(jobs),
+            small,
+            large,
+        );
+        let (small, large) = (
+            search_overlay(pack, &dir, 1)?,
+            search_overlay(pack, &dir, 10)?,
+        );
+        pass &= super::flat(
+            "D9",
+            "search overlay",
+            "bytes a staged search stream allocates",
+            1,
             small,
             large,
         );

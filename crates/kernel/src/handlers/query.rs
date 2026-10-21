@@ -15,7 +15,7 @@ use super::meter::{End, Interval};
 use super::session::{
     count, fault, given, invalid, page_fault, system, text, typed, Fault, Session,
 };
-use super::state::{Buffer, Search, Stream, SystemRead};
+use super::state::{Buffer, Search, SearchInputs, Stream, SystemRead};
 use super::tracker::Match;
 
 /// The creation-order index every table has: a read that names no index walks it.
@@ -341,6 +341,7 @@ impl Session<'_, '_> {
                     query: String::new(),
                     filters: Vec::new(),
                     taken: 0,
+                    inputs: None,
                 };
                 for filter in source
                     .get("filters")
@@ -651,27 +652,34 @@ impl Session<'_, '_> {
             .max(stream.emitted + 1)
             .min(limit)
             .min(Limits::SEARCH_RESULTS);
-        let (spec_filters, filter_bytes, staged_bytes, deleted) = self.search_inputs(stream)?;
+        let held = stream
+            .search
+            .as_mut()
+            .and_then(|search| search.inputs.take());
+        let mut inputs = match held {
+            Some(inputs) => inputs,
+            None => self.search_inputs(stream)?,
+        };
         let Some(search) = stream.search.as_mut() else {
             return Ok(());
         };
-        let staged_rows: Vec<storage::SearchRow<'_>> = staged_bytes
-            .iter()
-            .map(|(id, time, bytes)| storage::SearchRow {
-                id: id.clone(),
-                creation_time: *time,
-                fields: bytes,
-            })
-            .collect();
         let spec = SearchSpec {
             table: stream.def.name.clone(),
             index: search.index.clone(),
             query: search.query.clone(),
-            filters: spec_filters,
-            filter_values: Some(&filter_bytes),
+            filters: std::mem::take(&mut inputs.filters),
+            filter_values: Some(&inputs.values),
             after: None,
-            staged: staged_rows,
-            deleted,
+            staged: inputs
+                .staged
+                .iter()
+                .map(|(id, time, bytes)| storage::SearchRow {
+                    id: id.clone(),
+                    creation_time: *time,
+                    fields: bytes,
+                })
+                .collect(),
+            deleted: std::mem::take(&mut inputs.deleted),
         };
         let ranked = self
             .env
@@ -680,9 +688,12 @@ impl Session<'_, '_> {
             .search()
             .read(&spec, want, (!self.state.mutation).then_some(&[][..]))
             .map_err(typed)?;
+        inputs.filters = spec.filters;
+        inputs.deleted = spec.deleted;
         self.state.tracker.table(&stream.def.name);
         self.state.tracker.read_range(false);
-        let rows = Self::ranked_rows(&ranked, &staged_bytes, search.taken, want)?;
+        let rows = Self::ranked_rows(&ranked, &inputs.staged, search.taken, want)?;
+        search.inputs = Some(inputs);
         let mut kept = Buffer::default();
         for (document, bytes) in rows {
             let size = self.measure(&stream.def, &document)?;
@@ -780,31 +791,23 @@ impl Session<'_, '_> {
         Ok(rows)
     }
 
-    /// The pieces of a search read: its filter fields, their values' encoding, and the rows a
-    /// mutation staged and deleted.
-    #[expect(clippy::type_complexity, reason = "the four inputs of one store read")]
-    fn search_inputs(
-        &self,
-        stream: &Stream,
-    ) -> Result<
-        (
-            Vec<String>,
-            Vec<u8>,
-            Vec<(String, f64, Vec<u8>)>,
-            Vec<String>,
-        ),
-        Fault,
-    > {
+    /// A search's store inputs as the stream's first read finds them.
+    fn search_inputs(&self, stream: &Stream) -> Result<SearchInputs, Fault> {
+        let mut inputs = SearchInputs {
+            filters: Vec::new(),
+            values: Vec::new(),
+            staged: Vec::new(),
+            deleted: Vec::new(),
+        };
         let Some(search) = &stream.search else {
-            return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
+            return Ok(inputs);
         };
         let mut values = Object::new();
-        let mut fields = Vec::new();
         for (at, (field, held)) in search.filters.iter().enumerate() {
-            fields.push(field.clone());
+            inputs.filters.push(field.clone());
             values.insert(format!("f{at}"), held.clone());
         }
-        let (mut staged, mut deleted) = (Vec::new(), Vec::new());
+        inputs.values = Value::Object(values).encode();
         if self.state.mutation {
             let overlay = self
                 .env
@@ -813,15 +816,15 @@ impl Session<'_, '_> {
                 .overlay(&stream.def.name)
                 .map_err(typed)?;
             for row in overlay.rows {
-                staged.push((
+                inputs.staged.push((
                     row.id,
                     row.creation_time,
                     Value::Object(row.fields).encode(),
                 ));
             }
-            deleted = overlay.deleted;
+            inputs.deleted = overlay.deleted;
         }
-        Ok((fields, Value::Object(values).encode(), staged, deleted))
+        Ok(inputs)
     }
 
     /// One page of a query, as Convex's `queryPage` answers it.
@@ -1207,6 +1210,7 @@ impl Session<'_, '_> {
     ) -> Result<(), Fault> {
         if read.staged.is_none() {
             read.staged = Some(self.system_staged(stream, fields));
+            Self::system_seek(stream, read);
         }
         for _ in 0..take {
             if read.ahead.is_empty() && !read.walked {
@@ -1243,6 +1247,65 @@ impl Session<'_, '_> {
                 .all(|filter| filter.passes(document).unwrap_or(false))
     }
 
+    /// Starts the stream's walk at its range's near end, so a bounded range reads what it returns
+    /// (Principle 7): the creation time a creation-time key at or past it holds, or the id itself.
+    /// A key of another type stands below or above every row's alike, so the walk starts at the
+    /// table's start or holds nothing.
+    fn system_seek(stream: &Stream, read: &mut SystemRead) {
+        let (Some((edge, inclusive)), _) = ends(stream) else {
+            return;
+        };
+        let created = stream.index_fields.first().map(String::as_str) != Some("_id");
+        let ascending = stream.order == Order::Asc;
+        match (created, edge) {
+            (true, ColValue::Real(time)) if !time.is_nan() => {
+                let time = match (ascending, inclusive) {
+                    (true, true) => time.ceil(),
+                    (true, false) => time.floor() + 1.0,
+                    (false, true) => time.floor(),
+                    (false, false) => time.ceil() - 1.0,
+                };
+                read.time = Some(time as i64);
+                read.inclusive = true;
+            }
+            (false, ColValue::Text(id)) => {
+                read.id = Some(id.clone());
+                read.inclusive = inclusive;
+            }
+            (_, edge) => {
+                let row = if created {
+                    ColValue::Real(0.0)
+                } else {
+                    ColValue::Text(String::new())
+                };
+                read.walked = match edge.compare(&row) {
+                    Ordering::Greater => ascending,
+                    _ => !ascending,
+                };
+            }
+        }
+    }
+
+    /// Whether a system document lies past the stream's range's far end, as every row after it
+    /// in the walk's order does.
+    fn system_beyond(stream: &Stream, document: &Object) -> bool {
+        let (_, Some((edge, inclusive))) = ends(stream) else {
+            return false;
+        };
+        let Some(Ok(held)) = stream
+            .index_fields
+            .first()
+            .map(|field| col(at(document, field)))
+        else {
+            return false;
+        };
+        match (held.compare(edge), stream.order) {
+            (Ordering::Greater, Order::Asc) | (Ordering::Less, Order::Desc) => true,
+            (Ordering::Equal, _) => !inclusive,
+            _ => false,
+        }
+    }
+
     /// The mutation's own jobs the stream admits, in its order.
     fn system_staged(&self, stream: &Stream, fields: &[String]) -> VecDeque<Object> {
         let mut staged: Vec<Object> = Vec::new();
@@ -1275,11 +1338,13 @@ impl Session<'_, '_> {
                 created,
                 order: stream.order,
                 limit: take,
-                time: read.after.as_ref().map(|(time, _)| *time),
-                id: read.after.as_ref().map(|(_, id)| id.as_str()),
+                time: read.time,
+                id: read.id.as_deref(),
+                inclusive: read.inclusive,
             };
             let mut at = None;
             let mut count = 0;
+            let mut beyond = false;
             match stream.def.name.as_str() {
                 "_storage" => {
                     for file in self.env.store.file().page(&walk).map_err(typed)? {
@@ -1289,6 +1354,10 @@ impl Session<'_, '_> {
                             continue;
                         }
                         let document = file_document(&file);
+                        if Self::system_beyond(stream, &document) {
+                            beyond = true;
+                            break;
+                        }
                         if Self::system_admits(stream, &document) {
                             read.ahead.push_back(document);
                         }
@@ -1299,6 +1368,10 @@ impl Session<'_, '_> {
                         count += 1;
                         at = Some((job.created_time, job.job_id.clone()));
                         let document = self.job_document(&job);
+                        if Self::system_beyond(stream, &document) {
+                            beyond = true;
+                            break;
+                        }
                         if Self::system_admits(stream, &document) {
                             read.ahead.push_back(document);
                         }
@@ -1306,9 +1379,11 @@ impl Session<'_, '_> {
                 }
                 table => return Err(unknown_table(table)),
             }
-            read.walked = count < take;
-            if at.is_some() {
-                read.after = at;
+            read.walked = beyond || count < take;
+            if let Some((time, id)) = at {
+                read.time = Some(time);
+                read.id = Some(id);
+                read.inclusive = false;
             }
         }
         Ok(())
@@ -1474,6 +1549,31 @@ fn page_answer(
     let mut out = Writer::with_capacity(measure.size());
     write(&mut out);
     out.finish()
+}
+
+/// An end of a range: its key and whether the range holds it.
+type Edge<'a> = Option<(&'a ColValue, bool)>;
+
+/// The stream's leading bound's ends as its walk meets them: the one it starts at, then the one it
+/// stops past.
+fn ends(stream: &Stream) -> (Edge<'_>, Edge<'_>) {
+    let (lower, upper) = match stream.bounds.first() {
+        Some(Bound::Eq { value }) => (Some((value, true)), Some((value, true))),
+        Some(Bound::Range {
+            lower,
+            lower_inclusive,
+            upper,
+            upper_inclusive,
+        }) => (
+            lower.as_ref().map(|key| (key, *lower_inclusive)),
+            upper.as_ref().map(|key| (key, *upper_inclusive)),
+        ),
+        None => (None, None),
+    };
+    match stream.order {
+        Order::Asc => (lower, upper),
+        Order::Desc => (upper, lower),
+    }
 }
 
 /// The keys the leading range bound admits, as an interval over the index's first field.

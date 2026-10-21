@@ -58,6 +58,43 @@ export const ids = replicated.query({
     ).map(({ _id, title }) => ({ id: _id, title })),
 });
 
+/** `n` titles of `run` reading `title`, in one mutation. */
+export const seedMany = replicated.mutation({
+  args: { run: v.string(), n: v.number(), title: v.string() },
+  handler: async (ctx, { run, n, title }) => {
+    for (let at = 0; at < n; at += 1) await ctx.db.insert("titles", { run, n: at, title });
+    return null;
+  },
+});
+
+/**
+ * Stages `staged` rows of `run` each carrying a `size`-byte body and no title, then, with `search`,
+ * counts the titles of `run` that `query` matches, a row at a time: a stream of as many chunks as
+ * it has rows' doublings, each ranked over the staged rows.
+ */
+export const stagedSearch = replicated.mutation({
+  args: {
+    run: v.string(),
+    query: v.string(),
+    staged: v.number(),
+    size: v.number(),
+    search: v.boolean(),
+  },
+  handler: async (ctx, { run, query, staged, size, search }) => {
+    const body = "x".repeat(size);
+    for (let at = 0; at < staged; at += 1) {
+      await ctx.db.insert("titles", { run, n: -1, title: "", body });
+    }
+    if (!search) return null;
+    let count = 0;
+    const found = ctx.db
+      .query("titles")
+      .withSearchIndex("search_title", (q) => q.search("title", query).eq("run", run));
+    for await (const _ of found) count += 1;
+    return count;
+  },
+});
+
 // Convex keeps this module's evaluated context for the next call it serves, so a warm call
 // evaluates no module (the embedded server and its engine); the module keeps no state.
 export const experimental_reuseContext = true;

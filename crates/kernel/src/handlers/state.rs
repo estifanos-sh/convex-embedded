@@ -146,10 +146,13 @@ pub(crate) struct Stream {
 }
 
 /// How far a system table's stream has walked the store, and the documents it holds past that: the
-/// store's rows read ahead, then the mutation's own, each in the stream's order.
+/// store's rows read ahead, then the mutation's own, each in the stream's order. The walk resumes
+/// past the creation time and id it stopped at, or at them where it sought its range's near end.
 #[derive(Default)]
 pub(crate) struct SystemRead {
-    pub(crate) after: Option<(i64, String)>,
+    pub(crate) time: Option<i64>,
+    pub(crate) id: Option<String>,
+    pub(crate) inclusive: bool,
     pub(crate) walked: bool,
     pub(crate) ahead: VecDeque<Object>,
     pub(crate) staged: Option<VecDeque<Object>>,
@@ -282,6 +285,20 @@ pub(crate) struct Search {
     pub(crate) filters: Vec<(String, Value)>,
     /// How many ranked results this stream has taken.
     pub(crate) taken: usize,
+    /// What every chunk's read is handed, encoded at the stream's first.
+    pub(crate) inputs: Option<SearchInputs>,
+}
+
+/// A search's store inputs: its filter fields, their values' encoding, and the rows the mutation
+/// staged over the table and the ids it deleted, each staged row its id, creation time and
+/// fields' encoding. They are the mutation's writes as the stream's first read finds them: Convex's
+/// `SearchQuery` ranks once, at its first `next`, so a write between chunks reaches a later
+/// stream and never this one, and every chunk re-ranks over the same rows.
+pub(crate) struct SearchInputs {
+    pub(crate) filters: Vec<String>,
+    pub(crate) values: Vec<u8>,
+    pub(crate) staged: Vec<(String, f64, Vec<u8>)>,
+    pub(crate) deleted: Vec<String>,
 }
 
 /// How a run ended.

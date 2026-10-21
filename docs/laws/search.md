@@ -37,7 +37,10 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   table is unchanged, and a write between pages moves the statistics every score reads.
 - Consistency: postings are written in the commit that writes the row, merged by the engine's own
   compaction, and never rebuilt on open. A mutation's search reads its own staged writes as a query
-  run after it commits would, as Convex's `TransactionTextSnapshot` does. Every answer is one
+  run after it commits would, as Convex's `TransactionTextSnapshot` does, as its stream's first
+  read finds them: they are encoded once a stream and every chunk ranks over the same rows, since
+  Convex's `SearchQuery` ranks once, at its first `next`, so a write the mutation makes between
+  chunks reaches a later stream and never this one. Every answer is one
   store state's: the ranking reads the bodies of the rows it was asked for in the same read, and
   each later chunk of twice as many reads its bodies only while the store stands at the version the
   ranking read (the engine's commit count, `Engine::version`; the engine keeps no older state to

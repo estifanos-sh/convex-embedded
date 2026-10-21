@@ -47,7 +47,13 @@ export default defineEmbeddedSchema({
    * The `search` check's titles (`bench/search.ts`): a collaborative text a search index names, so
    * a device searches the text it holds and the deployment the copy its sequencer writes.
    */
-  titles: replicatedTable({ run: v.string(), n: v.number(), title: e.text() })
+  titles: replicatedTable({
+    run: v.string(),
+    n: v.number(),
+    title: e.text(),
+    /** What a mutation's staged rows carry past their title (`titles:stagedSearch`). */
+    body: v.optional(v.string()),
+  })
     .index("by_run", ["run", "n"])
     .searchIndex("search_title", { searchField: "title", filterFields: ["run"] }),
   /**

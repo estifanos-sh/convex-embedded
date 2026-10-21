@@ -228,35 +228,41 @@ impl Keys<'_> {
         by_id: Table,
         page: &Walk<'_>,
     ) -> Result<Vec<String>, StorageError> {
-        let (prefix, after) = if page.created {
+        let (prefix, at) = if page.created {
             let prefix = self.scoped(by_created, identity)?;
-            let after = page.time.map(|time| {
+            let at = page.time.map(|time| {
                 let key = prefix.clone().int(time);
                 match page.id {
                     Some(id) => key.text(id),
                     None => key,
                 }
-                .into_bytes()
             });
-            (prefix, after)
+            (prefix, at)
         } else {
             let prefix = self.scoped(by_id, identity)?;
-            let after = page
+            let at = page
                 .id
-                .map(|id| self.keyed(by_id, identity, &[id]).map(Key::into_bytes))
+                .map(|id| self.keyed(by_id, identity, &[id]))
                 .transpose()?;
-            (prefix, after)
+            (prefix, at)
+        };
+        let (floor, after) = match (at, page.inclusive, page.order) {
+            (Some(at), true, Order::Asc) => (Some(at.into_bytes()), None),
+            (Some(at), true, Order::Desc) => (None, Some(at.end())),
+            (at, _, _) => (None, at.map(Key::into_bytes)),
         };
         let created = page.created;
         let mut ids = Vec::new();
-        self.range(
+        self.range_from(
             &prefix,
+            floor.as_deref().unwrap_or(prefix.as_bytes()),
             after.as_deref(),
             match page.order {
                 Order::Asc => lsm::Order::Asc,
                 Order::Desc => lsm::Order::Desc,
             },
             page.limit,
+            lsm::Admit::Cache,
             &mut |mut fields, _| {
                 if created {
                     fields.int()?;
