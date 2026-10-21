@@ -306,8 +306,6 @@ pub struct View {
     gone: Vec<Key>,
     /// Group rows a level-0 page left, retired by the next persist unless a group stands on them.
     loose: Vec<Key>,
-    /// Whether it was opened at its top (`lazy`), its pages read where a walk steps.
-    lazy: bool,
     /// Subtrees not read that the tree stopped holding, whose rows the next persist reads to
     /// retire them.
     cut: Vec<Stub>,
@@ -401,6 +399,14 @@ impl Stub {
     }
 }
 
+/// A view as it stood before an edit (`View::mark`).
+pub struct Mark {
+    top: Option<Slot>,
+    gone: usize,
+    loose: usize,
+    cut: usize,
+}
+
 /// A page's identity while it stands in the tree.
 fn identity(block: &Arc<Block>) -> usize {
     Arc::as_ptr(block) as usize
@@ -421,16 +427,29 @@ impl View {
             top: None,
             gone: Vec::new(),
             loose: Vec::new(),
-            lazy: false,
             cut: Vec::new(),
             forgotten: Vec::new(),
         }
     }
 
-    /// Whether it was opened at its top, its pages read where a walk steps.
+    /// What an edit of its leaves changes, so [`Self::restore`] undoes it: an edit copies the
+    /// pages it changes while another holds them, and only appends to its lists of rows.
     #[must_use]
-    pub const fn partial(&self) -> bool {
-        self.lazy
+    pub fn mark(&self) -> Mark {
+        Mark {
+            top: self.top.clone(),
+            gone: self.gone.len(),
+            loose: self.loose.len(),
+            cut: self.cut.len(),
+        }
+    }
+
+    /// The tree as it stood at `mark`, every edit since undone.
+    pub fn restore(&mut self, mark: Mark) {
+        self.top = mark.top;
+        self.gone.truncate(mark.gone);
+        self.loose.truncate(mark.loose);
+        self.cut.truncate(mark.cut);
     }
 
     /// The whole tree as a part, and its weight: none when empty.
@@ -1085,8 +1104,12 @@ impl View {
         nodes: &mut dyn Nodes,
         hashes: &mut Hashes,
     ) -> Result<Option<Item>, Error> {
-        while let Some(stub) = self.cut.pop() {
+        // Every row it needs is read before any leaves its list, so a read that fails leaves
+        // them to the next persist.
+        for stub in self.cut.iter().chain(&self.forgotten) {
             stub.row.fill(&*nodes)?;
+        }
+        while let Some(stub) = self.cut.pop() {
             let block = Arc::clone(stub.unread(self.container)?);
             self.drop_tree(&block);
         }
@@ -1709,7 +1732,6 @@ impl View {
             Some(item) => Self::stubs(nodes, std::slice::from_ref(item))?.pop(),
             None => None,
         };
-        view.lazy = true;
         Ok(view)
     }
 

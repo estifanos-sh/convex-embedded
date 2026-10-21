@@ -40,7 +40,7 @@ use super::resolve::{Interval, Range, Resolve};
 use super::rope::Rope;
 use super::run::Run;
 use super::store::{Key, Nodes, Tree};
-use super::stretches::Stretches;
+use super::stretches::{Stretches, Taken};
 use super::summary::Lazy;
 use super::tag::Tag;
 use super::view::{Hashes, Item, Leaf, View};
@@ -411,7 +411,7 @@ impl Text {
     /// The text's view root: `H(root, 0x01 ‖ tree(L))`, or a rich text's
     /// `H(root, 0x02 ‖ tree(L) ‖ tree(marks))`.
     pub fn root(&mut self, hashes: &mut Hashes) -> Result<[u8; 32], Error> {
-        self.projected()?;
+        self.projected(None)?;
         let tree = self.view.digest(hashes);
         let mut parts = Grammar::default();
         match &mut self.rich {
@@ -435,17 +435,46 @@ impl Text {
     /// Regenerate the view over every stretch the order changed since: its canonical leaves,
     /// from the order's text, and the pages over them, each page read where its walk steps.
     pub fn project(&mut self, nodes: &dyn Nodes) -> Result<(), Error> {
-        self.reached(nodes, true, &mut Self::projected)
+        self.projected(Some(nodes))
     }
 
-    fn projected(&mut self) -> Result<(), Error> {
+    /// [`Self::project`], a page not read failing naming it without `nodes`. A stretch that
+    /// steps onto a page not read is undone, the page read and the stretch projected again, so
+    /// a projection reads each page once and projects each stretch once more for each it read;
+    /// on a failure the view stands as it was, every stretch still to project.
+    fn projected(&mut self, nodes: Option<&dyn Nodes>) -> Result<(), Error> {
         let Some(stretches) = self.stretches.take() else {
             return Ok(());
         };
-        for (low, high, left, delta) in stretches.views() {
-            self.reproject((low, high), left, delta)?;
+        let start = self.view.mark();
+        match self.reprojected(&stretches, nodes) {
+            Ok(()) => {
+                self.stretches.clear(stretches);
+                Ok(())
+            }
+            Err(error) => {
+                self.view.restore(start);
+                self.stretches.put(stretches);
+                Err(error)
+            }
         }
-        self.stretches.clear(stretches);
+    }
+
+    fn reprojected(&mut self, stretches: &Taken, nodes: Option<&dyn Nodes>) -> Result<(), Error> {
+        for (low, high, left, delta) in stretches.views() {
+            loop {
+                let mark = self.view.mark();
+                let error = match self.reproject((low, high), left, delta) {
+                    Ok(()) => break,
+                    Err(error) => error,
+                };
+                self.view.restore(mark);
+                match (error, nodes) {
+                    (Error::Unreached(_, miss), Some(nodes)) => self.order.reach(nodes, &miss)?,
+                    (error, _) => return Err(error),
+                }
+            }
+        }
         Ok(())
     }
 
@@ -532,7 +561,7 @@ impl Text {
 
     /// Write the order's and the view's nodes changed since as pages: the version's tops.
     pub fn persist(&mut self, nodes: &mut dyn Nodes, hashes: &mut Hashes) -> Result<Roots, Error> {
-        self.projected()?;
+        self.projected(None)?;
         Ok(Roots {
             order: self.order.persist(nodes)?,
             view: self.view.persist(nodes, hashes)?,
@@ -646,22 +675,20 @@ impl Text {
         mut work: impl FnMut(&mut Self) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let mut out = None;
-        self.reached(nodes, false, &mut |text| {
+        self.reached(nodes, &mut |text| {
             out = Some(work(text)?);
             Ok(())
         })?;
         out.ok_or_else(|| Error::mismatch("a reach that ran no work"))
     }
 
-    /// [`Self::reach`]; a `view` walk steps onto view pages not read too, as order pages.
     fn reached(
         &mut self,
         nodes: &dyn Nodes,
-        view: bool,
         work: &mut dyn FnMut(&mut Self) -> Result<(), Error>,
     ) -> Result<(), Error> {
         loop {
-            if self.order.complete() && !(view && self.view.partial()) {
+            if self.order.complete() {
                 return work(self);
             }
             let mut trial = self.clone();
@@ -1337,7 +1364,7 @@ impl Text {
 
 impl super::inline::Trees for Text {
     fn content(&mut self, limit: u64) -> Result<u64, Error> {
-        self.projected()?;
+        self.projected(None)?;
         let mut total = self.order.content(limit);
         if total <= limit {
             total += self.view.content(limit - total)?;

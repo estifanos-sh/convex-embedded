@@ -165,6 +165,13 @@ impl Chunk {
     }
 }
 
+/// A piece of a hole read, decoded before the hole leaves: `len` scalars of a leaf, or a part's
+/// scalars `skip..skip + len`.
+enum Fill<'a> {
+    Text(&'a str, u64),
+    Hole(&'a view::Part, u64, u64),
+}
+
 #[derive(Clone, Default)]
 pub struct Rope {
     tree: Tree<Chunk>,
@@ -236,19 +243,19 @@ impl Rope {
             return Ok(());
         };
         let pieces = hole.part.open(nodes)?;
-        self.tree.write(start, start + len, &mut Write::Remove);
         let (from, to) = (hole.skip, hole.skip + len);
-        let (mut place, mut seen) = (start, 0);
-        for piece in pieces {
-            let weight = match &piece {
+        let mut fills = Vec::new();
+        let mut seen = 0;
+        for piece in &pieces {
+            let weight = match piece {
                 view::Piece::Leaf(leaf) => leaf.weight,
                 view::Piece::Part(_, weight) => *weight,
             };
             let (low, high) = (seen.max(from), (seen + weight).min(to));
             if low < high {
-                match piece {
+                fills.push(match piece {
                     view::Piece::Leaf(leaf) => {
-                        let text = super::text::scalars(&leaf)?;
+                        let text = super::text::scalars(leaf)?;
                         let byte = |text: &str, at: u64| {
                             let at = usize::try_from(at).unwrap_or(usize::MAX);
                             text.char_indices()
@@ -257,20 +264,31 @@ impl Rope {
                         };
                         let begin = byte(text, low - seen);
                         let end = begin + byte(&text[begin..], high - low);
-                        self.insert(place, &text[begin..end]);
+                        Fill::Text(&text[begin..end], high - low)
                     }
-                    view::Piece::Part(part, _) => {
-                        let at = self.before(place);
-                        let _: At = self
-                            .tree
-                            .insert(at, Chunk::hole(part, low - seen, high - low));
-                    }
-                }
-                place += high - low;
+                    view::Piece::Part(part, _) => Fill::Hole(part, low - seen, high - low),
+                });
             }
             seen += weight;
             if seen >= to {
                 break;
+            }
+        }
+        // Every leaf is decoded before the hole leaves, so a leaf that fails to decode leaves
+        // the rope as it was, never short of the hole's scalars.
+        self.tree.write(start, start + len, &mut Write::Remove);
+        let mut place = start;
+        for fill in fills {
+            match fill {
+                Fill::Text(text, len) => {
+                    self.insert(place, text);
+                    place += len;
+                }
+                Fill::Hole(part, skip, len) => {
+                    let at = self.before(place);
+                    let _: At = self.tree.insert(at, Chunk::hole(part.clone(), skip, len));
+                    place += len;
+                }
             }
         }
         Ok(())

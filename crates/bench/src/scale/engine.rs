@@ -13,6 +13,10 @@
 //! - `scatter` (S1): `n` remote inserts applied to a text 100,000 long at ranks farther apart than
 //!   a projection joins, in an order that scatters them, then projected: per insert, the order's
 //!   descents and the steps its changed stretches take, which no later stretch may add to.
+//! - `paged` (S3): `n` remote inserts applied to a text 3,000,000 long opened at its top
+//!   (`Text::paged`), each in a view row of its own, then projected: per insert, the allocations
+//!   the projection makes, flat, as a projection reads each row once and projects each stretch
+//!   once more for each row it read, never again from the first stretch.
 //! - `union` (Q5): a valid value checked against a union of `n` literals, counted in allocations.
 //! - `encode` (Q4): an array of `n` nulls encoded; the allocator's bytes stay within four times
 //!   the encoding, which one walk into one growing buffer keeps and a walk that first sizes the
@@ -36,8 +40,8 @@
 )]
 
 use sequence::v2::{
-    Edit, EditForm, Field, Hashes, Interval, KeyedEdit, ListEdit, Map, MarkOp, Memory, Mint, Op,
-    OpForm, Placing, Range, Set, Tag, Text, TextOp,
+    Edit, EditForm, Field, Hashes, Held, Interval, KeyedEdit, ListEdit, Map, MarkOp, Memory, Mint,
+    Op, OpForm, Placing, Range, Set, Tag, Text, TextOp,
 };
 use sequence::{Diff, Id, Kind, Logged, Writer};
 use value::{Object, Validator, Value};
@@ -753,6 +757,59 @@ fn scatter(n: u64) -> Result<Cost, String> {
     })
 }
 
+/// A text 3,000,000 long persisted and opened at its top, `n` remote inserts applied to it, each
+/// in a view row of its own (a row holds about `BUDGET` bytes of pages), in an order that
+/// scatters them, then projected: the mean per insert of the projection's allocations.
+fn paged(n: u64) -> Result<Cost, String> {
+    const LONG: u64 = 3_000_000;
+    let mut text = Text::new(0);
+    text.apply(
+        &OpForm::Text(TextOp::Insert {
+            left: None,
+            first: id(0),
+            text: "a".repeat(usize::try_from(LONG).unwrap_or(0)),
+        }),
+        Tag::new(1, 0),
+        None,
+    )
+    .map_err(fail)?;
+    let mut memory = Memory::new();
+    memory.stamp(1);
+    let roots = text
+        .persist(&mut memory, &mut Hashes::default())
+        .map_err(fail)?;
+    let lists = (Held::default(), Held::default());
+    let mut text = Text::paged(0, &memory, &roots, lists, false).map_err(fail)?;
+    let gap = LONG / n;
+    for (seq, at) in (2..).zip(0..n) {
+        let rank = (at * 7_919) % n * gap;
+        text.reach(&memory, |text| {
+            let left = match rank.checked_sub(1) {
+                Some(before) => text.order.seek_visible(before)?.map(|spot| spot.id()),
+                None => None,
+            };
+            text.apply(
+                &OpForm::Text(TextOp::Insert {
+                    left,
+                    first: id(LONG + at),
+                    text: "k".to_owned(),
+                }),
+                Tag::new(seq, 0),
+                None,
+            )
+        })
+        .map_err(fail)?;
+    }
+    let (usage, projected) = HEAP.measure(|| text.project(&memory));
+    projected.map_err(fail)?;
+    Ok(Cost {
+        reads: 0,
+        blocks: usage.blocks.div_ceil(n),
+        bytes: 0,
+        steps: 0,
+    })
+}
+
 /// A row whose one field is held by a union of `n` literals, which the value equals the last of.
 fn union(n: u64) -> Cost {
     let members = (0..n)
@@ -895,6 +952,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         line(19, "scans", 600, scans(600)?, scans(6_000)?),
         line(20, "clones", 100_000, clones(100_000)?, clones(1_000_000)?),
         line("S1", "scatter", 18, scatter(18)?, scatter(180)?),
+        line("S3", "paged", 10, paged(10)?, paged(100)?),
         line("Q5", "union", 100, union(100), union(1_000)),
         encode_lines(100_000),
         line("Q6", "sweeps", 600, sweeps(600)?, sweeps(6_000)?),

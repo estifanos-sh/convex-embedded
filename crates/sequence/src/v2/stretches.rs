@@ -188,6 +188,11 @@ impl Stretches {
         self.tree.take().map(Taken)
     }
 
+    /// Give back stretches taken and not projected.
+    pub(super) fn put(&mut self, taken: Taken) {
+        self.tree = Some(taken.0);
+    }
+
     /// Keep `taken`'s tree emptied, so the next stretch marked reuses what it allocated.
     pub(super) fn clear(&mut self, taken: Taken) {
         let mut tree = taken.0;
