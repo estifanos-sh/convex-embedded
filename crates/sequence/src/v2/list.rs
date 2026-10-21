@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
 
-use value::{Reader, Refusal, Value, Writer as Bytes};
+use value::{Domain, Reader, Refusal, Value, Writer as Bytes};
 
 use crate::digest::{Digest, Grammar};
 use crate::error::Error;
@@ -347,10 +347,19 @@ pub struct List {
     /// list too.
     lists: Slots<Sibling>,
     siblings: Sorted<Option<Id>, u32>,
+    /// The sibling lists, by slot, that may hold a tombstone, a dropped run, an override or a
+    /// mark: joined when one is taken out or placed on a writer's own branch, left once
+    /// collection finds one holding none, so the sweeps visit what history holds, never every
+    /// list.
+    history: Sorted<u32, ()>,
+    /// Each writer's sibling lists, by slot, holding its overrides or own-authored-delete marks:
+    /// left once its expiry finds one holding none.
+    holding: Sorted<(Writer, u32), ()>,
     /// Each run of placement keys, by its first: its length and the list holding it.
     keys: Sorted<Id, (u32, Option<Id>)>,
-    /// A plain list's values, each item's slot by item, kept for the item's life.
-    values: Slots<Value>,
+    /// A plain list's values, each item's slot by item, kept for the item's life, encoded: the
+    /// bytes its leaf holds as `data`, shared with it.
+    values: Slots<Arc<[u8]>>,
     slots: Sorted<Id, u32>,
     /// Items whose leaf must be rebuilt before a root is read.
     stale: BTreeSet<Id>,
@@ -387,11 +396,13 @@ impl List {
             })
             .sum();
         let values: usize = (0..self.values.len())
-            .map(|slot| self.values[slot].size())
+            .map(|slot| self.values[slot].len())
             .sum();
         self.lists.heap()
             + siblings
             + self.siblings.heap()
+            + self.history.heap()
+            + self.holding.heap()
             + self.keys.heap()
             + self.values.heap()
             + values
@@ -408,6 +419,8 @@ impl List {
             plain,
             lists: Slots::default(),
             siblings: Sorted::default(),
+            history: Sorted::default(),
+            holding: Sorted::default(),
             keys: Sorted::default(),
             values: Slots::default(),
             slots: Sorted::default(),
@@ -438,8 +451,15 @@ impl List {
     }
 
     fn sibling(&mut self, parent: Option<Id>) -> &mut Sibling {
+        let slot = self.made(parent);
+        &mut self.lists[slot]
+    }
+
+    /// The slot of the sibling list under `parent`, made when the list holds none, and marked
+    /// changed.
+    fn made(&mut self, parent: Option<Id>) -> usize {
         self.unsaved.insert(parent);
-        let slot = if let Some(slot) = self.slot(parent) {
+        if let Some(slot) = self.slot(parent) {
             slot
         } else {
             let container = if parent.is_none() {
@@ -453,8 +473,45 @@ impl List {
             self.siblings
                 .insert(parent, u32::try_from(slot).unwrap_or(u32::MAX));
             slot
-        };
-        &mut self.lists[slot]
+        }
+    }
+
+    /// Whether sibling list `sibling` holds no tombstone, dropped run, override or mark.
+    fn clear(sibling: &Sibling) -> bool {
+        sibling.order.total() == sibling.order.visible()
+            && sibling.overrides.is_empty()
+            && sibling.marks.is_empty()
+    }
+
+    /// Whether sibling list `sibling` holds `writer`'s overrides or own-authored-delete marks.
+    fn kept(sibling: &Sibling, writer: Writer) -> bool {
+        sibling.overrides.of(writer).next().is_some() || sibling.marks.of(writer).next().is_some()
+    }
+
+    /// File sibling list `slot` in `history` while it holds anything a sweep reads, and in
+    /// `holding` under `writer` while it holds that writer's overrides or marks.
+    fn note(&mut self, slot: usize, writer: Option<Writer>) {
+        let sibling = &self.lists[slot];
+        let at = u32::try_from(slot).unwrap_or(u32::MAX);
+        let held = writer.filter(|writer| Self::kept(sibling, *writer));
+        if !Self::clear(sibling) {
+            self.history.insert(at, ());
+        }
+        if let Some(writer) = held {
+            self.holding.insert((writer, at), ());
+        }
+    }
+
+    /// The slots `holding` files under `writer`, or with none every slot `history` holds.
+    fn filed(&self, writer: Option<Writer>) -> Vec<u32> {
+        match writer {
+            Some(writer) => self
+                .holding
+                .range((writer, 0), (writer, u32::MAX))
+                .map(|entry| entry.0 .1)
+                .collect(),
+            None => self.history.all().map(|entry| entry.0).collect(),
+        }
     }
 
     fn held(&self, parent: Option<Id>) -> Result<&Sibling, Error> {
@@ -469,17 +526,23 @@ impl List {
         self.slot(parent).map(|slot| &self.lists[slot])
     }
 
-    /// A plain list item's value.
-    #[must_use]
-    pub fn value(&self, item: &Id) -> Option<&Value> {
+    /// A plain list item's value, decoded from the bytes it is held as.
+    pub fn value(&self, item: &Id) -> Result<Option<Value>, Error> {
+        self.encoded(item)
+            .map(|bytes| Value::decode(bytes).map_err(Error::from))
+            .transpose()
+    }
+
+    /// A plain list item's value as it is held: its encoding.
+    fn encoded(&self, item: &Id) -> Option<&Arc<[u8]>> {
         self.slots
             .below(item)
             .filter(|(held, _)| held == item)
             .map(|(_, slot)| &self.values[slot as usize])
     }
 
-    fn keep(&mut self, item: Id, value: &Value) {
-        let slot = self.values.push(value.clone());
+    fn keep(&mut self, item: Id, value: Arc<[u8]>) {
+        let slot = self.values.push(value);
         self.slots
             .insert(item, u32::try_from(slot).unwrap_or(u32::MAX));
     }
@@ -634,7 +697,9 @@ impl List {
     }
 
     fn hide(&mut self, parent: Option<Id>, from: u64, to: u64) -> Result<(), Error> {
-        self.sibling(parent).view.replace(from, to, Vec::new())?;
+        let slot = self.made(parent);
+        self.lists[slot].view.replace(from, to, Vec::new())?;
+        self.note(slot, None);
         self.touched(parent);
         Ok(())
     }
@@ -698,13 +763,17 @@ impl List {
             run.extra().item = Some(item);
         }
         sibling.lane().insert(&placement, run, left, placing)?;
+        if placing.own {
+            let slot = self.made(parent);
+            self.note(slot, Some(placing.writer));
+        }
         self.keys.insert(first, (len, parent));
         let (items, op) = match content {
             Arrival::Values(values) => {
                 let items: Vec<Id> = (0..len).map(|offset| first.add(offset)).collect();
                 if self.plain {
                     for (item, value) in items.iter().zip(values) {
-                        self.keep(*item, value);
+                        self.keep(*item, Arc::from(value.encode()));
                     }
                 }
                 let placed = items
@@ -835,6 +904,10 @@ impl List {
         let sibling = self.sibling(parent);
         let ends = Lane::ends(&sibling.order, &range.first, &range.last)?;
         let (intervals, passed) = sibling.lane().select(range, &ends, placing)?;
+        if placing.own {
+            let slot = self.made(parent);
+            self.note(slot, Some(placing.writer));
+        }
         let mut moved = Vec::new();
         for (from, to) in passed {
             for at in from..to {
@@ -891,14 +964,10 @@ impl List {
     }
 
     /// Every placement of `item` that renders, ordered by list and rank: its newest, and the
-    /// live ones a move found beside the one it left.
-    fn live(&self, item: &Id, older: &[(Id, Id)]) -> Result<Vec<Live>, Error> {
-        let mut keys = vec![self.tail(item)?.1.id()];
-        for (held, key) in older {
-            if held == item && !keys.contains(key) {
-                keys.push(*key);
-            }
-        }
+    /// live ones a move found beside the one it left (`older`, each once).
+    fn live(&self, item: &Id, older: &[Id]) -> Result<Vec<Live>, Error> {
+        let tail = self.tail(item)?.1.id();
+        let keys = std::iter::once(tail).chain(older.iter().copied().filter(|key| *key != tail));
         let mut out = Vec::new();
         for key in keys {
             let (parent, spot) = self.spot(&key)?;
@@ -925,20 +994,35 @@ impl List {
         placing: &Placing,
         op: &mut u32,
     ) -> Result<Vec<Placed>, Error> {
+        let prior: HashSet<Id> = settle.prior.iter().copied().collect();
+        let mut older: HashMap<Id, Vec<Id>> = HashMap::new();
+        for (item, key) in &settle.older {
+            older.entry(*item).or_default().push(*key);
+        }
+        for keys in older.values_mut() {
+            keys.sort_unstable();
+            keys.dedup();
+        }
         let mut wanted: Vec<(Id, bool, bool)> = Vec::new();
         if placing.seq < FOLD {
             for item in &settle.placed {
-                if settle.prior.contains(item) || self.retracted(item)?.is_some() {
+                if prior.contains(item) || self.retracted(item)?.is_some() {
                     wanted.push((*item, true, false));
                 }
             }
             wanted.extend(settle.retracted.iter().map(|item| (*item, true, false)));
         }
         wanted.extend(settle.moved.iter().map(|(item, _)| (*item, false, true)));
+        // A law run again for an item finds nothing left to take out: each runs once.
+        let mut ran = HashSet::with_capacity(wanted.len());
         let mut out = Vec::new();
         for (item, retract, keep) in wanted {
+            if !ran.insert((item, retract, keep)) {
+                continue;
+            }
+            let others = older.get(&item).map_or(&[][..], Vec::as_slice);
             loop {
-                let mut live = self.live(&item, &settle.older)?;
+                let mut live = self.live(&item, others)?;
                 if keep {
                     if let Some(newest) = live.iter().map(|held| held.tag).max() {
                         live.retain(|held| held.tag != newest);
@@ -1210,9 +1294,9 @@ impl List {
                     self.unplace(target, (*retract, false), tag)?;
                 } else if Lane::renders(&spot, tag) {
                     // A fold took it out since: the entry took it first.
-                    self.sibling(parent)
-                        .lane()
-                        .take(&spot, &spot, tag, *retract)?;
+                    let list = self.made(parent);
+                    self.lists[list].lane().take(&spot, &spot, tag, *retract)?;
+                    self.note(list, None);
                 } else {
                     return Err(Error::mismatch(
                         "an unplace of a placement that does not render",
@@ -1285,7 +1369,8 @@ impl List {
             }
         }
         for parent in lists {
-            let sibling = self.sibling(parent);
+            let list = self.made(parent);
+            let sibling = &mut self.lists[list];
             for held in sibling.overrides.take_at(writer, fold) {
                 let spot = sibling
                     .order
@@ -1313,6 +1398,7 @@ impl List {
                     })?;
                 sibling.marks.push(Mark { seq, ..mark });
             }
+            self.note(list, Some(writer));
         }
         Ok(())
     }
@@ -1469,7 +1555,7 @@ impl List {
                     for (offset, (item, content)) in (0..len).zip(&items[at..]) {
                         if let Content::Value(value) = content {
                             if self.plain {
-                                self.keep(*item, value);
+                                self.keep(*item, Arc::from(value.encode()));
                             }
                             fresh.push((key.add(offset), value.clone()));
                         }
@@ -1541,14 +1627,18 @@ impl List {
             if !spot.run.visible() {
                 continue;
             }
+            let data = self
+                .plain
+                .then(|| self.encoded(&item).map(Arc::clone))
+                .flatten();
             let mut bytes = Grammar::default();
             bytes.byte(if self.tree { 0x04 } else { 0x03 }).id(&item);
             if let Some(slot) = slots.get(&item) {
                 bytes.raw(slot);
+            } else if let Some(data) = &data {
+                bytes.byte(0).raw(&Domain::VISIBLE_VALUE.hash(data));
             } else {
-                bytes
-                    .byte(0)
-                    .value(self.value(&item).unwrap_or(&Value::Null));
+                bytes.byte(0).value(&Value::Null);
             }
             if self.tree {
                 let children = match self.slot(Some(item)) {
@@ -1561,10 +1651,7 @@ impl List {
                 key: Arc::from(&item.bytes()[..]),
                 weight: 1,
                 bytes: Arc::from(bytes.0),
-                data: self
-                    .plain
-                    .then(|| self.value(&item).map(|value| Arc::from(value.encode())))
-                    .flatten(),
+                data,
             };
             self.sibling(parent)
                 .view
@@ -1589,12 +1676,31 @@ impl List {
             self.lists[slot].lane().reclaim(from, to);
             self.unsaved.insert(self.lists[slot].parent);
         }
+        for at in self.filed(Some(from)) {
+            self.holding.insert((to, at), ());
+        }
+        self.holding.remove(&(from, 0), &(from, u32::MAX));
         self.aliases = self.aliases.add(from, to);
     }
 
     /// Every sibling list.
     pub fn siblings(&self) -> impl Iterator<Item = &Sibling> {
         (0..self.lists.len()).map(|slot| &self.lists[slot])
+    }
+
+    /// The sibling lists that may hold a tombstone, a dropped run, an override or a mark: every
+    /// other one holds none.
+    pub fn history(&self) -> impl Iterator<Item = &Sibling> {
+        self.history
+            .all()
+            .map(|entry| &self.lists[entry.0 as usize])
+    }
+
+    /// Whether no sibling list holds a tombstone, dropped run, override or mark, as the last
+    /// collection found them.
+    #[must_use]
+    pub fn settled(&self) -> bool {
+        self.history.all().next().is_none()
     }
 
     /// Each sibling list's view tree digest, by its parent: what a tree node's leaf holds of its
@@ -1650,45 +1756,52 @@ impl List {
         Ok(true)
     }
 
-    /// Purge, in every sibling list, each dropped run no record standing at or past `pin` can
-    /// read, but an item's first placement that names its newest while that stands.
+    /// Purge, in every sibling list history holds, each dropped run no record standing at or past
+    /// `pin` can read, but an item's first placement that names its newest while that stands; a
+    /// list it leaves holding nothing leaves history.
     pub fn collect(&mut self, pin: u64) -> Result<bool, Error> {
         let mut purged = false;
-        for slot in 0..self.lists.len() {
+        for at in self.filed(None) {
+            let slot = at as usize;
             let parent = self.lists[slot].parent;
-            let mut at = 0;
+            let mut from = 0;
             loop {
                 let held = &self.lists[slot];
-                let found = held.order.purgeable(at, pin, &held.overrides)?;
+                let found = held.order.purgeable(from, pin, &held.overrides)?;
                 let Some((next, ready)) = found else { break };
-                at = next;
+                from = next;
                 if let Some((first, len)) = ready {
                     if self.purge(&first, len)? {
                         self.unsaved.insert(parent);
                         purged = true;
                     } else {
-                        at = next + u64::from(len);
+                        from = next + u64::from(len);
                     }
                 }
+            }
+            if Self::clear(&self.lists[slot]) {
+                self.history.remove(&at, &at);
             }
         }
         Ok(purged)
     }
 
-    /// Whether any sibling list holds `writer`'s overrides or own-authored-delete marks.
+    /// Whether any sibling list holds `writer`'s overrides or own-authored-delete marks, as its
+    /// last expiry found them.
     #[must_use]
     pub fn keeps(&self, writer: Writer) -> bool {
-        self.siblings().any(|sibling| {
-            sibling.overrides.of(writer).next().is_some()
-                || sibling.marks.of(writer).next().is_some()
-        })
+        self.holding
+            .range((writer, 0), (writer, u32::MAX))
+            .next()
+            .is_some()
     }
 
-    /// Clear `writer`'s overrides and own-authored-delete marks its pin `pin` has reached, in every
-    /// sibling list holding any.
+    /// Clear `writer`'s overrides and own-authored-delete marks its pin `pin` has reached, in the
+    /// sibling lists `holding` files under it.
     pub fn expire(&mut self, writer: Writer, pin: u64) -> Result<usize, Error> {
         let mut gone = 0;
-        for slot in 0..self.lists.len() {
+        for at in self.filed(Some(writer)) {
+            let slot = at as usize;
             let held = &self.lists[slot];
             let reached = held
                 .overrides
@@ -1703,6 +1816,9 @@ impl List {
             if reached {
                 gone += self.lists[slot].lane().expire(writer, pin)?;
                 self.unsaved.insert(self.lists[slot].parent);
+            }
+            if !Self::kept(&self.lists[slot], writer) {
+                self.holding.remove(&(writer, at), &(writer, at));
             }
         }
         Ok(gone)
@@ -1779,16 +1895,21 @@ impl List {
             self.keys.insert(run.first, (run.len, parent));
         }
         if self.plain {
-            for leaf in view.all() {
-                let item = Id::decode(&leaf.key)
-                    .ok_or_else(|| Error::mismatch("a list leaf keyed by no id"))?;
-                let data = leaf
-                    .data
-                    .as_deref()
-                    .ok_or_else(|| Error::mismatch("a plain list leaf with no value"))?;
-                self.keep(item, &Value::decode(data)?);
-            }
+            let mut kept = Ok(());
+            view.each(&mut |leaf| {
+                let held = Id::decode(&leaf.key).zip(leaf.data.as_ref());
+                match held {
+                    Some((item, data)) => self.keep(item, Arc::clone(data)),
+                    None => kept = Err(Error::mismatch("a plain list leaf with no id or value")),
+                }
+            });
+            kept?;
         }
+        let writers: BTreeSet<Writer> = overrides
+            .iter()
+            .map(|held| held.writer)
+            .chain(marks.iter().map(|mark| mark.writer))
+            .collect();
         let sibling = Sibling {
             parent,
             order,
@@ -1798,12 +1919,19 @@ impl List {
             inline: held,
         };
         self.unsaved.remove(&parent);
-        if let Some(slot) = self.slot(parent) {
+        let slot = if let Some(slot) = self.slot(parent) {
             self.lists[slot] = sibling;
+            slot
         } else {
             let slot = self.lists.push(sibling);
             self.siblings
                 .insert(parent, u32::try_from(slot).unwrap_or(u32::MAX));
+            slot
+        };
+        self.note(slot, None);
+        let at = u32::try_from(slot).unwrap_or(u32::MAX);
+        for writer in writers {
+            self.holding.insert((writer, at), ());
         }
         Ok(())
     }

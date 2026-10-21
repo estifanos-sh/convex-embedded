@@ -837,6 +837,9 @@ fn grown(name: &str, current: &Value, from: u64) -> Option<Value> {
                 ])
             })
             .collect(),
+        "ids" => (from..from + 100)
+            .map(|at| Value::String(format!("item {at:08} of the list, held as a plain value")))
+            .collect(),
         _ => return None,
     };
     Some(if name == "doc" {
@@ -924,6 +927,7 @@ pub(crate) fn memory(dir: &Path) -> Result<(), StorageError> {
         ("list", 8_000),
         ("tree", 1_000),
         ("doc", 1_000),
+        ("ids", 8_000),
     ] {
         let label = format!("memory-{name}-{items}");
         let (_, device) = grown_to(dir, &format!("{label}-open"), name, items)?;

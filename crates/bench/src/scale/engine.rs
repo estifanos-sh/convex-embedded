@@ -17,15 +17,22 @@
 //! - `encode` (Q4): an array of `n` nulls encoded; the allocator's bytes stay within four times
 //!   the encoding, which one walk into one growing buffer keeps and a walk that first sizes the
 //!   value through a stack of its nodes does not.
+//! - `sweeps` (Q6): a tree of `n` nodes each holding a child, one of them another writer's
+//!   holding its override, and the passes a pin's advance and a retention pass run over it
+//!   (`drops`, `frames`, `tombstones`, `expire`, `purge`): they visit the sibling lists holding
+//!   anything, never every one, so the order reads summed over every sibling list stay flat.
+//! - `settle` (Q9): a record moving `k` items of a list of plain values, each retracted since or
+//!   moved since by another writer, and the laws its placements leave: linear in `k`.
 #![expect(
     clippy::cast_precision_loss,
     reason = "a measurement harness: its sizes and counts stay far below 2^52"
 )]
 
 use sequence::v2::{
-    Field, Hashes, Interval, ListEdit, MarkOp, Memory, Op, OpForm, Tag, Text, TextOp,
+    Edit, Field, Hashes, Interval, ListEdit, MarkOp, Memory, Mint, Op, OpForm, Placing, Range, Tag,
+    Text, TextOp,
 };
-use sequence::{Diff, Id, Kind};
+use sequence::{Diff, Id, Kind, Writer};
 use value::{Object, Validator, Value};
 
 use super::costs::{edit, id, mark, place, typist};
@@ -291,6 +298,209 @@ fn scans(n: u64) -> Result<Cost, String> {
     })
 }
 
+fn other() -> Writer {
+    Writer::replica("costs other")
+}
+
+/// The order reads every sibling list of the field's list has taken so far.
+fn reads(field: &Field) -> Result<u64, String> {
+    Ok(field
+        .list(&[])
+        .map_err(fail)?
+        .siblings()
+        .map(|sibling| sibling.order.reads())
+        .sum())
+}
+
+/// `edits` placed as `writer`'s record at `seq` on base `base`, its ids minted from `clock`.
+fn placed(
+    field: &mut Field,
+    (writer, base, seq, clock): (Writer, u64, u64, u64),
+    edits: &[Edit],
+) -> Result<(), String> {
+    let placing = Placing {
+        writer,
+        base,
+        pin: base,
+        seq,
+        own: true,
+        names: true,
+    };
+    field
+        .place(edits, &placing, &mut Mint::new(writer, clock))
+        .map(|_| ())
+        .map_err(fail)
+}
+
+/// A tree of `n` nodes under its root, each holding one child, its last node retracted, and a
+/// node another writer placed after that one on a branch that never saw the retraction, which
+/// holds its override: a retention pass and the expiry of that writer's pin.
+fn sweeps(n: u64) -> Result<Cost, String> {
+    let kind = Kind::Tree(Box::new(Kind::Map(Vec::new())));
+    let mut field = Field::new(&kind).map_err(fail)?;
+    let node = Value::Object(Object::new());
+    let mut last: Option<Id> = None;
+    for at in 0..n {
+        let (parent, child) = (2 * at, 2 * at + 1);
+        place(
+            &mut field,
+            parent + 1,
+            parent,
+            &edit(
+                Vec::new(),
+                ListEdit::Place {
+                    parent: None,
+                    left: last,
+                    values: vec![node.clone()],
+                },
+            ),
+        )?;
+        place(
+            &mut field,
+            child + 1,
+            child,
+            &edit(
+                Vec::new(),
+                ListEdit::Place {
+                    parent: Some(id(parent)),
+                    left: None,
+                    values: vec![node.clone()],
+                },
+            ),
+        )?;
+        last = Some(id(parent));
+    }
+    let end = id(2 * n - 2);
+    place(
+        &mut field,
+        2 * n + 1,
+        2 * n,
+        &edit(
+            Vec::new(),
+            ListEdit::Retract(Range {
+                first: end,
+                last: end,
+                frame: 0,
+            }),
+        ),
+    )?;
+    let seq = 2 * n + 2;
+    placed(
+        &mut field,
+        (other(), 2 * n - 1, seq, 0),
+        &edit(
+            Vec::new(),
+            ListEdit::Place {
+                parent: None,
+                left: Some(end),
+                values: vec![node],
+            },
+        ),
+    )?;
+    let held = field.frames().0.len();
+    if held != 1 {
+        return Err(format!("the tree holds {held} overrides, not one"));
+    }
+    let before = reads(&field)?;
+    let (usage, passed) = HEAP.measure(|| -> Result<(), sequence::Error> {
+        field.drops(seq, seq)?;
+        drop(field.frames());
+        std::hint::black_box(field.tombstones());
+        field.expire(other(), seq)?;
+        field.purge(seq)
+    });
+    passed.map_err(fail)?;
+    if !field.frames().0.is_empty() {
+        return Err("the expiry left the override".to_owned());
+    }
+    Ok(Cost {
+        reads: reads(&field)? - before,
+        blocks: usage.blocks,
+        bytes: 0,
+        steps: 0,
+    })
+}
+
+/// A list of `k + 1` plain values, each of its first `k` items moved since its record's base: by
+/// another writer after the last item (`moved`), which leaves the newest placement for the laws to
+/// find beside the one the record names, or retracted. The record moving every one of them, from
+/// its first placement to the start, where each lands with no scan.
+fn settle(k: u64, moved: bool) -> Result<Cost, String> {
+    let mut field = Field::new(&Kind::List(Box::new(Kind::Value))).map_err(fail)?;
+    let clock = k + 1;
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "a measurement harness: `k` stays far below 2^63"
+    )]
+    let values = (0..=k).map(|at| Value::Int64(at as i64)).collect();
+    place(
+        &mut field,
+        1,
+        0,
+        &edit(
+            Vec::new(),
+            ListEdit::Place {
+                parent: None,
+                left: None,
+                values,
+            },
+        ),
+    )?;
+    let every = |left: Option<Id>| -> Vec<Edit> {
+        (0..k)
+            .flat_map(|at| {
+                edit(
+                    Vec::new(),
+                    ListEdit::Move {
+                        item: id(at),
+                        leaves: id(at),
+                        parent: None,
+                        left,
+                    },
+                )
+            })
+            .collect()
+    };
+    if moved {
+        placed(&mut field, (other(), 1, 2, 0), &every(Some(id(k))))?;
+    } else {
+        place(
+            &mut field,
+            2,
+            clock,
+            &edit(
+                Vec::new(),
+                ListEdit::Retract(Range {
+                    first: id(0),
+                    last: id(k - 1),
+                    frame: 0,
+                }),
+            ),
+        )?;
+    }
+    let edits = every(None);
+    let before = reads(&field)?;
+    let (usage, passed) = HEAP.measure(|| placed(&mut field, (typist(), 1, 3, clock), &edits));
+    passed?;
+    Ok(Cost {
+        reads: reads(&field)? - before,
+        blocks: usage.blocks,
+        bytes: 0,
+        steps: 0,
+    })
+}
+
+/// Both of `settle`'s records at `k`, summed.
+fn settles(k: u64) -> Result<Cost, String> {
+    let (moved, retracted) = (settle(k, true)?, settle(k, false)?);
+    Ok(Cost {
+        reads: moved.reads + retracted.reads,
+        blocks: moved.blocks + retracted.blocks,
+        bytes: 0,
+        steps: 0,
+    })
+}
+
 /// A gate's lines, as `run.ts --race scale` reads them (`gate` and its JSON): one for each count
 /// it measured, each flat when its count at `10n` is at most twice its count at `n`.
 fn line(
@@ -317,6 +527,28 @@ fn line(
             (at, at10),
             "<= 2x",
             at10 <= 2 * at.max(1),
+        )
+    })
+    .collect()
+}
+
+/// A linear gate's lines: each count at `10n` at most twenty times its count at `n`.
+fn linear(item: &str, name: &str, n: u64, small: Cost, large: Cost) -> Vec<String> {
+    [
+        ("order reads", small.reads, large.reads),
+        ("allocations", small.blocks, large.blocks),
+    ]
+    .into_iter()
+    .filter(|(_, at, at10)| *at > 0 || *at10 > 0)
+    .map(|(unit, at, at10)| {
+        super::gate(
+            item,
+            name,
+            unit,
+            (n, 10 * n),
+            (at, at10),
+            "<= 20x",
+            at10 <= 20 * at.max(1),
         )
     })
     .collect()
@@ -452,6 +684,8 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         line("S1", "scatter", 18, scatter(18)?, scatter(180)?),
         line("Q5", "union", 100, union(100), union(1_000)),
         encode_lines(100_000),
+        line("Q6", "sweeps", 600, sweeps(600)?, sweeps(6_000)?),
+        linear("Q9", "settle", 1_000, settles(1_000)?, settles(10_000)?),
     ]
     .concat())
 }

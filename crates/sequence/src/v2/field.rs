@@ -323,9 +323,7 @@ impl Field {
         };
         match &self.held(handle).body {
             Container::Text(text) => clear(&text.order, &text.overrides, &text.marks),
-            Container::List(list) => list
-                .siblings()
-                .all(|sibling| clear(&sibling.order, &sibling.overrides, &sibling.marks)),
+            Container::List(list) => list.settled(),
             _ => true,
         }
     }
@@ -762,7 +760,7 @@ impl Field {
             let node = self.held(handle);
             let orders: Vec<&super::order::Order> = match &node.body {
                 Container::Text(text) => vec![&text.order],
-                Container::List(list) => list.siblings().map(|sibling| &sibling.order).collect(),
+                Container::List(list) => list.history().map(|sibling| &sibling.order).collect(),
                 _ => continue,
             };
             let mut runs = Vec::new();
@@ -829,7 +827,7 @@ impl Field {
                     marks.extend(text.marks.iter().map(|mark| mark.writer));
                 }
                 Container::List(list) => {
-                    for sibling in list.siblings() {
+                    for sibling in list.history() {
                         overrides
                             .extend(sibling.overrides.iter().map(|held| (held.writer, held.pin)));
                         marks.extend(sibling.marks.iter().map(|mark| mark.writer));
@@ -849,7 +847,7 @@ impl Field {
             match &self.held(handle).body {
                 Container::Text(text) => out += text.order.total() - text.order.visible(),
                 Container::List(list) => {
-                    for sibling in list.siblings() {
+                    for sibling in list.history() {
                         out += sibling.order.total() - sibling.order.visible();
                     }
                 }
@@ -1183,7 +1181,7 @@ impl Field {
                     writers.extend(text.marks.iter().map(|mark| mark.writer));
                 }
                 Container::List(list) => {
-                    for sibling in list.siblings() {
+                    for sibling in list.history() {
                         writers.extend(sibling.overrides.iter().map(|held| held.writer));
                         writers.extend(sibling.marks.iter().map(|mark| mark.writer));
                     }
@@ -1476,9 +1474,12 @@ impl Field {
             Container::Text(text) => plain(text.value()?)?,
             Container::List(list) if list.plain => {
                 let mut out = Vec::with_capacity(list.count(None));
-                list.each(None, &mut |item| {
-                    out.push(list.value(&item).cloned().unwrap_or(Value::Null));
+                let mut decoded = Ok(());
+                list.each(None, &mut |item| match list.value(&item) {
+                    Ok(value) => out.push(value.unwrap_or(Value::Null)),
+                    Err(error) => decoded = Err(error),
                 });
+                decoded?;
                 plain(Value::Array(out))?
             }
             Container::List(list) if list.tree => {
@@ -1670,9 +1671,9 @@ impl crate::diff::Base for Field {
         }
     }
 
-    fn value(&self, path: &[Step], item: &Id) -> Option<&Value> {
+    fn value(&self, path: &[Step], item: &Id) -> Option<Value> {
         match self.handle(path).map(|handle| &self.held(handle).body) {
-            Ok(Container::List(list)) => list.value(item),
+            Ok(Container::List(list)) => list.value(item).ok().flatten(),
             _ => None,
         }
     }
