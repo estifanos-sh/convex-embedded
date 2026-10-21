@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, VecDeque};
 
 use binding::{CoreAnswer, CoreEffect, Writer};
 
+use crate::edits;
+use crate::fan::Fan;
 use crate::journal::REPLAYED;
 
 #[derive(Default)]
@@ -24,6 +26,8 @@ pub struct Outbox {
     firsts: BTreeMap<u32, u32>,
     /// The core's own watches that answered their call, which the core lets go of.
     answered: Vec<u32>,
+    /// The host's subscribers of each watch, whom its publications reach.
+    pub(crate) fan: Fan,
 }
 
 impl Outbox {
@@ -79,7 +83,9 @@ impl Outbox {
     }
 
     /// Publishes the answer of a watch that owes none for any commit: the deployment's result of
-    /// its query. A watch of the core's own settles its call with its first answer instead.
+    /// its query. A watch of the core's own settles its call with its first answer instead. The
+    /// answer is encoded once for every subscriber of the watch, with the edits from the answer
+    /// they hold.
     pub(crate) fn publish(&mut self, watch: u32, at: i64, answer: Option<CoreAnswer>) {
         if let Some(call) = self.firsts.get(&watch).copied() {
             if let Some(answer) = answer {
@@ -89,7 +95,41 @@ impl Outbox {
             }
             return;
         }
-        CoreEffect::Publish { watch, at, answer }.encode(&mut self.released);
+        let Some((subscribers, held)) = self.fan.reach(watch) else {
+            return;
+        };
+        let edits = match (held, &answer) {
+            (
+                Some(CoreAnswer::Returned { value: previous }),
+                Some(CoreAnswer::Returned { value }),
+            ) => edits::between(previous, value),
+            _ => None,
+        };
+        let effect = CoreEffect::Publish {
+            watch,
+            subscribers,
+            at,
+            answer,
+            edits,
+        };
+        effect.encode(&mut self.released);
+        if let CoreEffect::Publish { answer, .. } = effect {
+            self.fan.published(watch, at, answer);
+        }
+    }
+
+    /// Hands `subscriber`, which just joined a watch, the answer that watch last published.
+    pub(crate) fn joined(&mut self, subscriber: u32) {
+        if let Some((watch, at, answer)) = self.fan.held(subscriber) {
+            CoreEffect::Publish {
+                watch,
+                subscribers: vec![subscriber],
+                at,
+                answer: Some(answer),
+                edits: None,
+            }
+            .encode(&mut self.released);
+        }
     }
 
     /// The core's own watch `watch` answers the query call `call` with its first answer.

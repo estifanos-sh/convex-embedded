@@ -2,9 +2,9 @@
  * The publish gates (docs/laws/pages.md, Cost): one watched answer of `n` rows, each naming a file,
  * is published and then published again with two rows changed, through the runtime's `Watch` over a
  * counting store. Each gate counts what the second publish spends at `n` and `10n`: the decodes of
- * the answer and the edit comparisons it makes while nothing reads its change, which stay one and
- * none; the bytes of the patch posted for it, which stay with the two changed rows; the characters spent building field names, which stay with the distinct names; and the
- * reads of file metadata, which stay one. Each is one `gate` line, as `run.ts --race scale` reads it.
+ * the answer, which stay one; the bytes of the patch the core's edits for it make, which stay with
+ * the two changed rows; the characters spent building field names, which stay with the distinct
+ * names; and the reads of file metadata, which stay one. Each is one `gate` line, as `run.ts --race scale` reads it.
  */
 import { makeFunctionReference } from "convex/server";
 
@@ -17,12 +17,11 @@ import { Patch } from "../../src/client/patch";
 import { Watch } from "../../src/client/watch";
 import { Reader } from "../../src/lib/reader";
 import { Writer } from "../../src/lib/writer";
-import type { CallRequest, CoreAnswer } from "../../src/storage/call";
+import type { CallRequest, CoreAnswer, WatchEdit } from "../../src/storage/call";
 import type { FileMetadata, WatchHandler } from "../../src/storage/types";
 
 interface Counts {
   decodes: number;
-  compares: number;
   names: number;
   reads: number;
   bytes: number;
@@ -34,7 +33,7 @@ const unused = (): never => {
 
 export class PublishCost {
   static async run(rows: number): Promise<Counts> {
-    const counts: Counts = { decodes: 0, compares: 0, names: 0, reads: 0, bytes: 0 };
+    const counts: Counts = { decodes: 0, names: 0, reads: 0, bytes: 0 };
     let handler: WatchHandler | undefined;
     const store: StoreBinding = {
       clear: unused,
@@ -82,7 +81,6 @@ export class PublishCost {
           return 1;
         },
         close: () => undefined,
-        scoped: () => undefined,
         commit: () => Promise.resolve(0),
       },
       file: {
@@ -116,25 +114,21 @@ export class PublishCost {
       stand: { kind: "any" },
     }));
     watch.open(makeFunctionReference<"query">("watch:window"), {}, () => undefined);
-    const publish = async (value: unknown): Promise<void> => {
+    const publish = async (value: unknown, edits?: WatchEdit[]): Promise<void> => {
       const answer: CoreAnswer = {
         kind: "returned",
         value: Writer.encode((out) => out.value(value), 1024),
       };
-      await handler?.publish(1, answer);
+      await handler?.publish({ answer, edits });
     };
     const changed = [2, Math.floor(rows * 0.9)];
+    const edits = changed.map((row): WatchEdit => ({ kind: "set", path: [String(row), "title"] }));
     await publish(PublishCost.answer(rows, []));
     const value: Reader["value"] = Reflect.get(Reader.prototype, "value");
-    const edits = Patch.edits.bind(Patch);
     const from = String.fromCharCode;
     Reader.prototype.value = function (this: Reader) {
       counts.decodes += 1;
       return value.call(this);
-    };
-    Patch.edits = (previous, next) => {
-      counts.compares += 1;
-      return edits(previous, next);
     };
     String.fromCharCode = (...codes: number[]) => {
       counts.names += codes.length;
@@ -142,13 +136,12 @@ export class PublishCost {
     };
     counts.reads = 0;
     try {
-      await publish(PublishCost.answer(rows, changed));
+      await publish(PublishCost.answer(rows, changed), edits);
     } finally {
       Reader.prototype.value = value;
-      Patch.edits = edits;
       String.fromCharCode = from;
     }
-    const patch = Patch.between(PublishCost.answer(rows, []), PublishCost.answer(rows, changed));
+    const patch = Patch.resolve(edits, PublishCost.answer(rows, changed));
     counts.bytes = JSON.stringify(patch).length;
     return counts;
   }
@@ -159,7 +152,6 @@ export class PublishCost {
     const large = await PublishCost.run(10 * n);
     const gates = [
       ["H1", "decodes", "decodes of the answer", small.decodes, large.decodes, 1],
-      ["H1", "compares", "edit comparisons unread", small.compares, large.compares, 0],
       ["H8", "names", "characters building names", small.names, large.names, Infinity],
       ["H1", "bytes", "bytes of edits, two rows changed", small.bytes, large.bytes, Infinity],
       ["H7", "reads", "file metadata reads", small.reads, large.reads, 1],

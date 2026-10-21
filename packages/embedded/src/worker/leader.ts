@@ -1,7 +1,6 @@
 import { record } from "../lib/record";
 import { EmbeddedError, EmbeddedInvariantError } from "../lib/error";
 import type { Span } from "../client/trace";
-import { Patch, type WatchPatch } from "../client/patch";
 import { assertSameRuntimeIdentity } from "./identity";
 import type { AuthSource } from "../storage/types";
 import {
@@ -9,14 +8,13 @@ import {
   serializeError,
   type RemoteInit,
   type RuntimeIdentity,
-  type SerializedError,
   type Term,
   type WorkerFrame,
   type WorkerRequest,
   type WorkerResponse,
 } from "./protocol";
 import { decodeStanding, type RunnerPath } from "../client/runner";
-import { watchKey, type Committed, type StopOnUpdate, type WatchUpdateInfo } from "../client/watch";
+import type { StopOnUpdate } from "../client/watch";
 import type { Worker } from "./runtime";
 import type { Peer } from "../browser/coordinator/peer";
 import type { Message } from "../browser/coordinator/protocol";
@@ -35,11 +33,19 @@ export interface RunnerState {
   /** Whether the page behind this runner asked for spans. */
   observed: boolean;
   peer?: Peer;
-  /** The runner's subscribers holding an answer, in the order they first held it. */
-  pending: Set<WatchSubscriber>;
   post: (response: WorkerResponse) => void;
   remoteConfigured: boolean;
-  watches: Map<number, string>;
+  /** The page's watches by the page's number, each one subscriber of the core's. */
+  watches: Map<number, RunnerWatch>;
+}
+
+/** One watch a page opened, which the leader subscribes to the core as that page's. */
+export interface RunnerWatch {
+  args: Record<string, unknown>;
+  name: string;
+  /** The core's number for the token provider the watch reads as. */
+  provider: number | undefined;
+  stop: StopOnUpdate;
 }
 
 interface RunningMutation {
@@ -52,37 +58,13 @@ export interface LeaderAddress {
   storagePath: string;
 }
 
-interface SharedWatch {
-  args: Record<string, unknown>;
-  error: SerializedError | undefined;
-  hasValue: boolean;
-  name: string;
-  /** The core's number for the token provider the watch reads as. */
-  provider: number | undefined;
-  /** The commit `value` was read at. */
-  at?: Committed;
-  stop: StopOnUpdate;
-  /** How many of `subscribers` belong to a runner that configured replication. */
-  remote: number;
-  subscribers: Map<string, WatchSubscriber>;
-  value: unknown;
-}
-
-interface WatchSubscriber {
-  runner: RunnerState;
-  /** The answer last posted to the subscriber; a first answer is patched from nothing. */
-  deliveredValue?: unknown;
-  pendingUpdate?: Extract<WorkerResponse, { op: "watch.patch" } | { op: "watch.value" }>;
-  pendingValue?: unknown;
-  remoteConfigured: boolean;
-  watchId: number;
-}
-
 type Attach = Extract<Message, { op: "attach" }>;
 
 /**
  * The worker that owns the store for its scope: it answers every runner's requests on the
- * runtime, shares one watch per query across them, and keeps the followers of its term attached.
+ * runtime, subscribes each page's watches to the core, which shares one watch per query across
+ * them and orders their answers before the results of the writes that changed them, and keeps
+ * the followers of its term attached.
  * `onDead` is told once when the store instance is abandoned.
  */
 export class Leader {
@@ -97,7 +79,6 @@ export class Leader {
   /** Acknowledged answers whose delete failed: retried with the next acknowledgement. */
   private readonly failed = new Map<string, Set<string>>();
   private acking: Promise<void> | undefined;
-  private readonly watches = new Map<string, SharedWatch>();
   /** The core's number for each token provider a page installed, by runner and the page's number. */
   private readonly provided = new Map<string, number>();
   private providers = 0;
@@ -174,7 +155,6 @@ export class Leader {
       installs: new Map(),
       observed: false,
       peer,
-      pending: new Set(),
       post,
       remoteConfigured: remote !== undefined,
       watches: new Map(),
@@ -208,13 +188,8 @@ export class Leader {
           }
           if (call.path === "mutation" && !this.runtime.abandoned) {
             const owner = runner.peer !== undefined || replayed ? runner.id : undefined;
-            const { result, at } = await this.mutation(runner, call.id, call.args, owner);
-            runner.post({
-              id: call.id,
-              op: "result",
-              result,
-              ...(at === undefined ? {} : { at }),
-            });
+            const result = await this.mutation(runner, call.id, call.args, owner);
+            runner.post({ id: call.id, op: "result", result });
             return;
           }
           const result = await this.call(call, runner.gone.signal);
@@ -372,18 +347,16 @@ export class Leader {
     );
   }
 
-  /** Whether the runner configured replication; its shared watches follow. */
+  /**
+   * Whether the runner configured replication: its watches subscribe to the core again, asking
+   * for the deployment's copy as it now does.
+   */
   private configure(runner: RunnerState, remoteConfigured: boolean): void {
     if (runner.remoteConfigured === remoteConfigured) return;
     runner.remoteConfigured = remoteConfigured;
-    for (const [watchId, key] of runner.watches) {
-      const watch = this.watches.get(key);
-      const subscriber = watch?.subscribers.get(`${runner.id}:${watchId}`);
-      if (watch === undefined || subscriber === undefined) continue;
-      if (subscriber.remoteConfigured === remoteConfigured) continue;
-      subscriber.remoteConfigured = remoteConfigured;
-      watch.remote += remoteConfigured ? 1 : -1;
-      this.rescope(key);
+    for (const [watchId, watch] of runner.watches) {
+      watch.stop();
+      watch.stop = this.subscribe(runner, watchId, watch);
     }
     if (!remoteConfigured) this.succeed(runner);
     this.stopRemoteIfIdle();
@@ -478,9 +451,11 @@ export class Leader {
     for (const pending of this.tokens.values())
       pending.reject(new EmbeddedError("EMBEDDED_REPLICATION", "Remote replication closed."));
     this.tokens.clear();
-    for (const watch of this.watches.values()) watch.stop();
-    this.watches.clear();
-    for (const runner of this.runners.values()) runner.peer?.close();
+    for (const runner of this.runners.values()) {
+      for (const watch of runner.watches.values()) watch.stop();
+      runner.watches.clear();
+      runner.peer?.close();
+    }
     this.runners.clear();
     await this.runtime.close();
   }
@@ -507,7 +482,7 @@ export class Leader {
     id: number,
     [name, args, options]: unknown[],
     owner: string | undefined,
-  ): Promise<{ result: unknown; at: Committed | undefined }> {
+  ): Promise<unknown> {
     const mutationId = record(options)?.mutationId;
     if (typeof mutationId !== "string") {
       throw new EmbeddedInvariantError("A mutation crosses the worker under its own id.");
@@ -538,27 +513,14 @@ export class Leader {
         running = entry;
         this.mutations.set(mutationId, running);
       }
-      const result = await running.promise;
-      return { result, at: await this.fresh() };
-    } catch (error) {
-      await this.fresh();
-      throw error;
+      return await running.promise;
     } finally {
       runner.activeMutations -= 1;
-      this.flushRunnerWatchUpdates(runner);
       if (runner.activeMutations === 0 && this.draining.get(runner.id) === runner) {
         this.draining.delete(runner.id);
         this.release(runner.id);
       }
     }
-  }
-
-  /**
-   * The commit sequence once every watch the runtime's commits changed has answered at or after
-   * it: the answers held while a mutation ran are posted before its result, never after it.
-   */
-  private async fresh(): Promise<Committed | undefined> {
-    return await this.runtime.runner.fresh?.();
   }
 
   private openWatch(
@@ -571,107 +533,44 @@ export class Leader {
         ? undefined
         : this.provided.get(`${runner.id}:${request.provider}`);
     if (request.provider !== undefined && provider === undefined) throw Leader.uninstalled();
-    const key = watchKey(request.name, { ...request.args, __provider: provider ?? 0 });
-    const subscriber: WatchSubscriber = {
-      runner,
-      remoteConfigured: runner.remoteConfigured,
-      watchId: request.watchId,
+    const watch: RunnerWatch = {
+      args: request.args,
+      name: request.name,
+      provider,
+      stop: () => undefined,
     };
-    runner.watches.set(request.watchId, key);
-    let watch = this.watches.get(key);
-    if (!watch) {
-      // Subscribed before it starts, so its first run already asks the scope it keeps.
-      watch = {
-        args: request.args,
-        error: undefined,
-        hasValue: false,
-        name: request.name,
-        provider,
-        remote: subscriber.remoteConfigured ? 1 : 0,
-        stop: () => undefined,
-        subscribers: new Map([[`${runner.id}:${request.watchId}`, subscriber]]),
-        value: undefined,
-      };
-      watch.stop = this.startSharedWatch(watch, key);
-      this.watches.set(key, watch);
-    } else {
-      const hadRemoteSubscriber = watch.remote > 0;
-      watch.subscribers.set(`${runner.id}:${request.watchId}`, subscriber);
-      if (subscriber.remoteConfigured) watch.remote += 1;
-      if (watch.remote > 0 !== hadRemoteSubscriber) this.rescope(key);
-    }
+    runner.watches.set(request.watchId, watch);
     runner.post({ id: request.id, op: "result" });
-    if (watch.hasValue) {
-      enqueueWatchUpdate(
-        subscriber,
-        watch.value,
-        Patch.between(subscriber.deliveredValue, watch.value),
-        watch.at,
-      );
-    } else if (watch.error) {
-      runner.post({ error: watch.error, op: "watch.error", watchId: request.watchId });
-    }
+    watch.stop = this.subscribe(runner, request.watchId, watch);
   }
 
-  private stopRunnerWatch(runner: RunnerState, watchId: number): void {
-    const key = runner.watches.get(watchId);
-    if (!key) return;
-    runner.watches.delete(watchId);
-    const subscriberKey = `${runner.id}:${watchId}`;
-    const watch = this.watches.get(key);
-    if (!watch) return;
-    const hadRemoteSubscriber = watch.remote > 0;
-    const leaving = watch.subscribers.get(subscriberKey);
-    clearPendingWatchUpdate(leaving);
-    watch.subscribers.delete(subscriberKey);
-    if (leaving?.remoteConfigured) watch.remote -= 1;
-    if (watch.subscribers.size) {
-      if (watch.remote > 0 !== hadRemoteSubscriber) this.rescope(key);
-      return;
-    }
-    // Its stop takes it out of the scope.
-    watch.stop();
-    this.watches.delete(key);
-  }
-
-  private startSharedWatch(watch: SharedWatch, key: string): StopOnUpdate {
+  /**
+   * Subscribes the page's watch to the core, which hands it every answer in the order it
+   * released them: whole when the page holds none, else as the edits from the one it holds.
+   */
+  private subscribe(runner: RunnerState, watchId: number, watch: RunnerWatch): StopOnUpdate {
     return this.runtime.runner.watch(
       watch.name,
       watch.args,
-      (value, info) => {
-        watch.error = undefined;
-        watch.hasValue = true;
-        watch.value = value;
-        watch.at = info?.at;
-        fanoutWatchValue(watch.subscribers, value, info);
-      },
-      (error) => {
-        const serialized = serializeError(error);
-        watch.error = serialized;
-        watch.hasValue = false;
-        watch.value = undefined;
-        for (const subscriber of watch.subscribers.values()) {
-          subscriber.runner.post({
-            error: serialized,
-            op: "watch.error",
-            watchId: subscriber.watchId,
-          });
-        }
-      },
+      (value, info) =>
+        runner.post(
+          info?.patch === undefined
+            ? { op: "watch.value", value, watchId }
+            : { op: "watch.patch", patch: info.patch, watchId },
+        ),
+      (error) => runner.post({ error: serializeError(error), op: "watch.error", watchId }),
       {
         ...(watch.provider === undefined ? {} : { provider: watch.provider }),
-        key,
-        remoteScope: () => watch.remote > 0,
+        hosted: runner.remoteConfigured,
       },
     );
   }
 
-  /**
-   * Posts every answer held while the runner's mutations ran, ahead of a result: however many of
-   * its writes are still running, a result never reaches the page before an answer it changed.
-   */
-  private flushRunnerWatchUpdates(runner: RunnerState): void {
-    for (const subscriber of runner.pending) postWatchUpdate(subscriber);
+  private stopRunnerWatch(runner: RunnerState, watchId: number): void {
+    const watch = runner.watches.get(watchId);
+    if (watch === undefined) return;
+    runner.watches.delete(watchId);
+    watch.stop();
   }
 
   private span(span: Span): void {
@@ -686,10 +585,6 @@ export class Leader {
       if (runner.remoteConfigured || frame.replication === undefined)
         runner.post({ frame, op: "connection" });
     }
-  }
-
-  private rescope(key: string): void {
-    this.runtime.runner.rescope?.(key);
   }
 
   private stopRemoteIfIdle(): void {
@@ -736,65 +631,4 @@ function walk(root: unknown, path: RunnerPath, args: unknown[]): unknown {
     throw new EmbeddedInvariantError(`This embedded runtime does not answer ${path}.`);
   }
   return Reflect.apply(target, receiver, args);
-}
-
-function fanoutWatchValue(
-  subscribers: ReadonlyMap<string, WatchSubscriber>,
-  value: unknown,
-  info?: WatchUpdateInfo,
-): void {
-  // Subscribers that last received the same value take the same patch, computed once; those that
-  // hold the answer this one follows take the runtime's own.
-  const patches = new Map<unknown, WatchPatch | undefined>();
-  const change = info?.change;
-  for (const subscriber of subscribers.values()) {
-    let patch: WatchPatch | undefined;
-    if (patches.has(subscriber.deliveredValue)) {
-      patch = patches.get(subscriber.deliveredValue);
-    } else {
-      patch =
-        change !== undefined && change.from === subscriber.deliveredValue
-          ? Patch.between(change.from, value, change.edits)
-          : Patch.between(subscriber.deliveredValue, value);
-      patches.set(subscriber.deliveredValue, patch);
-    }
-    enqueueWatchUpdate(subscriber, value, patch, info?.at);
-  }
-}
-
-function enqueueWatchUpdate(
-  subscriber: WatchSubscriber,
-  value: unknown,
-  patch: WatchPatch | undefined,
-  committed: Committed | undefined,
-): void {
-  subscriber.pendingValue = value;
-  const at = committed === undefined ? {} : { at: committed };
-  subscriber.pendingUpdate =
-    patch === undefined
-      ? { op: "watch.value", value, watchId: subscriber.watchId, ...at }
-      : { op: "watch.patch", patch, watchId: subscriber.watchId, ...at };
-  subscriber.runner.pending.add(subscriber);
-  if (subscriber.runner.activeMutations > 0) return;
-  postWatchUpdate(subscriber);
-}
-
-/** Posts the subscriber's held answer: at once, or once the mutations that held it settle. */
-function postWatchUpdate(subscriber: WatchSubscriber): void {
-  const update = subscriber.pendingUpdate;
-  const deliveredValue = subscriber.pendingValue;
-  subscriber.pendingUpdate = undefined;
-  subscriber.pendingValue = undefined;
-  subscriber.runner.pending.delete(subscriber);
-  if (update) {
-    subscriber.runner.post(update);
-    subscriber.deliveredValue = deliveredValue;
-  }
-}
-
-function clearPendingWatchUpdate(subscriber: WatchSubscriber | undefined): void {
-  if (!subscriber) return;
-  subscriber.pendingUpdate = undefined;
-  subscriber.pendingValue = undefined;
-  subscriber.runner.pending.delete(subscriber);
 }

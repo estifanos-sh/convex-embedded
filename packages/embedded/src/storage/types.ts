@@ -12,6 +12,7 @@ import type {
   Status,
   Transfer,
   WatchChange,
+  WatchEdit,
 } from "./call";
 
 export interface PendingCommitTs {
@@ -323,14 +324,23 @@ export interface RemoteSurface {
   token: { read(): string | null };
 }
 
-/** What a watch asks of its host when the core ran its query or has released its answer. */
+/**
+ * One answer the core released to the subscribers of a watch, the same record for each of them:
+ * `undefined` while it loads, and the edits from the answer each of them holds unless it is whole.
+ */
+export interface Released {
+  readonly answer: CoreAnswer | undefined;
+  readonly edits: readonly WatchEdit[] | undefined;
+}
+
+/** What a watch's subscriber asks of its host when the core released an answer to it. */
 export interface WatchHandler {
   /**
-   * Releases the watch's answer, standing at the commit sequence `at`: `undefined` while it
-   * loads. An answer the host delivers asynchronously answers a promise that ends once it has
-   * been delivered or superseded, which every settlement released after it waits for.
+   * Hands the subscriber the answer `released`. One the host delivers asynchronously answers a
+   * promise that ends once it has been delivered, which every settlement released after it
+   * waits for.
    */
-  publish(at: number, answer: CoreAnswer | undefined): Promise<void> | undefined;
+  publish(released: Released): Promise<void> | undefined;
 }
 
 /**
@@ -340,14 +350,14 @@ export interface WatchHandler {
  */
 export interface WatchSurface {
   /**
-   * Opens a watch of the query `request`, which reads as the identity token provider `provider`
-   * names (none for the store's own); the core runs it at once. While the store replicates, a
-   * `hosted` watch answers online from the deployment's copy of what it reads.
+   * Subscribes `handler` to the watch of the query `request`, which reads as the identity token
+   * provider `provider` names (none for the store's own): the core shares one watch among every
+   * subscriber of the pair, runs it once for all of them and releases each answer to them in
+   * commit order. While the store replicates, a watch answers online from the deployment's copy
+   * of what it reads while any of its subscribers is `hosted`.
    */
   open(handler: WatchHandler, provider: number, request: CallRequest, hosted: boolean): number;
   close(watch: number): void;
-  /** Whether the watch reads the deployment's copy moved. */
-  scoped(watch: number, hosted: boolean): void;
   /**
    * Reports what a change the host made to the store reached. Resolves with the commit sequence
    * once every watch it reached has published its answer, never before.

@@ -22,10 +22,6 @@ export class CoreWatches implements WatchSurface {
     this.loop.give({ kind: "unwatch", watch });
   }
 
-  scoped(watch: number, hosted: boolean): void {
-    this.loop.give({ kind: "scoped", watch, hosted });
-  }
-
   async commit(change: WatchChange): Promise<number> {
     const answer = await this.loop.ask({ kind: "commit", change });
     if (answer.kind !== "committed")

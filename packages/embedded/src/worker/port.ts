@@ -7,22 +7,16 @@ import type {
   RunOptions,
   Standing,
 } from "../client/runner";
-import type { Committed, StopOnUpdate } from "../client/watch";
+import type { StopOnUpdate } from "../client/watch";
 import { functionName } from "../client/service";
 import type { ConnectionFrame } from "../client/connection";
 import type { EmbeddedRunner } from "../client/client";
 import type { AuthSource } from "../storage/types";
 import type { FunctionReference } from "../client/functions";
-import {
-  EmbeddedClosedError,
-  EmbeddedError,
-  EmbeddedInvariantError,
-  IndeterminateMutationError,
-} from "../lib/error";
+import { EmbeddedClosedError, EmbeddedError, IndeterminateMutationError } from "../lib/error";
 import { Signal } from "../lib/signal";
 import { Trace } from "../client/trace";
 import { Patch, type WatchPatch } from "../client/patch";
-import { Value } from "../client/value";
 import {
   deserializeError,
   serializeError,
@@ -52,28 +46,20 @@ interface PendingRequest {
   resolve(value: unknown): void;
 }
 
-interface Subscriber {
-  callback(value: unknown): void;
-  onError(error: unknown): void;
-}
-
 /**
- * One query the page watches across its worker, however many of the page's subscribers ask for
- * it: each answer crosses once and is handed to every subscriber here.
+ * One subscription of the page's across its worker. The core shares one watch among every
+ * subscriber of a query and hands each one its answers in commit order, so the page keeps only
+ * the answer it was handed last, which the next one's edits apply to.
  */
 export interface Watch {
   args: Record<string, unknown>;
-  key: string;
+  callback(value: unknown): void;
   lastValue: unknown;
-  /** Whether the watch has answered: its first answer stands whatever sequence it was read at. */
-  answered?: boolean;
-  /** The error the worker last answered, which a subscriber joining since hears. */
-  failed?: { error: unknown };
   name: string;
+  onError(error: unknown): void;
   options: RunOptions;
   started: boolean;
   stopped: boolean;
-  subscribers: Set<Subscriber>;
 }
 
 export type Frame = WorkerRequest extends infer R
@@ -88,7 +74,7 @@ const mutation = (request: WorkerRequest): boolean =>
 /**
  * The runner a page holds over the worker that runs its store, on every host that runs the device
  * in a worker (a browser page, Node's or Bun's main thread): every method crosses as
- * `invoke(path, args)` under its own path, one watch per query is shared by its subscribers, and
+ * `invoke(path, args)` under its own path, each subscription is one of the core's subscribers, and
  * the worker's token requests are answered from `auth`. How a generation starts and ends is the
  * host's: its subclass spawns links and lets go of them.
  */
@@ -103,10 +89,6 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   protected observed = false;
   private readonly pending = new Map<number, PendingRequest>();
   protected readonly watches = new Map<number, Watch>();
-  /** The id of the watch each query is shared under, by name, arguments and provider. */
-  protected readonly shared = new Map<string, number>();
-  /** The commit of the newest mutation resolved here: no later answer is read before it. */
-  private written: Committed | undefined;
   /** What answers the worker's token requests, by the page's number for the provider. */
   private readonly sources = new Map<number, AuthSource>();
   /** The provider just replaced, which the worker may still report signed out. */
@@ -231,46 +213,23 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     options: RunOptions = {},
   ): StopOnUpdate {
     this.ensureOpen();
-    const name = functionName(ref);
-    const key = JSON.stringify({
-      args: Value.json(Value.object(args, 1)),
-      name,
-      provider: options.provider ?? null,
-    });
-    const subscriber: Subscriber = { callback, onError };
-    const sharedId = this.shared.get(key);
-    let watchId = sharedId ?? 0;
-    let watch = sharedId === undefined ? undefined : this.watches.get(sharedId);
-    if (watch === undefined) {
-      watchId = this.nextWatchId++;
-      watch = {
-        args,
-        key,
-        lastValue: undefined,
-        name,
-        options,
-        started: false,
-        stopped: false,
-        subscribers: new Set([subscriber]),
-      };
-      this.watches.set(watchId, watch);
-      this.shared.set(key, watchId);
-      if (this.link && this.state === "active") this.startWatch(this.link, watchId, watch);
-    } else {
-      const joined = watch;
-      joined.subscribers.add(subscriber);
-      queueMicrotask(() => {
-        if (!joined.subscribers.has(subscriber) || joined.stopped) return;
-        if (joined.failed !== undefined) callSafely(() => onError(joined.failed?.error));
-        else if (joined.answered === true) callSafely(() => callback(joined.lastValue));
-      });
-    }
-    const held = watch;
-    const id = watchId;
+    const watchId = this.nextWatchId++;
+    const watch: Watch = {
+      args,
+      callback,
+      lastValue: undefined,
+      name: functionName(ref),
+      onError,
+      options,
+      started: false,
+      stopped: false,
+    };
+    this.watches.set(watchId, watch);
+    if (this.link && this.state === "active") this.startWatch(this.link, watchId, watch);
     return () => {
-      if (!held.subscribers.delete(subscriber) || held.subscribers.size > 0) return;
-      this.drop(id, held);
-      if (this.link && held.started) this.closeWatch(this.link, id);
+      if (watch.stopped) return;
+      this.drop(watchId, watch);
+      if (this.link && watch.started) this.closeWatch(this.link, watchId);
     };
   }
 
@@ -305,7 +264,6 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
 
   protected startWatch(link: L, watchId: number, watch: Watch): void {
     watch.lastValue = undefined;
-    watch.failed = undefined;
     watch.started = false;
     void link.ready
       .then(async () => {
@@ -323,7 +281,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       .catch((error: unknown) => {
         if (this.link !== link) return;
         this.drop(watchId, watch);
-        this.fan(watch, (subscriber) => subscriber.onError(error));
+        callSafely(() => watch.onError(error));
       });
   }
 
@@ -371,11 +329,9 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     this.error = error;
     this.terminate(error);
     for (const watch of this.watches.values()) {
-      if (watch.stopped) continue;
-      this.fan(watch, (subscriber) => subscriber.onError(error));
+      if (!watch.stopped) callSafely(() => watch.onError(error));
     }
     this.watches.clear();
-    this.shared.clear();
   }
 
   /**
@@ -404,20 +360,16 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   protected receive(link: L, message: WorkerResponse): void {
     switch (message.op) {
       case "result":
-        if (message.at !== undefined) this.write(message.at);
         return this.settle(message.id, message.error, message.result);
       case "watch.value":
-        if (this.stale(message.watchId, message.at)) return;
         return this.deliver(message.watchId, message.value);
       case "watch.patch":
-        if (this.stale(message.watchId, message.at)) return;
         return this.patch(message.watchId, message.patch);
       case "watch.error": {
         const watch = this.watches.get(message.watchId);
         if (watch === undefined || watch.stopped) return;
         const error = deserializeError(message.error);
-        watch.failed = { error };
-        this.fan(watch, (subscriber) => subscriber.onError(error));
+        callSafely(() => watch.onError(error));
         return;
       }
       case "span":
@@ -451,50 +403,16 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     else pending.resolve(result);
   }
 
-  /**
-   * Whether an answer was read before a write this page already saw resolve. The worker posts every
-   * answer a write changed before that write's result, so one arriving after it is a broken
-   * ordering: the watch fails rather than show what the write replaced.
-   */
-  private stale(watchId: number, at: Committed | undefined): boolean {
-    const watch = this.watches.get(watchId);
-    const written = this.written;
-    if (!watch?.answered || at === undefined || written === undefined) return false;
-    // Another runtime over the store counts its own sequence; its answers follow what it read.
-    if (at.run !== written.run || at.seq >= written.seq) return false;
-    if (!watch.stopped) {
-      const error = new EmbeddedInvariantError(
-        `A watch answer read at commit ${at.seq} arrived after a write committed at ${written.seq}.`,
-      );
-      this.fan(watch, (subscriber) => subscriber.onError(error));
-    }
-    return true;
-  }
-
-  private write(at: Committed): void {
-    const written = this.written;
-    if (written === undefined || written.run !== at.run || written.seq < at.seq) this.written = at;
-  }
-
   private deliver(watchId: number, value: unknown): void {
     const watch = this.watches.get(watchId);
     if (!watch || watch.stopped) return;
-    watch.answered = true;
-    watch.failed = undefined;
     watch.lastValue = value;
-    this.fan(watch, (subscriber) => subscriber.callback(value));
+    callSafely(() => watch.callback(value));
   }
 
-  /** Takes a watch out of the page's watches and the query's share. */
   protected drop(watchId: number, watch: Watch): void {
     watch.stopped = true;
     this.watches.delete(watchId);
-    if (this.shared.get(watch.key) === watchId) this.shared.delete(watch.key);
-  }
-
-  /** Hands an answer to each subscriber; one that throws keeps it from none of the others. */
-  private fan(watch: Watch, call: (subscriber: Subscriber) => void): void {
-    for (const subscriber of Array.from(watch.subscribers)) callSafely(() => call(subscriber));
   }
 
   private patch(watchId: number, patch: WatchPatch): void {
@@ -502,12 +420,10 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     if (!watch || watch.stopped) return;
     try {
       const value = Patch.apply(watch.lastValue, patch);
-      watch.answered = true;
-      watch.failed = undefined;
       watch.lastValue = value;
-      this.fan(watch, (subscriber) => subscriber.callback(value));
+      callSafely(() => watch.callback(value));
     } catch (error) {
-      this.fan(watch, (subscriber) => subscriber.onError(error));
+      callSafely(() => watch.onError(error));
     }
   }
 

@@ -192,7 +192,10 @@ export class Performer {
         void this.fetch(effect.op, effect.request);
         return;
       case "publish": {
-        const delivery = this.host.publish(effect.watch, effect.at, effect.answer);
+        const delivery = this.host.publish(effect.subscribers, {
+          answer: effect.answer,
+          edits: effect.edits,
+        });
         if (delivery !== undefined) this.deliver(delivery);
         return;
       }

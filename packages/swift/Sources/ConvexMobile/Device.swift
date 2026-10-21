@@ -8,7 +8,8 @@ struct Deployment {
   let clientId: String
 }
 
-/// The handler of one watch: the answers the core releases to its subscriber, nil while it loads.
+/// One subscriber of a watch the core shares among every subscription of its query: each answer
+/// the core releases to it, whole, as Convex's SDK hands it on; nil while it loads.
 protocol Watching: AnyObject {
   func publish(_ answer: Wire.CoreAnswer?)
 }
@@ -325,7 +326,8 @@ final class Device: CorePerformer, @unchecked Sendable {
         answered(.success(answer))
       }
     case .status(let status): onStatus?(status)
-    case .publish(let watch, _, let answer): watches[watch]?.publish(answer)
+    case .publish(_, let subscribers, _, let answer, _):
+      for subscriber in subscribers { watches[subscriber]?.publish(answer) }
     case .ended(let failure):
       Self.log.error("\(failure.message, privacy: .public)")
     case .connect, .send, .taken, .close, .auth, .upload, .download, .cancel, .fetch, .identity,

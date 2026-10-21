@@ -15,7 +15,6 @@ export interface WorkerFrame extends ConnectionFrame {
   readonly fence?: { readonly leader: string; readonly incarnation: string };
 }
 import type { RunnerPath } from "../client/runner";
-import type { Committed } from "../client/watch";
 import type { WatchPatch } from "../client/patch";
 import type { Span } from "../client/trace";
 
@@ -122,11 +121,13 @@ export type WorkerRequest =
   | { id: number; op: "reset" };
 
 export type WorkerResponse =
-  /** `at`: a mutation's commit; no watch answer read before it follows the result. */
-  | { at?: Committed; error?: SerializedError; id: number; op: "result"; result?: unknown }
-  /** `at`: the commit the answer was read at. */
-  | { at?: Committed; op: "watch.value"; value: unknown; watchId: number }
-  | { at?: Committed; op: "watch.patch"; patch: WatchPatch; watchId: number }
+  | { error?: SerializedError; id: number; op: "result"; result?: unknown }
+  /**
+   * A watch's answer, whole or as the edits from the one its subscriber holds, posted in the
+   * order the core released it: before the result of any mutation whose commit changed it.
+   */
+  | { op: "watch.value"; value: unknown; watchId: number }
+  | { op: "watch.patch"; patch: WatchPatch; watchId: number }
   | { error: SerializedError; op: "watch.error"; watchId: number }
   | { op: "span"; span: Span }
   | { frame: WorkerFrame; op: "connection" }

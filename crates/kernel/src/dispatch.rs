@@ -10,6 +10,7 @@ use runtime::Kind;
 use value::{Time, Value};
 
 use crate::calls::{Calls, Ready};
+use crate::fan::FIRST;
 use crate::handlers::{
     Advanced, Call, Context, Done, Handlers, Options, Pins, Push, Ran, Reads, Wait,
 };
@@ -21,10 +22,6 @@ use crate::Core;
 const JOB: u32 = u32::MAX;
 /// The id a watch's run answers under.
 const WATCH: u32 = u32::MAX - 1;
-/// The watches the core opens for itself to answer a query call carry this bit, which no host's
-/// watch numbering reaches.
-const FIRST: u32 = 1 << 31;
-
 fn kind_of(kind: CallKind) -> Kind {
     match kind {
         CallKind::Query => Kind::Query,

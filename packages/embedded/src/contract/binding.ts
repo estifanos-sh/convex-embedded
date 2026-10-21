@@ -234,6 +234,20 @@ export const BINDING_DECLARATION = {
     },
     // What one commit changed: the tables it changed wholesale, and the rows it changed.
     WatchChange: { fields: { tables: "str[]", rows: "WatchedDoc[]" } },
+    // One edit that turns the answer a watch's subscribers hold into the one published, at
+    // \`path\` (object keys and array indexes, from the root, in the new answer's positions): the
+    // value there set, the key there removed, or the window \`[at, at + cut)\` of the array or
+    // string there replaced by the \`put\` items or UTF-16 units the new answer holds from \`at\`.
+    // An edit names where its payload stands in the new answer and carries none, so a host that
+    // decoded the answer once takes each payload from it.
+    WatchEdit: {
+      tag: "kind",
+      variants: {
+        set: { path: "str[]" },
+        remove: { path: "str[]" },
+        splice: { path: "str[]", at: "u32", cut: "u32", put: "u32" },
+      },
+    },
     // A failure the core reports: the lexicon code it carries (an application's own error has
     // none), the refusal it names, its words, an application error's \`name\`, the
     // \`ConvexError\` data a handler threw or a rejected write kept (a \`ConvexError\` is data
@@ -421,11 +435,12 @@ export const BINDING_DECLARATION = {
         // answers once that copy has landed and loads until then; offline it answers from the
         // store (docs/laws/pages.md). The core keeps the hosted subscriptions the watches form,
         // where each pinned its paginated reads, and the retained results it answers from.
-        // \`scoped\` moves whether a watch reads the deployment's copy. The call of a commit is
-        // answered once every watch it changed has published, never before.
+        // \`watch\` names one subscriber, which the core files under the one watch of its
+        // provider and request however many subscribe; that watch reads the deployment's copy
+        // while any of its subscribers is \`hosted\`, and closes with its last \`unwatch\`. The
+        // call of a commit is answered once every watch it changed has published, never before.
         watch: { watch: "u32", provider: "u32", request: "CallRequest", hosted: "bool" },
         unwatch: { watch: "u32" },
-        scoped: { watch: "u32", hosted: "bool" },
         // A change the host made to the store itself (the devtools' rows, a file an upload
         // stored, a remote turn's rows): the watches it reaches run again, and its call is
         // answered once every one of them has published.
@@ -528,9 +543,17 @@ export const BINDING_DECLARATION = {
         moved: { key: "str" },
         // The core's own work failed in the span \`span\`: the host traces it with \`error\`.
         trace: { span: "str", error: "str" },
-        // The watch's answer at the commit sequence \`at\`: what its query returned or threw, or
-        // none while it loads.
-        publish: { watch: "u32", at: "i64", answer: "CoreAnswer?" },
+        // The answer of the watch \`watch\` at the commit sequence \`at\`, encoded once for the
+        // \`subscribers\` it reaches: what its query returned or threw, or none while it loads.
+        // \`edits\` turn the answer it last published, which each of them holds, into this one;
+        // none for a whole answer: a first, a subscriber's first, or one replaced at its root.
+        publish: {
+          watch: "u32",
+          subscribers: "u32[]",
+          at: "i64",
+          answer: "CoreAnswer?",
+          edits: "WatchEdit[]?",
+        },
         // An action awaits the host's fetch; its answer is \`fetched\` of \`op\`.
         fetch: { op: "u32", request: "FetchRequest" },
         // What a replication turn did, for the host's trace.

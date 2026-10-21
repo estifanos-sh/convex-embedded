@@ -51,14 +51,22 @@ fn turn(
         while !input.rest().is_empty() {
             match CoreEffect::decode(input)? {
                 CoreEffect::Settle { call, .. } => seen.push(Seen::Settle(call)),
-                CoreEffect::Publish { watch, at, answer } => seen.push(Seen::Publish {
-                    watch,
+                CoreEffect::Publish {
+                    subscribers,
                     at,
-                    failed: matches!(
+                    answer,
+                    ..
+                } => {
+                    let failed = matches!(
                         answer,
                         Some(CoreAnswer::Failed { .. } | CoreAnswer::Threw { .. })
-                    ),
-                }),
+                    );
+                    seen.extend(subscribers.into_iter().map(|watch| Seen::Publish {
+                        watch,
+                        at,
+                        failed,
+                    }));
+                }
                 _ => {}
             }
         }

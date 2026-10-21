@@ -118,7 +118,6 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
   private async end(): Promise<void> {
     for (const watch of this.watches.values()) watch.stopped = true;
     this.watches.clear();
-    this.shared.clear();
     const link = this.link;
     if (!link) return;
     link.closing = true;

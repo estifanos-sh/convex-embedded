@@ -60,7 +60,6 @@ export class CloneCost {
       id: "t",
       installs: new Map(),
       observed: false,
-      pending: new Set(),
       post: (response) => relayed.call(follower, clone(response)),
       remoteConfigured: false,
       watches: new Map(),

@@ -152,7 +152,6 @@ export class Thread {
       id: init.runnerId,
       installs: new Map(),
       observed: false,
-      pending: new Set(),
       post,
       remoteConfigured: init.remote !== undefined,
       watches: new Map(),

@@ -757,6 +757,7 @@ export class Rust {
     return (
       "\n/// One effect of a turn as a native host's loop reads it.\n" +
       "#[derive(Debug)]\n" +
+      '#[expect(clippy::large_enum_variant, reason = "a host loop reads one effect at a time, on its stack: boxing it would allocate per effect")]\n' +
       `pub enum Peek {\n    /// A settlement, read as far as its call; its answer follows.\n    Settle { call: u32 },\n` +
       `    /// An effect the loop answers or a platform performs, decoded.\n    Performed(${effect.name}),\n` +
       "    /// Any other effect, its bytes read past.\n    Passed,\n}\n\n" +

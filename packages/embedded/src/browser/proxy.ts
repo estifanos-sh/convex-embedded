@@ -199,7 +199,6 @@ export class WorkerRunner extends PortRunner<Link> {
   private async end(): Promise<void> {
     for (const watch of this.watches.values()) watch.stopped = true;
     this.watches.clear();
-    this.shared.clear();
     this.started?.terminate?.();
     this.started = undefined;
     const link = this.link;

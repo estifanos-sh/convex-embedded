@@ -1,93 +1,86 @@
 import { Value } from "./value";
-import { randomId } from "../lib/random";
 import { Signal } from "../lib/signal";
 import { Change, type Commit, type CommitSource } from "./change";
 import type { Core, Stop } from "./core";
 import type { RunOptions } from "./runner";
 import { Answers, type Decoded } from "./answers";
 import type { Lease } from "./objects";
-import type { CallRequest, CoreAnswer } from "../storage/call";
+import type { CallRequest } from "../storage/call";
+import type { Released, WatchHandler } from "../storage/types";
 import type { FunctionReference } from "./functions";
-import { functionName } from "./service";
-import { Patch, type WatchEdit } from "./patch";
+import { Patch, type WatchPatch } from "./patch";
 
 export type OnUpdateCallback = (value: unknown, info?: WatchUpdateInfo) => void;
-/**
- * A point in one runtime's commit sequence: `seq` counts the changes that reached its watchers,
- * and `run` names the runtime, since another runtime over the same store counts afresh.
- */
-export interface Committed {
-  run: string;
-  seq: number;
-}
 export interface WatchUpdateInfo {
-  /** Where the answer was read: it reflects every commit up to it. */
-  at?: Committed;
-  /** The answer this one follows, with the edits a subscriber holding it applies. */
-  change?: Follows;
-}
-
-/** An answer's edits from the answer it follows, compared only when first read. */
-export class Follows {
-  #edits: WatchEdit[] | undefined;
-
-  constructor(
-    readonly from: unknown,
-    private readonly next: unknown,
-  ) {}
-
-  get edits(): WatchEdit[] {
-    return (this.#edits ??= Patch.edits(this.from, this.next));
-  }
+  /** The edits that turn the answer the subscriber was handed last into this one. */
+  patch?: WatchPatch;
 }
 export type OnUpdateErrorCallback = (error: unknown) => void;
 export type StopOnUpdate = Stop;
 
-interface Subscriber {
-  callback: OnUpdateCallback;
-  onError: OnUpdateErrorCallback | undefined;
-}
+type Shown =
+  | { kind: "value"; value: unknown }
+  | { kind: "loading" }
+  | { kind: "error"; error: unknown };
 
-class Watcher {
-  readonly subscribers: Set<Subscriber>;
-  /** The name the core knows the watch by. */
-  id = 0;
-  last: { kind: "value"; value: unknown } | { kind: "error"; error: unknown } | undefined;
-  /** Holds the file URLs the last answer names. */
-  lease: Lease | undefined;
-  /** The publications whose file URLs are still being swapped: only the latest is delivered. */
-  publications = 0;
-  /** Whether the core reads the deployment's copy for it, as last told. */
-  hosted: boolean;
-
-  readonly remoteScope: () => boolean;
+/**
+ * One answer the core released, decoded and its file URLs swapped once for every subscriber it
+ * reaches. Its lease holds the URLs it names while any subscriber holds it.
+ */
+class Publication {
+  private holders = 0;
 
   constructor(
-    readonly key: string,
-    options: RunOptions,
-    hosted: boolean,
-    subscriber: Subscriber,
-  ) {
-    this.remoteScope = options.remoteScope ?? (() => hosted);
-    this.hosted = this.remoteScope();
-    this.subscribers = new Set([subscriber]);
+    readonly shown: Shown,
+    readonly patch: WatchPatch | undefined,
+    private readonly lease: Lease | undefined,
+  ) {}
+
+  hold(): void {
+    this.holders += 1;
+  }
+
+  release(): void {
+    this.holders -= 1;
+    if (this.holders === 0) this.lease?.release();
+  }
+}
+
+/** One subscriber of a watch: the core knows it by `id`, and hands it every answer in order. */
+class Subscriber implements WatchHandler {
+  id = 0;
+  closed = false;
+  held: Publication | undefined;
+
+  constructor(
+    private readonly watch: Watch,
+    readonly callback: OnUpdateCallback,
+    readonly onError: OnUpdateErrorCallback | undefined,
+  ) {}
+
+  publish(released: Released): Promise<void> | undefined {
+    return this.watch.publish(this, released);
   }
 }
 
 /**
- * The watched queries of the host. The core keeps which commit reaches which watch, runs each,
- * decides what it answers (online from the deployment's copy of what it read, offline from the
- * store) and releases the answers in commit order; the host hands them to the subscribers. Every
- * change handed to `invalidate` is published on `changes` and reported to the core, which has
- * the watchers it reaches run again.
+ * The watched queries of the host. The core keeps which commit reaches which watch, shares one
+ * watch among the subscribers of a query, runs it, decides what it answers (online from the
+ * deployment's copy of what it read, offline from the store) and releases each answer to its
+ * subscribers in commit order, with the edits from the answer they hold; the host decodes it
+ * once and hands it to each. Every change handed to `invalidate` is published on `changes` and
+ * reported to the core, which has the watches it reaches run again.
  */
 export class Watch {
   /** Every change that reached the store, with its source; local mechanics, never public. */
   readonly changes = new Signal<Commit>({ change: new Change(), source: "local" });
-  private readonly watchers = new Map<string, Watcher>();
-  private readonly run = randomId("watch");
-  /** The commit sequence the core last answered at. */
-  private at = 0;
+  private subscribers = 0;
+  /** The answer the core released last, decoded, which each of its subscribers is handed. */
+  private current:
+    | { released: Released; publication: Publication | Promise<Publication> }
+    | undefined;
+  /** The deliveries waiting on a decode, in the order the core released them. */
+  private queue: Promise<void> | undefined;
 
   constructor(
     private readonly core: Core,
@@ -106,43 +99,21 @@ export class Watch {
     onError?: OnUpdateErrorCallback,
     options: RunOptions = {},
   ): Stop {
-    const { watchers } = this;
-    const detached = Value.object(args, 1);
-    const key =
-      options.key ??
-      watchKey(functionName(ref), { ...detached, __provider: options.provider ?? 0 });
-    const subscriber: Subscriber = { callback, onError };
-    let watcher = watchers.get(key);
-    if (watcher) {
-      watcher.subscribers.add(subscriber);
-      if (watcher.last) {
-        queueMicrotask(() => {
-          if (!watcher?.subscribers.has(subscriber)) return;
-          const last = watcher.last;
-          if (!last) return;
-          if (last.kind === "value") callSafely(() => subscriber.callback(last.value));
-          else if (subscriber.onError) callSafely(() => subscriber.onError?.(last.error));
-        });
-      }
-    } else {
-      watcher = new Watcher(key, options, this.core.remoteEnabled, subscriber);
-      const opened = watcher;
-      watcher.id = this.core.store.watch.open(
-        { publish: (at, answer) => this.publish(opened, at, answer) },
-        options.provider ?? 0,
-        this.request(ref, detached, options),
-        watcher.hosted,
-      );
-      watchers.set(key, watcher);
-    }
+    const subscriber = new Subscriber(this, callback, onError);
+    subscriber.id = this.core.store.watch.open(
+      subscriber,
+      options.provider ?? 0,
+      this.request(ref, Value.object(args, 1), options),
+      options.hosted ?? this.core.remoteEnabled,
+    );
+    this.subscribers += 1;
     return () => {
-      watcher.subscribers.delete(subscriber);
-      if (!watcher.subscribers.size) {
-        watchers.delete(key);
-        this.core.store.watch.close(watcher.id);
-        watcher.lease?.release();
-        watcher.lease = undefined;
-      }
+      if (subscriber.closed) return;
+      subscriber.closed = true;
+      this.subscribers -= 1;
+      this.core.store.watch.close(subscriber.id);
+      subscriber.held?.release();
+      subscriber.held = undefined;
     };
   }
 
@@ -150,133 +121,82 @@ export class Watch {
   invalidate(change: Change, source: CommitSource = "local"): void {
     if (change.empty) return;
     this.changes.write({ change, source });
-    if (this.watchers.size === 0) return;
-    void this.core.store.watch.commit(change.wire()).then(
-      (at) => {
-        this.at = Math.max(this.at, at);
-      },
-      () => undefined,
-    );
+    if (this.subscribers === 0) return;
+    void this.core.store.watch.commit(change.wire()).catch(() => undefined);
   }
 
   /**
-   * The commit sequence now: a write that resolves after this has already been answered by every
-   * watch it changed, and no answer read before it follows.
+   * Hands `subscriber` the answer `released`. An answer naming files reaches it once their local
+   * URLs are minted, and every answer after it waits behind it, so each subscriber is handed
+   * every answer in the order the core released them; the settlements released behind it wait
+   * for the promise answered.
    */
-  fresh(): Promise<Committed> {
-    return Promise.resolve({ run: this.run, seq: this.at });
-  }
-
-  /**
-   * Asks the watcher under `key`, or every watcher, whether the core reads the deployment's copy
-   * for it, telling it each move.
-   */
-  rescope(key?: string): void {
-    if (key === undefined) {
-      for (const watcher of this.watchers.values()) this.scope(watcher);
-      return;
-    }
-    const watcher = this.watchers.get(key);
-    if (watcher) this.scope(watcher);
-  }
-
-  private scope(watcher: Watcher): void {
-    const hosted = watcher.remoteScope();
-    if (hosted === watcher.hosted) return;
-    watcher.hosted = hosted;
-    this.core.store.watch.scoped(watcher.id, hosted);
-  }
-
-  private live(watcher: Watcher): boolean {
-    return this.watchers.get(watcher.key) === watcher;
-  }
-
-  /**
-   * The core released the watcher's answer standing at the commit sequence `at`, after the commits
-   * it must not overtake: `undefined` while it loads. An answer naming files reaches the
-   * subscribers once their local URLs are minted; the promise answered ends when it has reached
-   * them or a later one superseded it, and the settlements the core released behind it wait for it.
-   */
-  private publish(
-    watcher: Watcher,
-    at: number,
-    answer: CoreAnswer | undefined,
-  ): Promise<void> | undefined {
-    if (!this.live(watcher)) return undefined;
-    this.at = Math.max(this.at, at);
-    const publication = ++watcher.publications;
-    if (answer === undefined) {
-      this.deliver(watcher, at, { kind: "loading" }, undefined);
+  publish(subscriber: Subscriber, released: Released): Promise<void> | undefined {
+    const publication = this.decoded(released);
+    if (!(publication instanceof Promise) && this.queue === undefined) {
+      this.deliver(subscriber, publication);
       return undefined;
     }
+    const queued = (this.queue ?? Promise.resolve()).then(async () => {
+      this.deliver(subscriber, await publication);
+    });
+    this.queue = queued;
+    void queued.then(() => {
+      if (this.queue === queued) this.queue = undefined;
+    });
+    return queued;
+  }
+
+  /** `released` decoded once: the host hands one answer to its subscribers one after another. */
+  private decoded(released: Released): Publication | Promise<Publication> {
+    if (this.current?.released === released) return this.current.publication;
+    const publication = this.decode(released);
+    this.current = { released, publication };
+    return publication;
+  }
+
+  private decode({ answer, edits }: Released): Publication | Promise<Publication> {
+    if (answer === undefined) return new Publication({ kind: "loading" }, undefined, undefined);
     let decoded: Decoded;
     try {
       decoded = Answers.plain(answer);
     } catch (error) {
-      this.deliver(watcher, at, { kind: "error", error }, undefined);
-      return undefined;
+      return new Publication({ kind: "error", error }, undefined, undefined);
     }
     const lease = this.core.objects.lease();
-    if (decoded.spots.length === 0) {
-      this.deliver(watcher, at, { kind: "value", value: decoded.value }, lease);
+    const shown = (value: unknown) =>
+      new Publication({ kind: "value", value }, Watch.patch(edits, value), lease);
+    if (decoded.spots.length === 0) return shown(decoded.value);
+    return this.answers.swapped(decoded, lease).then(shown, (error: unknown) => {
+      lease.release();
+      return new Publication({ kind: "error", error }, undefined, undefined);
+    });
+  }
+
+  /** The patch the core's edits make, or none when they do not fit: the answer goes whole. */
+  private static patch(edits: Released["edits"], value: unknown): WatchPatch | undefined {
+    if (edits === undefined) return undefined;
+    try {
+      return Patch.resolve(edits, value);
+    } catch {
       return undefined;
     }
-    return this.answers.swapped(decoded, lease).then(
-      (value) => {
-        if (watcher.publications !== publication || !this.live(watcher)) lease.release();
-        else this.deliver(watcher, at, { kind: "value", value }, lease);
-      },
-      (error: unknown) => {
-        lease.release();
-        if (watcher.publications === publication && this.live(watcher))
-          this.deliver(watcher, at, { kind: "error", error }, undefined);
-      },
-    );
   }
 
-  private deliver(
-    watcher: Watcher,
-    at: number,
-    answer:
-      | { kind: "value"; value: unknown }
-      | { kind: "loading" }
-      | { kind: "error"; error: unknown },
-    lease: Lease | undefined,
-  ): void {
+  private deliver(subscriber: Subscriber, publication: Publication): void {
+    if (subscriber.closed) return;
     // The new answer's lease already holds what it names; the last one lets go after it.
-    watcher.lease?.release();
-    watcher.lease = lease;
-    const info: WatchUpdateInfo = { at: { run: this.run, seq: at } };
-    if (answer.kind === "error") {
-      watcher.last = answer;
-      for (const subscriber of watcher.subscribers) {
-        if (subscriber.onError) callSafely(() => subscriber.onError?.(answer.error));
-      }
+    publication.hold();
+    subscriber.held?.release();
+    subscriber.held = publication;
+    const { shown, patch } = publication;
+    if (shown.kind === "error") {
+      if (subscriber.onError) callSafely(() => subscriber.onError?.(shown.error));
       return;
     }
-    if (answer.kind === "loading") {
-      watcher.last = { kind: "value", value: undefined };
-      for (const subscriber of watcher.subscribers)
-        callSafely(() => subscriber.callback(undefined, info));
-      return;
-    }
-    const last = watcher.last;
-    const change = last?.kind === "value" ? new Follows(last.value, answer.value) : undefined;
-    watcher.last = answer;
-    for (const subscriber of watcher.subscribers) {
-      callSafely(() =>
-        subscriber.callback(answer.value, {
-          ...info,
-          ...(change === undefined ? {} : { change }),
-        }),
-      );
-    }
+    const value = shown.kind === "value" ? shown.value : undefined;
+    callSafely(() => subscriber.callback(value, patch === undefined ? undefined : { patch }));
   }
-}
-
-/** The key a watch of `name` over `args` is shared under, `__provider` among them. */
-export function watchKey(name: string, args: Record<string, unknown>): string {
-  return JSON.stringify({ name, args: Value.json(args) });
 }
 
 function callSafely(call: () => void): void {

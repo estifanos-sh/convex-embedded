@@ -14,6 +14,8 @@
 mod calls;
 mod client;
 mod dispatch;
+mod edits;
+mod fan;
 mod files;
 mod handlers;
 mod hosted;
@@ -46,6 +48,7 @@ pub use crate::handlers::{place, Placed};
 
 use crate::calls::{Calls, Standing};
 use crate::client::{Arrived, Client};
+use crate::fan::{Joined, Left, FIRST};
 use crate::files::Urls;
 use crate::handlers::Handlers;
 use crate::hosted::Hosted;
@@ -672,9 +675,7 @@ impl Core {
             | CoreInput::Write { .. }
             | CoreInput::Open { .. }
             | CoreInput::Release { .. }) => self.files(now, input),
-            input @ (CoreInput::Watch { .. }
-            | CoreInput::Unwatch { .. }
-            | CoreInput::Scoped { .. }) => self.watch(input),
+            input @ (CoreInput::Watch { .. } | CoreInput::Unwatch { .. }) => self.watch(input),
             CoreInput::Commit { call, change } => {
                 self.replication.owe();
                 let at = self.watches.commit(&change, &mut self.outbox);
@@ -711,9 +712,54 @@ impl Core {
         }
     }
 
+    /// A host's subscriber, or one of the core's own watches, opens or closes. A subscriber opens
+    /// the watch of its provider and request only when it is the first, and closes it only when
+    /// it is the last (`fan.rs`).
+    fn watch(&mut self, input: CoreInput) {
+        let input = match input {
+            CoreInput::Watch {
+                watch: subscriber,
+                provider,
+                request,
+                hosted,
+            } if subscriber & FIRST == 0 => {
+                match self.outbox.fan.join(subscriber, provider, &request, hosted) {
+                    Joined::Opened(watch) => CoreInput::Watch {
+                        watch,
+                        provider,
+                        request,
+                        hosted,
+                    },
+                    Joined::Shared { watch, scoped } => {
+                        if let Some(hosted) = scoped {
+                            self.watches.scoped(watch, hosted);
+                        }
+                        self.outbox.joined(subscriber);
+                        return;
+                    }
+                    Joined::Held => return,
+                }
+            }
+            CoreInput::Unwatch { watch: subscriber } if subscriber & FIRST == 0 => {
+                match self.outbox.fan.leave(subscriber) {
+                    Left::Closed(watch) => CoreInput::Unwatch { watch },
+                    Left::Stays { watch, scoped } => {
+                        if let Some(hosted) = scoped {
+                            self.watches.scoped(watch, hosted);
+                        }
+                        return;
+                    }
+                    Left::Unknown => return,
+                }
+            }
+            input => input,
+        };
+        self.open_watch(input);
+    }
+
     /// A watch opens or closes: one of the deployment's query joins the session's query set, any
     /// other the watches the core runs.
-    fn watch(&mut self, input: CoreInput) {
+    fn open_watch(&mut self, input: CoreInput) {
         if self.routing() {
             return self.unrouted.push(input.owned());
         }
@@ -751,7 +797,7 @@ impl Core {
             return;
         }
         for input in std::mem::take(&mut self.unrouted) {
-            self.watch(input);
+            self.open_watch(input);
         }
     }
 
@@ -1171,6 +1217,10 @@ impl Core {
         *self = fresh;
         for input in journal.replay() {
             self.take(now, input);
+        }
+        // The watches the host's subscribers share keep their ids and the answers they hold.
+        for input in self.outbox.fan.reopened() {
+            self.open_watch(input);
         }
     }
 

@@ -125,7 +125,9 @@ Rules:
   (Bounds), `function-metadata.md`; `ids.rs`: `identity.md`. `calls.rs`, `schedule.rs`,
   `watches.rs`: `identity.md` (the partition fence), `settlement.md`. `watches/` (`hosted.rs`,
   `scope.rs`, `retained.rs`: a watch's hosted subscription, the scope, the retained result read
-  back): `pages.md`. `hosted.rs` (the deployment's actions on the session): `errors.md`.
+  back): `pages.md`. `fan.rs`, `edits.rs` and `outbox.rs` (the subscribers a watch is shared
+  among, the edits its publications carry, their order before settlements): `pages.md` (Watched
+  answers). `hosted.rs` (the deployment's actions on the session): `errors.md`.
 
 ### Shared foundations and builds
 

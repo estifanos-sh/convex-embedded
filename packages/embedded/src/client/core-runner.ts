@@ -15,7 +15,7 @@ import type { Runner, RunMutationOptions, RunOptions } from "./runner";
 import { Rows } from "./rows";
 import { describe } from "./tick";
 import type { Trace } from "./trace";
-import { Watch, type Committed } from "./watch";
+import { Watch } from "./watch";
 import type { OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./watch";
 
 interface RunnerOptions extends Omit<CoreOptions, "functions"> {
@@ -207,10 +207,6 @@ export class CoreRunner implements Runner {
     return stored;
   }
 
-  rescope(key?: string): void {
-    this.watches.rescope(key);
-  }
-
   watch(
     ref: FunctionReference,
     args: Record<string, unknown>,
@@ -219,9 +215,5 @@ export class CoreRunner implements Runner {
     options?: RunOptions,
   ): StopOnUpdate {
     return this.watches.open(ref, args, callback, onError, options);
-  }
-
-  fresh(): Promise<Committed> {
-    return this.watches.fresh();
   }
 }

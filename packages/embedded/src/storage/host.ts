@@ -1,9 +1,10 @@
 import { EmbeddedOfflineError } from "../lib/error";
-import type { CoreAnswer, FetchReply, FetchRequest, Status, Upload, UploadReply } from "./call";
+import type { FetchReply, FetchRequest, Status, Upload, UploadReply } from "./call";
 import type {
   AuthSource,
   RemoteStartOptions,
   RemoteTick,
+  Released,
   RemoteTransportHost,
   WatchHandler,
 } from "./types";
@@ -49,8 +50,14 @@ export class Host {
     this.watched.delete(watch);
   }
 
-  publish(watch: number, at: number, answer: CoreAnswer | undefined): Promise<void> | undefined {
-    return this.watched.get(watch)?.publish(at, answer);
+  /** Hands `released` to each of `subscribers`: one promise for those delivered asynchronously. */
+  publish(subscribers: readonly number[], released: Released): Promise<void> | undefined {
+    let delivering: Array<Promise<void>> | undefined;
+    for (const subscriber of subscribers) {
+      const delivery = this.watched.get(subscriber)?.publish(released);
+      if (delivery !== undefined) (delivering ??= []).push(delivery);
+    }
+    return delivering === undefined ? undefined : Promise.all(delivering).then(() => undefined);
   }
 
   entered(listener: (key: string) => void): () => void {

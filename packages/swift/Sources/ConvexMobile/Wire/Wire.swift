@@ -392,6 +392,12 @@ extension Wire {
     }
   }
 
+  enum WatchEdit {
+    case set(path: [String])
+    case remove(path: [String])
+    case splice(path: [String], at: UInt32, cut: UInt32, put: UInt32)
+  }
+
   struct Failure {
     var code: String?
     var refusal: String?
@@ -712,7 +718,6 @@ extension Wire {
     case close(call: UInt32)
     case watch(watch: UInt32, provider: UInt32, request: CallRequest, hosted: Bool)
     case unwatch(watch: UInt32)
-    case scoped(watch: UInt32, hosted: Bool)
     case commit(call: UInt32, change: WatchChange)
     case call(call: UInt32, request: CallRequest)
     case abandon(call: UInt32)
@@ -761,7 +766,7 @@ extension Wire {
     case identity(provider: UInt32, authenticated: Bool)
     case moved(key: String)
     case trace(span: String, error: String)
-    case publish(watch: UInt32, at: Int64, answer: CoreAnswer? = nil)
+    case publish(watch: UInt32, subscribers: [UInt32], at: Int64, answer: CoreAnswer? = nil, edits: [WatchEdit]? = nil)
     case fetch(op: UInt32, request: FetchRequest)
     case tick(tick: Tick)
     case status(status: Status)
@@ -1463,6 +1468,40 @@ extension Wire {
     return WatchChange(tables: f_tables, rows: f_rows)
   }
 
+  static func writeWatchEdit(_ out: Writer, _ value: WatchEdit) throws {
+    switch value {
+      case .set(let f_path):
+      out.u32(0)
+      try out.list(f_path) { v0 in out.str(v0) }
+      case .remove(let f_path):
+      out.u32(1)
+      try out.list(f_path) { v0 in out.str(v0) }
+      case .splice(let f_path, let f_at, let f_cut, let f_put):
+      out.u32(2)
+      try out.list(f_path) { v0 in out.str(v0) }
+      out.u32(f_at)
+      out.u32(f_cut)
+      out.u32(f_put)
+    }
+  }
+
+  static func readWatchEdit(_ input: Reader) throws -> WatchEdit {
+    switch try input.tag(3) {
+      case 0:
+      let f_path = try input.list { try input.str() }
+      return .set(path: f_path)
+      case 1:
+      let f_path = try input.list { try input.str() }
+      return .remove(path: f_path)
+      default:
+      let f_path = try input.list { try input.str() }
+      let f_at = try input.u32()
+      let f_cut = try input.u32()
+      let f_put = try input.u32()
+      return .splice(path: f_path, at: f_at, cut: f_cut, put: f_put)
+    }
+  }
+
   static func writeFailure(_ out: Writer, _ value: Failure) throws {
     try out.option(value.code) { o0 in out.str(o0) }
     try out.option(value.refusal) { o0 in out.str(o0) }
@@ -1920,94 +1959,90 @@ extension Wire {
       case .unwatch(let f_watch):
       out.u32(7)
       out.u32(f_watch)
-      case .scoped(let f_watch, let f_hosted):
-      out.u32(8)
-      out.u32(f_watch)
-      out.bool(f_hosted)
       case .commit(let f_call, let f_change):
-      out.u32(9)
+      out.u32(8)
       out.u32(f_call)
       try Wire.writeWatchChange(out, f_change)
       case .call(let f_call, let f_request):
-      out.u32(10)
+      out.u32(9)
       out.u32(f_call)
       try Wire.writeCallRequest(out, f_request)
       case .abandon(let f_call):
-      out.u32(11)
+      out.u32(10)
       out.u32(f_call)
       case .install(let f_call, let f_root, let f_files):
-      out.u32(12)
+      out.u32(11)
       out.u32(f_call)
       out.str(f_root)
       try out.list(f_files) { v0 in try Wire.writePackFile(out, v0) }
       case .fetched(let f_op, let f_reply, let f_failure):
-      out.u32(13)
+      out.u32(12)
       out.u32(f_op)
       try out.option(f_reply) { o0 in try Wire.writeFetchReply(out, o0) }
       try out.option(f_failure) { o0 in try Wire.writeHostFailure(out, o0) }
       case .auth(let f_provider, let f_source, let f_replaces, let f_hosted):
-      out.u32(14)
+      out.u32(13)
       out.u32(f_provider)
       out.bool(f_source)
       try out.option(f_replaces) { o0 in out.u32(o0) }
       out.bool(f_hosted)
       case .retire(let f_provider):
-      out.u32(15)
+      out.u32(14)
       out.u32(f_provider)
       case .jobs(let f_local):
-      out.u32(16)
+      out.u32(15)
       out.bool(f_local)
       case .stage(let f_call, let f_url):
-      out.u32(17)
+      out.u32(16)
       out.u32(f_call)
       try out.option(f_url) { o0 in out.str(o0) }
       case .write(let f_call, let f_op, let f_input):
-      out.u32(18)
+      out.u32(17)
       out.u32(f_call)
       out.u32(f_op)
       try Wire.writeFileStoreInput(out, f_input)
       case .open(let f_call, let f_sha256):
-      out.u32(19)
+      out.u32(18)
       out.u32(f_call)
       out.str(f_sha256)
       case .release(let f_op):
-      out.u32(20)
+      out.u32(19)
       out.u32(f_op)
       case .connected(let f_socket, let f_failure):
-      out.u32(21)
+      out.u32(20)
       out.u32(f_socket)
       try out.option(f_failure) { o0 in try Wire.writeHostFailure(out, o0) }
       case .frame(let f_socket, let f_text):
-      out.u32(22)
+      out.u32(21)
       out.u32(f_socket)
       out.str(f_text)
       case .closed(let f_socket, let f_reason):
-      out.u32(23)
+      out.u32(22)
       out.u32(f_socket)
       out.str(f_reason)
       case .token(let f_op, let f_token, let f_failure):
-      out.u32(24)
+      out.u32(23)
       out.u32(f_op)
       try out.option(f_token) { o0 in out.str(o0) }
       try out.option(f_failure) { o0 in try Wire.writeHostFailure(out, o0) }
       case .uploaded(let f_op, let f_reply, let f_failure):
-      out.u32(25)
+      out.u32(24)
       out.u32(f_op)
       try out.option(f_reply) { o0 in try Wire.writeUploadReply(out, o0) }
       try out.option(f_failure) { o0 in try Wire.writeHostFailure(out, o0) }
       case .downloaded(let f_op, let f_status, let f_failure):
-      out.u32(26)
+      out.u32(25)
       out.u32(f_op)
       try out.option(f_status) { o0 in out.u32(o0) }
       try out.option(f_failure) { o0 in try Wire.writeHostFailure(out, o0) }
       case .network(let f_online):
-      out.u32(27)
+      out.u32(26)
       out.bool(f_online)
     }
   }
 
   static func readCoreInput(_ input: Reader) throws -> CoreInput {
-    switch try input.tag(28) {
+    switch try input.tag(27) {
       case 0:
       let f_call = try input.u32()
       let f_options = try Wire.readRemoteOptions(input)
@@ -2038,81 +2073,77 @@ extension Wire {
       let f_watch = try input.u32()
       return .unwatch(watch: f_watch)
       case 8:
-      let f_watch = try input.u32()
-      let f_hosted = try input.bool()
-      return .scoped(watch: f_watch, hosted: f_hosted)
-      case 9:
       let f_call = try input.u32()
       let f_change = try Wire.readWatchChange(input)
       return .commit(call: f_call, change: f_change)
-      case 10:
+      case 9:
       let f_call = try input.u32()
       let f_request = try Wire.readCallRequest(input)
       return .call(call: f_call, request: f_request)
-      case 11:
+      case 10:
       let f_call = try input.u32()
       return .abandon(call: f_call)
-      case 12:
+      case 11:
       let f_call = try input.u32()
       let f_root = try input.str()
       let f_files = try input.list { try Wire.readPackFile(input) }
       return .install(call: f_call, root: f_root, files: f_files)
-      case 13:
+      case 12:
       let f_op = try input.u32()
       let f_reply = try input.option { try Wire.readFetchReply(input) }
       let f_failure = try input.option { try Wire.readHostFailure(input) }
       return .fetched(op: f_op, reply: f_reply, failure: f_failure)
-      case 14:
+      case 13:
       let f_provider = try input.u32()
       let f_source = try input.bool()
       let f_replaces = try input.option { try input.u32() }
       let f_hosted = try input.bool()
       return .auth(provider: f_provider, source: f_source, replaces: f_replaces, hosted: f_hosted)
-      case 15:
+      case 14:
       let f_provider = try input.u32()
       return .retire(provider: f_provider)
-      case 16:
+      case 15:
       let f_local = try input.bool()
       return .jobs(local: f_local)
-      case 17:
+      case 16:
       let f_call = try input.u32()
       let f_url = try input.option { try input.str() }
       return .stage(call: f_call, url: f_url)
-      case 18:
+      case 17:
       let f_call = try input.u32()
       let f_op = try input.u32()
       let f_input = try Wire.readFileStoreInput(input)
       return .write(call: f_call, op: f_op, input: f_input)
-      case 19:
+      case 18:
       let f_call = try input.u32()
       let f_sha256 = try input.str()
       return .open(call: f_call, sha256: f_sha256)
-      case 20:
+      case 19:
       let f_op = try input.u32()
       return .release(op: f_op)
-      case 21:
+      case 20:
       let f_socket = try input.u32()
       let f_failure = try input.option { try Wire.readHostFailure(input) }
       return .connected(socket: f_socket, failure: f_failure)
-      case 22:
+      case 21:
       let f_socket = try input.u32()
       let f_text = try input.str()
       return .frame(socket: f_socket, text: f_text)
-      case 23:
+      case 22:
       let f_socket = try input.u32()
       let f_reason = try input.str()
       return .closed(socket: f_socket, reason: f_reason)
-      case 24:
+      case 23:
       let f_op = try input.u32()
       let f_token = try input.option { try input.str() }
       let f_failure = try input.option { try Wire.readHostFailure(input) }
       return .token(op: f_op, token: f_token, failure: f_failure)
-      case 25:
+      case 24:
       let f_op = try input.u32()
       let f_reply = try input.option { try Wire.readUploadReply(input) }
       let f_failure = try input.option { try Wire.readHostFailure(input) }
       return .uploaded(op: f_op, reply: f_reply, failure: f_failure)
-      case 26:
+      case 25:
       let f_op = try input.u32()
       let f_status = try input.option { try input.u32() }
       let f_failure = try input.option { try Wire.readHostFailure(input) }
@@ -2248,11 +2279,13 @@ extension Wire {
       out.u32(11)
       out.str(f_span)
       out.str(f_error)
-      case .publish(let f_watch, let f_at, let f_answer):
+      case .publish(let f_watch, let f_subscribers, let f_at, let f_answer, let f_edits):
       out.u32(12)
       out.u32(f_watch)
+      try out.list(f_subscribers) { v0 in out.u32(v0) }
       out.i64(f_at)
       try out.option(f_answer) { o0 in try Wire.writeCoreAnswer(out, o0) }
+      try out.option(f_edits) { o0 in try out.list(o0) { v1 in try Wire.writeWatchEdit(out, v1) } }
       case .fetch(let f_op, let f_request):
       out.u32(13)
       out.u32(f_op)
@@ -2324,9 +2357,11 @@ extension Wire {
       return .trace(span: f_span, error: f_error)
       case 12:
       let f_watch = try input.u32()
+      let f_subscribers = try input.list { try input.u32() }
       let f_at = try input.i64()
       let f_answer = try input.option { try Wire.readCoreAnswer(input) }
-      return .publish(watch: f_watch, at: f_at, answer: f_answer)
+      let f_edits = try input.option { try input.list { try Wire.readWatchEdit(input) } }
+      return .publish(watch: f_watch, subscribers: f_subscribers, at: f_at, answer: f_answer, edits: f_edits)
       case 13:
       let f_op = try input.u32()
       let f_request = try Wire.readFetchRequest(input)

@@ -201,6 +201,10 @@ export interface WatchChange {
   tables: string[];
   rows: WatchedDoc[];
 }
+export type WatchEdit =
+  | { kind: "set"; path: string[] }
+  | { kind: "remove"; path: string[] }
+  | { kind: "splice"; path: string[]; at: number; cut: number; put: number };
 export interface Failure {
   code?: string;
   refusal?: string;
@@ -344,7 +348,6 @@ export type CoreInput =
   | { kind: "close"; call: number }
   | { kind: "watch"; watch: number; provider: number; request: CallRequest; hosted: boolean }
   | { kind: "unwatch"; watch: number }
-  | { kind: "scoped"; watch: number; hosted: boolean }
   | { kind: "commit"; call: number; change: WatchChange }
   | { kind: "call"; call: number; request: CallRequest }
   | { kind: "abandon"; call: number }
@@ -389,7 +392,14 @@ export type CoreEffect =
   | { kind: "identity"; provider: number; authenticated: boolean }
   | { kind: "moved"; key: string }
   | { kind: "trace"; span: string; error: string }
-  | { kind: "publish"; watch: number; at: number; answer?: CoreAnswer }
+  | {
+      kind: "publish";
+      watch: number;
+      subscribers: number[];
+      at: number;
+      answer?: CoreAnswer;
+      edits?: WatchEdit[];
+    }
   | { kind: "fetch"; op: number; request: FetchRequest }
   | { kind: "tick"; tick: Tick }
   | { kind: "status"; status: Status }
@@ -1030,6 +1040,34 @@ function writeWatchChange(out: Writer, value: WatchChange): void {
     writeWatchedDoc(out, v0);
   }
 }
+function readWatchEdit(input: Reader): WatchEdit {
+  switch (input.tag(3)) {
+    case 0: {
+      const $path = input.list(() => input.str());
+      const result: Extract<WatchEdit, { kind: "set" }> = { kind: "set", path: $path };
+      return result;
+    }
+    case 1: {
+      const $path = input.list(() => input.str());
+      const result: Extract<WatchEdit, { kind: "remove" }> = { kind: "remove", path: $path };
+      return result;
+    }
+    default: {
+      const $path = input.list(() => input.str());
+      const $at = input.u32();
+      const $cut = input.u32();
+      const $put = input.u32();
+      const result: Extract<WatchEdit, { kind: "splice" }> = {
+        kind: "splice",
+        path: $path,
+        at: $at,
+        cut: $cut,
+        put: $put,
+      };
+      return result;
+    }
+  }
+}
 function readFailure(input: Reader): Failure {
   const $code = input.bool() ? input.str() : undefined;
   const $refusal = input.bool() ? input.str() : undefined;
@@ -1405,27 +1443,22 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(7);
       out.u32(value.watch);
       return;
-    case "scoped":
-      out.u32(8);
-      out.u32(value.watch);
-      out.bool(value.hosted);
-      return;
     case "commit":
-      out.u32(9);
+      out.u32(8);
       out.u32(value.call);
       writeWatchChange(out, value.change);
       return;
     case "call":
-      out.u32(10);
+      out.u32(9);
       out.u32(value.call);
       writeCallRequest(out, value.request);
       return;
     case "abandon":
-      out.u32(11);
+      out.u32(10);
       out.u32(value.call);
       return;
     case "install":
-      out.u32(12);
+      out.u32(11);
       out.u32(value.call);
       out.str(value.root);
       out.count(value.files.length);
@@ -1434,7 +1467,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "fetched":
-      out.u32(13);
+      out.u32(12);
       out.u32(value.op);
       if (value.reply === undefined || value.reply === null) out.byte(0);
       else {
@@ -1448,7 +1481,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "auth":
-      out.u32(14);
+      out.u32(13);
       out.u32(value.provider);
       out.bool(value.source);
       if (value.replaces === undefined || value.replaces === null) out.byte(0);
@@ -1459,15 +1492,15 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.bool(value.hosted);
       return;
     case "retire":
-      out.u32(15);
+      out.u32(14);
       out.u32(value.provider);
       return;
     case "jobs":
-      out.u32(16);
+      out.u32(15);
       out.bool(value.local);
       return;
     case "stage":
-      out.u32(17);
+      out.u32(16);
       out.u32(value.call);
       if (value.url === undefined || value.url === null) out.byte(0);
       else {
@@ -1476,22 +1509,22 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "write":
-      out.u32(18);
+      out.u32(17);
       out.u32(value.call);
       out.u32(value.op);
       writeFileStoreInput(out, value.input);
       return;
     case "open":
-      out.u32(19);
+      out.u32(18);
       out.u32(value.call);
       out.str(value.sha256);
       return;
     case "release":
-      out.u32(20);
+      out.u32(19);
       out.u32(value.op);
       return;
     case "connected":
-      out.u32(21);
+      out.u32(20);
       out.u32(value.socket);
       if (value.failure === undefined || value.failure === null) out.byte(0);
       else {
@@ -1500,17 +1533,17 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "frame":
-      out.u32(22);
+      out.u32(21);
       out.u32(value.socket);
       out.str(value.text);
       return;
     case "closed":
-      out.u32(23);
+      out.u32(22);
       out.u32(value.socket);
       out.str(value.reason);
       return;
     case "token":
-      out.u32(24);
+      out.u32(23);
       out.u32(value.op);
       if (value.token === undefined || value.token === null) out.byte(0);
       else {
@@ -1524,7 +1557,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "uploaded":
-      out.u32(25);
+      out.u32(24);
       out.u32(value.op);
       if (value.reply === undefined || value.reply === null) out.byte(0);
       else {
@@ -1538,7 +1571,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "downloaded":
-      out.u32(26);
+      out.u32(25);
       out.u32(value.op);
       if (value.status === undefined || value.status === null) out.byte(0);
       else {
@@ -1552,7 +1585,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "network":
-      out.u32(27);
+      out.u32(26);
       out.bool(value.online);
       return;
   }
@@ -1735,14 +1768,18 @@ function readCoreEffect(input: Reader): CoreEffect {
     }
     case 12: {
       const $watch = input.u32();
+      const $subscribers = input.list(() => input.u32());
       const $at = input.i64();
       const $answer = input.bool() ? readCoreAnswer(input) : undefined;
+      const $edits = input.bool() ? input.list(() => readWatchEdit(input)) : undefined;
       const result: Extract<CoreEffect, { kind: "publish" }> = {
         kind: "publish",
         watch: $watch,
+        subscribers: $subscribers,
         at: $at,
       };
       if ($answer !== undefined) result.answer = $answer;
+      if ($edits !== undefined) result.edits = $edits;
       return result;
     }
     case 13: {

@@ -78,7 +78,6 @@ impl Watches {
                 hosted,
             } => self.watch(watch, provider, request, hosted),
             CoreInput::Unwatch { watch } => self.unwatch(watch, outbox),
-            CoreInput::Scoped { watch, hosted } => self.scoped(watch, hosted),
             _ => {}
         }
     }

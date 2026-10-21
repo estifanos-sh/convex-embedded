@@ -176,7 +176,6 @@ export class Coordinator {
       id: this.workerId,
       installs: new Map(),
       observed: false,
-      pending: new Set(),
       post: (response) => this.answer(response),
       remoteConfigured: init.remote !== undefined,
       watches: new Map(),

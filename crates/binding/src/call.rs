@@ -1211,6 +1211,67 @@ impl WatchChange {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum WatchEdit {
+    Set {
+        path: Vec<String>,
+    },
+    Remove {
+        path: Vec<String>,
+    },
+    Splice {
+        path: Vec<String>,
+        at: u32,
+        cut: u32,
+        put: u32,
+    },
+}
+
+impl WatchEdit {
+    pub fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Set { path } => {
+                out.u64(0);
+                out.list(path, &mut |out, v0| {
+                    out.str(v0);
+                });
+            }
+            Self::Remove { path } => {
+                out.u64(1);
+                out.list(path, &mut |out, v0| {
+                    out.str(v0);
+                });
+            }
+            Self::Splice { path, at, cut, put } => {
+                out.u64(2);
+                out.list(path, &mut |out, v0| {
+                    out.str(v0);
+                });
+                out.u32(*at);
+                out.u32(*cut);
+                out.u32(*put);
+            }
+        }
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(3)? {
+            0 => Self::Set {
+                path: input.list(&mut |input| input.str())?,
+            },
+            1 => Self::Remove {
+                path: input.list(&mut |input| input.str())?,
+            },
+            _ => Self::Splice {
+                path: input.list(&mut |input| input.str())?,
+                at: input.u32()?,
+                cut: input.u32()?,
+                put: input.u32()?,
+            },
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Failure {
     pub code: Option<String>,
     pub refusal: Option<String>,
@@ -2025,10 +2086,6 @@ pub enum CoreInput<'a> {
     Unwatch {
         watch: u32,
     },
-    Scoped {
-        watch: u32,
-        hosted: bool,
-    },
     Commit {
         call: u32,
         change: WatchChange,
@@ -2157,27 +2214,22 @@ impl<'a> CoreInput<'a> {
                 out.u64(7);
                 out.u32(*watch);
             }
-            Self::Scoped { watch, hosted } => {
-                out.u64(8);
-                out.u32(*watch);
-                out.bool(*hosted);
-            }
             Self::Commit { call, change } => {
-                out.u64(9);
+                out.u64(8);
                 out.u32(*call);
                 change.encode(out);
             }
             Self::Call { call, request } => {
-                out.u64(10);
+                out.u64(9);
                 out.u32(*call);
                 request.encode(out);
             }
             Self::Abandon { call } => {
-                out.u64(11);
+                out.u64(10);
                 out.u32(*call);
             }
             Self::Install { call, root, files } => {
-                out.u64(12);
+                out.u64(11);
                 out.u32(*call);
                 out.str(root);
                 out.list(files, &mut |out, v0| {
@@ -2185,7 +2237,7 @@ impl<'a> CoreInput<'a> {
                 });
             }
             Self::Fetched { op, reply, failure } => {
-                out.u64(13);
+                out.u64(12);
                 out.u32(*op);
                 out.option(reply.as_ref(), &mut |out, v0| {
                     v0.encode(out);
@@ -2200,7 +2252,7 @@ impl<'a> CoreInput<'a> {
                 replaces,
                 hosted,
             } => {
-                out.u64(14);
+                out.u64(13);
                 out.u32(*provider);
                 out.bool(*source);
                 out.option(replaces.as_ref(), &mut |out, v0| {
@@ -2209,54 +2261,54 @@ impl<'a> CoreInput<'a> {
                 out.bool(*hosted);
             }
             Self::Retire { provider } => {
-                out.u64(15);
+                out.u64(14);
                 out.u32(*provider);
             }
             Self::Jobs { local } => {
-                out.u64(16);
+                out.u64(15);
                 out.bool(*local);
             }
             Self::Stage { call, url } => {
-                out.u64(17);
+                out.u64(16);
                 out.u32(*call);
                 out.option(url.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
             }
             Self::Write { call, op, input } => {
-                out.u64(18);
+                out.u64(17);
                 out.u32(*call);
                 out.u32(*op);
                 input.encode(out);
             }
             Self::Open { call, sha256 } => {
-                out.u64(19);
+                out.u64(18);
                 out.u32(*call);
                 out.str(sha256);
             }
             Self::Release { op } => {
-                out.u64(20);
+                out.u64(19);
                 out.u32(*op);
             }
             Self::Connected { socket, failure } => {
-                out.u64(21);
+                out.u64(20);
                 out.u32(*socket);
                 out.option(failure.as_ref(), &mut |out, v0| {
                     v0.encode(out);
                 });
             }
             Self::Frame { socket, text } => {
-                out.u64(22);
+                out.u64(21);
                 out.u32(*socket);
                 out.str(text);
             }
             Self::Closed { socket, reason } => {
-                out.u64(23);
+                out.u64(22);
                 out.u32(*socket);
                 out.str(reason);
             }
             Self::Token { op, token, failure } => {
-                out.u64(24);
+                out.u64(23);
                 out.u32(*op);
                 out.option(token.as_ref(), &mut |out, v0| {
                     out.str(v0);
@@ -2266,7 +2318,7 @@ impl<'a> CoreInput<'a> {
                 });
             }
             Self::Uploaded { op, reply, failure } => {
-                out.u64(25);
+                out.u64(24);
                 out.u32(*op);
                 out.option(reply.as_ref(), &mut |out, v0| {
                     v0.encode(out);
@@ -2280,7 +2332,7 @@ impl<'a> CoreInput<'a> {
                 status,
                 failure,
             } => {
-                out.u64(26);
+                out.u64(25);
                 out.u32(*op);
                 out.option(status.as_ref(), &mut |out, v0| {
                     out.u32(*v0);
@@ -2290,14 +2342,14 @@ impl<'a> CoreInput<'a> {
                 });
             }
             Self::Network { online } => {
-                out.u64(27);
+                out.u64(26);
                 out.bool(*online);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(match input.tag(28)? {
+        Ok(match input.tag(27)? {
             0 => Self::Start {
                 call: input.u32()?,
                 options: RemoteOptions::decode(input)?,
@@ -2319,78 +2371,74 @@ impl<'a> CoreInput<'a> {
             7 => Self::Unwatch {
                 watch: input.u32()?,
             },
-            8 => Self::Scoped {
-                watch: input.u32()?,
-                hosted: input.bool()?,
-            },
-            9 => Self::Commit {
+            8 => Self::Commit {
                 call: input.u32()?,
                 change: WatchChange::decode(input)?,
             },
-            10 => Self::Call {
+            9 => Self::Call {
                 call: input.u32()?,
                 request: CallRequest::decode(input)?,
             },
-            11 => Self::Abandon { call: input.u32()? },
-            12 => Self::Install {
+            10 => Self::Abandon { call: input.u32()? },
+            11 => Self::Install {
                 call: input.u32()?,
                 root: input.str()?,
                 files: input.list(&mut |input| PackFile::decode(input))?,
             },
-            13 => Self::Fetched {
+            12 => Self::Fetched {
                 op: input.u32()?,
                 reply: input.option(&mut |input| FetchReply::decode(input))?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
             },
-            14 => Self::Auth {
+            13 => Self::Auth {
                 provider: input.u32()?,
                 source: input.bool()?,
                 replaces: input.option(&mut |input| input.u32())?,
                 hosted: input.bool()?,
             },
-            15 => Self::Retire {
+            14 => Self::Retire {
                 provider: input.u32()?,
             },
-            16 => Self::Jobs {
+            15 => Self::Jobs {
                 local: input.bool()?,
             },
-            17 => Self::Stage {
+            16 => Self::Stage {
                 call: input.u32()?,
                 url: input.option(&mut |input| input.str())?,
             },
-            18 => Self::Write {
+            17 => Self::Write {
                 call: input.u32()?,
                 op: input.u32()?,
                 input: FileStoreInput::decode(input)?,
             },
-            19 => Self::Open {
+            18 => Self::Open {
                 call: input.u32()?,
                 sha256: input.str()?,
             },
-            20 => Self::Release { op: input.u32()? },
-            21 => Self::Connected {
+            19 => Self::Release { op: input.u32()? },
+            20 => Self::Connected {
                 socket: input.u32()?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
             },
-            22 => Self::Frame {
+            21 => Self::Frame {
                 socket: input.u32()?,
                 text: input.text().map(Cow::Borrowed)?,
             },
-            23 => Self::Closed {
+            22 => Self::Closed {
                 socket: input.u32()?,
                 reason: input.str()?,
             },
-            24 => Self::Token {
+            23 => Self::Token {
                 op: input.u32()?,
                 token: input.option(&mut |input| input.str())?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
             },
-            25 => Self::Uploaded {
+            24 => Self::Uploaded {
                 op: input.u32()?,
                 reply: input.option(&mut |input| UploadReply::decode(input))?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
             },
-            26 => Self::Downloaded {
+            25 => Self::Downloaded {
                 op: input.u32()?,
                 status: input.option(&mut |input| input.u32())?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
@@ -2423,7 +2471,6 @@ impl<'a> CoreInput<'a> {
                 hosted,
             },
             Self::Unwatch { watch } => CoreInput::Unwatch { watch },
-            Self::Scoped { watch, hosted } => CoreInput::Scoped { watch, hosted },
             Self::Commit { call, change } => CoreInput::Commit { call, change },
             Self::Call { call, request } => CoreInput::Call { call, request },
             Self::Abandon { call } => CoreInput::Abandon { call },
@@ -2649,8 +2696,10 @@ pub enum CoreEffect {
     },
     Publish {
         watch: u32,
+        subscribers: Vec<u32>,
         at: i64,
         answer: Option<CoreAnswer>,
+        edits: Option<Vec<WatchEdit>>,
     },
     Fetch {
         op: u32,
@@ -2744,12 +2793,26 @@ impl CoreEffect {
                 out.str(span);
                 out.str(error);
             }
-            Self::Publish { watch, at, answer } => {
+            Self::Publish {
+                watch,
+                subscribers,
+                at,
+                answer,
+                edits,
+            } => {
                 out.u64(12);
                 out.u32(*watch);
+                out.list(subscribers, &mut |out, v0| {
+                    out.u32(*v0);
+                });
                 out.i64(*at);
                 out.option(answer.as_ref(), &mut |out, v0| {
                     v0.encode(out);
+                });
+                out.option(edits.as_ref(), &mut |out, v0| {
+                    out.list(v0, &mut |out, v1| {
+                        v1.encode(out);
+                    });
                 });
             }
             Self::Fetch { op, request } => {
@@ -2824,8 +2887,11 @@ impl CoreEffect {
             },
             12 => Self::Publish {
                 watch: input.u32()?,
+                subscribers: input.list(&mut |input| input.u32())?,
                 at: input.i64()?,
                 answer: input.option(&mut |input| CoreAnswer::decode(input))?,
+                edits: input
+                    .option(&mut |input| input.list(&mut |input| WatchEdit::decode(input)))?,
             },
             13 => Self::Fetch {
                 op: input.u32()?,
@@ -2850,6 +2916,10 @@ impl CoreEffect {
 
 /// One effect of a turn as a native host's loop reads it.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a host loop reads one effect at a time, on its stack: boxing it would allocate per effect"
+)]
 pub enum Peek {
     /// A settlement, read as far as its call; its answer follows.
     Settle { call: u32 },
@@ -2910,9 +2980,17 @@ impl CoreEffect {
             }
             12 => {
                 input.u32()?;
+                for _ in 0..input.count()? {
+                    input.u32()?;
+                }
                 input.i64()?;
                 if input.bool()? {
                     CoreAnswer::skip(input)?;
+                }
+                if input.bool()? {
+                    for _ in 0..input.count()? {
+                        WatchEdit::skip(input)?;
+                    }
                 }
                 Peek::Passed
             }
@@ -2972,6 +3050,27 @@ impl Reroot {
         input.slice()?;
         input.slice()?;
         input.slice()?;
+        Ok(())
+    }
+}
+
+impl WatchEdit {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        match input.tag(3)? {
+            0 | 1 => {
+                for _ in 0..input.count()? {
+                    input.slice()?;
+                }
+            }
+            _ => {
+                for _ in 0..input.count()? {
+                    input.slice()?;
+                }
+                input.u32()?;
+                input.u32()?;
+                input.u32()?;
+            }
+        }
         Ok(())
     }
 }

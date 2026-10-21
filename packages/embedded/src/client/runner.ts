@@ -6,17 +6,15 @@ import type { ConnectionFrame } from "./connection";
 import type { FunctionReference } from "./functions";
 import type { RowPage } from "./rows";
 import type { Trace } from "./trace";
-import type { Committed, OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./watch";
+import type { OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./watch";
 
 export interface RunOptions {
   /** The call may name an internal function: it is the runtime's own. */
   allowInternal?: boolean;
   /** The token provider the work was made as, whose identity the core must admit first. */
   provider?: number;
-  /** The key the watch is shared under, when its caller already has it (`watchKey`). */
-  key?: string;
-  /** Whether the watch reads the deployment's copy while the store replicates; `rescope` asks again. */
-  remoteScope?: () => boolean;
+  /** Whether the watch reads the deployment's copy while the store replicates. */
+  hosted?: boolean;
   /** Ends the call before it begins: its caller is gone. */
   signal?: AbortSignal;
 }
@@ -110,11 +108,6 @@ export interface Runner {
   close?(): void;
   /** Syncs the store's log: every write committed before it is durable once it resolves. */
   flush(): Promise<void>;
-  /**
-   * Asks the watch shared under `key`, or every watch, whether it reads the deployment's copy
-   * again (`RunOptions.remoteScope`), and tells the core each one that moved.
-   */
-  rescope?(key?: string): void;
   readonly trace: Trace;
   /** Every change that reached the store, with its source; local mechanics, never public. */
   readonly changes: Source<Commit>;
@@ -142,11 +135,6 @@ export interface Runner {
     onError?: OnUpdateErrorCallback,
     options?: RunOptions,
   ): StopOnUpdate;
-  /**
-   * The commit sequence now, once every watch a commit up to it changed has answered at or after
-   * it; a runtime that answers its watches in the caller's own process needs none.
-   */
-  fresh?(): Promise<Committed>;
 }
 
 type Leaf = Promise<unknown>;
@@ -166,10 +154,9 @@ type Paths<T, P extends string = ""> = {
  */
 export type RunnerPath = Paths<
   Required<
-    Omit<
-      Runner,
-      "identity" | "local" | "trace" | "changes" | "connection" | "close" | "rescope" | "watch"
-    > & { identity: Pick<Runner["identity"], "read"> }
+    Omit<Runner, "identity" | "local" | "trace" | "changes" | "connection" | "close" | "watch"> & {
+      identity: Pick<Runner["identity"], "read">;
+    }
   >
 >;
 

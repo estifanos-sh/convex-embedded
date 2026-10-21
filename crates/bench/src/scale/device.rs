@@ -30,6 +30,9 @@
 //!   rows no row of it covers, played against a deployment the gate answers for, reruns as the
 //!   device writes one of its rows: past the same rerun reading the store alone, it asks the store
 //!   what it did at `n` rows, and allocates one decode of the rows and what it did at `n` past it.
+//! - `watch fan` (`fan_laws`): one query watched by `n` and `10n` subscribers: a commit that
+//!   changes its answer runs it once and encodes the answer once, publishing it to every
+//!   subscriber with the edits from the answer they hold.
 //! - `page read`: a point read of a row `n` bytes long allocates in proportion to `n`, the page the
 //!   store reads it as decoded where it stands and not joined whole first.
 //! - `R1`..`R5` (`reopen.rs`): the core's reopen of a store instance that ended under it.
@@ -955,10 +958,15 @@ fn retained_rerun(pack: &str, dir: &Path, rows: u32, covered: bool) -> Result<Re
     };
     rerun(&mut driven, "0:a")?;
     let hosted = rerun(&mut driven, "0:b")?;
-    driven.drive(vec![CoreInput::Scoped {
-        watch: 1,
-        hosted: false,
-    }])?;
+    driven.drive(vec![
+        CoreInput::Watch {
+            watch: 2,
+            provider: 0,
+            request: request(CallKind::Query, "watch:window", &args),
+            hosted: false,
+        },
+        CoreInput::Unwatch { watch: 1 },
+    ])?;
     rerun(&mut driven, "0:c")?;
     let plain = rerun(&mut driven, "0:d")?;
     let held: Vec<Value> = (0..rows)
@@ -1068,6 +1076,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             & exchange_laws(pack, &dir, n)?
             & hosted_laws(pack, &dir, n)?
             & watch_laws(pack, &dir, 5 * n)?
+            & fan_laws(pack, &dir)?
             & super::runs::run(pack, &dir, u64::from(n))?
             & super::reopen::run(pack, &dir)?)
     })();
@@ -1077,6 +1086,180 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {
             eprintln!("device: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// What one turn handed the host as watch answers: the publications, the subscribers they
+/// addressed, the answer bytes encoded, the edits carried, and the turn's allocations.
+#[derive(Default)]
+struct Fanned {
+    publishes: u64,
+    subscribers: u64,
+    bytes: u64,
+    edits: u64,
+    blocks: u64,
+}
+
+impl Fanned {
+    fn count(&mut self, effect: &CoreEffect) {
+        if let CoreEffect::Publish {
+            subscribers,
+            answer,
+            edits,
+            ..
+        } = effect
+        {
+            self.publishes += 1;
+            self.subscribers += subscribers.len() as u64;
+            self.edits += edits.as_ref().map_or(0, |edits| edits.len() as u64);
+            if let Some(CoreAnswer::Returned { value }) = answer {
+                self.bytes += value.len() as u64;
+            }
+        }
+    }
+}
+
+/// Runs the core with `inputs` until it idles, counting what it published.
+fn fanned(driven: &mut Driven, mut inputs: Vec<CoreInput>) -> Result<Fanned, String> {
+    let mut fanned = Fanned::default();
+    let (usage, ran) = HEAP.measure(|| {
+        for _ in 0..10_000 {
+            driven.step += 1;
+            let reply = driven
+                .core
+                .run(now(driven.step), std::mem::take(&mut inputs));
+            let busy = Reply::decode(&reply, &mut |input| {
+                let busy = input.bool()?;
+                if input.bool()? {
+                    input.f64()?;
+                }
+                while !input.rest().is_empty() {
+                    fanned.count(&CoreEffect::decode(input)?);
+                }
+                Ok(busy)
+            })
+            .map_err(|failure| failure.message)?;
+            if !busy {
+                return Ok(());
+            }
+        }
+        Err("the core never idled".to_owned())
+    });
+    ran?;
+    fanned.blocks = usage.blocks;
+    Ok(fanned)
+}
+
+/// One query watched by `n` subscribers, then a commit that changes one row of its answer: what
+/// that commit publishes.
+fn fan_commit(pack: &str, dir: &Path, n: u32) -> Result<Fanned, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("fan-{n}")))?;
+    driven.call(
+        CallKind::Mutation,
+        "watch:seed",
+        &watch_args("f", &[("count", 20.0), ("bytes", 64.0)]),
+    )?;
+    let args = watch_args("f", &[("lo", 0.0), ("hi", 20.0)]);
+    let subscribers = (1..=n)
+        .map(|watch| CoreInput::Watch {
+            watch,
+            provider: 0,
+            request: request(CallKind::Query, "watch:window", &args),
+            hosted: false,
+        })
+        .collect();
+    fanned(&mut driven, subscribers)?;
+    let mut bump = Object::new();
+    bump.insert("run", Value::String("f".to_owned()));
+    bump.insert("n", Value::Float64(3.0));
+    bump.insert("body", Value::String(format!("3:{}", "y".repeat(62))));
+    let call = driven.next_call();
+    fanned(
+        &mut driven,
+        vec![CoreInput::Call {
+            call,
+            request: request(CallKind::Mutation, "watch:bump", &Value::Object(bump)),
+        }],
+    )
+}
+
+/// The work a commit's answers cost as one query's subscribers grow from `n` to `10n`: the core
+/// runs the query once and encodes its answer once however many subscribe, so the publications
+/// and the answer bytes stay flat, and only the subscribers addressed grow.
+fn fan_laws(pack: &str, dir: &Path) -> Result<bool, String> {
+    let n = 10;
+    let (small, large) = (fan_commit(pack, dir, n)?, fan_commit(pack, dir, 10 * n)?);
+    let mut pass = super::flat(
+        "W1",
+        "watch fan publications",
+        "publications per commit",
+        u64::from(n),
+        small.publishes,
+        large.publishes,
+    );
+    pass &= super::flat(
+        "W1",
+        "watch fan answer bytes",
+        "answer bytes encoded per commit",
+        u64::from(n),
+        small.bytes,
+        large.bytes,
+    );
+    for (name, unit, at, at_m) in [
+        (
+            "watch fan subscribers",
+            "subscribers addressed per commit",
+            small.subscribers,
+            large.subscribers,
+        ),
+        (
+            "watch fan edits",
+            "edits carried per commit",
+            small.edits,
+            large.edits,
+        ),
+        (
+            "watch fan allocations",
+            "allocations per commit",
+            small.blocks,
+            large.blocks,
+        ),
+    ] {
+        println!(
+            "{}",
+            super::gate(
+                "W1",
+                name,
+                unit,
+                (u64::from(n), u64::from(10 * n)),
+                (at, at_m),
+                "report",
+                true,
+            )
+        );
+    }
+    Ok(pass)
+}
+
+/// `fan <pack> [dir]`: the watch fan gates alone (`fan_laws`).
+pub(crate) fn fan(args: &[String]) -> ExitCode {
+    let Some(pack) = args.first() else {
+        eprintln!("usage: bench scale fan <pack> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = args.get(1).map_or_else(
+        || std::env::temp_dir().join("fan-scale"),
+        std::path::PathBuf::from,
+    );
+    let measured = fan_laws(pack, &dir);
+    std::fs::remove_dir_all(&dir).ok();
+    match measured {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("fan: {error}");
             ExitCode::FAILURE
         }
     }

@@ -62,7 +62,10 @@ internal class StoreFailure(val failure: Failure) : Exception(failure.message) {
 /** The deployment a device replicates with, when it has one. */
 internal class Deployment(val url: String, val clientId: String)
 
-/** The handler of one watch: the answers the core releases to its subscriber, `null` while it loads. */
+/**
+ * One subscriber of a watch the core shares among every subscription of its query: each answer
+ * the core releases to it, whole, as Convex's SDK hands it on; `null` while it loads.
+ */
 internal interface Watching {
   fun publish(answer: CoreAnswer?)
 }
@@ -242,7 +245,7 @@ internal class Device private constructor(
       is CoreEffect.Tick -> Unit
       is CoreEffect.Migrated -> Unit
       is CoreEffect.Status -> onStatus?.invoke(effect.status)
-      is CoreEffect.Publish -> watches[effect.watch]?.publish(effect.answer)
+      is CoreEffect.Publish -> effect.subscribers.forEach { watches[it]?.publish(effect.answer) }
       is CoreEffect.Fetch -> transfers.fetch(effect.op, effect.request)
       is CoreEffect.Ended -> Log.e("ConvexEmbedded", effect.failure.message)
     }
