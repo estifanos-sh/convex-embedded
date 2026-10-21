@@ -26,6 +26,10 @@
 //! - `members` (Q8): the edits one more member authors against a set of `n`, in allocations.
 //! - `settle` (Q9): a record moving `k` items of a list of plain values, each retracted since or
 //!   moved since by another writer, and the laws its placements leave: linear in `k`.
+//! - `overlaps` (M1): `n` stretches under `n` keys over a rich text, each overlapping every
+//!   other, assigned one by one: within `n log n`, never a pass over what each scalar renders.
+//! - `reopened` (M2): that text persisted, opened again and typed into inside every stretch:
+//!   within `n log n` too.
 #![expect(
     clippy::cast_precision_loss,
     reason = "a measurement harness: its sizes and counts stay far below 2^52"
@@ -533,6 +537,80 @@ fn authored(kind: &Kind, held: Vec<KeyedEdit>, written: &Value) -> Result<Cost, 
     })
 }
 
+/// A rich text `2n` long with the stretch of key `k` over ranks `k..k + n`, so every stretch
+/// overlaps every other.
+fn overlapping(n: u64) -> Result<Text, String> {
+    let mut text = Text::rich(0);
+    text.apply(
+        &OpForm::Text(TextOp::Insert {
+            left: None,
+            first: id(0),
+            text: "a".repeat(usize::try_from(2 * n).unwrap_or(0)),
+        }),
+        Tag::new(1, 0),
+        None,
+    )
+    .map_err(fail)?;
+    Ok(text)
+}
+
+/// The `n` overlapping stretches assigned one by one, summed.
+fn overlaps(n: u64) -> Result<Cost, String> {
+    let mut text = overlapping(n)?;
+    let before = text.order.reads();
+    let (usage, marked) = HEAP.measure(|| {
+        for key in 0..n {
+            mark(
+                &mut text,
+                key,
+                key + n,
+                &format!("k{key}"),
+                Some(Value::Boolean(true)),
+            )?;
+        }
+        Ok::<(), String>(())
+    });
+    marked?;
+    Ok(Cost {
+        reads: text.order.reads() - before,
+        blocks: usage.blocks,
+        bytes: 0,
+        steps: 0,
+    })
+}
+
+/// The text of `overlaps` persisted, opened again from its pages and typed into at rank `n`,
+/// inside every stretch.
+fn reopened(n: u64) -> Result<Cost, String> {
+    let mut text = overlapping(n)?;
+    for key in 0..n {
+        mark(
+            &mut text,
+            key,
+            key + n,
+            &format!("k{key}"),
+            Some(Value::Boolean(true)),
+        )?;
+    }
+    let mut memory = Memory::new();
+    memory.stamp(1);
+    let roots = text
+        .persist(&mut memory, &mut Hashes::default())
+        .map_err(fail)?;
+    let lists = Text::read_lists(&text.lists()).map_err(|error| error.to_string())?;
+    let (usage, typed) = HEAP.measure(|| {
+        let mut opened = Text::open(0, &memory, &roots, lists, true).map_err(fail)?;
+        insert(&mut opened, n, 10 * n, 2)?;
+        Ok::<u64, String>(opened.order.reads())
+    });
+    Ok(Cost {
+        reads: typed?,
+        blocks: usage.blocks,
+        bytes: 0,
+        steps: 0,
+    })
+}
+
 /// A map of `n` plain string fields, one of them written anew.
 fn assigns(n: u64) -> Result<Cost, String> {
     let name = |at: u64| format!("k{at:08}");
@@ -820,6 +898,8 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         line("Q7", "assigns", 100, assigns(100)?, assigns(1_000)?),
         line("Q8", "members", 500, members(500)?, members(5_000)?),
         linear("Q9", "settle", 1_000, settles(1_000)?, settles(10_000)?),
+        linear("M1", "overlaps", 50, overlaps(50)?, overlaps(500)?),
+        linear("M2", "reopened", 50, reopened(50)?, reopened(500)?),
         leaf_lines(10_000)?,
     ]
     .concat())

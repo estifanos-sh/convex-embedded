@@ -11,6 +11,7 @@ import { HeadCost } from "./heads";
 import { MarkRead } from "./markread";
 import { MeterCost } from "./meter";
 import { NamesCost } from "./names";
+import { OverlapCost } from "./overlaps";
 import { QueueCost } from "./queue";
 import { RowsCost } from "./rows";
 import { SlotsCost } from "./slots";
@@ -23,6 +24,8 @@ interface Gate {
   readonly n: number;
   readonly small: number;
   readonly large: number;
+  /** What `large` may be, as a multiple of `small`: twice for a flat gate. */
+  readonly bound?: number;
 }
 
 export class Scale {
@@ -170,10 +173,25 @@ export class Scale {
       small: SlotsCost.run(100_000),
       large: SlotsCost.run(1_000_000),
     });
+    for (const [name, run] of [
+      ["overlaps", OverlapCost.assign],
+      ["reopened", OverlapCost.reopened],
+    ] as const)
+      gates.push({
+        item: name === "overlaps" ? "M1" : "M2",
+        name,
+        unit: "elements, descents and index steps",
+        n: 50,
+        small: run(50),
+        large: run(500),
+        bound: 20,
+      });
+    const pass = ({ small, large, bound = 2 }: Gate): boolean =>
+      large <= bound * Math.max(small, 1);
     const lines = gates.map(
-      ({ item, name, unit, n, small, large }) =>
-        `gate ${JSON.stringify({ item, gate: `${name} (TS)`, unit, n, m: 10 * n, at: small, atM: large, bound: "<= 2x", pass: large <= 2 * Math.max(small, 1) })}`,
+      (gate) =>
+        `gate ${JSON.stringify({ item: gate.item, gate: `${gate.name} (TS)`, unit: gate.unit, n: gate.n, m: 10 * gate.n, at: gate.small, atM: gate.large, bound: `<= ${gate.bound ?? 2}x`, pass: pass(gate) })}`,
     );
-    return { lines, flat: gates.every(({ small, large }) => large <= 2 * Math.max(small, 1)) };
+    return { lines, flat: gates.every(pass) };
   }
 }
