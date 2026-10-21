@@ -223,7 +223,8 @@ export class Txn {
         txn.spent.bytesWritten += size(doc);
         txn.#undo.push(() => table.docs.set(id, held));
       },
-      delete: async (id: string) => {
+      delete: async (...ref: [string] | [string, string]) => {
+        const id = ref[ref.length - 1] as string;
         const table = tables.table(id.split("|")[0] as string);
         const held = table.docs.get(id);
         if (held === undefined) throw new Error(`delete of no document ${id}`);

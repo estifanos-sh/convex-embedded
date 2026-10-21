@@ -5,9 +5,6 @@ import { Holders } from "./holders";
 import type { collectionValidator } from "./pass";
 import type { Doc, MutationCtx } from "./server";
 
-/** Holders one range of a collection slice reads. */
-const COLLECT_HOLDERS = 256;
-
 type Selection = Infer<typeof collectionValidator>;
 
 /**
@@ -31,17 +28,13 @@ export class Collection {
       const flag = await this.#next(selection);
       if (flag === null) return "epoch" in selection && (await this.#redemptions(selection.epoch));
       for (;;) {
-        const room = await this.#meter.room(COLLECT_HOLDERS);
-        if (room === 0) return true;
-        const held = await this.ctx.db
+        if (await this.#meter.spent()) return true;
+        const holder = await this.ctx.db
           .query("holders")
           .withIndex("by_pageid_and_generation", (q) => q.eq("pageId", flag.pageId))
-          .take(room);
-        for (const holder of held) {
-          if (await this.#meter.spent()) return true;
-          await this.#holders.remove(holder);
-        }
-        if (held.length < room) break;
+          .first();
+        if (holder === null) break;
+        await this.#holders.remove(holder);
       }
       if (await this.#meter.spent()) return true;
       await this.ctx.db.delete("pages", flag.pageId);
@@ -51,14 +44,15 @@ export class Collection {
 
   /** Deletes a slice of a retired epoch's redemptions; whether any remain. */
   async #redemptions(epoch: number): Promise<boolean> {
-    const room = await this.#meter.room(COLLECT_HOLDERS);
-    if (room === 0) return true;
-    const spent = await this.ctx.db
-      .query("redemptions")
-      .withIndex("by_epoch", (q) => q.eq("epoch", epoch))
-      .take(room);
-    for (const redemption of spent) await this.ctx.db.delete("redemptions", redemption._id);
-    return spent.length === room;
+    for (;;) {
+      if (await this.#meter.spent()) return true;
+      const redemption = await this.ctx.db
+        .query("redemptions")
+        .withIndex("by_epoch", (q) => q.eq("epoch", epoch))
+        .first();
+      if (redemption === null) return false;
+      await this.ctx.db.delete("redemptions", redemption._id);
+    }
   }
 
   /** The flag of a selected page, found without reading the page and its members. */

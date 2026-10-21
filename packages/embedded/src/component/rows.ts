@@ -14,9 +14,6 @@ import { Joins } from "./joins";
 import { Pass } from "./pass";
 import { internalMutation, mutation, query, type Id, type MutationCtx } from "./server";
 
-/** Stale holders one prune step reads, as its meter admits. */
-const PRUNED_HOLDERS = 256;
-
 /** A re-run mutation reads and writes at most this many pages. */
 const MAX_PAGES = 6;
 
@@ -159,26 +156,26 @@ export const pass = internalMutation({
 
 /**
  * Deletes a page's holders of generations before its flag's, or all of them once the page is
- * gone, one slice at a time; whether any are left.
+ * gone, one slice at a time, a holder read only while the meter holds back a whole document;
+ * whether any are left.
  */
 async function prune(ctx: MutationCtx, pageId: Id<"pages">): Promise<boolean> {
   const meter = new Meter(ctx);
   const holders = new Holders(ctx, meter);
   const flag = await new Flags(ctx).read(pageId);
-  const room = await meter.room(PRUNED_HOLDERS);
-  const stale = await ctx.db
-    .query("holders")
-    .withIndex("by_pageid_and_generation", (q) =>
-      flag === null
-        ? q.eq("pageId", pageId)
-        : q.eq("pageId", pageId).lt("generation", flag.generation),
-    )
-    .take(room);
-  for (const holder of stale) {
-    if (await meter.spent()) break;
-    await holders.remove(holder);
+  for (;;) {
+    if (await meter.spent()) return true;
+    const stale = await ctx.db
+      .query("holders")
+      .withIndex("by_pageid_and_generation", (q) =>
+        flag === null
+          ? q.eq("pageId", pageId)
+          : q.eq("pageId", pageId).lt("generation", flag.generation),
+      )
+      .first();
+    if (stale === null) return false;
+    await holders.remove(stale);
   }
-  return room === 0 || stale.length > 0;
 }
 
 export const epoch = query({

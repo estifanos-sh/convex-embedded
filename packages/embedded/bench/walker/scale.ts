@@ -7,6 +7,7 @@
 import { Simulation } from "./component";
 import { FanCost } from "./fan";
 import { FilesCost } from "./files";
+import { MeterCost } from "./meter";
 import { QueueCost } from "./queue";
 import { SlotsCost } from "./slots";
 import { Race } from "./v2";
@@ -85,6 +86,14 @@ export class Scale {
         small: await run(200),
         large: await run(2_000),
       });
+    gates.push({
+      item: "C8",
+      name: "touch slices",
+      unit: "transactions a 1000 holders",
+      n: 500,
+      small: Math.round(((await MeterCost.touch(500)) * 1_000) / 500),
+      large: Math.round(((await MeterCost.touch(5_000)) * 1_000) / 5_000),
+    });
     const [filesSmall, filesLarge] = [await FilesCost.run(200), await FilesCost.run(2_000)];
     for (const [name, unit, count] of [
       ["page file urls", "getUrl calls an answer", (cost: typeof filesSmall) => cost.urls],

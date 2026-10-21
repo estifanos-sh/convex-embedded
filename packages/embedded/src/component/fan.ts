@@ -11,11 +11,6 @@ import { Flags } from "./flags";
 import { Holders } from "./holders";
 import type { Doc, MutationCtx } from "./server";
 
-/** Row holders, or cluster members, one range reads at most. */
-const ROW_HOLDERS = 64;
-/** Holders one `rows.touch` slice reads at most. */
-const TOUCH_HOLDERS = 1_000;
-
 const shapeKeyValidator = v.object({ index: v.string(), length: v.number() });
 
 /**
@@ -143,39 +138,34 @@ export class Fan {
   }
 
   /**
-   * Dirties the pages the table's holders reach, up to `TOUCH_HOLDERS` as its meter admits,
-   * as a write to each of their topics would; whether any remain. Found holders are deleted, so
-   * the next slice starts where this one stopped with no cursor.
+   * Dirties the pages the table's holders reach, as a write to each of their topics would, until
+   * its meter is spent; whether any remain. Holders are read one at a time, each only while the
+   * meter holds back a whole document, so no table's document size is assumed. Found holders are
+   * deleted, so the next slice starts where this one stopped with no cursor.
    */
   async touch(table: string): Promise<boolean> {
-    const room = await this.#meter.room(TOUCH_HOLDERS);
-    if (room === 0) return true;
-    const held = await this.ctx.db
-      .query("holders")
-      .withIndex("by_table", (q) => q.eq("table", table))
-      .take(room);
-    for (const holder of held) {
+    for (;;) {
       if (await this.#meter.spent()) return true;
+      const holder = await this.ctx.db
+        .query("holders")
+        .withIndex("by_table", (q) => q.eq("table", table))
+        .first();
+      if (holder === null) return false;
       await this.#hit(holder);
     }
-    return held.length === room;
   }
 
   /** Every holder of the row's own topic; false when the budget ran out first. */
   async #held(changed: ChangedRow): Promise<boolean> {
     const topic = IndexKey.topic([changed.table, null, changed.id]).slice().buffer;
     for (;;) {
-      const room = await this.#meter.room(ROW_HOLDERS);
-      if (room === 0) return false;
-      const held = await this.ctx.db
+      if (await this.#meter.spent()) return false;
+      const holder = await this.ctx.db
         .query("holders")
         .withIndex("by_topic", (q) => q.eq("topic", topic))
-        .take(room);
-      for (const holder of held) {
-        if (await this.#meter.spent()) return false;
-        await this.#hit(holder);
-      }
-      if (held.length < room) return true;
+        .first();
+      if (holder === null) return true;
+      await this.#hit(holder);
     }
   }
 
@@ -187,18 +177,14 @@ export class Fan {
   async #containing(topic: ArrayBuffer, key: ArrayBuffer): Promise<boolean> {
     for (const range of await this.#holders.stab(topic, key)) {
       for (;;) {
-        const room = await this.#meter.room(ROW_HOLDERS);
-        if (room === 0) return false;
-        const members = await this.ctx.db
+        if (await this.#meter.spent()) return false;
+        const member = await this.ctx.db
           .query("holders")
           .withIndex("by_range", (q) => q.eq("range", range._id))
-          .take(room);
-        for (const member of members) {
-          if (await this.#meter.spent()) return false;
-          await this.ctx.db.delete("holders", member._id);
-          await this.#flags.mark(member.pageId, member.generation);
-        }
-        if (members.length < room) break;
+          .first();
+        if (member === null) break;
+        await this.ctx.db.delete("holders", member._id);
+        await this.#flags.mark(member.pageId, member.generation);
       }
       await this.ctx.db.delete("ranges", range._id);
     }
