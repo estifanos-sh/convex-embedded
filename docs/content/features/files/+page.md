@@ -1,0 +1,61 @@
+---
+title: Files
+description: Convex file storage on the device, offline included, and how files move between devices and the deployment.
+---
+
+# Files
+
+Convex's file storage works on the device, offline included: `ctx.storage.generateUploadUrl`,
+`getUrl`, `delete` and `getMetadata` in replicated functions, `ctx.storage.store` and `get` in a
+local action, and `ctx.db.system.get` and `ctx.db.system.query` on `_storage` and
+`_scheduled_functions`. A file stored offline has its `Id<"_storage">` at once and uploads when the
+device reconnects, before any write that names it reaches the deployment. A page uploads through
+`UploadFetch`, a `fetch` that fulfills a device-local upload URL and forwards every other request,
+or stores the bytes in a device-only action, as the demo attaches a file to a document:
+
+<!-- sample: demos/notes/local/attachments.ts -->
+
+```ts
+/**
+ * Stores a file on this device and attaches it to a document, online or offline: the device
+ * uploads the file before the attachment's replay reaches the deployment.
+ */
+export const attach = local.action({
+  args: {
+    bytes: v.bytes(),
+    contentType: v.string(),
+    documentId: v.id("documents"),
+    name: v.string(),
+    token: v.string(),
+  },
+  returns: v.string(),
+  handler: async (ctx, { bytes, contentType, documentId, name, token }) => {
+    const storageId = await ctx.storage.store(new Blob([bytes], { type: contentType }));
+    const stored = await ctx.storage.get(storageId);
+    if (stored === null || stored.size !== bytes.byteLength) {
+      throw new Error("The stored file does not match the chosen one.");
+    }
+    await ctx.runMutation(api.files.attach, {
+      contentType,
+      documentId,
+      name,
+      size: stored.size,
+      storageId,
+      token,
+    });
+    return token;
+  },
+});
+```
+
+`getUrl` answers a device-local URL while the device holds the bytes.
+
+A file created on the deployment or on another device reaches the device through the rows that
+name it: when a held page's rows name it, the device downloads it, checks its size and sha256, and
+installs it under the id the row names. Online, a query reading it loads (`undefined`) until it
+lands; offline, it reads as the store holds it. It leaves the device once no held page names it,
+and a delete on the deployment takes it off every device.
+
+The sha256 is encoded as the deployment encodes it: base64 in a `_storage` document, hex from
+`ctx.storage.getMetadata`, and base64 in `ctx.storage.store(blob, { sha256 })`, which refuses a
+blob whose digest differs.

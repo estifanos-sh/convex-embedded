@@ -1,0 +1,47 @@
+---
+title: Android (Kotlin)
+description: The Convex Android client's API over the device's own store, for native Android apps.
+---
+
+# Android (Kotlin)
+
+The Android library in `packages/kotlin` (package `dev.convex.android`, minimum SDK 26) is Convex's
+Android client with the same types and calls, over the device's store. Replicated queries and
+mutations run on the device, online or offline, and every other function on the deployment.
+
+```kotlin
+val client = ConvexClient("https://<deployment>.convex.cloud")
+
+client.subscribe<Page>("documents:list", mapOf("paginationOpts" to opts)).collect { result -> }
+client.mutation("meta:updateLikes", mapOf("id" to id, "delta" to 1))
+```
+
+`ConvexClientWithAuth` takes an `AuthProvider` and exposes its `authState`, as in Convex's client;
+the device keeps each user's rows and writes apart, as the [client](/guide/client#authentication)
+describes.
+
+The application's functions reach the app as a pack the build compiles. Apply the Gradle plugin
+from the app module, after the Android plugin:
+
+```kotlin
+apply(from = "<path to packages/kotlin>/gradle/convex-embedded.gradle.kts")
+convexEmbedded { root.set(rootProject.layout.projectDirectory.dir("..")) }
+```
+
+`root` is the directory whose `node_modules` hold `@estifanos-sh/convex-embedded`, `convex`
+(default `convex`) the Convex directory under it, `local` the device-only function directories and
+`name` the pack's name (default `convex-embedded`). The task runs `node` 24 or later, bundles the
+device functions and compiles them with the packer the package carries, into the app's assets.
+
+`EmbeddedStore.open(context, path, name)` names the store's path (under the app's files unless
+absolute) and the pack; the client places the pack once, off the calling thread, when it opens
+the store. A `ConvexClient` opens the default store of the application's context; another store
+goes through its client factory:
+`ConvexClient(url) { url, id, sub -> MobileConvexClient(url, id, sub, EmbeddedStore.open(context, "other.store")) }`.
+
+Beside Convex's API the client has `flush()`, which returns once every write the client made is
+durable on the device, and `close()`, which closes the store and stops its subscriptions. A
+failure with one of the [error codes](/reference/errors) is a `ServerError` whose `cause` is a
+`ClientException.EmbeddedException` carrying `code` and `refusal`.
+
+The core runs on its own thread; the socket and file transfers are OkHttp's.

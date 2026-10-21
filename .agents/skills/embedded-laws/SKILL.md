@@ -6,7 +6,7 @@ description: Which of Convex Embedded's normative laws (docs/laws/*.md) govern w
 # Embedded laws
 
 The laws in `docs/laws/` are the specification the device (Rust, `crates/`) and the deployment
-(TypeScript, `packages/embedded/src`) both hold; `docs/laws/README.md` indexes them. They are long:
+(TypeScript, `packages/embedded/src`) both hold; `docs/laws/index.md` indexes them. They are long:
 read the file the code you touch answers to, not all of them. A law that cites another section by
 its quoted title (`("Fields")`) names the file of that title in the index; a comment in the code
 that cites `docs/laws/<file>.md` (or a bullet in it, such as `identity.md, Bounds`) names the law

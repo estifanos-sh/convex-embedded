@@ -1,0 +1,58 @@
+# Convex Embedded
+
+`@estifanos-sh/convex-embedded` runs your Convex queries and mutations on the device, against a
+durable local store, and replicates them with your Convex deployment. A replicated mutation
+commits on the device at once, online or offline, and the deployment runs the same handler when
+the device's write reaches it; that run is the truth. Collaborative fields (text, counters, sets,
+documents) merge concurrent edits instead of overwriting them.
+
+One Rust core runs the store, replication and a QuickJS runtime for your handlers on every host:
+compiled to WASM in a dedicated browser worker over OPFS, and as a native library on a Node or Bun
+worker thread, in React Native, and in the Swift and Kotlin clients for iOS and Android.
+
+```sh
+npm install @estifanos-sh/convex-embedded convex
+```
+
+`convex` 1.47 or newer and Node 20.19 or newer are required. The package has no root import: a
+client comes from its platform entrypoint (`/browser`, `/node`, `/bun`, `/native`), the build
+adapter from `/vite`, `/metro` or `/unplugin`.
+
+```ts
+// convex/documents.ts
+export const rename = replicated.mutation({
+  args: { id: v.id("documents"), title: v.string() },
+  handler: async (ctx, { id, title }) => {
+    await ctx.db.patch(id, { title });
+  },
+});
+
+// the app
+const client = new ConvexEmbeddedClient({ url: import.meta.env.VITE_CONVEX_URL });
+await client.mutation(api.documents.rename, { id, title }); // committed on the device
+```
+
+The client is a drop-in for Convex's `ConvexReactClient`: hand it to `ConvexProvider` and Convex's
+own hooks read and write through it.
+
+## Documentation
+
+- [Quickstart](docs/content/start/quickstart/+page.md): a Vite app from an empty directory, step
+  by step, every sample from the notes demo in [`demos/notes`](demos/notes).
+- [Functions](docs/content/guide/functions/+page.md): the schema's placements, the
+  `replicated` and `local` builders, what runs where, and where the device differs from Convex.
+- [Client](docs/content/guide/client/+page.md): calls, reads, connection state, authentication,
+  `flush` and `reset`.
+- Platforms: [browser and Vite](docs/content/platform/browser/+page.md),
+  [Node and Bun](docs/content/platform/node/+page.md),
+  [React Native and Metro](docs/content/platform/native/+page.md),
+  [iOS (Swift)](docs/content/platform/ios/+page.md) and
+  [Android (Kotlin)](docs/content/platform/android/+page.md).
+- Data: [collaborative fields](docs/content/features/collaborative-fields/+page.md),
+  [revisions](docs/content/features/revisions/+page.md),
+  [files](docs/content/features/files/+page.md), [search](docs/content/features/search/+page.md)
+  and the [guarantees](docs/content/features/guarantees/+page.md).
+- Reference: [errors](docs/content/reference/errors/+page.md) and
+  [exports](docs/content/reference/exports/+page.md).
+
+The protocol's normative laws, for contributors, are in [`docs/laws`](docs/laws/index.md).

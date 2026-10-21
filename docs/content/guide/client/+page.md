@@ -1,0 +1,109 @@
+---
+title: Client
+description: The ConvexEmbeddedClient's members, how its reads answer, its connection state, authentication, and its platform options.
+---
+
+# Client
+
+<!-- sample: demos/notes/web/src/lib/client.ts -->
+
+```ts
+export const client = new ConvexEmbeddedClient({ url: import.meta.env.VITE_CONVEX_URL });
+```
+
+The client is Convex's `ConvexReactClient` to `ConvexProvider`, the `convex/react` hooks
+(`useQuery`, `useMutation`, `useAction`, `usePaginatedQuery`, `useConvexConnectionState`),
+`@convex-dev/react-query`'s `ConvexQueryClient` and auth providers that call `setAuth`. It has
+Convex's members, and a few of its own:
+
+| Member                                                | Does                                                                                                 |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `open()`                                              | opens the local store and starts replication; resolves once local work can run (a call opens it too) |
+| `query(ref, args)`, `mutation(ref, args, options?)`   | run a function where it is placed: on the device, or on the deployment                               |
+| `action(ref, args)`                                   | runs a local action on the device, or a hosted Convex action on the deployment                       |
+| `watchQuery(ref, args)`                               | Convex's `Watch`: `onUpdate(callback)` returns an unsubscriber, `localQueryResult()` reads           |
+| `prewarmQuery({ query, args })`                       | holds a query until its first answer                                                                 |
+| `connectionState()`, `subscribeToConnectionState(fn)` | Convex's `ConnectionState` (below)                                                                   |
+| `setAuth(fetchToken, onChange?)`, `clearAuth()`       | authentication, as Convex's (below)                                                                  |
+| `url`, `logger`                                       | the deployment's URL and the client's logger, as Convex's                                            |
+| `trace.subscribe(listener)`                           | every diagnostic span the client and its runtime produce                                             |
+| `flush()`                                             | resolves once every write committed before it survives a power cut                                   |
+| `reset()`                                             | deletes the whole local store and opens it again empty (below)                                       |
+| `close()`, `[Symbol.asyncDispose]()`                  | lets accepted mutations commit, then closes; idempotent                                              |
+
+## Reads
+
+Reads are deterministic. While replication is online, a query or watch answers once the
+deployment's copy of what it reads has landed on the device, and loads (`undefined`, as Convex's
+`useQuery`) until then; offline it answers from the local store, which is then the device's whole
+truth. A `usePaginatedQuery` list is its pages, whole and in order, up to the first still loading.
+
+A device holds a row only while a query it holds lists it, or its own pending write stands on
+it. A collaborative field no held query has read is held as a manifest: it loads online and is
+refused `EMBEDDED_FIELD_PENDING` offline, never read as empty. The store and the calls it serves
+end on an event, never because time passed: a store slow by any amount is waited for.
+
+A `mutation`'s `optimisticUpdate` is laid over the client's queries for a mutation the deployment
+runs (a plain Convex mutation) until it returns, as Convex's client lays it. A replicated or local
+mutation commits on the device and its watches answer the commit itself, so its optimistic update
+is not run.
+
+## Connection state
+
+`connectionState()` is Convex's shape. `isWebSocketConnected`, `hasEverConnected`,
+`connectionCount` and `connectionRetries` describe the replication session's socket.
+`inflightMutations` counts each write the device committed and the deployment has not yet
+settled, from its commit, online or offline, plus each hosted mutation in flight;
+`inflightActions` counts hosted actions in flight; `hasInflightRequests` is either being above
+zero, and `timeOfOldestInflightRequest` the oldest one's time. So `hasInflightRequests === false`
+means no write this device made is still only on it.
+
+## Authentication
+
+`setAuth(fetchToken, onChange?)` and `clearAuth()` work as Convex's. The device keeps one
+partition per signed-in user and one signed out, each with its own rows and writes: a write is
+made in the partition of the identity the client runs as, and is pushed once, under that
+identity, by that partition's session. Switching users moves the client to the other partition
+without touching the one it left, and every query reads the new one.
+
+After `setAuth`, every call and watch waits until the identity is admitted. A token naming the
+user the store already holds is admitted offline at once; any other waits for the deployment.
+`onChange` is called once per `setAuth`: `true` when an identity is admitted, `false` when the
+provider names no one or the deployment refuses its token. `clearAuth` signs out at once and calls
+nothing. Until the application first calls either, the client runs as the identity the store last
+held, and a store holding a signed-in identity starts no replication session until a provider is
+set. The core asks for a token when the deployment needs one, so `onRefreshChange` is never
+called.
+
+## Flush, close and reset
+
+A committed write is in the store's file at once; `flush()` and `close()` also sync it to the
+disk. A failed sync rejects `EMBEDDED_COMMIT_INDETERMINATE` and reopens the store, which decides
+whether the commit landed; calls in the meantime answer `EMBEDDED_STORE_ENDED`.
+
+`reset()` deletes everything this device holds that the deployment may not: unsynced writes,
+local tables, revisions only this device keeps, and files not yet uploaded. Use it when `open`
+fails `EMBEDDED_STORE_INCOMPATIBLE` (an outbox an incompatible version wrote); a store another
+version laid out differently needs none, since open empties it and replays its unsent writes. It
+works at any time, and calls made while it runs wait for the fresh store.
+
+## Options
+
+Each platform's client takes its own options beside Convex's client options:
+
+| Entrypoint      | Options                                                                                                              |
+| --------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `/browser`      | `url?`; the bundler supplies the functions and the worker                                                            |
+| `/node`, `/bun` | `application` (the generated `convex/embedded.generated.ts`, which the worker thread loads), `path`, `url?`, `otel?` |
+| `/native`       | `path?` (default `"convex-embedded.sqlite3"`), `url?`, `otel?`; the Metro adapter supplies the functions             |
+
+Omit `url` for a device-only client: hosted calls then fail `EMBEDDED_OFFLINE`. `otel` is your
+`@opentelemetry/api` module; every span is mirrored into its tracer.
+
+Of Convex's options, `logger`, `verbose`, `unsavedChangesWarning` and
+`skipConvexDeploymentUrlCheck` work as in Convex. `webSocketConstructor`,
+`onServerDisconnectError`, `reportDebugInfoToConvex`, `authRefreshTokenLeewaySeconds`,
+`expectAuth` and `initialAuthTokenReuse` are refused `EMBEDDED_UNSUPPORTED`: the replication
+socket is opened where the store runs, and the core fetches a token when the deployment asks for
+one. `prewarmQuery`'s `extendSubscriptionFor` and `usePaginatedQuery_experimental` are refused the
+same way.

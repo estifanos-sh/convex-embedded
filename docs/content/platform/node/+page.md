@@ -1,12 +1,13 @@
 ---
 title: Node and Bun
-description: Run Embedded on a worker thread with the packaged native storage addon.
+description: Run the native core on a worker thread with the packaged addon.
 ---
 
 # Node and Bun
 
-Node and Bun run the store, the device-capable Convex functions and replication on a
-`worker_threads` Worker the client starts, over the packaged Rust-native addon. Your program's
+Node and Bun run the core (the store, replication and the QuickJS runtime the device-capable
+Convex functions run in) on a `worker_threads` Worker the client starts, from the packaged
+native addon. Your program's
 main thread only posts calls to it and receives their answers, as a browser page does with its
 worker, so it never waits on the store.
 

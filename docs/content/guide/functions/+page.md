@@ -1,0 +1,121 @@
+---
+title: Functions
+description: Where a table's rows live, which builder runs where, and what a replicated write does on the device and the deployment.
+---
+
+# Functions
+
+## Schema
+
+`defineEmbeddedSchema(tables, options?)` from `@estifanos-sh/convex-embedded/schema` takes
+Convex's `defineSchema` options. Each table says where its rows live:
+
+| Declaration                    | Rows live                                         | Read by                                                                 |
+| ------------------------------ | ------------------------------------------------- | ----------------------------------------------------------------------- |
+| `replicatedTable(fields)`      | on the deployment and each device that reads them | `replicated.*` on either side; plain Convex functions on the deployment |
+| `localTable(fields)`           | on this device only                               | `local.*`                                                               |
+| `defineTable(fields)` (Convex) | on the deployment only                            | plain Convex functions                                                  |
+
+Indexes and search indexes work on replicated and local tables, on the device as on the
+deployment; a staged or vector index is the deployment's alone. A replicated function that reads a
+table which is not replicated fails `EMBEDDED_UNSUPPORTED`.
+
+## Builders
+
+`defineEmbedded({ component, manifest, schema })` in `convex/embedded.ts` returns `replicated` and
+`revisions`; the generated `convex/embedded.generated.ts` exports `local`.
+
+| Builder                                          | Runs                                                                        |
+| ------------------------------------------------ | --------------------------------------------------------------------------- |
+| `replicated.query`, `replicated.mutation`        | on the device, and on the deployment, which runs each device mutation again |
+| `replicated.internalMutation`                    | on the deployment, called by other functions or the scheduler               |
+| `local.query`, `local.mutation`, `local.action`  | on the device only                                                          |
+| `local.internalMutation`, `local.internalAction` | on the device only, as internal functions                                   |
+| Convex's `query`, `mutation`, `action`           | on the deployment only                                                      |
+
+## Replicated mutations
+
+A replicated mutation runs on the device against what it holds and commits its rows, and the
+record it will push, in one transaction before the call resolves, online or offline. The commit
+is in the store's file when the call resolves, so it survives a reload, a closed tab or a killed
+process; it survives a power cut once a later `client.flush()` or `close()` returns
+([Guarantees](/features/guarantees)).
+
+The device pushes its writes in order, and the deployment admits each once, by its replica and
+counter, so a resend is answered as the first send was. The deployment runs the same handler on
+what it holds, and that run is the truth: the device's rows take what it wrote, so for plain
+fields the later write wins unless the handler reads and decides. The run sees the device's
+clock and draws: `Date.now()` is the time the device ran the mutation, and `Math.random`,
+`crypto.randomUUID` and `crypto.getRandomValues` draw what they drew on the device.
+
+A run the handler throws on settles `EMBEDDED_REJECTED`, one that crosses a Convex limit or a
+record's bound `EMBEDDED_INADMISSIBLE`, and a write a copy of the store already pushed
+`EMBEDDED_REPLAY_RECLAIMED`. None writes anything on the deployment, and the device keeps its
+version of each row as a `rejected` revision, which the application reads through
+[revisions](/features/revisions). A refusal is logged through the client's `logger`, as Convex's
+client logs a failed mutation. Collaborative fields merge and never conflict.
+
+A device runs a replicated mutation within Convex's limits plus what the deployment's run of it
+will add, so a write that would cross one there is refused `EMBEDDED_INADMISSIBLE` on the device at
+once and writes nothing. A local function is bound by no Convex transaction limit.
+
+## Hosted functions
+
+A plain Convex function runs on the deployment, as Convex's client runs it, over the one
+replication socket. A hosted query loads (`undefined`) until the deployment answers. A hosted
+mutation waits in memory for the session and is sent once under one request id; it is not kept
+across a reload, and a close that takes it after a socket did answers
+`EMBEDDED_HOSTED_INDETERMINATE`. A hosted action goes once and is refused `EMBEDDED_OFFLINE` when
+the deployment cannot be reached; it is never queued. A client with no `url` refuses all three
+`EMBEDDED_OFFLINE`.
+
+## Device-only functions
+
+`local.*` functions live in directories outside `convex/`, which the bundler takes as its `local`
+option. They read and write `localTable` rows, read replicated ones, and never reach the
+deployment. The client calls a public one by its import:
+`client.mutation(toggle, { documentId })`.
+
+A local action runs on the device with Convex's action context (`runQuery`, `runMutation`,
+`scheduler`, `storage`, `auth`), online or offline, for what only the device can do: `fetch` from
+it, its own secrets, its network. As in Convex it is no transaction: each `runQuery` and
+`runMutation` is its own, and a replicated mutation it runs replicates as a client's does. Its
+`ctx.storage.store` and `get` work offline, and a file it stores uploads as any device file does.
+A device action does not run another action: `ctx.runAction` is refused `EMBEDDED_UNSUPPORTED`,
+and a `local.internalAction` is reached through the scheduler.
+
+## Scheduler
+
+A local mutation's and a local action's `ctx.scheduler` schedule and cancel local functions only
+(anything else is `EMBEDDED_INVALID_ARGUMENT`), and the device runs them. As in Convex, a
+mutation's jobs take effect only if it commits, an action's at once whatever its outcome, and a
+scheduled action runs at most once.
+
+A replicated mutation's `ctx.scheduler` on the device schedules replicated mutations. A local
+function is refused `EMBEDDED_INVALID_ARGUMENT`, and so, today, is a plain Convex function, which
+the device does not hold ("not a registered function"), although the deployment's run of the same
+mutation would schedule it.
+
+## Pagination
+
+A paginated query reads as Convex's does on either side: `maximumRowsRead` and
+`maximumBytesRead` bound the rows read before any filter, and a page cut by them answers
+`pageStatus` `"SplitRequired"` (`"SplitRecommended"` as it nears them) with a `splitCursor`. Search
+pages are not bounded by them, as in Convex.
+
+## Where the device differs
+
+A function on the device runs in QuickJS, from the pack the bundler compiles, with Convex's
+globals and Convex's errors for what Convex refuses. Two differences are deliberate:
+
+- **No WebAssembly.** `WebAssembly` is absent on the device, and the build refuses
+  `EMBEDDED_DEFINITION` an application whose device functions import a `.wasm` file or read it.
+  Put such work in a plain Convex function.
+- **No environment variables.** A deployment's secrets never ship to a device: `process.env`
+  reads every name as `undefined` there. A replicated function's run on the deployment reads
+  Convex's own.
+
+`ctx.meta.getDeploymentMetadata()` answers what the deployment said when the device last
+connected, so a device that has never connected refuses it `EMBEDDED_OFFLINE`.
+`getRequestMetadata()` has no `ip` or `userAgent` on the device, and a local function's
+`getTransactionMetrics()` reads `Infinity` for each limit.

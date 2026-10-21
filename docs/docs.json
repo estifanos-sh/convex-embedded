@@ -5,25 +5,35 @@
   "description": "The local-first runtime for Convex applications.",
   "repository": "estifanos-sh/convex-embedded",
   "installCommand": "pnpm add @estifanos-sh/convex-embedded",
-  "startSlug": "/platform/browser",
+  "startSlug": "/start/quickstart",
   "llmsDescription": "Local-first storage and replication for Convex applications using @estifanos-sh/convex-embedded.",
   "hero": {
     "eyebrow": "Local-first runtime for Convex",
     "status": "Open source",
     "deck": "Ordinary Convex schemas and functions, backed by durable device storage and replication.",
     "paletteLabel": "Add Embedded to a Convex project",
-    "paletteSlug": "/platform/browser",
-    "paletteText": "local · replicated · hosted",
+    "paletteSlug": "/start/quickstart",
+    "paletteText": "local \u00b7 replicated \u00b7 hosted",
     "cards": [
+      {
+        "slug": "/start/quickstart",
+        "title": "Quickstart",
+        "body": "A Vite app that works offline, step by step."
+      },
       {
         "slug": "/platform/browser",
         "title": "Browser",
-        "body": "Bundle one worker-owned WASM storage runtime."
+        "body": "One worker-owned WASM core over OPFS."
       },
       {
         "slug": "/platform/native",
         "title": "React Native",
-        "body": "Use the native storage library through Metro."
+        "body": "The native core as a C++ TurboModule through Metro."
+      },
+      {
+        "slug": "/platform/ios",
+        "title": "iOS and Android",
+        "body": "Convex's Swift and Kotlin clients over the device's store."
       },
       {
         "slug": "/features/collaborative-fields",
@@ -33,11 +43,28 @@
       {
         "slug": "/platform/node",
         "title": "Node and Bun",
-        "body": "Run device-capable functions with native storage in-process."
+        "body": "The native core on a worker thread."
       }
     ]
   },
   "sidebar": [
+    {
+      "label": "Start",
+      "items": [
+        {
+          "title": "Quickstart",
+          "slug": "/start/quickstart"
+        },
+        {
+          "title": "Functions",
+          "slug": "/guide/functions"
+        },
+        {
+          "title": "Client",
+          "slug": "/guide/client"
+        }
+      ]
+    },
     {
       "label": "Platforms",
       "items": [
@@ -48,6 +75,14 @@
         {
           "title": "React Native and Metro",
           "slug": "/platform/native"
+        },
+        {
+          "title": "iOS (Swift)",
+          "slug": "/platform/ios"
+        },
+        {
+          "title": "Android (Kotlin)",
+          "slug": "/platform/android"
         },
         {
           "title": "Node and Bun",
@@ -63,8 +98,33 @@
           "slug": "/features/collaborative-fields"
         },
         {
+          "title": "Revisions",
+          "slug": "/features/revisions"
+        },
+        {
+          "title": "Files",
+          "slug": "/features/files"
+        },
+        {
+          "title": "Search",
+          "slug": "/features/search"
+        },
+        {
           "title": "Guarantees",
           "slug": "/features/guarantees"
+        }
+      ]
+    },
+    {
+      "label": "Reference",
+      "items": [
+        {
+          "title": "Errors",
+          "slug": "/reference/errors"
+        },
+        {
+          "title": "Exports",
+          "slug": "/reference/exports"
         }
       ]
     }

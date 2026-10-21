@@ -35,7 +35,7 @@ const pages = [
   ...markdown(LAWS),
   ...harness,
   "docs/AGENTS.md",
-  "packages/embedded/README.md",
+  "README.md",
 ].sort();
 
 const found: string[] = [];

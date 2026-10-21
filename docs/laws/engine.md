@@ -89,11 +89,19 @@ build `EMBEDDED_DEFINITION` with that text, and a device that meets one fails th
 
 ## No WebAssembly
 
-A device runs no WebAssembly. This is the one deliberate divergence from Convex's runtime, by
-the owner's decision: `WebAssembly` is absent from a device's globals, as in a plain QuickJS, and
+A device runs no WebAssembly. This is one of the two deliberate divergences from Convex's
+runtime (the other is the environment, below), by the owner's decision: `WebAssembly` is absent from a device's globals, as in a plain QuickJS, and
 the device pack (`src/bundler/device.ts`) refuses at build time, `EMBEDDED_DEFINITION`, an
 application whose device graph imports a `.wasm` file or reads the `WebAssembly` global, before
 it writes anything. A function that needs WebAssembly belongs in an action or on the deployment.
+
+## No environment variables
+
+A device holds none of the deployment's environment variables, the second deliberate divergence:
+a deployment's secrets never ship to a device. `process.env` checks a name as Convex does
+(`src/runtime/globals/process.ts`, with Convex's text for a name it refuses) and reads every valid
+one as `undefined` (`op::ENVIRONMENT`, `crates/kernel/src/handlers/session.rs`), on the device
+alone; a replicated function's run on the deployment reads Convex's own.
 
 ## Pack
 

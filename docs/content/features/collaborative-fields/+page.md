@@ -46,19 +46,16 @@ export const rename = replicated.mutation({
 A list or tree item carries the engine's identity as `_id`, as a Convex document carries its own:
 write an item without `_id` to add it, leave one out to remove it, and reorder the array to move.
 
-The diff is taken against the field as the mutation finds it, not against what the caller last
-saw. A change the device has not received yet is never overwritten: it merges. But a long-lived
-editor that writes back its whole value from an older view removes what other writers added since
-it last applied, so it applies remote changes before it writes, or writes only its own edit since
-the value it last applied.
-
 Large documents are normalized the Convex way: keep each block in a row of its own with its own
 rich text, keep the order in an `e.list(v.id("blocks"))`, and read the blocks with an ordinary
-paginated query. Offline, a mutation runs on the device and its change merges when it syncs; a
-scheduled or internal mutation writes the same way on the deployment.
+paginated query. `e.list`, `e.tree` and `e.cell` are declared inside an `e.doc` projection only;
+`e.text`, `e.count` and `e.set` are fields of their own too. Offline, a mutation runs on the device
+and its change merges when it reaches the deployment; a scheduled or internal mutation writes the
+same way on the deployment.
 
-**The stale-view hazard.** The diff is taken against what the mutation read, not against what the
-caller last saw. A long-lived editor that sends its whole text, computed from a view older than
+**The stale-view hazard.** The diff is taken against the field as the mutation finds it, not
+against what the caller last saw, so a change the device has not received yet is never
+overwritten: it merges. But a long-lived editor that sends its whole text, computed from a view older than
 the field, writes that old view back and removes what other writers added since. Send the edit
 instead (the text the editor started from and the text it shows now, rebased in the mutation onto
 the field as it stands), or apply incoming changes before writing. The demo's `editTitle`
@@ -73,16 +70,12 @@ truncates or retries the write. The error is the same on the device and on the d
 nothing of the field's history, so the application decides what to do instead: split a long paste
 into several mutations, or keep a large body in rows of its own.
 
-| Limit                                                                                                                | Past it                                            |
-| -------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| One text insertion holds at most 65,536 characters (Unicode scalar values)                                           | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`   |
-| One removal or mark covers at most 65,536 characters                                                                 | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`   |
-| A mutation's write of one field compiles to at most 256 changes (inserts, removals, members, keys, moves)            | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`   |
-| A field's value holds at most 1024 fields per object, 8192 items per array, and 1 MiB of JSON                        | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`   |
-| A row is one Convex document, held to Convex's document limits (1 MiB, 1,024 top-level fields, 16 levels)            | `EMBEDDED_INVALID_ARGUMENT`, with Convex's message |
-| A set member matches the member validator `e.set(member)` declares                                                   | `EMBEDDED_INVALID_ARGUMENT`                        |
-| A value of the kind's shape: a string for text, an integer for a count, an array for a set, an object for a document | `EMBEDDED_INVALID_ARGUMENT`                        |
-
-A text diff is at most one insertion and one removal per changed run, so a write that replaces
-more than 65,536 characters in one place, such as a paste, is refused; a write of the same text in
-smaller steps is not.
+| Limit                                                                                                                     | Past it                                            |
+| ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| A mutation's write compiles to at most 256 changes across every field it writes, its nested `runMutation` calls' included | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`   |
+| A field's value holds at most 1024 fields per object, 8192 items per array, and 1 MiB of JSON                             | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`   |
+| One write of one field is at most 1 MiB as the deployment logs it (about 1,048,000 ASCII characters of text)              | `EMBEDDED_INADMISSIBLE`, refusal `limitExceeded`   |
+| A row is one Convex document, held to Convex's document limits (1 MiB, 1,024 top-level fields, 16 levels)                 | `EMBEDDED_INVALID_ARGUMENT`, with Convex's message |
+| A set member matches the member validator `e.set(member)` declares                                                        | `EMBEDDED_INVALID_ARGUMENT`                        |
+| A value of the kind's shape: a string for text, an integer for a count, an array for a set, an object for a document      | `EMBEDDED_INVALID_ARGUMENT`                        |
+| A list or tree `_id` the field holds, and a rich text whose first write carries no marks                                  | `EMBEDDED_INVALID_ARGUMENT`                        |

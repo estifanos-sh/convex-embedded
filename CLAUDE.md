@@ -9,7 +9,7 @@ reference to the relevant specification. Match the surrounding comment density.
 A local-first runtime for Convex applications: plain Convex queries, mutations, pagination and
 file storage run on a device's own durable store (browser, Node, Bun, iOS, Android) and replicate
 with a Convex deployment. Only what the code cannot tell you lives here. The protocol's laws are
-[`docs/laws`](docs/laws/README.md); patterns and procedures are skills (`.agents/skills`, linked for
+[`docs/laws`](docs/laws/index.md); patterns and procedures are skills (`.agents/skills`, linked for
 Claude Code under `.claude/skills`), loaded when relevant:
 
 | Skill                  | Load it                                                                                                                                             |

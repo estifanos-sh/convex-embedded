@@ -200,21 +200,21 @@ on the snapshot and settles as any record does.
 
 Legend: **Y** = guaranteed. **U** = unsupported; the claim is not made. **—** = does not apply.
 
-| Event                                                    | cell | count | set | map | sequence | text | tree |
-| -------------------------------------------------------- | ---- | ----- | --- | --- | -------- | ---- | ---- |
-| clean close and reopen keeps accepted bytes              | Y    | Y     | Y   | Y   | Y        | Y    | Y    |
-| OPFS reopen keeps field bytes                            | Y    | Y     | Y   | Y   | Y        | Y    | Y    |
-| process kill with a pending, settled or archived record  | Y    | Y     | Y   | Y   | Y        | Y    | Y    |
-| offline edit, later join: merged or archived, never lost | Y    | Y     | Y   | Y   | Y        | Y    | Y    |
-| a keyed edit authored on another base still merges       | Y    | Y     | Y   | Y   | —        | —    | —    |
-| a record of several fields settles once for all of them  | Y    | Y     | Y   | Y   | Y        | Y    | Y    |
-| a hosted write is placed as a device's merged record is  | Y    | Y     | Y   | Y   | Y        | Y    | Y    |
-| every replica converges on the deployment's value        | Y    | Y     | Y   | Y   | Y        | Y    | Y    |
-| a record past a bound lands nothing                      | Y    | Y     | Y   | Y   | Y        | Y    | Y    |
-| a retracted item never renders again                     | —    | —     | —   | —   | Y        | Y    | Y    |
-| a retracted item still anchors its neighbours            | —    | —     | —   | —   | Y        | Y    | Y    |
-| a tree move the cycle law refuses goes back              | —    | —     | —   | —   | —        | —    | Y    |
-| replica writer, counter and clock across restart         | Y    | Y     | Y   | Y   | Y        | Y    | Y    |
+| Event                                                    | cell | count | set | doc | list | text | tree |
+| -------------------------------------------------------- | ---- | ----- | --- | --- | ---- | ---- | ---- |
+| clean close and reopen keeps accepted bytes              | Y    | Y     | Y   | Y   | Y    | Y    | Y    |
+| OPFS reopen keeps field bytes                            | Y    | Y     | Y   | Y   | Y    | Y    | Y    |
+| process kill with a pending, settled or archived record  | Y    | Y     | Y   | Y   | Y    | Y    | Y    |
+| offline edit, later join: merged or archived, never lost | Y    | Y     | Y   | Y   | Y    | Y    | Y    |
+| a keyed edit authored on another base still merges       | Y    | Y     | Y   | Y   | —    | —    | —    |
+| a record of several fields settles once for all of them  | Y    | Y     | Y   | Y   | Y    | Y    | Y    |
+| a hosted write is placed as a device's merged record is  | Y    | Y     | Y   | Y   | Y    | Y    | Y    |
+| every replica converges on the deployment's value        | Y    | Y     | Y   | Y   | Y    | Y    | Y    |
+| a record past a bound lands nothing                      | Y    | Y     | Y   | Y   | Y    | Y    | Y    |
+| a retracted item never renders again                     | —    | —     | —   | —   | Y    | Y    | Y    |
+| a retracted item still anchors its neighbours            | —    | —     | —   | —   | Y    | Y    | Y    |
+| a tree move the cycle law refuses goes back              | —    | —     | —   | —   | —    | —    | Y    |
+| replica writer, counter and clock across restart         | Y    | Y     | Y   | Y   | Y    | Y    | Y    |
 
 A record commits in the same store transaction as its rows and envelope, so every crash law of the
 store ("Acknowledged writes are durable", below) holds for it as for a row, natively and on OPFS. A
@@ -314,8 +314,9 @@ Two error codes describe the failure:
 | `EMBEDDED_COMMIT_INDETERMINATE` | The commit whose sync failed                                                  | The commit may or may not have landed. The reopened store decides. |
 | `EMBEDDED_STORE_ENDED`          | Every later call on the ended instance: reads, mutations, fences, checkpoints | The call did nothing. Issue it again once the store has reopened.  |
 
-A mutation that failed with either code can be retried under the same mutation id. The reopened
-store's mutation ledger runs it at most once.
+A call answered `EMBEDDED_STORE_ENDED` did nothing and can be issued again once the store has
+reopened. One answered `EMBEDDED_COMMIT_INDETERMINATE` may have committed: read what it wrote from
+the reopened store before issuing it again.
 
 ```ts
 import { EmbeddedError } from "@estifanos-sh/convex-embedded/browser";
@@ -334,20 +335,7 @@ try {
 Every error a caller can see carries a code: an `EmbeddedError` with its `code` on the device, and
 a `ConvexError` whose `data.code` names it on the deployment. A caller branches on the code; the
 message is diagnostic text. The one exception is an application's own error, which is rethrown
-as the handler threw it.
-
-| Code                                                                               | Meaning                                                                                                                                                                                                                                                    |
-| ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `EMBEDDED_INVALID_ARGUMENT`                                                        | input the caller passed is not accepted (a value its kind or validator refuses, a set member outside its validator, an `_id` the field does not hold, a capability, below); the message keeps Convex's text where Convex documents an error for that input |
-| `EMBEDDED_INVARIANT`                                                               | an engine or binding assumption broke; unreachable by callers, a bug to report                                                                                                                                                                             |
-| `EMBEDDED_DEFINITION`                                                              | a schema or function definition is invalid, or the application cannot be bundled                                                                                                                                                                           |
-| `EMBEDDED_FIELD_PENDING`                                                           | a collaborative field the device holds only as its manifest: a query reading it offline, or a mutation reading or writing it                                                                                                                               |
-| `EMBEDDED_REJECTED`                                                                | the application's handler threw on the deployment; a same-id retry answers it, with the `ConvexError` data the handler threw                                                                                                                               |
-| `EMBEDDED_INADMISSIBLE`                                                            | a write crossed a bound, which its `refusal` names                                                                                                                                                                                                         |
-| `EMBEDDED_REPLAY_RECLAIMED`                                                        | the deployment already settled the write under a copy of this store; it was archived, not applied here                                                                                                                                                     |
-| `EMBEDDED_RUNTIME`, `EMBEDDED_REPLICATION`, `EMBEDDED_STORAGE`, `EMBEDDED_OFFLINE` | the host, the remote channel, local storage, or the missing deployment failed                                                                                                                                                                              |
-| `EMBEDDED_STORE_INCOMPATIBLE`                                                      | the path holds an outbox of unsent writes this version cannot read; open refuses it, leaves every byte, and opens only after a reset. A store another layout wrote is emptied at open instead, its unsent writes replayed                                  |
-| `EMBEDDED_HOSTED_INDETERMINATE`                                                    | a hosted mutation or action returned no definitive result before the client closed; the deployment may have committed it. A hosted query in the same case is `EMBEDDED_CLOSED`                                                                             |
+as the handler threw it. [Errors](/reference/errors) lists every code.
 
 A write past a bound, on the device or the deployment, is `EMBEDDED_INADMISSIBLE` with a `refusal`
 from the one vocabulary both sides share (`AdmissionCode`, `limitExceeded`): `error.refusal` on the
