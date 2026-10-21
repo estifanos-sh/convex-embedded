@@ -1188,6 +1188,21 @@ impl View {
         }
     }
 
+    /// Read every page not read yet, in place, every clone sharing what it read: a whole-value
+    /// read of a view opened at its top (`lazy`).
+    pub fn read(&self, nodes: &dyn Nodes) -> Result<(), Error> {
+        let mut stack: Vec<&Slot> = self.top.iter().collect();
+        while let Some(slot) = stack.pop() {
+            if let Held::Stub(stub) = &slot.held {
+                stub.row.fill(nodes)?;
+            }
+            if let Some(block) = slot.read() {
+                stack.extend(&block.slots);
+            }
+        }
+        Ok(())
+    }
+
     /// Every leaf in order: a whole-value read, of a view read in part the leaves read.
     #[must_use]
     pub fn all(&self) -> Vec<Leaf> {

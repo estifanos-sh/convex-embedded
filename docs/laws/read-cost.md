@@ -18,15 +18,18 @@ where a walk steps onto it, an item it looks up found through the run index each
 (`FieldRuns`), and its overrides and own-authored-delete marks are the ones its version keeps
 beside its tops (`Meta::lists`); a field of another kind whose overlay the store keeps reads its
 canonical version only once an operation needs it, so a read or a write on that overlay opens one
-version, not two; a rich text's, a tree's and those of the older version a pending
-record's after-image replays are still read whole. A plain text's view tree opens at its top in the
-same way: a view page is read where a walk or an edit's offsets step onto it (`Held::Stub`,
+version, not two; a tree's, a composite's rich texts' and those of the older version a pending
+record's after-image replays are still read whole. A text's view tree, plain or rich,
+opens at its top in the same way: a view page is read where a walk or an edit's offsets step onto it (`Held::Stub`,
 `crates/sequence/src/v2/view.rs`), and its rope holds the chunks of the pages read, the rest holes,
 each a range of a subtree's scalars that an edit splits or trims without reading it; regenerating
 the view around an edit reads the pages its walk steps onto, so an answer entry or a keystroke costs
 the paths it touches; what reads the whole value (a render, the diff a write is taken against, a
-searched field's chunks) reads every page. A rich text's view and a composite's texts' views are
-read whole. The deployment opens a field of another kind
+searched field's chunks) reads every page. A rich text's mark view opens at its top too: a change
+finds the stretches it meets by one search of the view for each key it holds, its keys found by a
+search past each, and ranks a stretch's ends through the order where those searches step, so a
+keystroke costs the keys and the paths it touches, never every mark; a render reads the mark view
+and the order whole. A composite's texts' views are read whole. The deployment opens a field of another kind
 in part too ("App tables and the component"): a batch reads the directory entries, view and order
 pages its records touch and the paths above them, a `B` its directory and views whole and its
 orders where its steps reach, and a compile what its `B`'s frame does not carry. The overlay's pages are written again as the

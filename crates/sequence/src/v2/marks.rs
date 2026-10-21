@@ -4,13 +4,13 @@
 //!
 //! The mark view tree holds the maximal stretches of one key and value that render: leaves
 //! `0x0A ‖ scalar(first) ‖ scalar(last) ‖ lp(key) ‖ val(value)` keyed `scalar(first) ‖ lp(key)`,
-//! ordered by (key, rank). Beside it, every stretch by where it starts (`Spans`) finds the keys a
-//! change meets by position, a logarithm for each, however many keys overlap there, and the claims
-//! under one key are read off that key's stretches. Each change lifts the leaves of the stretches
-//! it touches and lands those it leaves, at their (key, rank) place, so the view changes O(h)
-//! pages an interval. Ordered by key first, a key's
-//! stretches lie together in rank order, so the stretch holding a rank is found by one search of
-//! the view, which is what a lazily loaded view (`v2/marks.ts`) reads instead of every stretch.
+//! ordered by (key, rank). Ordered by key first, a key's stretches lie together in rank order, so
+//! the stretch of a key holding a rank is found by one search of the view, and a change finds the
+//! stretches it meets by one search for each key the view holds, its keys found by a search past
+//! each (`keys`): a view opened at its top (`View::lazy`) reads the pages those searches step
+//! onto, never every stretch, and no rank is read until a change asks for it. Each change lifts the
+//! leaves of the stretches it touches and lands those it leaves, at their (key, rank) place, so
+//! the view changes O(h) pages an interval.
 //!
 //! A replica's own unsequenced record folds its marks on with a claim (its fold seq) beside each
 //! key it assigned, `0x0B ‖ scalar(first) ‖ scalar(last) ‖ lp(key) ‖ u64(claim) ‖ opt(value)`, a
@@ -31,7 +31,7 @@ use crate::values::Values;
 use super::codec;
 use super::order::Order;
 use super::resolve::{Interval, Range};
-use super::spans::Spans;
+use super::store::Nodes;
 use super::store::Tree;
 use super::view::{Leaf, View};
 
@@ -127,12 +127,15 @@ type Piece = (u64, u64, Option<Assigned>);
 /// A key's stretches an insert cuts, or a removal leaves, to land once the order holds the change.
 pub type Landing = Vec<(String, Vec<Stretch>)>;
 
-/// A text's marks: the mark view over their stretches, and beside it every stretch by where it
-/// starts, so a change finds the keys whose stretches it meets by position.
+/// A text's marks: the mark view over their stretches, and the keys it holds once a change asked.
 #[derive(Clone)]
 pub struct Marks {
-    spans: Spans,
     pub view: View,
+    /// Every key a stretch is held under, by its bytes, once a change asked: a key whose last
+    /// stretch left stays, its search finding none.
+    keys: Option<Vec<Arc<str>>>,
+    /// Whether every page of the view is read: what a render reads (`read`).
+    whole: bool,
 }
 
 impl std::fmt::Debug for Marks {
@@ -147,30 +150,87 @@ impl Marks {
     #[must_use]
     pub fn new(container: u32) -> Self {
         Self {
-            spans: Spans::default(),
             view: View::of(container, Tree::Marks),
+            keys: Some(Vec::new()),
+            whole: true,
         }
     }
 
     /// The heap the marks hold beside their own size: for each stretch its leaf in the view with
-    /// its name, its bytes and its value, and its place in the index of stretches.
+    /// its name, its bytes and its value, and the keys.
     #[must_use]
     pub fn heap(&self) -> usize {
-        self.spans.heap() + self.view.heap(ARC + 3 * ID)
+        self.view.heap(ARC + 3 * ID)
+            + self.keys.as_ref().map_or(0, |keys| {
+                keys.iter().map(|key| ARC + key.len()).sum::<usize>()
+            })
     }
 
-    /// The marks a version's mark view holds, every stretch indexed where `order` places it.
-    pub fn open(view: View, order: &Order) -> Result<Self, Error> {
-        let mut spans = Spans::default();
-        for leaf in view.all() {
-            let (first, last, key) = Self::decode(&leaf)?;
-            spans.add(
-                Self::rank(order, &first)?,
-                Self::rank(order, &last)? + 1,
-                key,
-            );
+    /// The marks a version's mark view holds; `whole` when every page of it is read.
+    #[must_use]
+    pub const fn open(view: View, whole: bool) -> Self {
+        Self {
+            view,
+            keys: None,
+            whole,
         }
-        Ok(Self { spans, view })
+    }
+
+    /// Whether every page of its view is read, so no walk of it steps onto a page not read.
+    #[must_use]
+    pub const fn whole(&self) -> bool {
+        self.whole
+    }
+
+    /// Read every page of its view: what a render reads.
+    pub fn read(&mut self, nodes: &dyn Nodes) -> Result<(), Error> {
+        self.view.read(nodes)?;
+        self.whole = true;
+        Ok(())
+    }
+
+    /// Every key the view holds, by its bytes: from the first leaf, each next key found by one
+    /// search past the last, so `k` keys read `k` searches of the view, never every stretch.
+    fn keys(&mut self) -> Result<Vec<Arc<str>>, Error> {
+        if let Some(keys) = &self.keys {
+            return Ok(keys.clone());
+        }
+        let mut keys: Vec<Arc<str>> = Vec::new();
+        let (mut at, count) = (0, self.view.leaves());
+        while at < count {
+            let key: Arc<str> = Arc::from(self.key(at)?);
+            let (mut low, mut high) = (at + 1, count);
+            while low < high {
+                let middle = low + (high - low) / 2;
+                if *self.key(middle)? <= *key {
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            keys.push(key);
+            at = low;
+        }
+        self.keys = Some(keys.clone());
+        Ok(keys)
+    }
+
+    /// The key of leaf `at`.
+    fn key(&self, at: u64) -> Result<String, Error> {
+        let (_, leaf) = self
+            .view
+            .leaf(at)?
+            .ok_or_else(|| Error::mismatch("a mark leaf past the view"))?;
+        Ok(Self::decode(&leaf)?.2.to_owned())
+    }
+
+    /// `key` holds a stretch: a key the keys found do not hold joins them.
+    fn known(&mut self, key: &str) {
+        if let Some(keys) = &mut self.keys {
+            if let Err(at) = keys.binary_search_by(|held| (**held).cmp(key)) {
+                keys.insert(at, Arc::from(key));
+            }
+        }
     }
 
     /// The first scalar, last scalar and key a leaf names.
@@ -368,19 +428,17 @@ impl Marks {
             let leaf = Self::leaf(order, key, stretch)?;
             let at = self.index(order, stretch.from, key)?;
             self.view.replace(at, at, vec![leaf])?;
-            self.spans.add(stretch.from, stretch.to, key);
+        }
+        if !stretches.is_empty() {
+            self.known(key);
         }
         Ok(())
     }
 
     /// Take `key`'s `stretches`, which start at leaf `start` of the view, out of it.
-    fn lift(&mut self, key: &str, start: u64, stretches: &[Stretch]) -> Result<(), Error> {
+    fn lift(&mut self, start: u64, stretches: &[Stretch]) -> Result<(), Error> {
         self.view
-            .replace(start, start + stretches.len() as u64, Vec::new())?;
-        for stretch in stretches {
-            self.spans.remove(stretch.from, key);
-        }
-        Ok(())
+            .replace(start, start + stretches.len() as u64, Vec::new())
     }
 
     /// `key`'s stretches meeting visible ranks `from..to`, each cut to them.
@@ -408,10 +466,14 @@ impl Marks {
         if rank == 0 {
             return Ok(cut);
         }
-        for key in self.spans.meeting(rank, rank) {
-            let (start, stretches) = self.touching(order, &key, rank - 1, rank)?;
-            self.lift(&key, start, &stretches)?;
-            cut.push((key, stretches));
+        for key in self.keys()? {
+            let (start, mut stretches) = self.touching(order, &key, rank - 1, rank)?;
+            stretches.retain(|stretch| stretch.to > rank);
+            if stretches.is_empty() {
+                continue;
+            }
+            self.lift(start, &stretches)?;
+            cut.push((key.to_string(), stretches));
         }
         Ok(cut)
     }
@@ -425,7 +487,6 @@ impl Marks {
         len: u64,
         cut: Landing,
     ) -> Result<(), Error> {
-        self.spans.shift(rank, len);
         for (key, stretches) in cut {
             let mut halves = Vec::with_capacity(2 * stretches.len());
             for stretch in stretches {
@@ -451,12 +512,12 @@ impl Marks {
         let low = from.saturating_sub(1);
         let gone = to - from;
         let mut left = Vec::new();
-        for key in self.spans.meeting(low, to + 1) {
+        for key in self.keys()? {
             let (start, stretches) = self.touching(order, &key, low, to + 1)?;
             if stretches.is_empty() {
                 continue;
             }
-            self.lift(&key, start, &stretches)?;
+            self.lift(start, &stretches)?;
             let mut pieces = Vec::with_capacity(2 * stretches.len());
             for stretch in stretches {
                 pieces.push((
@@ -472,20 +533,13 @@ impl Marks {
                     ));
                 }
             }
-            left.push((key, Self::stretches(pieces)));
+            left.push((key.to_string(), Self::stretches(pieces)));
         }
         Ok(left)
     }
 
-    /// Visible ranks `from..to` taken out, the order already without them: `left` lands.
-    pub fn removed(
-        &mut self,
-        order: &Order,
-        from: u64,
-        to: u64,
-        left: Landing,
-    ) -> Result<(), Error> {
-        self.spans.shift(to, from.wrapping_sub(to));
+    /// Visible ranks taken out, the order already without them: `left` lands.
+    pub fn removed(&mut self, order: &Order, left: Landing) -> Result<(), Error> {
         for (key, stretches) in left {
             self.land(order, &key, &stretches)?;
         }
@@ -604,18 +658,18 @@ impl Marks {
             .collect::<Result<Vec<_>, Error>>()?;
         self.view
             .replace(start, start + touched.len() as u64, leaves)?;
-        for stretch in &touched {
-            self.spans.remove(stretch.from, key);
-        }
-        for stretch in &stretches {
-            self.spans.add(stretch.from, stretch.to, key);
+        if !stretches.is_empty() {
+            self.known(key);
         }
         Ok(())
     }
 
     /// The marks as they render: each stretch as `(from, to, key, value)`, ordered by `from`,
-    /// then key.
+    /// then key. A view opened at its top is read whole first (`read`).
     pub fn render(&self, order: &Order) -> Result<Vec<Rendered>, Error> {
+        if !self.whole {
+            return Err(Error::mismatch("marks read in part, rendered whole"));
+        }
         let mut out = self.stretched(order)?;
         out.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
         Ok(out)

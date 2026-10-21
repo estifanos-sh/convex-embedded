@@ -357,7 +357,7 @@ fn rows(dir: &Path) -> Result<(), StorageError> {
     );
     let rich = crate::fixture::device::rich();
     let sizes: &[(usize, usize)] = if rich {
-        &[(10_000, 200), (100_000, 200)]
+        &[(10_000, 200), (100_000, 200), (1_000_000, 200)]
     } else {
         &[(10_000, 0), (100_000, 0), (1_000_000, 0)]
     };

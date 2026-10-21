@@ -329,9 +329,15 @@ impl Text {
         }
     }
 
-    /// Read every page of its view a whole-value read renders (`Text::paged`).
+    /// Read every page of its view a whole-value read renders (`Text::paged`): a rich text's
+    /// marks too, and its order, which ranks them.
     pub fn read(&mut self, nodes: &dyn Nodes) -> Result<(), Error> {
-        self.content.read(nodes)
+        self.content.read(nodes)?;
+        if let Some(rich) = &mut self.rich {
+            rich.read(nodes)?;
+            self.order.load(nodes)?;
+        }
+        Ok(())
     }
 
     /// The text it renders, as a rope a clone shares: read whole once [`Self::read`] ran.
@@ -593,13 +599,13 @@ impl Text {
         text.order.load(nodes)?;
         if rich {
             let view = View::open_of(container, Tree::Marks, nodes, roots.marks.as_ref())?;
-            text.rich = Some(Marks::open(view, &text.order)?);
+            text.rich = Some(Marks::open(view, true));
         }
         Ok(text)
     }
 
     /// [`Self::open`] with its order read only where a walk steps (`Order::lazy`, `reach`); a
-    /// rich text, whose marks are found by their ends, reads its order whole.
+    /// rich text opens whole.
     pub fn lazy(
         container: u32,
         nodes: &dyn Nodes,
@@ -630,8 +636,8 @@ impl Text {
     }
 
     /// [`Self::lazy`] with its view and its text read only where a walk steps too (`View::lazy`,
-    /// `Rope::hollow`): an answer reads the pages its entries reach, and a whole-value read reads
-    /// them all (`read`). A rich text opens as [`Self::lazy`] does.
+    /// `Rope::hollow`), and a rich text's order and marks as well: an answer reads the pages its
+    /// entries reach, and a whole-value read reads them all (`read`).
     pub fn paged(
         container: u32,
         nodes: &dyn Nodes,
@@ -639,10 +645,13 @@ impl Text {
         lists: (Held<Override>, Held<Mark>),
         rich: bool,
     ) -> Result<Self, Error> {
-        if rich {
-            return Self::lazy(container, nodes, roots, lists, rich);
-        }
         let (overrides, marks) = lists;
+        let rich = if rich {
+            let view = View::lazy(container, Tree::Marks, nodes, roots.marks.as_ref())?;
+            Some(Marks::open(view, false))
+        } else {
+            None
+        };
         let mut order = Order::lazy(container, roots.order.as_ref())?;
         order.aliases = roots.aliases.clone();
         let view = View::lazy(container, Tree::View, nodes, roots.view.as_ref())?;
@@ -654,7 +663,7 @@ impl Text {
             view,
             overrides,
             marks,
-            rich: None,
+            rich,
             content,
             stretches: Stretches::default(),
         })
@@ -664,7 +673,8 @@ impl Text {
     /// a page is unread, read in and the work done again from the start each time it steps onto
     /// one, so what it changed stands only once it ran on what it read. Whatever else `work`
     /// changes it changes again on each run. An edit never reads its view: a hole it cuts in
-    /// the text stays a hole (`Rope`), so a view read in part never makes it a copy.
+    /// the text stays a hole (`Rope`), so a view read in part never makes it a copy. A rich
+    /// text's marks read in part are read where the work steps, as its order is.
     pub fn reach<T>(
         &mut self,
         nodes: &dyn Nodes,
@@ -684,7 +694,7 @@ impl Text {
         work: &mut dyn FnMut(&mut Self) -> Result<(), Error>,
     ) -> Result<(), Error> {
         loop {
-            if self.order.complete() {
+            if self.order.complete() && self.rich.as_ref().is_none_or(Marks::whole) {
                 return work(self);
             }
             let mut trial = self.clone();
@@ -957,7 +967,7 @@ impl Text {
         };
         self.lane().take(low, high, tag, false)?;
         if let Some(rich) = &mut self.rich {
-            rich.removed(&self.order, from, to, left)?;
+            rich.removed(&self.order, left)?;
         }
         self.content.remove(from, to);
         self.stretches.mark(from, to - from, 0);

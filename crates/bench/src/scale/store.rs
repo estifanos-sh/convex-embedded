@@ -19,7 +19,12 @@
 //!   of 500,000 (`answer peak by length`), for it reaches only the rows its entries name.
 //! - `feed entry` (2): a keystroke's answer on a text of `n` scalars (100,000 and 1,000,000), in
 //!   allocations, bytes allocated, peak bytes and pages read, all flat: an answer reads the pages
-//!   its entries name, never the text (`docs/laws/read-cost.md`). Alone as `scale feed <dir>`.
+//!   its entries name, never the text (`docs/laws/read-cost.md`). The keystrokes are spread over
+//!   the text, since a view row's size is drawn by its keys' hashes: one place samples one row,
+//!   which may hold a few leaves at one length and `BUDGET` bytes at the other. Alone as
+//!   `scale feed <dir>`; `scale rich <dir>` runs it on a text with marks (`rich feed entry`), 64
+//!   of three keys spread over it and one around each keystroke, which an answer reaches by a
+//!   search of the mark view for each key, never every mark.
 //! - `refusal` (3): one record refused with `n` records pending, and on a text `n` long.
 //! - `staged` (8, 9): a mutation's write and then its read of one table, once it staged `n` rows
 //!   there and read them in that order before: rows it inserted read by position
@@ -242,16 +247,39 @@ fn remote(dir: &Path, chars: usize, n: usize, own: bool) -> Result<Remote, Stora
     })
 }
 
-/// What a feed entry costs a text of `chars` scalars: the answers to `KEYS` keystrokes typed at
-/// its middle, each pushed and answered alone with nothing else pending, in allocations, bytes
+/// What a feed entry costs a text of `chars` scalars: the answers to `KEYS` keystrokes typed one
+/// at each `KEYS`th of it, each pushed and answered alone with nothing else pending, in allocations, bytes
 /// allocated and the highest peak, and the pages they read.
 fn fed(dir: &Path, chars: usize) -> Result<(u64, u64, u64, u64), StorageError> {
     const KEYS: usize = 8;
-    let (mut deployment, mut device) = offline(dir, &format!("scale-feed-{chars}"), chars, 0)?;
+    const MARKS: usize = 64;
+    let spot = |key: usize| chars * (2 * key + 1) / (2 * KEYS);
+    let rich = crate::fixture::device::rich();
+    let label = if rich {
+        "scale-feed-rich"
+    } else {
+        "scale-feed"
+    };
+    let (mut deployment, mut device) = offline(dir, &format!("{label}-{chars}"), chars, 0)?;
     let mut run = Run::default();
+    if rich {
+        let at = |at: usize| u32::try_from(at).unwrap_or(u32::MAX);
+        let mut marks: Vec<[u32; 4]> = (0..MARKS)
+            .map(|nth| [2, at(3 * (nth % 3) + 1), at(nth * (chars / MARKS)), 5])
+            .collect();
+        marks.extend((0..KEYS).map(|key| [2, 4, at(spot(key) - 4), 16]));
+        for params in marks {
+            device.write(Intent {
+                params,
+                ..Intent::default()
+            })?;
+        }
+        device.push(&mut deployment, usize::MAX)?;
+        catch_up(&mut device, &mut deployment, &mut run, 64)?;
+    }
     let (mut blocks, mut bytes, mut peak, mut pages) = (0, 0, 0, 0);
     for at in 0..KEYS {
-        device.write(typed(chars / 2 + at))?;
+        device.write(typed(spot(at)))?;
         device.push(&mut deployment, usize::MAX)?;
         let before = device.store.maintenance().pages();
         let (usage, answered) = HEAP.measure(|| device.feed(&mut deployment, 64));
@@ -271,10 +299,24 @@ fn fed(dir: &Path, chars: usize) -> Result<(u64, u64, u64, u64), StorageError> {
 pub(super) fn feeds(dir: &Path) -> Result<bool, StorageError> {
     let small = fed(dir, 100_000)?;
     let large = fed(dir, 1_000_000)?;
-    let mut flat = super::flat(2, "feed entry", "allocations", 100_000, small.0, large.0);
+    let named = |name: &str| {
+        if crate::fixture::device::rich() {
+            format!("rich {name}")
+        } else {
+            name.to_owned()
+        }
+    };
+    let mut flat = super::flat(
+        2,
+        &named("feed entry"),
+        "allocations",
+        100_000,
+        small.0,
+        large.0,
+    );
     flat &= super::flat(
         2,
-        "feed entry bytes",
+        &named("feed entry bytes"),
         "bytes allocated",
         100_000,
         small.1,
@@ -282,7 +324,7 @@ pub(super) fn feeds(dir: &Path) -> Result<bool, StorageError> {
     );
     flat &= super::flat(
         2,
-        "feed entry peak",
+        &named("feed entry peak"),
         "peak bytes",
         100_000,
         small.2,
@@ -290,7 +332,7 @@ pub(super) fn feeds(dir: &Path) -> Result<bool, StorageError> {
     );
     flat &= super::flat(
         2,
-        "feed entry pages",
+        &named("feed entry pages"),
         "pages read",
         100_000,
         small.3,

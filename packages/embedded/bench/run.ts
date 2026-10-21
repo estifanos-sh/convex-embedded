@@ -987,6 +987,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
   const bench = join(workspace.target, "release/bench");
   const runs = [
     ["device scale", bench, ["scale", "store", stores]],
+    ["device rich feed", bench, ["scale", "rich", stores]],
     ["search scale", bench, ["scale", "search", stores]],
     ["kinds scale", bench, ["scale", "engine"]],
     ["kinds g21", bench, ["scale", "g21"]],
@@ -1029,7 +1030,10 @@ const memoryRows = async (prefix: string): Promise<void> => {
   const before = Monitor.others(ours);
   await workspace.cargo("-p", "bench", "--release");
   const stores = mkdtempSync(join(workspace.scratch, "memory-"));
-  const rows = workspace.read(join(workspace.target, "release/bench"), ["memory", stores]);
+  const bench = join(workspace.target, "release/bench");
+  const rows =
+    workspace.read(bench, ["memory", stores]) +
+    workspace.read(bench, ["memory", stores], { env: workspace.environment({ RICH: "1" }) });
   rmSync(stores, { recursive: true, force: true });
   writeFileSync(at(prefix, "memory.txt"), rows);
   console.log(rows);

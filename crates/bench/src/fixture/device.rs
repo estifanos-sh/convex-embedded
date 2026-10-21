@@ -17,10 +17,16 @@ pub(crate) const NAME: &[u8] = b"notes-row-body";
 static TEXT: Kind = Kind::Text;
 static RICH: Kind = Kind::Rich;
 
-/// Whether the harness's field is a text with marks (`RICH=1`).
+static RICHLY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Whether the harness's field is a text with marks (`RICH=1`, or `enrich`).
 pub(crate) fn rich() -> bool {
-    static RICHLY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *RICHLY.get_or_init(|| std::env::var("RICH").is_ok_and(|rich| rich == "1"))
+}
+
+/// The harness's field is a text with marks, as `RICH=1` makes it: before anything asks `rich`.
+pub(crate) fn enrich() {
+    RICHLY.set(true).ok();
 }
 
 pub(crate) fn field() -> Field<'static> {

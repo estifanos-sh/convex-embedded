@@ -39,7 +39,6 @@ pub mod resolve;
 pub mod rope;
 pub mod run;
 pub mod shapes;
-mod spans;
 pub mod store;
 mod stretches;
 pub mod summary;

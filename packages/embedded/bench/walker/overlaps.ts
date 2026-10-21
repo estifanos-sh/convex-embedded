@@ -2,8 +2,8 @@
  * A rich text `2n` long with the stretch of key `k` over ranks `k..k + n`, so every stretch overlaps
  * every other (`crates/bench/src/scale/engine.rs`, `overlaps` and `reopened`): the work of the `n`
  * assignments, and of one scalar typed inside every stretch once the marks are read again from their
- * view, as an opened version's are. Each counts the elements stepped over (`Stepped`), the order's
- * descents and the steps of the marks' index of stretches, within `n log n`.
+ * view, as an opened version's are. Each counts the elements stepped over (`Stepped`) and the
+ * order's descents, within `n log n`.
  */
 import { Writer } from "../../src/sequence/id";
 import type { Change } from "../../src/sequence/op";
@@ -41,9 +41,8 @@ export class OverlapCost {
 
   static #work(text: Text, work: () => void): number {
     const reads = text.order.reads;
-    const steps = text.rich?.steps ?? 0;
     const stepped = Stepped.count(work);
-    return stepped + text.order.reads - reads + (text.rich?.steps ?? 0) - steps;
+    return stepped + text.order.reads - reads;
   }
 
   static #of(n: number): OverlapCost {

@@ -6,11 +6,9 @@
  * The mark view tree holds the maximal stretches of one key and value that render: leaves
  * `0x0A ‖ scalar(first) ‖ scalar(last) ‖ lp(key) ‖ val(value)` keyed `scalar(first) ‖ lp(key)`,
  * ordered by (key, rank), so one key's stretches lie together in rank order. Each change finds the
- * keys whose stretches it meets by position (`Spans`: every stretch by where it starts, every key
- * at once), then each such key's stretches by one search of the view, works out the stretches it
- * leaves there (split, trimmed, joined) and replaces those leaves, so its cost is the keys it
- * meets, never every key. A rich text is held whole (docs/laws/fields.md), so the positions are
- * read off its stretches once, the first time an insert or a removal asks.
+ * stretches it meets by one search of the view for each key it holds, its keys found by a search
+ * past each, works out the stretches it leaves there (split, trimmed, joined) and replaces those
+ * leaves, so a view loaded where a change lands is read along those searches, never whole.
  * `crates/sequence/src/v2/marks.rs` writes the same leaves in the same order.
  *
  * A fold of an unsequenced record (placed at `FOLD` or past it) assigns with a claim, its fold seq,
@@ -27,7 +25,6 @@ import { ID, Id } from "../id";
 import { Values } from "../values";
 import type { Order } from "./order";
 import { Assigned } from "./assigned";
-import { Spans } from "./spans";
 import type { Leaf } from "./view";
 import { View } from "./view";
 
@@ -88,27 +85,25 @@ class Marked implements Leaf {
 
 /** A text's marks: the mark view over their stretches, read where a change lands. */
 export class Marks {
-  /** Every stretch by where it starts, once a change has asked. */
-  #spans: Spans | undefined;
+  /**
+   * Every key a stretch is held under, in byte order, once a change has asked: a key whose last
+   * stretch left stays, its search finding none.
+   */
+  #keys: string[] | undefined;
 
   constructor(
     public view: View,
-    spans?: Spans,
+    keys?: readonly string[],
   ) {
-    this.#spans = spans;
+    this.#keys = keys === undefined ? undefined : [...keys];
   }
 
   static empty(this: void, container: number): Marks {
-    return new Marks(View.of(container, "marks"));
-  }
-
-  /** Nodes the index of stretches has stepped onto so far. */
-  get steps(): number {
-    return this.#spans?.steps ?? 0;
+    return new Marks(View.of(container, "marks"), []);
   }
 
   clone(): Marks {
-    return new Marks(this.view.clone(), this.#spans?.clone());
+    return new Marks(this.view.clone(), this.#keys);
   }
 
   /** The marks a version's mark view holds: nothing is read until a change or a render. */
@@ -223,10 +218,26 @@ export class Marks {
     });
   }
 
-  /** Every stretch by where it starts on `order`, read off the view the first time. */
-  #positions(order: Order): Spans {
-    this.#spans ??= Spans.of(this.#all(order).map(([from, to, key]) => [from, to, key] as const));
-    return this.#spans;
+  /** Every key the view holds: from the first leaf, each next one found by a search past the last. */
+  #known(order: Order): readonly string[] {
+    if (this.#keys === undefined) {
+      const keys: string[] = [];
+      for (let at = 0; at < this.view.leaves;) {
+        const { key } = this.#at(at);
+        keys.push(key);
+        at = this.#find(order, key, undefined);
+      }
+      this.#keys = keys;
+    }
+    return this.#keys;
+  }
+
+  /** `key` holds a stretch: a key the keys found do not hold joins them. */
+  #holds(key: string): void {
+    const keys = this.#keys;
+    if (keys === undefined || keys.includes(key)) return;
+    keys.push(key);
+    keys.sort(compare);
   }
 
   /** Every stretch as `[from, to, key, held]`, claimed retractions too. */
@@ -284,7 +295,7 @@ export class Marks {
   inserting(order: Order, rank: number): Cut[] {
     const cut: Cut[] = [];
     if (rank === 0) return cut;
-    for (const key of this.#positions(order).meeting(rank, rank)) {
+    for (const key of this.#known(order)) {
       const at = this.#find(order, key, rank);
       if (at === 0) continue;
       const held = this.#at(at - 1);
@@ -295,9 +306,6 @@ export class Marks {
 
   /** `len` scalars inserted at visible rank `rank`, unmarked: each `cut` stretch split around them. */
   inserted(order: Order, rank: number, len: number, cut: readonly Cut[]): void {
-    const spans = this.#spans;
-    for (const { held } of cut) spans?.remove(Marks.#rank(order, held.first), held.key);
-    spans?.shift(rank, len);
     for (const { held } of cut) {
       const from = Marks.#rank(order, held.first);
       const to = Marks.#rank(order, held.last) + 1;
@@ -306,8 +314,6 @@ export class Marks {
         Marks.#leaf(order, held.key, { from, to: rank, held: held.held }),
         Marks.#leaf(order, held.key, { from: rank + len, to, held: held.held }),
       ]);
-      spans?.add(from, rank, held.key);
-      spans?.add(rank + len, to, held.key);
     }
   }
 
@@ -317,12 +323,10 @@ export class Marks {
    */
   removing(order: Order, from: number, to: number): Touched[] {
     const lifted: Touched[] = [];
-    const spans = this.#positions(order);
-    for (const key of spans.meeting(Math.max(from - 1, 0), to + 1)) {
+    for (const key of this.#known(order)) {
       const touched = this.#touching(order, key, Math.max(from - 1, 0), to + 1);
       if (touched.stretches.length === 0) continue;
       this.view.replace(touched.start, touched.start + touched.stretches.length, []);
-      for (const stretch of touched.stretches) spans.remove(stretch.from, key);
       lifted.push(touched);
     }
     return lifted;
@@ -331,7 +335,6 @@ export class Marks {
   /** Visible ranks `from..to` taken out, the order already without them: what `lifted` leaves. */
   removed(order: Order, from: number, to: number, lifted: readonly Touched[]): void {
     const gone = to - from;
-    this.#spans?.shift(to, -gone);
     for (const { key, stretches } of lifted) {
       const pieces: Piece[] = [];
       for (const stretch of stretches) {
@@ -347,7 +350,6 @@ export class Marks {
         at,
         left.map((stretch) => Marks.#leaf(order, key, stretch)),
       );
-      for (const stretch of left) this.#spans?.add(stretch.from, stretch.to, key);
     }
   }
 
@@ -400,9 +402,7 @@ export class Marks {
       touched.start + touched.stretches.length,
       stretches.map((stretch) => Marks.#leaf(order, key, stretch)),
     );
-    const spans = this.#spans;
-    for (const stretch of touched.stretches) spans?.remove(stretch.from, key);
-    for (const stretch of stretches) spans?.add(stretch.from, stretch.to, key);
+    if (stretches.length > 0) this.#holds(key);
   }
 
   /** The marks as they render: each stretch as `[from, to, key, value]`, by `from`, then key. */

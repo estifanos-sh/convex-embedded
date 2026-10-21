@@ -204,6 +204,19 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                 ))
             }
         }),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("rich") => {
+            crate::fixture::device::enrich();
+            stores(args, &|dir| {
+                if store::feeds(dir)? {
+                    Ok(())
+                } else {
+                    Err(storage::StorageError::Invariant(
+                        "a rich feed gate is not flat".to_owned(),
+                    ))
+                }
+            })
+        }
         Some("engine") => lines(engine::run()),
         Some("g9") => lines(chains::chains()),
         Some("g19") => lines(costs::lists()),
@@ -232,7 +245,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("rows") => rows::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | host | rows | device <pack> | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | schedule <pack>"
+                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | host | rows | device <pack> | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | schedule <pack>"
             );
             ExitCode::FAILURE
         }
