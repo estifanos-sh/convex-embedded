@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use crate::error::Error;
 use crate::id::{Id, Writer, ID};
-use crate::shared::ARC;
+use crate::shared::{Slab as _, Slots, ARC};
 use crate::tree::{At, Laid, Slot, Tree, Write};
 
 use super::aliases::Aliases;
@@ -133,16 +133,8 @@ fn anchor_of(position: &Position) -> Result<Id, Error> {
 pub struct Order {
     pub container: u32,
     tree: Tree<Run>,
-    #[expect(
-        clippy::rc_buffer,
-        reason = "a persist grows the records in place, and a clone shares them"
-    )]
-    leaves: Arc<Vec<Option<Stored>>>,
-    #[expect(
-        clippy::rc_buffer,
-        reason = "a persist grows the records in place, and a clone shares them"
-    )]
-    nodes: Arc<Vec<Option<Stored>>>,
+    leaves: Slots<Option<Stored>>,
+    nodes: Slots<Option<Stored>>,
     /// The field's reclaims, which a run's author is read through (`author`).
     pub aliases: Aliases,
 }
@@ -173,8 +165,8 @@ impl Order {
         Self {
             container,
             tree: Tree::new(),
-            leaves: Arc::new(Vec::new()),
-            nodes: Arc::new(Vec::new()),
+            leaves: Slots::default(),
+            nodes: Slots::default(),
             aliases: Aliases::default(),
         }
     }
@@ -196,8 +188,9 @@ impl Order {
     #[must_use]
     pub fn heap(&self) -> usize {
         self.tree.heap()
-            + (self.leaves.len() + self.nodes.len()) * (size_of::<Option<Stored>>() + ARC + ID)
-            + 2 * (ARC + size_of::<Vec<Option<Stored>>>())
+            + self.leaves.heap()
+            + self.nodes.heap()
+            + (self.leaves.len() + self.nodes.len()) * (ARC + ID)
             + self.aliases.heap()
     }
 
@@ -359,22 +352,26 @@ impl Order {
     }
 
     fn stored(&self, slot: Slot) -> Option<&Stored> {
-        match slot {
-            Slot::Leaf(leaf) => self.leaves.get(wide(leaf)),
-            Slot::Node(node) => self.nodes.get(wide(node)),
+        let (table, handle) = match slot {
+            Slot::Leaf(leaf) => (&self.leaves, wide(leaf)),
+            Slot::Node(node) => (&self.nodes, wide(node)),
+        };
+        if handle < table.len() {
+            table[handle].as_ref()
+        } else {
+            None
         }
-        .and_then(Option::as_ref)
     }
 
     fn keep(&mut self, slot: Slot, stored: Option<Stored>) {
         let (table, handle) = match slot {
-            Slot::Leaf(leaf) => (Arc::make_mut(&mut self.leaves), leaf),
-            Slot::Node(node) => (Arc::make_mut(&mut self.nodes), node),
+            Slot::Leaf(leaf) => (&mut self.leaves, leaf),
+            Slot::Node(node) => (&mut self.nodes, node),
         };
-        if table.len() <= wide(handle) {
-            table.resize(wide(handle) + 1, None);
+        while table.len() <= wide(handle) {
+            table.push(None);
         }
-        table[wide(handle)] = stored;
+        table.set(wide(handle), stored);
     }
 
     /// The item a slot's position is anchored on: the one its last page was, while it still
@@ -514,11 +511,11 @@ impl Order {
     /// next persist writes every node.
     pub fn forget(&mut self, into: Option<&mut dyn Nodes>) -> Result<(), Error> {
         let mut keys = std::collections::BTreeSet::new();
-        for stored in self.leaves.iter().chain(self.nodes.iter()).flatten() {
+        for stored in self.leaves.all().chain(self.nodes.all()).flatten() {
             keys.insert(stored.key.clone());
         }
-        self.leaves = Arc::new(Vec::new());
-        self.nodes = Arc::new(Vec::new());
+        self.leaves = Slots::default();
+        self.nodes = Slots::default();
         if let Some(into) = into {
             for key in &keys {
                 into.retire(key)?;
@@ -721,8 +718,8 @@ impl Order {
         let mut shape = Shape::default();
         let root = shape.load(nodes, &top.key, None)?;
         order.tree = Tree::assemble(shape.leaves, shape.nodes, root, top.lazy);
-        order.leaves = Arc::new(shape.stored_leaves);
-        order.nodes = Arc::new(shape.stored_nodes);
+        order.leaves = shape.stored_leaves.into_iter().collect();
+        order.nodes = shape.stored_nodes.into_iter().collect();
         Ok(order)
     }
 }

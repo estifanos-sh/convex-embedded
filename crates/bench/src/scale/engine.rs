@@ -8,8 +8,8 @@
 //!   marks.
 //! - `scans` (19): a field of `n` list items, each a container, and the passes an answer step runs
 //!   over it (`drops`, `frames`, `expire`, `purge`) once one item has changed.
-//! - `clones` (20): a text `n` long typed apart, cloned and typed into once, counted in the bytes
-//!   it allocates too.
+//! - `clones` (20): a text `n` long typed apart and persisted, cloned, typed into once and
+//!   persisted again, counted in the bytes it allocates too.
 //! - `union` (Q5): a valid value checked against a union of `n` literals, counted in allocations.
 //! - `encode` (Q4): an array of `n` nulls encoded; the allocator's bytes stay within four times
 //!   the encoding, which one walk into one growing buffer keeps and a walk that first sizes the
@@ -19,7 +19,9 @@
     reason = "a measurement harness: its sizes and counts stay far below 2^52"
 )]
 
-use sequence::v2::{Field, Interval, ListEdit, MarkOp, Op, OpForm, Tag, Text, TextOp};
+use sequence::v2::{
+    Field, Hashes, Interval, ListEdit, MarkOp, Memory, Op, OpForm, Tag, Text, TextOp,
+};
 use sequence::{Diff, Id, Kind};
 use value::{Object, Validator, Value};
 
@@ -311,16 +313,23 @@ fn line(
     .collect()
 }
 
-/// A text of `n` characters typed apart, cloned and typed into once: what the clone and the write
+/// A text of `n` characters typed apart and persisted, cloned, typed into once and persisted again: what the clone and the write
 /// copy, the path to what they change and never a table of the text.
 fn clones(n: u64) -> Result<Cost, String> {
     let mut text = Text::new(0);
     for at in 0..n {
         insert(&mut text, 0, at, at + 1)?;
     }
+    let mut memory = Memory::new();
+    memory.stamp(1);
+    text.persist(&mut memory, &mut Hashes::default())
+        .map_err(fail)?;
     let (usage, typed) = HEAP.measure(|| {
         let mut copy = text.clone();
-        insert(&mut copy, n / 2, n, n + 1)
+        insert(&mut copy, n / 2, n, n + 1)?;
+        copy.persist(&mut memory, &mut Hashes::default())
+            .map_err(fail)?;
+        Ok::<(), String>(())
     });
     typed?;
     Ok(Cost {
