@@ -26,6 +26,10 @@
 //! - `sleeping actions`: the sleeping entries one idle exchange examines while `n` actions sleep.
 //! - `query result decodes`: an action reading `n` rows through a nested query allocates what one
 //!   decode of them does, the answer decoded once for the validator and handed on to the action.
+//! - `uncovered watch`, `retained rerun decodes`: a hosted watch whose retained result holds `n`
+//!   rows no row of it covers, played against a deployment the gate answers for, reruns as the
+//!   device writes one of its rows: past the same rerun reading the store alone, it asks the store
+//!   what it did at `n` rows, and allocates one decode of the rows and what it did at `n` past it.
 //! - `page read`: a point read of a row `n` bytes long allocates in proportion to `n`, the page the
 //!   store reads it as decoded where it stands and not joined whole first.
 
@@ -47,10 +51,19 @@ struct Driven {
     step: u32,
     call: u32,
     answers: Vec<(u32, CoreAnswer)>,
+    /// The sockets the core asked for and the frames it sent, kept only for a gate that plays the
+    /// deployment (`plays`), so no other gate counts them.
+    wire: Vec<CoreEffect>,
+    plays: bool,
 }
 
 impl Driven {
     fn open(pack: &str, path: &Path) -> Result<Self, String> {
+        Self::opened(pack, path, false)
+    }
+
+    /// A core over `pack` at `path`, keeping its sockets and frames when it `plays` the deployment.
+    fn opened(pack: &str, path: &Path, plays: bool) -> Result<Self, String> {
         std::fs::remove_dir_all(path).ok();
         std::fs::create_dir_all(path).map_err(|error| error.to_string())?;
         let placed = kernel::place(
@@ -82,6 +95,8 @@ impl Driven {
             step: 1,
             call: 0,
             answers: Vec::new(),
+            wire: Vec::new(),
+            plays,
         };
         let call = driven.next_call();
         driven.drive(vec![CoreInput::Install {
@@ -132,14 +147,20 @@ impl Driven {
     /// Whether the core is busy after `reply`, keeping the answers it settled.
     fn read(&mut self, reply: &[u8]) -> Result<bool, String> {
         let answers = &mut self.answers;
+        let wire = &mut self.wire;
+        let plays = self.plays;
         Reply::decode(reply, &mut |input| {
             let busy = input.bool()?;
             if input.bool()? {
                 input.f64()?;
             }
             while !input.rest().is_empty() {
-                if let CoreEffect::Settle { call, answer } = CoreEffect::decode(input)? {
-                    answers.push((call, answer));
+                match CoreEffect::decode(input)? {
+                    CoreEffect::Settle { call, answer } => answers.push((call, answer)),
+                    effect @ (CoreEffect::Connect { .. } | CoreEffect::Send { .. }) if plays => {
+                        wire.push(effect);
+                    }
+                    _ => {}
                 }
             }
             Ok(busy)
@@ -711,6 +732,34 @@ fn hosted_laws(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         ))
 }
 
+/// What reading a retained result back costs a rerun as the rows it returns grow: the store asked
+/// only of the row written, and the rows decoded once.
+fn retained_laws(pack: &str, dir: &Path) -> Result<bool, String> {
+    let rows = 100;
+    let (small, large) = (
+        retained_rerun(pack, dir, rows, false)?,
+        retained_rerun(pack, dir, 10 * rows, false)?,
+    );
+    let mut pass = super::flat(
+        "D16",
+        "uncovered watch",
+        "store lookups and scans of a rerun one written row moves, beyond the store's own",
+        u64::from(rows),
+        small.operations,
+        large.operations,
+    );
+    let beyond = |rerun: &Rerun| rerun.blocks.saturating_sub(rerun.decode);
+    pass &= super::flat(
+        "D17",
+        "retained rerun decodes",
+        "allocations of a rerun one written row moves, past one decode of its rows and the store's own",
+        u64::from(rows),
+        beyond(&small),
+        beyond(&large),
+    );
+    Ok(pass)
+}
+
 /// What an exchange and a run's answer cost as sleeping actions and returned rows grow.
 fn exchange_laws(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     let mut pass = true;
@@ -743,6 +792,182 @@ fn exchange_laws(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     );
     pass &= pass_rows;
     Ok(pass)
+}
+
+/// A deployment the core speaks to over its one socket, as the sync endpoint answers it: the
+/// watch's page holds `rows` rows of `watch`, its result either splicing each in (`covered`) or
+/// holding each inline, so no row covers it; pushes stay unanswered, so a row the device writes
+/// stays its own.
+struct Played {
+    socket: u32,
+    version: u64,
+    rows: u32,
+    covered: bool,
+}
+
+impl Played {
+    /// The page of the watch's `open`: its rows, and its result.
+    fn page(&self) -> String {
+        let mut members = Vec::new();
+        let mut changes = Vec::new();
+        let mut skeleton = Vec::new();
+        let mut spliced = Vec::new();
+        for at in 0..self.rows {
+            let id = format!("w{at:08}");
+            members.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
+            changes.push(format!(
+                r#"{{"op":"put","table":"watch","rowId":"{id}","creationTime":{at},"plainHash":"h{at}","fields":{{"run":"r","n":{at},"body":"{at}:x"}}}}"#
+            ));
+            if self.covered {
+                skeleton.push("null".to_owned());
+                spliced.push(format!(
+                    r#"{{"path":"/{at}","table":"watch","rowId":"{id}"}}"#
+                ));
+            } else {
+                skeleton.push(format!(
+                    r#"{{"_id":"{id}","_creationTime":{at},"run":"r","n":{at},"body":"{at}:x"}}"#
+                ));
+            }
+        }
+        format!(
+            r#"{{"members":[{}],"changes":[{}],"merge":[],"files":[],"result":[{}],"resultRows":[{}]}}"#,
+            members.join(","),
+            changes.join(","),
+            skeleton.join(","),
+            spliced.join(",")
+        )
+    }
+
+    /// Answers every frame the core sent until it sends none.
+    fn answer(&mut self, driven: &mut Driven) -> Result<(), String> {
+        loop {
+            let mut replies = Vec::new();
+            for effect in std::mem::take(&mut driven.wire) {
+                match effect {
+                    CoreEffect::Connect { socket, .. } => {
+                        self.socket = socket;
+                        replies.push(CoreInput::Connected {
+                            socket,
+                            failure: None,
+                        });
+                    }
+                    CoreEffect::Send { message, .. } => {
+                        if let Some(text) = self.reply(&message)? {
+                            replies.push(CoreInput::Frame {
+                                socket: self.socket,
+                                text: text.into(),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if replies.is_empty() {
+                return Ok(());
+            }
+            driven.drive(replies)?;
+        }
+    }
+
+    fn reply(&mut self, message: &str) -> Result<Option<String>, String> {
+        let frame: serde_json::Value =
+            serde_json::from_str(message).map_err(|error| error.to_string())?;
+        match frame["type"].as_str() {
+            Some("ModifyQuerySet") => {
+                let new = frame["newVersion"].as_u64().unwrap_or(0);
+                let mut updates = Vec::new();
+                for add in frame["modifications"].as_array().into_iter().flatten() {
+                    let query = add["queryId"].as_u64().unwrap_or(0);
+                    if add["type"] == "Add" && add["args"][0]["request"]["kind"] == "open" {
+                        updates.push(format!(
+                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"at":0}}}},"logLines":[]}}"#,
+                            self.page()
+                        ));
+                    }
+                }
+                let text = format!(
+                    r#"{{"type":"Transition","startVersion":{{"querySet":{},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{new},"identity":0,"ts":"{}"}},"modifications":[{}]}}"#,
+                    frame["baseVersion"].as_u64().unwrap_or(0),
+                    super::driver::timestamp(self.version),
+                    super::driver::timestamp(self.version + 1),
+                    updates.join(",")
+                );
+                self.version += 1;
+                Ok(Some(text))
+            }
+            Some("Mutation") if frame["args"][0]["request"]["kind"] == "hold" => {
+                let id = frame["requestId"].as_u64().unwrap_or(0);
+                Ok(Some(format!(
+                    r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"held":[{{"pageId":"page"}}]}}}}"#
+                )))
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
+/// What a rerun of a hosted watch costs past the same rerun reading the store alone: allocations
+/// and store lookups and scans, beside the allocations of one decode of the rows it returns.
+struct Rerun {
+    blocks: u64,
+    operations: u64,
+    decode: u64,
+}
+
+/// The allocations a rerun of a hosted watch of `rows` rows takes when the device writes one of
+/// them, beyond those of the same rerun once the watch reads the store alone, and the allocations
+/// of one decode of those rows: what reading the retained result back costs past the run.
+fn retained_rerun(pack: &str, dir: &Path, rows: u32, covered: bool) -> Result<Rerun, String> {
+    let label = if covered { "covered" } else { "uncovered" };
+    let mut driven = Driven::opened(pack, &dir.join(format!("{label}-{rows}")), true)?;
+    let mut played = Played {
+        socket: 0,
+        version: 0,
+        rows,
+        covered,
+    };
+    let args = watch_args("r", &[("lo", 0.0), ("hi", f64::from(rows))]);
+    driven.drive(vec![CoreInput::Watch {
+        watch: 1,
+        provider: 0,
+        request: request(CallKind::Query, "watch:window", &args, 1),
+        hosted: true,
+    }])?;
+    played.answer(&mut driven)?;
+    let mut rerun = |driven: &mut Driven, body: &str| -> Result<(u64, u64), String> {
+        let before = driven.core.store_operations();
+        let blocks = bump(driven, "r", body)?;
+        let operations = driven.core.store_operations() - before;
+        played.answer(driven)?;
+        Ok((blocks, operations))
+    };
+    rerun(&mut driven, "0:a")?;
+    let hosted = rerun(&mut driven, "0:b")?;
+    driven.drive(vec![CoreInput::Scoped {
+        watch: 1,
+        hosted: false,
+    }])?;
+    rerun(&mut driven, "0:c")?;
+    let plain = rerun(&mut driven, "0:d")?;
+    let held: Vec<Value> = (0..rows)
+        .map(|at| {
+            let mut row = Object::new();
+            row.insert("_id", Value::String(format!("watch|{at:032x}")));
+            row.insert("_creationTime", Value::Float64(f64::from(at)));
+            row.insert("run", Value::String("r".to_owned()));
+            row.insert("n", Value::Float64(f64::from(at)));
+            row.insert("body", Value::String(format!("{at}:x")));
+            Value::Object(row)
+        })
+        .collect();
+    let bytes = Value::Array(held).encode();
+    let (usage, decoded) = HEAP.measure(|| Value::decode(&bytes));
+    decoded.map_err(|_| "rows did not decode".to_owned())?;
+    Ok(Rerun {
+        blocks: hosted.0.saturating_sub(plain.0),
+        operations: hosted.1.saturating_sub(plain.1),
+        decode: usage.blocks,
+    })
 }
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
@@ -827,6 +1052,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             large,
         );
         Ok(pass
+            & retained_laws(pack, &dir)?
             & exchange_laws(pack, &dir, n)?
             & hosted_laws(pack, &dir, n)?
             & watch_laws(pack, &dir, 5 * n)?

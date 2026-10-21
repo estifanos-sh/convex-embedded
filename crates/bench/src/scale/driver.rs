@@ -731,6 +731,25 @@ fn answered(dir: &Path, n: usize) -> Result<u64, String> {
     Ok(usage.blocks)
 }
 
+/// A sync timestamp as the endpoint spells it: its eight little-endian bytes in base64.
+pub(super) fn timestamp(ts: u64) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes = ts.to_le_bytes();
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let word = chunk.iter().enumerate().fold(0_u32, |word, (at, byte)| {
+            word | u32::from(*byte) << (16 - 8 * at)
+        });
+        for at in 0..=chunk.len() {
+            out.push(char::from(DIGITS[(word >> (18 - 6 * at) & 63) as usize]));
+        }
+        for _ in chunk.len() + 1..4 {
+            out.push('=');
+        }
+    }
+    out
+}
+
 /// A deployment for the rows lane: it answers the driver's frames as the sync endpoint does, one
 /// page of one row per scope entry, and later updates every page it watches in one transition.
 struct Deployment {
@@ -745,25 +764,6 @@ struct Deployment {
 }
 
 impl Deployment {
-    fn ts(ts: u64) -> String {
-        const DIGITS: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let bytes = ts.to_le_bytes();
-        let mut out = String::new();
-        for chunk in bytes.chunks(3) {
-            let word = chunk.iter().enumerate().fold(0_u32, |word, (at, byte)| {
-                word | u32::from(*byte) << (16 - 8 * at)
-            });
-            for at in 0..=chunk.len() {
-                out.push(char::from(DIGITS[(word >> (18 - 6 * at) & 63) as usize]));
-            }
-            for _ in chunk.len() + 1..4 {
-                out.push('=');
-            }
-        }
-        out
-    }
-
     fn feed(&mut self, text: &str) {
         let (usage, ()) = HEAP.measure(|| {
             self.driver.input(
@@ -790,8 +790,8 @@ impl Deployment {
             .join(",");
         let text = format!(
             r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{query_set},"identity":0,"ts":"{}"}},"modifications":[{modifications}]}}"#,
-            Self::ts(ts),
-            Self::ts(ts + 1)
+            timestamp(ts),
+            timestamp(ts + 1)
         );
         self.version = (query_set, ts + 1);
         self.feed(&text);
@@ -1046,8 +1046,8 @@ fn resent(dir: &Path, moves: bool) -> Result<(usize, usize, usize), String> {
     };
     let text = format!(
         r#"{{"type":"Transition","startVersion":{{"querySet":0,"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{version},"identity":0,"ts":"{}"}},"modifications":[{{"type":"QueryUpdated","queryId":{query},"value":{{"contractId":"{}","identityKey":"{key}","identity":{named},"deployment":{{"name":"d","region":null,"class":"s"}}}},"logLines":[]}}]}}"#,
-        Deployment::ts(0),
-        Deployment::ts(1),
+        timestamp(0),
+        timestamp(1),
         storage::CURRENT_WIRE_CONTRACT_ID
     );
     driver.input(
@@ -1705,8 +1705,8 @@ fn shared(
         .join(",");
     let transition = format!(
         r#"{{"type":"Transition","startVersion":{{"querySet":0,"identity":0,"ts":"{ts0}"}},"endVersion":{{"querySet":{query_set},"identity":0,"ts":"{ts1}"}},"modifications":[{{"type":"QueryUpdated","queryId":{wire},"value":[{body}],"logLines":[]}}]}}"#,
-        ts0 = Deployment::ts(0),
-        ts1 = Deployment::ts(1),
+        ts0 = timestamp(0),
+        ts1 = timestamp(1),
     );
     let before = HEAP.thread().live;
     let (moved, results) = HEAP.measure(|| {

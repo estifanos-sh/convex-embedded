@@ -80,7 +80,12 @@ the deployment has not placed back answers from its local evaluation, as it does
 its pending write changed (`Read::Ahead`, read for every field the run read in one `read` call).
 A row counts as changed while a write of this device to it is pending, whatever value that write
 left, a write that restores the deployment's value included: Convex invalidates a read on any write
-to the document it read, not on a changed value.
+to the document it read, not on a changed value. The watch runs again and answers what that run
+returns; whether the answer then shows an edit is that run's output against the deployment's copy,
+compared by bytes, never a second notion of a write that restores. Reading a retained result back
+over a rerun asks the store only of the rows a write of this device reached since the last run
+read it back, and of the edits still pending among its rows, never of every row it returns; the
+run's value is decoded once.
 
 A page answers from its rows and each collaborative field's head ("App tables and the component"),
 read with the rows' collaborative values in one call a read batch: the lineage id of a row a replica

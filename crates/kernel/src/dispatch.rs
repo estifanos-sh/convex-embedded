@@ -320,8 +320,10 @@ impl Core {
                 let mut advanced =
                     self.start_call(now, WATCH, &due.request, identity, partition, due.pins);
                 advanced.settled.pop().map(|settled| {
-                    let Ran { done, reads, .. } = settled.ran;
-                    (done, reads.unwrap_or_else(Reads::empty))
+                    let Ran {
+                        done, reads, value, ..
+                    } = settled.ran;
+                    (done, value, reads.unwrap_or_else(Reads::empty))
                 })
             } else {
                 None

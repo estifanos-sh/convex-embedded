@@ -177,7 +177,7 @@ impl Watches {
         &mut self,
         watch: Watch,
         run: u32,
-        outcome: Option<(Done, Reads)>,
+        outcome: Option<(Done, Option<Value>, Reads)>,
         lens: &Lens<'_>,
         outbox: &mut Outbox,
     ) {
@@ -189,7 +189,10 @@ impl Watches {
             return;
         }
         let (shown, reads) = match outcome {
-            Some((done, reads)) => (self.evaluated(watch, Some((done, &reads)), lens), reads.set),
+            Some((done, value, reads)) => (
+                self.evaluated(watch, Some((done, value, &reads)), lens),
+                reads.set,
+            ),
             None => (self.evaluated(watch, None, lens), ReadSet::empty()),
         };
         let Some(entry) = self.watched.get_mut(&watch) else {

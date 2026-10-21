@@ -240,6 +240,41 @@ impl Keys<'_> {
         Ok(rows)
     }
 
+    /// The rows whose pending change a commit past `since` last touched, and the highest commit
+    /// among them, `since` when none did: a seek to `since` in the sequence order, then the
+    /// changes past it. With no `since`, none of the rows, and the highest commit any holds.
+    pub(crate) fn dirty_since(
+        &mut self,
+        identity: &str,
+        since: Option<i64>,
+    ) -> Result<(i64, Vec<RowKey>), StorageError> {
+        let Some(since) = since else {
+            return Ok((self.dirty_seq_high(identity)?, Vec::new()));
+        };
+        let prefix = self.scoped(Table::DirtyHeadsBySeq, identity)?;
+        let floor = prefix
+            .clone()
+            .ordinal(since.saturating_add(1).cast_unsigned());
+        let keys = &*self;
+        let mut high = since;
+        let mut rows = Vec::new();
+        self.range_from(
+            &prefix,
+            floor.as_bytes(),
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            lsm::Admit::Cache,
+            &mut |mut fields, _| {
+                high = fields.ordinal()?.cast_signed();
+                let (table, document_id) = keys.row_of(&mut fields)?;
+                rows.push(RowKey { table, document_id });
+                Ok(true)
+            },
+        )?;
+        Ok((high, rows))
+    }
+
     /// The highest commit sequence a pending change of `identity` holds, or 0.
     pub(crate) fn dirty_seq_high(&mut self, identity: &str) -> Result<i64, StorageError> {
         let prefix = self.scoped(Table::DirtyHeadsBySeq, identity)?;

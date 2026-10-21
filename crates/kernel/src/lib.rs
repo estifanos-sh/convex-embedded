@@ -478,6 +478,12 @@ impl Core {
         self.handlers.as_ref().map_or(0, Handlers::visits)
     }
 
+    /// The lookups and scans the store was asked so far, which the scale gates count.
+    #[must_use]
+    pub fn store_operations(&self) -> u64 {
+        self.store.maintenance().counters().operations
+    }
+
     /// The hosted calls `send_hosted` has examined, which the scale gates count.
     #[must_use]
     pub const fn hosted_visits(&self) -> u64 {

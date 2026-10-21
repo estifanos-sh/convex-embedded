@@ -5,7 +5,7 @@ use crate::store::{
     AuthoritativeApplyResult, EmbeddedStore, Ident, Queued, RemoteHeldPage, RemotePageAttempt,
     RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
     RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
-    RowHead, StorageError, Txn, REMOTE_PUSH_ENVELOPE_PREFIX,
+    RowHead, RowKey, StorageError, Txn, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 
 #[cold]
@@ -341,6 +341,14 @@ impl RemoteDoc<'_> {
             Ok(txn.remote_doc_read(table, local_document_id)?.is_none()
                 || txn.row_has_pending_edit(table, local_document_id)?)
         })
+    }
+
+    /// The rows a write of this device left pending since the commit `since`, by table and local
+    /// id, and the commit to ask from next, which with no `since` is the last any pending write
+    /// took: a reader that keeps what [`Self::changed`] answered asks again only of these rows
+    /// (docs/laws/pages.md).
+    pub fn dirtied(&self, since: Option<i64>) -> Result<(i64, Vec<RowKey>), StorageError> {
+        self.store.read(|txn| txn.dirty_since(since))
     }
 
     /// The row the server last accepted for a projected row, if it was ever projected.

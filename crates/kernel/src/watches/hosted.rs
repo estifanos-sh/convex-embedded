@@ -19,7 +19,7 @@ use crate::handlers::{rows, Done, Reads};
 use crate::outbox::Outbox;
 
 use super::order;
-use super::retained::{self, Retained, Unread};
+use super::retained::{Edits, Reading, Retained, Unread};
 use super::scope::{Held, Scope, Watch};
 use super::Watches;
 
@@ -63,6 +63,15 @@ struct Described {
     whole: bool,
 }
 
+/// A retained result as the store held it at `digest` under `key`, and what reading it back
+/// keeps, once a run read it back.
+struct Kept {
+    key: String,
+    digest: Digest,
+    entry: ResultEntry,
+    reading: Option<Reading>,
+}
+
 /// One watch's part of the hosted scope.
 pub(super) struct View {
     /// The host reads the deployment's copy for it while the store replicates.
@@ -72,7 +81,9 @@ pub(super) struct View {
     cursor: Result<Option<(String, Cursor)>, ()>,
     described: Option<Described>,
     /// The retained result the last run decoded, under the digest the store held it at.
-    retained: Option<(String, Digest, ResultEntry)>,
+    retained: Option<Kept>,
+    /// What the store said of the rows its runs returned.
+    edits: Edits,
     cover: Cover,
     /// The result the last run could not read back, at its skeleton.
     unresolved: Option<(String, Digest)>,
@@ -107,6 +118,7 @@ impl View {
             cursor,
             described: None,
             retained: None,
+            edits: Edits::default(),
             cover: Cover::Uncovered,
             unresolved: None,
             faulted: None,
@@ -765,10 +777,10 @@ impl Watches {
     pub(super) fn evaluated(
         &mut self,
         watch: Watch,
-        outcome: Option<(Done, &Reads)>,
+        outcome: Option<(Done, Option<Value>, &Reads)>,
         lens: &Lens<'_>,
     ) -> Shown {
-        let Some((done, reads)) = outcome else {
+        let Some((done, value, reads)) = outcome else {
             return Shown::Loading;
         };
         let scoped = self.rescope(watch);
@@ -777,7 +789,7 @@ impl Watches {
                 let store = Arc::clone(&self.store);
                 let mut outcome = Err(StorageError::Ended);
                 let job = store.job(&mut |_| {
-                    outcome = self.hosted(watch, &bytes, reads, scoped, lens);
+                    outcome = self.hosted(watch, (&bytes, value.as_ref()), reads, scoped, lens);
                 });
                 match job.and(outcome) {
                     Ok(Ok(served)) => self.shown(watch, bytes, reads, served),
@@ -796,7 +808,7 @@ impl Watches {
     fn hosted(
         &mut self,
         watch: Watch,
-        bytes: &[u8],
+        (bytes, value): (&[u8], Option<&Value>),
         reads: &Reads,
         scoped: bool,
         lens: &Lens<'_>,
@@ -814,7 +826,8 @@ impl Watches {
                 return Ok(Err(refused));
             }
         }
-        self.serve(watch, bytes, reads, scoped, lens).map(Ok)
+        self.serve(watch, (bytes, value), reads, scoped, lens)
+            .map(Ok)
     }
 
     /// `describe`, reporting a failure once per distinct message and holding the watch's
@@ -900,7 +913,7 @@ impl Watches {
     fn serve(
         &mut self,
         watch: Watch,
-        bytes: &[u8],
+        (bytes, value): (&[u8], Option<&Value>),
         reads: &Reads,
         scoped: bool,
         lens: &Lens<'_>,
@@ -938,32 +951,50 @@ impl Watches {
         if ahead(&self.store, reads)? {
             return Ok(Served::run(true));
         }
-        let Some((key, digest, result)) = entry.view.retained.take() else {
+        let Some(mut kept) = entry.view.retained.take() else {
             return Ok(Served::run(false));
         };
-        let served = self.answer(watch, bytes, reads, &result, lens);
+        let mut edits = std::mem::take(&mut entry.view.edits);
+        let served = self.answer(watch, (bytes, value), reads, (&mut kept, &mut edits), lens);
         if let Some(entry) = self.watched.get_mut(&watch) {
-            entry.view.retained = Some((key, digest, result));
+            entry.view.retained = Some(kept);
+            entry.view.edits = edits;
         }
         served
     }
 
-    /// The retained `result` read back over the run that returned `bytes`.
+    /// The retained result `kept` read back over the run that returned `bytes`, which the run
+    /// decoded to `value` when it did: the value is decoded once a run, and the store asked only of
+    /// the rows a write since reached (`edits`).
     fn answer(
         &mut self,
         watch: Watch,
-        bytes: &[u8],
+        (bytes, value): (&[u8], Option<&Value>),
         reads: &Reads,
-        result: &ResultEntry,
+        (kept, edits): (&mut Kept, &mut Edits),
         lens: &Lens<'_>,
     ) -> Result<Served, StorageError> {
-        let value = Value::decode(bytes).map_err(|_| {
-            StorageError::Invariant("a query returned bytes that are not a value".to_owned())
-        })?;
-        let mut outputs = BTreeSet::new();
-        retained::outputs(&value, &mut outputs);
-        let mut retained = Retained::new(result, &self.store);
-        let standing = retained.stands(reads.foreign, &reads.misses, &outputs)?;
+        let decoded;
+        let value = if let Some(value) = value {
+            value
+        } else {
+            decoded = Value::decode(bytes).map_err(|_| {
+                StorageError::Invariant("a query returned bytes that are not a value".to_owned())
+            })?;
+            &decoded
+        };
+        let store = Arc::clone(&self.store);
+        let moved = edits.refresh(&store, lens.partition)?;
+        let reading = match &mut kept.reading {
+            Some(reading) => {
+                reading.touch(&store, &moved)?;
+                reading
+            }
+            None => kept.reading.insert(Reading::new(&kept.entry, &store)?),
+        };
+        let standing = reading.stands(&store, edits, (reads.foreign, &reads.misses), value)?;
+        let result = &kept.entry;
+        let mut retained = Retained::new(result, &store, reading);
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(Served::run(true));
         };
@@ -1429,8 +1460,8 @@ fn retained(
     let known = view
         .retained
         .as_ref()
-        .filter(|(held, ..)| held == key)
-        .map(|(_, digest, _)| *digest);
+        .filter(|kept| kept.key == key)
+        .map(|kept| kept.digest);
     let Some(since) = store
         .result()
         .since(key, known.as_ref().map(<[u8; 32]>::as_slice))?
@@ -1438,17 +1469,23 @@ fn retained(
         view.retained = None;
         return Ok(false);
     };
-    match since.entry {
-        Some(entry) => view.retained = Some((key.to_owned(), since.digest, entry)),
-        None if known.is_some() => {}
+    let entry = match since.entry {
+        Some(entry) => entry,
+        None if known.is_some() => return Ok(true),
         None => {
             let Some(entry) = store.result().read(key)? else {
                 view.retained = None;
                 return Ok(false);
             };
-            view.retained = Some((key.to_owned(), since.digest, entry));
+            entry
         }
-    }
+    };
+    view.retained = Some(Kept {
+        key: key.to_owned(),
+        digest: since.digest,
+        entry,
+        reading: None,
+    });
     Ok(true)
 }
 
