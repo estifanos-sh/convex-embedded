@@ -536,22 +536,33 @@ export default defineSchema({
     topic: v.bytes(),
     lo: v.bytes(),
     hi: v.bytes(),
+    /**
+     * The end tree's leaf holding its group while it is its group's least range; a holder of the
+     * range holds its keys and more, so the id keeps a range within a document.
+     */
+    leaf: v.optional(v.id("ends")),
   }).index("by_topic_and_hi_and_lo", ["topic", "hi", "lo"]),
 
   /**
-   * A node of a topic's end tree (`Ends`): at level 0 each entry an end key of the topic's ranges
-   * and the least `lo` ending there, above it each entry a child node by its `key` and the least
-   * under it. A node's `key` bounds the end keys under it from below, the empty key for the first
-   * node of a level, so a level's node holding a key is the last at or below it.
+   * A node of a topic's end tree (`Ends`): at level 0 each entry a group of the topic's ranges, its
+   * end key, its least `lo` and its least range; above it each entry a child node, a separator
+   * below its keys and the least under it. Keys are kept to their first `Ends.PREFIX` bytes, so a
+   * node stays within a document whatever keys it holds. Every node but the root names its parent,
+   * and the root is the topic's one node at its highest level.
    */
   ends: defineTable({
     topic: v.bytes(),
     level: v.number(),
-    key: v.bytes(),
+    parent: v.optional(v.id("ends")),
     entries: v.array(
-      v.object({ key: v.bytes(), least: v.bytes(), child: v.optional(v.id("ends")) }),
+      v.object({
+        key: v.bytes(),
+        least: v.bytes(),
+        child: v.optional(v.id("ends")),
+        range: v.optional(v.id("ranges")),
+      }),
     ),
-  }).index("by_topic_and_level_and_key", ["topic", "level", "key"]),
+  }).index("by_topic_and_level", ["topic", "level"]),
 
   /**
    * The row-sync epoch, one document once `rows.rotate` first runs (epoch 0 before): every page

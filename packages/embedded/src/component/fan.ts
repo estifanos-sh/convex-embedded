@@ -171,11 +171,12 @@ export class Fan {
 
   /**
    * Dirties every holder on `topic`, of any replica, whose range holds `key`: the holders of each
-   * range a stab finds, every one a hit, the range deleted with its last. False when the budget
-   * ran out first; the next job stabs again, finding what is left.
+   * range a stab finds, every one a hit, the range deleted with its last. The stab is read a range
+   * at a time between metered steps, so no slice reads more of it than it drops. False when the
+   * budget ran out first; the next job stabs again, finding what is left.
    */
   async #containing(topic: ArrayBuffer, key: ArrayBuffer): Promise<boolean> {
-    for (const range of await this.#holders.stab(topic, key)) {
+    for await (const range of this.#holders.stab(topic, key)) {
       for (;;) {
         if (await this.#meter.spent()) return false;
         const member = await this.ctx.db
@@ -187,6 +188,7 @@ export class Fan {
         await this.#flags.mark(member.pageId, member.generation);
       }
       await this.#holders.drop(range);
+      if (await this.#meter.spent()) return false;
     }
     return true;
   }

@@ -24,9 +24,9 @@ const GROUPS = "by_topic_and_hi_and_lo";
  * holds a key. Holders of one range share it (`ranges`), and the ranges ending at one key are a
  * group that never moves, whose least `lo` the topic's end tree holds (`Ends`): a key lies in one
  * of a group's ranges exactly when the group ends at or past it and its least is below it. A stab
- * reads the tree's nodes over the groups it hits and the ranges it finds; a range placed below its
- * group's least, or dropped as its least, writes its end key's leaf and climbs only while a least
- * or a node's width moves, and any other range touches no node.
+ * walks the tree from its root to each group it hits in turn and reads the ranges it finds; a range
+ * placed below its group's least, or dropped as its least, writes its group's leaf and climbs only
+ * while a least or a node's width moves, and any other range touches no node.
  */
 export class Holders {
   readonly #ends: Ends;
@@ -71,32 +71,39 @@ export class Holders {
    * ranges at or below `lo` are read, so a range above its group's least reads one.
    */
   async #range(held: Held): Promise<Id<"ranges">> {
+    const { topic, lo, hi } = held;
     const below = await this.ctx.db
       .query("ranges")
-      .withIndex(GROUPS, (q) => q.eq("topic", held.topic).eq("hi", held.hi).lte("lo", held.lo))
+      .withIndex(GROUPS, (q) => q.eq("topic", topic).eq("hi", hi).lte("lo", lo))
       .order("desc")
       .first();
-    if (below !== null && Holders.compare(below.lo, held.lo) === 0) return below._id;
-    const id = await this.ctx.db.insert("ranges", { topic: held.topic, lo: held.lo, hi: held.hi });
-    if (below === null) await this.#ends.lower(held.topic, held.hi, held.lo);
-    return id;
+    if (below !== null && Holders.compare(below.lo, lo) === 0) return below._id;
+    if (below !== null) return await this.ctx.db.insert("ranges", { topic, lo, hi });
+    const least = await this.ctx.db
+      .query("ranges")
+      .withIndex(GROUPS, (q) => q.eq("topic", topic).eq("hi", hi))
+      .first();
+    return await this.#ends.lower({ topic, lo, hi }, least);
   }
 
   /**
-   * The ranges on `topic` holding `key`, each group's from its highest `lo` down, so dropping
-   * them in this order moves the group's least only at its last.
+   * The ranges on `topic` holding `key`: group by group in end key order, each group's from its
+   * highest `lo` down, so dropping them in this order moves the group's least only at its last.
+   * The groups of each leaf are found by a walk from the tree's root past the last group's end,
+   * so the tree may change under the ranges handed out, and a caller may stop at any range and
+   * stab again later.
    */
-  async stab(topic: ArrayBuffer, key: ArrayBuffer): Promise<Spread[]> {
-    const out: Spread[] = [];
-    for (const hi of await this.#ends.stab(topic, key)) {
-      const hits = await this.ctx.db
-        .query("ranges")
-        .withIndex(GROUPS, (q) => q.eq("topic", topic).eq("hi", hi).lt("lo", key))
-        .order("desc")
-        .collect();
-      out.push(...hits);
+  async *stab(topic: ArrayBuffer, key: ArrayBuffer): AsyncGenerator<Spread> {
+    for (let after: ArrayBuffer | undefined; ;) {
+      const ends = await this.#ends.next(topic, key, after);
+      for (const hi of ends)
+        yield* this.ctx.db
+          .query("ranges")
+          .withIndex(GROUPS, (q) => q.eq("topic", topic).eq("hi", hi).lt("lo", key))
+          .order("desc");
+      after = ends[ends.length - 1];
+      if (after === undefined) return;
     }
-    return out;
   }
 
   /** Deletes `holder`, and its range once no holder reads it. */
@@ -119,7 +126,7 @@ export class Holders {
       .withIndex(GROUPS, (q) => q.eq("topic", range.topic).eq("hi", range.hi))
       .first();
     if (least !== null && Holders.compare(least.lo, range.lo) < 0) return;
-    await this.#ends.raise(range.topic, range.hi, least?.lo);
+    await this.#ends.raise(range, least);
   }
 
   /** Whether `key` lies in `range`: past its `lo`, up to its `hi`. */

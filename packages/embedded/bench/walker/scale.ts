@@ -86,6 +86,24 @@ export class Scale {
       small: await FanCost.place(100),
       large: await FanCost.place(1_000),
     });
+    gates.push({
+      item: "15",
+      name: "fan long keys",
+      unit: "bytes the largest document a place of a 300 KiB key writes",
+      n: 4,
+      small: await FanCost.long(4),
+      large: await FanCost.long(40),
+    });
+    const queries = async (count: number) =>
+      (await FanCost.slices(count)).reduce((sum, job) => sum + job.databaseQueries, 0) / count;
+    gates.push({
+      item: "15",
+      name: "fan slices",
+      unit: "index ranges a range a write's fan drops",
+      n: 350,
+      small: await queries(350),
+      large: await queries(3_500),
+    });
     for (const [name, unit, run] of [
       ["queue listing", "documents a listing", (count: number) => QueueCost.reads(count)],
       [

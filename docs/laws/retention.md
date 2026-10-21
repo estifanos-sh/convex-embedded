@@ -198,10 +198,13 @@ Two live copies of one store each rotate on their first reclaimed answer.
 A page's holders are collected in metered slices: a page's stale generations (`rows.prune`), a
 retired epoch or replica's pages (`Collection`), and the fan's dirtied holders (`Fan`). A range
 goes with its last holder and is dropped through its topic's end tree (`Holders.drop`, `Ends`):
-one root-to-leaf path read, and only the nodes whose least or entries move written, so each drop
-costs O(log n) documents for a topic of n end keys, a slice stops at its meter between whole drops,
-and the tree's leasts always agree with the ranges left. The fan drops a group's hits from the
-highest `lo` down, so a group's least moves, and the tree is written, at most once a group.
+its group's leaf read through the group's least range, and only the nodes whose least or entries
+move written, so each drop costs O(log n) documents for a topic of n end keys, a slice stops at its
+meter between whole drops, and the tree's leasts always agree with the ranges left. The fan reads
+its stab a range at a time between those steps (a walk from the root to each leaf of groups it
+hits), so a slice reads no more of a stab than it drops, and the next slice stabs again, finding
+what is left. It drops a group's hits from the highest `lo` down, so a group's least moves, and
+the tree is written, at most once a group.
 
 ## Scheduled jobs
 

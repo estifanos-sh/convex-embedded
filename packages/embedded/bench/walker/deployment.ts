@@ -52,6 +52,8 @@ export class Spent {
   databaseQueries = 0;
   documentsWritten = 0;
   bytesWritten = 0;
+  /** The largest document written. */
+  largest = 0;
   /** Documents and bytes read, by table. */
   readonly tables = new Map<string, { docs: number; bytes: number }>();
 
@@ -67,6 +69,7 @@ export class Spent {
     this.databaseQueries += other.databaseQueries;
     this.documentsWritten += other.documentsWritten;
     this.bytesWritten += other.bytesWritten;
+    this.largest = Math.max(this.largest, other.largest);
   }
 }
 
@@ -180,6 +183,15 @@ export class Txn {
     return { ...doc };
   }
 
+  /** Counts `doc` written, refused as Convex refuses a document past its size. */
+  #wrote(doc: Doc): void {
+    const bytes = size(doc);
+    const refusal = DocumentSize.refusal(bytes);
+    if (refusal !== undefined) throw new Error(refusal);
+    this.spent.bytesWritten += bytes;
+    this.spent.largest = Math.max(this.spent.largest, bytes);
+  }
+
   get db(): object {
     const txn = this;
     const tables = this.tables;
@@ -197,7 +209,7 @@ export class Txn {
         const doc: Doc = { ...value, _id: id, _creationTime: time };
         table.docs.set(id, doc);
         txn.spent.documentsWritten += 1;
-        txn.spent.bytesWritten += size(doc);
+        txn.#wrote(doc);
         txn.#undo.push(() => table.docs.delete(id));
         return id;
       },
@@ -215,7 +227,7 @@ export class Txn {
           else doc[key] = field;
         table.docs.set(id, doc);
         txn.spent.documentsWritten += 1;
-        txn.spent.bytesWritten += size(doc);
+        txn.#wrote(doc);
         txn.#undo.push(() => table.docs.set(id, held));
       },
       replace: async (id: string, value: Record<string, Value>) => {
@@ -225,7 +237,7 @@ export class Txn {
         const doc: Doc = { ...value, _id: id, _creationTime: held._creationTime };
         table.docs.set(id, doc);
         txn.spent.documentsWritten += 1;
-        txn.spent.bytesWritten += size(doc);
+        txn.#wrote(doc);
         txn.#undo.push(() => table.docs.set(id, held));
       },
       delete: async (...ref: [string] | [string, string]) => {
