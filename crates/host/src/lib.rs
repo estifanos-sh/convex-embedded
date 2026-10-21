@@ -222,7 +222,9 @@ impl Host {
                 sent.send(reply).ok();
             })),
         })?;
-        binding::read_store_transfer_append(&answer.recv().unwrap_or_else(|_| Answer::closed()))
+        binding::read_store_transfer_append(
+            &answer.recv().unwrap_or_else(|_| Answer::closed()).join(),
+        )
     }
 
     /// Writes the `size` bytes the transfer `op` reads to `path`, through a sibling renamed over it

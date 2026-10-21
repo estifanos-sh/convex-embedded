@@ -3443,13 +3443,13 @@ fn answer_read<H: Readings>(
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum CoreCall {
+pub enum CoreCall<'a> {
     TransferChunk { op: u32, index: u32 },
-    TransferAppend { op: u32, piece: Vec<u8> },
+    TransferAppend { op: u32, piece: &'a [u8] },
 }
 
-impl CoreCall {
-    pub fn decode(request: &[u8]) -> Result<Self, Refusal> {
+impl<'a> CoreCall<'a> {
+    pub fn decode(request: &'a [u8]) -> Result<Self, Refusal> {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
@@ -3459,7 +3459,7 @@ impl CoreCall {
             },
             9 => Self::TransferAppend {
                 op: input.u32()?,
-                piece: input.bytes()?,
+                piece: input.slice()?,
             },
             _ => return Err(Refusal::operation()),
         };

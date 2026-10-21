@@ -1,14 +1,16 @@
 //! `host`: what a native host's loop allocates reading one turn's effects (sans-IO §3.3), counted
 //! at `n` and `10n` effects and at `n` and `10n` rows in each answer. A turn's answers go on to the
 //! application as the bytes they arrived in, so the loop's reading allocates only for the few
-//! effects it performs itself, whatever the answers hold.
+//! effects it performs itself, whatever the answers hold. A byte payload crossing the boundary is
+//! copied once: the appended piece a call carries is read from its frame in place, and a reply's
+//! pieces are written once into the buffer the platform owns.
 
 use std::process::ExitCode;
 
-use binding::{CoreAnswer, CoreEffect, Reply};
+use binding::{CoreAnswer, CoreCall, CoreEffect, Reply};
 use host::Turn;
 use kernel::Outbox;
-use value::{Value, Writer};
+use value::{Message, Value, Writer};
 
 use crate::HEAP;
 
@@ -51,6 +53,30 @@ fn cost(effects: u32, rows: usize) -> Result<i64, String> {
     Ok(i64::try_from(usage.blocks).unwrap_or(i64::MAX))
 }
 
+fn append(size: usize) -> Vec<u8> {
+    binding::store_transfer_append(7, &vec![0xAB; size])
+}
+
+fn decode(size: usize) -> Result<i64, String> {
+    let request = append(size);
+    let (usage, call) = HEAP.measure(|| CoreCall::decode(&request));
+    call.map_err(|refusal| format!("{refusal:?}"))?;
+    Ok(i64::try_from(usage.allocated).unwrap_or(i64::MAX))
+}
+
+fn reply(size: usize) -> i64 {
+    let message = Message {
+        bytes: vec![1; 16],
+        place: 8,
+        pieces: vec![vec![0xCD; size]],
+    };
+    let mut buffer = vec![0; message.len()];
+    let (usage, ()) = HEAP.measure(|| {
+        message.write_to(&mut buffer);
+    });
+    i64::try_from(usage.allocated).unwrap_or(i64::MAX)
+}
+
 pub(crate) fn run() -> ExitCode {
     let n = 1_000_u32;
     let counts = (cost(n, 8), cost(10 * n, 8));
@@ -75,7 +101,28 @@ pub(crate) fn run() -> ExitCode {
         few.unsigned_abs(),
         many.unsigned_abs(),
     );
-    if by_effects && by_rows {
+    let size = 1 << 20;
+    let (Ok(piece), Ok(pieces)) = (decode(size), decode(10 * size)) else {
+        eprintln!("the core refused an append the table encoded");
+        return ExitCode::FAILURE;
+    };
+    let by_piece = super::flat(
+        "H5",
+        "host: bytes allocated reading an appended piece",
+        "bytes",
+        size as u64,
+        piece.unsigned_abs(),
+        pieces.unsigned_abs(),
+    );
+    let by_reply = super::flat(
+        "H5",
+        "host: bytes allocated writing a reply's pieces",
+        "bytes",
+        size as u64,
+        reply(size).unsigned_abs(),
+        reply(10 * size).unsigned_abs(),
+    );
+    if by_effects && by_rows && by_piece && by_reply {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

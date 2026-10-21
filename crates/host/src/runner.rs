@@ -152,9 +152,9 @@ impl Runner {
         }
         match event {
             Event::Call { request, answer } => answer.send(match &self.state {
-                State::Open => self.core.call(self.clock.last, &request).join(),
-                State::Failed(failure) => Reply::failed(failure),
-                State::Stopping(_) | State::Stopped { .. } => Reply::failed(&closed()),
+                State::Open => self.core.call(self.clock.last, &request),
+                State::Failed(failure) => Reply::failed(failure).into(),
+                State::Stopping(_) | State::Stopped { .. } => Reply::failed(&closed()).into(),
             }),
             Event::Inputs(inputs) => {
                 if matches!(self.state, State::Open | State::Stopping(_)) {

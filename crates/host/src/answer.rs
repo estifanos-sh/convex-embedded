@@ -1,24 +1,24 @@
-use binding::Reply;
+use binding::{Message, Reply};
 
 use crate::runner::closed;
 
-pub struct Answer(Option<Box<dyn FnOnce(Vec<u8>) + Send>>);
+pub struct Answer(Option<Box<dyn FnOnce(Message) + Send>>);
 
 impl Answer {
     #[must_use]
-    pub fn new(send: Box<dyn FnOnce(Vec<u8>) + Send>) -> Self {
+    pub fn new(send: Box<dyn FnOnce(Message) + Send>) -> Self {
         Self(Some(send))
     }
 
-    pub fn send(mut self, reply: Vec<u8>) {
+    pub fn send(mut self, reply: impl Into<Message>) {
         if let Some(send) = self.0.take() {
-            send(reply);
+            send(reply.into());
         }
     }
 
     #[must_use]
-    pub fn closed() -> Vec<u8> {
-        Reply::failed(&closed())
+    pub fn closed() -> Message {
+        Reply::failed(&closed()).into()
     }
 }
 

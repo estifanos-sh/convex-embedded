@@ -479,7 +479,7 @@ export class Rust {
 
   signature(operation: Operation): string {
     const args = operation.args
-      .map(([n, e]) => `, ${this.field(n)}: ${this.parameter(e)[0]}`)
+      .map(([n, e]) => `, ${this.field(n)}: ${this.parameter(e)[0].replace("&", "&'a ")}`)
       .join("");
     if (Rust.streamed(operation)) {
       return (
@@ -644,17 +644,23 @@ export class Rust {
   coreCall(operations: Operation[]): string {
     const table = this.binding.operations;
     const variants = operations.map((op): [string, Operation] => [pascal(op.path), op]);
-    const declared = variants.map(([v, op]) => this.declared(v, op.args)).join("");
-    const reads = variants
-      .map(
-        ([v, op]) =>
-          `            ${table.indexOf(op)} => Self::${v}${this.literal(op.args, "read")},\n`,
+    const declared = variants
+      .map(([v, op]) =>
+        op.args.length === 0
+          ? `    ${v},\n`
+          : `    ${v} { ${op.args.map(([n, e]) => `${this.field(n)}: ${this.parameter(e)[0].replace("&", "&'a ")}`).join(", ")} },\n`,
       )
       .join("");
+    const reads = variants
+      .map(([v, op]) => {
+        const parts = op.args.map(([n, e]) => `${this.field(n)}: ${this.parameter(e)[1]}`);
+        return `            ${table.indexOf(op)} => Self::${v}${parts.length > 0 ? ` { ${parts.join(", ")} }` : ""},\n`;
+      })
+      .join("");
     return (
-      `#[derive(Clone, Debug, PartialEq)]\npub enum CoreCall {\n${declared}}\n\n` +
-      "impl CoreCall {\n" +
-      "    pub fn decode(request: &[u8]) -> Result<Self, Refusal> {\n" +
+      `#[derive(Clone, Debug, PartialEq)]\npub enum CoreCall<'a> {\n${declared}}\n\n` +
+      "impl<'a> CoreCall<'a> {\n" +
+      "    pub fn decode(request: &'a [u8]) -> Result<Self, Refusal> {\n" +
       "        let mut reader = Reader::new(request);\n" +
       "        let input = &mut reader;\n" +
       "        let call = match input.u64()? {\n" +

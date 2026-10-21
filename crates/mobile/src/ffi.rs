@@ -413,7 +413,7 @@ pub unsafe extern "C" fn cem_call(
     // through `settle` exactly once, sent or dropped unsent (a panic, a store closed under the
     // call).
     let settled = Settled { context, settle };
-    let answer = Answer::new(Box::new(move |reply| settled.send(reply)));
+    let answer = Answer::new(Box::new(move |reply| settled.send(reply.join())));
     catch_unwind(AssertUnwindSafe(move || match request {
         Ok(bytes) => post_bytes(handle, bytes, answer),
         Err(error) => answer.send(binding::Reply::failed(&error.failure())),

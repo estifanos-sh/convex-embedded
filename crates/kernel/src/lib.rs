@@ -254,7 +254,7 @@ impl Core {
                 }
             }
             Ok(CoreCall::TransferAppend { op, piece }) => {
-                Reply::done(self.append(now, op, &piece).map_err(Failure::from)).into()
+                Reply::done(self.append(now, op, piece).map_err(Failure::from)).into()
             }
             Err(refusal) => Reply::refused(refusal).into(),
         }

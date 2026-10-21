@@ -20,6 +20,21 @@ impl Message {
         self.len() == 0
     }
 
+    /// Writes its bytes, in order, into `out`, which holds exactly `len()` of them: one copy of
+    /// each byte, where `join` makes a buffer first.
+    pub fn write_to(&self, out: &mut [u8]) {
+        let (head, tail) = self.bytes.split_at(self.place);
+        let (front, rest) = out.split_at_mut(head.len());
+        front.copy_from_slice(head);
+        let mut rest = rest;
+        for piece in &self.pieces {
+            let (into, after) = rest.split_at_mut(piece.len());
+            into.copy_from_slice(piece);
+            rest = after;
+        }
+        rest.copy_from_slice(tail);
+    }
+
     /// Its bytes as one buffer, for a host that reads them contiguous: the writer's own, the bytes
     /// past `place` moved to its end and each piece copied in before them, once, in the room a
     /// reply sized for its whole keeps.

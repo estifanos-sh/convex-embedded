@@ -283,7 +283,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_post<'local>(
             bytes,
             Answer::new(Box::new(move |reply| {
                 vm.attach_current_thread(|env| -> jni::errors::Result<()> {
-                    let buffer = direct(env, &reply)?;
+                    let buffer = direct_with(env, reply.len(), &mut |out| reply.write_to(out))?;
                     env.call_method(
                         &settle,
                         jni_str!("settle"),
@@ -482,21 +482,31 @@ const fn signed(bytes: &[u8]) -> &[jbyte] {
 
 /// `bytes` in a direct `ByteBuffer` the JVM owns: the reply's one copy on its way out.
 fn direct<'local>(env: &mut Env<'local>, bytes: &[u8]) -> jni::errors::Result<JByteBuffer<'local>> {
-    let len =
-        i32::try_from(bytes.len()).map_err(|_| jni::errors::Error::JniCall(JniError::NoMemory))?;
+    direct_with(env, bytes.len(), &mut |out| out.copy_from_slice(bytes))
+}
+
+/// A direct `ByteBuffer` the JVM owns, `len` bytes long, that `fill` writes whole.
+fn direct_with<'local>(
+    env: &mut Env<'local>,
+    len: usize,
+    fill: &mut dyn FnMut(&mut [u8]),
+) -> jni::errors::Result<JByteBuffer<'local>> {
+    let size = i32::try_from(len).map_err(|_| jni::errors::Error::JniCall(JniError::NoMemory))?;
     let buffer = env
         .call_static_method(
             jni_str!("java/nio/ByteBuffer"),
             jni_str!("allocateDirect"),
             jni_sig!("(I)Ljava/nio/ByteBuffer;"),
-            &[JValue::Int(len)],
+            &[JValue::Int(size)],
         )?
         .l()?;
     let buffer = env.cast_local::<JByteBuffer>(buffer)?;
-    let address = env.get_direct_buffer_address(&buffer)?;
-    // SAFETY: `allocateDirect` answered a buffer of exactly `bytes.len()` bytes at `address`, which
-    // nothing else holds yet.
-    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), address, bytes.len()) };
+    if len > 0 {
+        let address = env.get_direct_buffer_address(&buffer)?;
+        // SAFETY: `allocateDirect` answered a buffer of exactly `len` bytes at `address`, which
+        // nothing else holds yet.
+        fill(unsafe { std::slice::from_raw_parts_mut(address, len) });
+    }
     Ok(buffer)
 }
 
