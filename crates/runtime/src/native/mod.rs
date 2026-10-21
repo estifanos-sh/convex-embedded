@@ -113,6 +113,7 @@ mod clock;
 mod context;
 mod crypto;
 mod intl;
+mod module;
 mod random;
 mod run;
 mod shim;
@@ -156,6 +157,10 @@ const MODULES: &[Module] = &[
     Module {
         name: c"shim",
         entries: shim::ENTRIES,
+    },
+    Module {
+        name: c"module",
+        entries: module::ENTRIES,
     },
 ];
 

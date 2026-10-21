@@ -24,9 +24,10 @@ const APP = "app";
 /**
  * The bundler's device output: an application's device functions and the shim
  * (`src/device`) as the ES modules a pack holds, which the pack compiler (`crates/runtime`,
- * `pack`) turns into QuickJS bytecode. The entry imports the shim first, so the globals Convex's
- * runtime defines exist before any application module evaluates, then every function module, and
- * registers each under its Convex module id.
+ * `pack`) turns into QuickJS bytecode. The entry imports the shim, so the globals Convex's runtime
+ * defines exist before any application module evaluates, and registers each function module
+ * under its Convex module id by the pack module that holds it, which the engine evaluates at the
+ * first call of one of its functions, as Convex loads only the called function's module.
  *
  * The application is bundled as Convex's CLI bundles it for its runtime (convex 1.47,
  * `src/bundler/index.ts` `entryPoints` and `bundle`, `debugBundle.ts` `innerEsbuild`, `wasm.ts`):
@@ -60,21 +61,22 @@ export class Device {
     this.plugins = plugins;
   }
 
-  /** The entry module's source: the shim, then each module, registered by its id. */
+  /**
+   * The entry module's source: the shim, then each module registered by its id as the pack module
+   * that holds it, which the engine evaluates when a call first reaches one of its functions.
+   */
   get entry(): string {
-    const ids = Object.keys(this.modules).sort();
-    const imports = ids.map((id, at) => {
-      const file = path
-        .relative(this.dir, this.modules[id] ?? "")
-        .split(path.sep)
-        .join("/");
-      const output = `./${APP}/${file.replace(/\.[^./]+$/, "")}.js`;
-      return `import * as m${at} from ${JSON.stringify(output)};`;
-    });
-    const registry = ids.map((id, at) => `  ${JSON.stringify(id)}: m${at},`);
+    const registry = Object.keys(this.modules)
+      .sort()
+      .map((id) => {
+        const file = path
+          .relative(this.dir, this.modules[id] ?? "")
+          .split(path.sep)
+          .join("/");
+        return `  ${JSON.stringify(id)}: ${JSON.stringify(`${APP}/${file.replace(/\.[^./]+$/, "")}.js`)},`;
+      });
     return [
       `import { device } from ${JSON.stringify(`./${SHIM}.js`)};`,
-      ...imports,
       "device.start({",
       ...registry,
       "});",

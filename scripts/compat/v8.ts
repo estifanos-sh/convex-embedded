@@ -277,6 +277,13 @@ const installEngine = (
           }
         },
       },
+      module: {
+        evaluate: (file: string) => {
+          const exports = modules[file];
+          if (exports === undefined) throw new Error(`the device output holds no module ${file}`);
+          return exports;
+        },
+      },
     },
   });
   return {
@@ -300,6 +307,16 @@ for (const module of readdirSync(join(String(js), "shim"))) {
   };
 }
 const engine = installEngine(port, chunks);
+// Node imports no module synchronously, so each application module the entry registers is
+// evaluated here, after the shim, for `__native.module.evaluate` to answer.
+await import(pathToFileURL(join(String(js), "shim", "root.js")).href);
+const modules: Record<string, Record<string, unknown>> = {};
+const { readdir } = await import("node:fs/promises");
+for (const found of (await readdir(join(String(js), "app"), { recursive: true })).sort()) {
+  if (!found.endsWith(".js") || found.startsWith("_deps")) continue;
+  const file = `app/${found.split("\\").join("/")}`;
+  modules[file] = { ...(await import(pathToFileURL(join(String(js), file)).href)) };
+}
 await import(pathToFileURL(join(String(js), "entry.js")).href);
 const script = record(Reflect.get(globalThis, "__script"));
 const run = script?.run;

@@ -90,7 +90,6 @@ impl JSValue {
         }
     }
 
-    #[cfg(feature = "compile")]
     pub(crate) fn module(definition: *mut JSModuleDef) -> Self {
         Self {
             u: Payload {

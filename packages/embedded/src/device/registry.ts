@@ -97,25 +97,45 @@ export class Registered {
   }
 }
 
-/** The pack's functions by Convex path: `module:export`, a default export at `module`. */
+/**
+ * A module's evaluation, by the pack module that holds it: its exports, or the promise of the
+ * evaluation of a module whose top level awaits (`__native.module.evaluate`).
+ */
+type Loader = (file: string) => Record<string, unknown> | Promise<unknown>;
+
+/** What the pack compiler records of one function. */
+export type Described = Record<string, unknown>;
+
+/**
+ * The pack's functions by Convex path: `module:export`, a default export at `module`. A module
+ * evaluates at the first call that names one of its functions, as Convex loads only the called
+ * function's module (`docs/laws/engine.md`, "Modules").
+ */
 export class Registry {
   private readonly functions = new Map<string, Registered>();
+  /** Each module not evaluated yet, by its Convex module id: the pack module that holds it. */
+  private readonly unloaded: Map<string, string>;
 
-  constructor(modules: Record<string, Record<string, unknown>>) {
-    for (const [module, exports] of Object.entries(modules)) {
-      for (const [name, value] of Object.entries(exports)) {
-        const registered = Registered.decode(value);
-        if (registered === undefined) continue;
-        this.functions.set(name === "default" ? module : `${module}:${name}`, registered);
-      }
-    }
+  constructor(
+    files: Record<string, string>,
+    private readonly loader: Loader,
+    evaluated: Record<string, Record<string, unknown>>,
+  ) {
+    this.unloaded = new Map(Object.entries(files));
+    for (const [module, exports] of Object.entries(evaluated)) this.register(module, exports);
   }
 
   /**
    * Every function of the pack as the pack compiler records it: its path, kind, visibility,
-   * placement, validators.
+   * placement, validators. It evaluates every module, which only the pack compiler asks.
    */
-  describe(): Array<Record<string, unknown>> {
+  describe(): Described[] | Promise<Described[]> {
+    const waiting: Array<Promise<void>> = [];
+    for (const module of this.unloaded.keys()) {
+      const loading = this.load(module);
+      if (loading !== undefined) waiting.push(loading);
+    }
+    if (waiting.length > 0) return Promise.all(waiting).then(() => this.describe());
     return [...this.functions].map(([name, registered]) => ({
       name,
       kind: registered.kind,
@@ -126,9 +146,37 @@ export class Registry {
     }));
   }
 
-  /** The function at `path`; `module:default` names a default export as `module` does. */
-  resolve(path: string): Registered {
+  /**
+   * The function at `path`, its module evaluated first if no call reached it yet;
+   * `module:default` names a default export as `module` does.
+   */
+  resolve(path: string): Registered | Promise<Registered> {
     const name = path.endsWith(":default") ? path.slice(0, -":default".length) : path;
+    const colon = name.indexOf(":");
+    const loading = this.load(colon === -1 ? name : name.slice(0, colon));
+    return loading === undefined ? this.found(name) : loading.then(() => this.found(name));
+  }
+
+  /** Evaluates `module` unless it has been: the promise of a top level that awaits, if any. */
+  private load(module: string): Promise<void> | undefined {
+    const file = this.unloaded.get(module);
+    if (file === undefined) return undefined;
+    const loaded = this.loader(file);
+    if (loaded instanceof Promise) return loaded.then(() => this.load(module));
+    this.unloaded.delete(module);
+    this.register(module, loaded);
+    return undefined;
+  }
+
+  private register(module: string, exports: Record<string, unknown>): void {
+    for (const [name, value] of Object.entries(exports)) {
+      const registered = Registered.decode(value);
+      if (registered === undefined) continue;
+      this.functions.set(name === "default" ? module : `${module}:${name}`, registered);
+    }
+  }
+
+  private found(name: string): Registered {
     const found = this.functions.get(name);
     if (found === undefined) {
       throw new Error(

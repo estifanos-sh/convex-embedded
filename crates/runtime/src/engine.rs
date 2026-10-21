@@ -29,10 +29,11 @@ const NEVER: &str = "Returned promise will never resolve";
 /// completes what it awaits with [`Engine::complete`], and takes its outcome in
 /// [`Port::finish`].
 ///
-/// One runtime and one context, warm for the engine's life: the pack's modules are evaluated once,
-/// at [`Engine::open`], as Convex evaluates them once and keeps their state for the calls that
-/// follow. A run reads only the clock and the seed the core hands it: `Date`, `Math.random`,
-/// `performance.now` and `crypto.getRandomValues` are the engine's own.
+/// One runtime and one context, warm for the engine's life: [`Engine::open`] evaluates the shim, and
+/// an application module evaluates once, at the first call of one of its functions, as Convex
+/// loads only the called function's module, and keeps its state for every call after
+/// ([`module`]). A run reads only the clock and the seed the core hands it: `Date`,
+/// `Math.random`, `performance.now` and `crypto.getRandomValues` are the engine's own.
 pub struct Engine {
     runtime: NonNull<JSRuntime>,
     context: NonNull<JSContext>,
@@ -47,8 +48,16 @@ unsafe impl Send for Engine {}
 /// What the context holds for the engine's host functions, reached through its opaque pointer.
 pub(crate) struct State {
     port: Option<NonNull<dyn Port>>,
+    /// The engine's pack, which the module loader and [`module`] read.
+    pack: NonNull<Box<dyn ::pack::Pack>>,
     pub(crate) random: Random,
-    now: Now,
+    pub(crate) now: Now,
+    /// The clock and seed a module's top level reads as it evaluates: the engine's opening ones,
+    /// as Convex's import phase reads its push's, whatever call first reaches the module.
+    pub(crate) import: (Now, [u8; 16]),
+    /// Every module read from the pack, by name, so a module evaluated by name after an import
+    /// read it is that same module.
+    read: FxHashMap<Box<str>, NonNull<JSModuleDef>>,
     /// `performance.timeOrigin`: the wall clock when the pack loaded.
     pub(crate) origin: f64,
     pub(crate) segment: Segment,
@@ -146,7 +155,7 @@ pub(crate) struct Random {
 }
 
 impl Random {
-    fn seeded(bytes: [u8; 16]) -> Self {
+    pub(crate) fn seeded(bytes: [u8; 16]) -> Self {
         Self {
             state: u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
         }
@@ -188,6 +197,22 @@ pub(crate) fn state<'a>(ctx: *mut JSContext) -> &'a mut State {
 }
 
 impl State {
+    /// Marks `promise` handled: one the engine reads itself, whose rejection fails no run.
+    pub(crate) fn handled(&mut self, ctx: *mut JSContext, promise: JSValue) {
+        if let Some(at) = self
+            .rejected
+            .iter()
+            .position(|held| held.promise.ptr() == promise.ptr())
+        {
+            let held = self.rejected.remove(at);
+            // SAFETY: both are references the tracker took.
+            unsafe {
+                sys::JS_FreeValue(ctx, held.promise);
+                sys::JS_FreeValue(ctx, held.reason);
+            }
+        }
+    }
+
     pub(crate) fn realm(&self, ctx: *mut JSContext) -> Realm {
         Realm {
             ctx,
@@ -222,8 +247,8 @@ impl State {
 impl Engine {
     /// Creates the runtime and its context and evaluates the entry module of the application
     /// `pack` holds as its [`APP`](crate::APP) section, which defines `__script`, at `now` and
-    /// drawing from `seed`: what the modules read of the clock and `Math.random` while they load
-    /// is kept in their state for every run, as Convex keeps it. `Intl` reads ICU's data from the
+    /// drawing from `seed`: the clock and seed every module's top level reads as it evaluates,
+    /// kept in its state for every run, as Convex keeps it. `Intl` reads ICU's data from the
     /// same pack's `icu` section, an item at its first use.
     pub fn open(pack: ::pack::Installed, now: Now, seed: [u8; 16]) -> Result<Self, ScriptError> {
         let manifest = pack.manifest();
@@ -238,8 +263,11 @@ impl Engine {
         let pack = NonNull::from(Box::leak(Box::new(pack)));
         let state = NonNull::from(Box::leak(Box::new(State {
             port: None,
+            pack,
             random: Random::seeded(seed),
             now,
+            import: (now, seed),
+            read: FxHashMap::default(),
             origin: now.wall_ms,
             segment: Segment {
                 run: RunId(0),
@@ -308,7 +336,7 @@ impl Engine {
         // is either handed to a define (which takes it) or freed.
         unsafe {
             sys::JS_SetContextOpaque(ctx, opaque);
-            sys::JS_SetModuleLoaderFunc(self.rt(), None, Some(load), self.pack.as_ptr().cast());
+            sys::JS_SetModuleLoaderFunc(self.rt(), None, Some(load), ptr::null_mut());
             sys::JS_SetInterruptHandler(self.rt(), Some(interrupt), opaque);
             sys::JS_SetHostPromiseRejectionTracker(self.rt(), Some(track), opaque);
             let global = sys::JS_GetGlobalObject(ctx);
@@ -600,6 +628,22 @@ impl Engine {
         if answer.is_exception() {
             return Err(ScriptError::engine(&self.exception()));
         }
+        self.drain()?;
+        // SAFETY: `answer` is owned here; a promise's result replaces it, freed once.
+        let answer = unsafe {
+            if sys::JS_IsPromise(answer) {
+                let fulfilled = sys::JS_PromiseState(ctx, answer) == sys::JS_PROMISE_FULFILLED;
+                let result = sys::JS_PromiseResult(ctx, answer);
+                self.handled(answer);
+                sys::JS_FreeValue(ctx, answer);
+                if !fulfilled {
+                    return Err(ScriptError::load(self.describe(result)));
+                }
+                result
+            } else {
+                answer
+            }
+        };
         let (encoder, written) = encode(ctx, answer);
         // SAFETY: `answer` is owned here.
         unsafe { sys::JS_FreeValue(ctx, answer) };
@@ -987,18 +1031,7 @@ impl Engine {
     /// Marks `promise` handled: a run's own promise, which the engine reads.
     fn handled(&mut self, promise: JSValue) {
         let ctx = self.ctx();
-        let rejected = &mut state(ctx).rejected;
-        if let Some(at) = rejected
-            .iter()
-            .position(|held| held.promise.ptr() == promise.ptr())
-        {
-            let held = rejected.remove(at);
-            // SAFETY: both are references the tracker took.
-            unsafe {
-                sys::JS_FreeValue(ctx, held.promise);
-                sys::JS_FreeValue(ctx, held.reason);
-            }
-        }
+        state(ctx).handled(ctx, promise);
     }
 
     /// The reason of the first promise `run` rejected with no handler, which fails it; its other
@@ -1602,38 +1635,50 @@ unsafe extern "C" fn date(
 unsafe extern "C" fn load(
     ctx: *mut JSContext,
     name: *const c_char,
-    opaque: *mut c_void,
+    _opaque: *mut c_void,
 ) -> *mut JSModuleDef {
-    // SAFETY: the opaque is the engine's pack, live as long as the runtime and read by no one
-    // else while QuickJS loads a module; QuickJS passes a NUL-terminated name.
-    let (pack, name) = unsafe {
-        (
-            &mut *opaque.cast::<Box<dyn ::pack::Pack>>(),
-            CStr::from_ptr(name),
-        )
-    };
-    let Some(code) = name
-        .to_str()
-        .ok()
-        .and_then(|name| modules::module(&mut **pack, name))
-    else {
+    // SAFETY: QuickJS passes a NUL-terminated name.
+    let name = unsafe { CStr::from_ptr(name) };
+    let Ok(name) = name.to_str() else {
         throw(ctx, "an import names a module the pack does not hold");
         return ptr::null_mut();
     };
+    module(ctx, name).map_or(ptr::null_mut(), NonNull::as_ptr)
+}
+
+/// The module `name`, read from the pack the first time an import or a run names it and the same
+/// module after; `None` with the context's exception pending.
+pub(crate) fn module(ctx: *mut JSContext, name: &str) -> Option<NonNull<JSModuleDef>> {
+    let held = state(ctx);
+    if let Some(definition) = held.read.get(name) {
+        return Some(*definition);
+    }
+    let pack = held.pack;
+    // SAFETY: the pack lives as long as the engine and is read by no one else while a module
+    // loads; `JS_ReadObject` copies what it reads.
+    let Some(code) = modules::module(unsafe { &mut **pack.as_ptr() }, name) else {
+        throw(ctx, "an import names a module the pack does not hold");
+        return None;
+    };
     // SAFETY: `code` is bytecode the pack holds; the module value is released once its
     // definition, which the context keeps, is taken.
-    unsafe {
+    let definition = unsafe {
         let module = sys::JS_ReadObject(ctx, code.as_ptr(), code.len(), sys::JS_READ_OBJ_BYTECODE);
+        drop(code);
         if module.is_exception() {
-            return ptr::null_mut();
+            return None;
         }
         if module.tag() != sys::JS_TAG_MODULE {
             sys::JS_FreeValue(ctx, module);
             throw(ctx, "a pack's module that is not a module");
-            return ptr::null_mut();
+            return None;
         }
-        let definition = module.ptr().cast::<JSModuleDef>();
+        let definition = NonNull::new(module.ptr().cast::<JSModuleDef>());
         sys::JS_FreeValue(ctx, module);
-        definition
-    }
+        definition?
+    };
+    // Reading a module may load its static imports, which reenter here: the state is reached
+    // again after it.
+    state(ctx).read.insert(name.into(), definition);
+    Some(definition)
 }

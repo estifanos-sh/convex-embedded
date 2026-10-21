@@ -5,6 +5,7 @@
  */
 
 import type { NativeShim } from "./chunks";
+import type { Described } from "./registry";
 import type { IntlNatives } from "./globals/intl/natives";
 
 /** The handler port's engine half: each operation a number, its argument a Convex value. */
@@ -289,13 +290,23 @@ export interface Natives {
   crypto: NativeCrypto;
   intl: IntlNatives;
   shim: NativeShim;
+  module: NativeModule;
+}
+
+/** `__native.module` (`crates/runtime/src/native/module.rs`): the application's modules. */
+export interface NativeModule {
+  /**
+   * The exports of the pack module `file`, evaluated on the first call at the engine's import
+   * clock and seed; the promise of its evaluation while its top level awaits.
+   */
+  evaluate(file: string): Record<string, unknown> | Promise<unknown>;
 }
 
 /** `__script`: how the engine enters the pack. */
 export interface ScriptEntry {
   run(name: string, args: unknown): unknown;
   /** Every registered function: its path, kind, visibility, placement and validators' JSON. */
-  describe(): Array<Record<string, unknown>>;
+  describe(): Described[] | Promise<Described[]>;
   /** Convex's text for a returned value the engine could not encode as a Convex value. */
   invalid(value: unknown): string;
   /** The object the engine builds a pending commit timestamp as. */

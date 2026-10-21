@@ -47,6 +47,26 @@ answer one effect. Nothing about a run crosses to the host between them.
   and no row walker on a run's path. A host that cannot supply a pack (a build that did not run
   the bundler) opens no runner.
 
+## Modules
+
+Opening the engine evaluates the shim alone. An application module evaluates at the first call
+that names one of its functions, a nested call's included, with its static imports, as Convex
+loads only the called function's module graph (`crates/isolate/src/environment/udf/phase.rs`,
+`UdfPhase`); a module no call reaches is never evaluated, so open time and the engine's heap
+cost the modules the device's calls reach, not every module the pack holds. The pack's entry
+registers each function module by its Convex module id as the pack module that holds it
+(`src/bundler/device.ts`), and the engine evaluates it by name (`__native.module.evaluate`), the
+module a static import already read being that same module.
+
+A module's top level runs in Convex's import phase, never in the calling run: it reads the
+engine's import clock and seed, the clock and seed the engine opened at, the seed's generator
+fresh for each module graph evaluated, as Convex's reads its push's `import_phase_rng_seed` and
+`import_phase_unix_timestamp` whatever request first reaches it; the run's own clock and draws
+resume after it unchanged. What it keeps is the module's state for every call after, as the warm
+engine keeps it. A module whose top level throws fails the call that reached it with that error,
+and every later call of its functions, as Convex's re-evaluation throws again; one whose top level
+awaits continues on the run's clock once evaluation reaches the await.
+
 ## No WebAssembly
 
 A device runs no WebAssembly. This is the one deliberate divergence from Convex's runtime, by

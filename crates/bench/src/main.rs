@@ -26,6 +26,8 @@ mod memory;
 mod merge;
 #[cfg(all(feature = "floor", not(target_arch = "wasm32")))]
 mod migrate;
+#[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
+mod modules;
 mod scale;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -55,8 +57,10 @@ fn main() -> ExitCode {
             gate::serve(std::path::Path::new(&rest[0]));
             ExitCode::SUCCESS
         }
+        #[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
+        Some((measure, rest)) if measure == "modules" => modules::run(rest),
         _ => {
-            eprintln!("usage: bench scale | merge | memory [dir] | derive | gate <pack>");
+            eprintln!("usage: bench scale | merge | memory [dir] | derive | gate <pack> | modules <js> <icu>");
             ExitCode::FAILURE
         }
     }
