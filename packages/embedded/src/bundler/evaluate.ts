@@ -56,7 +56,7 @@ interface PluginBuild {
 }
 
 interface Metafile {
-  inputs: Record<string, unknown>;
+  inputs: Record<string, { format?: string }>;
   outputs: Record<string, { entryPoint?: string }>;
 }
 
@@ -238,11 +238,14 @@ export class Evaluator {
     });
   }
 
-  /** The files under the project's root a bundle compiled in. */
+  /**
+   * The code files under the project's root a bundle compiled in; esbuild reports a `format` for
+   * the modules it parsed as JavaScript alone, and inlines the rest (JSON, text) as data.
+   */
   private reached({ inputs }: Metafile): string[] {
-    return Object.keys(inputs)
-      .filter((input) => !input.startsWith(`${CONTRACT}:`))
-      .map((input) => this.spelled(path.resolve(this.project.root, input)))
+    return Object.entries(inputs)
+      .filter(([input, { format }]) => format !== undefined && !input.startsWith(`${CONTRACT}:`))
+      .map(([input]) => this.spelled(path.resolve(this.project.root, input)))
       .filter((file) => file.startsWith(this.project.root) && !file.includes(NODE_MODULES));
   }
 

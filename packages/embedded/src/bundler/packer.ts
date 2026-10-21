@@ -145,6 +145,7 @@ export class Packer {
       }
     }
     await copyFile(path.join(dir, "manifest"), path.join(dir, named));
+    await writeFile(path.join(dir, ".gitignore"), "*\n");
     placed[named] = { file: path.join(dir, named), size: manifest.length };
     return { dir, root: named, files: placed };
   }

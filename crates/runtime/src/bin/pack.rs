@@ -8,7 +8,7 @@
 //! installed pack in the directory `out`: the `app` section (the application's modules, as its
 //! item `schema` the encoded store schema the file `store` holds, and as its item `functions` what
 //! the modules register once evaluated), the `shim` section (every
-//! module under `shim/`) and the `icu` section (the data file `icu`, linked rather than copied),
+//! module under `shim/`) and the `icu` section (the data file `icu`),
 //! each `<digest>.sec`, and the `manifest` naming them with the module graph and schema hashes
 //! `graph` and `schema`.
 //!
@@ -64,28 +64,11 @@ fn place(out: &Path, name: &str, bytes: &[u8]) -> Result<Section, String> {
     let section = Section::new(name, Digest::of(bytes), size)
         .ok_or_else(|| format!("no section can be named {name}"))?;
     let path = out.join(section.file());
+    if std::fs::symlink_metadata(&path).is_ok_and(|held| held.file_type().is_symlink()) {
+        std::fs::remove_file(&path).map_err(|error| failed(&path, &error))?;
+    }
     if std::fs::read(&path).map(|held| Digest::of(&held)).ok() != Some(section.digest) {
         replace(&path, bytes)?;
-    }
-    Ok(section)
-}
-
-/// The section `name`, its file in `out` a link to the package's own `data`, so no application
-/// holds a copy of it.
-fn link(out: &Path, name: &str, data: &Path, bytes: &[u8]) -> Result<Section, String> {
-    let size = u64::try_from(bytes.len()).map_err(|_| format!("section {name} is too long"))?;
-    let section = Section::new(name, Digest::of(bytes), size)
-        .ok_or_else(|| format!("no section can be named {name}"))?;
-    let path = out.join(section.file());
-    let target = std::fs::canonicalize(data).map_err(|error| failed(data, &error))?;
-    if std::fs::read_link(&path).ok().as_ref() != Some(&target) {
-        match std::fs::remove_file(&path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(failed(&path, &error));
-            }
-            _ => {}
-        }
-        std::os::unix::fs::symlink(&target, &path).map_err(|error| failed(&path, &error))?;
     }
     Ok(section)
 }
@@ -116,7 +99,7 @@ fn run(args: &[String]) -> Result<(), String> {
         std::fs::remove_file(out).map_err(|error| failed(out, &error))?;
     }
     std::fs::create_dir_all(out).map_err(|error| failed(out, &error))?;
-    let mut sections = vec![link(out, "icu", Path::new(icu), &data)?];
+    let mut sections = vec![place(out, "icu", &data)?];
     for (name, bytes) in &compiled {
         sections.push(place(out, name, bytes)?);
     }

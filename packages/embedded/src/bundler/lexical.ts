@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import { parseSync, type ExportExportName, type ParseResult } from "oxc-parser";
 
 /**
@@ -66,8 +68,12 @@ export class Lexical {
     this.star = star;
   }
 
-  /** The module `source` describes, or `undefined` when it does not parse. */
+  /**
+   * The module `source` describes, or `undefined` when it does not parse. A JSON file is data:
+   * a module with no imports or exports, which esbuild inlines where it is imported.
+   */
   static decode(source: string, file: string): Lexical | undefined {
+    if (path.extname(file) === ".json") return new Lexical(source, parseSync("data.js", ""));
     const parsed = parseSync(file, source);
     return parsed.errors.length === 0 ? new Lexical(source, parsed) : undefined;
   }
