@@ -15,6 +15,8 @@
 //!   (`own apply`), each in allocations and peak bytes; the peak is held linear as the read's is,
 //!   since the answer opens the same overlay.
 //! - `refusal` (3): one record refused with `n` records pending, and on a text `n` long.
+//! - `out-of-order` (S15): one `OutOfOrder` answer with `n` records pending and one sent: the
+//!   sent ones past `readyThrough` go again, so it costs those, never the records behind them.
 //! - `staged` (8, 9): a mutation's write and then its read of one table, once it staged `n` rows
 //!   there and read them in that order before: rows it inserted read by position
 //!   (`order("desc").first()`), stored rows it patched read by one key (`withIndex` `eq`, `first`).
@@ -211,6 +213,25 @@ fn refusal(dir: &Path, chars: usize, n: usize) -> Result<u64, StorageError> {
         fields.settle(&sequence::Answer::Rejected {
             counter,
             data: None,
+        })
+    });
+    settled?;
+    Ok(usage.blocks)
+}
+
+fn out_of_order(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let (_, device) = offline(dir, &format!("scale-order-{n}"), 100, n)?;
+    let fields = device.store.fields();
+    let window = fields.batch(0, 1)?;
+    let Some(first) = window.first() else {
+        return Ok(0);
+    };
+    fields.send(&[&first.record])?;
+    let counter = first.record.counter;
+    let (usage, settled) = HEAP.measure(|| {
+        fields.settle(&sequence::Answer::OutOfOrder {
+            counter,
+            ready_through: counter.saturating_sub(1),
         })
     });
     settled?;
@@ -1486,6 +1507,14 @@ fn settles(dir: &Path) -> Result<bool, StorageError> {
         100,
         late(dir, 100, true)?.saturating_sub(late(dir, 100, false)?),
         late(dir, 1_000, true)?.saturating_sub(late(dir, 1_000, false)?),
+    );
+    flat &= super::flat(
+        "S15",
+        "out-of-order",
+        "allocations an answer",
+        500,
+        out_of_order(dir, 500)?,
+        out_of_order(dir, 5_000)?,
     );
     flat &= super::flat(
         "S4",
