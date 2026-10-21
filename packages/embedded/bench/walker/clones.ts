@@ -39,31 +39,42 @@ export class CloneCost {
     };
     const answer = CloneCost.rows(rows);
     const runtime: Worker = Object.create(Worker.prototype);
-    Object.assign(runtime, { runner: { query: () => Promise.resolve(answer) } });
+    Object.assign(runtime, {
+      runner: { query: () => Promise.resolve(answer) },
+      store: {
+        identity: { held: () => () => undefined },
+        scope: { attended: () => () => undefined, deposed: () => () => undefined },
+      },
+      supervise: () => undefined,
+    });
     const leader = new Leader(
       runtime,
       { fence: "f", leaderId: "l" },
       { identity: Object.create(null), storagePath: "p" },
-      () => undefined,
+      { dead: () => undefined, attend: () => undefined },
     );
     const follower: Coordinator = Object.create(Coordinator.prototype);
     Object.assign(follower, {
       global: { postMessage: (response: WorkerResponse) => clone(response) },
-      inflight: new Map(),
+      pending: new Map(),
     });
     const relayed = Reflect.get(follower, "answer");
     if (typeof relayed !== "function") return counted;
+    const posted = Promise.withResolvers<void>();
     const runner: RunnerState = {
-      activeMutations: 0,
       gone: new AbortController(),
-      confirm: () => undefined,
       id: "t",
       observed: false,
-      post: (response) => relayed.call(follower, clone(response)),
+      post: (response) => {
+        relayed.call(follower, clone(response));
+        posted.resolve();
+      },
+      provider: 1,
       remoteConfigured: false,
       watches: new Map(),
     };
-    await leader.handle(runner, { args: ["q", {}, {}], id: 1, op: "call", path: "query" });
+    leader.handle(runner, { args: ["q", {}, {}], id: 1, op: "call", path: "query" });
+    await posted.promise;
     counted.bytes = Math.round(counted.bytes / rows);
     return counted;
   }

@@ -6,11 +6,11 @@ import {
   storeReopen,
 } from "../../lib/error";
 import { record } from "../../lib/record";
-import { REPLAY_SAFE } from "../../client/runner";
 import { BundleIdentity, runtimeScope } from "../../worker/identity";
 import {
   deserializeError,
   serializeError,
+  type Held,
   type InitRequest,
   type ProgramImage,
   type RuntimeIdentity,
@@ -59,11 +59,6 @@ type State =
   | { kind: "leader"; leader: Leader }
   | { kind: "closed" };
 
-interface Inflight {
-  request: WorkerRequest;
-  sent: boolean;
-}
-
 type WatchOpen = Extract<WorkerRequest, { op: "watch.open" }>;
 
 declare const self: WorkerGlobalLike | undefined;
@@ -72,7 +67,9 @@ declare const navigator: { locks?: LockManagerLike } | undefined;
 /**
  * One worker's coordination: it seeks the leader of its storage scope, follows it or is promoted
  * to it, and carries every page request to whichever runtime owns the store. The page's runner
- * id names the worker across the scope, since one worker serves one runner.
+ * id names the worker across the scope, since one worker serves one runner. A worker is a pipe:
+ * it keeps what its page asked and has not settled, carries it to each term it attaches to, and
+ * the leader's core judges every carried request (`crates/kernel/src/scope.rs`).
  */
 export class Coordinator {
   state: State = { kind: "seeking" };
@@ -80,21 +77,16 @@ export class Coordinator {
   private readonly scope: string;
   private readonly workerId: string;
   private readonly runner: RunnerState;
-  private readonly inflight = new Map<number, Inflight>();
-  /**
-   * Mutations whose answer the page was handed and whose receipt no leader has yet confirmed
-   * deleted: acknowledged again under every term this worker attaches to or leads.
-   */
-  private readonly unconfirmed = new Set<string>();
-  private readonly desired = new Map<number, WatchOpen>();
-  /** The token source the page set last, which every next leader is told. */
-  private install: Extract<WorkerRequest, { op: "install" }> | undefined;
-  /**
-   * The page's provider held the replication session when a leader last named its holder: a next
-   * leader takes the source it is told again as a fresh set. A term's first report names none,
-   * which says nothing of the term before it.
-   */
+  /** The page's requests not settled yet, `sent` once a term was handed them. */
+  private readonly pending = new Map<number, Held>();
+  /** Every watch the page holds open, which each next term is handed. */
+  private readonly watches = new Map<number, WatchOpen>();
+  /** The token source the page set last, which each next term is handed. */
+  private install: Held | undefined;
+  /** The page's provider held the replication session when a leader last named its holder. */
   private held = false;
+  /** The term this worker follows ended by a reset: it holds its requests for the next. */
+  private resetting = false;
   private readonly ready = Promise.withResolvers<void>();
   private readonly lease = Promise.withResolvers<void>();
   /** The module the owner page compiled, once its `program` frame arrives. */
@@ -103,7 +95,8 @@ export class Coordinator {
   private compiling: boolean;
   /** Settles once this worker holds its own lock, which its followers watch for its death. */
   private leased: Promise<void> | undefined;
-  private highest: Term | undefined;
+  /** The newest fence this worker heard, which a fence it writes rises above. */
+  private floor: string | undefined;
   private answered = false;
   private control: Peer | undefined;
   /** This worker's pair with its leader. */
@@ -112,10 +105,6 @@ export class Coordinator {
   private door: Peer | undefined;
   private promotion: Promise<void> | undefined;
   private erasing: Promise<void> | undefined;
-  /** Set by the leader's `resetting` frame: requests wait for the next term's attach. */
-  private paused = false;
-  /** Resets this worker's page asked for that the leader's reset in progress answers. */
-  private readonly joined = new Set<number>();
   private readonly closing = new Once();
   private closeRequestId: number | undefined;
 
@@ -176,9 +165,7 @@ export class Coordinator {
     this.workerId = init.runnerId;
     this.compiling = init.compiling === true;
     this.runner = {
-      activeMutations: 0,
       gone: new AbortController(),
-      confirm: (mutationIds) => this.confirmed(mutationIds),
       id: this.workerId,
       observed: false,
       post: (response) => this.answer(response),
@@ -231,45 +218,32 @@ export class Coordinator {
         return this.program.resolve(request.program);
     }
     if (this.closing.started) return this.refuse(request.id, new EmbeddedClosedError());
-    if (request.op === "reset") return this.reset(request);
-    // A follower's page asks the leader it follows; the runner this worker leads with must
-    // remember the answer, since a promotion attaches it to a leader that never heard it.
-    if (request.op === "observe") this.runner.observed = request.spans;
-    // A reset or failover hands the next leader every watch the page holds.
-    if (request.op === "watch.open") this.desired.set(request.watchId, request);
-    if (request.op === "watch.close") this.desired.delete(request.watchId);
-    if (request.op === "install") this.install = request;
-    if (this.state.kind === "leader") {
-      void this.state.leader.handle(this.runner, request);
-      return;
-    }
-    if (request.op === "watch.close") {
-      for (const [id, entry] of this.inflight) {
-        if (entry.request.op !== "watch.open" || entry.request.watchId !== request.watchId)
-          continue;
-        this.inflight.delete(id);
-        this.post({ id, op: "result" });
-      }
-    }
-    this.inflight.set(request.id, { request, sent: false });
-    if (this.state.kind === "follower" && !this.paused) this.forward(request);
-  }
-
-  /**
-   * A reset this worker's page asked for. The leader runs it; a follower forwards it, and is
-   * answered once it attaches to the term the reset opens.
-   */
-  private reset(request: Extract<WorkerRequest, { op: "reset" }>): void {
-    if (this.erasing !== undefined || this.state.kind === "leader") {
+    if (request.op === "reset" && (this.erasing !== undefined || this.state.kind === "leader")) {
       void this.erase().then(
         () => this.post({ id: request.id, op: "result" }),
         (error: unknown) => this.refuse(request.id, toError(error)),
       );
       return;
     }
-    this.inflight.set(request.id, { request, sent: false });
-    if (this.paused) this.joined.add(request.id);
-    else if (this.state.kind === "follower") this.forward(request);
+    // A follower's page asks the leader it follows; the runner this worker leads with must
+    // remember the answer, since a promotion attaches it to a leader that never heard it.
+    if (request.op === "observe") this.runner.observed = request.spans;
+    if (request.op === "watch.open") this.watches.set(request.watchId, request);
+    if (request.op === "watch.close") {
+      this.watches.delete(request.watchId);
+      for (const [id, { request: open }] of this.pending) {
+        if (open.op !== "watch.open" || open.watchId !== request.watchId) continue;
+        this.pending.delete(id);
+        this.post({ id, op: "result" });
+      }
+    }
+    const held: Held = { request, sent: false };
+    if (request.op === "install") this.install = held;
+    this.pending.set(request.id, held);
+    if (this.state.kind === "leader") {
+      held.sent = true;
+      this.state.leader.handle(this.runner, request);
+    } else if (this.state.kind === "follower" && !this.resetting) this.forward(held);
   }
 
   /**
@@ -313,96 +287,84 @@ export class Coordinator {
     this.post({ error: serializeError(error), id, op: "result" });
   }
 
-  /** A response for the local runner, from this leader or the followed one. */
+  /**
+   * A response for the local runner, from this leader or the followed one. A mutation's answer on
+   * its way to the page is acknowledged, so its receipt goes and no replay of it follows.
+   */
   private answer(response: WorkerResponse): void {
-    const answered = response.op === "result" ? this.inflight.get(response.id) : undefined;
-    if (response.op === "result") {
-      this.inflight.delete(response.id);
-    }
+    const answered = response.op === "result" ? this.pending.get(response.id) : undefined;
+    if (response.op === "result") this.pending.delete(response.id);
     if (response.op === "owner" && response.runner !== undefined)
       this.held = response.runner === this.workerId;
     this.post(response);
-    if (answered) this.acknowledge(answered.request);
-  }
-
-  /**
-   * A mutation this worker could replay has its answer on the way to the page, so it is never
-   * replayed: the leader deletes the receipt a replay would have read.
-   */
-  private acknowledge(request: WorkerRequest): void {
-    if (request.op !== "call" || request.path !== "mutation") return;
+    const request = answered?.request;
+    if (request?.op !== "call" || request.path !== "mutation") return;
     const mutationId = record(request.args[2])?.mutationId;
     if (typeof mutationId !== "string") return;
-    this.unconfirmed.add(mutationId);
-    this.acknowledged([mutationId]);
+    if (this.state.kind === "leader") this.state.leader.acknowledge(this.workerId, [mutationId]);
+    else if (this.state.kind === "follower" || this.state.kind === "attaching")
+      this.inbox?.send({
+        mutationIds: [mutationId],
+        op: "ack",
+        term: this.state.term,
+        workerId: this.workerId,
+      });
   }
 
-  /** Hands `mutationIds` to the term this worker leads or follows; a later one gets them again. */
-  private acknowledged(mutationIds: readonly string[]): void {
-    if (mutationIds.length === 0) return;
-    if (this.state.kind === "leader") {
-      this.state.leader.acknowledge(this.workerId, mutationIds);
-    } else if (this.state.kind === "follower") {
-      const term = this.state.term;
-      this.inbox?.send({ mutationIds, op: "ack", term, workerId: this.workerId });
-    }
-  }
-
-  private confirmed(mutationIds: readonly string[]): void {
-    for (const mutationId of mutationIds) this.unconfirmed.delete(mutationId);
-  }
-
-  private forward(request: WorkerRequest): void {
+  private forward(held: Held): void {
     if (this.state.kind !== "follower") return;
-    const entry = this.inflight.get(request.id);
-    if (entry) entry.sent = true;
+    held.sent = true;
     this.inbox?.send({
       op: "request",
-      request,
+      request: held.request,
       term: this.state.term,
       workerId: this.workerId,
     });
   }
 
-  /** What a new leader must see: every wanted watch, and every request whose replay is safe. */
-  private replay(): void {
-    const { install } = this;
-    const requests: WorkerRequest[] = [
-      ...(install === undefined ? [] : [{ ...install, fresh: this.held }]),
-      ...this.desired.values(),
-    ];
-    for (const [id, entry] of this.inflight) {
-      const { request } = entry;
-      if (request.op === "watch.open" && this.desired.has(request.watchId)) continue;
-      if (request === install) continue;
-      if (entry.sent && !replaySafe(request)) {
-        this.inflight.delete(id);
-        this.post({ error: serializeError(indeterminate()), id, op: "result" });
-        continue;
-      }
-      requests.push(request);
-    }
-    for (const request of requests) {
-      if (request.op === "reset") {
-        this.inflight.delete(request.id);
-        this.reset(request);
-      } else if (this.state.kind === "leader") {
-        void this.state.leader.handle(this.runner, request, true);
-      } else this.forward(request);
-    }
+  /**
+   * What a term this worker attaches to is handed: the token source the page set, every watch it
+   * holds open and every request it has not settled, each once and in that order. From then on
+   * each counts as sent.
+   */
+  private carry(): Held[] {
+    const carried: Held[] = [];
+    const install = this.install;
+    if (install !== undefined && !this.pending.has(install.request.id)) carried.push(install);
+    for (const open of this.watches.values())
+      if (!this.pending.has(open.id)) carried.push({ request: open, sent: false });
+    for (const held of this.pending.values()) carried.push({ ...held });
+    if (install !== undefined) install.sent = true;
+    for (const held of this.pending.values()) held.sent = true;
+    return carried;
   }
 
-  private rejectAll(error: unknown): void {
-    for (const [id, entry] of this.inflight) {
-      const mutation = entry.request.op === "call" && entry.request.path === "mutation";
-      const settle = entry.sent && mutation ? indeterminateMutation() : error;
+  private settleAll(error: unknown): void {
+    for (const [id, { request, sent }] of this.pending) {
+      const mutation = request.op === "call" && request.path === "mutation";
+      const settle = sent && mutation ? indeterminateMutation() : error;
       this.post({ error: serializeError(settle), id, op: "result" });
     }
-    this.inflight.clear();
-    for (const request of this.desired.values()) {
+    this.pending.clear();
+    for (const request of this.watches.values()) {
       this.post({ error: serializeError(error), op: "watch.error", watchId: request.watchId });
     }
-    this.desired.clear();
+    this.watches.clear();
+  }
+
+  /** Whether a frame under `term` is of the term this worker follows or attaches to. */
+  private current(term: Term): boolean {
+    return (
+      (this.state.kind === "follower" || this.state.kind === "attaching") &&
+      sameTerm(term, this.state.term)
+    );
+  }
+
+  /** Whether a frame under `term` reaches this worker's leader, of its own term. */
+  private leading(term: Term): Leader | undefined {
+    return this.state.kind === "leader" && sameTerm(term, this.state.leader.term)
+      ? this.state.leader
+      : undefined;
   }
 
   private readonly message = (message: Message): void => {
@@ -422,58 +384,36 @@ export class Coordinator {
       case "attach":
         return this.attach(message);
       case "request": {
-        if (message.workerId === this.workerId || !this.accept(message.term)) return;
-        if (this.state.kind !== "leader" || !sameTerm(message.term, this.state.leader.term)) return;
+        const leader = this.leading(message.term);
+        if (message.workerId === this.workerId || leader === undefined) return;
         if (message.request.op === "reset") {
           void this.erase().catch(() => undefined);
           return;
         }
-        const { leader } = this.state;
         const runner = leader.runners.get(message.workerId);
-        if (runner) void leader.handle(runner, message.request);
+        if (runner) leader.handle(runner, message.request);
         return;
       }
-      case "ack": {
-        if (message.workerId === this.workerId || !this.accept(message.term)) return;
-        if (this.state.kind !== "leader" || !sameTerm(message.term, this.state.leader.term)) return;
-        this.state.leader.acknowledge(message.workerId, message.mutationIds);
-        return;
-      }
-      case "acked":
-        if (!this.accept(message.term) || this.state.kind !== "follower") return;
-        if (sameTerm(message.term, this.state.term)) this.confirmed(message.mutationIds);
+      case "ack":
+        if (message.workerId !== this.workerId)
+          this.leading(message.term)?.acknowledge(message.workerId, message.mutationIds);
         return;
       case "resetting":
-        if (!this.accept(message.term)) return;
-        if (this.state.kind !== "follower" && this.state.kind !== "attaching") return;
-        if (!sameTerm(message.term, this.state.term)) return;
-        this.paused = true;
-        for (const [id, entry] of this.inflight) {
-          if (entry.request.op === "reset") this.joined.add(id);
-        }
+        this.heard(message.term);
+        if (this.current(message.term)) this.resetting = true;
         return;
       case "attached":
-        if (!this.accept(message.term) || this.state.kind !== "attaching") return;
-        if (!sameTerm(message.term, this.state.term)) return;
+        if (this.state.kind !== "attaching" || !sameTerm(message.term, this.state.term)) return;
         this.state = { kind: "follower", term: message.term };
-        this.paused = false;
-        for (const id of this.joined) {
-          this.inflight.delete(id);
-          this.post({ id, op: "result" });
-        }
-        this.joined.clear();
-        this.replay();
-        this.acknowledged([...this.unconfirmed]);
+        this.resetting = false;
+        for (const held of this.pending.values()) if (!held.sent) this.forward(held);
         this.started(message.localConfigured);
         return;
-      case "rejected": {
-        if (!this.accept(message.term) || this.state.kind !== "attaching") return;
-        if (!sameTerm(message.term, this.state.term)) return;
+      case "rejected":
+        if (this.state.kind !== "attaching" || !sameTerm(message.term, this.state.term)) return;
         return this.fail(deserializeError(message.error));
-      }
       case "response":
-        if (!this.accept(message.term) || this.state.kind !== "follower") return;
-        if (sameTerm(message.term, this.state.term)) this.answer(message.response);
+        if (this.current(message.term)) this.answer(message.response);
         return;
     }
   };
@@ -487,98 +427,82 @@ export class Coordinator {
     );
   };
 
+  /** A term this worker heard: its fence is a floor, and a leader's core judges it. */
+  private heard(term: Term): void {
+    if (this.floor === undefined || compareFence(term.fence, this.floor) > 0)
+      this.floor = term.fence;
+    if (this.state.kind === "leader") this.state.leader.heard(term);
+  }
+
+  /**
+   * A term's leader announced it: a worker attaches to it unless it follows that term or a newer
+   * one, for a newer fence ends every term below it. One below a fence this worker heard is a
+   * late frame of a deposed leader, and is dropped.
+   */
   private lead(term: Term): void {
     if (term.leaderId === this.workerId || this.state.kind === "closed") return;
-    if (!this.accept(term)) return;
-    // `accept` failed a newer term already, and drops every term while promoting.
-    if (this.state.kind === "leader" || this.state.kind === "promoting") return;
-    if (this.state.kind !== "seeking" && sameTerm(this.state.term, term)) return;
-    this.leave();
-    const attach: Message = {
-      identity: this.identity,
-      op: "attach",
-      remote: this.init.remote,
-      storagePath: this.init.storagePath,
-      term,
-      workerId: this.workerId,
-    };
+    const stale = this.floor !== undefined && compareFence(term.fence, this.floor) < 0;
+    this.heard(term);
+    if (stale || this.state.kind === "leader" || this.state.kind === "promoting") return;
+    if (this.state.kind !== "seeking") {
+      if (compareFence(term.fence, this.state.term.fence) <= 0) return;
+      if (term.leaderId !== this.state.term.leaderId) this.resetting = false;
+    } else this.resetting = false;
+    const reset = this.resetting;
+    this.state = { kind: "attaching", term };
     // The attach is sent once: a leader holds its state before it opens the door and announces
     // its term, and this worker's pair was open before it heard the term, so the attach reaches
     // the leader and the answer reaches this worker. The term is left only when its leader's
     // lock or a newer term says so, however long the answer takes.
-    this.state = { kind: "attaching", term };
     this.watch(term.leaderId, () => {
       if (this.state.kind !== "attaching" && this.state.kind !== "follower") return;
-      if (!sameTerm(this.state.term, term)) return;
+      if (this.state.term.leaderId !== term.leaderId) return;
       this.leave();
       this.seek();
     });
-    this.knock(attach);
-  }
-
-  private attach(message: Extract<Message, { op: "attach" }>): void {
-    if (message.workerId === this.workerId || !this.accept(message.term)) return;
-    if (this.state.kind !== "leader" || !sameTerm(message.term, this.state.leader.term)) return;
-    const { leader } = this.state;
-    // A repeated attach is answered on the pair the first one opened: a second handle would
-    // hand the leader every request twice, and closing the first would drop those in flight.
-    const known = leader.runners.get(message.workerId)?.peer;
-    const peer = known ?? this.listen(this.pair(message.workerId));
-    try {
-      leader.admit(message, peer);
-    } catch (error) {
-      peer.send({ error: serializeError(error), op: "rejected", term: leader.term });
-      if (!known) peer.close();
-      return;
-    }
-    if (known) return;
-    this.watch(message.workerId, () => {
-      if (this.state.kind !== "leader" || this.state.leader !== leader) return;
-      const runner = leader.runners.get(message.workerId);
-      if (runner?.peer === peer) leader.disconnect(runner);
+    this.knock({
+      carried: this.carry(),
+      held: this.held,
+      identity: this.identity,
+      op: "attach",
+      remote: this.init.remote,
+      reset,
+      storagePath: this.init.storagePath,
+      term,
+      workerId: this.workerId,
     });
   }
 
-  /** Whether a frame under `term` is current: a stale term is dropped, a conflicting one fails. */
-  private accept(term: Term): boolean {
-    const adopted = this.adopt(term);
-    if (adopted === "conflict") {
-      this.fail(
-        new EmbeddedError(
-          "EMBEDDED_RUNTIME",
-          "Conflicting browser leader sessions used the same durable term.",
-        ),
-      );
-      return false;
+  private attach(message: Extract<Message, { op: "attach" }>): void {
+    const leader = this.leading(message.term);
+    if (message.workerId === this.workerId || leader === undefined) return;
+    // A worker attaches once a term: a second handle on its pair would hand the leader every
+    // request twice, and closing the first would drop those in flight.
+    if (leader.runners.has(message.workerId)) return;
+    const peer = this.listen(this.pair(message.workerId));
+    let runner: RunnerState;
+    try {
+      runner = leader.admit(message, peer);
+    } catch (error) {
+      peer.send({ error: serializeError(error), op: "rejected", term: leader.term });
+      peer.close();
+      return;
     }
-    if (adopted === "higher" && this.state.kind === "leader") {
-      this.fail(
-        new EmbeddedError(
-          "EMBEDDED_RUNTIME",
-          "A newer browser leader term superseded this runtime.",
-        ),
-      );
-      return false;
-    }
-    // A promoting worker's page holds storage, so any term it hears is an outgoing leader's, still
-    // in flight when that leader's page released storage; the fence this worker writes is judged
-    // against the highest one once written.
-    return adopted !== "stale" && this.state.kind !== "promoting";
-  }
-
-  private adopt(term: Term): "first" | "higher" | "same" | "stale" | "conflict" {
-    const known = this.highest;
-    if (known === undefined) {
-      this.highest = term;
-      return "first";
-    }
-    const comparison = compareFence(term.fence, known.fence);
-    if (comparison < 0) return "stale";
-    if (comparison > 0) {
-      this.highest = term;
-      return "higher";
-    }
-    return known.leaderId === term.leaderId ? "same" : "conflict";
+    void leader
+      .attach(
+        runner,
+        message.carried,
+        { local: false, held: message.held, reset: message.reset },
+        () =>
+          peer.send({
+            localConfigured: leader.runtime.runner.local.configured,
+            op: "attached",
+            term: leader.term,
+          }),
+      )
+      .catch((error: unknown) => {
+        peer.send({ error: serializeError(error), op: "rejected", term: leader.term });
+      });
   }
 
   /**
@@ -644,7 +568,9 @@ export class Coordinator {
     try {
       // A store that lost its fences (a reset one, or one in memory that went with its leader)
       // counts from zero again; every term this worker heard is a floor the new one rises above.
-      const fence = canonicalFence(await runtime.store.leader.fence.write(this.highest?.fence));
+      const fence = canonicalFence(
+        await runtime.store.scope.fence.write(this.floor, this.workerId),
+      );
       if (fence === undefined) {
         throw new EmbeddedInvariantError("Browser storage returned a non-canonical leader fence.");
       }
@@ -652,32 +578,32 @@ export class Coordinator {
       // only once they have, so a module that fails to load still fails the open.
       await runtime.runner.local.ready;
       const term: Term = { fence, leaderId: this.workerId };
-      const adopted = this.adopt(term);
-      if (adopted === "stale" || adopted === "conflict") {
-        throw new EmbeddedInvariantError(
-          "The browser store allocated a non-monotonic leader fence.",
-        );
-      }
-      leader = new Leader(
+      const current = new Leader(
         runtime,
         term,
         { identity: this.identity, storagePath: this.init.storagePath },
-        (error) => this.dead(error),
+        {
+          dead: (error) => this.dead(error),
+          attend: (worker) =>
+            this.watch(worker, () => {
+              if (this.state.kind === "leader" && this.state.leader === current)
+                current.ended(worker);
+            }),
+        },
       );
+      leader = current;
       if (this.closing.started) {
         await leader.close();
         return;
       }
-      const current = leader;
       this.state = { kind: "leader", leader: current };
       this.door = this.listen(channelName(this.scope, "door"));
       this.control?.send({ op: "lead", term });
-      leader.attach(this.runner);
-      this.receipts(current, runtime);
-      this.started(runtime.runner.local.configured);
       if (this.init.remote !== undefined) current.ensureRemote(this.init.remote);
-      this.replay();
-      this.acknowledged([...this.unconfirmed]);
+      const reset = this.resetting;
+      this.resetting = false;
+      await current.attach(this.runner, this.carry(), { local: true, held: this.held, reset });
+      this.started(runtime.runner.local.configured);
     } catch (error) {
       await (leader?.close() ?? runtime.close()).catch(() => undefined);
       if (
@@ -691,24 +617,6 @@ export class Coordinator {
     } finally {
       if (this.state.kind !== "leader") this.promotion = undefined;
     }
-  }
-
-  /**
-   * Watches every other worker the store keeps receipts for, from this term or an earlier one:
-   * each one's receipts go once it ends, at once for a worker already gone.
-   */
-  private receipts(leader: Leader, runtime: Worker): void {
-    void runtime.store.mutation.receipt.owners.read().then(
-      (owners) => {
-        for (const owner of owners) {
-          if (owner === this.workerId) continue;
-          this.watch(owner, () => {
-            if (this.state.kind === "leader" && this.state.leader === leader) leader.release(owner);
-          });
-        }
-      },
-      () => undefined,
-    );
   }
 
   private dead(error: Error): void {
@@ -729,7 +637,7 @@ export class Coordinator {
       this.post({ error: serializeError(error), id: this.init.id, op: "result" });
       this.ready.reject(error);
     }
-    this.rejectAll(error);
+    this.settleAll(error);
     void this.shutdown();
   }
 
@@ -748,7 +656,7 @@ export class Coordinator {
       () => undefined,
       (error: unknown) => ({ error }),
     );
-    this.rejectAll(new EmbeddedClosedError("ConvexEmbeddedClient has been closed."));
+    this.settleAll(new EmbeddedClosedError("ConvexEmbeddedClient has been closed."));
     this.unlead();
     this.control?.close();
     this.inbox?.close();
@@ -873,21 +781,4 @@ function indeterminateMutation(): Error {
   return new IndeterminateMutationError(
     "The mutation reached the store's leader but its result was lost during a runtime ownership change.",
   );
-}
-
-function indeterminate(): Error {
-  const error = new EmbeddedError(
-    "EMBEDDED_RUNTIME",
-    "The browser operation may have completed before browser runtime ownership changed; Embedded will not execute it again.",
-  );
-  error.name = "ConvexEmbeddedOperationIndeterminateError";
-  return error;
-}
-
-// A subscription or hint frame is idempotent, while an auth answer belongs to the leader that
-// asked.
-function replaySafe(request: WorkerRequest): boolean {
-  if (request.op === "reset") return true;
-  if (request.op !== "call") return request.op !== "auth";
-  return REPLAY_SAFE.has(request.path);
 }

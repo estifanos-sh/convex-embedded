@@ -57,13 +57,14 @@ impl Receipt<'_> {
         })
     }
 
-    /// Deletes every receipt of a worker that ended, which can replay none of them.
-    pub fn clear(&self, owner: &str) -> Result<(), StorageError> {
+    /// Deletes every receipt of `owner` but those of `kept`, which is sorted: a worker that ended keeps none, and
+    /// one that attaches to a new term keeps only the answers it still awaits.
+    pub fn keep(&self, owner: &str, kept: &[&str]) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let identity = txn.identity_key.read();
                 txn.driver
-                    .keys(&mut |keys| keys.mutation_owner_clear(&identity, owner))
+                    .keys(&mut |keys| keys.mutation_owner_keep(&identity, owner, kept))
             })
         })
     }

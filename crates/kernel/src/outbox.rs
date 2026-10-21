@@ -3,7 +3,7 @@
 //! `publish` (`.ast-grep/rules/outbox-only.yml`), so no answer can overtake what was released
 //! before it, and no commit is settled before the watches it changed have published.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use binding::{CoreAnswer, CoreEffect, Writer};
 
@@ -28,6 +28,9 @@ pub struct Outbox {
     answered: Vec<u32>,
     /// The host's subscribers of each watch, whom its publications reach.
     pub(crate) fan: Fan,
+    /// The calls whose settlement the scope waits for (`scope.rs`), and those settled since asked.
+    tracked: BTreeSet<u32>,
+    ended: Vec<u32>,
 }
 
 impl Outbox {
@@ -44,7 +47,20 @@ impl Outbox {
             }
             return;
         }
+        if self.tracked.remove(&call) {
+            self.ended.push(call);
+        }
         CoreEffect::Settle { call, answer }.encode(&mut self.released);
+    }
+
+    /// The scope waits for the settlement of `call`.
+    pub(crate) fn track(&mut self, call: u32) {
+        self.tracked.insert(call);
+    }
+
+    /// The tracked calls settled since the last ask.
+    pub(crate) fn ended(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.ended)
     }
 
     /// Answers the host's call `call` for a commit at `at`: at once when no watch owes an answer

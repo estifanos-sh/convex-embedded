@@ -182,6 +182,12 @@ export class Performer {
       case "holder":
         this.host.hold(effect.provider);
         return;
+      case "attend":
+        this.host.attend(effect.worker);
+        return;
+      case "deposed":
+        this.host.depose(embeddedFailure(effect.failure));
+        return;
       case "trace":
         this.host.fault(effect.span, effect.error);
         return;

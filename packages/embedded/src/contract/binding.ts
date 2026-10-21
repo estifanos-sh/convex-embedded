@@ -384,8 +384,24 @@ export const BINDING_DECLARATION = {
     // it performed, each by the id the effect named, a failure as its \`HostFailure\`; and the events it
     // observes.
     CallKind: { values: ["query", "mutation", "action"] },
-    // A mutation the application may replay under its id, and the worker whose receipt answers it.
+    // A mutation under its id, and the worker that asked it: the core keeps its answer as that
+    // worker's receipt, which a replay of the id reads, when the worker may replay it.
     Replay: { fields: { mutationId: "str", owner: "str" } },
+    // What a request replays as when a worker carries it to a new term: \`safe\` changes nothing
+    // a second run would not (a query, a flush, an identity read), a \`mutation\` replays under
+    // its id, \`unsafe\` has effects nothing fences, and the rest are the worker's own: its
+    // \`reset\`, a \`watch\` it holds open, and the token source it \`install\`ed.
+    Replays: { values: ["safe", "mutation", "unsafe", "reset", "watch", "install"] },
+    // A request a worker carries to the term it attaches to, unsettled: \`sent\` when it reached
+    // a term before this one (a source the core took), and \`fresh\` an install the application
+    // set now.
+    Carried: {
+      fields: { kind: "Replays", sent: "bool", mutationId: "str?", fresh: "flag" },
+    },
+    // What the term does with each carried request, in order: \`run\` it, run it under its
+    // \`receipt\`, answer it \`done\` (a reset the term's own reset answered), settle it
+    // \`indeterminate\`, or set the source \`fresh\` or \`carried\`.
+    Fate: { values: ["run", "receipt", "done", "indeterminate", "fresh", "carried"] },
     // A call of a function of the application's pack: the arguments' value encoding, what the
     // store must stand as, and what the call is beside that (a replay, a job). The core decides
     // where it runs and mints a replicated mutation's push id as it takes the call.
@@ -421,12 +437,12 @@ export const BINDING_DECLARATION = {
         start: { call: "u32", options: "RemoteOptions" },
         stop: { call: "u32" },
         // The store's own calls. \`flush\` is answered once every commit before it is synced, one
-        // sync for every flush and fence of a drained queue; \`fence\` writes the browser leader's
-        // next fence, past \`floor\`; \`reset\` deletes the active partition's data; \`close\` stops the
+        // sync for every flush and fence of a drained queue; \`fence\` writes the next fence of
+        // the store's leader, the worker \`leader\`, past \`floor\`, which opens its term; \`reset\` deletes the active partition's data; \`close\` stops the
         // client, fences the log, folds toward its end in bounded steps and finishes the merges
         // under way, and is answered once the store has closed.
         flush: { call: "u32" },
-        fence: { call: "u32", floor: "str?" },
+        fence: { call: "u32", floor: "str?", leader: "str" },
         reset: { call: "u32" },
         close: { call: "u32" },
         // A watched query opens and closes. The core runs it, again when a commit or a remote
@@ -475,6 +491,28 @@ export const BINDING_DECLARATION = {
         // \`retire\`: the client is gone, and what waited on it is left; once no client that
         // replicates is left, replication stops.
         arrive: { call: "u32", hosted: "bool" },
+        // The workers of a scope (docs/laws/tabs.md). \`attach\`: the worker \`worker\` attaches
+        // to the term, \`local\` the leader's own, carrying every request it has not settled;
+        // answered \`attached\`, its client arrived as \`arrive\` does and each request's fate,
+        // its receipts of answers it no longer awaits deleted. \`held\`: its provider held the
+        // replication session before; \`reset\`: its last term ended by a reset. \`ack\`: the
+        // worker handed its page these mutations' answers, whose receipts go. \`gone\`: the
+        // worker ended, after every call it made: its provider retires once no call made as it
+        // waits for its identity, its receipts once no call that keeps one runs. \`heard\`: the
+        // leader heard the term \`fence\` of \`leader\`, which deposes it when it is newer or a
+        // second leader's of the same fence.
+        attach: {
+          call: "u32",
+          worker: "str",
+          hosted: "bool",
+          local: "flag",
+          held: "flag",
+          reset: "flag",
+          carried: "Carried[]",
+        },
+        ack: { worker: "str", mutationIds: "str[]" },
+        gone: { worker: "str" },
+        heard: { fence: "str", leader: "str" },
         auth: { call: "u32", provider: "u32", source: "bool", fresh: "bool" },
         retire: { provider: "u32" },
         // The scheduler. \`jobs\`: the host runs scheduled jobs, of the device's own functions
@@ -520,6 +558,8 @@ export const BINDING_DECLARATION = {
         left: {},
         // The number the core gave a client that arrived.
         provider: { provider: "u32" },
+        // A worker attached: its provider, and the fate of each request it carried, in order.
+        attached: { provider: "u32", fates: "Fate[]" },
         transfer: { transfer: "Transfer?" },
         written: { file: "FileMetadata" },
         failed: { failure: "Failure" },
@@ -550,6 +590,11 @@ export const BINDING_DECLARATION = {
         // The provider the replication session takes its tokens from now, none while no client
         // that replicates has set one (docs/laws/identity.md).
         holder: { provider: "u32?" },
+        // The host tells \`gone\` once the worker \`worker\` ends: one attached, or one a receipt
+        // the store keeps names.
+        attend: { worker: "str" },
+        // A newer term, or a second leader of this one, superseded the term: the host fails it.
+        deposed: { failure: "Failure" },
         // The store moved to the identity partition \`key\`: what the runtime scopes to it is read
         // again.
         moved: { key: "str" },
@@ -590,9 +635,6 @@ export const BINDING_DECLARATION = {
   },
   operations: {
     "identity.read": { returns: "IdentityState" },
-    "mutation.receiptDelete": { args: { owner: "str", mutationIds: "str[]" } },
-    "mutation.receiptClear": { args: { owner: "str" } },
-    "mutation.ownersRead": { returns: "str[]" },
     read: { mode: "read", args: { reads: "Read[]" }, returns: "ReadAnswer[]" },
     "id.read": { args: { table: "str", localId: "str" }, returns: "IdMapping?" },
     "id.pending": { args: { table: "str", localId: "str" }, returns: "bool" },

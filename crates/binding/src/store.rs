@@ -352,22 +352,6 @@ impl Handler for EmbeddedStore {
         })
     }
 
-    fn mutation_receipt_delete(
-        &self,
-        owner: String,
-        mutation_ids: Vec<String>,
-    ) -> Result<(), Failure> {
-        Ok(self.mutation().receipt().delete(&owner, &mutation_ids)?)
-    }
-
-    fn mutation_receipt_clear(&self, owner: String) -> Result<(), Failure> {
-        Ok(self.mutation().receipt().clear(&owner)?)
-    }
-
-    fn mutation_owners_read(&self) -> Result<Vec<String>, Failure> {
-        Ok(self.mutation().receipt().owners()?)
-    }
-
     fn id_read(&self, table: String, local_id: String) -> Result<Option<IdMapping>, Failure> {
         Ok(self.id().read(&table, &local_id)?.map(Into::into))
     }

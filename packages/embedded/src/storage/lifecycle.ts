@@ -10,10 +10,10 @@ export class Lifecycle {
     await this.loop.ask({ kind: "flush" });
   }
 
-  /** Writes the next leader fence, past `floor` when the stored one is not, and answers it. */
-  async fence(floor: string | undefined): Promise<string> {
+  /** Writes the next fence of `leader`'s term, past `floor` when the stored one is not. */
+  async fence(floor: string | undefined, leader: string): Promise<string> {
     const answer = await this.loop.ask(
-      floor === undefined ? { kind: "fence" } : { kind: "fence", floor },
+      floor === undefined ? { kind: "fence", leader } : { kind: "fence", floor, leader },
     );
     if (answer.kind !== "fenced") {
       throw new EmbeddedInvariantError("the core answered another call");

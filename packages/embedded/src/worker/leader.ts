@@ -1,11 +1,13 @@
 import { record } from "../lib/record";
-import { EmbeddedError, EmbeddedInvariantError } from "../lib/error";
+import { EmbeddedError, EmbeddedInvariantError, IndeterminateMutationError } from "../lib/error";
 import type { Span } from "../client/trace";
 import { assertSameRuntimeIdentity } from "./identity";
 import type { AuthSource } from "../storage/types";
+import type { Carried, Fate } from "../storage/call";
 import {
   deserializeError,
   serializeError,
+  type Held,
   type RemoteInit,
   type RuntimeIdentity,
   type Term,
@@ -13,7 +15,7 @@ import {
   type WorkerRequest,
   type WorkerResponse,
 } from "./protocol";
-import type { RunnerPath } from "../client/runner";
+import { REPLAY_SAFE, type RunnerPath } from "../client/runner";
 import type { StopOnUpdate } from "../client/watch";
 import type { Worker } from "./runtime";
 import type { Peer } from "../browser/coordinator/peer";
@@ -22,17 +24,16 @@ import { Once } from "../lib/once";
 
 /** One page's runner as the leader serves it: the local page's, or a follower's over its peer. */
 export interface RunnerState {
-  activeMutations: number;
+  readonly id: string;
+  /** The core's number for the page's provider, once its attach was answered. */
+  provider?: number;
+  /**
+   * What reached the leader for the runner while its attach was asked, its departure among it:
+   * each is handed the core in the order it came once the attach is answered.
+   */
+  queued?: Array<() => void>;
   /** Aborted when the page behind the runner is gone: its calls that have not begun never run. */
   gone: AbortController;
-  /** Told which of the runner's acknowledged answers had their receipts deleted. */
-  confirm: (mutationIds: readonly string[]) => void;
-  id: string;
-  /**
-   * The core's number for the page's token provider, once this leader's store numbered it: every
-   * call and watch of the page is made as it.
-   */
-  provider?: Promise<number>;
   /** Whether the page behind this runner asked for spans. */
   observed: boolean;
   peer?: Peer;
@@ -49,38 +50,30 @@ export interface RunnerWatch {
   stop: StopOnUpdate;
 }
 
-interface RunningMutation {
-  promise: Promise<unknown>;
-  reject(error: unknown): void;
-}
-
 export interface LeaderAddress {
   identity: RuntimeIdentity;
   storagePath: string;
 }
 
+/** What a leader asks of its host: its end, and a worker's end the core asks to be told of. */
+export interface LeaderHost {
+  dead(error: Error): void;
+  attend(worker: string): void;
+}
+
 type Attach = Extract<Message, { op: "attach" }>;
 
 /**
- * The worker that owns the store for its scope: it answers every runner's requests on the
+ * The worker that owns the store for its scope: it carries every runner's requests to the
  * runtime as the token provider the core numbered for its page, subscribes each page's watches to
- * the core, which shares one watch per query across them and orders their answers before the
- * results of the writes that changed them, relays the token reads the core asks of each page, and
- * keeps the followers of its term attached.
- * `onDead` is told once when the store instance is abandoned.
+ * the core, which shares one watch per query across them, and relays the token reads the core
+ * asks of each page. What each carried request's fate is, which answers stay as receipts and when
+ * they go, whose term stands: the core decides (`crates/kernel/src/scope.rs`); the leader performs.
  */
 export class Leader {
   readonly identity: RuntimeIdentity;
   readonly storagePath: string;
   readonly runners = new Map<string, RunnerState>();
-  private readonly mutations = new Map<string, RunningMutation>();
-  /** Runners that ended while a mutation of theirs still ran: their receipts go once it settles. */
-  private readonly draining = new Map<string, RunnerState>();
-  /** Acknowledged answers whose receipts are still to be deleted, by owner. */
-  private readonly acks = new Map<string, Set<string>>();
-  /** Acknowledged answers whose delete failed: retried with the next acknowledgement. */
-  private readonly failed = new Map<string, Set<string>>();
-  private acking: Promise<void> | undefined;
   /** Each page's runner by the core's number for its provider. */
   private readonly providers = new Map<number, RunnerState>();
   /** The token requests a page has yet to answer, by id. */
@@ -98,7 +91,7 @@ export class Leader {
     readonly runtime: Worker,
     readonly term: Term,
     address: LeaderAddress,
-    onDead: (error: Error) => void,
+    host: LeaderHost,
   ) {
     this.identity = address.identity;
     this.storagePath = address.storagePath;
@@ -114,33 +107,54 @@ export class Leader {
     runtime.store.identity.held((provider) =>
       this.own(provider === undefined ? undefined : this.providers.get(provider)?.id),
     );
+    runtime.store.scope.attended((worker) => host.attend(worker));
+    runtime.store.scope.deposed((error) => host.dead(error));
     runtime.supervise((error) => {
       runtime.abandon();
       this.deadError = error;
-      for (const mutation of this.mutations.values()) mutation.reject(error);
-      this.mutations.clear();
-      onDead(error);
+      host.dead(error);
     });
   }
 
-  attach(runner: RunnerState): void {
+  /**
+   * `runner` attaches to this term carrying `held`, every request it has not settled: the core
+   * numbers its page's provider and judges each one, `attached` is told once it has, and each is
+   * then run, answered or settled as its fate says, before anything that reached the leader since.
+   */
+  async attach(
+    runner: RunnerState,
+    held: readonly Held[],
+    attach: { local: boolean; held: boolean; reset: boolean },
+    attached: () => void = () => undefined,
+  ): Promise<void> {
     if (runner.gone.signal.aborted) runner.gone = new AbortController();
+    runner.queued = [];
     this.runners.set(runner.id, runner);
-    this.arrive(runner);
-    this.snapshot(runner);
-  }
-
-  /** The page of `runner` arrived: the core numbers its provider. */
-  private arrive(runner: RunnerState): void {
-    const provider = this.runtime.store.identity.arrive(runner.remoteConfigured);
+    const { provider, fates } = await this.runtime.store.scope.attach(runner.id, {
+      hosted: runner.remoteConfigured,
+      ...attach,
+      carried: held.map(({ request, sent }) => carry(request, sent)),
+    });
     runner.provider = provider;
-    void provider.then(
-      (provider) => this.providers.set(provider, runner),
-      () => undefined,
-    );
+    this.providers.set(provider, runner);
+    attached();
+    this.snapshot(runner);
+    held.forEach(({ request }, at) => {
+      const fate = fates[at];
+      if (fate === undefined)
+        runner.post({
+          error: serializeError(new EmbeddedInvariantError("The core judged no fate.")),
+          id: request.id,
+          op: "result",
+        });
+      else this.fated(runner, request, fate);
+    });
+    const queued = runner.queued;
+    runner.queued = undefined;
+    for (const run of queued) run();
   }
 
-  /** Admits a follower's runner over `peer`, or throws the refusal to send it. */
+  /** Admits a follower's attach over `peer`, or throws the refusal to send it. */
   admit(message: Attach, peer: Peer): RunnerState {
     assertSameRuntimeIdentity(message.identity, this.identity);
     if (message.storagePath !== this.storagePath) {
@@ -156,92 +170,100 @@ export class Leader {
         "ConvexEmbeddedClient cannot attach to an existing browser runtime with a different remote configuration.",
       );
     }
-    const post = (response: WorkerResponse) =>
-      peer.send({ op: "response", response, term: this.term });
-    // A repeated attach arrives on the pair its first one opened (`Coordinator.attach`).
-    const existing = this.runners.get(message.workerId);
-    const runner: RunnerState = existing ?? {
-      activeMutations: 0,
+    if (remote !== undefined) this.ensureRemote(remote);
+    return {
       gone: new AbortController(),
-      confirm: (mutationIds) => peer.send({ mutationIds, op: "acked", term: this.term }),
       id: message.workerId,
       observed: false,
       peer,
-      post,
+      post: (response) => peer.send({ op: "response", response, term: this.term }),
       remoteConfigured: remote !== undefined,
       watches: new Map(),
     };
-    this.runners.set(runner.id, runner);
-    if (existing === undefined) this.arrive(runner);
-    peer.send({
-      localConfigured: this.runtime.runner.local.configured,
-      op: "attached",
-      term: this.term,
-    });
-    this.snapshot(runner);
-    if (remote !== undefined) this.ensureRemote(remote);
-    return runner;
+  }
+
+  /** One request of `runner`, handed the core after everything before it. */
+  handle(runner: RunnerState, request: WorkerRequest): void {
+    if (runner.queued === undefined) this.run(runner, request);
+    else runner.queued.push(() => this.run(runner, request));
+  }
+
+  private fated(runner: RunnerState, request: WorkerRequest, fate: Fate): void {
+    switch (fate) {
+      case "run":
+      case "receipt":
+        return this.run(runner, request);
+      case "done":
+        return runner.post({ id: request.id, op: "result" });
+      case "indeterminate":
+        return runner.post({
+          error: serializeError(indeterminate(request)),
+          id: request.id,
+          op: "result",
+        });
+      case "fresh":
+      case "carried":
+        if (request.op === "install")
+          return this.run(runner, { ...request, fresh: fate === "fresh" });
+        return this.run(runner, request);
+    }
   }
 
   /**
-   * Answers one request of `runner`. A mutation that may be replayed under its id, because it
-   * crossed a follower's pair or was `replayed` from before this term, keeps its answer as a
-   * receipt of the runner's until the runner acknowledges it or ends.
+   * Hands `request` the core at once: a call's input is given before this returns, so nothing
+   * the runner asked after it, its departure least of all, reaches the core before it.
    */
-  async handle(runner: RunnerState, request: WorkerRequest, replayed = false): Promise<void> {
+  private run(runner: RunnerState, request: WorkerRequest): void {
+    const answered = this.answer(runner, request);
+    void answered.then(
+      (result) => runner.post({ id: request.id, op: "result", result }),
+      (error: unknown) =>
+        runner.post({ error: serializeError(error), id: request.id, op: "result" }),
+    );
+  }
+
+  private answer(runner: RunnerState, request: WorkerRequest): Promise<unknown> {
     try {
       switch (request.op) {
-        case "call": {
-          const call = { ...request, args: await this.madeAs(runner, request.path, request.args) };
-          if (call.path === "mutation" && !this.runtime.abandoned) {
-            const owner = runner.peer !== undefined || replayed ? runner.id : undefined;
-            const result = await this.mutation(runner, call.id, call.args, owner);
-            runner.post({ id: call.id, op: "result", result });
-            return;
-          }
-          const result = await this.call(call, runner.gone.signal);
-          runner.post({ id: call.id, op: "result", result });
-          return;
-        }
+        case "call":
+          return this.call(runner, request);
         case "install":
-          await this.runtime.store.identity.set(
-            await this.provider(runner),
+          return this.runtime.store.identity.set(
+            this.provider(runner),
             request.source ? this.source(runner) : undefined,
             request.fresh,
           );
-          break;
         case "watch.open":
-          return await this.openWatch(runner, request);
+          this.openWatch(runner, request);
+          return Promise.resolve(undefined);
         case "watch.close":
           this.stopRunnerWatch(runner, request.watchId);
-          break;
+          return Promise.resolve(undefined);
         case "observe":
           runner.observed = request.spans;
-          break;
+          return Promise.resolve(undefined);
         case "network":
           this.runtime.remote.network.write(request.online);
-          break;
+          return Promise.resolve(undefined);
         case "auth":
           this.relayed(request);
-          break;
+          return Promise.resolve(undefined);
         case "close":
           this.disconnect(runner);
-          break;
+          return Promise.resolve(undefined);
         case "init":
-          throw new EmbeddedInvariantError("Convex embedded worker is already initialized.");
         case "owner":
-          throw new EmbeddedInvariantError(
-            "Storage ownership grants are local to the requesting page runtime.",
-          );
+        case "program":
+        case "reset":
+          throw new EmbeddedInvariantError(`The leader's runner never answers ${request.op}.`);
       }
-      runner.post({ id: request.id, op: "result" });
     } catch (error) {
-      runner.post({ error: serializeError(error), id: request.id, op: "result" });
+      return Promise.reject(error);
     }
   }
 
   /** The core's number for the provider of `runner`'s page. */
-  private provider(runner: RunnerState): Promise<number> {
+  private provider(runner: RunnerState): number {
     if (runner.provider === undefined)
       throw new EmbeddedInvariantError("A page's runner asked before it attached.");
     return runner.provider;
@@ -252,6 +274,7 @@ export class Leader {
     return {
       token: (forceRefreshToken) =>
         new Promise<string | null>((resolve, reject) => {
+          if (runner.gone.signal.aborted) return reject(left());
           const authRequestId = ++this.tokenRequests;
           this.tokens.set(authRequestId, { reject, resolve, runner });
           runner.post({ authRequestId, forceRefreshToken, op: "auth" });
@@ -269,13 +292,32 @@ export class Leader {
     else pending.resolve(request.token ?? null);
   }
 
-  /** A call's arguments, its options last made as the provider of its page. */
-  private async madeAs(runner: RunnerState, path: RunnerPath, args: unknown[]): Promise<unknown[]> {
-    if (!MADE_AS.has(path)) return args;
-    return [
-      ...args.slice(0, -1),
-      { ...record(args.at(-1)), provider: await this.provider(runner) },
-    ];
+  /**
+   * A call made as the provider of its page; a mutation names its worker, whose receipt keeps its
+   * answer where the core says it may be replayed.
+   */
+  private call(runner: RunnerState, request: Extract<WorkerRequest, { op: "call" }>) {
+    if (this.runtime.abandoned) {
+      return Promise.reject(
+        this.deadError ??
+          new EmbeddedError(
+            "EMBEDDED_STORAGE",
+            "embedded store instance failed repeatedly and cannot be recovered",
+          ),
+      );
+    }
+    const { path } = request;
+    let args = request.args;
+    if (MADE_AS.has(path)) {
+      const options: Record<string, unknown> = {
+        ...record(args.at(-1)),
+        provider: this.provider(runner),
+      };
+      if (path === "mutation") options.receipt = runner.id;
+      if (ABANDONABLE.has(path)) options.signal = runner.gone.signal;
+      args = [...args.slice(0, -1), options];
+    }
+    return Promise.resolve(walk(this.runtime.runner, path, args));
   }
 
   /** The remote snapshot for a runner that configured replication. */
@@ -300,63 +342,42 @@ export class Leader {
       .catch(() => undefined);
   }
 
+  /** The page of `runner` is gone, after every request it made. */
   disconnect(runner: RunnerState): void {
+    if (runner.queued !== undefined) {
+      runner.queued.push(() => this.disconnect(runner));
+      return;
+    }
+    if (this.runners.get(runner.id) !== runner) return;
     for (const watchId of Array.from(runner.watches.keys())) this.stopRunnerWatch(runner, watchId);
-    void runner.provider?.then(
-      (provider) => {
-        this.providers.delete(provider);
-        this.runtime.store.identity.retire(provider);
-      },
-      () => undefined,
-    );
+    if (runner.provider !== undefined) this.providers.delete(runner.provider);
+    this.runtime.store.scope.gone(runner.id, runner.provider);
     runner.provider = undefined;
     for (const [id, pending] of this.tokens) {
       if (pending.runner !== runner) continue;
       this.tokens.delete(id);
-      pending.reject(new EmbeddedError("EMBEDDED_REPLICATION", "The page of the provider left."));
+      pending.reject(left());
     }
     this.runners.delete(runner.id);
     runner.gone.abort();
     runner.peer?.close();
-    if (runner.activeMutations > 0) this.draining.set(runner.id, runner);
-    else this.release(runner.id);
   }
 
-  /**
-   * Deletes the receipts of answers `owner` handed its page, and confirms them to its runner. An
-   * owner acknowledges an answer again under each term until it is confirmed, so an id may repeat.
-   */
-  acknowledge(owner: string, mutationIds: Iterable<string>): void {
-    for (const [held, ids] of this.failed) hold(this.acks, held, ids);
-    this.failed.clear();
-    hold(this.acks, owner, mutationIds);
-    this.acking ??= this.deleteAcknowledged();
+  /** A worker the core attended ended: the runner it served, or one only its receipts name. */
+  ended(worker: string): void {
+    const runner = this.runners.get(worker);
+    if (runner === undefined) this.runtime.store.scope.gone(worker, undefined);
+    else this.disconnect(runner);
   }
 
-  /**
-   * Deletes the receipts of a worker that ended, which can replay none of them; one this leader
-   * still serves, or whose mutations still run, is released when it disconnects or they settle.
-   */
-  release(owner: string): void {
-    if (this.runners.has(owner) || this.draining.has(owner) || this.runtime.abandoned) return;
-    void this.runtime.store.mutation.receipt.clear(owner).catch(() => undefined);
+  /** `worker` handed its page these mutations' answers. */
+  acknowledge(worker: string, mutationIds: readonly string[]): void {
+    if (!this.runtime.abandoned) this.runtime.store.scope.ack(worker, mutationIds);
   }
 
-  // One store job at a time: the answers acknowledged while it runs are deleted by the next.
-  private async deleteAcknowledged(): Promise<void> {
-    for (const [owner, ids] of this.acks) {
-      this.acks.delete(owner);
-      if (this.runtime.abandoned) continue;
-      const mutationIds = [...ids];
-      try {
-        await this.runtime.store.mutation.receipt.delete(owner, mutationIds);
-      } catch {
-        hold(this.failed, owner, mutationIds);
-        continue;
-      }
-      this.runners.get(owner)?.confirm(mutationIds);
-    }
-    this.acking = undefined;
+  /** The leader heard the term `term`, which the core judges against its own. */
+  heard(term: Term): void {
+    this.runtime.store.scope.heard(term.fence, term.leaderId);
   }
 
   close(): Promise<void> {
@@ -380,92 +401,30 @@ export class Leader {
     await this.runtime.close();
   }
 
-  private async call(
-    { args: given, path }: Extract<WorkerRequest, { op: "call" }>,
-    gone: AbortSignal,
-  ): Promise<unknown> {
-    const args = abandonable(path, given, gone);
-    if (this.runtime.abandoned) {
-      throw (
-        this.deadError ??
-        new EmbeddedError(
-          "EMBEDDED_STORAGE",
-          "embedded store instance failed repeatedly and cannot be recovered",
-        )
-      );
-    }
-    return await walk(this.runtime.runner, path, args);
-  }
-
-  private async mutation(
-    runner: RunnerState,
-    id: number,
-    [name, args, options]: unknown[],
-    owner: string | undefined,
-  ): Promise<unknown> {
-    const mutationId = record(options)?.mutationId;
-    if (typeof mutationId !== "string") {
-      throw new EmbeddedInvariantError("A mutation crosses the worker under its own id.");
-    }
-    runner.activeMutations += 1;
-    try {
-      let running = this.mutations.get(mutationId);
-      if (running === undefined) {
-        let rejectRunning!: (error: unknown) => void;
-        const entry: RunningMutation = {
-          promise: new Promise<unknown>((resolve, reject) => {
-            rejectRunning = reject;
-            Promise.resolve(
-              walk(this.runtime.runner, "mutation", [
-                name,
-                args,
-                { ...record(options), receipt: owner },
-              ]),
-            ).then(resolve, reject);
-          }),
-          reject: (error) => rejectRunning(error),
-        };
-        entry.promise
-          .catch(() => undefined)
-          .finally(() => {
-            if (this.mutations.get(mutationId) === entry) this.mutations.delete(mutationId);
-          });
-        running = entry;
-        this.mutations.set(mutationId, running);
-      }
-      return await running.promise;
-    } finally {
-      runner.activeMutations -= 1;
-      if (runner.activeMutations === 0 && this.draining.get(runner.id) === runner) {
-        this.draining.delete(runner.id);
-        this.release(runner.id);
-      }
-    }
-  }
-
-  private async openWatch(
-    runner: RunnerState,
-    request: Extract<WorkerRequest, { op: "watch.open" }>,
-  ): Promise<void> {
+  private openWatch(runner: RunnerState, request: Extract<WorkerRequest, { op: "watch.open" }>) {
     this.stopRunnerWatch(runner, request.watchId);
-    const watch: RunnerWatch = { args: request.args, name: request.name, stop: () => undefined };
-    runner.watches.set(request.watchId, watch);
-    const provider = await this.provider(runner);
-    runner.post({ id: request.id, op: "result" });
-    if (runner.watches.get(request.watchId) !== watch) return;
-    watch.stop = this.runtime.runner.watch(
-      watch.name,
-      watch.args,
-      (value, info) =>
-        runner.post(
-          info?.patch === undefined
-            ? { op: "watch.value", value, watchId: request.watchId }
-            : { op: "watch.patch", patch: info.patch, watchId: request.watchId },
-        ),
-      (error) =>
-        runner.post({ error: serializeError(error), op: "watch.error", watchId: request.watchId }),
-      { hosted: runner.remoteConfigured, provider },
-    );
+    const provider = this.provider(runner);
+    runner.watches.set(request.watchId, {
+      args: request.args,
+      name: request.name,
+      stop: this.runtime.runner.watch(
+        request.name,
+        request.args,
+        (value, info) =>
+          runner.post(
+            info?.patch === undefined
+              ? { op: "watch.value", value, watchId: request.watchId }
+              : { op: "watch.patch", patch: info.patch, watchId: request.watchId },
+          ),
+        (error) =>
+          runner.post({
+            error: serializeError(error),
+            op: "watch.error",
+            watchId: request.watchId,
+          }),
+        { hosted: runner.remoteConfigured, provider },
+      ),
+    });
   }
 
   private stopRunnerWatch(runner: RunnerState, watchId: number): void {
@@ -490,6 +449,31 @@ export class Leader {
   }
 }
 
+/** What `request` replays as when a worker carries it to a new term, the core's to judge. */
+function carry(request: WorkerRequest, sent: boolean): Carried {
+  switch (request.op) {
+    case "call": {
+      if (request.path !== "mutation")
+        return { kind: REPLAY_SAFE.has(request.path) ? "safe" : "unsafe", sent };
+      const mutationId = record(request.args[2])?.mutationId;
+      return typeof mutationId === "string"
+        ? { kind: "mutation", sent, mutationId }
+        : { kind: "unsafe", sent };
+    }
+    case "watch.open":
+      return { kind: "watch", sent };
+    case "install":
+      return { kind: "install", sent, ...(request.fresh ? { fresh: true } : {}) };
+    case "reset":
+      return { kind: "reset", sent };
+    // A token answer belongs to the leader that asked.
+    case "auth":
+      return { kind: "unsafe", sent };
+    default:
+      return { kind: "safe", sent };
+  }
+}
+
 /** The paths whose options name the provider a call is made as. */
 const MADE_AS: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
   "query",
@@ -502,26 +486,11 @@ const MADE_AS: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
   "rows.clear",
 ]);
 
-function hold(held: Map<string, Set<string>>, owner: string, mutationIds: Iterable<string>): void {
-  let ids = held.get(owner);
-  if (ids === undefined) {
-    ids = new Set();
-    held.set(owner, ids);
-  }
-  for (const id of mutationIds) ids.add(id);
-}
-
-/** Calls the receiver `path` names on the runner. */
 /**
- * The arguments of a call that has not begun, with the signal that ends it when its page is gone:
- * the options a query, action or devtools read carries last. A mutation takes none, for a
- * write the app made runs and commits with its answer dropped.
+ * The paths whose call that has not begun ends when its page is gone. A mutation is not one, for
+ * a write the app made runs and commits with its answer dropped.
  */
-function abandonable(path: RunnerPath, args: unknown[], signal: AbortSignal): unknown[] {
-  if (path !== "query" && path !== "action" && path !== "rows.read") return args;
-  const options = record(args.at(-1));
-  return options === undefined ? args : [...args.slice(0, -1), { ...options, signal }];
-}
+const ABANDONABLE: ReadonlySet<RunnerPath> = new Set<RunnerPath>(["query", "action", "rows.read"]);
 
 function walk(root: unknown, path: RunnerPath, args: unknown[]): unknown {
   let receiver: unknown = root;
@@ -534,4 +503,21 @@ function walk(root: unknown, path: RunnerPath, args: unknown[]): unknown {
     throw new EmbeddedInvariantError(`This embedded runtime does not answer ${path}.`);
   }
   return Reflect.apply(target, receiver, args);
+}
+
+function left(): Error {
+  return new EmbeddedError("EMBEDDED_REPLICATION", "The page of the provider left.");
+}
+
+function indeterminate(request: WorkerRequest): Error {
+  if (request.op === "call" && request.path === "mutation")
+    return new IndeterminateMutationError(
+      "The mutation reached the store's leader but its result was lost during a runtime ownership change.",
+    );
+  const error = new EmbeddedError(
+    "EMBEDDED_RUNTIME",
+    "The browser operation may have completed before browser runtime ownership changed; Embedded will not execute it again.",
+  );
+  error.name = "ConvexEmbeddedOperationIndeterminateError";
+  return error;
 }

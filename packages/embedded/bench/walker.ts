@@ -60,6 +60,8 @@
  *   `walker/publish.ts` does (H1, H7, H8);
  * - `shells` counts the results an answer reads under one optimistic update over `n` and `10n`
  *   watched queries, as `walker/shells.ts` does;
+ * - `failover` counts what a leader change with `n` and `10n` followers and `k` mutations in flight
+ *   spends, as `walker/failover.ts` does;
  * - `ingress` counts the input buffers and text moves `n` and `10n` turns of one frame each
  *   spend, as `walker/ingress.ts` does (H3, H10);
  * - `frames` prints the wire fixtures, as `crates/bench/src/derive/frames.rs` does;
@@ -86,6 +88,7 @@ import { PublishCost } from "./walker/publish";
 import { ShellCost } from "./walker/shells";
 import { CloneCost } from "./walker/clones";
 import { AuthSwitchCost } from "./walker/authswitch";
+import { FailoverCost } from "./walker/failover";
 import { IngressCost } from "./walker/ingress";
 import { Scale } from "./walker/scale";
 
@@ -216,6 +219,10 @@ if (command === "v2" && rest[0] === "head" && rest[1] !== undefined) {
   if (!flat) process.exitCode = 1;
 } else if (command === "authswitch") {
   const { lines, flat } = await AuthSwitchCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "failover") {
+  const { lines, flat } = await FailoverCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "ingress") {

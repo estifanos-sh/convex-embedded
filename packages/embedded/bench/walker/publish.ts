@@ -192,9 +192,6 @@ export class PublishCost {
       get identity(): never {
         return unused();
       },
-      get mutation(): never {
-        return unused();
-      },
       get doc(): never {
         return unused();
       },
@@ -222,7 +219,7 @@ export class PublishCost {
       get functions(): never {
         return unused();
       },
-      get leader(): never {
+      get scope(): never {
         return unused();
       },
       watch,

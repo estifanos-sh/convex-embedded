@@ -8,6 +8,7 @@ import { CoreFunctions } from "../storage/functions";
 import { CoreIdentity } from "../storage/identity";
 import { StoreReads } from "../storage/reads";
 import { CoreSchedule } from "../storage/schedule";
+import { CoreScope } from "../storage/scope";
 import { CoreWatches } from "../storage/watches";
 import type { StoreHandle } from "./handle";
 
@@ -20,6 +21,7 @@ export class MobileBinding extends CallBinding {
   readonly functions: CoreFunctions;
   readonly files: CoreFiles;
   readonly installs: CoreIdentity;
+  readonly scope: CoreScope;
 
   constructor(native: StoreHandle, host: Host) {
     super(native);
@@ -31,6 +33,7 @@ export class MobileBinding extends CallBinding {
     this.functions = new CoreFunctions(native.client, new StoreReads(this), host);
     this.files = new CoreFiles(native.client);
     this.installs = new CoreIdentity(native.client, host);
+    this.scope = new CoreScope(native.client, host, this.lifecycle);
   }
 
   override async close(): Promise<void> {

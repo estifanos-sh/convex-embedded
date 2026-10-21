@@ -25,6 +25,7 @@ mod outbox;
 mod reads;
 mod replication;
 mod schedule;
+mod scope;
 #[cfg(unix)]
 mod served;
 mod setup;
@@ -58,6 +59,7 @@ pub use crate::outbox::Outbox;
 use crate::reads::{Reads, Tally};
 use crate::replication::Replication;
 use crate::schedule::Schedule;
+use crate::scope::Scope;
 pub use crate::setup::{Setup, Unit};
 use crate::watches::Watches;
 
@@ -99,6 +101,8 @@ pub struct Core {
     watches: Watches,
     /// The application's functions, once the host installed its pack.
     handlers: Option<Handlers>,
+    /// The workers of the scope this core leads.
+    scope: Scope,
     /// The store's setup for the schema of the pack being installed, then the deletion of the
     /// generations it replaced.
     setup: Option<Setup>,
@@ -150,8 +154,14 @@ struct Asked {
 
 /// A call that writes the store, answered in the order the host gave it.
 enum Stored {
-    Fence { call: u32, floor: Option<String> },
-    Reset { call: u32 },
+    Fence {
+        call: u32,
+        floor: Option<String>,
+        leader: String,
+    },
+    Reset {
+        call: u32,
+    },
 }
 
 /// Where the store stands in its life: open, waiting for the client and the run in flight to end
@@ -231,6 +241,7 @@ impl Core {
             owner: PhantomData,
             watches: Watches::new(Arc::clone(&store)),
             handlers: None,
+            scope: Scope::default(),
             setup: None,
             #[cfg(unix)]
             served: None,
@@ -466,6 +477,7 @@ impl Core {
             self.failure = None;
         }
         self.release_firsts();
+        self.coordinate();
         let effects = self.outbox.release();
         if effects.is_empty() {
             if let Some(error) = self.failure.take() {
@@ -602,6 +614,11 @@ impl Core {
     /// A client of the store arrived: the core numbers its provider, which its calls and watches
     /// are made as.
     fn arrive(&mut self, call: u32, hosted: bool) {
+        let provider = self.number(hosted);
+        self.outbox.settle(call, CoreAnswer::Provider { provider });
+    }
+
+    fn number(&mut self, hosted: bool) -> u32 {
         let mut stage = stage(
             &self.store,
             &mut self.client,
@@ -612,7 +629,107 @@ impl Core {
         );
         let provider = self.identity.arrive(hosted, &mut stage);
         self.journal.arrived(provider, hosted);
-        self.outbox.settle(call, CoreAnswer::Provider { provider });
+        provider
+    }
+
+    /// An input of the scope's workers (docs/laws/tabs.md, Handoff): a worker attached to this
+    /// term, so its client arrives, the receipts of answers it no longer awaits go, and each
+    /// request it carried is judged; a worker acknowledged answers or ended; a term was heard.
+    fn coordinated(&mut self, input: CoreInput) {
+        match input {
+            CoreInput::Attach {
+                call,
+                worker,
+                hosted,
+                local,
+                held,
+                reset,
+                carried,
+            } => {
+                if self.phase == Phase::Closed {
+                    self.outbox
+                        .settle(call, failed(&Failure::from(StorageError::Ended)));
+                    return;
+                }
+                let provider = self.number(hosted);
+                let judged = self
+                    .scope
+                    .attach(&worker, provider, local, held, reset, &carried);
+                if judged.attend {
+                    self.outbox.effect(&binding::CoreEffect::Attend {
+                        worker: worker.clone(),
+                    });
+                }
+                let kept: Vec<&str> = judged.kept.iter().map(String::as_str).collect();
+                let swept =
+                    self.stored(&mut |store| store.mutation().receipt().keep(&worker, &kept));
+                self.outbox.settle(
+                    call,
+                    match swept {
+                        Ok(()) => CoreAnswer::Attached {
+                            provider,
+                            fates: judged.fates,
+                        },
+                        Err(error) => failed(&error.into()),
+                    },
+                );
+            }
+            CoreInput::Ack {
+                worker,
+                mutation_ids,
+            } => {
+                let acknowledged = self.scope.ack(&worker, mutation_ids);
+                if !acknowledged.is_empty() {
+                    self.receipts(&mut |store| {
+                        store.mutation().receipt().delete(&worker, &acknowledged)
+                    });
+                }
+            }
+            CoreInput::Gone { worker } => {
+                let (provider, clear) = self.scope.gone(&worker);
+                if let Some(provider) = provider {
+                    self.leave(provider);
+                }
+                if clear {
+                    self.receipts(&mut |store| store.mutation().receipt().keep(&worker, &[]));
+                }
+            }
+            CoreInput::Heard { fence, leader } => {
+                if let Some(failure) = self.scope.heard(&fence, &leader) {
+                    self.outbox
+                        .effect(&binding::CoreEffect::Deposed { failure });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Writes the receipts as `work` does; a failure is the turn's.
+    fn receipts(&mut self, work: &mut dyn FnMut(&EmbeddedStore) -> Result<(), StorageError>) {
+        if let Err(error) = self.stored(work) {
+            self.failure.get_or_insert_with(|| error.into());
+        }
+    }
+
+    /// The receipts of each worker that ended while a call that keeps one ran go once it settled.
+    fn coordinate(&mut self) {
+        for call in self.outbox.ended() {
+            if let Some(worker) = self.scope.settled(call) {
+                self.receipts(&mut |store| store.mutation().receipt().keep(&worker, &[]));
+            }
+        }
+    }
+
+    /// The client of `provider` left: what waited on it is left, and with no client that
+    /// replicates left, replication stops.
+    fn leave(&mut self, provider: u32) {
+        self.journal.retired(provider);
+        if self
+            .identity
+            .retire(provider, &mut self.calls, &mut self.outbox)
+        {
+            self.idle();
+        }
     }
 
     /// The application set the token source of `provider`, the `generation`th when a reopen sets
@@ -643,6 +760,15 @@ impl Core {
         }
     }
 
+    /// A call is ordered; one that replays a receipt the scope keeps is tracked until it settles.
+    fn called(&mut self, call: u32, mut request: binding::CallRequest) {
+        request.replay = self.scope.receipt(call, request.replay.take());
+        if request.replay.is_some() {
+            self.outbox.track(call);
+        }
+        self.order(CoreInput::Call { call, request });
+    }
+
     fn take(&mut self, now: Time, input: CoreInput) {
         self.journal.note(&input);
         match input {
@@ -661,6 +787,10 @@ impl Core {
                 self.outbox.settle(call, done(answer));
             }
             CoreInput::Arrive { call, hosted } => self.arrive(call, hosted),
+            input @ (CoreInput::Attach { .. }
+            | CoreInput::Ack { .. }
+            | CoreInput::Gone { .. }
+            | CoreInput::Heard { .. }) => self.coordinated(input),
             CoreInput::Auth {
                 call,
                 provider,
@@ -670,19 +800,10 @@ impl Core {
                 self.set_source(provider, source, fresh, None);
                 self.outbox.settle(call, CoreAnswer::Done);
             }
-            CoreInput::Retire { provider } => {
-                self.journal.retired(provider);
-                if self
-                    .identity
-                    .retire(provider, &mut self.calls, &mut self.outbox)
-                {
-                    self.idle();
-                }
-            }
+            CoreInput::Retire { provider } => self.leave(provider),
             input @ CoreInput::Token { .. } => self.token(input),
-            input @ (CoreInput::Call { .. } | CoreInput::Abandon { .. }) => {
-                self.order(input);
-            }
+            CoreInput::Call { call, request } => self.called(call, request),
+            input @ CoreInput::Abandon { .. } => self.order(input),
             CoreInput::Install { call, root, files } if files.is_empty() => {
                 self.install(now, call, root);
             }
@@ -721,8 +842,16 @@ impl Core {
                     .settle_at(call, CoreAnswer::Committed { at: signed(at) }, at);
             }
             CoreInput::Flush { call } => self.asked.flushes.push(call),
-            CoreInput::Fence { call, floor } => {
-                self.asked.stored.push_back(Stored::Fence { call, floor });
+            CoreInput::Fence {
+                call,
+                floor,
+                leader,
+            } => {
+                self.asked.stored.push_back(Stored::Fence {
+                    call,
+                    floor,
+                    leader,
+                });
             }
             CoreInput::Reset { call } => self.asked.stored.push_back(Stored::Reset { call }),
             CoreInput::Close { call } => {
@@ -1033,14 +1162,26 @@ impl Core {
         let ended = matches!(self.phase, Phase::Closing | Phase::Closed);
         while let Some(ask) = self.asked.stored.pop_front() {
             let (call, answer) = match ask {
-                Stored::Fence { call, floor } => (
+                Stored::Fence {
+                    call,
+                    floor,
+                    leader,
+                } => (
                     call,
                     if ended {
                         Err(StorageError::Ended)
                     } else {
-                        self.stored(&mut |store| store.fence().write(floor.as_deref()))
+                        self.stored(&mut |store| {
+                            let fence = store.fence().write(floor.as_deref())?;
+                            Ok((fence, store.mutation().receipt().owners()?))
+                        })
                     }
-                    .map(|fence| CoreAnswer::Fenced { fence }),
+                    .map(|(fence, owners)| {
+                        for worker in self.scope.begin(fence.clone(), leader.clone(), owners) {
+                            self.outbox.effect(&binding::CoreEffect::Attend { worker });
+                        }
+                        CoreAnswer::Fenced { fence }
+                    }),
                 ),
                 Stored::Reset { call } => (
                     call,
@@ -1275,6 +1416,7 @@ impl Core {
         fresh.next_wait = self.next_wait;
         fresh.next_first = self.next_first;
         fresh.identity.follow(&self.identity);
+        fresh.scope = std::mem::take(&mut self.scope);
         let journal = std::mem::take(&mut self.journal);
         *self = fresh;
         let (providers, sets, inputs) = journal.replay();

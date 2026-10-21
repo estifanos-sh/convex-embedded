@@ -203,19 +203,6 @@ export interface FieldSurface {
 }
 
 /**
- * The device's mutation ledger. A call accepted for a worker that may replay it (`owner`) keeps
- * the answer it commits or fails with as a receipt, which a replay of its id reads, until that
- * worker acknowledges the answer or ends.
- */
-export interface MutationSurface {
-  receipt: {
-    delete(owner: string, mutationIds: readonly string[]): Promise<void>;
-    clear(owner: string): Promise<void>;
-    owners: { read(): Promise<string[]> };
-  };
-}
-
-/**
  * The host's `Blob` as the store reads and writes it. Each host gives its own, so the store reaches
  * only what its platform's `Blob` has: React Native's has no `arrayBuffer` and is built from no
  * bytes, so the Expo module moves its bytes natively.

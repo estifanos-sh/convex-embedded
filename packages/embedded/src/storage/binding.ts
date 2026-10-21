@@ -1,5 +1,6 @@
 import type { UserIdentity } from "convex/server";
 
+import type { Carried, Fate } from "./call";
 import type {
   AuthSource,
   BlobSurface,
@@ -8,7 +9,6 @@ import type {
   FileSurface,
   FunctionsSurface,
   IdSurface,
-  MutationSurface,
   RemoteSurface,
   FieldSurface,
   ScheduleSurface,
@@ -28,7 +28,6 @@ export interface StoreBinding {
   flush(): Promise<void>;
   close(): Promise<void>;
   readonly identity: IdentitySurface;
-  readonly mutation: MutationSurface;
   readonly doc: DocSurface;
   readonly blob: BlobSurface;
   readonly field: FieldSurface;
@@ -41,7 +40,7 @@ export interface StoreBinding {
   readonly watch: WatchSurface;
   readonly calls: CallSurface;
   readonly functions: FunctionsSurface;
-  readonly leader: LeaderSurface;
+  readonly scope: ScopeSurface;
 }
 
 export interface IdentitySurface {
@@ -65,7 +64,38 @@ export interface IdentitySurface {
   held(listener: (provider: number | undefined) => void): () => void;
 }
 
-export interface LeaderSurface {
-  /** Writes the next leader fence, past `floor` when the stored one is not. */
-  fence: { write(floor: string | undefined): Promise<string> };
+/**
+ * The workers of the store's scope, as its leader's core judges them (docs/laws/tabs.md): the
+ * host carries each worker's frames and tells the core what it observes; the core decides.
+ */
+export interface ScopeSurface {
+  /** Writes the next fence of the store's leader `leader`, past `floor`, which opens its term. */
+  fence: { write(floor: string | undefined, leader: string): Promise<string> };
+  /**
+   * `worker` attaches to the term carrying `carried`, every request it has not settled: answers
+   * its provider and each request's fate, in order.
+   */
+  attach(worker: string, attach: Attach): Promise<{ provider: number; fates: Fate[] }>;
+  /** `worker` handed its page these mutations' answers. */
+  ack(worker: string, mutationIds: readonly string[]): void;
+  /** `worker` ended, after every request it made. */
+  gone(worker: string, provider: number | undefined): void;
+  /** The leader heard the term `fence` of `leader`. */
+  heard(fence: string, leader: string): void;
+  /** Calls `listener` with each worker whose end the core asks to be told. */
+  attended(listener: (worker: string) => void): () => void;
+  /** Calls `listener` once a newer term or a second leader superseded this one. */
+  deposed(listener: (error: Error) => void): () => void;
+}
+
+/** What a worker carries to the term it attaches to. */
+export interface Attach {
+  hosted: boolean;
+  /** The leader's own worker. */
+  local: boolean;
+  /** Its provider held the replication session before. */
+  held: boolean;
+  /** Its last term ended by a reset. */
+  reset: boolean;
+  carried: Carried[];
 }

@@ -34,9 +34,10 @@ class Tally {
       },
       apply: () => {
         this.count(path);
-        if (path.endsWith(".arrive")) return Promise.resolve(++this.providers);
+        if (path.endsWith(".attach"))
+          return Promise.resolve({ provider: ++this.providers, fates: [] });
         if (path === "runner.watch") return () => this.count("runner.watch.stop");
-        if (/\.(held|subscribe|reported|turned|entered|faulted|write)$/.test(path))
+        if (/\.(held|subscribe|reported|turned|entered|faulted|attended|deposed|write)$/.test(path))
           return () => undefined;
         if (path.endsWith(".adopt")) return true;
         return Promise.resolve(undefined);
@@ -113,21 +114,19 @@ export class AuthSwitchCost {
       runtime,
       { fence: "f", leaderId: "l" },
       { identity: Object.create(null), storagePath: "p" },
-      () => undefined,
+      { dead: () => undefined, attend: () => undefined },
     );
     let page: Looped | undefined;
     const state: RunnerState = {
-      activeMutations: 0,
       gone: new AbortController(),
-      confirm: () => undefined,
       id: "page",
       observed: false,
       post: (response: WorkerResponse) => page?.answer(response),
       remoteConfigured: true,
       watches: new Map(),
     };
-    page = new Looped((request) => void leader.handle(state, request), tally);
-    leader.attach(state);
+    page = new Looped((request) => leader.handle(state, request), tally);
+    await leader.attach(state, [], { local: true, held: false, reset: false });
     const init = {
       contractId: "c",
       moduleGraphHash: "m",

@@ -241,6 +241,8 @@ internal class Device private constructor(
       is CoreEffect.Download -> transfers.download(effect.op, effect.url, effect.chunk)
       is CoreEffect.Identity -> Unit
       is CoreEffect.Holder -> Unit
+      is CoreEffect.Attend -> Unit
+      is CoreEffect.Deposed -> Unit
       is CoreEffect.Moved -> Unit
       is CoreEffect.Trace -> Unit
       is CoreEffect.Tick -> Unit

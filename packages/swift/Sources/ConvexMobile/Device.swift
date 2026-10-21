@@ -333,7 +333,7 @@ final class Device: CorePerformer, @unchecked Sendable {
     case .ended(let failure):
       Self.log.error("\(failure.message, privacy: .public)")
     case .connect, .send, .taken, .close, .auth, .upload, .download, .cancel, .fetch, .identity,
-      .holder, .moved, .trace, .tick, .migrated:
+      .holder, .attend, .deposed, .moved, .trace, .tick, .migrated:
       return
     }
   }

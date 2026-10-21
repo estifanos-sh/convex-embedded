@@ -1,4 +1,5 @@
 import type {
+  Held,
   RemoteInit,
   RuntimeIdentity,
   SerializedError,
@@ -29,10 +30,17 @@ export type Message =
   | { op: "lead"; term: Term }
   /** The term's leader is deleting the store: followers hold their requests for the next term. */
   | { op: "resetting"; term: Term }
+  /**
+   * A worker attaches to the term, carrying every request its page has not settled: `held` when
+   * its page's provider held the replication session, `reset` when its last term ended by a reset.
+   */
   | {
+      carried: Held[];
+      held: boolean;
       identity: RuntimeIdentity;
       op: "attach";
       remote?: RemoteInit;
+      reset: boolean;
       storagePath: string;
       term: Term;
       workerId: string;
@@ -40,8 +48,6 @@ export type Message =
   | { op: "request"; request: WorkerRequest; term: Term; workerId: string }
   /** The follower handed its page these mutations' answers: no replay of those ids follows. */
   | { mutationIds: readonly string[]; op: "ack"; term: Term; workerId: string }
-  /** The leader deleted the receipts of these acknowledged answers. */
-  | { mutationIds: readonly string[]; op: "acked"; term: Term }
   | { localConfigured: boolean; op: "attached"; term: Term }
   | { error: SerializedError; op: "rejected"; term: Term }
   | { op: "response"; response: WorkerResponse; term: Term };

@@ -312,6 +312,14 @@ export interface Replay {
   mutationId: string;
   owner: string;
 }
+export type Replays = "safe" | "mutation" | "unsafe" | "reset" | "watch" | "install";
+export interface Carried {
+  kind: Replays;
+  sent: boolean;
+  mutationId?: string;
+  fresh?: boolean;
+}
+export type Fate = "run" | "receipt" | "done" | "indeterminate" | "fresh" | "carried";
 export interface CallRequest {
   kind: CallKind;
   name: string;
@@ -342,7 +350,7 @@ export type CoreInput =
   | { kind: "start"; call: number; options: RemoteOptions }
   | { kind: "stop"; call: number }
   | { kind: "flush"; call: number }
-  | { kind: "fence"; call: number; floor?: string }
+  | { kind: "fence"; call: number; floor?: string; leader: string }
   | { kind: "reset"; call: number }
   | { kind: "close"; call: number }
   | { kind: "watch"; watch: number; provider: number; request: CallRequest; hosted: boolean }
@@ -353,6 +361,19 @@ export type CoreInput =
   | { kind: "install"; call: number; root: string; files: PackFile[] }
   | { kind: "fetched"; op: number; reply?: FetchReply; failure?: HostFailure }
   | { kind: "arrive"; call: number; hosted: boolean }
+  | {
+      kind: "attach";
+      call: number;
+      worker: string;
+      hosted: boolean;
+      local?: boolean;
+      held?: boolean;
+      reset?: boolean;
+      carried: Carried[];
+    }
+  | { kind: "ack"; worker: string; mutationIds: string[] }
+  | { kind: "gone"; worker: string }
+  | { kind: "heard"; fence: string; leader: string }
   | { kind: "auth"; call: number; provider: number; source: boolean; fresh: boolean }
   | { kind: "retire"; provider: number }
   | { kind: "jobs"; local: boolean }
@@ -377,6 +398,7 @@ export type CoreAnswer =
   | { kind: "rejected"; mutationId: string; error?: string; data?: ConvexValue }
   | { kind: "left" }
   | { kind: "provider"; provider: number }
+  | { kind: "attached"; provider: number; fates: Fate[] }
   | { kind: "transfer"; transfer?: Transfer }
   | { kind: "written"; file: FileMetadata }
   | { kind: "failed"; failure: Failure };
@@ -392,6 +414,8 @@ export type CoreEffect =
   | { kind: "cancel"; op: number }
   | { kind: "identity"; provider: number; authenticated: boolean }
   | { kind: "holder"; provider?: number }
+  | { kind: "attend"; worker: string }
+  | { kind: "deposed"; failure: Failure }
   | { kind: "moved"; key: string }
   | { kind: "trace"; span: string; error: string }
   | {
@@ -1351,6 +1375,54 @@ function writeReplay(out: Writer, value: Replay): void {
   out.str(value.mutationId);
   out.str(value.owner);
 }
+function writeReplays(out: Writer, value: Replays): void {
+  switch (value) {
+    case "safe":
+      out.u32(0);
+      return;
+    case "mutation":
+      out.u32(1);
+      return;
+    case "unsafe":
+      out.u32(2);
+      return;
+    case "reset":
+      out.u32(3);
+      return;
+    case "watch":
+      out.u32(4);
+      return;
+    case "install":
+      out.u32(5);
+      return;
+  }
+}
+function writeCarried(out: Writer, value: Carried): void {
+  writeReplays(out, value.kind);
+  out.bool(value.sent);
+  if (value.mutationId === undefined || value.mutationId === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.str(value.mutationId);
+  }
+  out.bool(value.fresh === true);
+}
+function readFate(input: Reader): Fate {
+  switch (input.tag(6)) {
+    case 0:
+      return "run";
+    case 1:
+      return "receipt";
+    case 2:
+      return "done";
+    case 3:
+      return "indeterminate";
+    case 4:
+      return "fresh";
+    default:
+      return "carried";
+  }
+}
 function writeCallRequest(out: Writer, value: CallRequest): void {
   writeCallKind(out, value.kind);
   out.str(value.name);
@@ -1420,6 +1492,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
         out.byte(1);
         out.str(value.floor);
       }
+      out.str(value.leader);
       return;
     case "reset":
       out.u32(4);
@@ -1482,23 +1555,53 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(value.call);
       out.bool(value.hosted);
       return;
-    case "auth":
+    case "attach":
       out.u32(14);
+      out.u32(value.call);
+      out.str(value.worker);
+      out.bool(value.hosted);
+      out.bool(value.local === true);
+      out.bool(value.held === true);
+      out.bool(value.reset === true);
+      out.count(value.carried.length);
+      for (const v0 of value.carried) {
+        writeCarried(out, v0);
+      }
+      return;
+    case "ack":
+      out.u32(15);
+      out.str(value.worker);
+      out.count(value.mutationIds.length);
+      for (const v0 of value.mutationIds) {
+        out.str(v0);
+      }
+      return;
+    case "gone":
+      out.u32(16);
+      out.str(value.worker);
+      return;
+    case "heard":
+      out.u32(17);
+      out.str(value.fence);
+      out.str(value.leader);
+      return;
+    case "auth":
+      out.u32(18);
       out.u32(value.call);
       out.u32(value.provider);
       out.bool(value.source);
       out.bool(value.fresh);
       return;
     case "retire":
-      out.u32(15);
+      out.u32(19);
       out.u32(value.provider);
       return;
     case "jobs":
-      out.u32(16);
+      out.u32(20);
       out.bool(value.local);
       return;
     case "stage":
-      out.u32(17);
+      out.u32(21);
       out.u32(value.call);
       if (value.url === undefined || value.url === null) out.byte(0);
       else {
@@ -1507,22 +1610,22 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "write":
-      out.u32(18);
+      out.u32(22);
       out.u32(value.call);
       out.u32(value.op);
       writeFileStoreInput(out, value.input);
       return;
     case "open":
-      out.u32(19);
+      out.u32(23);
       out.u32(value.call);
       out.str(value.sha256);
       return;
     case "release":
-      out.u32(20);
+      out.u32(24);
       out.u32(value.op);
       return;
     case "connected":
-      out.u32(21);
+      out.u32(25);
       out.u32(value.socket);
       if (value.failure === undefined || value.failure === null) out.byte(0);
       else {
@@ -1531,17 +1634,17 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "frame":
-      out.u32(22);
+      out.u32(26);
       out.u32(value.socket);
       out.str(value.text);
       return;
     case "closed":
-      out.u32(23);
+      out.u32(27);
       out.u32(value.socket);
       out.str(value.reason);
       return;
     case "token":
-      out.u32(24);
+      out.u32(28);
       out.u32(value.op);
       if (value.token === undefined || value.token === null) out.byte(0);
       else {
@@ -1555,7 +1658,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "uploaded":
-      out.u32(25);
+      out.u32(29);
       out.u32(value.op);
       if (value.reply === undefined || value.reply === null) out.byte(0);
       else {
@@ -1569,7 +1672,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "downloaded":
-      out.u32(26);
+      out.u32(30);
       out.u32(value.op);
       if (value.status === undefined || value.status === null) out.byte(0);
       else {
@@ -1583,13 +1686,13 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "network":
-      out.u32(27);
+      out.u32(31);
       out.bool(value.online);
       return;
   }
 }
 function readCoreAnswer(input: Reader): CoreAnswer {
-  switch (input.tag(12)) {
+  switch (input.tag(13)) {
     case 0: {
       const result: Extract<CoreAnswer, { kind: "done" }> = { kind: "done" };
       return result;
@@ -1647,12 +1750,22 @@ function readCoreAnswer(input: Reader): CoreAnswer {
       return result;
     }
     case 9: {
+      const $provider = input.u32();
+      const $fates = input.list(() => readFate(input));
+      const result: Extract<CoreAnswer, { kind: "attached" }> = {
+        kind: "attached",
+        provider: $provider,
+        fates: $fates,
+      };
+      return result;
+    }
+    case 10: {
       const $transfer = input.bool() ? readTransfer(input) : undefined;
       const result: Extract<CoreAnswer, { kind: "transfer" }> = { kind: "transfer" };
       if ($transfer !== undefined) result.transfer = $transfer;
       return result;
     }
-    case 10: {
+    case 11: {
       const $file = readFileMetadata(input);
       const result: Extract<CoreAnswer, { kind: "written" }> = { kind: "written", file: $file };
       return result;
@@ -1665,7 +1778,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(19)) {
+  switch (input.tag(21)) {
     case 0: {
       const $call = input.u32();
       const $answer = readCoreAnswer(input);
@@ -1764,11 +1877,24 @@ function readCoreEffect(input: Reader): CoreEffect {
       return result;
     }
     case 11: {
+      const $worker = input.str();
+      const result: Extract<CoreEffect, { kind: "attend" }> = { kind: "attend", worker: $worker };
+      return result;
+    }
+    case 12: {
+      const $failure = readFailure(input);
+      const result: Extract<CoreEffect, { kind: "deposed" }> = {
+        kind: "deposed",
+        failure: $failure,
+      };
+      return result;
+    }
+    case 13: {
       const $key = input.str();
       const result: Extract<CoreEffect, { kind: "moved" }> = { kind: "moved", key: $key };
       return result;
     }
-    case 12: {
+    case 14: {
       const $span = input.str();
       const $error = input.str();
       const result: Extract<CoreEffect, { kind: "trace" }> = {
@@ -1778,7 +1904,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 13: {
+    case 15: {
       const $watch = input.u32();
       const $subscribers = input.list(() => input.u32());
       const $at = input.i64();
@@ -1794,7 +1920,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       if ($edits !== undefined) result.edits = $edits;
       return result;
     }
-    case 14: {
+    case 16: {
       const $op = input.u32();
       const $request = readFetchRequest(input);
       const result: Extract<CoreEffect, { kind: "fetch" }> = {
@@ -1804,17 +1930,17 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 15: {
+    case 17: {
       const $tick = readTick(input);
       const result: Extract<CoreEffect, { kind: "tick" }> = { kind: "tick", tick: $tick };
       return result;
     }
-    case 16: {
+    case 18: {
       const $status = readStatus(input);
       const result: Extract<CoreEffect, { kind: "status" }> = { kind: "status", status: $status };
       return result;
     }
-    case 17: {
+    case 19: {
       const $phase = input.str();
       const $records = input.u32();
       const result: Extract<CoreEffect, { kind: "migrated" }> = {
@@ -1845,44 +1971,25 @@ export function readEffect(input: Reader): CoreEffect {
 function requestIdentityRead(out: Writer): void {
   out.u32(0);
 }
-function requestMutationReceiptDelete(
-  out: Writer,
-  owner: string,
-  mutationIds: readonly string[],
-): void {
-  out.u32(1);
-  out.str(owner);
-  out.count(mutationIds.length);
-  for (const v0 of mutationIds) {
-    out.str(v0);
-  }
-}
-function requestMutationReceiptClear(out: Writer, owner: string): void {
-  out.u32(2);
-  out.str(owner);
-}
-function requestMutationOwnersRead(out: Writer): void {
-  out.u32(3);
-}
 function requestRead(out: Writer, reads: readonly Read[]): void {
-  out.u32(4);
+  out.u32(1);
   out.count(reads.length);
   for (const v0 of reads) {
     writeRead(out, v0);
   }
 }
 function requestIdRead(out: Writer, table: string, localId: string): void {
-  out.u32(5);
+  out.u32(2);
   out.str(table);
   out.str(localId);
 }
 function requestIdPending(out: Writer, table: string, localId: string): void {
-  out.u32(6);
+  out.u32(3);
   out.str(table);
   out.str(localId);
 }
 function requestIdList(out: Writer, table: string, after: string | undefined, limit: number): void {
-  out.u32(7);
+  out.u32(4);
   out.str(table);
   if (after === undefined || after === null) out.byte(0);
   else {
@@ -1892,12 +1999,12 @@ function requestIdList(out: Writer, table: string, after: string | undefined, li
   out.u32(limit);
 }
 function requestTransferChunk(out: Writer, op: number, index: number): void {
-  out.u32(8);
+  out.u32(5);
   out.u32(op);
   out.u32(index);
 }
 function requestTransferAppend(out: Writer, op: number, piece: Uint8Array): void {
-  out.u32(9);
+  out.u32(6);
   out.u32(op);
   out.count(piece.length);
 }
@@ -1921,31 +2028,6 @@ class IdentityCalls implements NativeIdentity {
     const out = new Writer();
     requestIdentityRead(out);
     return reply(await this.transport.call(out.finish()), (input) => readIdentityState(input));
-  }
-}
-
-export interface NativeMutation {
-  receiptDelete(owner: string, mutationIds: readonly string[]): Promise<void>;
-  receiptClear(owner: string): Promise<void>;
-  ownersRead(): Promise<string[]>;
-}
-
-class MutationCalls implements NativeMutation {
-  constructor(private readonly transport: Transport) {}
-  async receiptDelete(owner: string, mutationIds: readonly string[]): Promise<void> {
-    const out = new Writer();
-    requestMutationReceiptDelete(out, owner, mutationIds);
-    return reply(await this.transport.call(out.finish()), () => undefined);
-  }
-  async receiptClear(owner: string): Promise<void> {
-    const out = new Writer();
-    requestMutationReceiptClear(out, owner);
-    return reply(await this.transport.call(out.finish()), () => undefined);
-  }
-  async ownersRead(): Promise<string[]> {
-    const out = new Writer();
-    requestMutationOwnersRead(out);
-    return reply(await this.transport.call(out.finish()), (input) => input.list(() => input.str()));
   }
 }
 
@@ -2004,7 +2086,6 @@ export interface NativeBinding {
   read(reads: readonly Read[]): Promise<ReadAnswer[]>;
   close(): Promise<void>;
   identity(): NativeIdentity;
-  mutation(): NativeMutation;
   id(): NativeId;
   transfer(): NativeTransfer;
 }
@@ -2024,9 +2105,6 @@ export class CallBinding implements NativeBinding {
   }
   identity(): NativeIdentity {
     return new IdentityCalls(this.transport);
-  }
-  mutation(): NativeMutation {
-    return new MutationCalls(this.transport);
   }
   id(): NativeId {
     return new IdCalls(this.transport);

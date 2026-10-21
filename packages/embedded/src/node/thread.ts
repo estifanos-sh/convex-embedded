@@ -13,6 +13,7 @@ import { Leader, type RunnerState } from "../worker/leader";
 import { asError } from "../worker/port";
 import {
   serializeError,
+  type Held,
   type InitRequest,
   type WorkerRequest,
   type WorkerResponse,
@@ -41,6 +42,7 @@ export interface ThreadPort {
 }
 
 type WatchOpen = Extract<WorkerRequest, { op: "watch.open" }>;
+type Install = Extract<WorkerRequest, { op: "install" }>;
 
 /**
  * Where the thread is: waiting for the main thread's `init`; opening its store (the first open, or a
@@ -69,6 +71,8 @@ export class Thread {
   /** Requests that arrived while the store was opening, answered once it serves. */
   private readonly held: WorkerRequest[] = [];
   private readonly desired = new Map<number, WatchOpen>();
+  /** The token source the main thread set last, which a reset's term is handed. */
+  private install: Install | undefined;
   /** The highest fence this thread's store wrote: a reset's term rises above it. */
   private fence: string | undefined;
   private readonly closing = new Once();
@@ -106,6 +110,7 @@ export class Thread {
     if (this.runner !== undefined && request.op === "observe") this.runner.observed = request.spans;
     if (request.op === "watch.open") this.desired.set(request.watchId, request);
     if (request.op === "watch.close") this.desired.delete(request.watchId);
+    if (request.op === "install") this.install = request;
     this.route(request);
   }
 
@@ -139,16 +144,14 @@ export class Thread {
           void this.reset(request);
           return;
         }
-        if (runner !== undefined) void state.leader.handle(runner, request);
+        if (runner !== undefined) state.leader.handle(runner, request);
     }
   }
 
   private async start(init: InitRequest): Promise<void> {
     const post = (response: WorkerResponse) => this.post(response);
     this.runner = {
-      activeMutations: 0,
       gone: new AbortController(),
-      confirm: () => undefined,
       id: init.runnerId,
       observed: false,
       post,
@@ -165,7 +168,6 @@ export class Thread {
       return;
     }
     this.post({ id: init.id, op: "result", result: localConfigured });
-    this.replay();
   }
 
   /**
@@ -206,7 +208,7 @@ export class Thread {
         init.remote !== undefined,
         () => opening.event("store-setup"),
       );
-      const fence = canonicalFence(await opened.leader.fence.write(this.fence));
+      const fence = canonicalFence(await opened.scope.fence.write(this.fence, init.runnerId));
       if (fence === undefined)
         throw new EmbeddedInvariantError("The store returned a non-canonical leader fence.");
       this.fence = fence;
@@ -219,7 +221,11 @@ export class Thread {
         worker,
         { fence, leaderId: init.runnerId },
         { identity, storagePath: init.storagePath },
-        (error) => this.dead(error),
+        {
+          dead: (error) => this.dead(error),
+          // No other thread holds the store while this one does: a worker a receipt names ended.
+          attend: (worker) => current.ended(worker),
+        },
       );
       leader = current;
       if (this.closing.started) {
@@ -227,8 +233,8 @@ export class Thread {
         throw new EmbeddedClosedError();
       }
       this.state = { kind: "serving", init, leader: current };
-      current.attach(runner);
       if (init.remote !== undefined) current.ensureRemote(init.remote);
+      await current.attach(runner, this.carry(), { local: true, held: false, reset: false });
       return local.local.configured;
     } catch (error) {
       if (leader === undefined) {
@@ -241,15 +247,19 @@ export class Thread {
     }
   }
 
-  /** What the next leader must serve: every wanted watch, then every request held meanwhile. */
-  private replay(): void {
-    const { state, runner } = this;
-    if (state.kind !== "serving" || runner === undefined) return;
-    for (const watch of this.desired.values()) void state.leader.handle(runner, watch, true);
-    for (const request of this.held.splice(0)) {
-      if (request.op === "watch.open" && this.desired.get(request.watchId) === request) continue;
-      this.route(request);
-    }
+  /**
+   * What a term this thread opens is handed: the source the main thread set, every watch it
+   * holds open, then every request that arrived while the store opened, none of them sent.
+   */
+  private carry(): Held[] {
+    const held = new Set(this.held.splice(0));
+    const carried: Held[] = [];
+    if (this.install !== undefined && !held.has(this.install))
+      carried.push({ request: this.install, sent: false });
+    for (const watch of this.desired.values())
+      if (!held.has(watch)) carried.push({ request: watch, sent: false });
+    for (const request of held) carried.push({ request, sent: false });
+    return carried;
   }
 
   /**
@@ -279,7 +289,6 @@ export class Thread {
       return this.dead(asError(error));
     }
     this.post({ id: request.id, op: "result" });
-    this.replay();
   }
 
   /** Deletes the store of a thread that never opened it: a client whose open failed resets it. */

@@ -4,6 +4,7 @@ import type { StoreBinding } from "./binding";
 import { CallBinding, type NativeBinding } from "./call";
 import { Loop, type CoreAddon } from "./loop";
 import { Lifecycle } from "./lifecycle";
+import { CoreScope } from "./scope";
 import { CoreRemote } from "./remote";
 import { CoreCalls } from "./calls";
 import { CoreFiles } from "./files";
@@ -41,7 +42,6 @@ const maybe = <T>(value: T | null): T | undefined => value ?? undefined;
 /** The port over any artifact: the nested receiver tree composed once over the call table. */
 export class NativeStore implements StoreBinding {
   readonly identity: StoreBinding["identity"];
-  readonly mutation: StoreBinding["mutation"];
   readonly doc: StoreBinding["doc"];
   readonly blob: StoreBinding["blob"];
   readonly field: StoreBinding["field"];
@@ -54,7 +54,7 @@ export class NativeStore implements StoreBinding {
   readonly watch: StoreBinding["watch"];
   readonly calls: StoreBinding["calls"];
   readonly functions: StoreBinding["functions"];
-  readonly leader: StoreBinding["leader"];
+  readonly scope: StoreBinding["scope"];
   /**
    * Where a host that drives the replication client's socket itself (a worker host's remote)
    * hands it the socket's frames, closes and the clock's retries.
@@ -84,10 +84,10 @@ export class NativeStore implements StoreBinding {
     functions: CoreFunctions,
     files: CoreFiles,
     installs: CoreIdentity,
+    scope: CoreScope,
     blob?: BlobSurface,
   ) {
     const identity = native.identity();
-    const mutation = native.mutation();
     const reads = new StoreReads(native);
     const shapes = new Shapes(decoder, reads);
     const id = native.id();
@@ -105,13 +105,6 @@ export class NativeStore implements StoreBinding {
       set: (provider, source, fresh) => installs.set(provider, source, fresh),
       retire: (provider) => installs.retire(provider),
       held: (listener) => host.held(listener),
-    };
-    this.mutation = {
-      receipt: {
-        delete: async (owner, mutationIds) => mutation.receiptDelete(owner, mutationIds),
-        clear: async (owner) => mutation.receiptClear(owner),
-        owners: { read: async () => mutation.ownersRead() },
-      },
     };
     this.doc = {
       read: async (table, ids, merge, early) =>
@@ -217,7 +210,7 @@ export class NativeStore implements StoreBinding {
     this.watch = watches;
     this.calls = calls;
     this.functions = functions;
-    this.leader = { fence: { write: (floor) => lifecycle.fence(floor) } };
+    this.scope = scope;
     this.remoteIngress = {
       frame: (socket, message) => remote.frame(socket, message),
       closed: (socket, reason) => remote.closed(socket, reason),
@@ -247,19 +240,21 @@ export class NativeStore implements StoreBinding {
         host,
       );
       const binding = new CallBinding(loop);
+      const lifecycle = new Lifecycle(loop.client);
       return new NativeStore(
         binding,
         host,
         { mover: transfer, dialer },
         new ScriptDecoder(),
         new CoreRemote(loop.client),
-        new Lifecycle(loop.client),
+        lifecycle,
         new CoreWatches(loop.client, host),
         new CoreCalls(loop.client, new StoreReads(binding), host),
         new CoreSchedule(loop.client, new StoreReads(binding)),
         new CoreFunctions(loop.client, new StoreReads(binding), host),
         new CoreFiles(loop.client),
         new CoreIdentity(loop.client, host),
+        new CoreScope(loop.client, host, lifecycle),
       );
     } catch (error) {
       throw storageError(error);

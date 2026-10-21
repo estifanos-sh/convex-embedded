@@ -19,6 +19,8 @@ export class Host {
   private readonly watched = new Map<number, WatchHandler>();
   private readonly enters = new Set<(key: string) => void>();
   private readonly holders = new Set<(provider: number | undefined) => void>();
+  private readonly attends = new Set<(worker: string) => void>();
+  private readonly deposals = new Set<(error: Error) => void>();
   private readonly faults = new Set<(span: string, error: string) => void>();
   private readonly reports = new Set<(status: Status) => void>();
   private readonly turns = new Set<(tick: RemoteTick) => void>();
@@ -71,6 +73,26 @@ export class Host {
   held(listener: (provider: number | undefined) => void): () => void {
     this.holders.add(listener);
     return () => this.holders.delete(listener);
+  }
+
+  attended(listener: (worker: string) => void): () => void {
+    this.attends.add(listener);
+    return () => this.attends.delete(listener);
+  }
+
+  /** The core asks to be told once `worker` ends. */
+  attend(worker: string): void {
+    for (const listener of this.attends) listener(worker);
+  }
+
+  deposed(listener: (error: Error) => void): () => void {
+    this.deposals.add(listener);
+    return () => this.deposals.delete(listener);
+  }
+
+  /** A newer term, or a second leader of this one, superseded the term. */
+  depose(error: Error): void {
+    for (const listener of this.deposals) listener(error);
   }
 
   faulted(listener: (span: string, error: string) => void): () => void {

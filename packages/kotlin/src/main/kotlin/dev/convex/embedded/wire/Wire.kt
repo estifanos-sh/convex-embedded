@@ -236,6 +236,34 @@ enum class CallKind(val text: String) {
 
 data class Replay(val mutationId: String, val owner: String)
 
+enum class Replays(val text: String) {
+  Safe("safe"),
+  Mutation("mutation"),
+  Unsafe("unsafe"),
+  Reset("reset"),
+  Watch("watch"),
+  Install("install");
+
+  companion object {
+    fun decode(text: String): Replays? = entries.firstOrNull { it.text == text }
+  }
+}
+
+data class Carried(val kind: dev.convex.embedded.wire.Replays, val sent: Boolean, val mutationId: String? = null, val fresh: Boolean = false)
+
+enum class Fate(val text: String) {
+  Run("run"),
+  Receipt("receipt"),
+  Done("done"),
+  Indeterminate("indeterminate"),
+  Fresh("fresh"),
+  Carried("carried");
+
+  companion object {
+    fun decode(text: String): Fate? = entries.firstOrNull { it.text == text }
+  }
+}
+
 data class CallRequest(val kind: dev.convex.embedded.wire.CallKind, val name: String, val args: ByteArray, val stand: dev.convex.embedded.wire.Stand, val internal: Boolean = false, val replay: dev.convex.embedded.wire.Replay? = null, val job: String? = null)
 
 data class Header(val name: String, val value: String)
@@ -248,7 +276,7 @@ sealed interface CoreInput {
   data class Start(val call: Long, val options: dev.convex.embedded.wire.RemoteOptions) : CoreInput
   data class Stop(val call: Long) : CoreInput
   data class Flush(val call: Long) : CoreInput
-  data class Fence(val call: Long, val floor: String? = null) : CoreInput
+  data class Fence(val call: Long, val leader: String, val floor: String? = null) : CoreInput
   data class Reset(val call: Long) : CoreInput
   data class Close(val call: Long) : CoreInput
   data class Watch(val watch: Long, val provider: Long, val request: dev.convex.embedded.wire.CallRequest, val hosted: Boolean) : CoreInput
@@ -259,6 +287,10 @@ sealed interface CoreInput {
   data class Install(val call: Long, val root: String, val files: List<dev.convex.embedded.wire.PackFile>) : CoreInput
   data class Fetched(val op: Long, val reply: dev.convex.embedded.wire.FetchReply? = null, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
   data class Arrive(val call: Long, val hosted: Boolean) : CoreInput
+  data class Attach(val call: Long, val worker: String, val hosted: Boolean, val carried: List<dev.convex.embedded.wire.Carried>, val local: Boolean = false, val held: Boolean = false, val reset: Boolean = false) : CoreInput
+  data class Ack(val worker: String, val mutationIds: List<String>) : CoreInput
+  data class Gone(val worker: String) : CoreInput
+  data class Heard(val fence: String, val leader: String) : CoreInput
   data class Auth(val call: Long, val provider: Long, val source: Boolean, val fresh: Boolean) : CoreInput
   data class Retire(val provider: Long) : CoreInput
   data class Jobs(val local: Boolean) : CoreInput
@@ -285,6 +317,7 @@ sealed interface CoreAnswer {
   data class Rejected(val mutationId: String, val error: String? = null, val data: dev.convex.embedded.wire.Value? = null) : CoreAnswer
   data object Left : CoreAnswer
   data class Provider(val provider: Long) : CoreAnswer
+  data class Attached(val provider: Long, val fates: List<dev.convex.embedded.wire.Fate>) : CoreAnswer
   data class Transfer(val transfer: dev.convex.embedded.wire.Transfer? = null) : CoreAnswer
   data class Written(val file: dev.convex.embedded.wire.FileMetadata) : CoreAnswer
   data class Failed(val failure: dev.convex.embedded.wire.Failure) : CoreAnswer
@@ -302,6 +335,8 @@ sealed interface CoreEffect {
   data class Cancel(val op: Long) : CoreEffect
   data class Identity(val provider: Long, val authenticated: Boolean) : CoreEffect
   data class Holder(val provider: Long? = null) : CoreEffect
+  data class Attend(val worker: String) : CoreEffect
+  data class Deposed(val failure: dev.convex.embedded.wire.Failure) : CoreEffect
   data class Moved(val key: String) : CoreEffect
   data class Trace(val span: String, val error: String) : CoreEffect
   data class Publish(val watch: Long, val subscribers: List<Long>, val at: Long, val answer: dev.convex.embedded.wire.CoreAnswer? = null, val edits: List<dev.convex.embedded.wire.WatchEdit>? = null) : CoreEffect
@@ -1450,6 +1485,51 @@ internal fun readReplay(input: Reader): Replay {
   return Replay(mutationId = f_mutationId, owner = f_owner)
 }
 
+internal fun writeReplays(out: Writer, value: Replays) {
+  out.u32(value.ordinal.toLong())
+}
+
+internal fun readReplays(input: Reader): Replays {
+  return when (input.tag(6)) {
+    0 -> Replays.Safe
+    1 -> Replays.Mutation
+    2 -> Replays.Unsafe
+    3 -> Replays.Reset
+    4 -> Replays.Watch
+    else -> Replays.Install
+  }
+}
+
+internal fun writeCarried(out: Writer, value: Carried) {
+  writeReplays(out, value.kind)
+  out.bool(value.sent)
+  out.option(value.mutationId) { o0 -> out.str(o0) }
+  out.bool(value.fresh)
+}
+
+internal fun readCarried(input: Reader): Carried {
+  val f_kind = readReplays(input)
+  val f_sent = input.bool()
+  val f_mutationId = input.option { input.str() }
+  val f_fresh = input.bool()
+  return Carried(kind = f_kind, sent = f_sent, mutationId = f_mutationId, fresh = f_fresh)
+}
+
+internal fun writeFate(out: Writer, value: Fate) {
+  out.u32(value.ordinal.toLong())
+}
+
+internal fun readFate(input: Reader): Fate {
+  return when (input.tag(6)) {
+    0 -> Fate.Run
+    1 -> Fate.Receipt
+    2 -> Fate.Done
+    3 -> Fate.Indeterminate
+    4 -> Fate.Fresh
+    else -> Fate.Carried
+  }
+}
+
 internal fun writeCallRequest(out: Writer, value: CallRequest) {
   writeCallKind(out, value.kind)
   out.str(value.name)
@@ -1533,6 +1613,7 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
       out.u32(3L)
       out.u32(value.call)
       out.option(value.floor) { o0 -> out.str(o0) }
+      out.str(value.leader)
     }
     is CoreInput.Reset -> {
       out.u32(4L)
@@ -1584,83 +1665,107 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
       out.u32(value.call)
       out.bool(value.hosted)
     }
-    is CoreInput.Auth -> {
+    is CoreInput.Attach -> {
       out.u32(14L)
+      out.u32(value.call)
+      out.str(value.worker)
+      out.bool(value.hosted)
+      out.bool(value.local)
+      out.bool(value.held)
+      out.bool(value.reset)
+      out.list(value.carried) { v0 -> writeCarried(out, v0) }
+    }
+    is CoreInput.Ack -> {
+      out.u32(15L)
+      out.str(value.worker)
+      out.list(value.mutationIds) { v0 -> out.str(v0) }
+    }
+    is CoreInput.Gone -> {
+      out.u32(16L)
+      out.str(value.worker)
+    }
+    is CoreInput.Heard -> {
+      out.u32(17L)
+      out.str(value.fence)
+      out.str(value.leader)
+    }
+    is CoreInput.Auth -> {
+      out.u32(18L)
       out.u32(value.call)
       out.u32(value.provider)
       out.bool(value.source)
       out.bool(value.fresh)
     }
     is CoreInput.Retire -> {
-      out.u32(15L)
+      out.u32(19L)
       out.u32(value.provider)
     }
     is CoreInput.Jobs -> {
-      out.u32(16L)
+      out.u32(20L)
       out.bool(value.local)
     }
     is CoreInput.Stage -> {
-      out.u32(17L)
+      out.u32(21L)
       out.u32(value.call)
       out.option(value.url) { o0 -> out.str(o0) }
     }
     is CoreInput.Write -> {
-      out.u32(18L)
+      out.u32(22L)
       out.u32(value.call)
       out.u32(value.op)
       writeFileStoreInput(out, value.input)
     }
     is CoreInput.Open -> {
-      out.u32(19L)
+      out.u32(23L)
       out.u32(value.call)
       out.str(value.sha256)
     }
     is CoreInput.Release -> {
-      out.u32(20L)
+      out.u32(24L)
       out.u32(value.op)
     }
     is CoreInput.Connected -> {
-      out.u32(21L)
+      out.u32(25L)
       out.u32(value.socket)
       out.option(value.failure) { o0 -> writeHostFailure(out, o0) }
     }
     is CoreInput.Frame -> {
-      out.u32(22L)
+      out.u32(26L)
       out.u32(value.socket)
       out.str(value.text)
     }
     is CoreInput.Closed -> {
-      out.u32(23L)
+      out.u32(27L)
       out.u32(value.socket)
       out.str(value.reason)
     }
     is CoreInput.Token -> {
-      out.u32(24L)
+      out.u32(28L)
       out.u32(value.op)
       out.option(value.token) { o0 -> out.str(o0) }
       out.option(value.failure) { o0 -> writeHostFailure(out, o0) }
     }
     is CoreInput.Uploaded -> {
-      out.u32(25L)
+      out.u32(29L)
       out.u32(value.op)
       out.option(value.reply) { o0 -> writeUploadReply(out, o0) }
       out.option(value.failure) { o0 -> writeHostFailure(out, o0) }
     }
     is CoreInput.Downloaded -> {
-      out.u32(26L)
+      out.u32(30L)
       out.u32(value.op)
       out.option(value.status) { o0 -> out.u32(o0) }
       out.option(value.failure) { o0 -> writeHostFailure(out, o0) }
     }
     is CoreInput.Network -> {
-      out.u32(27L)
+      out.u32(31L)
       out.bool(value.online)
     }
   }
 }
 
 internal fun readCoreInput(input: Reader): CoreInput {
-  return when (input.tag(28)) {
+  return when (input.tag(32)) {
     0 -> {
       val f_call = input.u32()
       val f_options = readRemoteOptions(input)
@@ -1677,7 +1782,8 @@ internal fun readCoreInput(input: Reader): CoreInput {
     3 -> {
       val f_call = input.u32()
       val f_floor = input.option { input.str() }
-      CoreInput.Fence(call = f_call, floor = f_floor)
+      val f_leader = input.str()
+      CoreInput.Fence(call = f_call, floor = f_floor, leader = f_leader)
     }
     4 -> {
       val f_call = input.u32()
@@ -1731,67 +1837,91 @@ internal fun readCoreInput(input: Reader): CoreInput {
     }
     14 -> {
       val f_call = input.u32()
+      val f_worker = input.str()
+      val f_hosted = input.bool()
+      val f_local = input.bool()
+      val f_held = input.bool()
+      val f_reset = input.bool()
+      val f_carried = input.list { readCarried(input) }
+      CoreInput.Attach(call = f_call, worker = f_worker, hosted = f_hosted, local = f_local, held = f_held, reset = f_reset, carried = f_carried)
+    }
+    15 -> {
+      val f_worker = input.str()
+      val f_mutationIds = input.list { input.str() }
+      CoreInput.Ack(worker = f_worker, mutationIds = f_mutationIds)
+    }
+    16 -> {
+      val f_worker = input.str()
+      CoreInput.Gone(worker = f_worker)
+    }
+    17 -> {
+      val f_fence = input.str()
+      val f_leader = input.str()
+      CoreInput.Heard(fence = f_fence, leader = f_leader)
+    }
+    18 -> {
+      val f_call = input.u32()
       val f_provider = input.u32()
       val f_source = input.bool()
       val f_fresh = input.bool()
       CoreInput.Auth(call = f_call, provider = f_provider, source = f_source, fresh = f_fresh)
     }
-    15 -> {
+    19 -> {
       val f_provider = input.u32()
       CoreInput.Retire(provider = f_provider)
     }
-    16 -> {
+    20 -> {
       val f_local = input.bool()
       CoreInput.Jobs(local = f_local)
     }
-    17 -> {
+    21 -> {
       val f_call = input.u32()
       val f_url = input.option { input.str() }
       CoreInput.Stage(call = f_call, url = f_url)
     }
-    18 -> {
+    22 -> {
       val f_call = input.u32()
       val f_op = input.u32()
       val f_input = readFileStoreInput(input)
       CoreInput.Write(call = f_call, op = f_op, input = f_input)
     }
-    19 -> {
+    23 -> {
       val f_call = input.u32()
       val f_sha256 = input.str()
       CoreInput.Open(call = f_call, sha256 = f_sha256)
     }
-    20 -> {
+    24 -> {
       val f_op = input.u32()
       CoreInput.Release(op = f_op)
     }
-    21 -> {
+    25 -> {
       val f_socket = input.u32()
       val f_failure = input.option { readHostFailure(input) }
       CoreInput.Connected(socket = f_socket, failure = f_failure)
     }
-    22 -> {
+    26 -> {
       val f_socket = input.u32()
       val f_text = input.str()
       CoreInput.Frame(socket = f_socket, text = f_text)
     }
-    23 -> {
+    27 -> {
       val f_socket = input.u32()
       val f_reason = input.str()
       CoreInput.Closed(socket = f_socket, reason = f_reason)
     }
-    24 -> {
+    28 -> {
       val f_op = input.u32()
       val f_token = input.option { input.str() }
       val f_failure = input.option { readHostFailure(input) }
       CoreInput.Token(op = f_op, token = f_token, failure = f_failure)
     }
-    25 -> {
+    29 -> {
       val f_op = input.u32()
       val f_reply = input.option { readUploadReply(input) }
       val f_failure = input.option { readHostFailure(input) }
       CoreInput.Uploaded(op = f_op, reply = f_reply, failure = f_failure)
     }
-    26 -> {
+    30 -> {
       val f_op = input.u32()
       val f_status = input.option { input.u32() }
       val f_failure = input.option { readHostFailure(input) }
@@ -1842,23 +1972,28 @@ internal fun writeCoreAnswer(out: Writer, value: CoreAnswer) {
       out.u32(8L)
       out.u32(value.provider)
     }
-    is CoreAnswer.Transfer -> {
+    is CoreAnswer.Attached -> {
       out.u32(9L)
+      out.u32(value.provider)
+      out.list(value.fates) { v0 -> writeFate(out, v0) }
+    }
+    is CoreAnswer.Transfer -> {
+      out.u32(10L)
       out.option(value.transfer) { o0 -> writeTransfer(out, o0) }
     }
     is CoreAnswer.Written -> {
-      out.u32(10L)
+      out.u32(11L)
       writeFileMetadata(out, value.file)
     }
     is CoreAnswer.Failed -> {
-      out.u32(11L)
+      out.u32(12L)
       writeFailure(out, value.failure)
     }
   }
 }
 
 internal fun readCoreAnswer(input: Reader): CoreAnswer {
-  return when (input.tag(12)) {
+  return when (input.tag(13)) {
     0 -> {
       CoreAnswer.Done
     }
@@ -1896,10 +2031,15 @@ internal fun readCoreAnswer(input: Reader): CoreAnswer {
       CoreAnswer.Provider(provider = f_provider)
     }
     9 -> {
+      val f_provider = input.u32()
+      val f_fates = input.list { readFate(input) }
+      CoreAnswer.Attached(provider = f_provider, fates = f_fates)
+    }
+    10 -> {
       val f_transfer = input.option { readTransfer(input) }
       CoreAnswer.Transfer(transfer = f_transfer)
     }
-    10 -> {
+    11 -> {
       val f_file = readFileMetadata(input)
       CoreAnswer.Written(file = f_file)
     }
@@ -1966,17 +2106,25 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
       out.u32(10L)
       out.option(value.provider) { o0 -> out.u32(o0) }
     }
-    is CoreEffect.Moved -> {
+    is CoreEffect.Attend -> {
       out.u32(11L)
+      out.str(value.worker)
+    }
+    is CoreEffect.Deposed -> {
+      out.u32(12L)
+      writeFailure(out, value.failure)
+    }
+    is CoreEffect.Moved -> {
+      out.u32(13L)
       out.str(value.key)
     }
     is CoreEffect.Trace -> {
-      out.u32(12L)
+      out.u32(14L)
       out.str(value.span)
       out.str(value.error)
     }
     is CoreEffect.Publish -> {
-      out.u32(13L)
+      out.u32(15L)
       out.u32(value.watch)
       out.list(value.subscribers) { v0 -> out.u32(v0) }
       out.i64(value.at)
@@ -1984,32 +2132,32 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
       out.option(value.edits) { o0 -> out.list(o0) { v1 -> writeWatchEdit(out, v1) } }
     }
     is CoreEffect.Fetch -> {
-      out.u32(14L)
+      out.u32(16L)
       out.u32(value.op)
       writeFetchRequest(out, value.request)
     }
     is CoreEffect.Tick -> {
-      out.u32(15L)
+      out.u32(17L)
       writeTick(out, value.tick)
     }
     is CoreEffect.Status -> {
-      out.u32(16L)
+      out.u32(18L)
       writeStatus(out, value.status)
     }
     is CoreEffect.Migrated -> {
-      out.u32(17L)
+      out.u32(19L)
       out.str(value.phase)
       out.u32(value.records)
     }
     is CoreEffect.Ended -> {
-      out.u32(18L)
+      out.u32(20L)
       writeFailure(out, value.failure)
     }
   }
 }
 
 internal fun readCoreEffect(input: Reader): CoreEffect {
-  return when (input.tag(19)) {
+  return when (input.tag(21)) {
     0 -> {
       val f_call = input.u32()
       val f_answer = readCoreAnswer(input)
@@ -2065,15 +2213,23 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       CoreEffect.Holder(provider = f_provider)
     }
     11 -> {
+      val f_worker = input.str()
+      CoreEffect.Attend(worker = f_worker)
+    }
+    12 -> {
+      val f_failure = readFailure(input)
+      CoreEffect.Deposed(failure = f_failure)
+    }
+    13 -> {
       val f_key = input.str()
       CoreEffect.Moved(key = f_key)
     }
-    12 -> {
+    14 -> {
       val f_span = input.str()
       val f_error = input.str()
       CoreEffect.Trace(span = f_span, error = f_error)
     }
-    13 -> {
+    15 -> {
       val f_watch = input.u32()
       val f_subscribers = input.list { input.u32() }
       val f_at = input.i64()
@@ -2081,20 +2237,20 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       val f_edits = input.option { input.list { readWatchEdit(input) } }
       CoreEffect.Publish(watch = f_watch, subscribers = f_subscribers, at = f_at, answer = f_answer, edits = f_edits)
     }
-    14 -> {
+    16 -> {
       val f_op = input.u32()
       val f_request = readFetchRequest(input)
       CoreEffect.Fetch(op = f_op, request = f_request)
     }
-    15 -> {
+    17 -> {
       val f_tick = readTick(input)
       CoreEffect.Tick(tick = f_tick)
     }
-    16 -> {
+    18 -> {
       val f_status = readStatus(input)
       CoreEffect.Status(status = f_status)
     }
-    17 -> {
+    19 -> {
       val f_phase = input.str()
       val f_records = input.u32()
       CoreEffect.Migrated(phase = f_phase, records = f_records)
@@ -2120,53 +2276,38 @@ internal fun requestIdentityRead(out: Writer) {
   out.u32(0L)
 }
 
-internal fun requestMutationReceiptDelete(out: Writer, owner: String, mutationIds: List<String>) {
-  out.u32(1L)
-  out.str(owner)
-  out.list(mutationIds) { v0 -> out.str(v0) }
-}
-
-internal fun requestMutationReceiptClear(out: Writer, owner: String) {
-  out.u32(2L)
-  out.str(owner)
-}
-
-internal fun requestMutationOwnersRead(out: Writer) {
-  out.u32(3L)
-}
-
 internal fun requestRead(out: Writer, reads: List<dev.convex.embedded.wire.Read>) {
-  out.u32(4L)
+  out.u32(1L)
   out.list(reads) { v0 -> writeRead(out, v0) }
 }
 
 internal fun requestIdRead(out: Writer, table: String, localId: String) {
-  out.u32(5L)
+  out.u32(2L)
   out.str(table)
   out.str(localId)
 }
 
 internal fun requestIdPending(out: Writer, table: String, localId: String) {
-  out.u32(6L)
+  out.u32(3L)
   out.str(table)
   out.str(localId)
 }
 
 internal fun requestIdList(out: Writer, table: String, after: String?, limit: Long) {
-  out.u32(7L)
+  out.u32(4L)
   out.str(table)
   out.option(after) { o0 -> out.str(o0) }
   out.u32(limit)
 }
 
 internal fun requestTransferChunk(out: Writer, op: Long, index: Long) {
-  out.u32(8L)
+  out.u32(5L)
   out.u32(op)
   out.u32(index)
 }
 
 internal fun requestTransferAppend(out: Writer, op: Long, piece: ByteArray) {
-  out.u32(9L)
+  out.u32(6L)
   out.u32(op)
   out.bytes(piece)
 }
@@ -2176,26 +2317,6 @@ class IdentityCalls internal constructor(private val transport: Transport) {
     val out = Writer()
     requestIdentityRead(out)
     return Reply.read(transport.call(out.finish()), { input -> readIdentityState(input) })
-  }
-}
-
-class MutationCalls internal constructor(private val transport: Transport) {
-  suspend fun receiptDelete(owner: String, mutationIds: List<String>) {
-    val out = Writer()
-    requestMutationReceiptDelete(out, owner, mutationIds)
-    return Reply.read(transport.call(out.finish()), { })
-  }
-
-  suspend fun receiptClear(owner: String) {
-    val out = Writer()
-    requestMutationReceiptClear(out, owner)
-    return Reply.read(transport.call(out.finish()), { })
-  }
-
-  suspend fun ownersRead(): List<String> {
-    val out = Writer()
-    requestMutationOwnersRead(out)
-    return Reply.read(transport.call(out.finish()), { input -> input.list { input.str() } })
   }
 }
 
@@ -2236,7 +2357,6 @@ class TransferCalls internal constructor(private val transport: Transport) {
 /** The receiver table over any transport: each call encoded, sent, answered. */
 class Calls(private val transport: Transport) {
   val identity = IdentityCalls(transport)
-  val mutation = MutationCalls(transport)
   val id = IdCalls(transport)
   val transfer = TransferCalls(transport)
 

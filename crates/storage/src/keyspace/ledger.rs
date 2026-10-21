@@ -214,11 +214,12 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Deletes every receipt `owner` holds.
-    pub(crate) fn mutation_owner_clear(
+    /// Deletes every receipt `owner` holds but those of `kept`, which is sorted.
+    pub(crate) fn mutation_owner_keep(
         &mut self,
         identity: &str,
         owner: &str,
+        kept: &[&str],
     ) -> Result<(), StorageError> {
         let prefix = self.keyed(Table::MutationsByOwner, identity, &[owner])?;
         let mut held = Vec::new();
@@ -228,15 +229,19 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut fields, _| {
-                held.push(fields.text()?);
+                let mutation_id = fields.text()?;
+                if kept.binary_search(&mutation_id.as_str()).is_err() {
+                    held.push(mutation_id);
+                }
                 Ok(true)
             },
         )?;
         for mutation_id in &held {
             let key = self.mutation_key(identity, mutation_id);
             self.delete(key?);
+            let index = self.mutation_owner_key(identity, owner, mutation_id);
+            self.delete(index?);
         }
-        self.clear(&prefix);
         Ok(())
     }
 

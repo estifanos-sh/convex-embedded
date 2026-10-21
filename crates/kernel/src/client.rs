@@ -279,6 +279,10 @@ impl Client {
             | CoreInput::Reset { .. }
             | CoreInput::Close { .. }
             | CoreInput::Arrive { .. }
+            | CoreInput::Attach { .. }
+            | CoreInput::Ack { .. }
+            | CoreInput::Gone { .. }
+            | CoreInput::Heard { .. }
             | CoreInput::Auth { .. }
             | CoreInput::Watch { .. }
             | CoreInput::Unwatch { .. }

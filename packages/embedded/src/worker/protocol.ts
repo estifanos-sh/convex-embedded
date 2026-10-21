@@ -24,6 +24,12 @@ export interface Term {
   leaderId: string;
 }
 
+/** A request a worker carries to the term it attaches to, unsettled: `sent` to a term before. */
+export interface Held {
+  request: WorkerRequest;
+  sent: boolean;
+}
+
 /** The page's port to its worker; the frames cross typed by this build, which the worker admits. */
 export type EmbeddedWorker = {
   addEventListener(type: "message", callback: (event: { data: WorkerResponse }) => void): void;

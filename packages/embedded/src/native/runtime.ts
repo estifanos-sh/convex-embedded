@@ -117,6 +117,7 @@ export class MobileRuntime {
         binding.functions,
         binding.files,
         binding.installs,
+        binding.scope,
         new MobileBlobs(native, binding.files),
       );
     } catch (error) {

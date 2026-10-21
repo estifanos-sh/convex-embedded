@@ -19,6 +19,8 @@
 //!   feature), and its reopen of an ended store (`reopen.rs`, alone as `reopen <pack>`).
 //! - `auth <pack>`: what one `setAuth` costs the core with `n` watches open (`auth.rs`, the
 //!   `device` feature).
+//! - `failover [dir]`: what a leader change costs the new leader's core with `n` workers and `k`
+//!   mutations in flight, and the walk of its races (`failover.rs`, the `device` feature).
 
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod auth;
@@ -31,6 +33,8 @@ mod device;
 #[cfg(not(target_arch = "wasm32"))]
 mod driver;
 mod engine;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod failover;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod host;
 mod lsm;
@@ -215,6 +219,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("auth") => auth::auth(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("failover") => failover::run(&args[1..]),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("tick") => tick::run(),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("host") => host::run(),
@@ -222,7 +228,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("rows") => rows::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | host | rows | device <pack> | reopen <pack> | fan <pack> | auth <pack>"
+                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | host | rows | device <pack> | reopen <pack> | fan <pack> | auth <pack> | failover [dir]"
             );
             ExitCode::FAILURE
         }
