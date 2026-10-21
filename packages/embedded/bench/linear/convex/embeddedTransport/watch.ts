@@ -12,9 +12,11 @@ type $Mutation = RegisteredMutation<"internal", Record<string, unknown>, unknown
 /** A replicated query's transport: the internal query a page of it runs on the deployment. */
 type $Query = RegisteredQuery<"internal", Record<string, unknown>, unknown>;
 
-Transport.complete($app, "watch", ["bump", "seed", "window"]);
+Transport.complete($app, "watch", ["bump", "points", "seed", "window"]);
 
 export const bump: $Mutation = Reflect.get($app.bump, "__embeddedTransport");
+
+export const points: $Query = Reflect.get($app.points, "__embeddedTransport");
 
 export const seed: $Mutation = Reflect.get($app.seed, "__embeddedTransport");
 

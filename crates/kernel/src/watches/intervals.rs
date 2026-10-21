@@ -133,24 +133,27 @@ impl<T> Intervals<T> {
 
     /// Calls `found` with every reader whose range holds `key`.
     pub(crate) fn stab<'a>(&'a self, key: &[ColValue], found: &mut dyn FnMut(&'a T)) {
-        let mut pending: Vec<&'a Node<T>> = self.root.as_deref().into_iter().collect();
-        while let Some(node) = pending.pop() {
-            if !node.reach.follows(key) {
-                continue;
-            }
-            if let Some(left) = node.left.as_deref() {
-                pending.push(left);
-            }
-            if node.lower.follows(key) {
-                continue;
-            }
-            if node.upper.follows(key) {
-                found(&node.reader);
-            }
-            if let Some(right) = node.right.as_deref() {
-                pending.push(right);
-            }
+        if let Some(root) = self.root.as_deref() {
+            visit(root, key, found);
         }
+    }
+}
+
+fn visit<'a, T>(node: &'a Node<T>, key: &[ColValue], found: &mut dyn FnMut(&'a T)) {
+    if !node.reach.follows(key) {
+        return;
+    }
+    if let Some(left) = node.left.as_deref() {
+        visit(left, key, found);
+    }
+    if node.lower.follows(key) {
+        return;
+    }
+    if node.upper.follows(key) {
+        found(&node.reader);
+    }
+    if let Some(right) = node.right.as_deref() {
+        visit(right, key, found);
     }
 }
 

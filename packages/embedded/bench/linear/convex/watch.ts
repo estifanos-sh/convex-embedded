@@ -34,3 +34,27 @@ export const window = replicated.query({
       .withIndex("by_run", (q) => q.eq("run", run).gte("n", lo).lt("n", hi))
       .collect(),
 });
+
+/**
+ * How many of `count` rows of `run` exist, each read as a point: the first at the `n` the control
+ * row `${run}:ctl` leads its body with, so rewriting that row moves one point of the read.
+ */
+export const points = replicated.query({
+  args: { run: v.string(), count: v.number() },
+  handler: async (ctx, { run, count }) => {
+    const control = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", `${run}:ctl`).eq("n", 0))
+      .unique();
+    const first = control === null ? 0 : Number(control.body.split(":")[0]);
+    let found = 0;
+    for (let at = 0; at < count; at += 1) {
+      const row = await ctx.db
+        .query("watch")
+        .withIndex("by_run", (q) => q.eq("run", run).eq("n", at === 0 ? first : at))
+        .unique();
+      if (row !== null) found += 1;
+    }
+    return found;
+  },
+});

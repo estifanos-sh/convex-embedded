@@ -11,7 +11,7 @@ use binding::WatchChange;
 use storage::ColValue;
 use value::Value;
 
-use crate::handlers::tracker::{ReadEnd, ReadMatch, ReadSet};
+use crate::handlers::tracker::{ReadEnd, ReadMatch, ReadPoint, ReadSet};
 
 use super::intervals::{End, Intervals};
 use super::order;
@@ -20,7 +20,27 @@ pub(crate) type Reader = u32;
 
 struct Filed {
     reader: Reader,
-    matcher: ReadMatch,
+    matcher: Matcher,
+}
+
+/// A [`ReadMatch`] converted once when filed, so no write converts it per candidate.
+struct Matcher {
+    fields: Vec<String>,
+    bounds: Vec<storage::Bound>,
+}
+
+impl Matcher {
+    fn new(matcher: &ReadMatch) -> Self {
+        Self {
+            fields: matcher.fields.clone(),
+            bounds: matcher
+                .bounds
+                .iter()
+                .cloned()
+                .map(storage::Bound::from)
+                .collect(),
+        }
+    }
 }
 
 struct Index {
@@ -31,7 +51,7 @@ struct Index {
 type ByTable<T> = BTreeMap<String, T>;
 type ByRow<T> = BTreeMap<Arc<str>, T>;
 type Set = BTreeSet<Reader>;
-type Scans = BTreeMap<Vec<u8>, BTreeMap<(Reader, usize), ReadMatch>>;
+type Scans = BTreeMap<Vec<u8>, BTreeMap<(Reader, usize), Matcher>>;
 
 #[derive(Default)]
 pub(crate) struct Readers {
@@ -132,8 +152,18 @@ impl Readers {
             }
         }
         if old.points != new.points {
-            self.delete_points(reader, old);
-            self.add_points(reader, new);
+            for at in 0..old.points.len().max(new.points.len()) {
+                let (left, right) = (old.points.get(at), new.points.get(at));
+                if left == right {
+                    continue;
+                }
+                if let Some(point) = left {
+                    self.delete_point(reader, at, point);
+                }
+                if let Some(point) = right {
+                    self.add_point(reader, at, point);
+                }
+            }
         }
         if old.windows != new.windows {
             self.delete_windows(reader, old);
@@ -225,38 +255,46 @@ impl Readers {
 
     fn add_points(&mut self, reader: Reader, reads: &ReadSet) {
         for (at, point) in reads.points.iter().enumerate() {
-            let value = ColValue::from(point.value.clone());
-            self.points
-                .entry(point.table.clone())
-                .or_default()
-                .entry(point.field.clone())
-                .or_default()
-                .entry(key(&value))
-                .or_default()
-                .insert((reader, at), point.r#match.clone());
+            self.add_point(reader, at, point);
         }
+    }
+
+    fn add_point(&mut self, reader: Reader, at: usize, point: &ReadPoint) {
+        let value = ColValue::from(point.value.clone());
+        self.points
+            .entry(point.table.clone())
+            .or_default()
+            .entry(point.field.clone())
+            .or_default()
+            .entry(key(&value))
+            .or_default()
+            .insert((reader, at), Matcher::new(&point.r#match));
     }
 
     fn delete_points(&mut self, reader: Reader, reads: &ReadSet) {
         for (at, point) in reads.points.iter().enumerate() {
-            let value = key(&ColValue::from(point.value.clone()));
-            let Some(fields) = self.points.get_mut(&point.table) else {
-                continue;
-            };
-            if let Some(values) = fields.get_mut(&point.field) {
-                if let Some(entries) = values.get_mut(&value) {
-                    entries.remove(&(reader, at));
-                    if entries.is_empty() {
-                        values.remove(&value);
-                    }
-                }
-                if values.is_empty() {
-                    fields.remove(&point.field);
+            self.delete_point(reader, at, point);
+        }
+    }
+
+    fn delete_point(&mut self, reader: Reader, at: usize, point: &ReadPoint) {
+        let value = key(&ColValue::from(point.value.clone()));
+        let Some(fields) = self.points.get_mut(&point.table) else {
+            return;
+        };
+        if let Some(values) = fields.get_mut(&point.field) {
+            if let Some(entries) = values.get_mut(&value) {
+                entries.remove(&(reader, at));
+                if entries.is_empty() {
+                    values.remove(&value);
                 }
             }
-            if fields.is_empty() {
-                self.points.remove(&point.table);
+            if values.is_empty() {
+                fields.remove(&point.field);
             }
+        }
+        if fields.is_empty() {
+            self.points.remove(&point.table);
         }
     }
 
@@ -275,7 +313,7 @@ impl Readers {
             let id = index.readers.add(
                 Filed {
                     reader,
-                    matcher: window.r#match.clone(),
+                    matcher: Matcher::new(&window.r#match),
                 },
                 lower.clone(),
                 window.upper.as_ref().map(end),
@@ -346,7 +384,7 @@ impl Readers {
     }
 
     fn stab(&self, table: &str, document: &Value, into: &mut Set) {
-        let mut stabbed: Vec<(Reader, &ReadMatch)> = Vec::new();
+        let mut held = Held::new(document);
         for index in self
             .windows
             .get(table)
@@ -362,7 +400,9 @@ impl Readers {
                 continue;
             };
             index.readers.stab(&keys, &mut |filed| {
-                stabbed.push((filed.reader, &filed.matcher));
+                if !into.contains(&filed.reader) && held.meets(&filed.matcher) {
+                    into.insert(filed.reader);
+                }
             });
         }
         for (field, values) in self.points.get(table).into_iter().flatten() {
@@ -370,27 +410,49 @@ impl Readers {
                 continue;
             };
             for ((reader, _), matcher) in values.get(&key(&value)).into_iter().flatten() {
-                stabbed.push((*reader, matcher));
-            }
-        }
-        for (reader, matcher) in stabbed {
-            if !into.contains(&reader) && matches(matcher, document) {
-                into.insert(reader);
+                if !into.contains(reader) && held.meets(matcher) {
+                    into.insert(*reader);
+                }
             }
         }
     }
 }
 
-/// Whether `document` meets every bound of `matcher` on its index fields. A field no column can
-/// hold meets it: the read is then reached, never missed.
-fn matches(matcher: &ReadMatch, document: &Value) -> bool {
-    matcher.bounds.iter().enumerate().all(|(at, bound)| {
-        let path = matcher.fields.get(at).map_or("", String::as_str);
-        let Some(held) = ColValue::of(order::field(document, path)) else {
-            return true;
-        };
-        storage::Bound::from(bound.clone()).holds(&held)
-    })
+/// A written document's columns, each decoded once per write however many candidates read it.
+struct Held<'d, 'm> {
+    document: &'d Value,
+    columns: Vec<(&'m str, Option<ColValue>)>,
+}
+
+impl<'d, 'm> Held<'d, 'm> {
+    const fn new(document: &'d Value) -> Self {
+        Self {
+            document,
+            columns: Vec::new(),
+        }
+    }
+
+    /// Whether the document meets every bound of `matcher` on its index fields. A field no column
+    /// can hold meets it: the read is then reached, never missed.
+    fn meets(&mut self, matcher: &'m Matcher) -> bool {
+        matcher.bounds.iter().enumerate().all(|(at, bound)| {
+            let path = matcher.fields.get(at).map_or("", String::as_str);
+            self.column(path).is_none_or(|held| bound.holds(held))
+        })
+    }
+
+    fn column(&mut self, path: &'m str) -> Option<&ColValue> {
+        let at = self
+            .columns
+            .iter()
+            .position(|(held, _)| *held == path)
+            .unwrap_or_else(|| {
+                self.columns
+                    .push((path, ColValue::of(order::field(self.document, path))));
+                self.columns.len() - 1
+            });
+        self.columns.get(at).and_then(|(_, column)| column.as_ref())
+    }
 }
 
 fn end(end: &ReadEnd) -> End {

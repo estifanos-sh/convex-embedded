@@ -51,7 +51,10 @@ pub(crate) struct Effects {
 /// answers for it.
 pub(crate) struct Keyed<T> {
     items: Vec<T>,
-    first: FxHashMap<String, usize>,
+    first: FxHashMap<Arc<str>, usize>,
+    /// The ids in `first`, in the order of the positions they hold, so a truncation removes only
+    /// the ids it drops.
+    firsts: Vec<Arc<str>>,
 }
 
 impl<T> Default for Keyed<T> {
@@ -59,6 +62,7 @@ impl<T> Default for Keyed<T> {
         Self {
             items: Vec::new(),
             first: FxHashMap::default(),
+            firsts: Vec::new(),
         }
     }
 }
@@ -66,7 +70,9 @@ impl<T> Default for Keyed<T> {
 impl<T> Keyed<T> {
     pub(crate) fn push(&mut self, id: &str, item: T) {
         if !self.first.contains_key(id) {
-            self.first.insert(id.to_owned(), self.items.len());
+            let id: Arc<str> = Arc::from(id);
+            self.first.insert(Arc::clone(&id), self.items.len());
+            self.firsts.push(id);
         }
         self.items.push(item);
     }
@@ -89,11 +95,17 @@ impl<T> Keyed<T> {
 
     fn truncate(&mut self, len: usize) {
         self.items.truncate(len);
-        self.first.retain(|_, at| *at < len);
+        while let Some(id) = self
+            .firsts
+            .pop_if(|id| self.first.get(id).is_some_and(|at| *at >= len))
+        {
+            self.first.remove(&id);
+        }
     }
 
     pub(crate) fn take(&mut self) -> Vec<T> {
         self.first.clear();
+        self.firsts.clear();
         std::mem::take(&mut self.items)
     }
 }

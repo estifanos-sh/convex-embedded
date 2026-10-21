@@ -412,6 +412,102 @@ fn actions(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     }])
 }
 
+fn watch_args(run: &str, fields: &[(&str, f64)]) -> Value {
+    let mut args = Object::new();
+    args.insert("run", Value::String(run.to_owned()));
+    for (name, number) in fields {
+        args.insert(*name, Value::Float64(*number));
+    }
+    Value::Object(args)
+}
+
+fn bump(driven: &mut Driven, run: &str, body: &str) -> Result<u64, String> {
+    let mut args = Object::new();
+    args.insert("run", Value::String(run.to_owned()));
+    args.insert("n", Value::Float64(0.0));
+    args.insert("body", Value::String(body.to_owned()));
+    let (usage, called) =
+        HEAP.measure(|| driven.call(CallKind::Mutation, "watch:bump", &Value::Object(args)));
+    called?;
+    Ok(usage.blocks)
+}
+
+fn watch_query(driven: &mut Driven, watch: u32, name: &str, args: &Value) -> Result<(), String> {
+    driven.drive(vec![CoreInput::Watch {
+        watch,
+        provider: 0,
+        request: request(CallKind::Query, name, args, watch),
+        hosted: false,
+    }])
+}
+
+/// The allocations of a write of the one row `n` watches' point reads share a key for, `n - 1` of
+/// them candidates its row fails and one a hit.
+fn write_stab(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("stab-{n}")))?;
+    driven.call(
+        CallKind::Mutation,
+        "watch:seed",
+        &watch_args("r", &[("count", 1.0), ("bytes", 8.0)]),
+    )?;
+    for at in 0..n {
+        let low = f64::from(at);
+        let args = watch_args("r", &[("lo", low), ("hi", low + 1.0)]);
+        watch_query(&mut driven, at + 1, "watch:window", &args)?;
+    }
+    bump(&mut driven, "r", "0:aaaaaa")?;
+    bump(&mut driven, "r", "0:bbbbbb")
+}
+
+/// The allocations a rerun of one watch of `p` point reads takes when one of them moves, beyond
+/// those of a rerun that moves none.
+fn point_refile(pack: &str, dir: &Path, p: u32) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("refile-{p}")))?;
+    driven.call(
+        CallKind::Mutation,
+        "watch:seed",
+        &watch_args("r:ctl", &[("count", 1.0), ("bytes", 8.0)]),
+    )?;
+    watch_query(
+        &mut driven,
+        1,
+        "watch:points",
+        &watch_args("r", &[("count", f64::from(p))]),
+    )?;
+    bump(&mut driven, "r:ctl", "0:aaaaaa")?;
+    let unmoved = bump(&mut driven, "r:ctl", "0:bbbbbb")?;
+    let moved = bump(&mut driven, "r:ctl", "1000000:cccc")?;
+    Ok(moved.saturating_sub(unmoved))
+}
+
+/// The kernel's readers index, driven through watches of the bench application.
+fn watch_laws(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let mut pass = true;
+    let (small, large) = (write_stab(pack, dir, n)?, write_stab(pack, dir, 10 * n)?);
+    pass &= super::flat(
+        "D11",
+        "write stab",
+        "allocations per write with n candidate point reads",
+        u64::from(n),
+        small,
+        large,
+    );
+    let points = 100;
+    let (small, large) = (
+        point_refile(pack, dir, points)?,
+        point_refile(pack, dir, 10 * points)?,
+    );
+    pass &= super::flat(
+        "D12",
+        "point re-file",
+        "allocations per changed point of a rerun, beyond an unchanged one",
+        u64::from(points),
+        small,
+        large,
+    );
+    Ok(pass)
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
         eprintln!("usage: bench scale device <pack> [dir]");
@@ -502,7 +598,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             small,
             large,
         );
-        Ok(pass & super::runs::run(pack, &dir, u64::from(n))?)
+        Ok(pass & watch_laws(pack, &dir, 5 * n)? & super::runs::run(pack, &dir, u64::from(n))?)
     })();
     std::fs::remove_dir_all(&dir).ok();
     match measured {
