@@ -89,8 +89,7 @@ impl Logged {
     /// Refuses `edits`, a record's write of one field of a text (`text`) or another kind, whose
     /// log row could pass `documentBytes`: `limitExceeded`, naming the bound.
     pub fn check(text: bool, edits: &[Edit]) -> Result<(), Error> {
-        let written =
-            u64::try_from(crate::op::Edits::resolved_bytes(edits).len()).unwrap_or(u64::MAX);
+        let written = u64::try_from(crate::op::Edits::resolved_size(edits)).unwrap_or(u64::MAX);
         let mut kept = written;
         if text {
             for edit in edits {

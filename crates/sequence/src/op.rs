@@ -580,6 +580,14 @@ impl Edits {
         out.finish()
     }
 
+    /// The length of [`Self::resolved_bytes`], counted without building them.
+    #[must_use]
+    pub fn resolved_size(edits: &[crate::v2::Edit]) -> usize {
+        let mut out = Bytes::measure();
+        write_resolved(edits, &mut out);
+        out.size()
+    }
+
     pub fn decode_resolved(bytes: &[u8]) -> Result<Vec<crate::v2::Edit>, Refusal> {
         let mut reader = Reader::new(bytes);
         let edits = read_resolved(&mut reader)?;

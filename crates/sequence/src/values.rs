@@ -67,6 +67,12 @@ impl Values {
     /// `val(v) = H(value, encode(v))`.
     #[must_use]
     pub fn digest(value: &Value) -> [u8; 32] {
-        Domain::VISIBLE_VALUE.hash(&value.encode())
+        Self::hash(&value.encode())
+    }
+
+    /// `val(v)` of a value already encoded.
+    #[must_use]
+    pub fn hash(encoded: &[u8]) -> [u8; 32] {
+        Domain::VISIBLE_VALUE.hash(encoded)
     }
 }

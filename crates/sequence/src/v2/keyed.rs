@@ -18,6 +18,7 @@ use crate::digest::{Digest, Grammar};
 use crate::error::Error;
 use crate::key::Key;
 use crate::shared::ARC;
+use crate::values::Values;
 
 use super::view::{Hashes, Leaf, View};
 
@@ -177,14 +178,14 @@ fn claimed(data: &[u8]) -> (u64, Option<&[u8]>) {
 }
 
 /// The data of a slot holding `value` (none once unset), claimed by `claim` when it is a fold's.
-fn data(value: Option<&Value>, claim: u64) -> Option<Arc<[u8]>> {
+fn data(encoded: Option<&[u8]>, claim: u64) -> Option<Arc<[u8]>> {
     if claim == 0 {
-        return value.map(|value| Arc::from(value.encode()));
+        return encoded.map(Arc::from);
     }
     let mut out = vec![CLAIMED];
     out.extend_from_slice(&claim.to_be_bytes());
-    if let Some(value) = value {
-        out.extend_from_slice(&value.encode());
+    if let Some(encoded) = encoded {
+        out.extend_from_slice(encoded);
     }
     Some(Arc::from(out))
 }
@@ -273,12 +274,11 @@ impl Map {
         self.stale[word] |= 1 << (index % 64);
     }
 
-    fn put(&mut self, key: &str, bytes: Vec<u8>, value: Option<&Value>) -> Result<(), Error> {
+    fn put(&mut self, key: &str, bytes: Vec<u8>) -> Result<(), Error> {
         let name = named(key);
         let (at, held) = find(&self.view, &name, spelled)?;
-        let mut put = leaf(name, bytes);
-        put.data = value.map(|value| Arc::from(value.encode()));
-        self.view.replace(at, at + u64::from(held), vec![put])
+        self.view
+            .replace(at, at + u64::from(held), vec![leaf(name, bytes)])
     }
 
     /// Plain key `key` set to `value` (unset for none) by the fold at `claim`, or by an entry
@@ -300,8 +300,9 @@ impl Map {
                 vec![put]
             }
             (Some(value), _) => {
-                let mut put = leaf(name, Self::slot(key, value));
-                put.data = data(Some(value), claim);
+                let encoded = value.encode();
+                let mut put = leaf(name, Self::slot(key, &encoded));
+                put.data = data(Some(&encoded), claim);
                 vec![put]
             }
         };
@@ -330,8 +331,9 @@ impl Map {
         let value = self.plain.get(key).cloned();
         let leaves = match &value {
             Some(value) => {
-                let mut put = leaf(name, Self::slot(key, value));
-                put.data = data(Some(value), 0);
+                let encoded = value.encode();
+                let mut put = leaf(name, Self::slot(key, &encoded));
+                put.data = data(Some(&encoded), 0);
                 vec![put]
             }
             None => Vec::new(),
@@ -339,9 +341,13 @@ impl Map {
         self.view.replace(at, at + 1, leaves)
     }
 
-    fn slot(key: &str, value: &Value) -> Vec<u8> {
+    fn slot(key: &str, encoded: &[u8]) -> Vec<u8> {
         let mut bytes = Grammar::default();
-        bytes.byte(0x05).lp(key.as_bytes()).byte(0).value(value);
+        bytes
+            .byte(0x05)
+            .lp(key.as_bytes())
+            .byte(0)
+            .raw(&Values::hash(encoded));
         bytes.0
     }
 
@@ -374,7 +380,7 @@ impl Map {
                 .ok_or_else(|| Error::mismatch("a nested key the map does not hold"))?;
             let mut bytes = Grammar::default();
             bytes.byte(0x05).lp(key.as_bytes()).raw(slot);
-            self.put(key, bytes.0, None)?;
+            self.put(key, bytes.0)?;
         }
         let tree = self.view.digest(hashes);
         let mut parts = Grammar::default();
@@ -488,8 +494,7 @@ impl Set {
 
     /// The leaves member `value` stands as: none once removed, unless a fold's `claim` keeps
     /// its removal.
-    fn member(value: &Value, present: bool, claim: u64) -> Vec<Leaf> {
-        let key = Key::of(value);
+    fn member(value: &Value, key: Vec<u8>, present: bool, claim: u64) -> Vec<Leaf> {
         match (present, claim) {
             (false, 0) => Vec::new(),
             (false, _) => {
@@ -498,10 +503,11 @@ impl Set {
                 vec![removed]
             }
             (true, _) => {
+                let encoded = value.encode();
                 let mut bytes = Grammar::default();
-                bytes.byte(0x06).lp(&key).value(value);
+                bytes.byte(0x06).lp(&key).raw(&Values::hash(&encoded));
                 let mut added = leaf(key, bytes.0);
-                added.data = data(Some(value), claim);
+                added.data = data(Some(&encoded), claim);
                 vec![added]
             }
         }
@@ -515,11 +521,12 @@ impl Set {
             KeyedEdit::Remove { value } => (value, false),
             _ => return Err(Error::mismatch("an op a set does not take")),
         };
-        let (at, held) = find(&self.view, &Key::of(value), whole)?;
+        let key = Key::of(value);
+        let (at, held) = find(&self.view, &key, whole)?;
         if claim == 0 && self::claim(&self.view, at, held)? > 0 {
             return Ok(());
         }
-        let leaves = Self::member(value, present, claim);
+        let leaves = Self::member(value, key, present, claim);
         if held || !leaves.is_empty() {
             self.view.replace(at, at + u64::from(held), leaves)?;
         }
@@ -528,7 +535,8 @@ impl Set {
 
     /// Member `value`'s claim by the fold at `fold` released, as the fold left it.
     pub fn release(&mut self, value: &Value, fold: u64) -> Result<(), Error> {
-        let (at, held) = find(&self.view, &Key::of(value), whole)?;
+        let key = Key::of(value);
+        let (at, held) = find(&self.view, &key, whole)?;
         if self::claim(&self.view, at, held)? != fold {
             return Ok(());
         }
@@ -538,7 +546,7 @@ impl Set {
             .and_then(|(_, leaf)| leaf.data)
             .is_some_and(|data| claimed(&data).1.is_some());
         self.view
-            .replace(at, at + 1, Self::member(value, present, 0))
+            .replace(at, at + 1, Self::member(value, key, present, 0))
     }
 
     /// `H(root, 0x06 ‖ tree(L))`.

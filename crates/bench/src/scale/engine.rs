@@ -32,10 +32,10 @@
 )]
 
 use sequence::v2::{
-    Edit, Field, Hashes, Interval, KeyedEdit, ListEdit, MarkOp, Memory, Mint, Op, OpForm, Placing,
-    Range, Tag, Text, TextOp,
+    Edit, EditForm, Field, Hashes, Interval, KeyedEdit, ListEdit, Map, MarkOp, Memory, Mint, Op,
+    OpForm, Placing, Range, Set, Tag, Text, TextOp,
 };
-use sequence::{Diff, Id, Kind, Writer};
+use sequence::{Diff, Id, Kind, Logged, Writer};
 use value::{Object, Validator, Value};
 
 use super::costs::{edit, id, mark, place, typist};
@@ -733,6 +733,79 @@ fn encode_lines(n: u64) -> Vec<String> {
     )]
 }
 
+/// A value of `n` bytes written into a leaf by a mark, a set, a map and the size check of a
+/// record's write: the bytes the allocator was asked for in each, and the encoding's. A set
+/// member is also its own key, which the leaf names and the tree searches by.
+fn leaves(n: u64) -> Result<Vec<(&'static str, u64, u64)>, String> {
+    let value = Value::Bytes(vec![7; usize::try_from(n).unwrap_or(0)]);
+    let size = value.encode().len() as u64;
+    let mut text = Text::rich(0);
+    text.apply(
+        &OpForm::Text(TextOp::Insert {
+            left: None,
+            first: id(0),
+            text: "a".repeat(100),
+        }),
+        Tag::new(1, 0),
+        None,
+    )
+    .map_err(fail)?;
+    let input = value.clone();
+    let (marked, done) = HEAP.measure(|| mark(&mut text, 10, 20, "k", Some(input)));
+    done?;
+    let mut set = Set::new(0);
+    let added = KeyedEdit::Add {
+        value: value.clone(),
+    };
+    let (member, done) = HEAP.measure(|| set.apply(&added, 0));
+    done.map_err(fail)?;
+    let mut map = Map::new(0, std::sync::Arc::from([])).map_err(fail)?;
+    let (assigned, done) = HEAP.measure(|| map.assign("k", value));
+    done.map_err(fail)?;
+    let edits = [Edit {
+        path: Vec::new(),
+        form: EditForm::Keyed(added),
+    }];
+    let (checked, done) = HEAP.measure(|| Logged::check(false, &edits));
+    done.map_err(fail)?;
+    Ok(vec![
+        ("mark", marked.allocated, size),
+        ("set add", member.allocated, size),
+        ("map assign", assigned.allocated, size),
+        ("size check", checked.allocated, size),
+    ])
+}
+
+fn leaf_lines(n: u64) -> Result<Vec<String>, String> {
+    let (small, large) = (leaves(n)?, leaves(10 * n)?);
+    Ok(small
+        .into_iter()
+        .zip(large)
+        .map(|((name, small, small_size), (_, large, large_size))| {
+            let times = match name {
+                "size check" => 0,
+                "set add" => 12,
+                _ => 4,
+            };
+            let bound = if times == 0 {
+                "0".to_owned()
+            } else {
+                format!("<= {times}x the encoding")
+            };
+            let ok = small <= times * small_size && large <= times * large_size;
+            super::gate(
+                "Q10",
+                name,
+                "bytes allocated",
+                (n, 10 * n),
+                (small, large),
+                &bound,
+                ok,
+            )
+        })
+        .collect())
+}
+
 pub(crate) fn run() -> Result<Vec<String>, String> {
     Ok([
         line(16, "purge", 1_000, purge(1_000)?, purge(10_000)?),
@@ -747,6 +820,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         line("Q7", "assigns", 100, assigns(100)?, assigns(1_000)?),
         line("Q8", "members", 500, members(500)?, members(5_000)?),
         linear("Q9", "settle", 1_000, settles(1_000)?, settles(10_000)?),
+        leaf_lines(10_000)?,
     ]
     .concat())
 }

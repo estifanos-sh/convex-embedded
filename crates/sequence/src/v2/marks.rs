@@ -267,8 +267,13 @@ impl Marks {
         for leaf in view.all() {
             let (first, last, key) = Self::decode(&leaf)?;
             let held = Self::held(&leaf)?;
-            ends.push((Self::rank(order, &first)?, true, key.clone(), held.clone()));
-            ends.push((Self::rank(order, &last)? + 1, false, key, held));
+            ends.push((
+                Self::rank(order, &first)?,
+                true,
+                key.to_owned(),
+                held.clone(),
+            ));
+            ends.push((Self::rank(order, &last)? + 1, false, key.to_owned(), held));
         }
         // At one rank, the stretches ending there leave before those starting there arrive.
         ends.sort_by_key(|end| (end.0, end.1));
@@ -333,7 +338,7 @@ impl Marks {
     }
 
     /// The first scalar, last scalar and key a leaf names.
-    fn decode(leaf: &Leaf) -> Result<(Id, Id, String), Error> {
+    fn decode(leaf: &Leaf) -> Result<(Id, Id, &str), Error> {
         let bytes = &leaf.bytes;
         let id = |at: usize| {
             bytes
@@ -354,7 +359,7 @@ impl Marks {
             .get(at + 4..end)
             .and_then(|key| std::str::from_utf8(key).ok())
             .ok_or_else(|| Error::mismatch("a mark leaf with no key"))?;
-        Ok((first, last, key.to_owned()))
+        Ok((first, last, key))
     }
 
     /// What a leaf's stretch holds: a value, or (a claimed leaf) a value or none, and its claim.
@@ -415,14 +420,15 @@ impl Marks {
                 .raw(&held.claim.to_be_bytes())
                 .byte(u8::from(held.value.is_some()));
         }
-        if let Some(value) = &held.value {
-            bytes.value(value);
+        let data: Option<Arc<[u8]>> = held.value.as_ref().map(|value| Arc::from(value.encode()));
+        if let Some(data) = &data {
+            bytes.raw(&Values::hash(data));
         }
         Ok(Leaf {
             key: Arc::from(name.0),
             weight: 1,
             bytes: Arc::from(bytes.0),
-            data: held.value.as_ref().map(|value| Arc::from(value.encode())),
+            data,
         })
     }
 
@@ -438,7 +444,7 @@ impl Marks {
                 .leaf(middle)?
                 .ok_or_else(|| Error::mismatch("a mark leaf past the view"))?;
             let (first, _, held) = Self::decode(&leaf)?;
-            let before = match held.as_str().cmp(key) {
+            let before = match held.cmp(key) {
                 std::cmp::Ordering::Less => true,
                 std::cmp::Ordering::Greater => false,
                 std::cmp::Ordering::Equal => Self::rank(order, &first)? < rank,
@@ -794,7 +800,7 @@ impl Marks {
             out.push((
                 Self::rank(order, &first)?,
                 Self::rank(order, &last)? + 1,
-                key,
+                key.to_owned(),
                 value,
             ));
         }
