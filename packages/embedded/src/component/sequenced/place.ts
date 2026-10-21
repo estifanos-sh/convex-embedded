@@ -173,7 +173,7 @@ export class Place {
     const seq = doc.seq + 1;
     const edits = decodeResolved(Bytes.of(record.changes));
     const row = await head.run((text) => Place.#place(text, record, edits, seq));
-    await this.#publish(doc, head, { seq, rows: [row] });
+    await this.#publish(doc, head, { seq, rows: [row] }, undefined, doc.droppedAt);
   }
 
   /**
@@ -219,7 +219,7 @@ export class Place {
     // A hosted write reads nothing a push or a batch writes but the field's value: its floor
     // moves by its mutation's pass (`sequencer.write`), past the pins its devices raised since the
     // last placement.
-    await this.#publish(doc, head, { seq, rows: [placed.row] });
+    await this.#publish(doc, head, { seq, rows: [placed.row] }, undefined, doc.droppedAt);
     return placed.mints;
   }
 
@@ -273,8 +273,8 @@ export class Place {
     doc: Head,
     head: Descent,
     { seq, rows }: Placed,
-    swept?: number,
-    droppedAt = doc.droppedAt,
+    swept: number | undefined,
+    droppedAt: number | undefined,
   ): Promise<void> {
     if (rows.length === 0) return;
     const db = this.ctx.db;
