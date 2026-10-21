@@ -1,3 +1,4 @@
+import { makeFunctionReference } from "convex/server";
 import { v, type GenericId } from "convex/values";
 
 import { local } from "../convex/embedded.generated";
@@ -123,4 +124,33 @@ export const assigned = local.query({
       .query("issues")
       .withIndex("by_assignee", (q) => q.eq("assignee", assignee))
       .take(limit),
+});
+
+/** An action asleep for `ms`, which the scale gates start in numbers and leave sleeping. */
+export const sleeper = local.action({
+  args: { ms: v.number() },
+  handler: async (_ctx, { ms }) => {
+    await new Promise<void>((wake) => setTimeout(wake, ms));
+    return null;
+  },
+});
+
+const rowsOf = makeFunctionReference<"query", { count: number }, { key: string; n: number }[]>(
+  "local/linear:rows",
+);
+
+/** `count` rows built in the handler, held to a declared validator. */
+export const rows = local.query({
+  args: { count: v.number() },
+  returns: v.array(v.object({ key: v.string(), n: v.number() })),
+  handler: (_ctx, { count }) => Array.from({ length: count }, (_, n) => ({ key: `row-${n}`, n })),
+});
+
+/** An action that reads `count` rows through a nested query and answers how many it got. */
+export const rowsNested = local.action({
+  args: { count: v.number() },
+  handler: async (ctx, { count }) => {
+    const found = await ctx.runQuery(rowsOf, { count });
+    return Array.isArray(found) ? found.length : 0;
+  },
 });

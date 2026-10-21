@@ -473,6 +473,12 @@ impl Core {
         matches!(&self.client, ClientState::Active(client) if !client.ended())
     }
 
+    /// The sleeping-action entries the core has examined, which the scale gates count.
+    #[must_use]
+    pub fn sleeping_visits(&self) -> u64 {
+        self.handlers.as_ref().map_or(0, Handlers::visits)
+    }
+
     /// Frees a core whose host asked no `Close`, or never saw it answered: the client ends with
     /// it, its effects never performed, and the store closes here to its end, in the units a
     /// `Close` takes. A core whose `Close` was answered is already closed.

@@ -20,6 +20,9 @@
 //!   one chunk when it reads ten rows' chunks: the staged rows are encoded once a stream.
 //! - `held actions`, `completions` (`runs.rs`): the effect entries the engine examines per query run
 //!   and per completed effect while `n` actions each await an effect nothing answers.
+//! - `sleeping actions`: the sleeping entries one idle exchange examines while `n` actions sleep.
+//! - `query result decodes`: an action reading `n` rows through a nested query allocates what one
+//!   decode of them does, the answer decoded once for the validator and handed on to the action.
 //! - `page read`: a point read of a row `n` bytes long allocates in proportion to `n`, the page the
 //!   store reads it as decoded where it stands and not joined whole first.
 
@@ -529,6 +532,54 @@ fn point_refile(pack: &str, dir: &Path, p: u32) -> Result<u64, String> {
     Ok(moved.saturating_sub(unmoved))
 }
 
+/// The sleeping-action entries one idle exchange examines while `n` actions sleep.
+fn sleepers(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("sleepers-{n}")))?;
+    let mut args = Object::new();
+    args.insert("ms", Value::Float64(1e12));
+    let args = Value::Object(args);
+    for _ in 0..n {
+        driven.call(CallKind::Action, "local/linear:sleeper", &args)?;
+    }
+    let before = driven.core.sleeping_visits();
+    driven.step += 1;
+    driven.core.run(now(driven.step), Vec::new());
+    Ok(driven.core.sleeping_visits() - before)
+}
+
+/// The allocations of the action that reads `count` rows through a nested query, which answers
+/// how many it read.
+fn nested(driven: &mut Driven, count: u32) -> Result<u64, String> {
+    let mut args = Object::new();
+    args.insert("count", Value::Float64(f64::from(count)));
+    let args = Value::Object(args);
+    let name = "local/linear:rowsNested";
+    let answer = driven.call(CallKind::Action, name, &args)?;
+    if answer != Some(Value::Float64(f64::from(count))) {
+        return Err(format!("{name} did not read {count} rows"));
+    }
+    measured(driven, CallKind::Action, name, &args).map(|(blocks, _)| blocks)
+}
+
+/// The allocations an action takes to read `count` rows through a nested query, beyond those of
+/// the same action reading none, as a percentage of the allocations of one decode of the rows.
+fn nested_decodes(pack: &str, dir: &Path, count: u32) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("rows-{count}")))?;
+    let none = nested(&mut driven, 0)?;
+    let read = nested(&mut driven, count)?;
+    let mut held = Vec::new();
+    for n in 0..count {
+        let mut row = Object::new();
+        row.insert("key", Value::String(format!("row-{n}")));
+        row.insert("n", Value::Float64(f64::from(n)));
+        held.push(Value::Object(row));
+    }
+    let bytes = Value::Array(held).encode();
+    let (usage, decoded) = HEAP.measure(|| Value::decode(&bytes));
+    decoded.map_err(|_| "rows did not decode".to_owned())?;
+    Ok(100 * read.saturating_sub(none) / usage.blocks.max(1))
+}
+
 /// The kernel's readers index, driven through watches of the bench application.
 fn watch_laws(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     let mut pass = true;
@@ -578,6 +629,40 @@ fn hosted_laws(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
             small,
             large,
         ))
+}
+
+/// What an exchange and a run's answer cost as sleeping actions and returned rows grow.
+fn exchange_laws(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let mut pass = true;
+    let (small, large) = (sleepers(pack, dir, n)?, sleepers(pack, dir, 10 * n)?);
+    pass &= super::flat(
+        "A7",
+        "sleeping actions",
+        "sleeping entries examined per exchange",
+        u64::from(n),
+        small,
+        large,
+    );
+    let rows = 100;
+    let (small, large) = (
+        nested_decodes(pack, dir, rows)?,
+        nested_decodes(pack, dir, 10 * rows)?,
+    );
+    let pass_rows = small <= 110 && large <= 110;
+    println!(
+        "{}",
+        super::gate(
+            "A9",
+            "query result decodes",
+            "percent of one decode of the rows, allocated by an action reading them through a nested query",
+            (u64::from(rows), u64::from(10 * rows)),
+            (small, large),
+            "<= 110",
+            pass_rows,
+        )
+    );
+    pass &= pass_rows;
+    Ok(pass)
 }
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
@@ -662,6 +747,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             large,
         );
         Ok(pass
+            & exchange_laws(pack, &dir, n)?
             & hosted_laws(pack, &dir, n)?
             & watch_laws(pack, &dir, 5 * n)?
             & super::runs::run(pack, &dir, u64::from(n))?)

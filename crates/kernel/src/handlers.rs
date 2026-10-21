@@ -21,6 +21,7 @@ pub(crate) mod registry;
 mod revision;
 pub(crate) mod rows;
 mod session;
+mod sleepers;
 mod state;
 pub(crate) mod tracker;
 
@@ -40,6 +41,7 @@ use crate::files::Urls;
 use self::ids::Ids;
 use self::registry::{canonical, Function, Placement, Registry};
 use self::session::{fault, typed, unsupported, Env, Fault, Requested, Session};
+use self::sleepers::Sleepers;
 use self::state::{Finished, Grant, Replay, State};
 pub(crate) use self::tracker::{Paged, ReadSet};
 
@@ -130,6 +132,9 @@ pub(crate) struct Ran {
     pub(crate) done: Done,
     pub(crate) reads: Option<Reads>,
     pub(crate) commit: Option<Commit>,
+    /// What `done` returned, when the run already decoded it: a caller that needs the value takes
+    /// it rather than decoding the bytes again.
+    pub(crate) value: Option<Value>,
 }
 
 /// What a mutation's commit changed.
@@ -144,6 +149,7 @@ impl Ran {
             done,
             reads: None,
             commit: None,
+            value: None,
         }
     }
 
@@ -196,7 +202,7 @@ pub(crate) struct Handlers {
     schema_hash: String,
     module_graph_hash: String,
     /// The actions asleep, by effect, and the wall-clock time each wakes at.
-    sleeping: Vec<(u64, u64, f64)>,
+    sleeping: Sleepers,
 }
 
 /// The installed pack whose manifest is the file `root`: a path natively, and the name the worker
@@ -401,7 +407,7 @@ impl Handlers {
             runs: FxHashMap::default(),
             schema_hash,
             module_graph_hash,
-            sleeping: Vec::new(),
+            sleeping: Sleepers::default(),
         })
     }
 
@@ -441,10 +447,12 @@ impl Handlers {
 
     /// The earliest wall-clock time an action asleep wakes at.
     pub(crate) fn wake(&self) -> Option<f64> {
-        self.sleeping
-            .iter()
-            .map(|(_, _, until)| *until)
-            .min_by(f64::total_cmp)
+        self.sleeping.wake()
+    }
+
+    /// The sleeping entries the engine has examined, for the scale gates.
+    pub(crate) fn visits(&self) -> u64 {
+        self.sleeping.visits()
     }
 
     fn request_id(&mut self) -> String {
@@ -769,30 +777,40 @@ impl Handlers {
 
     fn finish_query(&mut self, mut state: State, name: &str) -> Ran {
         let reads = reads_of(&mut state);
-        let done = match state.finished.take() {
+        let (done, value) = match state.finished.take() {
             Some(Finished::Returned(bytes)) => {
                 self.returned(name, bytes, false, state.meter.limited())
             }
-            Some(Finished::Threw(failure)) => Done::Threw(failure),
-            Some(Finished::Exceeded(message)) => Done::Failed(exceeded(&message)),
-            None => Done::Failed(fault(
-                "EMBEDDED_INVARIANT",
-                "the handler ended without an outcome",
-            )),
+            Some(Finished::Threw(failure)) => (Done::Threw(failure), None),
+            Some(Finished::Exceeded(message)) => (Done::Failed(exceeded(&message)), None),
+            None => (
+                Done::Failed(fault(
+                    "EMBEDDED_INVARIANT",
+                    "the handler ended without an outcome",
+                )),
+                None,
+            ),
         };
         Ran {
             done,
             reads: Some(reads),
             commit: None,
+            value,
         }
     }
 
     /// What a function returned, held to its declared validator and, when `limited`, Convex's size
-    /// bound.
-    fn returned(&self, name: &str, bytes: Vec<u8>, allow_pending: bool, limited: bool) -> Done {
+    /// bound, with the value it decoded to meet the validator, if it did.
+    fn returned(
+        &self,
+        name: &str,
+        bytes: Vec<u8>,
+        allow_pending: bool,
+        limited: bool,
+    ) -> (Done, Option<Value>) {
         match self.checked(name, &bytes, allow_pending, limited) {
-            Ok(_) => Done::Returned(bytes),
-            Err(done) => done,
+            Ok(value) => (Done::Returned(bytes), value),
+            Err(done) => (done, None),
         }
     }
 
@@ -917,6 +935,7 @@ impl Handlers {
             Ok(finished) => finished,
             Err(error) => return Ran::failed(typed(error)),
         };
+        let resolved = commit_ts;
         let bytes =
             match (commit_ts, finished.commit_ts) {
                 (true, Some(at)) => match Value::resolve(&bytes, at) {
@@ -934,6 +953,7 @@ impl Handlers {
             done: Done::Returned(bytes),
             reads: None,
             commit: Some(Commit { change, scheduled }),
+            value: (!resolved).then_some(value),
         }
     }
 }
@@ -1142,6 +1162,7 @@ impl Handlers {
         let done = match active.state.finished.take() {
             Some(Finished::Returned(bytes)) => {
                 self.returned(&name, bytes, false, active.state.meter.limited())
+                    .0
             }
             Some(Finished::Threw(failure)) => Done::Threw(failure),
             Some(Finished::Exceeded(message)) => Done::Failed(exceeded(&message)),
@@ -1227,8 +1248,7 @@ impl Handlers {
         answer: &Result<Value, Rejected>,
     ) -> Advanced {
         let mut out = Advanced::default();
-        self.sleeping
-            .retain(|(held, awaited, _)| !(*held == run && *awaited == effect));
+        self.sleeping.remove(run, effect);
         match self.resume(cx, run, runtime::Effect(effect), answer) {
             Ok(requests) => self.drive(cx, run, requests, &mut out),
             Err(failure) => self.fail(run, failure, &mut out),
@@ -1240,13 +1260,7 @@ impl Handlers {
     pub(crate) fn wake_due(&mut self, cx: &mut Context<'_>) -> Advanced {
         let mut out = Advanced::default();
         let now = cx.now.wall_ms();
-        let due: Vec<(u64, u64)> = self
-            .sleeping
-            .iter()
-            .filter(|(_, _, until)| *until <= now)
-            .map(|(run, effect, _)| (*run, *effect))
-            .collect();
-        self.sleeping.retain(|(_, _, until)| *until > now);
+        let due = self.sleeping.take_due(now);
         for (run, effect) in due {
             match self.resume(cx, run, runtime::Effect(effect), &Ok(Value::Null)) {
                 Ok(requests) => self.drive(cx, run, requests, &mut out),
@@ -1284,7 +1298,7 @@ impl Handlers {
                 if until <= cx.now.wall_ms() {
                     return Performed::Now(Ok(Value::Null));
                 }
-                self.sleeping.push((run, effect, until));
+                self.sleeping.insert(run, effect, until);
                 Performed::Sleeping
             }
             2 => Performed::Now(self.call_effect(cx, run, argument, out)),
@@ -1379,8 +1393,11 @@ impl Handlers {
             out.commits.push(commit);
         }
         match ran.done {
-            Done::Returned(bytes) => Value::decode(&bytes)
-                .map_err(|_| fault("EMBEDDED_INVARIANT", "a call answered no value").into()),
+            Done::Returned(bytes) => match ran.value {
+                Some(value) => Ok(value),
+                None => Value::decode(&bytes)
+                    .map_err(|_| fault("EMBEDDED_INVARIANT", "a call answered no value").into()),
+            },
             Done::Threw(failure) | Done::Failed(failure) => Err(failure.into()),
             Done::Rejected { mutation_id, .. } => Err(fault(
                 "EMBEDDED_REJECTED",
