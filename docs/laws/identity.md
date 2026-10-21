@@ -81,8 +81,16 @@ unplace's target), and applies only where they hold, so no op lands by position 
   partition they were made in for that partition's next session,
   and one started on that partition replaces it (its replica, pulls and pushes), as does a session
   the store moved under any other way. That end is deliberate: it arms no reconnect backoff and
-  counts no failure. A session that cannot read the identity starts again under the new
-  provider. The core does all of it itself
+  counts no failure. The application's mutations and actions asked for during the pause go on the
+  socket only after the new token's `Authenticate`, in request order, as convex-js's paused socket
+  sends its requests once the new token is in (`RequestManager.resume`), so none runs as the
+  identity replaced. A socket that drops during the pause ends nothing: the identity read waits
+  on, as a query of Convex's client does across a reconnect, and the next socket the session's
+  own reconnect clock opens reads it again, sends the new token, and runs the `AuthError` retry
+  and sign-out below; the session's first identity read waits through its socket's drops alike.
+  The pause ends only on the read's answer, the provider's failure to give a token, `stop`, or
+  another auth change. A session that cannot read the identity (no token, a refusal) starts again
+  under the new provider. The core does all of it itself
   (`crates/kernel/src/replication.rs`), a host only naming the provider. A write the left
   partition holds unpushed stays with it and lands once, under the identity it was made under.
   An application holding state across the move (an open document) drops it when the move is

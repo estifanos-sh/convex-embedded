@@ -136,6 +136,11 @@ impl Client {
         self.driver.connected()
     }
 
+    /// Why the session's last connection ended.
+    pub(crate) fn last_close_reason(&self) -> &str {
+        self.driver.last_close_reason()
+    }
+
     /// The mutations and actions in flight, and the wall instant the oldest was requested at.
     pub(crate) fn inflight(&self) -> (usize, usize, Option<f64>) {
         self.driver.inflight()

@@ -37,7 +37,10 @@
 //!   an identity that keeps the store's partition takes every one up, and one that moves it ends
 //!   the driver closed with none taken up. A count, held at `n` and `10n`. A push sent before the
 //!   authentication is not sent again by a connection opened during it: an identity that moves
-//!   the store sends it never, one that keeps it sends it once.
+//!   the store sends it never, one that keeps it sends it once; the socket dropping during it
+//!   opens one socket again and leaves the authentication's read waiting, the session kept. A
+//!   mutation of the host's asked for before the new provider's token is in goes only after
+//!   that token's `Authenticate`.
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -977,8 +980,10 @@ fn mutations(effects: &[Effect]) -> usize {
 
 /// The push frames a driver sends while it authenticates in place with a push unanswered, its
 /// socket dropping and opening again during the pause, and then once the identity read answers,
-/// keeping the store's partition or, with `moves`, moving it.
-fn resent(dir: &Path, moves: bool) -> Result<(usize, usize), String> {
+/// keeping the store's partition or, with `moves`, moving it; and the sockets it opened meanwhile.
+/// The authentication's own read carries the session through the drop: it neither ends nor
+/// answers before the deployment does, as the kernel's session goes on only while it waits.
+fn resent(dir: &Path, moves: bool) -> Result<(usize, usize, usize), String> {
     let (store, entropy) = store(dir, &format!("resent-{moves}"))?;
     (|| {
         store.migration().prepare(&schema())?;
@@ -1017,31 +1022,19 @@ fn resent(dir: &Path, moves: bool) -> Result<(usize, usize), String> {
             result: Ok(()),
         },
     );
-    driver.input(
-        now,
-        Input::Call {
-            call: 4,
-            command: Command::Identity,
-        },
-    );
     effects.append(&mut driver.effects());
-    let paused = mutations(&effects);
-    let read = effects
+    if effects
         .iter()
-        .rev()
-        .filter_map(|effect| match effect {
-            Effect::Send { frame, .. } => serde_json::from_str::<serde_json::Value>(frame).ok(),
-            _ => None,
-        })
-        .filter(|frame| frame["type"] == "ModifyQuerySet")
-        .find_map(|frame| {
-            let added = frame["modifications"]
-                .as_array()?
-                .iter()
-                .find(|add| add["args"][0]["request"]["kind"] == "identity")?;
-            Some((added["queryId"].as_u64()?, frame["newVersion"].as_u64()?))
-        });
-    let (query, version) = read.ok_or("the session read no identity")?;
+        .any(|effect| matches!(effect, Effect::Ended(_) | Effect::Answer { call: 3, .. }))
+    {
+        return Err("the authentication's read ended as its socket dropped".to_owned());
+    }
+    let paused = mutations(&effects);
+    let connects = effects
+        .iter()
+        .filter(|effect| matches!(effect, Effect::Connect { .. }))
+        .count();
+    let (query, version) = identity_read(&effects).ok_or("the session read no identity")?;
     let (key, named) = if moves {
         ("user|moved", r#"{"tokenIdentifier":"moved"}"#)
     } else {
@@ -1061,6 +1054,17 @@ fn resent(dir: &Path, moves: bool) -> Result<(usize, usize), String> {
         },
     );
     let effects = driver.effects();
+    if !effects.iter().any(|effect| {
+        matches!(
+            effect,
+            Effect::Answer {
+                call: 3,
+                answer: Ok(remote::Answered::Identity(_))
+            }
+        )
+    }) {
+        return Err("the authentication's read went unanswered".to_owned());
+    }
     let ended = effects
         .iter()
         .any(|effect| matches!(effect, Effect::Ended(Ok(()))));
@@ -1069,7 +1073,90 @@ fn resent(dir: &Path, moves: bool) -> Result<(usize, usize), String> {
             "the driver ended {ended} for an identity that moved {moves}"
         ));
     }
-    Ok((paused, mutations(&effects)))
+    Ok((paused, mutations(&effects), connects))
+}
+
+/// The identity read's query in the last query set among `effects` that adds it, and that set's
+/// version.
+fn identity_read(effects: &[Effect]) -> Option<(u64, u64)> {
+    effects
+        .iter()
+        .rev()
+        .filter_map(|effect| match effect {
+            Effect::Send { frame, .. } => serde_json::from_str::<serde_json::Value>(frame).ok(),
+            _ => None,
+        })
+        .filter(|frame| frame["type"] == "ModifyQuerySet")
+        .find_map(|frame| {
+            let added = frame["modifications"]
+                .as_array()?
+                .iter()
+                .find(|add| add["args"][0]["request"]["kind"] == "identity")?;
+            Some((added["queryId"].as_u64()?, frame["newVersion"].as_u64()?))
+        })
+}
+
+/// The host's mutation asked for right after an authentication under a provider whose token is
+/// still out: the frames of it the driver sends before the token comes, and whether, once it
+/// comes, the mutation follows the new token's `Authenticate` on the socket.
+fn ordered(dir: &Path) -> Result<(usize, bool), String> {
+    let (store, entropy) = store(dir, "ordered")?;
+    (|| {
+        store.migration().prepare(&schema())?;
+        store.identity().write("unauthenticated", None)
+    })()
+    .map_err(|error| error.to_string())?;
+    let (mut driver, _) = linked(store, entropy)?;
+    driver.effects();
+    let now = value::Time::ZERO;
+    driver.input(
+        now,
+        Input::Call {
+            call: 3,
+            command: Command::Authenticate { provider: Some(1) },
+        },
+    );
+    driver.input(
+        now,
+        Input::Call {
+            call: 4,
+            command: Command::Mutation {
+                path: "notes:add".to_owned(),
+                args: Object::new(),
+                request: None,
+                receipt: None,
+            },
+        },
+    );
+    let effects = driver.effects();
+    let op = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Auth { op, .. } => Some(*op),
+            _ => None,
+        })
+        .ok_or("the authentication asked for no token")?;
+    let hosted = |effects: &[Effect]| {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Send { frame, .. } => serde_json::from_str::<serde_json::Value>(frame).ok(),
+                _ => None,
+            })
+            .filter(|frame| frame["type"] == "Authenticate" || frame["type"] == "Mutation")
+            .map(|frame| frame["type"] == "Authenticate")
+            .collect::<Vec<_>>()
+    };
+    let early = hosted(&effects).iter().filter(|auth| !**auth).count();
+    driver.input(
+        now,
+        Input::Token {
+            op,
+            result: Ok(Some("b".to_owned())),
+        },
+    );
+    let after = hosted(&driver.effects());
+    Ok((early, after == [true, false]))
 }
 
 /// A driver whose scope holds `n` pages, every one watched, its store standing in `partition`
@@ -1411,7 +1498,8 @@ fn authenticated(dir: &Path, n: usize) -> Result<bool, String> {
         "every one",
         kept == n && kept_m == 10 * n,
     );
-    let ((paused, kept), (paused_m, moved)) = (resent(dir, false)?, resent(dir, true)?);
+    let ((paused, kept, connects), (paused_m, moved, connects_m)) =
+        (resent(dir, false)?, resent(dir, true)?);
     held &= report(
         "authenticate: a push sent again during it",
         "frames",
@@ -1420,6 +1508,25 @@ fn authenticated(dir: &Path, n: usize) -> Result<bool, String> {
         as_i64(paused + paused_m + moved),
         "none (then once, kept)",
         paused + paused_m + moved == 0 && kept == 1,
+    );
+    held &= report(
+        "authenticate: sockets opened through a drop",
+        "connects",
+        1,
+        as_i64(connects),
+        as_i64(connects_m),
+        "one each, the session kept",
+        connects == 1 && connects_m == 1,
+    );
+    let (early, after) = ordered(dir)?;
+    held &= report(
+        "authenticate: a mutation before the new token",
+        "frames",
+        1,
+        as_i64(early),
+        i64::from(!after),
+        "none (then after Authenticate)",
+        early == 0 && after,
     );
     Ok(held)
 }

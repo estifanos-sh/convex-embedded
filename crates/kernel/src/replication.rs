@@ -425,6 +425,23 @@ impl Core {
         self.report(true);
     }
 
+    /// A session reading its first identity waits through its socket's failures, each a failed
+    /// attempt in a row as a client that could not start is: from the second, why the last
+    /// connection ended.
+    fn unreached(&self, attached: bool, retries: u32) -> Option<Failure> {
+        let ClientState::Active(client) = &self.client else {
+            return None;
+        };
+        (!attached && !client.ended() && self.replication.fault.is_none() && retries > 1).then(
+            || {
+                Failure::from(RemoteError::Transport(format!(
+                    "the session is not connected: {}",
+                    client.last_close_reason()
+                )))
+            },
+        )
+    }
+
     /// Emits the status where it moved and, with `reach`, moves the watches' reachability.
     fn report(&mut self, reach: bool) {
         let replication = &self.replication;
@@ -465,6 +482,7 @@ impl Core {
         let retries = self.operations().retries();
         let attached = replication.attach == Attach::Attached;
         let closed = replication.options.is_none() || !self.is_open();
+        let unreached = self.unreached(attached, retries);
         let (phase, failure) = if closed {
             (ReplicationPhase::Closed, None)
         } else if let Some(terminal) = &replication.terminal {
@@ -477,8 +495,11 @@ impl Core {
             (ReplicationPhase::Online, None)
         } else if attached {
             (ReplicationPhase::Offline, None)
-        } else if replication.failures > 1 {
-            (ReplicationPhase::Error, replication.fault.as_ref())
+        } else if replication.failures > 1 || unreached.is_some() {
+            (
+                ReplicationPhase::Error,
+                replication.fault.as_ref().or(unreached.as_ref()),
+            )
         } else {
             (ReplicationPhase::Starting, None)
         };

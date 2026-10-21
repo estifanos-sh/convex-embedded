@@ -436,7 +436,9 @@ time one of its facts moves; the local and replication machines reach only the p
 adapters (the devtools), since Convex's shape holds neither. It reads `starting` until the session first attaches, `online` while its
 socket is open and the deployment accepted its identity, `offline` while the network is down or a
 socket it attached with is lost, `error` while a pull diagnostic holds it, after a terminal
-failure, and from the second failed attempt in a row, and `closed` once stopped. The effect also
+failure, and from the second failed attempt in a row (a client that could not start or read its
+identity, or, while it reads its first identity, a connection that failed), and `closed` once
+stopped. The effect also
 carries Convex's own `ConnectionState` facts (`BaseConvexClient.connectionState`): whether the
 socket is connected, whether it ever connected, the connections and the retries in a row, the
 actions in flight, and the mutations in flight with the oldest request's wall time. A write the

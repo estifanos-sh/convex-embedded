@@ -85,6 +85,9 @@ pub struct SyncClient {
     /// Mutations a new connection does not send again until [`Self::resume`], each with whether
     /// a restart passed it by: their owner made them under an identity the session is moving off.
     withheld: BTreeMap<SessionRequestSeqNumber, bool>,
+    /// From [`Self::pause`] until the next `Authenticate` is queued: the mutations and actions
+    /// requested meanwhile, which no socket takes before the identity they were made for.
+    paused: Option<BTreeSet<SessionRequestSeqNumber>>,
 }
 
 impl Default for SyncClient {
@@ -117,6 +120,7 @@ impl SyncClient {
             older_auth: false,
             authenticated: false,
             withheld: BTreeMap::new(),
+            paused: None,
         }
     }
 
@@ -274,7 +278,7 @@ impl SyncClient {
             udf_path: path,
             args,
         };
-        self.outgoing.push_back(message.clone());
+        self.request(request_id, &message);
         self.mutations.insert(request_id, (message, at));
     }
 
@@ -302,11 +306,42 @@ impl SyncClient {
     }
 
     /// Lets the withheld mutations go: each a restart passed by, still unanswered, is queued again
-    /// in request order.
+    /// in request order, and counts as one that restart sent until the deployment answers it.
     pub fn resume(&mut self) {
         for (request, passed) in std::mem::take(&mut self.withheld) {
             if let Some((message, _)) = self.mutations.get(&request).filter(|_| passed) {
                 self.outgoing.push_back(message.clone());
+                self.older_mutations.insert(request);
+            }
+        }
+    }
+
+    /// Holds every mutation and action requested from now on until the next `Authenticate` is
+    /// queued, which they follow in request order: convex-js pauses its socket from `setAuth`
+    /// until the new token is in (`AuthenticationManager.setConfig`, `WebSocketManager.pause`), so
+    /// none runs under the identity the application replaced.
+    pub fn pause(&mut self) {
+        self.paused.get_or_insert_default();
+    }
+
+    /// Queues a request's message, or holds it while paused.
+    fn request(&mut self, request: SessionRequestSeqNumber, message: &ClientMessage) {
+        match &mut self.paused {
+            Some(paused) => {
+                paused.insert(request);
+            }
+            None => self.outgoing.push_back(message.clone()),
+        }
+    }
+
+    /// Ends a pause: what it held is queued, in request order, as convex-js's `RequestManager`
+    /// `resume` sends its requests not yet sent.
+    fn unpause(&mut self) {
+        for request in self.paused.take().into_iter().flatten() {
+            if let Some((message, _)) = self.mutations.get(&request) {
+                self.outgoing.push_back(message.clone());
+            } else if let Some(action) = self.actions.get(&request) {
+                self.outgoing.push_back(action.message.clone());
             }
         }
     }
@@ -332,7 +367,7 @@ impl SyncClient {
             udf_path: path,
             args,
         };
-        self.outgoing.push_back(message.clone());
+        self.request(request_id, &message);
         self.actions.insert(
             request_id,
             Action {
@@ -365,8 +400,14 @@ impl SyncClient {
     /// Queue `token` as the session's identity from the next identity version. Signing out a
     /// session that names no user sends nothing, as convex-js clears auth only `if
     /// (this.syncState.hasAuth())` (`AuthenticationManager.refetchToken`): a new identity version
-    /// would have the deployment run every query again for the identity it already holds.
+    /// would have the deployment run every query again for the identity it already holds. What a
+    /// pause held follows it.
     pub fn authenticate(&mut self, token: AuthenticationToken) {
+        self.identify(token);
+        self.unpause();
+    }
+
+    fn identify(&mut self, token: AuthenticationToken) {
         let user = matches!(token, AuthenticationToken::User(_));
         if !user && !self.authenticated {
             return;
@@ -390,18 +431,26 @@ impl SyncClient {
         self.older_auth = false;
         self.authenticated = false;
         if let Some(token) = token.filter(|token| *token != AuthenticationToken::None) {
-            self.authenticate(token);
+            self.identify(token);
             self.older_auth = true;
+            self.paused = None;
         }
         self.older_queries = self.keys.keys().copied().collect();
         for (request, passed) in &mut self.withheld {
             *passed = self.mutations.contains_key(request);
         }
+        let paused = self.paused.take();
+        let held = |request: &SessionRequestSeqNumber| {
+            self.withheld.contains_key(request)
+                || paused
+                    .as_ref()
+                    .is_some_and(|paused| paused.contains(request))
+        };
         self.older_mutations = self
             .mutations
             .keys()
-            .filter(|request| !self.withheld.contains_key(request))
             .chain(self.actions.keys())
+            .filter(|request| !held(request))
             .copied()
             .collect();
         let modifications = self
@@ -425,13 +474,13 @@ impl SyncClient {
         let mut mutations = self
             .mutations
             .iter()
-            .filter(|(id, _)| !self.withheld.contains_key(id))
+            .filter(|(id, _)| !held(id))
             .map(|(id, (message, _))| (*id, message))
             .peekable();
         let mut actions = self
             .actions
             .iter()
-            .filter(|(_, action)| !action.sent)
+            .filter(|(id, action)| !action.sent && !held(id))
             .map(|(id, action)| (*id, &action.message))
             .peekable();
         loop {
@@ -445,6 +494,7 @@ impl SyncClient {
                 self.outgoing.push_back(message.clone());
             }
         }
+        self.paused = paused;
     }
 
     /// Whether the deployment has answered everything the last restart sent again: Convex's client

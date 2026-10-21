@@ -150,7 +150,9 @@ pub enum Command {
     /// them, and a new connection sends none of them again. An identity that keeps the store in
     /// the partition the session is bound to takes the answers up and sends again what a new
     /// connection passed by; one that moves the store ends the driver, closed, with them dropped,
-    /// the writes left queued in the partition they were made in (docs/laws/identity.md,
+    /// the writes left queued in the partition they were made in. The host's mutations and
+    /// actions asked for meanwhile go only after the new token's `Authenticate`, and a socket that
+    /// drops during the pause leaves the read waiting for the next (docs/laws/identity.md,
     /// Partition switch).
     Authenticate { provider: Option<u32> },
     /// A change to the scope.
@@ -442,6 +444,12 @@ impl RemoteDriver {
         self.session.open()
     }
 
+    /// Why the session's last connection ended: Convex's `lastCloseReason`.
+    #[must_use]
+    pub fn last_close_reason(&self) -> &str {
+        &self.session.last_close_reason
+    }
+
     /// The session's mutations in flight as Convex counts them, less the push batches not yet
     /// answered, whose writes the store counts while they are queued; its actions in flight; and
     /// the wall instant the oldest was requested at.
@@ -719,25 +727,15 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// The identity calls a session that is down cannot answer: each fails as the link did, as a
-    /// call that needs the deployment does while it is out of reach, and its host starts again,
-    /// the start waiting for the reconnect clock.
+    /// The actions a session that is down cannot run: each fails as the link did. Its identity
+    /// read waits on, as a query of Convex's client does across a reconnect: the next socket
+    /// subscribes it again, and a token it waits for still answers it.
     fn unreachable(&mut self) {
         if !matches!(
             self.session.link,
             session::Link::Down(session::Down::Retrying | session::Down::Unreachable)
         ) {
             return;
-        }
-        for (call, query) in self.session.ops.calls() {
-            if let Some(query) = query {
-                self.session.base.unsubscribe(query);
-            }
-            let reason = format!(
-                "the session is not connected: {}",
-                self.session.last_close_reason
-            );
-            self.answer(call, Err(RemoteError::Transport(reason)));
         }
         let reason = self.session.last_close_reason.clone();
         let offline = || {
@@ -794,6 +792,7 @@ impl RemoteDriver {
                 self.authenticating = true;
                 let lanes = self.session.ops.lanes().collect::<Vec<_>>();
                 self.session.base.withhold(lanes);
+                self.session.base.pause();
                 for replaced in self.session.authenticate(call, provider)? {
                     self.answer(replaced, Err(RemoteError::Closed));
                 }
