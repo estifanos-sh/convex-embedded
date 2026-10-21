@@ -1,6 +1,8 @@
 //! The one counting allocator: what a measured build allocates, holds and peaks at. It is linked
 //! only into artifacts built with a `heap` feature, which are never packed; memory is reported,
 //! never gated.
+//!
+//! Architecture: `docs/content/architecture/crates/measurement/+page.md`.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

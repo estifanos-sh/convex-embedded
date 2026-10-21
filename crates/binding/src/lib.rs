@@ -3,8 +3,10 @@
 //! One binary encoding of the storage port's receiver table, generated for this crate and for the
 //! package's TypeScript from `BINDING_DECLARATION` (`packages/embedded/src/contract/binding.ts`), so
 //! the two sides cannot drift. A call is its operation's number and its arguments; a reply is a
-//! status byte and the answer or the failure's message. Every transport carries these bytes
+//! status byte and the answer or the typed `Failure`. Every transport carries these bytes
 //! unchanged: the Node and Bun addons, the browser's WASM exports, and the mobile bridge.
+//!
+//! Architecture: `docs/content/architecture/crates/binding/+page.md`.
 
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
 #![deny(clippy::unwrap_used, clippy::expect_used)]

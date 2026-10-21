@@ -2,6 +2,8 @@
 //!
 //! The codec runtime every generated call is written with, and the Convex [`Value`] every document,
 //! row, argument and result crosses a boundary as, kept in one representation inside the system.
+//!
+//! Architecture: `docs/content/architecture/crates/value/+page.md`.
 
 #![feature(ascii_char, ascii_char_variants)]
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.

@@ -22,6 +22,8 @@
 //! for call. ICU replaces a locale's aliases only in C++, so [`locale`] ports that step. Natively
 //! ICU4C links into this crate; in the browser it is a WebAssembly module of its own that shares the engine's
 //! memory, which the host instantiates at the first call into it.
+//!
+//! Architecture: `docs/content/architecture/crates/icu/+page.md`.
 
 pub mod collator;
 mod data;

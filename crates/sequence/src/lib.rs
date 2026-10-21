@@ -6,6 +6,8 @@
 //! deployment's component adapt.
 //! `packages/embedded/src/sequence` is the same engine in TypeScript, for the deployment;
 //! `packages/embedded/bench/run.ts --race merge` holds the two together line for line.
+//!
+//! Architecture: `docs/content/architecture/crates/sequence/+page.md`.
 
 mod claim;
 mod diff;

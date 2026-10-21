@@ -3,6 +3,8 @@
 //! The shims sit over the host loop (`crates/host`), which owns the serial thread each store's core
 //! runs on. A platform names its store by the handle its open answered; the caller never enters the
 //! store, and a wait for a reply keeps no lock the core needs.
+//!
+//! Architecture: `docs/content/architecture/crates/mobile/+page.md`.
 
 #[cfg(any(target_os = "android", feature = "abi"))]
 mod android;

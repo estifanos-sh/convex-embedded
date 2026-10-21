@@ -9,6 +9,8 @@
 //! the device counts as ready (`docs/laws/engine.md`, "Pack"), so a read either answers the bytes,
 //! answers that the installed section holds no such item ([`Error::Absent`]), or fails because no
 //! section is the name's, which is a packaging bug.
+//!
+//! Architecture: `docs/content/architecture/crates/pack/+page.md`.
 
 mod dat;
 #[cfg(unix)]

@@ -1,7 +1,8 @@
 //! The one queue of what the core hands its host, in the order the core released it: the answers
 //! to the host's calls and the effects for its performers. It alone builds a `settle` and a
 //! `publish` (`.ast-grep/rules/outbox-only.yml`), so no answer can overtake what was released
-//! before it, and no commit is settled before the watches it changed have published.
+//! before it, and no commit is settled before the watches it changed have published. It is not
+//! the store's outbox of unsent writes (`crates/storage/src/outbox.rs`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 

@@ -3,6 +3,8 @@
 //! The addon is one N-API class over the core (`crates/kernel`) and the module exports the same
 //! calls directly. Both answer the storage port's call table (`crates/binding`), one encoded call in
 //! and one encoded reply out, and one exchange a turn carries the core's inputs and effects.
+//!
+//! Architecture: `docs/content/architecture/crates/node/+page.md`.
 
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
 #![deny(clippy::unwrap_used, clippy::expect_used)]

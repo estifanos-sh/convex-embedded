@@ -2,9 +2,13 @@
 //!
 //! Documents, indexes, collaborative fields, search, the outbox and the replication state are
 //! keyspaces of one [`lsm`] engine, reached through borrowing views that hold the store's
-//! operation lock (`Txn`). Reads and writes of a transaction commit as one batch; a query plans
-//! over the same keyspaces and returns in order, a page at a time, at a cost of what it touches.
-//! The crate is network-free: replication drives it from `crates/remote`.
+//! operation lock (`Txn`) or, for a few point reads, a pinned snapshot. Reads and writes of a
+//! transaction commit as one batch; a query runs a caller's plan over the same keyspaces and
+//! returns in order, a page at a time, at a cost of what it touches. File bytes live in arenas
+//! beside the engine, and unsent writes in the frozen outbox (`outbox.rs`). The crate is
+//! network-free: replication drives it from `crates/remote`.
+//!
+//! Architecture: `docs/content/architecture/crates/storage/+page.md`.
 
 mod arena;
 mod chunks;

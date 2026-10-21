@@ -1,11 +1,14 @@
 //! A log-structured key-value engine.
 //!
 //! A commit appends one checksummed frame to the log; a durable commit or `flush` syncs it.
-//! Maintenance folds the memtable, in bounded steps, into a new immutable sorted segment (and,
-//! past a fan-in, merges segments), orders it before a manifest naming it and a fresh log, orders
-//! that, and only then deletes what the old manifest named. Recovery reads the newest valid
-//! manifest slot and replays the checksum-valid prefix of its log. Reads pin a version and take
-//! no lock.
+//! Maintenance folds the frozen memtable, in bounded steps, into a new immutable sorted segment
+//! (and merges segments until each weighs more than twice all newer ones together), orders it
+//! before a manifest naming it and a fresh log, orders that, and only then deletes what the old
+//! manifest named. Recovery reads the newest valid manifest slot, replays the frozen log and then
+//! the checksum-valid prefix of the live one. Reads pin a version and take neither the state lock
+//! nor the work lock.
+//!
+//! Architecture: `docs/content/architecture/crates/lsm/+page.md`.
 
 #![feature(vec_push_within_capacity)]
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.

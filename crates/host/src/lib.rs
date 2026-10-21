@@ -1,4 +1,4 @@
-//! The one host loop every native platform drives its core with (sans-IO §2.1, thin hosts §3.3).
+//! The one host loop every native platform drives its core with (`docs/laws/shape.md`).
 //!
 //! A host crate, not a core one: it owns the serial thread the core runs on and the one inbox
 //! (`mpsc`) every event reaches that thread through. Each pass takes the events queued, answers
@@ -13,6 +13,8 @@
 //! the store's inbox is let go of once its thread has closed the store, so a completion that
 //! outlives its store (a socket's reader, a transfer finishing late) is refused as closed rather
 //! than reaching freed memory or another store.
+//!
+//! Architecture: `docs/content/architecture/crates/host/+page.md`.
 
 mod answer;
 mod clock;

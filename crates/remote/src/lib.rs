@@ -5,6 +5,8 @@
 //! a socket, never waits on anything but the store, and keeps no timer (`Input`, `Effect`). The
 //! durable local engine remains [`storage`]; this crate depends on it, and storage stays
 //! network-free.
+//!
+//! Architecture: `docs/content/architecture/crates/remote/+page.md`.
 
 mod chunk;
 mod claims;
