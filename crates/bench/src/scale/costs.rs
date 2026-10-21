@@ -323,6 +323,7 @@ impl Forest {
                     leaves,
                     parent: Some(self.c),
                     left: None,
+                    value: None,
                 },
             ),
         )?;
@@ -418,6 +419,7 @@ pub(crate) fn trees() -> Result<Vec<String>, String> {
                     leaves: forest.b,
                     parent: Some(bottom),
                     left: None,
+                    value: None,
                 },
             ),
             &placing,

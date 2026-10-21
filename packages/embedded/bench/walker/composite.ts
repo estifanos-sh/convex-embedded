@@ -422,6 +422,7 @@ export class Kinds3 {
                     leaves: rename(edit.leaves),
                     parent: optional(edit.parent),
                     left: optional(edit.left),
+                    value: edit.value,
                   },
         };
       }

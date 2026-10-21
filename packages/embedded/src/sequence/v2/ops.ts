@@ -100,27 +100,31 @@ export type ListEdit =
     }
   /** `0x05 range`: the placements rendering between its ends. */
   | { readonly kind: "retract"; readonly range: Range }
-  /** `0x07 item leaves opt(parent) opt(leftKey)`: its new placement's key is minted, never written. */
+  /**
+   * `0x07 item leaves opt(parent) opt(leftKey) opt(value)`: its new placement's key is minted, never
+   * written; a plain item carries its value.
+   */
   | {
       readonly kind: "move";
       readonly item: Id;
       readonly leaves: Id;
       readonly parent: Id | undefined;
       readonly left: Id | undefined;
+      readonly value: Value | undefined;
     };
 
 /**
  * What a placement places: a fresh item and its value (a plain value, or a map item's plain
- * fields), or an existing item, which a move or the cycle law places again.
+ * fields), or an existing item, which a move or the cycle law places again, and a plain one's value.
  */
 export type Content =
   | { readonly kind: "value"; readonly value: Value }
-  | { readonly kind: "item"; readonly item: Id };
+  | { readonly kind: "item"; readonly item: Id; readonly value: Value | undefined };
 
 /** A list or tree op as a canonical entry carries it. */
 export type ListOp =
   /**
-   * `0x04 opt(parent) opt(left) count (key (0x00 value | 0x01 item))*`: right after `left`, each
+   * `0x04 opt(parent) opt(left) count (key (0x00 value | 0x01 item opt(value)))*`: right after `left`, each
    * placement keyed by its own key.
    */
   | {
@@ -362,6 +366,7 @@ function writeListEdit(edit: ListEdit, out: Bytes): void {
       Codec.id(out, edit.leaves);
       Codec.optId(out, edit.parent);
       Codec.optId(out, edit.left);
+      Codec.optValue(out, edit.value);
   }
 }
 
@@ -381,7 +386,8 @@ function readListEdit(tag: number, reader: Reader): ListEdit {
       const item = Codec.readId(reader);
       const leaves = Codec.readId(reader);
       const parent = Codec.readOptId(reader);
-      return { kind: "move", item, leaves, parent, left: Codec.readOptId(reader) };
+      const left = Codec.readOptId(reader);
+      return { kind: "move", item, leaves, parent, left, value: Codec.readOptValue(reader) };
     }
   }
 }
@@ -413,6 +419,7 @@ function writeListOp(op: ListOp, out: Bytes): void {
         } else {
           out.byte(1);
           Codec.id(out, content.item);
+          Codec.optValue(out, content.value);
         }
       }
       return;
@@ -439,7 +446,7 @@ function readListOp(tag: number, reader: Reader): ListOp {
         const content: Content =
           reader.tag(2) === 0
             ? { kind: "value", value: reader.value() }
-            : { kind: "item", item: Codec.readId(reader) };
+            : { kind: "item", item: Codec.readId(reader), value: Codec.readOptValue(reader) };
         items.push([key, content]);
       }
       return { kind: "place", parent, left, items };

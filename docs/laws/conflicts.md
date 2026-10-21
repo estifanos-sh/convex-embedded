@@ -55,4 +55,6 @@ field's sequencer orders every record it places once, in the field's log (the ca
   scalars and key with its fold seq, so an entry applied after it, placed before it, leaves them as
   the record set them; the record's own entry releases the claim (`crates/sequence/src/v2/marks.rs`).
 - Retired containers: an edit of a retracted item's fields applies to its container, which is kept
-  for its life, and renders nothing, as the item does not.
+  for its life, and renders nothing, as the item does not. A plain list's item keeps its value for its life
+  too, and a move of one carries it: a list opened from its pages holds the values its view
+  renders alone, so an item retracted there that a record moves again takes its value from the move.

@@ -206,8 +206,9 @@ stand on branches no record the deployment sequences stands on; the engine parit
 records. Between the hosts the v2 engine's ports (Rust natively and under Node's WASI, and
 TypeScript, `crates/bench/src/merge/parity.rs` and `bench/walker.ts`) are held to one output
 (`bench/runner/merge.ts`): each types every trace and 40 generated histories (`parity generate`) as
-records of several devices with some in flight, and any digest they part on fails the bench. The
-engines it races are its dependencies alone: npm devDependencies of the bench and the `rivals` feature
+records of several devices with some in flight, and any digest they part on fails the bench; the
+composite cases (`walker/composite.ts`, `v2 kinds3`) replay the histories of fields of other kinds
+that once parted a device from the head, and a device that parts fails it. The engines it races are its dependencies alone: npm devDependencies of the bench and the `rivals` feature
 of `crates/bench`, which oxlint `no-restricted-imports` and the `engines` task refuse anywhere else.
 `--host node --venue backend` (or `--host bun`) races the replication workloads (`remote-edits`, `catch-up`, `push`)
 against a private local backend, and writes beside its report what the backend ran over each timed

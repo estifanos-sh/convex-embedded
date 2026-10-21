@@ -550,6 +550,7 @@ pub(crate) fn run() {
             leaves: id(5),
             parent: None,
             left: None,
+            value: Some(string("b1")),
         }),
         EditForm::Keyed(KeyedEdit::Assign {
             key: "k".to_owned(),
@@ -595,7 +596,7 @@ pub(crate) fn run() {
             left: Some(id(5)),
             items: vec![
                 (id(20), Content::Value(Value::Int64(2))),
-                (id(5), Content::Item(id(4))),
+                (id(5), Content::Item(id(4), Some(string("b1")))),
             ],
         }),
         OpForm::List(ListOp::Retract(Interval {

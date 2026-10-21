@@ -92,6 +92,7 @@ impl Renames {
                     leaves,
                     parent,
                     left,
+                    ..
                 }) => {
                     self.id(item);
                     self.id(leaves);

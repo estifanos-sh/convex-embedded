@@ -404,6 +404,7 @@ export async function frames(): Promise<string[]> {
         leaves: id(5),
         parent: undefined,
         left: undefined,
+        value: "b1",
       },
     },
     { kind: "keyed", edit: { kind: "assign", key: "k", value: 1n } },
@@ -429,7 +430,7 @@ export async function frames(): Promise<string[]> {
         left: id(5),
         items: [
           [id(20), { kind: "value", value: 2n }],
-          [id(5), { kind: "item", item: id(4) }],
+          [id(5), { kind: "item", item: id(4), value: "b1" }],
         ],
       },
     },

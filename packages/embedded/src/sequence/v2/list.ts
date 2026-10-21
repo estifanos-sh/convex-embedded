@@ -70,10 +70,10 @@ interface Live {
   readonly tag: Tag;
 }
 
-/** What a placement places: fresh items' values, or an existing item. */
+/** What a placement places: fresh items' values, or an existing item and a plain one's value. */
 type Arrival =
   | { readonly kind: "values"; readonly values: readonly Value[] }
-  | { readonly kind: "item"; readonly item: Id };
+  | { readonly kind: "item"; readonly item: Id; readonly value: Value | undefined };
 
 /** A run of placement keys: its first, its length and the list holding it. */
 interface Keyed {
@@ -271,6 +271,19 @@ export class List {
 
   #keep(item: Id, value: Value): void {
     this.#valued.set(item, this.#values.push([item, value]));
+  }
+
+  /**
+   * A plain item a placement places again, and the value it carries: a list opened from its pages
+   * holds the values of the items its view renders alone, so an item retracted there and moved
+   * by a record that saw it takes its value from the move.
+   */
+  #carry(content: { readonly item: Id; readonly value: Value | undefined }): Value | undefined {
+    if (!this.plain) return undefined;
+    const held = this.value(content.item);
+    if (held !== undefined || content.value === undefined) return held;
+    this.#keep(content.item, content.value);
+    return content.value;
   }
 
   /** File a run of placement keys under the list holding it: a tree's, whose lists `holder` tells apart. */
@@ -475,7 +488,7 @@ export class List {
     } else {
       this.#link(content.item, first);
       items = [content.item];
-      placed = [[first, { kind: "item", item: content.item }]];
+      placed = [[first, { kind: "item", item: content.item, value: this.#carry(content) }]];
     }
     this.#show(parent, placement.rank, items);
     return {
@@ -701,7 +714,12 @@ export class List {
     out.push({
       op: {
         kind: "list",
-        op: { kind: "place", parent: back, left: canon, items: [[revert, { kind: "item", item }]] },
+        op: {
+          kind: "place",
+          parent: back,
+          left: canon,
+          items: [[revert, { kind: "item", item, value: undefined }]],
+        },
       },
       rank,
       len: 1,
@@ -742,7 +760,14 @@ export class List {
     const left = this.#leave(edit.item, edit.leaves, placing, op, settle);
     if (left !== undefined) out.push(left);
     out.push(
-      this.#arrive(edit.parent, edit.left, key, { kind: "item", item: edit.item }, placing, op),
+      this.#arrive(
+        edit.parent,
+        edit.left,
+        key,
+        { kind: "item", item: edit.item, value: edit.value },
+        placing,
+        op,
+      ),
     );
     settle.placed.push(edit.item);
     return [out, []];
@@ -778,9 +803,10 @@ export class List {
       const key = mint.take(1);
       this.#leave(change.id, leaves, placing, op, settle);
       const left = this.#gap(change.to, change.rank, placing);
-      this.#arrive(change.to, left, key, { kind: "item", item: change.id }, placing, op);
+      const value = this.plain ? this.value(change.id) : undefined;
+      this.#arrive(change.to, left, key, { kind: "item", item: change.id, value }, placing, op);
       settle.placed.push(change.id);
-      return [{ kind: "move", item: change.id, leaves, parent: change.to, left }, []];
+      return [{ kind: "move", item: change.id, leaves, parent: change.to, left, value }, []];
     } else throw new EmbeddedInvalidArgumentError("a change a list does not take");
     const [, fresh] = this.place(edit, placing, mint, op, settle);
     return [edit, fresh];
@@ -863,6 +889,7 @@ export class List {
       this.#file(key, len, parent);
       let placed: Id[];
       if (content.kind === "item") {
+        this.#carry(content);
         this.#link(content.item, key);
         placed = [content.item];
       } else {

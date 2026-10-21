@@ -463,6 +463,7 @@ fn settle(k: u64, moved: bool) -> Result<Cost, String> {
                         leaves: id(at),
                         parent: None,
                         left,
+                        value: None,
                     },
                 )
             })

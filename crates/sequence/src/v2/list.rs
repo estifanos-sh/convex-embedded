@@ -53,28 +53,30 @@ pub enum ListEdit {
     },
     /// `0x05 range`: the placements rendering between its ends.
     Retract(Range),
-    /// `0x07 item leaves opt(parent) opt(leftKey)`: its new placement's key is minted, never
-    /// written.
+    /// `0x07 item leaves opt(parent) opt(leftKey) opt(value)`: its new placement's key is
+    /// minted, never written; a plain item carries its value.
     Move {
         item: Id,
         leaves: Id,
         parent: Option<Id>,
         left: Option<Id>,
+        value: Option<Value>,
     },
 }
 
 /// What a placement places: a fresh item and its value (a plain value, or a map item's plain
-/// fields), or an existing item, which a move or the cycle law places again.
+/// fields), or an existing item, which a move or the cycle law places again, and a plain one's
+/// value.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     Value(Value),
-    Item(Id),
+    Item(Id, Option<Value>),
 }
 
 /// A list or tree op as a canonical entry carries it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ListOp {
-    /// `0x04 opt(parent) opt(left) count (key (0x00 value | 0x01 item))*`: right after `left`,
+    /// `0x04 opt(parent) opt(left) count (key (0x00 value | 0x01 item opt(value)))*`: right after `left`,
     /// each placement keyed by its own key.
     Place {
         parent: Option<Id>,
@@ -121,12 +123,14 @@ impl ListEdit {
                 leaves,
                 parent,
                 left,
+                value,
             } => {
                 out.byte(Self::MOVE);
                 codec::id(out, item);
                 codec::id(out, leaves);
                 codec::opt_id(out, parent.as_ref());
                 codec::opt_id(out, left.as_ref());
+                codec::opt_value(out, value.as_ref());
             }
         }
     }
@@ -153,6 +157,7 @@ impl ListEdit {
                 leaves: codec::read_id(reader)?,
                 parent: codec::read_opt_id(reader)?,
                 left: codec::read_opt_id(reader)?,
+                value: codec::read_opt_value(reader)?,
             }),
         }
     }
@@ -187,9 +192,10 @@ impl ListOp {
                             out.byte(0);
                             value.write(out);
                         }
-                        Content::Item(item) => {
+                        Content::Item(item, value) => {
                             out.byte(1);
                             codec::id(out, item);
+                            codec::opt_value(out, value.as_ref());
                         }
                     }
                 }
@@ -221,7 +227,7 @@ impl ListOp {
                     let key = codec::read_id(reader)?;
                     let content = match reader.tag(2)? {
                         0 => Content::Value(Value::read(reader)?),
-                        _ => Content::Item(codec::read_id(reader)?),
+                        _ => Content::Item(codec::read_id(reader)?, codec::read_opt_value(reader)?),
                     };
                     items.push((key, content));
                 }
@@ -559,6 +565,22 @@ impl List {
             .insert(item, u32::try_from(slot).unwrap_or(u32::MAX));
     }
 
+    /// A plain item a placement places again, and the value it carries: a list opened from its
+    /// pages holds the values of the items its view renders alone, so an item retracted there
+    /// and moved by a record that saw it takes its value from the move.
+    fn carry(&mut self, item: Id, value: Option<&Value>) -> Result<Option<Value>, Error> {
+        if !self.plain {
+            return Ok(None);
+        }
+        if let Some(held) = self.value(&item)? {
+            return Ok(Some(held));
+        }
+        if let Some(value) = value {
+            self.keep(item, Arc::from(value.encode()));
+        }
+        Ok(value.cloned())
+    }
+
     /// Placement `key`, where it stands, and its list.
     fn spot(&self, key: &Id) -> Result<(Option<Id>, Spot), Error> {
         let parent = self.holder(key)?;
@@ -770,10 +792,10 @@ impl List {
         let canon = placement.cursor.as_ref().map(Spot::id);
         let len = match content {
             Arrival::Values(values) => u32::try_from(values.len()).unwrap_or(u32::MAX),
-            Arrival::Item(_) => 1,
+            Arrival::Item(..) => 1,
         };
         let mut run = Run::new(first, len, canon, placement.depth, tag);
-        if let Arrival::Item(item) = content {
+        if let Arrival::Item(item, _) = content {
             run.extra().item = Some(item);
         }
         sibling.lane().insert(&placement, run, left, placing)?;
@@ -797,9 +819,10 @@ impl List {
                     .collect();
                 (items, placed)
             }
-            Arrival::Item(item) => {
+            Arrival::Item(item, value) => {
+                let value = self.carry(item, value)?;
                 self.link(&item, &first)?;
-                (vec![item], vec![(first, Content::Item(item))])
+                (vec![item], vec![(first, Content::Item(item, value))])
             }
         };
         self.show(parent, placement.rank, &items)?;
@@ -1116,7 +1139,7 @@ impl List {
             op: OpForm::List(ListOp::Place {
                 parent: back,
                 left: canon,
-                items: vec![(revert, Content::Item(*item))],
+                items: vec![(revert, Content::Item(*item, None))],
             }),
             rank,
             len: 1,
@@ -1156,13 +1179,21 @@ impl List {
                 leaves,
                 parent,
                 left,
+                value,
             } => {
                 let key = mint.take(1);
                 let mut out: Vec<Placed> = self
                     .leave(item, leaves, placing, op, settle)?
                     .into_iter()
                     .collect();
-                out.push(self.arrive(*parent, *left, key, Arrival::Item(*item), placing, op)?);
+                out.push(self.arrive(
+                    *parent,
+                    *left,
+                    key,
+                    Arrival::Item(*item, value.as_ref()),
+                    placing,
+                    op,
+                )?);
                 settle.placed.push(*item);
                 Ok((out, Vec::new()))
             }
@@ -1221,7 +1252,15 @@ impl List {
                 let key = mint.take(1);
                 self.leave(id, &leaves, placing, op, settle)?;
                 let left = self.gap(*to, u64::from(*rank), placing)?;
-                self.arrive(*to, left, key, Arrival::Item(*id), placing, op)?;
+                let value = if self.plain { self.value(id)? } else { None };
+                self.arrive(
+                    *to,
+                    left,
+                    key,
+                    Arrival::Item(*id, value.as_ref()),
+                    placing,
+                    op,
+                )?;
                 settle.placed.push(*id);
                 return Ok(Some((
                     ListEdit::Move {
@@ -1229,6 +1268,7 @@ impl List {
                         leaves,
                         parent: *to,
                         left,
+                        value,
                     },
                     Vec::new(),
                 )));
@@ -1517,7 +1557,7 @@ impl List {
         let mut at = 0;
         while at < items.len() {
             let (key, content) = &items[at];
-            if let Content::Item(item) = content {
+            if let Content::Item(item, _) = content {
                 if self.tail(item)?.1.tag().seq >= FOLD {
                     // A fold moved it since, which keeps its newest placement: the fold's.
                     return Err(Error::mismatch("a placement of an item a fold moved"));
@@ -1540,7 +1580,7 @@ impl List {
             if let Some(owner) = owner.filter(|owner| *owner != key.writer) {
                 run.extra().owner = Some(owner);
             }
-            if let Content::Item(item) = content {
+            if let Content::Item(item, _) = content {
                 run.extra().item = Some(*item);
             }
             let named = cursor.as_ref().map(|spot| spot.total);
@@ -1560,7 +1600,8 @@ impl List {
             }
             self.index(*key, len, parent);
             let placed: Vec<Id> = match content {
-                Content::Item(item) => {
+                Content::Item(item, value) => {
+                    self.carry(*item, value.as_ref())?;
                     self.link(item, key)?;
                     vec![*item]
                 }
@@ -2045,5 +2086,5 @@ fn found<T>(outcome: Result<T, Error>) -> Result<Option<T>, Error> {
 #[derive(Clone, Copy)]
 enum Arrival<'a> {
     Values(&'a [Value]),
-    Item(Id),
+    Item(Id, Option<&'a Value>),
 }

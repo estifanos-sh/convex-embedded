@@ -885,8 +885,31 @@ const kindsParity = (runner: string, prefix: string): void => {
 };
 
 /**
+ * Hold the deployment's path for fields of other kinds to its devices (`walker/composite.ts`) over
+ * the histories that once parted them: every device must end on the head. A plain list's item a
+ * Head'ed record retracted, which a later record of its writer moved across a reclaim, took no
+ * value on a list opened from its pages until the move carried it.
+ */
+const composites = (runner: string): void => {
+  const output = workspace.read(
+    "node",
+    ["--no-warnings", runner, "v2", "kinds3", "ids", "3", "60", "2", "1", "4", "7"],
+    { env: workspace.environment({ EMBEDDED_DIVERGE: "3", EMBEDDED_RECLAIM: "4" }) },
+  );
+  const failures = output
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .flatMap((line) => {
+      const parsed: unknown = JSON.parse(line);
+      return record(parsed) && parsed["agreed"] === true ? [] : [line];
+    });
+  fail("a device parts from the head of a field of another kind", failures);
+};
+
+/**
  * Editing traces through each merge engine natively (`crates/bench/src/merge/race.rs`), the engine
- * and kinds parity between the Rust and TypeScript ports, then each browser (`bench/merge.ts`).
+ * and kinds parity between the Rust and TypeScript ports, the composite cases, then each browser
+ * (`bench/merge.ts`).
  */
 const mergeRace = async (prefix: string): Promise<void> => {
   const browsers = values.host !== "browser" ? [] : (list(values.browsers) ?? ["chromium"]);
@@ -906,6 +929,7 @@ const mergeRace = async (prefix: string): Promise<void> => {
   await workspace.cargo("-p", "bench", "--release", "--bin", "bench", "--target", "wasm32-wasip1");
   engineParity(runner, named, prefix);
   kindsParity(runner, prefix);
+  composites(runner);
   if (browsers.length > 0) {
     await workspace.build("bench");
   }

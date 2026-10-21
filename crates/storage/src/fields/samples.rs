@@ -270,6 +270,7 @@ impl Samples {
                             leaves: Self::id(2),
                             parent: None,
                             left: Some(Self::id(1)),
+                            value: None,
                         }),
                     },
                     v2::Edit {
