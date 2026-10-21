@@ -41,6 +41,15 @@ pub(super) struct Applied<'a> {
     revisions: &'a [crate::types::RemoteRevisionMapping],
 }
 
+/// The `ConvexError` data a rejected record carries, as the deployment disclosed it: what a
+/// Convex client reads as `error.data`.
+fn rejected_data(record: Option<&sequence::Answer>) -> Option<&Value> {
+    match record {
+        Some(sequence::Answer::Rejected { data, .. }) => data.as_ref(),
+        _ => None,
+    }
+}
+
 impl EmbeddedStore {
     pub(super) fn validate_remote_push_settlement(
         &self,
@@ -446,15 +455,15 @@ impl Txn<'_> {
             )?,
             RemoteSettlementOutcome::Rejected {
                 rejection,
-                data,
                 schedules,
                 targets,
                 projections,
             } => {
                 let identity = self.identity_key.read();
                 let error = rejection.record();
+                let data = rejected_data(settlement.record.as_ref());
                 self.driver.keys(&mut |keys| {
-                    keys.mutation_reject(&identity, &settlement.mutation_id, &error, data.as_ref())
+                    keys.mutation_reject(&identity, &settlement.mutation_id, &error, data)
                 })?;
                 self.remote_push_reject(settlement, schedules, targets, projections, &settling)?
             }
@@ -680,11 +689,12 @@ impl Txn<'_> {
         settling: &super::revision::Settling<'_>,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let (error, refused) = match &settlement.outcome {
-            RemoteSettlementOutcome::Rejected {
-                rejection, data, ..
-            } => (
+            RemoteSettlementOutcome::Rejected { rejection, .. } => (
                 rejection.record(),
-                Some(super::revision::Refused::of(*rejection, data.as_ref())),
+                Some(super::revision::Refused::of(
+                    *rejection,
+                    rejected_data(settlement.record.as_ref()),
+                )),
             ),
             RemoteSettlementOutcome::Applied { .. } => (String::new(), None),
         };

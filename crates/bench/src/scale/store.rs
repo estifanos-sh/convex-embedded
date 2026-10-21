@@ -741,7 +741,6 @@ fn settled(dir: &Path, n: usize) -> Result<u64, StorageError> {
             seq,
             RemoteSettlementOutcome::Rejected {
                 rejection: Rejection::Rejected,
-                data: None,
                 schedules: Vec::new(),
                 targets,
                 projections: Vec::new(),

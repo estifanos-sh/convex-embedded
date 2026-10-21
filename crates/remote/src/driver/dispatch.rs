@@ -842,10 +842,6 @@ impl PushLane {
         let mut from = 0;
         let mut queued = Some(front);
         while let Some(item) = queued.take() {
-            if ready.len() == failed.carries() {
-                cut = true;
-                break;
-            }
             let mut envelope = PushEnvelope::decode(item)?;
             if envelope.runtime.contract_id != runtime.contract_id {
                 return Err(RemoteError::DeploymentMismatch(format!(
@@ -897,8 +893,12 @@ impl PushLane {
             });
             records.push(record);
             if let Some(last) = ready.last() {
-                queued =
-                    queue.after(Some((last.envelope.commit_seq, &last.envelope.mutation_id)))?;
+                let last = (last.envelope.commit_seq, last.envelope.mutation_id.as_str());
+                if ready.len() == failed.carries() {
+                    cut = queue.follows(last)?;
+                    break;
+                }
+                queued = queue.after(Some(last))?;
             }
         }
         if ready.is_empty() {

@@ -187,6 +187,12 @@ impl Envelope<'_> {
     ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
         self.store.read(|txn| txn.push_envelope_after(previous))
     }
+
+    /// Whether a queued push follows the one `previous` names, without reading it.
+    pub fn follows(&self, previous: (i64, &str)) -> Result<bool, StorageError> {
+        self.store
+            .read(|txn| Ok(txn.push_watermark_after(Some(previous))?.is_some()))
+    }
 }
 
 impl Txn<'_> {
@@ -226,14 +232,14 @@ impl Txn<'_> {
     }
 
     /// The queued push after `previous`, or the front.
-    fn push_envelope_after(
+    fn push_watermark_after(
         &self,
         previous: Option<(i64, &str)>,
-    ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
+    ) -> Result<Option<String>, StorageError> {
         let identity = self.identity_key.read();
         let previous = previous
             .map(|(commit_seq, id)| (commit_seq, format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{id}")));
-        let Some(watermark) = self
+        Ok(self
             .driver
             .keys(&mut |keys| {
                 keys.remote_queued(
@@ -242,8 +248,14 @@ impl Txn<'_> {
                     1,
                 )
             })?
-            .pop()
-        else {
+            .pop())
+    }
+
+    fn push_envelope_after(
+        &self,
+        previous: Option<(i64, &str)>,
+    ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
+        let Some(watermark) = self.push_watermark_after(previous)? else {
             return Ok(None);
         };
         watermark

@@ -72,7 +72,7 @@ impl Settlement<'_> {
                             "a refused record's answer carries what its run did",
                         ));
                     }
-                    rejected(queued, code.rejection(), answer.data.clone(), projections)
+                    rejected(queued, code.rejection(), projections)
                 }
             };
             uploads(queued, answer, code.is_none())?;
@@ -147,12 +147,10 @@ impl Settlement<'_> {
 fn rejected(
     queued: &PushEnvelope,
     rejection: storage::Rejection,
-    data: Option<value::Value>,
     projections: Vec<AuthoritativeRow>,
 ) -> storage::RemoteSettlementOutcome {
     storage::RemoteSettlementOutcome::Rejected {
         rejection,
-        data,
         schedules: queued.local_schedule_ids.clone(),
         targets: queued
             .local_images

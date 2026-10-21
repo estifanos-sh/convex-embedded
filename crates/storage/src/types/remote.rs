@@ -571,9 +571,6 @@ pub enum RemoteSettlementOutcome {
     },
     Rejected {
         rejection: Rejection,
-        /// The `ConvexError` data the application's handler threw, as the deployment disclosed
-        /// it: what a Convex client reads as `error.data`.
-        data: Option<value::Value>,
         schedules: Vec<String>,
         targets: Vec<RemoteRowTarget>,
         projections: Vec<AuthoritativeRow>,
