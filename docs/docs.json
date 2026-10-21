@@ -127,6 +127,15 @@
           "slug": "/reference/exports"
         }
       ]
+    },
+    {
+      "label": "Architecture",
+      "items": [
+        {
+          "title": "Overview",
+          "slug": "/architecture/overview"
+        }
+      ]
     }
   ]
 }
