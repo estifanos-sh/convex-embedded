@@ -4,7 +4,7 @@ A collaborative field is sequenced: a push decides each record and queues it
 (`queue`, beside the immutable `records` row), and one driver action, started by a push's wake (one
 a call: its first record to queue a write schedules it for every record the call commits) and
 running under a term (`Driver`, `component/sequenced/driver.ts`), places every field's queue in
-batches: a query lists every queue at once (a snapshot read that meets no push), each field with
+batches: a query lists every queue at once (a snapshot read that meets no push, skipping the `by_field` index from field to field and reading one document for each id it hands out, so a hot field's backlog neither fills it nor hides another field), each field with
 records and no batch running starts one, and each batch is one transaction that places its records
 at the head, each merged on its writer's branch, writes one immutable log page, the field's own
 state and its head row once for the batch, and deletes the replica records below a release point
@@ -14,7 +14,7 @@ it wakes a fresh driver. A push's first read-ahead reads on its snapshot, so a b
 only by moving a floor past the oldest version a record's `B` stands on, or under a later read-ahead
 segment or `ahead`, which read in the push's transaction what the call's own records wrote.
 The bounds the driver and its answers keep are declared protocol bounds (`LIMITS`:
-`sequencerBatch`, `sequencerListing`, `sequencerRelay`, `snapshotPages`, `snapshotBytes`);
+`sequencerBatch`, `sequencerRelay`, `snapshotPages`, `snapshotBytes`);
 everything else is metered against Convex's own limits (`Meter`).
 
 Each batch writes its field's version, once for the batch: the pages its placements changed, as

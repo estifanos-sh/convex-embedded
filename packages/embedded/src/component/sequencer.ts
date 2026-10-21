@@ -628,22 +628,38 @@ export const relay = internalMutation({
 
 /**
  * Every field's oldest `limit` queued records, in arrival order, but those of the batches `after`
- * (placed, or being placed as this reads): the next batch of each. A listing reads at most
- * `sequencerListing` queue documents, so a long backlog never fills a query.
+ * (placed, or being placed as this reads): the next batch of each. The `by_field` index is skipped
+ * from field to field, each queue document read once, so a listing reads the ids it hands out and
+ * those of `after` it passes, never a hot field's backlog.
  */
 export const queued = internalQuery({
   args: { limit: v.number(), after: v.array(v.id("queue")) },
   returns: v.array(v.object({ field: v.string(), ids: v.array(v.id("queue")) })),
   handler: async (ctx, { limit, after }) => {
     const placing = new Set<string>(after);
-    const fields = new Map<string, Id<"queue">[]>();
-    for (const entry of await ctx.db.query("queue").take(LIMITS.sequencerListing)) {
-      if (placing.has(entry._id)) continue;
-      const ids = fields.get(entry.field) ?? [];
-      fields.set(entry.field, ids);
-      if (ids.length < limit) ids.push(entry._id);
+    const listing: { field: string; ids: Id<"queue">[] }[] = [];
+    let head = await ctx.db.query("queue").withIndex("by_field").first();
+    while (head !== null) {
+      const { field, _id: first, _creationTime: since } = head;
+      const ids: Id<"queue">[] = [];
+      if (!placing.has(first)) ids.push(first);
+      if (ids.length < limit) {
+        const rest = ctx.db
+          .query("queue")
+          .withIndex("by_field", (q) => q.eq("field", field).gt("_creationTime", since));
+        for await (const entry of rest) {
+          if (placing.has(entry._id)) continue;
+          ids.push(entry._id);
+          if (ids.length >= limit) break;
+        }
+      }
+      if (ids.length > 0) listing.push({ field, ids });
+      head = await ctx.db
+        .query("queue")
+        .withIndex("by_field", (q) => q.gt("field", field))
+        .first();
     }
-    return [...fields].map(([field, ids]) => ({ field, ids }));
+    return listing;
   },
 });
 

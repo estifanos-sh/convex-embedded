@@ -62,7 +62,6 @@ object Limits {
   const val detachBytesWritten: Long = 256L
   const val recordCommands: Long = 256L
   const val sequencerBatch: Long = 32L
-  const val sequencerListing: Long = 1024L
   const val sequencerRelay: Long = 2000L
   const val snapshotPages: Long = 256L
   const val snapshotBytes: Long = 131072L

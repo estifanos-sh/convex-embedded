@@ -59,7 +59,6 @@ extension Wire {
     static let detachBytesWritten: Int = 256
     static let recordCommands: Int = 256
     static let sequencerBatch: Int = 32
-    static let sequencerListing: Int = 1024
     static let sequencerRelay: Int = 2000
     static let snapshotPages: Int = 256
     static let snapshotBytes: Int = 131072

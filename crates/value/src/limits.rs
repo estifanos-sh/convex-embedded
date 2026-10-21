@@ -62,7 +62,6 @@ impl Limits {
     pub const DETACH_BYTES_WRITTEN: usize = 256;
     pub const RECORD_COMMANDS: usize = 256;
     pub const SEQUENCER_BATCH: usize = 32;
-    pub const SEQUENCER_LISTING: usize = 1_024;
     pub const SEQUENCER_RELAY: usize = 2_000;
     pub const SNAPSHOT_PAGES: usize = 256;
     pub const SNAPSHOT_BYTES: usize = 131_072;

@@ -132,9 +132,7 @@ export const LIMITS_DECLARATION = {
    * Convex's one-second execution limit and an action's life are not in `getTransactionMetrics`.
    * `sequencerBatch`: records one batch mutation places at most; on a cloud deployment a batch of
    * 16 ran about 160 ms, half of it fixed, and at 32 ten typists hold with batches at most
-   * 290–551 ms. `sequencerListing`: queue documents one listing query reads, so a backlog never
-   * runs a listing past its time (no measured listing came near it).
-   * `sequencerRelay`: batches one driver action starts before it hands over to a fresh one, well
+   * 290–551 ms. `sequencerRelay`: batches one driver action starts before it hands over to a fresh one, well
    * inside an action's life at ~150 ms a batch. `snapshotPages` and `snapshotBytes`: what one
    * snapshot answer page carries, so a device stages a bounded page whatever the field's size
    * (measured: 6.0 MB peak heap installing a million characters, against 146 MB unbounded).
@@ -143,7 +141,6 @@ export const LIMITS_DECLARATION = {
    * one level-L span composes, so a cover reads fewer than `copySpan` spans a level.
    */
   sequencerBatch: 32,
-  sequencerListing: 1024,
   sequencerRelay: 2000,
   snapshotPages: 256,
   snapshotBytes: 131_072,

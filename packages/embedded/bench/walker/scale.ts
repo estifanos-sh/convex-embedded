@@ -6,6 +6,7 @@
  */
 import { Simulation } from "./component";
 import { FanCost } from "./fan";
+import { QueueCost } from "./queue";
 import { SlotsCost } from "./slots";
 import { Race } from "./v2";
 
@@ -66,6 +67,22 @@ export class Scale {
         n: 100,
         small: await FanCost.run(shape, 100),
         large: await FanCost.run(shape, 1_000),
+      });
+    for (const [name, unit, run] of [
+      ["queue listing", "documents a listing", (count: number) => QueueCost.reads(count)],
+      [
+        "queue batches",
+        "batches before the other field",
+        (count: number) => QueueCost.batches(count),
+      ],
+    ] as const)
+      gates.push({
+        item: "C3",
+        name,
+        unit,
+        n: 200,
+        small: await run(200),
+        large: await run(2_000),
       });
     gates.push({
       item: "20",
