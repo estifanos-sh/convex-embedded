@@ -117,7 +117,7 @@ fn object(fields: Vec<(&str, Value)>) -> Vec<u8> {
     Value::Object(object).encode()
 }
 
-fn call(id: u32, kind: CallKind, name: &str, args: Vec<u8>) -> CoreInput {
+fn call(id: u32, kind: CallKind, name: &str, args: Vec<u8>) -> CoreInput<'_> {
     CoreInput::Call {
         call: id,
         request: CallRequest {

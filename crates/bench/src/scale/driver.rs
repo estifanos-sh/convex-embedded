@@ -22,6 +22,9 @@
 //!   of the take-up that reads the page out of it, stay those of one row whatever `n` is.
 //! - `scope`: a scope of `n` entries opening: the operations outstanding once its first page is
 //!   asked for are one round trip, whatever the scope holds.
+//! - `pending`: a pull answered with what remains pending while `n` pushed mutations are queued,
+//!   each with its record unresolved: the entries the store's scans step onto and the allocations
+//!   stay those of one pending mutation, whatever is pending.
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -496,6 +499,73 @@ fn dispatched(dir: &Path, n: usize) -> Result<u64, String> {
     Ok(usage.blocks)
 }
 
+/// The entries stepped onto and the allocations of a pull answered with what remains pending,
+/// while `n` pushed mutations are queued, each with its record (the first sendable, every later
+/// one naming a row no hosted id maps yet).
+fn pending(dir: &Path, n: usize) -> Result<(u64, u64), String> {
+    let (store, mut entropy) = store(dir, &format!("pending-{n}"))?;
+    (|| {
+        store.migration().prepare(&schema())?;
+        let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
+        store.fields().bind(writer)?;
+        for at in 0..n {
+            let mutation = format!("q{at}");
+            queue(&store, &mutation, (at > 0).then_some("notes|unmapped"))?;
+            let field = field_at(at);
+            store.fields().create(&field)?;
+            let next = store.fields().replica()?.next;
+            store
+                .fields()
+                .author(next, &mutation, &[(field, Value::String("x".to_owned()))])?;
+        }
+        Ok::<_, storage::StorageError>(())
+    })()
+    .map_err(|error| error.to_string())?;
+    let mut driver = open(
+        Arc::clone(&store),
+        value::Entropy::new(entropy.read()),
+        Operations::default(),
+    )?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Call {
+            call: 1,
+            command: Command::Identity,
+        },
+    );
+    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Connected {
+            socket,
+            result: Ok(()),
+        },
+    );
+    driver.effects();
+    let pull = |call| Input::Call {
+        call,
+        command: Command::Pull {
+            local_progress: false,
+        },
+    };
+    driver.input(value::Time::ZERO, pull(2));
+    driver.effects();
+    let before = store.maintenance().steps();
+    let (usage, ()) = HEAP.measure(|| driver.input(value::Time::ZERO, pull(3)));
+    let steps = store.maintenance().steps() - before;
+    let mutations = driver.effects().iter().find_map(|effect| match effect {
+        Effect::Answer {
+            call: 3,
+            answer: Ok(remote::Answered::Tick(tick)),
+        } => tick.pending.as_ref().map(|pending| pending.mutations),
+        _ => None,
+    });
+    if mutations != Some(n) {
+        return Err(format!("the pull answered {mutations:?} pending, not {n}"));
+    }
+    Ok((steps, usage.blocks))
+}
+
 /// The allocations of the turn that settles one push whose answer carries `n` rows this device
 /// holds no row of.
 fn answered(dir: &Path, n: usize) -> Result<u64, String> {
@@ -653,6 +723,25 @@ fn followed(dir: &Path, n: usize) -> Result<bool, String> {
         as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
         "<= 40 a row",
         small <= 40 * 10 * n as u64 && large <= 40 * 100 * n as u64,
+    );
+    let ((steps, blocks), (steps_m, blocks_m)) = (pending(dir, n)?, pending(dir, 10 * n)?);
+    held &= report(
+        "pending: a pull's answer",
+        "entries stepped",
+        n,
+        as_i64(usize::try_from(steps).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(steps_m).unwrap_or(usize::MAX)),
+        "<= 2x",
+        steps_m <= 2 * steps.max(1),
+    );
+    held &= report(
+        "pending: a pull's answer",
+        "allocations",
+        n,
+        as_i64(usize::try_from(blocks).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(blocks_m).unwrap_or(usize::MAX)),
+        "<= 2x",
+        blocks_m <= 2 * blocks.max(1),
     );
     let (small, large) = (framed(dir, 1_000)?, framed(dir, 10_000)?);
     held &= report(
