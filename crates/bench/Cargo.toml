@@ -46,7 +46,6 @@ binding = { workspace = true, optional = true }
 kernel = { workspace = true, optional = true }
 mobile = { workspace = true, optional = true }
 diamond-types = { workspace = true, optional = true }
-getrandom04 = { workspace = true }
 host = { workspace = true, optional = true }
 jumprope = { workspace = true, optional = true }
 loro = { workspace = true, optional = true }

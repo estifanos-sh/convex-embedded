@@ -12,10 +12,11 @@
 //!   floor under `remote`; its peak is held linear, since each record grows the text it reads.
 //! - `remote` (2): an answer page and the field's next read with `n` records pending: another
 //!   writer's 32 entries apart from them (`remote apply`), or the device's own oldest record placed
-//!   (`own apply`), in allocations; the answer's peak is held flat, for it reaches only the pages
-//!   its entries name, and the read's linear, as `pending read`'s is. The pages the answer reads and
-//!   those one more keystroke reads after it are flat (a field opens at its top), and the read
-//!   reads no order page (`docs/laws/read-cost.md`).
+//!   (`own apply`), in allocations; the read's peak is held linear, as `pending read`'s is. The
+//!   pages the answer reads and those one more keystroke reads after it are flat (a field opens at
+//!   its top), and the read reads no order page (`docs/laws/read-cost.md`). The answer's peak is
+//!   held flat on a text of 50,000 scalars with 500 and 5,000 pending, and with 500 pending on one
+//!   of 500,000 (`answer peak by length`), for it reaches only the rows its entries name.
 //! - `feed entry` (2): a keystroke's answer on a text of `n` scalars (100,000 and 1,000,000), in
 //!   allocations, bytes allocated, peak bytes and pages read, all flat: an answer reads the pages
 //!   its entries name, never the text (`docs/laws/read-cost.md`). Alone as `scale feed <dir>`.
@@ -180,18 +181,19 @@ struct Remote {
     keystroke: u64,
 }
 
-/// What a remote change costs a field with `n` records pending: an answer page and the read of the
+/// What a remote change costs a text of `chars` scalars with `n` records pending: an answer page and the read of the
 /// field after it, which stands the overlay on the version the page moved to, then one more
 /// keystroke. `own` places the device's own oldest record (the deployment's Head moving under the
 /// rest); otherwise the page is 32 entries of another writer, apart from where the pending records
 /// write.
-fn remote(dir: &Path, n: usize, own: bool) -> Result<Remote, StorageError> {
+fn remote(dir: &Path, chars: usize, n: usize, own: bool) -> Result<Remote, StorageError> {
     let label = if own { "own" } else { "other" };
-    let (mut deployment, mut device) = offline(dir, &format!("scale-remote-{label}-{n}"), 100, n)?;
+    let (mut deployment, mut device) =
+        offline(dir, &format!("scale-remote-{label}-{chars}-{n}"), chars, n)?;
     if own {
         device.push(&mut deployment, 1)?;
     } else {
-        let mut other = Device::open(&fresh(dir, &format!("scale-remote-{n}-other")))?;
+        let mut other = Device::open(&fresh(dir, &format!("scale-remote-{chars}-{n}-other")))?;
         let mut run = Run::default();
         catch_up(&mut other, &mut deployment, &mut run, 64)?;
         for at in 0..32 {
@@ -1646,18 +1648,10 @@ fn texts(dir: &Path) -> Result<bool, StorageError> {
     let blocks = "allocations";
     let mut flat = true;
     for (own, name) in [(false, "remote apply"), (true, "own apply")] {
-        let small = remote(dir, 500, own)?;
-        let large = remote(dir, 5_000, own)?;
+        let small = remote(dir, 100, 500, own)?;
+        let large = remote(dir, 100, 5_000, own)?;
         flat &= super::flat(2, name, blocks, 500, small.blocks, large.blocks);
         let named = |what: &str| format!("{name} {what}");
-        flat &= super::flat(
-            2,
-            &named("answer peak"),
-            "peak bytes",
-            500,
-            small.answer,
-            large.answer,
-        );
         flat &= super::linear(
             2,
             &named("read peak"),
@@ -1689,6 +1683,29 @@ fn texts(dir: &Path) -> Result<bool, StorageError> {
             500,
             small.keystroke,
             large.keystroke,
+        );
+        // On a text of 100 scalars the pending records' own scalars fill the overlay's first view
+        // row, which an answer reads and writes whole, until it reaches the row budget near 16,000
+        // records (`sequence::v2::store::BUDGET`): a B-tree node filling, not a cost of the count. Held on
+        // a text whose rows are full, the peak shows what more records or a longer text cost.
+        let full = remote(dir, 50_000, 500, own)?;
+        let more = remote(dir, 50_000, 5_000, own)?;
+        let long = remote(dir, 500_000, 500, own)?;
+        flat &= super::flat(
+            2,
+            &named("answer peak"),
+            "peak bytes",
+            500,
+            full.answer,
+            more.answer,
+        );
+        flat &= super::flat(
+            2,
+            &named("answer peak by length"),
+            "peak bytes",
+            50_000,
+            full.answer,
+            long.answer,
         );
     }
     Ok(flat)

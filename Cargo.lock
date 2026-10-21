@@ -164,7 +164,6 @@ dependencies = [
  "binding",
  "diamond-types",
  "getrandom 0.2.17",
- "getrandom 0.4.3",
  "heap",
  "host",
  "jumprope",
