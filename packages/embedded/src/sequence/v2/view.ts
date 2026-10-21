@@ -429,6 +429,16 @@ export class ViewPage {
   }
 }
 
+/** How a view's leaves differ from an earlier view's (`View.changes`), in the earlier one's. */
+export type Changed =
+  | {
+      readonly kind: "region";
+      readonly from: number;
+      readonly to: number;
+      readonly leaves: readonly Leaf[];
+    }
+  | { readonly kind: "leaf"; readonly at: number; readonly before: Leaf; readonly leaf: Leaf };
+
 /** Leaves and pages hashed. */
 export class Hashes {
   leaves = 0;
@@ -1014,6 +1024,121 @@ export class View {
         for (let at = items.length - 1; at >= 0; at--) stack.push(items[at] as Slot);
       } else out.push(held);
     }
+  }
+
+  /**
+   * What this view holds otherwise than `before`, a view it was cloned from or that was cloned from
+   * it, in `before`'s leaves, ascending: the pages both still share are stepped over whole, and
+   * only those either changed are read, the highest first, so the cost is the change's pages and a
+   * logarithmic path. A leaf both hold under one key but as another leaf is `leaf`; every other
+   * difference is a `region` of `before`'s leaves and the leaves that replace them.
+   */
+  changes(before: View): Changed[] {
+    const out: Changed[] = [];
+    View.#changes(
+      before.#top === undefined ? [] : [before.#top],
+      0,
+      this.#top === undefined ? [] : [this.#top],
+      out,
+    );
+    return out;
+  }
+
+  static #changes(this: void, a: readonly Slot[], at: number, b: readonly Slot[], out: Changed[]) {
+    let start = 0;
+    let offset = at;
+    for (; start < a.length && start < b.length; start++) {
+      const [x, y] = [a[start], b[start]];
+      if (x === undefined || x.held !== y?.held) break;
+      offset += x.leaves;
+    }
+    let endA = a.length;
+    let endB = b.length;
+    while (endA > start && endB > start && a[endA - 1]?.held === b[endB - 1]?.held) {
+      endA -= 1;
+      endB -= 1;
+    }
+    const left = a.slice(start, endA);
+    const right = b.slice(start, endB);
+    if (left.length === 0 && right.length === 0) return;
+    const index = new Map<object, number>();
+    right.forEach((slot, at) => index.set(slot.held, at));
+    const anchors: (readonly [number, number])[] = [];
+    let last = -1;
+    left.forEach((slot, at) => {
+      const other = index.get(slot.held);
+      if (other !== undefined && other > last) {
+        anchors.push([at, other]);
+        last = other;
+      }
+    });
+    if (anchors.length > 0) {
+      let fromA = 0;
+      let fromB = 0;
+      for (const [k, m] of anchors) {
+        View.#changes(left.slice(fromA, k), offset, right.slice(fromB, m), out);
+        for (const slot of left.slice(fromA, k + 1)) offset += slot.leaves;
+        fromA = k + 1;
+        fromB = m + 1;
+      }
+      View.#changes(left.slice(fromA), offset, right.slice(fromB), out);
+      return;
+    }
+    // A shared page may stand a level lower in one view than the other: only the highest pages
+    // are opened, so it meets its twin before either is opened.
+    const level = (slot: Slot): number =>
+      slot.held instanceof Block && slot.held.need === undefined ? slot.held.level : -1;
+    const top = Math.max(-1, ...left.map(level), ...right.map(level));
+    if (top < 0) {
+      View.#leaves(left, offset, right, out);
+      return;
+    }
+    const open = (slots: readonly Slot[]): Slot[] =>
+      slots.flatMap((slot) =>
+        slot.held instanceof Block && level(slot) === top ? slot.held.items : [slot],
+      );
+    View.#changes(open(left), offset, open(right), out);
+  }
+
+  /**
+   * A stretch neither view shares a page of: leaves, and in `a` pages the change took out unread.
+   * Leaves of one key are matched in the order both keep.
+   */
+  static #leaves(this: void, a: readonly Slot[], at: number, b: readonly Slot[], out: Changed[]) {
+    const name = (leaf: Leaf): string => String.fromCharCode(...leaf.key);
+    const right = new Map<string, number>();
+    const leaves: Leaf[] = b.map((slot) => {
+      const held = slot.held;
+      if (held instanceof Block)
+        throw new EmbeddedInvariantError("sequence: a changed page unread");
+      right.set(name(held), right.size);
+      return held;
+    });
+    let fromA = 0;
+    let fromB = 0;
+    let offset = at;
+    let start = at;
+    const flush = (toA: number, toB: number): void => {
+      if (toA > fromA || toB > fromB)
+        out.push({ kind: "region", from: start, to: offset, leaves: leaves.slice(fromB, toB) });
+    };
+    a.forEach((slot, k) => {
+      const held = slot.held;
+      const other = held instanceof Block ? undefined : right.get(name(held));
+      if (held instanceof Block || other === undefined || other < fromB) {
+        offset += slot.leaves;
+        return;
+      }
+      flush(k, other);
+      const leaf = leaves[other];
+      if (leaf === undefined) throw new EmbeddedInvariantError("sequence: a changed leaf unread");
+      if (leaf !== held) out.push({ kind: "leaf", at: offset, before: held, leaf });
+      offset += 1;
+      fromA = k + 1;
+      fromB = other + 1;
+      start = offset;
+    });
+    flush(a.length, leaves.length);
   }
 
   /**

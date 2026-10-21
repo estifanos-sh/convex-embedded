@@ -48,6 +48,9 @@
  *   component's path (`Base`, `Compile`, `Composite`) over an in-memory deployment, devices on the
  *   v2 `Field`; every device must end on the head (`walker/composite.ts`); with `EMBEDDED_RECLAIM=n`
  *   a device takes a fresh writer under its root after every `n`-th of its pushes;
+ * - `v2 composites <size>...` seeds a list of each size, appended and typed at scattered places,
+ *   and counts what one write of an item spends placing, reading its `B` and compiling
+ *   (`walker/composites.ts`);
  * - `v2 chains` counts the nodes a read through a dropped chain and a `named` raise over it walk, at
  *   chains of 0 to 10⁴ runs, as `crates/bench/src/scale/chains.rs` does (G9,
  *   `walker/chains.ts`);
@@ -72,6 +75,7 @@ import { WASI } from "node:wasi";
 import { frames } from "./walker/frames";
 import { Kinds } from "./walker/kinds";
 import { Chains } from "./walker/chains";
+import { CompositeCost } from "./walker/composites";
 import { KindCost } from "./walker/kindcost";
 import { MarkCost } from "./walker/markcost";
 import { Simulation } from "./walker/component";
@@ -165,6 +169,12 @@ if (command === "v2" && rest[0] === "head" && rest[1] !== undefined) {
   for (const size of sizes)
     for (const row of await KindCost.run(kind ?? "", Number(size)))
       process.stdout.write(`${JSON.stringify(row)}\n`);
+} else if (command === "v2" && rest[0] === "composites" && rest.length > 1) {
+  for (const size of rest.slice(1))
+    for (const scattered of [false, true])
+      process.stdout.write(
+        `${JSON.stringify({ size: Number(size), scattered, ...(await CompositeCost.run(Number(size), scattered)) })}\n`,
+      );
 } else if (command === "v2" && rest[0] === "chains") {
   for (const line of Chains.lines()) process.stdout.write(`${line}\n`);
 } else if (command === "v2" && rest[0] === "marks") {

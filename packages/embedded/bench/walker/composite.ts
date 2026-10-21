@@ -1,4 +1,4 @@
-import { ConvexError, type Value } from "convex/values";
+import { ConvexError, jsonToConvex, type Value } from "convex/values";
 
 import type { Kind } from "../../src/sequence/schema";
 import { Diff } from "../../src/sequence/diff";
@@ -20,6 +20,7 @@ import { Compile } from "../../src/component/sequenced/compile";
 import { Composite } from "../../src/component/sequenced/composite";
 import { Floors } from "../../src/component/sequenced/floors";
 import { Kinds } from "../../src/component/sequenced/kinds";
+import { Rope } from "../../src/component/sequenced/rope";
 import { Sweeps } from "../../src/component/sequenced/sweeps";
 import { Writes } from "../../src/component/sequenced/writes";
 import { Meter } from "../../src/component/meter";
@@ -474,6 +475,10 @@ export class Kinds3 {
         .unique();
       if (doc === null) throw new Error("no head");
       const { field } = await new Kinds(ctx.db, FIELD, this.kind).open(Kinds.head(doc));
+      const rendered = await (await Rope.open(ctx.db, FIELD)).value();
+      if (rendered !== field.json()) throw new Error("the rendered copy is not the head's");
+      if (!Values.equal(jsonToConvex(JSON.parse(rendered)), field.value()))
+        throw new Error("the rendered copy is not the head's value");
       return { value: field.value(), root: Bytes.hex(field.root(new Hashes())) };
     });
     return result;

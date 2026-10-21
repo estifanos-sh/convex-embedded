@@ -195,6 +195,17 @@ export class Mapping {
   stale(): string[] {
     return [...this.#stale];
   }
+
+  /** The index of the leaf `key` names, or of the place it would take. */
+  rank(key: string): number {
+    return find(this.view, named(key), spelled)[0];
+  }
+
+  /** A leaf's key, and its plain value: none for a nested key's or a slot a fold unset. */
+  static entry(this: void, leaf: Leaf): readonly [string, Value | undefined] {
+    const value = leaf.data === undefined ? undefined : claimed(leaf.data)[1];
+    return [keyOf(leaf.key), value === undefined ? undefined : Values.decode(value)];
+  }
 }
 
 /**
@@ -213,15 +224,22 @@ export class Members {
   members(): Value[] {
     const out: Value[] = [];
     for (const leaf of this.view.all()) {
-      if (leaf.data === undefined)
-        throw new EmbeddedInvariantError("sequence: a set leaf with no member");
-      const [, member] = claimed(leaf.data);
-      if (member === undefined) continue;
-      const reader = new Reader(member);
-      out.push(reader.value());
-      reader.finish();
+      const member = Members.member(leaf);
+      if (member !== undefined) out.push(member);
     }
     return out;
+  }
+
+  /** The member a leaf holds: none for a slot a fold removed. */
+  static member(this: void, leaf: Leaf): Value | undefined {
+    if (leaf.data === undefined)
+      throw new EmbeddedInvariantError("sequence: a set leaf with no member");
+    const [, member] = claimed(leaf.data);
+    if (member === undefined) return undefined;
+    const reader = new Reader(member);
+    const value = reader.value();
+    reader.finish();
+    return value;
   }
 
   /**

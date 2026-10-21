@@ -33,7 +33,7 @@ Rules:
 | `place.ts`, `batch.ts`, `driver.ts`, `log.ts`                                                                   | `fields.md` (Merge, Refusal), `retention.md` (the driver, batches)   |
 | `standing.ts`, `tracks.ts`                                                                                      | `conflicts.md` (Branches: overrides and marks), `retention.md` (expiry) |
 | `drops.ts`, `sweeps.ts`, `detached.ts`, `floors.ts`, `pins.ts`, `release.ts`, `snapshots.ts`, `held.ts`, `folds.ts`, `retention.ts`, `named.ts`, `ancestry.ts` | `retention.md`; `identity.md` (Row deletion) for `detached.ts`; `pages.md` (snapshots) for `snapshots.ts`, `held.ts` |
-| `head.ts`, `fields.ts`, `tops.ts`, `segments.ts`, `ids.ts`, `descent.ts`, `rendered.ts`, `rope.ts`, `splices.ts`, `search.ts`, `lineage.ts`, `store.ts`, `bytes.ts` | `component.md`; `search.md` for `search.ts`; `identity.md` (Row lineage) for `lineage.ts` |
+| `head.ts`, `fields.ts`, `tops.ts`, `segments.ts`, `ids.ts`, `descent.ts`, `rendered.ts`, `rope.ts`, `search.ts`, `lineage.ts`, `store.ts`, `bytes.ts` | `component.md`; `search.md` for `search.ts`; `identity.md` (Row lineage) for `lineage.ts` |
 | `replicas.ts`, `claim.ts`, `answers.ts`, `owns.ts`                                                              | `admission.md`                                                      |
 | `capabilities.ts`, `secret.ts`                                                                                  | `disclosure.md`, `pages.md` (feeds and snapshots)                   |
 

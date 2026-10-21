@@ -92,7 +92,7 @@ export class Writes extends Fields {
         tops: Bytes.buffer(version.tops),
         pages: version.pages,
       });
-      await new Rendered(this.db).start(place, field, empty.value(), false);
+      await new Rendered(this.db).start(place, field, empty.json());
     }
     if (this.#shared) return;
     this.#shared = true;

@@ -1,16 +1,23 @@
 import { EmbeddedInvariantError } from "../../lib/error";
 import { advance, scalars } from "../../sequence/text/delta";
+import type { Spliced } from "../../sequence/v2/field";
 import type { Doc, Id, MutationCtx } from "../server";
 import type { Place } from "./rendered";
-import type { Splice } from "./splices";
 
 /** One field's rendered document. */
 export type Node = Extract<Doc<"rendered">, { part: number }>;
 
-/** A node's content: a leaf's scalars, or an interior node's children and their scalar counts. */
+/**
+ * A node's content: a leaf's scalars, or an interior node's children, their scalar counts and
+ * their shapes, `SHAPE` numbers each.
+ */
 export type Body =
   | { readonly text: string }
-  | { readonly parts: readonly number[]; readonly counts: readonly number[] };
+  | {
+      readonly parts: readonly number[];
+      readonly counts: readonly number[];
+      readonly shapes: readonly number[];
+    };
 
 interface Slot {
   readonly id: Id<"rendered"> | undefined;
@@ -18,9 +25,37 @@ interface Slot {
   dirty: boolean;
 }
 
+/** A replacement in a string: `del` scalars at scalar `at` give way to `text`. */
+interface Splice {
+  readonly at: number;
+  readonly del: number;
+  readonly text: string;
+}
+
 interface Entry {
   readonly part: number;
   readonly n: number;
+  readonly shape: readonly number[];
+}
+
+/** Where a scan of the JSON stands: its depth, and out of a string (0), in one (1) or escaping (2). */
+interface Cursor {
+  depth: number;
+  state: number;
+}
+
+/**
+ * What a scan seeks: the `k`-th comma at `level` or the first structural character below it, the
+ * first colon out of a string, or the first character.
+ */
+type Want =
+  | { readonly kind: "level"; readonly level: number; k: number }
+  | { readonly kind: "colon" }
+  | { readonly kind: "char" };
+
+interface Found {
+  readonly at: number;
+  readonly char: string;
 }
 
 /**
@@ -31,7 +66,99 @@ interface Entry {
 const LEAF = 1024;
 const FAN = 32;
 
+/**
+ * A run of JSON's shape, for each state a scan enters it in: the state it leaves in, the depth it
+ * moves by, the least level of a structural character in it (`NONE` when it holds none) and the
+ * commas at that level. An opening bracket's level is the depth before it, a closing one's the
+ * depth after it and a comma's the depth at it, so a container's commas stand one level past its
+ * brackets and anything nested in it further still: a scan passes over a child whose shape cannot
+ * hold what it seeks.
+ */
+const SHAPE = 12;
+const NONE = 2 ** 30;
+const EMPTY: readonly number[] = [0, 0, NONE, 0, 1, 0, NONE, 0, 2, 0, NONE, 0];
+
 const missing = () => new EmbeddedInvariantError("sequencer: a field's rendered node");
+
+function read(numbers: readonly number[], at: number): number {
+  const n = numbers[at];
+  if (n === undefined) throw missing();
+  return n;
+}
+
+/** Step `cursor` over `char`: the level of a structural character, none for any other. */
+function step(cursor: Cursor, char: string): number | undefined {
+  if (cursor.state === 2) {
+    cursor.state = 1;
+    return undefined;
+  }
+  if (cursor.state === 1) {
+    if (char === "\\") cursor.state = 2;
+    else if (char === '"') cursor.state = 0;
+    return undefined;
+  }
+  switch (char) {
+    case '"':
+      cursor.state = 1;
+      return undefined;
+    case "{":
+    case "[":
+      return cursor.depth++;
+    case "}":
+    case "]":
+      return --cursor.depth;
+    case ",":
+      return cursor.depth;
+    default:
+      return undefined;
+  }
+}
+
+/** Whether `char`, met in `state` at `level`, is what `want` seeks, counting the commas it passes. */
+function hit(want: Want, state: number, char: string, level: number | undefined): boolean {
+  if (want.kind === "char") return true;
+  if (want.kind === "colon") return state === 0 && char === ":";
+  if (level === undefined) return false;
+  return level < want.level || (char === "," && level === want.level && --want.k === 0);
+}
+
+/** A leaf's shape. */
+function shaped(text: string): number[] {
+  const out: number[] = [];
+  for (let state = 0; state < 3; state++) {
+    const cursor = { depth: 0, state };
+    let least = NONE;
+    let commas = 0;
+    for (const char of text) {
+      const level = step(cursor, char);
+      if (level === undefined || level > least) continue;
+      if (level < least) commas = 0;
+      least = level;
+      if (char === ",") commas++;
+    }
+    out.push(cursor.state, cursor.depth, least, commas);
+  }
+  return out;
+}
+
+/** The shape of `a` and then `b`. */
+function composed(a: readonly number[], b: readonly number[]): number[] {
+  const out: number[] = [];
+  for (let state = 0; state < 3; state++) {
+    const depth = read(a, 4 * state + 1);
+    const least = read(a, 4 * state + 2);
+    const next = 4 * read(a, 4 * state);
+    const later = read(b, next + 2) >= NONE ? NONE : depth + read(b, next + 2);
+    const min = Math.min(least, later);
+    out.push(
+      read(b, next),
+      depth + read(b, next + 1),
+      min,
+      (least === min ? read(a, 4 * state + 3) : 0) + (later === min ? read(b, next + 3) : 0),
+    );
+  }
+  return out;
+}
 
 /**
  * A field's rendered value as the tree of documents that holds it (`rendered`): leaves of its
@@ -39,7 +166,9 @@ const missing = () => new EmbeddedInvariantError("sequencer: a field's rendered 
  * one depth, the root at part 0. A splice reads the nodes on its path and rewrites those it
  * changes: a leaf past `LEAF` scalars splits, one under a quarter of it joins a neighbour, and an
  * interior node does the same by `FAN` children, so a batch writes what it changed and a
- * logarithmic path, whatever the value's size. Nothing is written until `write`.
+ * logarithmic path, whatever the value's size. An interior node keeps each child's JSON shape
+ * beside its count, so a field's edit (`render`) finds the members it names along one path a
+ * level. Nothing is written until `write`.
  */
 export class Rope {
   readonly #slots = new Map<number, Slot>();
@@ -98,8 +227,8 @@ export class Rope {
 
   static body(this: void, node: Node): Body {
     if (node.parts === undefined) return { text: node.text ?? "" };
-    if (node.counts === undefined) throw missing();
-    return { parts: node.parts, counts: node.counts };
+    if (node.counts === undefined || node.shapes === undefined) throw missing();
+    return { parts: node.parts, counts: node.counts, shapes: node.shapes };
   }
 
   /** Read every stored node this rope has not, in one range. */
@@ -118,6 +247,123 @@ export class Rope {
   async value(): Promise<string> {
     await this.load();
     return Rope.join((part) => this.#slots.get(part)?.body);
+  }
+
+  /**
+   * Apply a field's edits (`Field.edits`), each found in the value as it stands before any of them:
+   * the members it names by their commas, along the paths the nodes' shapes pick.
+   */
+  async render(edits: readonly Spliced[]): Promise<void> {
+    const splices: Splice[] = [];
+    for (const edit of edits) splices.push(await this.#splice(edit));
+    splices.sort((a, b) => a.at - b.at);
+    await this.apply(splices);
+  }
+
+  async #splice(edit: Spliced): Promise<Splice> {
+    const last = edit.path.length - 1;
+    if ("value" in edit) {
+      if (last < 0) return { at: 0, del: await this.count(), text: edit.value };
+      const container = await this.#start(edit.path.slice(0, last));
+      const at = await this.#value(container, edit.path.length, read(edit.path, last));
+      const end = await this.#find(at, { kind: "level", level: edit.path.length, k: 1 });
+      return { at, del: end.at - at, text: edit.value };
+    }
+    const container = await this.#start(edit.path);
+    const level = edit.path.length + 1;
+    const from = await this.#member(container, level, edit.from);
+    const to = await this.#member(container, level, edit.to);
+    const join = edit.members.join(",");
+    const some = edit.members.length > 0;
+    if (!to.end) return { at: from.at, del: to.at - from.at, text: some ? `${join},` : "" };
+    if (edit.from === 0) return { at: from.at, del: to.at - from.at, text: join };
+    if (from.end) return { at: to.at, del: 0, text: some ? `,${join}` : "" };
+    return { at: from.at - 1, del: to.at - from.at + 1, text: some ? `,${join}` : "" };
+  }
+
+  /** Where the container at `path` opens. */
+  async #start(path: readonly number[]): Promise<number> {
+    let at = 0;
+    for (const [depth, index] of path.entries()) at = await this.#value(at, depth + 1, index);
+    return at;
+  }
+
+  /** Where the value of member `index` of the container opening at `container` starts. */
+  async #value(container: number, level: number, index: number): Promise<number> {
+    const member = await this.#member(container, level, index);
+    if ((await this.#find(container, { kind: "char" })).char !== "{") return member.at;
+    return (await this.#find(member.at, { kind: "colon" })).at + 1;
+  }
+
+  /**
+   * Where member `index` of the container opening at `container`, its commas at `level`, starts;
+   * or where it closes, when it holds no more members than `index`.
+   */
+  async #member(
+    container: number,
+    level: number,
+    index: number,
+  ): Promise<{ readonly at: number; readonly end: boolean }> {
+    if (index === 0) {
+      const next = await this.#find(container + 1, { kind: "char" });
+      return { at: container + 1, end: next.char === "]" || next.char === "}" };
+    }
+    const found = await this.#find(container + 1, { kind: "level", level, k: index });
+    return found.char === "," ? { at: found.at + 1, end: false } : { at: found.at, end: true };
+  }
+
+  /** The first character at or past scalar `from` that `want` names. */
+  async #find(from: number, want: Want): Promise<Found> {
+    const found = await this.#scan(0, 0, { depth: 0, state: 0 }, from, want);
+    if (found === undefined)
+      throw new EmbeddedInvariantError("sequencer: a rendered edit past its value");
+    return found;
+  }
+
+  /**
+   * Scan `part`, which starts at scalar `base` with `cursor` where the scan stands, for what `want`
+   * names at or past `from`; passed over whole, `cursor` stands past it.
+   */
+  async #scan(
+    part: number,
+    base: number,
+    cursor: Cursor,
+    from: number,
+    want: Want,
+  ): Promise<Found | undefined> {
+    const body = (await this.#slot(part)).body;
+    let at = base;
+    if ("text" in body) {
+      for (const char of body.text) {
+        const state = cursor.state;
+        const level = step(cursor, char);
+        if (at >= from && hit(want, state, char, level)) return { at, char };
+        at++;
+      }
+      return undefined;
+    }
+    for (const [index, child] of body.parts.entries()) {
+      const n = read(body.counts, index);
+      const shape = SHAPE * index + 4 * cursor.state;
+      const least = read(body.shapes, shape + 2);
+      const level = least >= NONE ? NONE : cursor.depth + least;
+      const commas = read(body.shapes, shape + 3);
+      const passed =
+        at + n <= from ||
+        (at >= from &&
+          want.kind === "level" &&
+          (level > want.level || (level === want.level && commas < want.k)));
+      if (!passed) {
+        const found = await this.#scan(child, at, cursor, from, want);
+        if (found !== undefined) return found;
+      } else {
+        if (at >= from && want.kind === "level" && level === want.level) want.k -= commas;
+        cursor.state = read(body.shapes, shape);
+        cursor.depth += read(body.shapes, shape + 1);
+      }
+      at += n;
+    }
+    return undefined;
   }
 
   /** Apply `splices`, ascending and each in the string before any of them, from the last. */
@@ -155,7 +401,11 @@ export class Rope {
           : {}),
         ...("text" in slot.body
           ? { text: slot.body.text }
-          : { parts: [...slot.body.parts], counts: [...slot.body.counts] }),
+          : {
+              parts: [...slot.body.parts],
+              counts: [...slot.body.counts],
+              shapes: [...slot.body.shapes],
+            }),
       };
       writes.push(
         slot.id === undefined ? this.db.insert("rendered", doc) : this.db.replace(slot.id, doc),
@@ -174,10 +424,7 @@ export class Rope {
         body.text.slice(0, from) + text + body.text.slice(advance(body.text, from, del)),
       );
     }
-    const entries = body.parts.map((child, at): Entry => ({
-      part: child,
-      n: body.counts[at] ?? 0,
-    }));
+    const entries = Rope.#entries(body);
     // An insertion at a boundary goes to the end of the child before it, a deletion to the start
     // of the child after it.
     let first = 0;
@@ -256,8 +503,9 @@ export class Rope {
       const size = Math.ceil((n - done) / (pieces - piece));
       const to = advance(text, from, size);
       const target = piece === 0 ? part : this.#next++;
-      this.#put(target, { text: text.slice(from, to) });
-      out.push({ part: target, n: size });
+      const leaf = text.slice(from, to);
+      this.#put(target, { text: leaf });
+      out.push({ part: target, n: size, shape: shaped(leaf) });
       from = to;
       done += size;
     }
@@ -272,8 +520,12 @@ export class Rope {
       const to = from + Math.ceil((children.length - from) / (pieces - piece));
       const group = children.slice(from, to);
       const target = piece === 0 ? part : this.#next++;
-      this.#put(target, { parts: group.map((e) => e.part), counts: group.map((e) => e.n) });
-      out.push({ part: target, n: group.reduce((sum, e) => sum + e.n, 0) });
+      this.#put(target, Rope.#inner(group));
+      out.push({
+        part: target,
+        n: group.reduce((sum, e) => sum + e.n, 0),
+        shape: group.reduce<readonly number[]>((shape, e) => composed(shape, e.shape), EMPTY),
+      });
       from = to;
     }
     return out;
@@ -287,9 +539,9 @@ export class Rope {
     if (entries.length > 1) {
       const moved = this.#next++;
       this.#put(moved, (await this.#slot(0)).body);
-      let level = entries.map((entry) => (entry.part === 0 ? { part: moved, n: entry.n } : entry));
+      let level = entries.map((entry) => (entry.part === 0 ? { ...entry, part: moved } : entry));
       while (level.length > FAN) level = this.#inners(this.#next++, level);
-      this.#put(0, { parts: level.map((e) => e.part), counts: level.map((e) => e.n) });
+      this.#put(0, Rope.#inner(level));
       return;
     }
     for (;;) {
@@ -350,7 +602,19 @@ export class Rope {
     return { id: node._id, body: Rope.body(node), dirty: false };
   }
 
-  static #entries(this: void, body: { parts: readonly number[]; counts: readonly number[] }) {
-    return body.parts.map((part, at): Entry => ({ part, n: body.counts[at] ?? 0 }));
+  static #entries(this: void, body: Exclude<Body, { text: string }>): Entry[] {
+    return body.parts.map((part, at): Entry => ({
+      part,
+      n: read(body.counts, at),
+      shape: body.shapes.slice(SHAPE * at, SHAPE * (at + 1)),
+    }));
+  }
+
+  static #inner(this: void, entries: readonly Entry[]): Body {
+    return {
+      parts: entries.map((e) => e.part),
+      counts: entries.map((e) => e.n),
+      shapes: entries.flatMap((e) => e.shape),
+    };
   }
 }

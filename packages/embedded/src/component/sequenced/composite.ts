@@ -29,7 +29,6 @@ import { Rendered } from "./rendered";
 import { Retention } from "./retention";
 import { Sweeps } from "./sweeps";
 import { Rope } from "./rope";
-import { Splices } from "./splices";
 import { Store } from "./store";
 import { Tops } from "./tops";
 
@@ -325,7 +324,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     const opened = await kinds.open(version, pages);
     const store = opened.store;
     let head = opened.field;
-    const before = Rendered.encode(head.value());
+    const before = head.clone();
     await Composite.#reclaim(db, head, waiting);
     // The batch's log page is one document: the records are placed on a copy first, and those whose
     // rows would carry the page past Convex's bound wait for the next batch, the head then taking
@@ -414,9 +413,8 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     });
     if (doc.seq === 0 && seq > 0) await Rendered.started(db, doc);
     await db.patch(doc._id, { seq, tops: Bytes.buffer(written.tops), pages: written.pages });
-    const value = head.value();
     const rope = await Rope.open(db, doc.field);
-    await rope.apply(Splices.of(before, Rendered.encode(value)));
+    await rope.render(head.edits(before));
     await rope.write(seq);
     if (!hosted && floor > kept) {
       await Floors.move(db, doc.field, floor, floors);

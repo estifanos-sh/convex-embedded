@@ -73,14 +73,20 @@ Nothing is added to an app table's schema.
   what a hosted read of its row renders (`rendered`, `component/sequenced/rendered.ts`): the
   field's `fieldRef`, its head's seq and its value, filed under its row's table, hosted id and field
   name; and for a row a replica inserted, whatever its fields, the lineage id it minted. The value is
-  a string (Convex JSON) held in the documents of a tree (`sequenced/rope.ts`): leaves of at most
-  1,024 scalars under interior nodes naming at most 32 children and their scalar counts, every
-  leaf at one depth, so no
-  value is bounded by a document. The transaction that starts a field writes its first (empty at
-  seq 0), and every placement that moves it splices what changed in its transaction: the splices
-  between its JSON before and after (content-defined chunks matched by patience diff,
-  `sequenced/splices.ts`), each reading the nodes on its path and rewriting those it changes, so a
-  batch writes what it changed and a logarithmic path, never the whole value. The insert of a
+  a string, its Convex JSON in one canonical order (`Field.json`: a map's members in its keys'
+  order, a list item's `_id` after its map's members and a tree node's `children` after that), held
+  in the documents of a tree (`sequenced/rope.ts`): leaves of at most 1,024 scalars under interior
+  nodes naming at most 32 children, their scalar counts and their JSON shapes (for each string
+  state a scan enters a child in, the state and depth it leaves in, the least bracket or comma
+  level in it and the commas at that level), every leaf at one depth, so no value is bounded by a
+  document. The transaction that starts a field writes its first (empty at seq 0), and every
+  placement that moves it applies the field's edits in its transaction (`Field.edits`): the
+  containers its head changed, read off the view pages the placement changed against the head it
+  opened (a container both share is one node and passed over), each a stretch of a container's
+  members or a value replaced, found in the string by its members' commas along one path of the
+  rope a level, the shapes passing over every child that cannot hold them. Neither the value nor
+  its JSON is rendered whole: a batch renders and writes what it changed and a logarithmic path.
+  The insert of a
   minted row files its lineage, and the transaction that first moves a field's head past seq 0
   (a batch's or a hosted write's) files its start, the field's name and `fieldRef`, under its row,
   of any kind; neither is written again. No push reads them, so they meet only the placements of

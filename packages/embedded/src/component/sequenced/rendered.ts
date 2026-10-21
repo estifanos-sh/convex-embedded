@@ -1,16 +1,8 @@
-import {
-  convexToJson,
-  type Infer,
-  type JSONValue,
-  jsonToConvex,
-  v,
-  type Value,
-} from "convex/values";
+import { type Infer, type JSONValue, jsonToConvex, v, type Value } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { type Node, Rope } from "./rope";
-import { Splices } from "./splices";
 
 /** The row a field belongs to and the field's name in it: where its rendered value is filed. */
 export const placeValidator = v.object({ table: v.string(), rowId: v.string(), field: v.string() });
@@ -21,11 +13,6 @@ export interface Shown {
   readonly ref: string;
   readonly seq: number;
   readonly value: Value;
-}
-
-/** A field's rendered documents, every one read, and the value they hold, as a seed rewrites it. */
-export interface Held extends Shown {
-  readonly rope: Rope;
 }
 
 type Db = QueryCtx["db"];
@@ -95,39 +82,13 @@ export class Rendered<D extends Db = Db> {
   }
 
   /**
-   * Start the field `ref` names at `place` with `value`, at seq 0, as its head starts: a text's
-   * own string, or any other kind's value.
+   * Start the field `ref` names at `place`, at seq 0, as its head starts: `json`, its value as its
+   * rendered copy holds it (`Field.json`).
    */
-  async start(this: Rendered<Writer>, place: Place, ref: string, value: Value, text: boolean) {
-    const rope = Rope.fresh(this.db, place, ref, !text);
-    await rope.apply(Splices.of("", Rendered.#string(value, !text)));
+  async start(this: Rendered<Writer>, place: Place, ref: string, json: string) {
+    const rope = Rope.fresh(this.db, place, ref, true);
+    await rope.apply([{ at: 0, del: 0, text: json }]);
     await rope.write(0);
-  }
-
-  /** The field `ref` names, every document of it read. */
-  async field(this: Rendered<Writer>, ref: string): Promise<Held> {
-    const rope = await Rope.open(this.db, ref);
-    return { ref, seq: rope.seq, value: Rendered.#value(await rope.value(), rope.json), rope };
-  }
-
-  /** Rewrite the field `held` holds as its head stands at `seq`: what changed of it alone. */
-  async write(this: Rendered<Writer>, held: Held, seq: number, value: Value) {
-    const json = held.rope.json;
-    await held.rope.apply(
-      Splices.of(Rendered.#string(held.value, json), Rendered.#string(value, json)),
-    );
-    await held.rope.write(seq);
-  }
-
-  /** A value as its rendered documents hold it: a text's own string, or its Convex JSON. */
-  static encode(this: void, value: Value): string {
-    return JSON.stringify(convexToJson(value));
-  }
-
-  static #string(this: void, value: Value, json: boolean): string {
-    if (json) return Rendered.encode(value);
-    if (typeof value !== "string") throw missing();
-    return value;
   }
 
   static #value(this: void, held: string, json: boolean): Value {

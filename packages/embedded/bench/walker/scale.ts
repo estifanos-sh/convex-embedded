@@ -5,6 +5,7 @@
  * is one `gate` line, its JSON as `run.ts --race scale` reads it.
  */
 import { Simulation } from "./component";
+import { type Cost, CompositeCost } from "./composites";
 import { FanCost } from "./fan";
 import { FilesCost } from "./files";
 import { HeadCost } from "./heads";
@@ -185,6 +186,19 @@ export class Scale {
         small: run(50),
         large: run(500),
         bound: 20,
+      });
+    const [few, many] = [await CompositeCost.run(200, true), await CompositeCost.run(2_000, true)];
+    for (const [name, unit, count] of [
+      ["composite batch renders", "JSON units a batch", (cost: Cost) => cost.rendered],
+      ["composite compile reads", "documents a compile", (cost: Cost) => cost.compile],
+    ] as const)
+      gates.push({
+        item: "C1",
+        name,
+        unit,
+        n: 200,
+        small: count(few),
+        large: count(many),
       });
     const pass = ({ small, large, bound = 2 }: Gate): boolean =>
       large <= bound * Math.max(small, 1);

@@ -6,7 +6,7 @@
  * up to the field's root; a root read rehashes only those, deepest first.
  * `crates/sequence/src/v2/field.rs` is the same.
  */
-import type { Value } from "convex/values";
+import { convexToJson, type Value } from "convex/values";
 
 import {
   EmbeddedInadmissibleError,
@@ -41,7 +41,7 @@ import { Slots } from "./slots";
 import { BUDGET, type Key as PageKey, type Nodes, Pages } from "./store";
 import { Tag } from "./tag";
 import { type Placed, type Placing, type Roots, Text } from "./text";
-import { Hashes, Item, Row, View } from "./view";
+import { Hashes, Item, type Leaf, Row, View } from "./view";
 
 /** A container's content. */
 export type Container =
@@ -130,6 +130,26 @@ const fits = (depth: number, nesting: number): void => {
       message: `a collaborative value nested past ${LIMITS.valueNesting} levels`,
     });
 };
+
+/** A plain value's Convex JSON, refused past the nesting bound at `depth` (`fits`). */
+const encoded = (depth: number, value: Value): string => {
+  fits(depth, Values.nesting(value));
+  return JSON.stringify(convexToJson(value));
+};
+
+/**
+ * One edit of a field's rendered JSON (`Field.edits`), at `path`, the member indices from the
+ * value to the container it edits as the JSON before it renders them: the whole value there, or
+ * that container's members `from..to` replaced by `members`, each `"key":value` in a map's object.
+ */
+export type Spliced =
+  | { readonly path: readonly number[]; readonly value: string }
+  | {
+      readonly path: readonly number[];
+      readonly from: number;
+      readonly to: number;
+      readonly members: readonly string[];
+    };
 
 const scalars = (text: string): number => {
   let count = 0;
@@ -1270,6 +1290,283 @@ export class Field implements Base {
       out.push(node);
     }
     return out;
+  }
+
+  /**
+   * The field's value as its rendered copy holds it (docs/laws/component.md): its Convex JSON, a
+   * map's members in its keys' order, each list item's `_id` after its map's members and each tree
+   * node's `children` after that, so a member's place is its key's or its item's rank.
+   */
+  json(): string {
+    return this.#json(0, 0);
+  }
+
+  #json(handle: number, depth: number): string {
+    const body = this.#held(handle).body;
+    switch (body.kind) {
+      case "text":
+        return encoded(depth, body.text.value());
+      case "list": {
+        fits(depth, 1);
+        const list = body.list;
+        if (list.tree) return this.#forestJson(handle, list, undefined, new Set(), depth + 1);
+        const items = list.list(undefined)?.view.all() ?? [];
+        return `[${items.map((leaf) => this.#itemJson(handle, list, leaf, depth + 1, undefined)).join(",")}]`;
+      }
+      case "map":
+        return `{${this.#members(handle, depth).join(",")}}`;
+      case "set":
+        return encoded(depth, body.set.members());
+      case "count":
+        return encoded(depth, body.count);
+      case "cell":
+        return encoded(depth, body.cell ?? null);
+    }
+  }
+
+  /** A map's members, `"key":value`, in its keys' order. */
+  #members(handle: number, depth: number): string[] {
+    const body = this.#held(handle).body;
+    if (body.kind !== "map") return invariant("the members of a container that is no map");
+    fits(depth, 1);
+    const out: string[] = [];
+    for (const leaf of body.map.view.all()) {
+      const member = this.#member(handle, leaf, depth);
+      if (member !== undefined) out.push(member);
+    }
+    return out;
+  }
+
+  /** A map leaf as its member: none for a cell no write assigned or a slot a fold unset. */
+  #member(handle: number, leaf: Leaf, depth: number): string | undefined {
+    const [key, value] = Mapping.entry(leaf);
+    const at = this.#held(handle).keys.get(key);
+    let json: string;
+    if (at !== undefined) {
+      const nested = this.#held(at).body;
+      if (nested.kind === "cell" && nested.cell === undefined) return undefined;
+      json = this.#json(at, depth + 1);
+    } else if (value === undefined) return undefined;
+    else json = encoded(depth + 1, value);
+    return `${JSON.stringify(key)}:${json}`;
+  }
+
+  /** A list item or tree node as it renders at `depth`: its map's members, `_id`, `children`. */
+  #itemJson(
+    handle: number,
+    list: List,
+    leaf: Leaf,
+    depth: number,
+    seen: Set<string> | undefined,
+  ): string {
+    const item = Id.decode(leaf.key);
+    if (item === undefined) return invariant("a list leaf keyed by no id");
+    if (list.plain) return encoded(depth, list.value(item) ?? null);
+    const at = this.#item(handle, item);
+    if (at === undefined) return invariant("an item with no container");
+    if (this.#held(at).body.kind !== "map") return this.#json(at, depth);
+    const members = this.#members(at, depth);
+    members.push(`"_id":${JSON.stringify(item.text)}`);
+    if (list.tree) {
+      fits(depth + 1, 1);
+      const children = this.#forestJson(handle, list, item, seen ?? new Set([item.key]), depth + 2);
+      members.push(`"children":${children}`);
+    }
+    return `{${members.join(",")}}`;
+  }
+
+  /** The nodes list `parent` holds, each once, as `#forest` renders them. */
+  #forestJson(
+    handle: number,
+    list: List,
+    parent: Id | undefined,
+    seen: Set<string>,
+    depth: number,
+  ): string {
+    const out: string[] = [];
+    for (const leaf of list.list(parent)?.view.all() ?? []) {
+      const item = Id.decode(leaf.key);
+      if (item === undefined || seen.has(item.key)) continue;
+      seen.add(item.key);
+      out.push(this.#itemJson(handle, list, leaf, depth, seen));
+    }
+    return `[${out.join(",")}]`;
+  }
+
+  /**
+   * The edits that take `before`'s rendered JSON (`json`) to this field's, each in `before`'s
+   * members (`Spliced`). `before` is a clone this field was taken from, so a container neither
+   * changed is one node in both and is passed over, and a changed one's members are read off its
+   * views' changed pages (`View.changes`): the edits cost what changed and a logarithmic path.
+   * Neighbouring stretches of one container's members are one edit, so no two edits meet.
+   */
+  edits(before: Field): Spliced[] {
+    this.root(new Hashes());
+    const edits: Spliced[] = [];
+    this.#edits(before, 0, [], 0, edits);
+    const out: Spliced[] = [];
+    for (const edit of edits) {
+      const last = out.at(-1);
+      if (
+        last === undefined ||
+        "value" in last ||
+        "value" in edit ||
+        last.to !== edit.from ||
+        last.path.length !== edit.path.length ||
+        last.path.some((index, at) => edit.path[at] !== index)
+      )
+        out.push(edit);
+      else
+        out[out.length - 1] = { ...last, to: edit.to, members: [...last.members, ...edit.members] };
+    }
+    return out;
+  }
+
+  #edits(
+    before: Field,
+    handle: number,
+    path: readonly number[],
+    depth: number,
+    out: Spliced[],
+  ): void {
+    const node = this.#held(handle);
+    if (node === before.#held(handle)) return;
+    const body = node.body;
+    const was = before.#held(handle).body;
+    if (body.kind === "map") this.#mapEdits(before, handle, path, depth, out);
+    else if (body.kind === "list") {
+      fits(depth, 1);
+      this.#listEdits(before, handle, undefined, path, depth + 1, out);
+    } else if (body.kind === "set" && was.kind === "set")
+      for (const change of body.set.view.changes(was.set.view)) {
+        const member = (leaf: Leaf): string[] => {
+          const value = Members.member(leaf);
+          return value === undefined ? [] : [encoded(depth + 1, value)];
+        };
+        if (change.kind === "region")
+          out.push({
+            path,
+            from: change.from,
+            to: change.to,
+            members: change.leaves.flatMap(member),
+          });
+        else out.push({ path, from: change.at, to: change.at + 1, members: member(change.leaf) });
+      }
+    else out.push({ path, value: this.#json(handle, depth) });
+  }
+
+  #mapEdits(
+    before: Field,
+    handle: number,
+    path: readonly number[],
+    depth: number,
+    out: Spliced[],
+  ): void {
+    const node = this.#held(handle);
+    const body = node.body;
+    const was = before.#held(handle).body;
+    if (body.kind !== "map" || was.kind !== "map") return invariant("a map that is not one");
+    const unset = before.#unset(handle);
+    const member = (at: number): number => at - unset.filter((held) => held < at).length;
+    for (const change of body.map.view.changes(was.map.view)) {
+      if (change.kind === "region") {
+        out.push({
+          path,
+          from: member(change.from),
+          to: member(change.to),
+          members: change.leaves.flatMap((leaf) => this.#member(handle, leaf, depth) ?? []),
+        });
+        continue;
+      }
+      const at = member(change.at);
+      const [key, value] = Mapping.entry(change.leaf);
+      const nested = node.keys.get(key);
+      if (nested === undefined) {
+        if (value !== undefined)
+          out.push({ path: [...path, at], value: encoded(depth + 1, value) });
+        continue;
+      }
+      const now = this.#held(nested).body;
+      const then = before.#held(nested).body;
+      if (now.kind !== "cell" || then.kind !== "cell")
+        this.#edits(before, nested, [...path, at], depth + 1, out);
+      else if (then.cell !== undefined || now.cell !== undefined)
+        out.push({
+          path,
+          from: at,
+          to: then.cell === undefined ? at : at + 1,
+          members: now.cell === undefined ? [] : [this.#member(handle, change.leaf, depth) ?? ""],
+        });
+    }
+  }
+
+  /** The leaves of map `handle`'s nested cells no write assigned, which it does not render. */
+  #unset(handle: number): number[] {
+    const node = this.#held(handle);
+    const body = node.body;
+    if (body.kind !== "map") return [];
+    const out: number[] = [];
+    for (const [key, at] of node.keys) {
+      const nested = this.#held(at).body;
+      if (nested.kind === "cell" && nested.cell === undefined) out.push(body.map.rank(key));
+    }
+    return out.sort((a, b) => a - b);
+  }
+
+  /** The members map `handle` renders. */
+  #size(handle: number): number {
+    const body = this.#held(handle).body;
+    if (body.kind !== "map") return invariant("the members of a container that is no map");
+    return body.map.view.leaves - this.#unset(handle).length;
+  }
+
+  /**
+   * The edits of list `handle`'s sibling list under `parent`, whose items stand at `depth`: the
+   * stretches of items it holds otherwise, and within each item both hold, its map's edits and,
+   * for a tree node, its children's.
+   */
+  #listEdits(
+    before: Field,
+    handle: number,
+    parent: Id | undefined,
+    path: readonly number[],
+    depth: number,
+    out: Spliced[],
+  ): void {
+    const body = this.#held(handle).body;
+    const was = before.#held(handle).body;
+    if (body.kind !== "list" || was.kind !== "list") return invariant("a list that is not one");
+    const list = body.list;
+    const now = list.list(parent)?.view ?? new View(list.container);
+    const then = was.list.list(parent)?.view ?? new View(list.container);
+    for (const change of now.changes(then)) {
+      if (change.kind === "region") {
+        out.push({
+          path,
+          from: change.from,
+          to: change.to,
+          members: change.leaves.map((leaf) =>
+            this.#itemJson(handle, list, leaf, depth, undefined),
+          ),
+        });
+        continue;
+      }
+      const item = Id.decode(change.leaf.key);
+      const at = item === undefined || list.plain ? undefined : this.#item(handle, item);
+      if (item === undefined || at === undefined) {
+        out.push({
+          path,
+          from: change.at,
+          to: change.at + 1,
+          members: [this.#itemJson(handle, list, change.leaf, depth, undefined)],
+        });
+        continue;
+      }
+      const held = [...path, change.at];
+      this.#edits(before, at, held, depth, out);
+      if (list.tree && this.#held(at).body.kind === "map")
+        this.#listEdits(before, handle, item, [...held, before.#size(at) + 1], depth + 2, out);
+    }
   }
 
   /** Whether a container of `kind` holds a list, whose render is never kept. */

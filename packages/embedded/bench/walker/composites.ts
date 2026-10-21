@@ -1,0 +1,134 @@
+/**
+ * What a field of another kind costs the deployment at its size (the quadratics audit's C1): a
+ * list of `size` maps seeded a record at a time by one device, then one write of one item's plain
+ * value, over the in-memory deployment (`deployment.ts`). The batch that places it reads and
+ * decodes the pages its change touches and renders the change, never the field; a `B` reads the
+ * pages its value renders, never an order page its steps do not reach, so a list typed at
+ * scattered places reads none of its order; and the compile reads what its resolve steps into.
+ */
+import type { Value } from "convex/values";
+
+import { Values } from "../../src/sequence/values";
+import { OrderPage } from "../../src/sequence/v2/order";
+import { ViewPage } from "../../src/sequence/v2/view";
+import { Kinds3 } from "./composite";
+import type { Spent } from "./deployment";
+import { named } from "./kinds";
+
+/** What one write's batch, `B` and compile spent. */
+export interface Cost {
+  /** Documents the batch placing it read. */
+  readonly batch: number;
+  /** Order and view pages the batch decoded. */
+  readonly decoded: number;
+  /** JSON the batch rendered, in UTF-16 units. */
+  readonly rendered: number;
+  /** Documents the write's `B` read, and of them order pages. */
+  readonly read: number;
+  readonly orders: number;
+  /** Documents the compile read past its `B`. */
+  readonly compile: number;
+}
+
+const items = (value: Value): Value[] => (Array.isArray(value) ? value : []);
+
+export class CompositeCost {
+  static #decoded = 0;
+  static #rendered = 0;
+
+  /** Run `work` counting the pages it decodes and the JSON it renders. */
+  static async #counted<T>(work: () => Promise<T>): Promise<T> {
+    const view = ViewPage.decode.bind(ViewPage);
+    const order = OrderPage.decode.bind(OrderPage);
+    const stringify = JSON.stringify;
+    ViewPage.decode = (bytes) => {
+      CompositeCost.#decoded += 1;
+      return view(bytes);
+    };
+    OrderPage.decode = (bytes) => {
+      CompositeCost.#decoded += 1;
+      return order(bytes);
+    };
+    JSON.stringify = new Proxy(stringify, {
+      apply(target, self, args) {
+        const out: unknown = Reflect.apply(target, self, args);
+        if (typeof out === "string") CompositeCost.#rendered += out.length;
+        return out;
+      },
+    });
+    try {
+      return await work();
+    } finally {
+      ViewPage.decode = view;
+      OrderPage.decode = order;
+      JSON.stringify = stringify;
+    }
+  }
+
+  /**
+   * Seed a list of `size` maps, `chunk` items a record, each record's items placed by `place`
+   * among the ones before; then write one item's plain value and count its batch, `B` and compile.
+   */
+  static async run(size: number, scattered: boolean): Promise<Cost> {
+    const kind = named("list");
+    if (kind === undefined) throw new Error("no list kind");
+    const simulation = new Kinds3("list", kind, 1);
+    await simulation.start();
+    const chunk = scattered ? 32 : 64;
+    for (let from = 0; from < size; from += chunk) {
+      const added = Array.from({ length: Math.min(chunk, size - from) }, (_, at) => ({
+        n: 0,
+        v: (from + at) % 100,
+      }));
+      simulation.write(0, (value) => {
+        const held = items(value);
+        if (!scattered) return [...held, ...added];
+        const out = [...held];
+        for (let at = added.length - 1; at >= 0; at--)
+          out.splice(
+            Math.floor(((at + 1) * held.length) / (added.length + 1)),
+            0,
+            added[at] ?? null,
+          );
+        return out;
+      });
+      await CompositeCost.#settle(simulation, false);
+    }
+    const device = simulation.devices[0];
+    if (device === undefined) throw new Error("no device");
+    const from = device.inflight.length;
+    simulation.write(0, (value) => {
+      const held = items(value);
+      const middle = Math.floor(held.length / 2);
+      return held.map((item, at) =>
+        at === middle ? { ...Values.object(item), v: 1000 + Number(Values.object(item)?.v) } : item,
+      );
+    });
+    if (device.inflight.length === from) throw new Error("the write authored nothing");
+    const base = await simulation.base(0, from);
+    const push = await simulation.push(0, from);
+    CompositeCost.#decoded = 0;
+    CompositeCost.#rendered = 0;
+    const { batches } = await CompositeCost.#counted(() => CompositeCost.#settle(simulation, true));
+    await simulation.head();
+    return {
+      batch: batches.reduce((sum, spent) => sum + spent.documentsRead, 0),
+      decoded: CompositeCost.#decoded,
+      rendered: CompositeCost.#rendered,
+      read: base.documentsRead,
+      orders: base.tables.get("orderPages")?.docs ?? 0,
+      compile: push.documentsRead - base.documentsRead,
+    };
+  }
+
+  static async #settle(
+    simulation: Kinds3,
+    pushed: boolean,
+  ): Promise<{ readonly batches: Spent[]; readonly collects: Spent[] }> {
+    if (!pushed) await simulation.push(0, 0);
+    const spent = await simulation.sequence();
+    simulation.learn(0);
+    await simulation.pins();
+    return spent;
+  }
+}
