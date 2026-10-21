@@ -50,6 +50,21 @@ impl Hasher for Numbers {
 
 type Numbered<K, V> = HashMap<K, V, BuildHasherDefault<Numbers>>;
 
+/// The counts an `Arc` keeps beside the block it shares.
+const SHARED: usize = 2 * size_of::<usize>();
+
+/// Bytes a table's allocation spans: a slot and a control byte per bucket, a bucket for each
+/// seven of eight entries it has room for, and one group of control bytes past them
+/// (`hashbrown`'s layout).
+fn table<K, V>(map: &Numbered<K, V>) -> usize {
+    let room = map.capacity();
+    if room == 0 {
+        return 0;
+    }
+    let buckets = (room * 8 / 7).next_power_of_two();
+    buckets * (size_of::<(K, V)>() + 1) + 16
+}
+
 #[derive(Default)]
 struct Held {
     /// By segment, then block, so a segment's blocks leave together.
@@ -107,12 +122,19 @@ impl Cache {
         self.misses.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Bytes of the blocks it holds.
+    /// Bytes it holds: its blocks, each in its shared allocation, and the tables and ring that
+    /// find and order them.
     pub(crate) fn bytes(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .bytes
+        let held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let entries: usize = held
+            .blocks
+            .values()
+            .map(|blocks| table(blocks) + blocks.len() * SHARED)
+            .sum();
+        held.bytes
+            + entries
+            + table(&held.blocks)
+            + held.ring.capacity() * size_of::<(u64, usize)>()
     }
 
     /// The blocks reads found cached and the blocks they decoded from files.
