@@ -8,6 +8,7 @@ import { Simulation } from "./component";
 import { FanCost } from "./fan";
 import { FilesCost } from "./files";
 import { HeadCost } from "./heads";
+import { MarkRead } from "./markread";
 import { MeterCost } from "./meter";
 import { NamesCost } from "./names";
 import { QueueCost } from "./queue";
@@ -118,6 +119,19 @@ export class Scale {
       small: await HeadCost.render(800),
       large: await HeadCost.render(8_000),
     });
+    const [marksSmall, marksLarge] = [await MarkRead.reads(100), await MarkRead.reads(1_000)];
+    for (const [name, unit, count] of [
+      ["marks read", "order lookups a mark of B", (cost: typeof marksSmall) => cost.read],
+      ["marks compile", "order lookups a mark of B", (cost: typeof marksSmall) => cost.compile],
+    ] as const)
+      gates.push({
+        item: "C8",
+        name,
+        unit,
+        n: 100,
+        small: Math.round(count(marksSmall) / 100),
+        large: Math.round(count(marksLarge) / 1_000),
+      });
     gates.push({
       item: "C8",
       name: "touch slices",

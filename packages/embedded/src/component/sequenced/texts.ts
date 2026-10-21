@@ -90,8 +90,6 @@ export class Texts {
     rich: boolean,
   ): Promise<Value> {
     const store = new Store(db, field, "", seq);
-    // A rich text's marks render by the order's ranks: each mark's ends are found first, each
-    // loading the order page it stands in and the path above it, so the text renders once.
     if (rich) {
       const descent = await Branch.open(
         store,
@@ -101,8 +99,7 @@ export class Texts {
         new Ids(db, field, seq),
         new Standing(db, field, seq),
       );
-      for (const id of descent.text.rich?.ends() ?? [])
-        await descent.read((text) => text.order.locate(id));
+      await Branch.rendered(descent);
       return descent.text.value();
     }
     const top = roots.view;

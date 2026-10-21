@@ -75,8 +75,6 @@ export class Hosted {
         const value = await Texts.value(db, this.field, doc.seq, roots, false);
         return { ...held, text: typeof value === "string" ? value : "" };
       }
-      // A rich text's marks render by the order's ranks: the order pages each mark's ends stand
-      // in are read.
       const descent = await Branch.open(
         new Store(db, this.field, "", doc.seq),
         roots,
@@ -85,7 +83,7 @@ export class Hosted {
         new Ids(db, this.field, doc.seq),
         new Standing(db, this.field, doc.seq),
       );
-      const marks = (await descent.run((text) => Branch.marks(text))) ?? [];
+      const marks = (await Branch.rendered(descent)) ?? [];
       return { ...held, text: descent.text.render(), marks };
     }
     const read = await base.read(

@@ -105,7 +105,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     readonly marks: Rendered[] | undefined;
   }> {
     const { descent } = await this.branch(writer, base, folds, cursor, stand);
-    const marks = await descent.run((text) => Branch.marks(text));
+    const marks = await Branch.rendered(descent);
     return {
       text: descent.text.render(),
       frame: await Branch.frame(descent, writer),
@@ -176,6 +176,18 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
   static #succeed(this: void, text: Text, owner: Writer, ancestors: readonly Writer[]): void {
     for (const ancestor of ancestors.slice(ancestors.findIndex((held) => held.equals(owner)) + 1))
       text.reclaim(ancestor, owner);
+  }
+
+  /**
+   * `descent`'s rich text's marks as it renders them: each mark's ends are found first, each
+   * loading the order page it stands in and the path above it, so the render runs once.
+   */
+  static async rendered<D extends QueryCtx["db"]>(
+    this: void,
+    descent: Descent<D>,
+  ): Promise<Rendered[] | undefined> {
+    await descent.reach(descent.text.rich?.ends() ?? [], (text, id) => text.order.locate(id));
+    return await descent.read((text) => Branch.marks(text));
   }
 
   /** A rich text's marks as it renders them, `{ from, to, key, value }` by `from`; none for a plain one. */

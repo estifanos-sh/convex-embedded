@@ -96,6 +96,14 @@ export class Descent<D extends QueryCtx["db"] = MutationCtx["db"]> {
   }
 
   /**
+   * `read` of `work` on each of `items` in turn, so every order page the lot steps into is loaded
+   * by a call of its own, and a `run` over all of them is never started again from a load.
+   */
+  async reach<T>(items: Iterable<T>, work: (text: Text, item: T) => void): Promise<void> {
+    for (const item of items) await this.read((text) => work(text, item));
+  }
+
+  /**
    * `read` for a walk that keeps its own place (`Walk`), so a load costs it nothing already done:
    * whether `work` completed, `false` once `meter` holds no step back for the next load.
    */

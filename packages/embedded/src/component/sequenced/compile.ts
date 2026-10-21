@@ -203,6 +203,10 @@ export class Compile {
       own: true,
       names: false,
     };
+    await descent.reach(rendered ?? [], (resolved, mark) => {
+      resolved.order.seekVisible(mark.from);
+      resolved.order.seekVisible(mark.to - 1);
+    });
     // `B`'s marks are the ones it renders, laid over its order: the stretches a mark resolves on.
     // A run cut by a load runs again on the text as it stood, the mint's walk with it.
     const start = mint.clock;
