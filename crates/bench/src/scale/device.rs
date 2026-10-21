@@ -33,6 +33,10 @@
 //! - `watch fan` (`fan_laws`): one query watched by `n` and `10n` subscribers: a commit that
 //!   changes its answer runs it once and encodes the answer once, publishing it to every
 //!   subscriber with the edits from the answer they hold.
+//! - `watch scope stand-ins`, `watch scope while routing` (`fan_laws`): a subscriber asking for the
+//!   deployment's copy that joins a query others watch from the store is handed loading, never
+//!   the store's answer, until that copy lands; and one that joins while the install is underway
+//!   opens the watch on the deployment's copy once it is routed.
 //! - `page read`: a point read of a row `n` bytes long allocates in proportion to `n`, the page the
 //!   store reads it as decoded where it stands and not joined whole first.
 //! - `R1`..`R5` (`reopen.rs`): the core's reopen of a store instance that ended under it.
@@ -59,6 +63,9 @@ pub(super) struct Driven {
     /// deployment (`plays`), so no other gate counts them.
     pub(super) wire: Vec<CoreEffect>,
     plays: bool,
+    /// The publications the core released, each with the subscribers it named, kept only for a
+    /// gate that reads them.
+    published: Option<Vec<(Vec<u32>, Option<CoreAnswer>)>>,
 }
 
 impl Driven {
@@ -73,6 +80,18 @@ impl Driven {
         path: &Path,
         plays: bool,
         prepare: &dyn Fn(&storage::EmbeddedStore) -> Result<(), storage::StorageError>,
+    ) -> Result<Self, String> {
+        Self::installing(pack, path, plays, prepare, Vec::new())
+    }
+
+    /// A core opened as `opened` opens it, handed `with` in the exchange that installs its
+    /// functions, while the install is underway.
+    fn installing(
+        pack: &str,
+        path: &Path,
+        plays: bool,
+        prepare: &dyn Fn(&storage::EmbeddedStore) -> Result<(), storage::StorageError>,
+        with: Vec<CoreInput<'static>>,
     ) -> Result<Self, String> {
         std::fs::remove_dir_all(path).ok();
         std::fs::create_dir_all(path).map_err(|error| error.to_string())?;
@@ -108,13 +127,16 @@ impl Driven {
             answers: Vec::new(),
             wire: Vec::new(),
             plays,
+            published: None,
         };
         let call = driven.next_call();
-        driven.drive(vec![CoreInput::Install {
+        let mut install = vec![CoreInput::Install {
             call,
             root: placed.root,
             files: Vec::new(),
-        }])?;
+        }];
+        install.extend(with);
+        driven.drive(install)?;
         if let Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) =
             driven.settled(call)
         {
@@ -159,6 +181,7 @@ impl Driven {
     fn read(&mut self, reply: &[u8]) -> Result<bool, String> {
         let answers = &mut self.answers;
         let wire = &mut self.wire;
+        let published = &mut self.published;
         let plays = self.plays;
         Reply::decode(reply, &mut |input| {
             let busy = input.bool()?;
@@ -170,6 +193,15 @@ impl Driven {
                     CoreEffect::Settle { call, answer } => answers.push((call, answer)),
                     effect @ (CoreEffect::Connect { .. } | CoreEffect::Send { .. }) if plays => {
                         wire.push(effect);
+                    }
+                    CoreEffect::Publish {
+                        subscribers,
+                        answer,
+                        ..
+                    } => {
+                        if let Some(published) = published.as_mut() {
+                            published.push((subscribers, answer));
+                        }
                     }
                     _ => {}
                 }
@@ -813,6 +845,8 @@ pub(super) struct Played {
     pub(super) version: u64,
     pub(super) rows: u32,
     pub(super) covered: bool,
+    /// The watches' `open`s it answered.
+    pub(super) opens: u64,
 }
 
 impl Played {
@@ -889,6 +923,7 @@ impl Played {
                 for add in frame["modifications"].as_array().into_iter().flatten() {
                     let query = add["queryId"].as_u64().unwrap_or(0);
                     if add["type"] == "Add" && add["args"][0]["request"]["kind"] == "open" {
+                        self.opens += 1;
                         updates.push(format!(
                             r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"at":0}}}},"logLines":[]}}"#,
                             self.page()
@@ -940,6 +975,7 @@ fn retained_rerun(pack: &str, dir: &Path, rows: u32, covered: bool) -> Result<Re
         version: 0,
         rows,
         covered,
+        opens: 0,
     };
     let args = watch_args("r", &[("lo", 0.0), ("hi", f64::from(rows))]);
     driven.drive(vec![CoreInput::Watch {
@@ -1185,6 +1221,90 @@ fn fan_commit(pack: &str, dir: &Path, n: u32) -> Result<Fanned, String> {
     )
 }
 
+/// The answers handed `subscriber` among what the core published, each `true` when it is a value.
+fn handed(driven: &Driven, subscriber: u32) -> Vec<bool> {
+    driven
+        .published
+        .iter()
+        .flatten()
+        .filter(|(subscribers, _)| subscribers.contains(&subscriber))
+        .map(|(_, answer)| matches!(answer, Some(CoreAnswer::Returned { .. })))
+        .collect()
+}
+
+/// A subscriber asking for the deployment's copy joins a query `n` subscribers watch from the
+/// store, which holds none of its rows: the values it is handed before the deployment's page lands, each the store's answer
+/// standing in for that copy (Principle 4). Errs unless the deployment's answer reaches it once
+/// its page lands.
+fn promoted(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut driven = Driven::opened(pack, &dir.join(format!("promoted-{n}")), true, &|_| Ok(()))?;
+    let mut played = Played {
+        socket: 0,
+        version: 0,
+        rows: 4,
+        covered: false,
+        opens: 0,
+    };
+    let args = watch_args("r", &[("lo", 0.0), ("hi", 4.0)]);
+    let subscriber = |watch: u32, hosted: bool| CoreInput::Watch {
+        watch,
+        provider: 0,
+        request: request(CallKind::Query, "watch:window", &args),
+        hosted,
+    };
+    driven.drive((1..=n).map(|watch| subscriber(watch, false)).collect())?;
+    played.answer(&mut driven)?;
+    let joiner = n + 1;
+    driven.published = Some(Vec::new());
+    driven.drive(vec![subscriber(joiner, true)])?;
+    let stand_ins = handed(&driven, joiner)
+        .iter()
+        .filter(|value| **value)
+        .count();
+    driven.published = Some(Vec::new());
+    played.answer(&mut driven)?;
+    if !handed(&driven, joiner).iter().any(|value| *value) {
+        return Err(
+            "the deployment's answer never reached the subscriber that asked for it".to_owned(),
+        );
+    }
+    Ok(u64::try_from(stand_ins).unwrap_or(u64::MAX))
+}
+
+/// `n` queries each watched by a subscriber reading the store and then joined by one asking for
+/// the deployment's copy, both while the install is underway: the watches that never ask the
+/// deployment for its copy once routed.
+fn routed(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut with = Vec::new();
+    for at in 0..n {
+        let args = watch_args(&format!("q{at}"), &[("lo", 0.0), ("hi", 4.0)]);
+        for (watch, hosted) in [(2 * at + 1, false), (2 * at + 2, true)] {
+            with.push(CoreInput::Watch {
+                watch,
+                provider: 0,
+                request: request(CallKind::Query, "watch:window", &args),
+                hosted,
+            });
+        }
+    }
+    let mut driven = Driven::installing(
+        pack,
+        &dir.join(format!("routed-{n}")),
+        true,
+        &|_| Ok(()),
+        with,
+    )?;
+    let mut played = Played {
+        socket: 0,
+        version: 0,
+        rows: 0,
+        covered: false,
+        opens: 0,
+    };
+    played.answer(&mut driven)?;
+    Ok(u64::from(n).saturating_sub(played.opens))
+}
+
 /// The work a commit's answers cost as one query's subscribers grow from `n` to `10n`: the core
 /// runs the query once and encodes its answer once however many subscribe, so the publications
 /// and the answer bytes stay flat, and only the subscribers addressed grow.
@@ -1206,6 +1326,24 @@ fn fan_laws(pack: &str, dir: &Path) -> Result<bool, String> {
         u64::from(n),
         small.bytes,
         large.bytes,
+    );
+    let (stood, stood_m) = (promoted(pack, dir, n)?, promoted(pack, dir, 10 * n)?);
+    pass &= super::none(
+        "W2",
+        "watch scope stand-ins",
+        "store answers handed a joiner asking for the deployment's copy before it lands",
+        u64::from(n),
+        stood,
+        stood_m,
+    );
+    let (unasked, unasked_m) = (routed(pack, dir, n)?, routed(pack, dir, 10 * n)?);
+    pass &= super::none(
+        "W3",
+        "watch scope while routing",
+        "watches joined for the deployment's copy during an install that never ask for it",
+        u64::from(n),
+        unasked,
+        unasked_m,
     );
     for (name, unit, at, at_m) in [
         (

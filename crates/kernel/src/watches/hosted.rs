@@ -410,19 +410,32 @@ impl Watches {
         }
     }
 
-    /// The host moved whether `watch` reads the deployment's copy.
-    pub(crate) fn scoped(&mut self, watch: Watch, hosted: bool) {
-        let Some(entry) = self.watched.get_mut(&watch) else {
-            return;
-        };
+    /// The host moved whether `watch` reads the deployment's copy: whether it reads that copy
+    /// from now on where it did not, `None` for a watch it does not run. A watch that does
+    /// publishes its next answer, whatever it last published, which was not that copy.
+    pub(crate) fn scoped(&mut self, watch: Watch, hosted: bool) -> Option<bool> {
+        let entry = self.watched.get_mut(&watch)?;
         if entry.view.hosted == hosted {
-            return;
+            return Some(false);
         }
         entry.view.hosted = hosted;
         let was = self.hosts.scoped.contains(&watch);
-        if self.rescope(watch) != was {
-            self.again(watch);
+        let scoped = self.rescope(watch);
+        if scoped == was {
+            return Some(false);
         }
+        self.again(watch);
+        if scoped {
+            if let Some(entry) = self.watched.get_mut(&watch) {
+                entry.view.last = Last::Loading;
+            }
+        }
+        Some(scoped)
+    }
+
+    /// Whether the store replicates, so a watch asked for the deployment's copy reads it.
+    pub(crate) const fn replicating(&self) -> bool {
+        self.hosts.replicates
     }
 
     /// Whether `watch` reads the deployment's copy now, enrolling it accordingly.

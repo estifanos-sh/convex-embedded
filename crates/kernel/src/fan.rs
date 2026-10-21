@@ -132,6 +132,20 @@ impl Fan {
         Some((watch, *at, answer.clone()))
     }
 
+    /// Whether any subscriber of `watch` asks for the deployment's copy; `None` for a watch no
+    /// subscriber holds.
+    pub(crate) fn hosted(&self, watch: u32) -> Option<bool> {
+        Some(self.shared.get(&watch)?.hosted > 0)
+    }
+
+    /// Forgets the answer `subscriber`'s watch last published: the watch and the sequence it
+    /// stood at, when it had one.
+    pub(crate) fn forget(&mut self, subscriber: u32) -> Option<(u32, i64)> {
+        let watch = *self.by_subscriber.get(&subscriber)?;
+        let (at, _) = self.shared.get_mut(&watch)?.last.take()?;
+        Some((watch, at))
+    }
+
     /// The subscribers of `watch` and the answer they hold, as it publishes: `None` for a watch
     /// no subscriber holds.
     pub(crate) fn reach(&self, watch: u32) -> Option<(Vec<u32>, Option<&CoreAnswer>)> {

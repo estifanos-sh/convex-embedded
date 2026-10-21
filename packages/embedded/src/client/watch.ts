@@ -25,19 +25,21 @@ type Shown =
 
 /**
  * One answer the core released, decoded and its file URLs swapped once for every subscriber it
- * reaches. Its lease holds the URLs it names while any subscriber holds it.
+ * reaches. Its lease holds the URLs it names while any subscriber holds it, and while any of its
+ * recipients is yet to be handed it: each recipient's hold is taken up by its delivery, or let go
+ * when it closed first, so one that closes mid-batch revokes no URL a later one is handed, and
+ * one that reaches no subscriber gives its URLs up.
  */
 class Publication {
-  private holders = 0;
+  private holders: number;
 
   constructor(
     readonly shown: Shown,
     readonly patch: WatchPatch | undefined,
     private readonly lease: Lease | undefined,
-  ) {}
-
-  hold(): void {
-    this.holders += 1;
+    recipients: number,
+  ) {
+    this.holders = recipients;
   }
 
   release(): void {
@@ -155,21 +157,22 @@ export class Watch {
     return publication;
   }
 
-  private decode({ answer, edits }: Released): Publication | Promise<Publication> {
-    if (answer === undefined) return new Publication({ kind: "loading" }, undefined, undefined);
+  private decode({ answer, edits, recipients }: Released): Publication | Promise<Publication> {
+    if (answer === undefined)
+      return new Publication({ kind: "loading" }, undefined, undefined, recipients);
     let decoded: Decoded;
     try {
       decoded = Answers.plain(answer);
     } catch (error) {
-      return new Publication({ kind: "error", error }, undefined, undefined);
+      return new Publication({ kind: "error", error }, undefined, undefined, recipients);
     }
     const lease = this.core.objects.lease();
     const shown = (value: unknown) =>
-      new Publication({ kind: "value", value }, Watch.patch(edits, value), lease);
+      new Publication({ kind: "value", value }, Watch.patch(edits, value), lease, recipients);
     if (decoded.spots.length === 0) return shown(decoded.value);
     return this.answers.swapped(decoded, lease).then(shown, (error: unknown) => {
       lease.release();
-      return new Publication({ kind: "error", error }, undefined, undefined);
+      return new Publication({ kind: "error", error }, undefined, undefined, recipients);
     });
   }
 
@@ -184,9 +187,8 @@ export class Watch {
   }
 
   private deliver(subscriber: Subscriber, publication: Publication): void {
-    if (subscriber.closed) return;
+    if (subscriber.closed) return publication.release();
     // The new answer's lease already holds what it names; the last one lets go after it.
-    publication.hold();
     subscriber.held?.release();
     subscriber.held = publication;
     const { shown, patch } = publication;

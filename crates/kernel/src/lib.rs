@@ -731,10 +731,11 @@ impl Core {
                         hosted,
                     },
                     Joined::Shared { watch, scoped } => {
-                        if let Some(hosted) = scoped {
-                            self.watches.scoped(watch, hosted);
+                        if scoped.is_some_and(|hosted| self.scoped(watch, hosted)) {
+                            self.outbox.rescoped(subscriber);
+                        } else {
+                            self.outbox.joined(subscriber);
                         }
-                        self.outbox.joined(subscriber);
                         return;
                     }
                     Joined::Held => return,
@@ -745,7 +746,7 @@ impl Core {
                     Left::Closed(watch) => CoreInput::Unwatch { watch },
                     Left::Stays { watch, scoped } => {
                         if let Some(hosted) = scoped {
-                            self.watches.scoped(watch, hosted);
+                            self.scoped(watch, hosted);
                         }
                         return;
                     }
@@ -755,6 +756,15 @@ impl Core {
             input => input,
         };
         self.open_watch(input);
+    }
+
+    /// A watch's subscribers moved whether it reads the deployment's copy: whether it reads that
+    /// copy from now on where it did not. A watch waiting to be routed takes its subscribers'
+    /// scope as it opens (`route`).
+    fn scoped(&mut self, watch: u32, hosted: bool) -> bool {
+        self.watches
+            .scoped(watch, hosted)
+            .unwrap_or_else(|| hosted && self.routing() && self.watches.replicating())
     }
 
     /// A watch opens or closes: one of the deployment's query joins the session's query set, any
@@ -796,7 +806,10 @@ impl Core {
         if self.unrouted.is_empty() || self.routing() {
             return;
         }
-        for input in std::mem::take(&mut self.unrouted) {
+        for mut input in std::mem::take(&mut self.unrouted) {
+            if let CoreInput::Watch { watch, hosted, .. } = &mut input {
+                *hosted = self.outbox.fan.hosted(*watch).unwrap_or(*hosted);
+            }
             self.open_watch(input);
         }
     }

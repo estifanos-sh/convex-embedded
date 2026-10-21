@@ -331,6 +331,8 @@ export interface RemoteSurface {
 export interface Released {
   readonly answer: CoreAnswer | undefined;
   readonly edits: readonly WatchEdit[] | undefined;
+  /** The subscribers the host hands it to, each handed it once, delivered or closed. */
+  readonly recipients: number;
 }
 
 /** What a watch's subscriber asks of its host when the core released an answer to it. */

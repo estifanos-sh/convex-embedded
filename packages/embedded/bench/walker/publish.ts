@@ -5,6 +5,11 @@
  * the answer, which stay one; the bytes of the patch the core's edits for it make, which stay with
  * the two changed rows; the characters spent building field names, which stay with the distinct
  * names; and the reads of file metadata, which stay one. Each is one `gate` line, as `run.ts --race scale` reads it.
+ *
+ * The lease gates (`W4`) race two subscribers of one answer naming `n` files through the store's
+ * `Host`: the first's callback closes it before the second is handed the answer, which must name
+ * no URL already given up; and both close while the answer's URLs are minted, which must leave no
+ * URL held.
  */
 import { makeFunctionReference } from "convex/server";
 
@@ -12,13 +17,14 @@ import { Core } from "../../src/client/core";
 import { Functions } from "../../src/client/described";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import type { StoreBinding } from "../../src/storage/binding";
+import { Host } from "../../src/storage/host";
 import { Answers } from "../../src/client/answers";
 import { Patch } from "../../src/client/patch";
 import { Watch } from "../../src/client/watch";
 import { Reader } from "../../src/lib/reader";
 import { Writer } from "../../src/lib/writer";
 import type { CallRequest, CoreAnswer, WatchEdit } from "../../src/storage/call";
-import type { FileMetadata, WatchHandler } from "../../src/storage/types";
+import type { BlobUrlSurface, FileMetadata, WatchHandler } from "../../src/storage/types";
 
 interface Counts {
   decodes: number;
@@ -35,7 +41,151 @@ export class PublishCost {
   static async run(rows: number): Promise<Counts> {
     const counts: Counts = { decodes: 0, names: 0, reads: 0, bytes: 0 };
     let handler: WatchHandler | undefined;
-    const store: StoreBinding = {
+    const store = PublishCost.store(
+      counts,
+      {
+        open: (opened: WatchHandler) => {
+          handler = opened;
+          return 1;
+        },
+        close: () => undefined,
+        commit: () => Promise.resolve(0),
+      },
+      {
+        write: (file: FileMetadata) => Promise.resolve(`blob:${file.storageId}`),
+        delete: () => undefined,
+      },
+    );
+    const watch = PublishCost.watch(store);
+    watch.open(makeFunctionReference<"query">("watch:window"), {}, () => undefined);
+    const publish = async (value: unknown, edits?: WatchEdit[]): Promise<void> => {
+      await handler?.publish({ answer: PublishCost.encoded(value), edits, recipients: 1 });
+    };
+    const changed = [2, Math.floor(rows * 0.9)];
+    const edits = changed.map((row): WatchEdit => ({ kind: "set", path: [String(row), "title"] }));
+    await publish(PublishCost.answer(rows, []));
+    const value: Reader["value"] = Reflect.get(Reader.prototype, "value");
+    const from = String.fromCharCode;
+    Reader.prototype.value = function (this: Reader) {
+      counts.decodes += 1;
+      return value.call(this);
+    };
+    String.fromCharCode = (...codes: number[]) => {
+      counts.names += codes.length;
+      return from(...codes);
+    };
+    counts.reads = 0;
+    try {
+      await publish(PublishCost.answer(rows, changed), edits);
+    } finally {
+      Reader.prototype.value = value;
+      String.fromCharCode = from;
+    }
+    const patch = Patch.resolve(edits, PublishCost.answer(rows, changed));
+    counts.bytes = JSON.stringify(patch).length;
+    return counts;
+  }
+
+  /**
+   * Two subscribers of one answer naming `rows` files, delivered through the store's `Host`:
+   * `revoked` counts the URLs the second is handed after the first's callback closed the first,
+   * each one already given up; `kept` the URLs still held once two more closed while the answer's
+   * URLs were minted.
+   */
+  static async race(rows: number): Promise<{ revoked: number; kept: number }> {
+    const host = new Host();
+    const live = new Set<string>();
+    const store = PublishCost.store(
+      { decodes: 0, names: 0, reads: 0, bytes: 0 },
+      {
+        open: (opened: WatchHandler) => host.watching(opened),
+        close: (id: number) => host.unwatch(id),
+        commit: () => Promise.resolve(0),
+      },
+      {
+        write: (file: FileMetadata) => {
+          live.add(`blob:${file.storageId}`);
+          return Promise.resolve(`blob:${file.storageId}`);
+        },
+        delete: (url: string) => {
+          live.delete(url);
+        },
+      },
+    );
+    const watch = PublishCost.watch(store);
+    const query = makeFunctionReference<"query">("watch:window");
+    const released = {
+      answer: PublishCost.encoded(PublishCost.answer(rows, [])),
+      edits: undefined,
+    };
+    let revoked = 0;
+    const first = watch.open(query, {}, () => first());
+    const second = watch.open(query, {}, (value) => {
+      if (!Array.isArray(value)) return;
+      for (const row of value) {
+        const url: unknown = Reflect.get(Object(row), "file");
+        if (typeof url === "string" && !live.has(url)) revoked += 1;
+      }
+    });
+    await host.publish([1, 2], released);
+    second();
+    const third = watch.open(query, {}, () => undefined);
+    const fourth = watch.open(query, {}, () => undefined);
+    const minting = host.publish([3, 4], { ...released });
+    third();
+    fourth();
+    await minting;
+    return { revoked, kept: live.size };
+  }
+
+  static async lines(): Promise<{ lines: string[]; flat: boolean }> {
+    const n = 1_000;
+    const small = await PublishCost.run(n);
+    const large = await PublishCost.run(10 * n);
+    const gates = [
+      ["H1", "decodes", "decodes of the answer", small.decodes, large.decodes, 1],
+      ["H8", "names", "characters building names", small.names, large.names, Infinity],
+      ["H1", "bytes", "bytes of edits, two rows changed", small.bytes, large.bytes, Infinity],
+      ["H7", "reads", "file metadata reads", small.reads, large.reads, 1],
+    ] as const;
+    const lines = gates.map(([item, name, unit, at, atM, most]) => {
+      const pass = at <= most && atM <= most && atM <= 2 * Math.max(at, 1);
+      return `gate ${JSON.stringify({ item, gate: `publish ${name} (TS)`, unit, n, m: 10 * n, at, atM, bound: Number.isFinite(most) ? `<= ${most}` : "<= 2x", pass })}`;
+    });
+    const raced = await PublishCost.race(n);
+    const racedM = await PublishCost.race(10 * n);
+    for (const [name, unit, at, atM] of [
+      ["revoked URLs", "given-up URLs a later recipient is handed", raced.revoked, racedM.revoked],
+      ["kept URLs", "URLs held after every recipient closed mid-mint", raced.kept, racedM.kept],
+    ] as const) {
+      const pass = at === 0 && atM === 0;
+      lines.push(
+        `gate ${JSON.stringify({ item: "W4", gate: `publish ${name} (TS)`, unit, n, m: 10 * n, at, atM, bound: "= 0", pass })}`,
+      );
+    }
+    return { lines, flat: lines.every((line) => line.includes('"pass":true')) };
+  }
+
+  private static watch(store: StoreBinding): Watch {
+    const core = new Core(store, { hash: "", tables: [] }, { functions: new Functions([]) });
+    return new Watch(core, new Answers(core), (): CallRequest => ({
+      kind: "query",
+      name: "q",
+      args: new Uint8Array(),
+      stand: { kind: "any" },
+    }));
+  }
+
+  private static encoded(value: unknown): CoreAnswer {
+    return { kind: "returned", value: Writer.encode((out) => out.value(value), 1024) };
+  }
+
+  private static store(
+    counts: Counts,
+    watch: StoreBinding["watch"],
+    url: BlobUrlSurface,
+  ): StoreBinding {
+    return {
       clear: unused,
       flush: unused,
       close: unused,
@@ -75,14 +225,7 @@ export class PublishCost {
       get leader(): never {
         return unused();
       },
-      watch: {
-        open: (opened: WatchHandler) => {
-          handler = opened;
-          return 1;
-        },
-        close: () => undefined,
-        commit: () => Promise.resolve(0),
-      },
+      watch,
       file: {
         stage: unused,
         write: unused,
@@ -100,67 +243,9 @@ export class PublishCost {
       blob: {
         write: unused,
         read: unused,
-        url: {
-          write: (file: FileMetadata) => Promise.resolve(`blob:${file.storageId}`),
-          delete: () => undefined,
-        },
+        url,
       },
     };
-    const core = new Core(store, { hash: "", tables: [] }, { functions: new Functions([]) });
-    const watch = new Watch(core, new Answers(core), (): CallRequest => ({
-      kind: "query",
-      name: "q",
-      args: new Uint8Array(),
-      stand: { kind: "any" },
-    }));
-    watch.open(makeFunctionReference<"query">("watch:window"), {}, () => undefined);
-    const publish = async (value: unknown, edits?: WatchEdit[]): Promise<void> => {
-      const answer: CoreAnswer = {
-        kind: "returned",
-        value: Writer.encode((out) => out.value(value), 1024),
-      };
-      await handler?.publish({ answer, edits });
-    };
-    const changed = [2, Math.floor(rows * 0.9)];
-    const edits = changed.map((row): WatchEdit => ({ kind: "set", path: [String(row), "title"] }));
-    await publish(PublishCost.answer(rows, []));
-    const value: Reader["value"] = Reflect.get(Reader.prototype, "value");
-    const from = String.fromCharCode;
-    Reader.prototype.value = function (this: Reader) {
-      counts.decodes += 1;
-      return value.call(this);
-    };
-    String.fromCharCode = (...codes: number[]) => {
-      counts.names += codes.length;
-      return from(...codes);
-    };
-    counts.reads = 0;
-    try {
-      await publish(PublishCost.answer(rows, changed), edits);
-    } finally {
-      Reader.prototype.value = value;
-      String.fromCharCode = from;
-    }
-    const patch = Patch.resolve(edits, PublishCost.answer(rows, changed));
-    counts.bytes = JSON.stringify(patch).length;
-    return counts;
-  }
-
-  static async lines(): Promise<{ lines: string[]; flat: boolean }> {
-    const n = 1_000;
-    const small = await PublishCost.run(n);
-    const large = await PublishCost.run(10 * n);
-    const gates = [
-      ["H1", "decodes", "decodes of the answer", small.decodes, large.decodes, 1],
-      ["H8", "names", "characters building names", small.names, large.names, Infinity],
-      ["H1", "bytes", "bytes of edits, two rows changed", small.bytes, large.bytes, Infinity],
-      ["H7", "reads", "file metadata reads", small.reads, large.reads, 1],
-    ] as const;
-    const lines = gates.map(([item, name, unit, at, atM, most]) => {
-      const pass = at <= most && atM <= most && atM <= 2 * Math.max(at, 1);
-      return `gate ${JSON.stringify({ item, gate: `publish ${name} (TS)`, unit, n, m: 10 * n, at, atM, bound: Number.isFinite(most) ? `<= ${most}` : "<= 2x", pass })}`;
-    });
-    return { lines, flat: lines.every((line) => line.includes('"pass":true')) };
   }
 
   private static file(id: string): FileMetadata {

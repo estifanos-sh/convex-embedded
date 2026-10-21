@@ -192,6 +192,7 @@ fn replays(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
         version: 0,
         rows: 0,
         covered: false,
+        opens: 0,
     };
     // A watch whose page the deployment answers, which opens the session.
     let args = watch_args("r", &[("lo", 0.0), ("hi", 1.0)]);

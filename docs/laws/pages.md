@@ -150,7 +150,12 @@ one of its subscribers holds (`edits.rs`): objects field by field, strings by th
 and suffix in UTF-16 units, arrays by the same window, matched by `_id` when their lengths differ,
 a file URL set whole; an edit names where its payload stands in the new answer. A first answer, a
 subscriber's first (the answer the watch last published, handed to a subscriber that joins it at
-once), and an answer replaced at its root go whole. A host whose API hands whole values (Swift,
+once), and an answer replaced at its root go whole. A subscriber asking for the deployment's
+copy that joins a watch so far reading only the store, while the store replicates, is handed
+loading instead of the store's answer, and the watch's next answer goes whole to every subscriber;
+a watch that waits for an install to route opens with the scope of the subscribers it has by then.
+A publication naming files holds their local URLs until each subscriber it names has been handed
+it or has closed, and gives up those no subscriber holds then. A host whose API hands whole values (Swift,
 Kotlin) hands each subscriber the answer; the browser's leader posts a page the edits, and the page
 applies them to the answer it holds. The optimistic updates of the mutations in flight stay the
 host's: they run the application's callbacks over the results by query.
