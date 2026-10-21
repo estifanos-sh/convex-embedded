@@ -1,7 +1,7 @@
 //! Records of every kind the store keeps, each written from fixed values by the code the product
 //! writes it with: every table through its keyspace writer, every originated payload, a document
 //! with its index and search entries, and the bootstrap and meta records, one for each enum
-//! variant and optional branch a codec writes differently. `node scripts/generate.ts` writes their
+//! variant and optional branch a codec writes differently. `node tools/generate.ts` writes their
 //! bytes ([`Samples::encode`], through `examples/records.rs`) to `keyspace/records.txt`, and the
 //! store's layout identity digests that file at compile time, so a codec that writes other bytes
 //! opens a store an earlier one wrote as incompatible.
@@ -912,7 +912,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
     Ok(())
 }
 
-/// The store's samples, as `node scripts/generate.ts` writes them to `keyspace/records.txt`.
+/// The store's samples, as `node tools/generate.ts` writes them to `keyspace/records.txt`.
 pub struct Samples;
 
 impl Samples {

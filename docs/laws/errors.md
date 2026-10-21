@@ -30,7 +30,7 @@ mutation's receipt beside its code, and the `EmbeddedError` a replay of the id f
 it as `data`, the value a Convex client reads as `ConvexError.data`. It stays a Convex value
 inside the system and is JSON only on the Convex wire. A page refused because its query's handler threw a `ConvexError` carries that error's data the same way, and its watch throws the `ConvexError` a Convex client throws for the hosted query, `data` and all ("Pages"). No other code carries data. A function cannot learn whether its
 deployment redacts, so every deployment does. `lib/error.ts` is the one place that constructs an `Error`; `vp check` refuses one
-anywhere else in the package (`shape/no-untyped-error`, `scripts/lint/shape.ts`) but at a site that rebuilds
+anywhere else in the package (`shape/no-untyped-error`, `tools/lint/shape.ts`) but at a site that rebuilds
 an application's own error crossing a boundary, or source that imports nothing, which carries
 `// oxlint-disable-next-line shape/no-untyped-error` and its reason. Beside the runtime,
 storage, replication and settlement codes, three name who is at fault:

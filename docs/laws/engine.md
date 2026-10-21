@@ -3,8 +3,8 @@
 A device runs an application's device functions in its own JavaScript engine, QuickJS-ng
 (`crates/runtime`), over the shim (`packages/embedded/src/runtime`) that defines the globals
 Convex's runtime defines. Convex's runtime is the specification: each global a device defines
-answers as Convex's V8 answers it, and the compatibility gate (`node scripts/build.ts runtime
---gate`, `scripts/compat/gate.ts`) runs every function of the gate application in both and
+answers as Convex's V8 answers it, and the compatibility gate (`node tools/build.ts runtime
+--gate`, `packages/embedded/bench/compat/gate.ts`) runs every function of the gate application in both and
 compares their answers row by row.
 
 ## Handlers
@@ -150,11 +150,11 @@ The packer (`crates/runtime`, `pack`, run by `src/bundler/packer.ts`) writes a p
 each section placed under its digest unless it is there already, the manifest last through one
 rename, so a reader sees the old pack or the new one whole, and every section the new manifest
 does not name deleted after it. The ICU data is Convex's `icudtl.dat` as the package ships it
-(`dist/icu/icu.dat`, written by `node scripts/build.ts icu`), which the pack's directory links to
+(`dist/icu/icu.dat`, written by `node tools/build.ts icu`), which the pack's directory links to
 rather than copies, so no application holds a second one; its items are the entries
 `icu/<name>`, and `Dat` reads the file's table once and an item's range at its first use, never
 the whole file. A packer built for another engine than the package's (a contract rotated since
-`node scripts/build.ts packer` last ran) writes a manifest the app would refuse, so the bundler
+`node tools/build.ts packer` last ran) writes a manifest the app would refuse, so the bundler
 refuses it at the build, naming the rebuild. An embedding command (`react-native bundle`,
 `expo export:embed`) that names no `--bundle-output`, `--platform`, or for iOS `--assets-dest` is
 refused at the build too, since the pack would ship nowhere. A plain `expo export` (web builds,

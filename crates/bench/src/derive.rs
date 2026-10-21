@@ -1,10 +1,10 @@
-//! What `node scripts/generate.ts` derives its contract fixtures from, one measure each:
+//! What `node tools/generate.ts` derives its contract fixtures from, one measure each:
 //!
 //! - `frames`: the sequenced protocol's wire fixtures, `name hex` a line (`derive/frames.rs`);
 //! - `records`: the bytes every record codec writes for the store's samples
 //!   (`storage::Samples`), which the layout identity digests;
 //! - `digests`: every registered domain's digest over fixed parts, `name hex` a line
-//!   (`scripts/contract/digests.ts`);
+//!   (`tools/contract/digests.ts`);
 //! - `bytecode`: the bytecode the vendored QuickJS-ng writes for a fixed program
 //!   (`derive/bytecode.rs`, the `runtime` feature).
 

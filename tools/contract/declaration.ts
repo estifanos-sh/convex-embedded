@@ -7,8 +7,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { Binding } from "./binding.ts";
-import { canonical, mask } from "./canonical.ts";
-import { Digests } from "./digests.ts";
+import { Digests, canonical, mask } from "./digests.ts";
 
 type Json = Record<string, any>;
 

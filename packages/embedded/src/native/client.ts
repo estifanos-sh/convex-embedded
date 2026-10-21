@@ -1,7 +1,7 @@
 import type { BaseConvexClientOptions } from "convex/browser";
 
 import type { OpenTelemetry } from "../client/otel";
-import { embeddedManifest, embeddedSchema, pack } from "virtual:convex-embedded";
+import { embeddedSchema, pack } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
 import { ProcessClient } from "../client/process";
@@ -58,7 +58,6 @@ export class ConvexEmbeddedClient extends ProcessClient {
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
       otel: options.otel,
       store: {
-        manifest: embeddedManifest,
         place: () => runtime.place(`${path}.pack`, pack),
         schema: embeddedSchema.runtimeStoreSchema,
         delete: () => runtime.delete(path),

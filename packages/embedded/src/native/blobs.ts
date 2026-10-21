@@ -4,7 +4,8 @@ import { EmbeddedInadmissibleError, EmbeddedInvalidArgumentError } from "../lib/
 import { number, record, text } from "../lib/record";
 import { getWallTime } from "../lib/time";
 import type { Transfer } from "../storage/call";
-import type { BlobSurface, FileMetadata, FileSurface } from "../storage/types";
+import { CoreFiles } from "../storage/files";
+import type { BlobSurface, FileMetadata } from "../storage/types";
 import type { BlobAnswer, StoreHandle } from "./handle";
 import { MobileUrls } from "./urls";
 
@@ -36,11 +37,11 @@ export class MobileBlobs implements BlobSurface {
    */
   private readonly exporting = new Map<string, Promise<BlobAnswer>>();
 
-  constructor(
-    private readonly native: StoreHandle,
-    private readonly files: Pick<FileSurface, "open" | "release">,
-  ) {
-    this.url = new MobileUrls(native, files);
+  private readonly files: CoreFiles;
+
+  constructor(private readonly native: StoreHandle) {
+    this.files = new CoreFiles(native.client);
+    this.url = new MobileUrls(native, this.files);
   }
 
   async write({ op, chunk }: Transfer, blob: Blob): Promise<void> {

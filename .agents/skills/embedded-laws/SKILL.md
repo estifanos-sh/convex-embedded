@@ -132,13 +132,13 @@ Rules:
 ### Shared foundations and builds
 
 - `crates/value/` (codec, `Value`, `digest.rs`, `limits.rs`, `domain.rs`), `crates/binding/`,
-  `packages/embedded/src/contract/`, `scripts/contract/`, `scripts/generate.ts`: `contracts.md`;
+  `packages/embedded/src/contract/`, `tools/contract/`, `tools/generate.ts`: `contracts.md`;
   `identity.md` (Bounds for `limits`).
 - `crates/node/`, `crates/mobile/`: `settlement.md` (store jobs and panics), `files.md` (Android
   heap), `contracts.md` (`mobile`).
-- `Cargo.toml` profiles, `scripts/build.ts`: `size.md`.
+- `Cargo.toml` profiles, `tools/build.ts`: `size.md`.
 - `crates/runtime/`, `crates/icu/`, `crates/pack/`, `packages/embedded/src/runtime/`,
-  `src/bundler/device.ts`, `src/bundler/packer.ts`, `scripts/compat/`, `scripts/icu.ts`: `engine.md`.
+  `src/bundler/device.ts`, `src/bundler/packer.ts`, `packages/embedded/bench/compat/`, `tools/icu.ts`: `engine.md`.
 - `packages/embedded/bench/`: `bench/SPEC.md` names the law each product check holds; the
   checks' doc comments cite it.
 

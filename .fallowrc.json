@@ -20,9 +20,10 @@
     "packages/embedded/src/contract/limits.ts",
     "packages/embedded/src/contract/digest.ts",
     "packages/embedded/src/server/contexts.check.ts",
-    "scripts/**/*.ts",
+    "tools/**/*.ts",
     "packages/kotlin/gradle/pack.ts",
     "packages/embedded/bench/run.ts",
+    "packages/embedded/bench/compat/v8.ts",
     "packages/embedded/bench/native/diagnose.ts",
     "packages/embedded/bench/native/index.tsx",
     "packages/embedded/bench/race.ts",
@@ -49,7 +50,6 @@
     "demos/notes/web/src/drop-in.ts"
   ],
   "dynamicallyLoaded": [
-    "packages/embedded/src/browser/worker.ts",
     "packages/embedded/src/node/worker.ts",
     "packages/embedded/src/bun/worker.ts",
     "packages/embedded/bench/linear/device-worker.ts",

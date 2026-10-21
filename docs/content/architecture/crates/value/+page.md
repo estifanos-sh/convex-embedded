@@ -36,7 +36,7 @@ dependency is `sha2`.
 
 ## Generated files
 
-`node scripts/generate.ts` writes three files here: `limits.rs` (from
+`node tools/generate.ts` writes three files here: `limits.rs` (from
 `packages/embedded/src/contract/limits.ts`), `domain.rs` (from `contract/digest.ts`), and
 `digests.txt`, each domain's digest over fixed parts, which the generator checks Rust and
 TypeScript both reproduce. Everything else is hand-written. See

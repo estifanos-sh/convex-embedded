@@ -7,8 +7,6 @@
  */
 import { readFileSync } from "node:fs";
 
-import type { Value } from "convex/values";
-
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Writer } from "../../src/sequence/id";
 import { encodeEntry, encodeRecord, type Entry, type Record } from "../../src/sequence/op";
@@ -248,50 +246,5 @@ export class Kinds {
       }
     }
     return !failed;
-  }
-}
-
-/** The value a cost run seeds its field with. */
-export function seeded(kind: string, size: number): Value {
-  const letters = (count: number): string =>
-    Array.from({ length: count }, (_, at) => String.fromCharCode(97 + (at % 26))).join("");
-  const rich = (text: string): Value => ({ marks: [], text });
-  switch (kind) {
-    case "text":
-      return letters(size);
-    case "rich":
-      return rich(letters(size));
-    case "list":
-      return Array.from({ length: size }, (_, at) => ({ n: 0, v: at % 100 }));
-    case "tree": {
-      const width = Math.ceil(Math.sqrt(size));
-      const leaves = Math.max(0, Math.floor(size / width) - 1);
-      return Array.from({ length: width }, (_, at) => ({
-        children: Array.from({ length: leaves }, (__, leaf) => ({ children: [], v: leaf % 100 })),
-        v: at % 100,
-      }));
-    }
-    case "map": {
-      const fields: { [key: string]: Value } = { score: 0, tags: [] };
-      for (let at = 0; at < size; at++) fields[`k${at}`] = at % 100;
-      return fields;
-    }
-    case "set":
-      return Array.from({ length: size }, (_, at) => at + 100);
-    case "count":
-      return size;
-    case "cell":
-      return 1;
-    case "doc":
-      return {
-        blocks: Array.from({ length: Math.floor(size / 10) }, () => ({
-          children: [],
-          content: rich(letters(10)),
-          type: "p",
-        })),
-        title: rich(letters(10)),
-      };
-    default:
-      return null;
   }
 }

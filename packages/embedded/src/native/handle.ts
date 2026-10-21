@@ -110,9 +110,16 @@ export class StoreHandle implements Transport {
     return { blobId, size: length };
   }
 
-  /** Closes the store: what waits on its core is refused, and it resolves once its files are released. */
+  /**
+   * Stops the replication client, then closes the store: what waits on its core is refused, and it
+   * resolves once its files are released.
+   */
   async close(): Promise<void> {
-    this.client.close(new EmbeddedClosedError("the store was closed"));
-    await this.native.close(this.id);
+    try {
+      await this.client.ask({ kind: "stop" });
+    } finally {
+      this.client.close(new EmbeddedClosedError("the store was closed"));
+      await this.native.close(this.id);
+    }
   }
 }

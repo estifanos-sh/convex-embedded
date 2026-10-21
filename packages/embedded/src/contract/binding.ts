@@ -1,7 +1,7 @@
 /**
  * The storage binding's call table: every type that crosses between the package's JavaScript and
  * a store artifact, and every operation of the receiver table, in one declaration.
- * `scripts/generate.ts` evaluates it and generates both sides' types and binary codecs from it
+ * `tools/generate.ts` evaluates it and generates both sides' types and binary codecs from it
  * (`crates/binding` and `src/storage/call.ts`), and folds it into the `storage` and `mobile`
  * contract identities.
  *
@@ -631,7 +631,7 @@ export const BINDING_DECLARATION = {
   core: { input: "CoreInput", effect: "CoreEffect", pack: "Schema" },
   performer: {
     effects: ["connect", "send", "close", "auth", "upload", "download", "cancel", "fetch"],
-    completions: ["connected", "closed", "token", "uploaded", "downloaded", "fetched", "network"],
+    completions: ["connected", "closed", "uploaded", "downloaded", "fetched", "network"],
   },
   operations: {
     "identity.read": { returns: "IdentityState" },

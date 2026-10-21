@@ -4,7 +4,7 @@
   "private": true,
   "main": "index.ts",
   "scripts": {
-    "eas-build-pre-install": "node ../../../scripts/build.ts mobile eas",
+    "eas-build-pre-install": "node ../../../tools/build.ts mobile eas",
     "eas-build-post-install": "cd ../../../packages/embedded && ../../node_modules/.bin/vp run build:ts"
   },
   "dependencies": {

@@ -6,7 +6,7 @@ use super::hosted::Hosted;
 use crate::error::StorageError;
 
 /// The digest of the bytes every record codec writes for the store's samples
-/// (`crate::store::records`), as `node scripts/generate.ts` writes them to `records.txt`. The
+/// (`crate::store::records`), as `node tools/generate.ts` writes them to `records.txt`. The
 /// layout identity names it, so a codec that writes other bytes refuses a store an earlier one
 /// wrote.
 pub(crate) const PINNED: u64 = digest(include_str!("records.txt"));

@@ -1,6 +1,6 @@
 /**
  * A local mutation as its device queues it for its push: everything the replay sends, and nothing
- * the store can derive. `scripts/generate.ts` generates both languages' types and binary codecs
+ * the store can derive. `tools/generate.ts` generates both languages' types and binary codecs
  * from it (`crates/storage/src/types/push.rs` and `src/storage/push.ts`) and folds it into the
  * `storage` and `mobile` identities. The push endpoint's JSON is built from it only as the request is sent.
  *

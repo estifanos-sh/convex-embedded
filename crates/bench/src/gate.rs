@@ -1,4 +1,4 @@
-//! The compatibility gate's runner (`scripts/compat`): the engine over the stub core, driven by
+//! The compatibility gate's runner (`packages/embedded/bench/compat`): the engine over the stub core, driven by
 //! JSON lines on stdin and answering JSON lines on stdout. Values cross as Convex JSON.
 //!
 //! In: `{"indexes": {"table.index": ["field", ...]}}` declares index fields; `{"insert":

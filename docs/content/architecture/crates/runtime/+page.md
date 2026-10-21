@@ -4,7 +4,7 @@ description: QuickJS-ng, the one JavaScript engine that runs an application's ha
 ---
 
 `crates/runtime` is the engine that runs an application's functions on the device. It embeds
-QuickJS-ng (fetched and patched by `node scripts/build.ts sources`, never in the tree), loads the
+QuickJS-ng (fetched and patched by `node tools/build.ts sources`, never in the tree), loads the
 pack's bytecode once into a warm `Engine`, and is the engine's half of the handler port. The same
 engine runs inside the core on every host: the browser's WASM module, the Node and Bun addon, and
 the mobile library. No host runs a handler in its own JavaScript realm.

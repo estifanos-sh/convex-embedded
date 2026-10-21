@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { homedir, tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 
-import { Backend } from "../../../../scripts/backend.ts";
+import { Backend } from "../../../../tools/backend.ts";
 import { Emulator } from "./emulator.ts";
 import { Table } from "../ab/table.ts";
 import type { Paired } from "../ab/pairs.ts";
@@ -100,7 +100,7 @@ const sizes = Object.fromEntries(
 
 const prepare = (): void => {
   run(vp, ["run", "build:ts"], { cwd: join(root, "packages/embedded") });
-  run("node", [join(root, "scripts/build.ts"), "mobile", platform, "--prepare"], { cwd: root });
+  run("node", [join(root, "tools/build.ts"), "mobile", platform, "--prepare"], { cwd: root });
   run(vp, ["exec", "expo", "prebuild", "--platform", platform, "--no-install"], {
     cwd: expo,
     env: deployment,

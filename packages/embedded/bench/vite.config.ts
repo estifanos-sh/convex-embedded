@@ -42,7 +42,7 @@ const ENTRIES = ["embedded", "turso", "indexeddb", "lsm-engine", "hand-oracle"];
  * embedded store's worker bundled with the IO probe in front of the package's worker entry,
  * Turso's module with its WASM and worker), served as built files under the bench page's origin
  * rather than through the dev server's transforms. When `EMBEDDED_LINEAR_HEAP` names the
- * heap-counting module's directory (`scripts/build.ts wasm --heap`), a second build of the embedded
+ * heap-counting module's directory (`tools/build.ts wasm --heap`), a second build of the embedded
  * entry on that module is served under its own path for `embedded-heap`. With
  * `EMBEDDED_LINEAR_PREBUILT`, the builds an earlier run of the same race made are served as they
  * are, so every subject's run in a race serves the same bytes.

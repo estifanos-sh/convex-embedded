@@ -17,7 +17,7 @@ export function benchApplication(): Application {
   if (schemaHash === undefined) throw new Error("the bench application has no schema hash");
   const data = packaged("icu", "icu.dat");
   if (data === undefined)
-    throw new Error("the bench needs dist/icu/icu.dat: node scripts/build.ts icu");
+    throw new Error("the bench needs dist/icu/icu.dat: node tools/build.ts icu");
   const dir = join(data, "../../../bench/linear/convex/embedded.generated.pack");
   return new Application(
     {

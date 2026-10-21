@@ -1,5 +1,5 @@
 import { makeFunctionReference } from "convex/server";
-import { embeddedManifest, embeddedSchema, pack } from "virtual:convex-embedded";
+import { embeddedSchema, pack } from "virtual:convex-embedded";
 
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
@@ -70,7 +70,6 @@ class AbWorker {
     const client = new ProcessClient({
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
       store: {
-        manifest: embeddedManifest,
         place: async () => ({ root: pack.root, files: [] }),
         schema: embeddedSchema.runtimeStoreSchema,
         delete: async () => undefined,

@@ -47,7 +47,7 @@ needs.
 
 `crates/mobile/src/performer.rs` (the performer table and the completions) and
 `crates/mobile/include/convex_embedded_mobile.h` (the C header, from cbindgen) are written by
-`node scripts/generate.ts` from the binding declaration's `performer` section; `--check` refuses
+`node tools/generate.ts` from the binding declaration's `performer` section; `--check` refuses
 drift. The mobile contract identity digests this crate's and `host`'s surfaces, so changing a
 signature rotates it (Contracts).
 

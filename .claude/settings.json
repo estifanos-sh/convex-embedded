@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$CLAUDE_PROJECT_DIR/scripts/hooks/conventions.ts\"",
+            "command": "node \"$CLAUDE_PROJECT_DIR/tools/hooks/conventions.ts\"",
             "timeout": 30
           }
         ]

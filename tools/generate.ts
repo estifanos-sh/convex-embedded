@@ -1,11 +1,11 @@
 // Regenerates everything derived from the package's source: the name of Convex's ICU data file
-// (`scripts/icu.ts`), the contract identities and every output they write, the component API (Convex codegen against a private backend), `dist`, each
+// (`tools/icu.ts`), the contract identities and every output they write, the component API (Convex codegen against a private backend), `dist`, each
 // application's checked-in `embedded.generated.ts`, `embeddedSearch.ts` and `embeddedTransport/`, and the root
 // application's API (Convex codegen again).
 //
-//   node scripts/generate.ts                 regenerate; print what was rewritten
-//   node scripts/generate.ts --check         fail if any contract output drifted from its sources
-//   node scripts/generate.ts --ids [a.json…] print the identities, of the source or of declarations
+//   node tools/generate.ts                 regenerate; print what was rewritten
+//   node tools/generate.ts --check         fail if any contract output drifted from its sources
+//   node tools/generate.ts --ids [a.json…] print the identities, of the source or of declarations
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -19,10 +19,11 @@ import {
 } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
+import { runnerImport } from "vite-plus";
+
 import { Backend } from "./backend.ts";
-import { Contract, stage } from "./contract/contract.ts";
+import { Contract, Header, stage } from "./contract/contract.ts";
 import { Declaration } from "./contract/declaration.ts";
-import { Header } from "./contract/header.ts";
 import { Dataset, FILE } from "./icu.ts";
 import { bin, surfaces } from "./contract/surfaces.ts";
 
@@ -116,8 +117,12 @@ const application = (): Promise<void> =>
     "convex.json",
   ]);
 
-/** Write every application's embedded contract through the built bundler; return which moved. */
-const applications = (): string[] => {
+/**
+ * Write every application's embedded contract through the built bundler, as the application's own
+ * build writes it; return which moved. The bundler is imported from `dist` only now, after
+ * `build:ts` rebuilt it.
+ */
+const applications = async (): Promise<string[]> => {
   const listed = (): string[] =>
     APPLICATIONS.flatMap(([, convex]) => {
       const transports = join(root, convex, "embeddedTransport");
@@ -135,16 +140,21 @@ const applications = (): string[] => {
   const read = (path: string): string | undefined =>
     existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8") : undefined;
   const before = new Map(listed().map((path) => [path, read(path)]));
-  const described = APPLICATIONS.map(([app, convexDir, local, schema]) => ({
-    root: join(root, app),
-    convexDir: join(root, convexDir),
-    local: [join(root, local)],
-    schema: join(root, schema),
-  }));
-  execFileSync("node", [join(import.meta.dirname, "generated.ts"), JSON.stringify(described)], {
-    cwd: root,
-    stdio: "inherit",
-  });
+  const { Bundle, Project } = await import("@estifanos-sh/convex-embedded/bundler");
+  for (const [app, convexDir, local, schema] of APPLICATIONS) {
+    const { module } = await runnerImport<{
+      default: { analysis: InstanceType<typeof Project>["analysis"] };
+    }>(join(root, schema), { configFile: false, logLevel: "silent", root: join(root, app) });
+    const project = new Project({
+      analysis: module.default.analysis,
+      convexDir: join(root, convexDir),
+      local: [join(root, local)],
+      root: join(root, app),
+    });
+    const bundle = await Bundle.open(project);
+    if (process.env.CONVEX_EMBEDDED_PACKER) await bundle.compile();
+    await bundle.generated.write();
+  }
   return [...new Set([...before.keys(), ...listed()])].filter(
     (path) => read(path) !== before.get(path),
   );
@@ -190,7 +200,7 @@ try {
     const rewritten = [...new Set([...indexed, ...header, ...staged, ...written])].toSorted();
     await component();
     execFileSync(vp, ["run", "build:ts"], { cwd: pkg, stdio: "inherit" });
-    rewritten.push(...applications());
+    rewritten.push(...(await applications()));
     await application();
     // `convex dev` resolves the component through `dist/` and rebundles only when its config
     // changes, so a running one picks the rebuild up from this touch.

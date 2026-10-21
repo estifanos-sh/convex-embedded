@@ -4,14 +4,12 @@ import type { Placed, StoreSchema } from "../storage/types";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { storeReopen } from "../lib/error";
 import { EmbeddedClient, type ClientState, type EmbeddedClientOptions } from "./client";
-import type { RuntimeFunctionManifest } from "./described";
 import { CoreRunner } from "./core-runner";
 import type { Runner } from "./runner";
 import { Value as RuntimeValue } from "./value";
 
 /** A store the client builds its local runtime over; `place` and `open` are the platform's I/O. @internal */
 export interface EmbeddedStore {
-  manifest?: RuntimeFunctionManifest;
   /** Places the application's pack where the core maps it, or names what the core places. */
   place(): Promise<Placed>;
   schema: StoreSchema;
@@ -72,7 +70,6 @@ export class ProcessClient extends EmbeddedClient {
       runner = await CoreRunner.open(store, schema, {
         pack,
         trace: this.tracer,
-        moduleGraphHash,
         remote: hosted !== undefined,
       });
     } catch (error) {

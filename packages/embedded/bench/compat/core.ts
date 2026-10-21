@@ -1,4 +1,4 @@
-// The gate's third half (`scripts/compat/gate.ts`): each row's function runs in the product's core
+// The gate's third half (`packages/embedded/bench/compat/gate.ts`): each row's function runs in the product's core
 // through the Node host, the packaged addon over the installed device pack, as an application's
 // call does. The core delivers no logged lines to a host, so the rows compare their
 // values and failures only.
@@ -28,13 +28,11 @@ export const core = async (
   canonical: (value: unknown) => string,
 ): Promise<Map<string, Answer>> => {
   const { root } = paths;
-  const { NativeHost } = await load<typeof import("../../packages/embedded/src/node/host.ts")>(
-    "node/host.ts",
+  const { NativeHost } = await load<typeof import("../../src/node/host.ts")>("node/host.ts", root);
+  const { CoreRunner } = await load<typeof import("../../src/client/core-runner.ts")>(
+    "client/core-runner.ts",
     root,
   );
-  const { CoreRunner } = await load<
-    typeof import("../../packages/embedded/src/client/core-runner.ts")
-  >("runtime/core-runner.ts", root);
   const directory = mkdtempSync(join(tmpdir(), "convex-embedded-gate-"));
   const path = join(directory, "store");
   const host = new NativeHost(NativeHost.artifact(), { application: "", path });
@@ -44,21 +42,22 @@ export const core = async (
   hold.port1.onmessage = () => {};
   const store = await host.open(path);
   try {
-    const { EmbeddedSchema } = await load<
-      typeof import("../../packages/embedded/src/schema/define.ts")
-    >("schema/define.ts", root);
+    const { EmbeddedSchema } = await load<typeof import("../../src/schema/define.ts")>(
+      "schema/define.ts",
+      root,
+    );
     const application: { default: { tables: Record<string, never> } } = await import(
       pathToFileURL(join(paths.app ?? join(root, "crates/runtime/gate/convex"), "schema.ts")).href
     );
-    const { RuntimeSchema } = await load<
-      typeof import("../../packages/embedded/src/schema/runtime.ts")
-    >("schema/runtime.ts", root);
+    const { RuntimeSchema } = await load<typeof import("../../src/schema/runtime.ts")>(
+      "schema/runtime.ts",
+      root,
+    );
     const schema = RuntimeSchema.join(
       new EmbeddedSchema(application.default.tables, undefined, "replicated").analysis.storeSchema,
     );
     const runner = await CoreRunner.open(store, schema, {
       pack: { root: packed, files: [] },
-      moduleGraphHash: "gate",
       remote: false,
     });
     const answers = new Map<string, Answer>();
@@ -74,9 +73,7 @@ export const core = async (
 
 /** The answer the core gives `row`: its value, or the failure it threw. */
 const answer = async (
-  runner: Awaited<
-    ReturnType<typeof import("../../packages/embedded/src/client/core-runner.ts").CoreRunner.open>
-  >,
+  runner: Awaited<ReturnType<typeof import("../../src/client/core-runner.ts").CoreRunner.open>>,
   row: Row,
   canonical: (value: unknown) => string,
 ): Promise<Answer> => {

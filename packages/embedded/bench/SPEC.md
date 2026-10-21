@@ -170,7 +170,7 @@ it quotes carry no `!`. The runner rejects a subject that cannot certify a tier 
 Every race below is `node packages/embedded/bench/run.ts` with the options named (lists
 comma-separated).
 
-`--host node` races `embedded` (or `embedded-heap`, the addon `node scripts/build.ts native --heap`
+`--host node` races `embedded` (or `embedded-heap`, the addon `node tools/build.ts native --heap`
 builds with the counting allocator) on the addon in Node processes, the load and then each workload
 a process of its own over the store the load left, so each row's `maxRss` is that workload's alone
 (`bench/node.ts`, built as an application's server build through the embedded plugin by

@@ -1,12 +1,12 @@
 //! Checks the pinned data against its digest, then compiles ICU4C for a native target.
 //!
 //! ICU4C 77.1's `common`, `i18n` and `stubdata` sources, with `convex-embedded.patch` applied,
-//! are fetched by `scripts/build.ts sources` (`scripts/sources.ts` pins the release's digest). The
+//! are fetched by `tools/build.ts sources` (`tools/sources.ts` pins the release's digest). The
 //! `icudtl.dat` `Cargo.lock` pins must be the one with [`DATA`]'s digest: Convex's own, which a
 //! new ICU pin replaces together with this crate's sources.
 //!
 //! A WebAssembly target compiles nothing here: the browser loads ICU4C as a module of its own,
-//! which `scripts/build.ts` builds from the same sources.
+//! which `tools/build.ts` builds from the same sources.
 
 use std::fmt::Write as _;
 use std::fs;

@@ -4,7 +4,7 @@ description: ICU4C over Convex's own ICU data, so every locale-sensitive answer 
 ---
 
 `crates/icu` gives the device's `Intl` the answers a Convex deployment gives. It compiles ICU4C
-77.1 (fetched by `node scripts/build.ts sources`, with its patch tracked in the crate) and runs it
+77.1 (fetched by `node tools/build.ts sources`, with its patch tracked in the crate) and runs it
 over the ICU data Convex's runtime hands V8, which the build pins by digest. It knows nothing of
 JavaScript: each service takes resolved options and answers plain values, and the runtime's
 natives (`crates/runtime/src/native/intl`) adapt them.

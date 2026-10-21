@@ -93,12 +93,12 @@ the caller must hold, in the file's own style (`///` in `packages/embedded/cpp`)
   platform is a class (`Platform`) with a `static open`, never a free factory; each host implements it
   (`ApplePlatform`, `AndroidPlatform`) and answers through `Done` and `Answer<T>`.
 - A C name from the mobile library is `cem_*` and `Cem*`, generated into
-  `crates/mobile/include/convex_embedded_mobile.h` by `node scripts/generate.ts`; fix the generator,
+  `crates/mobile/include/convex_embedded_mobile.h` by `node tools/generate.ts`; fix the generator,
   never the header.
 
 ## 7. Fetched sources
 
 ICU4C and QuickJS are releases, not our code, and neither is held to this page's rules. Neither is
-in the tree: `scripts/sources.ts` fetches each by its digest into `target/sources`, and
+in the tree: `tools/sources.ts` fetches each by its digest into `target/sources`, and
 `crates/icu/icu4c` and `crates/runtime/quickjs` hold its `convex-embedded.patch` and license. A change to either goes in the patch file, and only
 where no API of theirs gives the behaviour.

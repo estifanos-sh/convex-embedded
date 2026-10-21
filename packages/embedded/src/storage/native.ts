@@ -1,7 +1,7 @@
 import { storageError } from "../lib/error";
 import { getTimerTime, getWallTime } from "../lib/time";
 import type { StoreBinding } from "./binding";
-import { CallBinding, type NativeBinding } from "./call";
+import { CallBinding, type Transport } from "./call";
 import { Loop, type CoreAddon } from "./loop";
 import { Lifecycle } from "./lifecycle";
 import { CoreScope } from "./scope";
@@ -16,6 +16,7 @@ import { type RowDecoder, ScriptDecoder } from "./decoder";
 import { Shapes } from "./shapes";
 import { StoreReads } from "./reads";
 import { Host } from "./host";
+import type { Performer } from "./performer";
 import { type Dialer, SocketTransport } from "./socket";
 import type { Transfer } from "./transfer";
 import { decodeRows, decodeIdentity, decodeMapping, decodePage, encodeSpec } from "./shape";
@@ -38,6 +39,11 @@ export interface NativeArtifactStore {
 }
 
 const maybe = <T>(value: T | null): T | undefined => value ?? undefined;
+
+/** A store's loop, with the client that performs the effects each of its turns leaves. */
+export interface CoreTransport extends Transport {
+  readonly client: Performer;
+}
 
 /** The port over any artifact: the nested receiver tree composed once over the call table. */
 export class NativeStore implements StoreBinding {
@@ -62,9 +68,12 @@ export class NativeStore implements StoreBinding {
   readonly remoteIngress: RemoteTransportIngress;
   /** The socket the replication client runs over, when this store opened it. */
   private socket?: SocketTransport;
+  private readonly native: CallBinding;
+  private readonly lifecycle: Lifecycle;
 
   /**
-   * @param client The replication client over the store's loop.
+   * @param transport The store's loop, and the client that performs the effects of each of its
+   * turns.
    * @param network How the host moves a file's bytes between the store and the deployment, and
    * opens the socket replication runs over; none where the store's platform performs them itself.
    * @param decoder How the host's engine turns a page's rows into documents.
@@ -72,21 +81,24 @@ export class NativeStore implements StoreBinding {
    * local URL comes from: the File API's and object URLs, unless the host has its own.
    */
   constructor(
-    protected readonly native: NativeBinding,
+    transport: CoreTransport,
     readonly host: Host,
     private readonly network: { mover: Transfer; dialer: Dialer } | undefined,
     decoder: RowDecoder,
-    remote: CoreRemote,
-    private readonly lifecycle: Lifecycle,
-    watches: CoreWatches,
-    calls: CoreCalls,
-    schedule: CoreSchedule,
-    functions: CoreFunctions,
-    files: CoreFiles,
-    installs: CoreIdentity,
-    scope: CoreScope,
     blob?: BlobSurface,
   ) {
+    const native = new CallBinding(transport);
+    this.native = native;
+    const { client } = transport;
+    const remote = new CoreRemote(client);
+    const lifecycle = new Lifecycle(client);
+    this.lifecycle = lifecycle;
+    const watches = new CoreWatches(client, host);
+    const calls = new CoreCalls(client, new StoreReads(native), host);
+    const schedule = new CoreSchedule(client, new StoreReads(native));
+    const functions = new CoreFunctions(client, new StoreReads(native), host);
+    const files = new CoreFiles(client);
+    const installs = new CoreIdentity(client, host);
     const identity = native.identity();
     const reads = new StoreReads(native);
     const shapes = new Shapes(decoder, reads);
@@ -210,7 +222,7 @@ export class NativeStore implements StoreBinding {
     this.watch = watches;
     this.calls = calls;
     this.functions = functions;
-    this.scope = scope;
+    this.scope = new CoreScope(client, host, lifecycle);
     this.remoteIngress = {
       frame: (socket, message) => remote.frame(socket, message),
       closed: (socket, reason) => remote.closed(socket, reason),
@@ -239,23 +251,7 @@ export class NativeStore implements StoreBinding {
         ),
         host,
       );
-      const binding = new CallBinding(loop);
-      const lifecycle = new Lifecycle(loop.client);
-      return new NativeStore(
-        binding,
-        host,
-        { mover: transfer, dialer },
-        new ScriptDecoder(),
-        new CoreRemote(loop.client),
-        lifecycle,
-        new CoreWatches(loop.client, host),
-        new CoreCalls(loop.client, new StoreReads(binding), host),
-        new CoreSchedule(loop.client, new StoreReads(binding)),
-        new CoreFunctions(loop.client, new StoreReads(binding), host),
-        new CoreFiles(loop.client),
-        new CoreIdentity(loop.client, host),
-        new CoreScope(loop.client, host, lifecycle),
-      );
+      return new NativeStore(loop, host, { mover: transfer, dialer }, new ScriptDecoder());
     } catch (error) {
       throw storageError(error);
     }

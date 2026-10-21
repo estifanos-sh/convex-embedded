@@ -13,8 +13,8 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [features]
-# The counting allocator and its exports, for `scripts/build.ts wasm --heap` and
-# `scripts/build.ts native --heap`; never packed.
+# The counting allocator and its exports, for `tools/build.ts wasm --heap` and
+# `tools/build.ts native --heap`; never packed.
 heap = ["dep:heap", "kernel/heap"]
 
 [dependencies]
@@ -22,7 +22,6 @@ binding = { workspace = true }
 kernel = { workspace = true }
 heap = { workspace = true, optional = true }
 pack = { workspace = true }
-remote = { workspace = true }
 storage = { workspace = true }
 
 # Node and Bun load the addon through N-API; the browser calls the module's own exports.

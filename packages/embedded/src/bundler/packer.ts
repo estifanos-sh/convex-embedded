@@ -45,7 +45,7 @@ function icu(): string {
   const found = packaged("icu", "icu.dat");
   if (found === undefined)
     throw new EmbeddedDefinitionError(
-      "The ICU data (dist/icu/icu.dat) is not part of this installation of the package; run `node scripts/build.ts icu` in a checkout.",
+      "The ICU data (dist/icu/icu.dat) is not part of this installation of the package; run `node tools/build.ts icu` in a checkout.",
     );
   return found;
 }
@@ -96,7 +96,7 @@ export class Packer {
     const found = packaged("native", target(), name);
     if (found !== undefined) return found;
     throw new EmbeddedDefinitionError(
-      `No pack compiler this package carries runs on ${target()}: set CONVEX_EMBEDDED_PACKER to an absolute path to one, or run \`node scripts/build.ts packer\` in a checkout to build it.`,
+      `No pack compiler this package carries runs on ${target()}: set CONVEX_EMBEDDED_PACKER to an absolute path to one, or run \`node tools/build.ts packer\` in a checkout to build it.`,
     );
   }
 
@@ -138,7 +138,7 @@ export class Packer {
     const manifest = await readFile(path.join(dir, "manifest"));
     if (`sha256:${manifest.subarray(0, 32).toString("hex")}` !== CURRENT_RUNTIME_CONTRACT_ID)
       throw new EmbeddedDefinitionError(
-        `The pack compiler (${Packer.binary()}) was built for another engine than this package's; run \`node scripts/build.ts packer\` in a checkout to rebuild it.`,
+        `The pack compiler (${Packer.binary()}) was built for another engine than this package's; run \`node tools/build.ts packer\` in a checkout to rebuild it.`,
       );
     const named = `${createHash("sha256").update(manifest).digest("hex")}.manifest`;
     const placed: Packed["files"] = {};

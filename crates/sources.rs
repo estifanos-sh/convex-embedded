@@ -1,4 +1,4 @@
-/// The directory `scripts/build.ts sources` fetched `name` (`<source>-<version>`) into, whose
+/// The directory `tools/build.ts sources` fetched `name` (`<source>-<version>`) into, whose
 /// `.stamp` a changed patch rewrites. A build script never downloads.
 fn source(name: &str) -> Result<std::path::PathBuf, String> {
     println!("cargo:rerun-if-env-changed=CONVEX_EMBEDDED_SOURCES");
@@ -12,7 +12,7 @@ fn source(name: &str) -> Result<std::path::PathBuf, String> {
         Ok(dir)
     } else {
         Err(format!(
-            "{} is missing: run `node scripts/build.ts sources`",
+            "{} is missing: run `node tools/build.ts sources`",
             dir.display()
         ))
     }

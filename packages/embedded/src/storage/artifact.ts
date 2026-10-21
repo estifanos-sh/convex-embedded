@@ -115,7 +115,7 @@ export class Artifact {
       "EMBEDDED_RUNTIME",
       [
         "ConvexEmbeddedClient could not load the native storage artifact.",
-        `No addon this package carries loads for ${targets[0]}: set CONVEX_EMBEDDED_NATIVE to an absolute .node artifact path, or run \`node scripts/build.ts native\` in a checkout to build one.`,
+        `No addon this package carries loads for ${targets[0]}: set CONVEX_EMBEDDED_NATIVE to an absolute .node artifact path, or run \`node tools/build.ts native\` in a checkout to build one.`,
         "Checked:",
         ...failures,
       ].join("\n"),

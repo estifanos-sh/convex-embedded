@@ -1,4 +1,4 @@
-// The gate's V8 half for an application's own functions (`scripts/compat/gate.ts`): the
+// The gate's V8 half for an application's own functions (`packages/embedded/bench/compat/gate.ts`): the
 // application's device output runs in QuickJS-ng through the bench binary, against the stub core, each
 // step recording every port call and its answer; then the same modules run in Node's V8, each
 // port call answered with the answer QuickJS-ng's run got, and checked to be the same call. A
@@ -21,8 +21,8 @@ import { compile } from "./gate.ts";
 // The bundler imports the package's modules without extensions, which Vite resolves and Node's
 // type stripping does not.
 const { Device } = (
-  await runnerImport<typeof import("../../packages/embedded/src/bundler/device.ts")>(
-    join(import.meta.dirname, "../../packages/embedded/src/bundler/device.ts"),
+  await runnerImport<typeof import("../../src/bundler/device.ts")>(
+    join(import.meta.dirname, "../../src/bundler/device.ts"),
     { configFile: false, logLevel: "silent" },
   )
 ).module;

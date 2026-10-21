@@ -1,4 +1,4 @@
-// The notes demo as the gate's V8 replay runs it (`scripts/compat/replay.ts`): its device
+// The notes demo as the gate's V8 replay runs it (`packages/embedded/bench/compat/replay.ts`): its device
 // functions, as the embedded bundler finds them (`Bundle`, from the package's built `bundler`
 // entry), and a scenario that writes, edits, reads, pages, searches and deletes documents,
 // their bodies, likes, tags and pins.

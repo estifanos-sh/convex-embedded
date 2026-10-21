@@ -88,7 +88,6 @@ export class Worker {
     try {
       return await CoreRunner.open(store, bundle.storeSchema, {
         pack: { root: bundle.root, files: [] },
-        moduleGraphHash: bundle.moduleGraphHash,
         remote,
         trace,
       });

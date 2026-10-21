@@ -68,7 +68,7 @@ export class WasmArtifact {
       metadata: { initialPages },
       icu: icuImage,
     } = await (options.program ?? Program.open(source, debug));
-    // The ICU module's pages are in the memory from the start (`scripts/build.ts`, `icu`): the
+    // The ICU module's pages are in the memory from the start (`tools/build.ts`, `icu`): the
     // engine's allocator grows the memory from its first allocation on, into whatever pages lie
     // past its own. ICU's data starts at the engine's last initial page, so a module that asks
     // for no page past them would be instantiated over the engine's heap.

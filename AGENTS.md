@@ -15,7 +15,7 @@ Claude Code under `.claude/skills`), loaded when relevant:
 | Skill                  | Load it                                                                                                                                             |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `embedded-laws`        | before changing or reviewing behaviour in `packages/embedded/src` or `crates/`: which law file governs which code                                   |
-| `code-patterns`        | before writing or reviewing TypeScript in `packages/`, `scripts/` or `demos/`: the Shape rules by example, and the review checklist                 |
+| `code-patterns`        | before writing or reviewing TypeScript in `packages/`, `tools/` or `demos/`: the Shape rules by example, and the review checklist                   |
 | `rust-patterns`        | before writing or reviewing Rust in `crates/`: views and `Txn`, generic shells, errors, async, codec, memory; overrides `rust-best-practices`       |
 | `cpp-coding-standards` | before writing or reviewing C++ or ObjC++: the C++ Core Guidelines (upstream, verbatim); `cpp-patterns` overrides it                                |
 | `cpp-patterns`         | before writing or reviewing C++ or ObjC++ in `packages/embedded/cpp`, `ios`, `android`: boundaries, FFI ownership; overrides `cpp-coding-standards` |
@@ -25,7 +25,7 @@ Claude Code under `.claude/skills`), loaded when relevant:
 | `convex`, `convex-*`   | Convex itself; read `demos/notes/convex/_generated/ai/guidelines.md` first                                                                          |
 
 A rule marked **enforced** fails a check below, and the per-edit hook
-(`scripts/hooks/conventions.ts`, wired in `.claude/settings.json` and `.codex/hooks.json`) reports
+(`tools/hooks/conventions.ts`, wired in `.claude/settings.json` and `.codex/hooks.json`) reports
 it on the file an agent just saved, with rustfmt drift, a narration comment, and a new cast. Fix
 it; never work around the check.
 
@@ -43,7 +43,8 @@ it; never work around the check.
   (`server/device` is what a device bundles); `src/component` the Convex component
   (`component/sequenced` the sequencer); `src/sequence` the engine's TypeScript port; `src/schema`,
   `src/lib`, `src/contract` (declarations the contracts digest), `src/devtools`. `bench/` holds
-  the bench (`bench/SPEC.md`). Package entrypoints are `src/*.ts`.
+  the bench (`bench/SPEC.md`) and the compatibility gate (`bench/compat`). Package entrypoints
+  are `src/*.ts`.
 - `packages/kotlin`: the Android library (Gradle), the Convex Android SDK's API over the core
   through JNI (`crates/mobile/src/jni.rs`); `src/main/kotlin/dev/convex/embedded/wire` holds the
   generated wire types.
@@ -60,11 +61,11 @@ it; never work around the check.
   derivations).
 - `demos/notes`: one notes app. `convex/` (its backend, which the root `convex.json` names),
   `local/` (device-only functions), `lib/`, `web/` (React and Vite), `native/` (React Native, an Expo app).
-- `scripts/`: the multi-command programs, TypeScript run by `node` (`generate.ts`, `build.ts`, `sources.ts`,
-  `citations.ts`, `contract/`, `hooks/`).
+- `tools/`: the multi-command programs, TypeScript run by `node` (`generate.ts`, `build.ts`, `sources.ts`,
+  `backend.ts`, `citations.ts`, `contract/`, `hooks/`).
 - `docs/content`: the published documentation (`docs.json` is its sidebar); `docs/laws`: the
   laws, tracked and unpublished.
-- Generated, never hand-edited; `node scripts/generate.ts` writes them all: every `_generated/`
+- Generated, never hand-edited; `node tools/generate.ts` writes them all: every `_generated/`
   directory; in `packages/embedded/src`, `contract/generated.ts`, `lib/limits.ts`,
   `lib/domain.ts`, `bundler/contract.ts` and `storage/call.ts`; `packages/kotlin/src/main/kotlin/dev/convex/embedded/wire/Wire.kt`,
   `Limits.kt` and `Contract.kt`; `packages/swift/Sources/ConvexMobile/Wire/Wire.swift`,
@@ -118,45 +119,45 @@ existing one fits, a paid service or credential, or shared infrastructure goes t
 ## Commands
 
 A task is a plain command. Only what is more than one command is a program, a TypeScript file run
-by `node`: `scripts/generate.ts`, `scripts/build.ts`, `packages/embedded/bench/run.ts`,
+by `node`: `tools/generate.ts`, `tools/build.ts`, `packages/embedded/bench/run.ts`,
 `packages/embedded/bench/native/diagnose.ts`. Never add a wrapper around a command this table
 names. `vp <name>` is a Vite+ built-in; `vp run <name>` a `package.json` script or a
 `vite.config.ts` task.
 
-| Task                                       | Command                                                                                                                                                                                                                                                                |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Checks (definition of done; landing too)   | `vp run checks` (`vite.config.ts`: `vp check`, shape, dead, `generate.ts --check`, `cargo fmt --check`, engines, clippy with and without `--all-features` and `node scripts/build.ts clippy` (the browser module's crates for wasm32-wasip1), `cargo deny check bans`) |
-| Scale gates (engine, store or component)   | `node packages/embedded/bench/run.ts --race scale` (the quadratics gates and cost laws at N and 10N, about a minute)                                                                                                                                                   |
-| Fetch the external C and C++ sources       | `node scripts/build.ts sources` (a bare `cargo` needs it once per workspace; `vp run sources`)                                                                                                                                                                         |
-| Regenerate everything derived              | `node scripts/generate.ts` after any package source change (`--check` fails on drift)                                                                                                                                                                                  |
-| Format                                     | `cargo fmt`; `vp fmt`                                                                                                                                                                                                                                                  |
-| Lint and type check                        | `vp check` (oxfmt, oxlint, tsgolint, TypeScript 7); `cargo clippy -p <crate>`                                                                                                                                                                                          |
-| Shape rules, docs links and samples        | `vp run shape` (`.ast-grep/rules`, then `scripts/citations.ts`)                                                                                                                                                                                                        |
-| Dead code                                  | `vp run dead` (fallow)                                                                                                                                                                                                                                                 |
-| TypeScript build                           | `vp run build:ts` in `packages/embedded` (cached; `vp run --last-details` explains a miss)                                                                                                                                                                             |
-| Browser module, Node addon, mobile         | `node scripts/build.ts wasm` (`--names`, `--heap`); `node scripts/build.ts native` (`--heap`); `node scripts/build.ts mobile <ios\|android\|verify> [--prepare]`                                                                                                       |
-| What `npm pack` ships                      | `pnpm pack` in `packages/embedded` (its `prepack` builds every artifact)                                                                                                                                                                                               |
-| Bench                                      | `node packages/embedded/bench/run.ts --help`; races and product checks in `packages/embedded/bench/SPEC.md`, reports under `target/bench/`                                                                                                                             |
-| Merge trace race and engine parity         | `node packages/embedded/bench/run.ts --race merge`                                                                                                                                                                                                                     |
-| Product checks (private local backend)     | `node packages/embedded/bench/run.ts --host node --venue backend --workloads converge,kinds,drain-text`                                                                                                                                                                |
-| Mobile memory diagnostics                  | `node packages/embedded/bench/native/diagnose.ts <ios\|android>`                                                                                                                                                                                                       |
-| Demos                                      | `vp run build:ts` in `packages/embedded`, then `vp dev` in `demos/notes/web`, or `vp exec expo start --dev-client` in `demos/notes/native`                                                                                                                             |
-| Deploy the demo backend (integration only) | `vp exec convex dev --once` from the root; never a long-lived `convex dev` in a lane                                                                                                                                                                                   |
-| Dependency updates                         | `pnpm update -r --latest`, `cargo update`, the nightly in `rust-toolchain.toml`; then the checks; then read the key tools' release notes from the old version to the new and record adoptable features in arch/tools.md beside the lane workspaces                     |
-| Convex bundle report (deployment side)     | `vp exec bundle-analyzer summary` (or `insights`, `modules <path>`) from the root, after `vp run build:ts` in `packages/embedded`                                                                                                                                      |
-| Unused crates                              | `cargo machete`                                                                                                                                                                                                                                                        |
+| Task                                       | Command                                                                                                                                                                                                                                                              |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Checks (definition of done; landing too)   | `vp run checks` (`vite.config.ts`: `vp check`, shape, dead, `generate.ts --check`, `cargo fmt --check`, engines, clippy with and without `--all-features` and `node tools/build.ts clippy` (the browser module's crates for wasm32-wasip1), `cargo deny check bans`) |
+| Scale gates (engine, store or component)   | `node packages/embedded/bench/run.ts --race scale` (the quadratics gates and cost laws at N and 10N, about a minute)                                                                                                                                                 |
+| Fetch the external C and C++ sources       | `node tools/build.ts sources` (a bare `cargo` needs it once per workspace; `vp run sources`)                                                                                                                                                                         |
+| Regenerate everything derived              | `node tools/generate.ts` after any package source change (`--check` fails on drift)                                                                                                                                                                                  |
+| Format                                     | `cargo fmt`; `vp fmt`                                                                                                                                                                                                                                                |
+| Lint and type check                        | `vp check` (oxfmt, oxlint, tsgolint, TypeScript 7); `cargo clippy -p <crate>`                                                                                                                                                                                        |
+| Shape rules, docs links and samples        | `vp run shape` (`.ast-grep/rules`, then `tools/citations.ts`)                                                                                                                                                                                                        |
+| Dead code                                  | `vp run dead` (fallow)                                                                                                                                                                                                                                               |
+| TypeScript build                           | `vp run build:ts` in `packages/embedded` (cached; `vp run --last-details` explains a miss)                                                                                                                                                                           |
+| Browser module, Node addon, mobile         | `node tools/build.ts wasm` (`--names`, `--heap`); `node tools/build.ts native` (`--heap`); `node tools/build.ts mobile <ios\|android\|verify> [--prepare]`                                                                                                           |
+| What `npm pack` ships                      | `pnpm pack` in `packages/embedded` (its `prepack` builds every artifact)                                                                                                                                                                                             |
+| Bench                                      | `node packages/embedded/bench/run.ts --help`; races and product checks in `packages/embedded/bench/SPEC.md`, reports under `target/bench/`                                                                                                                           |
+| Merge trace race and engine parity         | `node packages/embedded/bench/run.ts --race merge`                                                                                                                                                                                                                   |
+| Product checks (private local backend)     | `node packages/embedded/bench/run.ts --host node --venue backend --workloads converge,kinds,drain-text`                                                                                                                                                              |
+| Mobile memory diagnostics                  | `node packages/embedded/bench/native/diagnose.ts <ios\|android>`                                                                                                                                                                                                     |
+| Demos                                      | `vp run build:ts` in `packages/embedded`, then `vp dev` in `demos/notes/web`, or `vp exec expo start --dev-client` in `demos/notes/native`                                                                                                                           |
+| Deploy the demo backend (integration only) | `vp exec convex dev --once` from the root; never a long-lived `convex dev` in a lane                                                                                                                                                                                 |
+| Dependency updates                         | `pnpm update -r --latest`, `cargo update`, the nightly in `rust-toolchain.toml`; then the checks; then read the key tools' release notes from the old version to the new and record adoptable features in arch/tools.md beside the lane workspaces                   |
+| Convex bundle report (deployment side)     | `vp exec bundle-analyzer summary` (or `insights`, `modules <path>`) from the root, after `vp run build:ts` in `packages/embedded`                                                                                                                                    |
+| Unused crates                              | `cargo machete`                                                                                                                                                                                                                                                      |
 
 - Every dependency version is a range in the pnpm catalog (`pnpm-workspace.yaml`) or
   `[workspace.dependencies]` (root `Cargo.toml`): a `package.json` names `catalog:` and a crate
   `workspace = true`, never a version. A named catalog (`catalog:web`) only where a platform pins
   a version apart (the Expo SDK fixes React for React Native).
-- `node scripts/build.ts sources` fetches wasi-sdk 34, ICU4C 77.1 and QuickJS-ng 0.17.0 by the
-  digests in `scripts/sources.ts` into `target/sources`, the verified archives beside the
+- `node tools/build.ts sources` fetches wasi-sdk 34, ICU4C 77.1 and QuickJS-ng 0.17.0 by the
+  digests in `tools/sources.ts` into `target/sources`, the verified archives beside the
   `<name>-<version>` trees it extracts and patches from them: the network only for an absent
   archive, `cargo clean` resets it (`CONVEX_EMBEDDED_SOURCES` moves it). Every `build.ts` target
   and `vp run clippy`, `engines` and `checks` run it first; a bare `cargo` needs it run once, and
   fails saying so, for a build script never downloads.
-- Shipped artifacts build only through `scripts/build.ts`, which verifies the profiles from
+- Shipped artifacts build only through `tools/build.ts`, which verifies the profiles from
   cargo's log; never change `[profile.release]` (`docs/laws/size.md`). macOS is arm64 only.
 - sccache (`~/.cargo/sccache-rift`) strips the checkout path from cache keys; keep
   `CARGO_TARGET_DIR` unset or inside the checkout.
@@ -172,7 +173,7 @@ skill.
 - A lane is a jj workspace at `~/dev/.rifts/convex-embedded/w-<name>`, started from `main` (never
   the integration checkout's `@`), described `rift: <name>`, finished with its bookmark
   `rift/<name>`. Agents never move `main` unless landing was the task.
-- Done means the checks pass after `cargo fmt`, `vp fmt` and `node scripts/generate.ts`; a lane
+- Done means the checks pass after `cargo fmt`, `vp fmt` and `node tools/generate.ts`; a lane
   that touches the engine, the store or the component also passes the scale gates.
 - A workspace others build on gets a fresh `jj new` before anything rewrites tracked files.
 - Only the integration workspace deploys to the shared dev deployment: a deploy rotates the wire
@@ -216,7 +217,7 @@ The skills show each in real code. In brief:
 - **One implementation**: the engine has two ports, `crates/sequence` and `src/sequence`, held to
   one output by `--race merge`; a "reference" copy beside the product is dead code (enforced for
   TypeScript: `vp run dead`).
-- **Docs** (enforced: `scripts/citations.ts`): every link in `docs/` and the backticked repo paths
+- **Docs** (enforced: `tools/citations.ts`): every link in `docs/` and the backticked repo paths
   in this file and our skills name a tracked file; a `<!-- sample: path -->` block is verbatim.
 - **Comments**: see the top; the hook reports narration it can recognise and new comments in a
   file that had none.

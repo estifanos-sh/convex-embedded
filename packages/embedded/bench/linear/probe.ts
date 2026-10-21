@@ -2,7 +2,7 @@
  * Installed in the store's worker before the package's worker entry: counts every OPFS sync
  * access handle call with its bytes and the time spent inside it, and times WASM compilation and
  * instantiation, answering `{ op: "bench-probe" }` with the totals since the last read. It keeps
- * the module's memory and, in a module built with `scripts/build.ts wasm --heap`, its heap
+ * the module's memory and, in a module built with `tools/build.ts wasm --heap`, its heap
  * counters, answering `{ op: "bench-memory" }` with what the workload since the last `bench-probe` held.
  */
 

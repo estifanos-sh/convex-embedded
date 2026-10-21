@@ -18,13 +18,13 @@ always "what does this cost, counted", never "what do we expect".
 2. **Count work; do not time it on a loaded machine.** Other lanes build beside you. Where a
    counter exists, it is the evidence and wall time the footnote:
    - allocations, live and peak bytes: the counting allocator (`crates/heap`, a `--heap` build;
-     `node scripts/build.ts wasm --heap` or `native --heap`);
+     `node tools/build.ts wasm --heap` or `native --heap`);
    - documents read and written, calls, conflicts, limits approached: the bench's backend venue
      (`node packages/embedded/bench/run.ts --host node --venue backend`), which reads the
      backend's own function logs;
    - store work: maintenance work units and bytes written per level (`crates/lsm`), engine ops and
      pages touched;
-   - size: brotli bytes of the shipped artifact (`node scripts/build.ts wasm`, `--names` to
+   - size: brotli bytes of the shipped artifact (`node tools/build.ts wasm`, `--names` to
      attribute them).
    A scaling claim is counted at N and 10N (`--race scale` does this for the known gates): linear
    work grows 10x, a quadratic 100x.
@@ -46,7 +46,7 @@ always "what does this cost, counted", never "what do we expect".
   *inconclusive* until you name the mechanism (the counter that moved, the copy, the allocation,
   the extra pass). A number without a mechanism does not reverse a proven design.
 - **Spike code on the measured path is production-shaped.** It follows the `code-patterns` or
-  `rust-patterns` skill and the shipped profiles (built through `scripts/build.ts`), or its
+  `rust-patterns` skill and the shipped profiles (built through `tools/build.ts`), or its
   numbers say nothing about the product. Scaffolding around it (drivers, data generators) may be
   rough; the measured code may not.
 - **Codex reviews the result.** Hand the spike's code, raw numbers and conclusion to Codex (the

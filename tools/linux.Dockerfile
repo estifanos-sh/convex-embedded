@@ -1,4 +1,4 @@
-# The image `node scripts/build.ts linux` builds the linux-x64-gnu pack compiler in. Bookworm's
+# The image `node tools/build.ts linux` builds the linux-x64-gnu pack compiler in. Bookworm's
 # glibc 2.36 is the oldest a consumer's Linux CI needs: the compiler links the glibc it is built
 # against, and runs on that one or any newer.
 FROM node:24-bookworm-slim

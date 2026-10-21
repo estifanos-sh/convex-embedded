@@ -13,7 +13,6 @@ import { MobileBlobs } from "./blobs";
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
 import { JsiDecoder } from "./decoder";
 import { StoreHandle } from "./handle";
-import { MobileBinding } from "./store";
 
 const CONTRACTS = [
   ["bridgeContractId", CURRENT_MOBILE_BRIDGE_CONTRACT_ID, "bridge"],
@@ -103,23 +102,7 @@ export class MobileRuntime {
         path,
         EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
       );
-      const binding = new MobileBinding(native, host);
-      return new NativeStore(
-        binding,
-        host,
-        undefined,
-        this.rows,
-        binding.client,
-        binding.lifecycle,
-        binding.watches,
-        binding.calls,
-        binding.schedule,
-        binding.functions,
-        binding.files,
-        binding.installs,
-        binding.scope,
-        new MobileBlobs(native, binding.files),
-      );
+      return new NativeStore(native, host, undefined, this.rows, new MobileBlobs(native));
     } catch (error) {
       throw storageError(error);
     }

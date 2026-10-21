@@ -687,7 +687,7 @@ const LINUX_IMAGE = "convex-embedded-linux";
 
 /**
  * The pack compiler for a consumer's Linux CI, which runs the bundler there: the `packer` step
- * itself, run in an amd64 container (`scripts/linux.Dockerfile`) over this checkout, its cargo
+ * itself, run in an amd64 container (`tools/linux.Dockerfile`) over this checkout, its cargo
  * output in `target/linux`.
  */
 const linux = (): string => {
@@ -697,7 +697,7 @@ const linux = (): string => {
     "build",
     ...platform,
     "--file",
-    join(ROOT, "scripts/linux.Dockerfile"),
+    join(ROOT, "tools/linux.Dockerfile"),
     "--build-arg",
     `RUSTUP=https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${host}/rustup-init`,
     "--build-arg",
@@ -720,7 +720,7 @@ const linux = (): string => {
     "CARGO_TARGET_DIR=target/linux",
     LINUX_IMAGE,
     "node",
-    "scripts/build.ts",
+    "tools/build.ts",
     "packer",
   ]);
   const destination = join(PACKAGE, "dist/native", LINUX, "pack");
@@ -735,7 +735,7 @@ const linux = (): string => {
 /**
  * QuickJS-ng's pack compiler (`crates/runtime`, the `compile` feature) and the bench binary
  * (`crates/bench`, the `runtime` feature), through the native profile into `target/runtime`; then the compatibility gate
- * (`scripts/compat/gate.ts`): the gate application's functions in Convex's own runtime and in
+ * (`packages/embedded/bench/compat/gate.ts`): the gate application's functions in Convex's own runtime and in
  * QuickJS-ng through the device pack, row by row. A row whose answers differ blocks lane Q, which
  * `--gate` fails on. The gate's pack carries ICU's data as its `icu` section, the file a device
  * installs, placed where the gate packs it. The gate imports the bundler and the backend, which an EAS builder never
@@ -751,7 +751,7 @@ const runtime = async (
   compiler();
   runtimeBuild("bench", "bench", ["--features", "runtime", "--bin", "bench"]);
   place(Dataset.file(ROOT), join(TARGET, "runtime/gate/icu.dat"));
-  const compat = await import("./compat/gate.ts");
+  const compat = await import("../packages/embedded/bench/compat/gate.ts");
   const paths = {
     root: ROOT,
     target: TARGET,
@@ -811,7 +811,6 @@ const C_SYMBOLS = [
   "cem_frame",
   "cem_connected",
   "cem_closed",
-  "cem_token",
   "cem_uploaded",
   "cem_downloaded",
   "cem_fetched",
@@ -1382,7 +1381,7 @@ const mobile = async (action: string, prepared: boolean, dry: boolean): Promise<
       fail(`--prepare takes ios, android or eas, not ${target}`);
     env = await prepare(target, dry);
     if (dry) {
-      console.log(`+ node scripts/build.ts mobile ${target}`);
+      console.log(`+ node tools/build.ts mobile ${target}`);
       return;
     }
   }
@@ -1410,7 +1409,7 @@ const built = (artifact: string): void => {
   console.log(artifact);
 };
 
-const USAGE = `usage: node scripts/build.ts <artifact>
+const USAGE = `usage: node tools/build.ts <artifact>
   wasm [--names|--heap]  the browser module into dist/wasm (--names, --heap: target/names, target/heap; never packed)
   native [--heap]        the Node addon into dist/native/<target> (--heap: target/heap/native)
   bench                  the browser benches' module (merge replay, LSM engine), into dist/bench
@@ -1428,7 +1427,7 @@ const USAGE = `usage: node scripts/build.ts <artifact>
                          open the gate pack in the engine and run its first query and mutation)
   clippy                 clippy over the crates the browser module compiles, for wasm32-wasip1
   sources                fetch the external source trees into target/sources (wasi-sdk, ICU4C, QuickJS-ng)
-  all                    everything npm pack ships`;
+  all                    everything npm pack ships, and the root README.md beside it`;
 
 const [artifact, ...rest] = process.argv.slice(2);
 const flag = (name: string): boolean => rest.includes(name);
@@ -1457,7 +1456,9 @@ try {
       flag("--dry-run"),
     );
   } else if (artifact === "all") {
-    run("node", [join(ROOT, "scripts/generate.ts"), "--check"]);
+    run("node", [join(ROOT, "tools/generate.ts"), "--check"]);
+    // The tree's one README is the root's; the tarball carries a copy, which `postpack` removes.
+    copyFileSync(join(ROOT, "README.md"), join(PACKAGE, "README.md"));
     run(VP, ["pack"], { cwd: PACKAGE });
     built(await wasm(false, false));
     built(native(false));

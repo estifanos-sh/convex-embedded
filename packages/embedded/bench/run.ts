@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { Backend } from "../../../scripts/backend.ts";
+import { Backend } from "../../../tools/backend.ts";
 import { Functions, Verdicts, type Window } from "./runner/functions.ts";
 import { type Json, load, record, records } from "./runner/json.ts";
 import { Linear } from "./runner/linear.ts";
@@ -409,11 +409,11 @@ const abBuilt = async (rev: string, heap: boolean): Promise<string> => {
       await workspace.must(workspace.vp, ["pack"], { cwd: built });
       await workspace.must(
         "node",
-        [join(root, "scripts/build.ts"), "native", ...(heap ? ["--heap"] : [])],
+        [join(root, "tools/build.ts"), "native", ...(heap ? ["--heap"] : [])],
         { cwd: root },
       );
       for (const artifact of ["packer", "icu"])
-        await workspace.must("node", [join(root, "scripts/build.ts"), artifact], { cwd: root });
+        await workspace.must("node", [join(root, "tools/build.ts"), artifact], { cwd: root });
       await workspace.must(workspace.vp, ["build", "--config", "bench/node.config.ts"], {
         cwd: built,
       });

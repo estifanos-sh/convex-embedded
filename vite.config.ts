@@ -46,7 +46,7 @@ export default defineConfig({
   lint: {
     ignorePatterns,
     options: { typeAware: true, typeCheck: true },
-    jsPlugins: ["./scripts/lint/shape.ts"],
+    jsPlugins: ["./tools/lint/shape.ts"],
     overrides: [
       {
         files: ["packages/embedded/src/**"],
@@ -173,13 +173,12 @@ export default defineConfig({
     tasks: {
       // The Rust Shape rules oxlint cannot reach (`sgconfig.yml`), and the docs' links and samples.
       shape: {
-        command:
-          "ast-grep test --skip-snapshot-tests && ast-grep scan && node scripts/citations.ts",
+        command: "ast-grep test --skip-snapshot-tests && ast-grep scan && node tools/citations.ts",
       },
-      // The external trees the crates compile (`scripts/sources.ts`); the build scripts never download.
-      sources: { command: "node scripts/build.ts sources" },
+      // The external trees the crates compile (`tools/sources.ts`); the build scripts never download.
+      sources: { command: "node tools/build.ts sources" },
       lint: { command: "vp check" },
-      generated: { command: "node scripts/generate.ts --check" },
+      generated: { command: "node tools/generate.ts --check" },
       rustfmt: { command: "cargo fmt --check" },
       // Diamond Types, Loro, Automerge and yrs are `crates/bench`'s `rivals` feature alone, which
       // runs ours beside them (`bench/run.ts --race merge`); no shipped crate may depend on them.
@@ -193,7 +192,7 @@ export default defineConfig({
         command: [
           "cargo clippy --workspace --all-targets --locked -- -D warnings",
           "cargo clippy --workspace --all-targets --locked --all-features -- -D warnings",
-          "node scripts/build.ts clippy",
+          "node tools/build.ts clippy",
         ],
       },
       // The crate half of `no-core-async` (`deny.toml`): no executor or channel crate ships.

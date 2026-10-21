@@ -1,8 +1,8 @@
 /**
  * The wire surface the hosted endpoints serve and the bounds the server owns: the one declaration
- * of them. `scripts/generate.ts` evaluates this module, folds each value into its contract ID, and
+ * of them. `tools/generate.ts` evaluates this module, folds each value into its contract ID, and
  * generates both languages' constants from it. The endpoints' validators are not declared here:
- * `scripts/generate.ts` digests what they export into the generated `WIRE_SURFACE`, so a transport
+ * `tools/generate.ts` digests what they export into the generated `WIRE_SURFACE`, so a transport
  * change rotates the wire contract by itself.
  */
 export const WIRE_DECLARATION = {

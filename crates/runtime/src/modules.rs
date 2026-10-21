@@ -12,7 +12,7 @@ pub const APP: &str = "app";
 pub const SHIM: &str = "shim";
 
 /// The engine a manifest names: this crate's `runtime` contract, which the bytecode's format and
-/// the port's surface derive (`scripts/contract/surfaces.ts`). QuickJS reads bytecode unchecked, so
+/// the port's surface derive (`tools/contract/surfaces.ts`). QuickJS reads bytecode unchecked, so
 /// a pack of any other engine is refused before any of it is read.
 pub const ENGINE: Digest = Digest::spelled(CURRENT_RUNTIME_CONTRACT_ID.as_bytes().split_at(7).1);
 

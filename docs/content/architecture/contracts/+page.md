@@ -1,6 +1,6 @@
 ---
 title: Contracts and generated code
-description: What scripts/generate.ts derives from the declarations, the contract identities that keep artifacts in agreement, and when they rotate.
+description: What tools/generate.ts derives from the declarations, the contract identities that keep artifacts in agreement, and when they rotate.
 ---
 
 Several pieces of the system are built separately and must agree byte for byte: the device and
@@ -13,7 +13,7 @@ generated from the same declarations, so they cannot drift.
 ## The declarations
 
 They are TypeScript modules in `packages/embedded/src/contract/`, evaluated by
-`node scripts/generate.ts`:
+`node tools/generate.ts`:
 
 | Declaration                                | File             | Declares                                                                    |
 | ------------------------------------------ | ---------------- | --------------------------------------------------------------------------- |
@@ -78,7 +78,7 @@ frame bytes or the bytecode changes, and never for a comment or formatting.
 
 The system is unreleased, and nothing ships for compatibility: a change that moves an identity
 deletes the old path, with no alias or translation (Contracts, `docs/laws/contracts.md`; the
-Principles). After a change, `node scripts/generate.ts` rewrites every output that drifted and
+Principles). After a change, `node tools/generate.ts` rewrites every output that drifted and
 the new identity takes effect in every artifact built from it. A deployment and a device on
 different wire identities refuse each other until both are rebuilt.
 
@@ -91,7 +91,7 @@ Two identities are not derived by the generator:
 
 ## The check
 
-`node scripts/generate.ts --check` regenerates in memory and fails on any drift in the outputs
+`node tools/generate.ts --check` regenerates in memory and fails on any drift in the outputs
 above or in `records.txt`, and checks that Rust and TypeScript reproduce every digest fixture. It
 does not check Convex's own `_generated` output or the application files.
 

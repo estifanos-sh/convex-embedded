@@ -1,6 +1,6 @@
 ---
 name: code-patterns
-description: Convex Embedded's TypeScript conventions shown by canonical examples from this repository, each beside the anti-pattern it replaces -- behaviour as a class and data as a record, `static open` as the one factory, `noun.noun.verb` receivers, one receiver per file, builders as the only higher-order functions, decoders instead of `is*` predicates, getters for derived state, explicit state machines, `Signal<T>`, typed errors from `lib/error.ts`, time through `lib/time.ts`, no casts -- plus the conventions-review checklist. Use whenever you write, edit, refactor or review TypeScript in packages/embedded, scripts/ or demos/ (a new class or module, a decoder of untrusted input, a component or server function, a bench program), or review any TypeScript diff, even when the task does not mention conventions.
+description: Convex Embedded's TypeScript conventions shown by canonical examples from this repository, each beside the anti-pattern it replaces -- behaviour as a class and data as a record, `static open` as the one factory, `noun.noun.verb` receivers, one receiver per file, builders as the only higher-order functions, decoders instead of `is*` predicates, getters for derived state, explicit state machines, `Signal<T>`, typed errors from `lib/error.ts`, time through `lib/time.ts`, no casts -- plus the conventions-review checklist. Use whenever you write, edit, refactor or review TypeScript in packages/embedded, tools/ or demos/ (a new class or module, a decoder of untrusted input, a component or server function, a bench program), or review any TypeScript diff, even when the task does not mention conventions.
 ---
 
 # Code patterns
@@ -8,7 +8,7 @@ description: Convex Embedded's TypeScript conventions shown by canonical example
 The normative text is `docs/laws/shape.md` (and `docs/laws/lexicon.md` for names); this skill shows
 it in our code. When new code has no obvious shape, open the file named beside the closest example
 and copy its shape. What a check holds is marked **enforced**: `vp check` and `vp run shape` fail
-on it, and the per-edit hook (`scripts/hooks/conventions.ts`) reports it when you save. The rest
+on it, and the per-edit hook (`tools/hooks/conventions.ts`) reports it when you save. The rest
 is judgment; the checklist at the end is how a reviewer applies it.
 
 ## 1. Behaviour is a class; data is a record

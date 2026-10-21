@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "Every Rust bench and gate, never shipped: the scale gates, the merge trace race and engine parity, the memory rows, the browser bench module, the compatibility gate's engine runner and the contract derivations, driven by `packages/embedded/bench/run.ts` and `scripts/`"
+description = "Every Rust bench and gate, never shipped: the scale gates, the merge trace race and engine parity, the memory rows, the browser bench module, the compatibility gate's engine runner and the contract derivations, driven by `packages/embedded/bench/run.ts` and `tools/`"
 
 [lints]
 workspace = true
@@ -19,8 +19,6 @@ crate-type = ["rlib", "cdylib"]
 rivals = ["dep:automerge", "dep:diamond-types", "dep:jumprope", "dep:loro", "dep:yrs"]
 # QuickJS-ng's engine: the compatibility gate's runner and the bytecode contract derivation.
 runtime = ["dep:pack", "dep:runtime", "runtime/compile"]
-# A native host's process charge for one store, stage by stage (`floor.rs`).
-floor = ["runtime", "device"]
 # The core over an application's pack: the device scale gates (`scale/device.rs`).
 device = [
   "dep:binding",

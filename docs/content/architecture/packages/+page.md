@@ -27,7 +27,7 @@ to the core and performs its effects. The entrypoints are `src/*.ts` (`browser.t
 | `component`   | the deployment: the Convex component, its tables and the sequencer                                     | `sequence` (the TypeScript port)                           |
 | `sequence`    | the deployment only: the TypeScript port of the merge engine                                           | held to `crates/sequence` by `--race merge`                |
 | `schema`      | build time and the deployment; field disclosure also in the pack                                       |                                                            |
-| `contract`    | declarations `scripts/generate.ts` evaluates; the wire check at run time                               | generates parts of `binding`, `value`, `mobile`, `storage` |
+| `contract`    | declarations `tools/generate.ts` evaluates; the wire check at run time                                 | generates parts of `binding`, `value`, `mobile`, `storage` |
 | `lib`         | everywhere: the codec, errors, hashing, ids, cursors, `Signal`, time                                   | mirrors `value`                                            |
 | `local`       | the `local.*` builders, at bundle time; their registrations run in the pack                            |                                                            |
 | `devtools`    | the page only: the devtools panel                                                                      |                                                            |
@@ -104,7 +104,7 @@ bytecode. `vite.ts`, `unplugin.ts` and `metro.ts` adapt it to each bundler.
 **`schema/`.** `defineEmbeddedSchema`, `replicatedTable` and `localTable`, the value builders, and
 field disclosure.
 
-**`contract/`.** The declarations `scripts/generate.ts` derives code and identities from; see
+**`contract/`.** The declarations `tools/generate.ts` derives code and identities from; see
 [contracts and generated code](/architecture/contracts).
 
 ## From a directory to a crate

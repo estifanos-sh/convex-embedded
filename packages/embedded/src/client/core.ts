@@ -12,7 +12,6 @@ export type Stop = () => void;
 
 export interface CoreOptions {
   functions: Functions;
-  moduleGraphHash?: string;
   remote?: boolean;
   trace?: Trace;
 }
@@ -25,7 +24,6 @@ export class Core {
   readonly functions: Functions;
   readonly schemas: Schema;
   readonly remoteEnabled: boolean;
-  readonly moduleGraphHash: string;
   readonly tables: ReadonlySet<InvalidationKey>;
   readonly replicated: readonly string[];
   readonly objects: Objects;
@@ -42,7 +40,6 @@ export class Core {
       tables: schema.tables.filter((table) => !table.name.startsWith("__e_")),
     });
     this.remoteEnabled = options.remote === true;
-    this.moduleGraphHash = options.moduleGraphHash ?? schema.hash ?? "local";
     this.tables = new Set(this.schemas.keys());
     this.replicated = schema.tables
       .filter((table) => table.placement === "replicated")

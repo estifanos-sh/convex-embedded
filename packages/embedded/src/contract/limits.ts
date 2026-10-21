@@ -1,6 +1,6 @@
 /**
  * Every bound the device and the deployment both enforce: the one declaration of them.
- * `scripts/generate.ts` evaluates this module, folds it into the wire and storage contract IDs,
+ * `tools/generate.ts` evaluates this module, folds it into the wire and storage contract IDs,
  * and generates `LIMITS` (`src/lib/limits.ts`) and `value::Limits` (`crates/value/src/limits.rs`)
  * from it, so neither language holds a copy of its own.
  */
@@ -154,7 +154,7 @@ export const LIMITS_DECLARATION = {
  * reason starts with a `closes` key (`serverDisconnectErrors`), and after any other (`firstMs`,
  * `defaultInitialBackoff`), doubled for each failure in a row up to `longestMs` (`maxBackoff`) and
  * jittered by up to half either way; and `silenceMs`, how long an open socket may stay silent
- * (`serverInactivityThreshold`). `scripts/generate.ts` generates `value::Clocks`
+ * (`serverInactivityThreshold`). `tools/generate.ts` generates `value::Clocks`
  * (`crates/value/src/limits.rs`) from it, which the core's clocks wait by. It bounds nothing the
  * deployment checks, so no contract digests it.
  */

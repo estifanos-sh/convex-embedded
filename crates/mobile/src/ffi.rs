@@ -893,6 +893,7 @@ pub(crate) unsafe fn text(slice: CemSlice) -> BridgeResult<String> {
 /// # Safety
 ///
 /// As `bytes`.
+#[cfg(any(target_os = "android", feature = "abi"))]
 pub(crate) unsafe fn optional_text(slice: CemSlice) -> BridgeResult<Option<String>> {
     if slice.ptr.is_null() {
         return Ok(None);

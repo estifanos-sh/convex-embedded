@@ -18,7 +18,7 @@ How Rust turns source into bytes decides the size; this is advice for writing it
   `opt-level = 3`) with fat LTO for the Node addon and the mobile libraries. The browser module is
   the `node` crate built for `wasm32-wasip1` without threads: it imports one unshared
   `WebAssembly.Memory` (`src/browser/artifact.ts`) and runs only on the worker that instantiates
-  it, the device's core on that worker's one thread, so the page needs no cross-origin isolation. `scripts/build.ts wasm` also rebuilds `std` size-optimized (`build-std`, `optimize_for_size`), compiles every crate, `std`
+  it, the device's core on that worker's one thread, so the page needs no cross-origin isolation. `tools/build.ts wasm` also rebuilds `std` size-optimized (`build-std`, `optimize_for_size`), compiles every crate, `std`
   included, with the `simd128` target feature (LLVM lowers `memcpy` and `memset` to `v128`
   loads and stores, which made the module 2% smaller in brotli at no cost in speed; Safari 16.4
   added WASM SIMD in the release that made OPFS sync access handles synchronous, and Chrome and
@@ -26,14 +26,14 @@ How Rust turns source into bytes decides the size; this is advice for writing it
   non-trapping float-to-int), leaving one-caller inlining to LLVM.
   A shipped artifact builds through `cargo rustc --lib --crate-type cdylib` (`staticlib` for iOS),
   never `cargo build`: beside the `rlib` crate type, cargo silently
-  drops the profile's LTO. `scripts/build.ts` reads every rustc invocation back from cargo's `-v` log
+  drops the profile's LTO. `tools/build.ts` reads every rustc invocation back from cargo's `-v` log
   and fails unless the root got the profile's opt-level, LTO, codegen-units, panic and strip, each
   package override its own opt-level (and for wasm, `build-std` with `optimize_for_size`, and
   `simd128` on the root and `core`), and fails if `wasm-opt` left the module unchanged. Those
   settings shape each function but cannot merge copies or split a large one, so the code's shape
   decides what is left.
   The LSM benchmark ABI is only `crates/bench`'s browser module (`src/wasm/lsm.rs`, beside the
-  merge race's replay), built by `scripts/build.ts bench` as its own module. It is not linked into the shipped browser
+  merge race's replay), built by `tools/build.ts bench` as its own module. It is not linked into the shipped browser
   module or exported by the engine library.
 - Monomorphization. A generic function is compiled once per distinct type argument, and a closure
   is its own type, so a method taking `F: FnOnce` is copied at every call site. A generic function

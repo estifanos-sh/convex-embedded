@@ -1,5 +1,5 @@
 //! The counting allocator's readings, for the bench's `embedded-heap` subject on Node: an addon
-//! built with the `heap` feature (`scripts/build.ts native --heap`) counts every allocation, and is
+//! built with the `heap` feature (`tools/build.ts native --heap`) counts every allocation, and is
 //! never packed.
 
 use heap::Heap;

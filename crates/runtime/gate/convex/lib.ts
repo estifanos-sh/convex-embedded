@@ -1,5 +1,5 @@
 // The gate's rows: each a Convex function whose answer, value or failure, Convex's runtime and the
-// device's must give alike (`scripts/compat/gate.ts`).
+// device's must give alike (`packages/embedded/bench/compat/gate.ts`).
 import { actionGeneric, mutationGeneric, queryGeneric } from "convex/server";
 
 /** A probe's answer as the gate compares it: JSON, so values Convex does not store compare too. */

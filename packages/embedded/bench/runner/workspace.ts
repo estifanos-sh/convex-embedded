@@ -122,9 +122,9 @@ export class Workspace {
     }
   }
 
-  /** A shipped artifact through `scripts/build.ts`, which verifies its profile. */
+  /** A shipped artifact through `tools/build.ts`, which verifies its profile. */
   build(...args: string[]): Promise<void> {
-    return this.must("node", [join(this.root, "scripts/build.ts"), ...args]);
+    return this.must("node", [join(this.root, "tools/build.ts"), ...args]);
   }
 
   /** `cargo build` of a bench-only binary into the checkout's target directory. */

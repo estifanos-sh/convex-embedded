@@ -27,6 +27,8 @@ dist-ssr
 **/*.rs.bk
 *.node
 /packages/embedded/native/
+# `pnpm pack` copies the root README.md into the package for the tarball only.
+/packages/embedded/README.md
 # Gradle builds the Android library in place when an app links the package.
 /packages/embedded/android/build/
 /packages/embedded/android/.cxx/

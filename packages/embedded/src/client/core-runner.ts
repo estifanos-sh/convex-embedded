@@ -159,7 +159,7 @@ export class CoreRunner implements Runner {
 
   /** Whether `name` is the deployment's alone: the pack holds no function of it (`Handlers::hosted`). */
   async hosted(name: string): Promise<boolean> {
-    return !name.startsWith(LOCAL_FUNCTION_PREFIX) && this.core.functions.get(name) === undefined;
+    return !name.startsWith(LOCAL_FUNCTION_PREFIX) && !this.core.functions.has(name);
   }
 
   /** The request a call of `ref` is: its arguments' encoding, and what the store must stand as. */

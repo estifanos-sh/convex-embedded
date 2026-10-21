@@ -45,7 +45,7 @@ lands; a large lane is several slices, never one report at the end.
 ## Finish a lane
 
 1. `cargo fmt` and `vp fmt` from the lane root.
-2. `node scripts/generate.ts` if the change touches package source, declarations, the schema or
+2. `node tools/generate.ts` if the change touches package source, declarations, the schema or
    anything generated derives from (it is cheap to run when unsure).
 3. `cargo clippy -p <crate>` on each touched crate and `vp check`, all green.
 4. Rebase onto the current `main` right before bookmarking, so the landing stacks cleanly:
@@ -68,7 +68,7 @@ jj rebase -b rift/<name> -d main
 
 - **A generated-file conflict** (any `_generated/`, `embedded.generated.ts`, `embeddedSearch.ts`,
   `embeddedTransport/`, the contract outputs, `pnpm-lock.yaml`, `Cargo.lock`) is regenerated, never hand-merged:
-  `jj new rift/<name>`, `pnpm install --offline` for a lockfile, `node scripts/generate.ts`, then
+  `jj new rift/<name>`, `pnpm install --offline` for a lockfile, `node tools/generate.ts`, then
   `jj squash` into the lane's change.
 - **A hand-written conflict** goes back to the lane: the lane rebases onto `main` and resolves it
   there (`jj resolve`, or edit the conflict markers), re-runs its checks, and sets its bookmark
@@ -77,7 +77,7 @@ jj rebase -b rift/<name> -d main
 Then, on the rebased lane (`jj new rift/<name>` to work on top of it, or `jj edit` when nothing
 else builds on it):
 
-1. `pnpm install --offline`, `node scripts/generate.ts`, and squash anything it rewrote.
+1. `pnpm install --offline`, `node tools/generate.ts`, and squash anything it rewrote.
 2. `cargo check --workspace --all-targets --locked` and `vp check`. The full checks, scale gates,
    platform builds and product runs are the end audit's, not each landing's.
 3. Only when green: `jj bookmark set main -r rift/<name>`.
@@ -91,7 +91,7 @@ promptly and often: small landings stay mechanical.
 ## jj rules
 
 - A workspace whose change others build on gets a fresh empty change on top (`jj new`) before
-  anything that rewrites tracked files (`node scripts/generate.ts`, `vp exec convex dev --once`),
+  anything that rewrites tracked files (`node tools/generate.ts`, `vp exec convex dev --once`),
   so the rewrite never amends a shared ancestor and strands other workspaces as stale or divergent.
 - A stale workspace (`jj workspace update-stale`) is updated before work continues; never resolve
   staleness by copying files.

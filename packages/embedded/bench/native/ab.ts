@@ -1,5 +1,5 @@
 import { makeFunctionReference } from "convex/server";
-import { embeddedManifest, embeddedSchema, pack } from "virtual:convex-embedded";
+import { embeddedSchema, pack } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
 import native from "../../specs/NativeConvexEmbedded";
@@ -42,7 +42,6 @@ export class DeviceAb {
     const client = new ProcessClient({
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
       store: {
-        manifest: embeddedManifest,
         place: () => runtime.place(`${path}.pack`, pack),
         schema: embeddedSchema.runtimeStoreSchema,
         delete: () => runtime.delete(path),

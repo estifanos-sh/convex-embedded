@@ -1,5 +1,5 @@
 //! The bytecode the vendored QuickJS-ng writes for a fixed program, which the `runtime` contract
-//! digests (`scripts/contract/surfaces.ts`): QuickJS reads bytecode unchecked, so a change to the
+//! digests (`tools/contract/surfaces.ts`): QuickJS reads bytecode unchecked, so a change to the
 //! engine's bytecode or its version rotates the contract and no pack built before it is read.
 use std::fmt::Write as _;
 use std::process::ExitCode;

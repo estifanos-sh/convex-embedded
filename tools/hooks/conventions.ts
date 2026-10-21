@@ -5,7 +5,7 @@
 //
 // It runs on every save, so it stays well under a second: node builtins and Oxc's parser in
 // process, every check of every file at once, and nothing that reads the whole workspace but
-// `scripts/citations.ts` for a Markdown edit. A comment or a cast is judged against the file at the lane's base, the newest
+// `tools/citations.ts` for a Markdown edit. A comment or a cast is judged against the file at the lane's base, the newest
 // commit of `main` under the working copy, so it reports what the lane added, not older debt.
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -267,11 +267,11 @@ const formatted = async (files: string[]): Promise<string[]> => {
 
 const cited = async (files: string[]): Promise<string[]> => {
   if (files.length === 0) return [];
-  const { code } = await output("node", [join(ROOT, "scripts/citations.ts")]);
+  const { code } = await output("node", [join(ROOT, "tools/citations.ts")]);
   return code === 0
     ? []
     : [
-        `citations: a link or path in ${files.join(", ")} or another page names nothing; \`node scripts/citations.ts\` lists them.`,
+        `citations: a link or path in ${files.join(", ")} or another page names nothing; \`node tools/citations.ts\` lists them.`,
       ];
 };
 
@@ -291,7 +291,7 @@ const main = async (): Promise<number> => {
   const findings = [
     ...generated.map(
       (file) =>
-        `${file} generated: \`node scripts/generate.ts\` writes this file; change its source and regenerate.`,
+        `${file} generated: \`node tools/generate.ts\` writes this file; change its source and regenerate.`,
     ),
     ...groups.flat(),
   ];

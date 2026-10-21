@@ -1,25 +1,25 @@
-// The compatibility gate (`node scripts/build.ts runtime --gate`, lane Q0b): every function of the
+// The compatibility gate (`node tools/build.ts runtime --gate`, lane Q0b): every function of the
 // gate application (`crates/runtime/gate/convex`) runs twice, once in Convex's own runtime, a
-// private local backend (`scripts/backend.ts`), and once in QuickJS-ng through the device pack
+// private local backend (`tools/backend.ts`), and once in QuickJS-ng through the device pack
 // (the bundler's device output over `src/runtime`, compiled by `pack`) against the bench gate's stub
 // core (`crates/bench/src/gate.rs`, `bench gate`). A row is its function's answer, logged lines
 // included; it passes when both runtimes give the same one. Convex is the specification: a row
 // that differs blocks lane Q.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { runnerImport } from "vite-plus";
 
-import { Backend } from "../backend.ts";
+import { Backend } from "../../../../tools/backend.ts";
 
 // The bundler imports the package's modules without extensions, which Vite resolves and Node's
 // type stripping does not.
 const { Device } = (
-  await runnerImport<typeof import("../../packages/embedded/src/bundler/device.ts")>(
-    join(import.meta.dirname, "../../packages/embedded/src/bundler/device.ts"),
+  await runnerImport<typeof import("../../src/bundler/device.ts")>(
+    join(import.meta.dirname, "../../src/bundler/device.ts"),
     { configFile: false, logLevel: "silent" },
   )
 ).module;

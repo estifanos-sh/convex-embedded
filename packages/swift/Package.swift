@@ -2,7 +2,7 @@
 
 import PackageDescription
 
-// `ConvexEmbedded.xcframework` links to the one `node scripts/build.ts mobile ios` writes under
+// `ConvexEmbedded.xcframework` links to the one `node tools/build.ts mobile ios` writes under
 // `packages/embedded/native/apple`.
 //
 // The application's pack reaches the app's bundle by a Run Script build phase, before Copy Bundle

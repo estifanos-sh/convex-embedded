@@ -26,7 +26,7 @@ android {
 
     sourceSets {
         getByName("main") {
-            // `node scripts/build.ts mobile android` writes `libconvex_embedded_mobile.so` per ABI.
+            // `node tools/build.ts mobile android` writes `libconvex_embedded_mobile.so` per ABI.
             jniLibs.directories.add("../embedded/native/android")
         }
     }
