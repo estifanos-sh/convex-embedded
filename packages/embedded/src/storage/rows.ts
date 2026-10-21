@@ -1,4 +1,4 @@
-import { Value } from "../runtime/value";
+import { Value } from "../client/value";
 import { Stored, StoredMark } from "../lib/stored";
 import { Reader } from "../lib/reader";
 import { DocumentSize } from "../lib/size";

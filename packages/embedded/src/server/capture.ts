@@ -28,7 +28,7 @@ import type { Installation } from "./installation";
 import type { Boundary, Measured, QueryRow, Start } from "./query";
 import { Ledger } from "./ledger";
 import { LIMITS } from "../lib/limits";
-import { Value } from "../runtime/value";
+import { Value } from "../client/value";
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;

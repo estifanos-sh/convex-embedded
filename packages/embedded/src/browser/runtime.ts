@@ -1,6 +1,6 @@
 import { ICU_DATA } from "../lib/icu";
-import { failed, type ConnectionFrame } from "../runtime/connection";
-import { Trace, type Attributes } from "../runtime/trace";
+import { failed, type ConnectionFrame } from "../client/connection";
+import { Trace, type Attributes } from "../client/trace";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import {
   EmbeddedDefinitionError,

@@ -1,5 +1,5 @@
 //! A stub of the core behind the handler port, enough of Convex's database for the device pack's
-//! `ctx` (`packages/embedded/src/device/context/port.ts`): rows in memory by id, each table's ids
+//! `ctx` (`packages/embedded/src/runtime/context/port.ts`): rows in memory by id, each table's ids
 //! in insertion order, index ranges over the fields the harness declares, Convex's filter
 //! expressions (`storage::query`), streams, pages, a naive search, logged lines, and the effects a
 //! run awaits, which the harness completes.

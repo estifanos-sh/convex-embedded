@@ -31,10 +31,10 @@ function target(): string {
 
 /** The shim's root module, which the engine evaluates before any application module. */
 function root(): string {
-  const found = packaged("device/root.mjs");
+  const found = packaged("runtime/root.mjs");
   if (found === undefined)
     throw new EmbeddedDefinitionError(
-      "The device shim (dist/device/root.mjs) is not part of this installation of the package.",
+      "The device shim (dist/runtime/root.mjs) is not part of this installation of the package.",
     );
   return found;
 }
@@ -51,10 +51,10 @@ function icu(): string {
 
 /** The embedded component's `rev` module the device runs in its own engine. */
 function component(): string {
-  const found = packaged("device/rev.mjs");
+  const found = packaged("runtime/rev.mjs");
   if (found === undefined)
     throw new EmbeddedDefinitionError(
-      "The embedded component's device module (dist/device/rev.mjs) is not part of this installation of the package.",
+      "The embedded component's device module (dist/runtime/rev.mjs) is not part of this installation of the package.",
     );
   return found;
 }

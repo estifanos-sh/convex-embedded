@@ -1,8 +1,8 @@
-import { UploadToken } from "../runtime/upload-token";
+import { UploadToken } from "../client/upload-token";
 import { gather, type Incoming, type Outgoing, type Transfer } from "../storage/transfer";
 import type { Dialer, Line } from "../storage/socket";
-import type { ConnectionFrame } from "../runtime/connection";
-import type { Standing } from "../runtime/runner";
+import type { ConnectionFrame } from "../client/connection";
+import type { Standing } from "../client/runner";
 import { EmbeddedError, storeReopen } from "../lib/error";
 import type { RemoteTransportHost, RemoteTransportIngress } from "../storage/types";
 import { type RemoteInit, type WorkerFrame, type WorkerResponse } from "./protocol";

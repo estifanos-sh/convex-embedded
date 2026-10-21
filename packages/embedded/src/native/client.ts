@@ -1,10 +1,10 @@
 import type { BaseConvexClientOptions } from "convex/browser";
 
-import type { OpenTelemetry } from "../runtime/otel";
+import type { OpenTelemetry } from "../client/otel";
 import { embeddedManifest, embeddedSchema, pack } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
-import { ProcessClient } from "../runtime/process";
+import { ProcessClient } from "../client/process";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
 import native from "../../specs/NativeConvexEmbedded";
 import { MobileCrypto } from "./crypto";

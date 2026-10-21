@@ -1,5 +1,5 @@
-import { failed } from "../runtime/connection";
-import type { ConvexEmbeddedRemoteOptions } from "../runtime/client";
+import { failed } from "../client/connection";
+import type { ConvexEmbeddedRemoteOptions } from "../client/client";
 import { EmbeddedClosedError, EmbeddedError, EmbeddedNotOpenError } from "../lib/error";
 import { randomId } from "../lib/random";
 import { storageOwnerLockName, workerName } from "./coordinator/protocol";

@@ -1,5 +1,5 @@
 import { Signal } from "../lib/signal";
-import type { Attributes, Span } from "../runtime/trace";
+import type { Attributes, Span } from "../client/trace";
 
 const RETAINED = 500;
 

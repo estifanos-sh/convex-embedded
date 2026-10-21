@@ -9,7 +9,7 @@ import { base64 } from "../lib/base64";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { record } from "../lib/record";
 import { LIMITS } from "../lib/limits";
-import { Value } from "../runtime/value";
+import { Value } from "../client/value";
 
 type Maybe = ConvexValue | undefined;
 type Comparison = "$eq" | "$neq" | "$lt" | "$lte" | "$gt" | "$gte";

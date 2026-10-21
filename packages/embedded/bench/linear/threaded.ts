@@ -1,7 +1,7 @@
 import { MessageChannel, type MessagePort } from "node:worker_threads";
 import { pathToFileURL } from "node:url";
 
-import { EmbeddedClient } from "../../src/runtime/client";
+import { EmbeddedClient } from "../../src/client/client";
 import { ThreadRunner, type ThreadStart } from "../../src/node/runner";
 import type { Counts } from "../ab/pairs";
 import { benchApplication } from "./application";

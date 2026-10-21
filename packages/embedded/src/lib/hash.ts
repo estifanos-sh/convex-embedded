@@ -1,5 +1,5 @@
 import { record } from "./record";
-import { Value } from "../runtime/value";
+import { Value } from "../client/value";
 
 import { Hasher, Hex } from "./digest";
 import { Domain } from "./domain";

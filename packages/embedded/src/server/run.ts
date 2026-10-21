@@ -5,7 +5,7 @@ import type { GenericId } from "convex/values";
 import { EntropyStream, withEntropy } from "../lib/entropy";
 import { hostedError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
-import { Value } from "../runtime/value";
+import { Value } from "../client/value";
 import { Writer } from "../sequence/id";
 import type { Record as SequencedRecord } from "../sequence/op";
 import { Allocations } from "./allocation";

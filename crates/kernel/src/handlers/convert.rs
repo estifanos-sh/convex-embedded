@@ -14,7 +14,7 @@ pub(crate) fn at<'v>(document: &'v Object, path: &str) -> Option<&'v Value> {
     FieldPath::decode(path).ok()?.within(document)
 }
 
-/// A filter expression as the shim serializes it (`device/context/expression.ts`).
+/// A filter expression as the shim serializes it (`runtime/context/expression.ts`).
 pub(crate) fn expression(value: &Value) -> Result<Expression, String> {
     let Value::Object(node) = value else {
         return Err("an expression is an object".to_owned());

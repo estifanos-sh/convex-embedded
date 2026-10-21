@@ -6,13 +6,13 @@ import type {
   RunMutationOptions,
   RunOptions,
   Standing,
-} from "../runtime/runner";
-import type { Committed, StopOnUpdate } from "../runtime/watch";
-import { functionName } from "../runtime/service";
-import { failed, type ConnectionFrame } from "../runtime/connection";
-import type { EmbeddedRunner } from "../runtime/client";
+} from "../client/runner";
+import type { Committed, StopOnUpdate } from "../client/watch";
+import { functionName } from "../client/service";
+import { failed, type ConnectionFrame } from "../client/connection";
+import type { EmbeddedRunner } from "../client/client";
 import type { AuthSource } from "../storage/types";
-import type { FunctionReference } from "../runtime/functions";
+import type { FunctionReference } from "../client/functions";
 import {
   EmbeddedClosedError,
   EmbeddedError,
@@ -20,9 +20,9 @@ import {
   IndeterminateMutationError,
 } from "../lib/error";
 import { Signal } from "../lib/signal";
-import { Trace } from "../runtime/trace";
-import { Patch, type WatchPatch } from "../runtime/patch";
-import { Value } from "../runtime/value";
+import { Trace } from "../client/trace";
+import { Patch, type WatchPatch } from "../client/patch";
+import { Value } from "../client/value";
 import {
   deserializeError,
   serializeError,

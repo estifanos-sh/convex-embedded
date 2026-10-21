@@ -129,21 +129,21 @@ const bunAddon = defineConfig({
  * The device shim and the embedded component's `rev` module, each a self-contained module the
  * packer bundles into a pack (`src/bundler/packer.ts`), and `convex` an import the packer resolves
  * as it does the application's. Each is its own build, so no chunk is shared: an imported chunk
- * evaluates before its importer's first module, which for the shim is `src/device/installed.ts`.
+ * evaluates before its importer's first module, which for the shim is `src/runtime/installed.ts`.
  */
 const device = defineConfig({
   clean: false,
   dts: false,
-  entry: { "device/root": "src/device/root.ts" },
+  entry: { "runtime/root": "src/runtime/root.ts" },
   format: "esm",
 });
 
-/** The shim's chunks (`src/device/chunks.ts`), each its own module the engine evaluates on first use. */
+/** The shim's chunks (`src/runtime/chunks.ts`), each its own module the engine evaluates on first use. */
 const chunks = ["streams", "inspect"].map((name) =>
   defineConfig({
     clean: false,
     dts: false,
-    entry: { [`device/chunks/${name}`]: `src/device/chunks/${name}.ts` },
+    entry: { [`runtime/chunks/${name}`]: `src/runtime/chunks/${name}.ts` },
     format: "esm",
   }),
 );
@@ -151,7 +151,7 @@ const chunks = ["streams", "inspect"].map((name) =>
 const rev = defineConfig({
   clean: false,
   dts: false,
-  entry: { "device/rev": "src/component/local.ts" },
+  entry: { "runtime/rev": "src/component/local.ts" },
   format: "esm",
 });
 

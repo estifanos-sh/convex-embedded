@@ -2,8 +2,8 @@ import type { BaseConvexClientOptions } from "convex/browser";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { EmbeddedClient } from "../runtime/client";
-import type { OpenTelemetry } from "../runtime/otel";
+import { EmbeddedClient } from "../client/client";
+import type { OpenTelemetry } from "../client/otel";
 import { Application } from "./application";
 import type { ThreadData } from "./host";
 import { ThreadRunner } from "./runner";

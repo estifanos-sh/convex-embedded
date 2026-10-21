@@ -1,4 +1,4 @@
-//! A handler's queries: Convex's serialized query (`device/context/query.ts`) planned over the
+//! A handler's queries: Convex's serialized query (`runtime/context/query.ts`) planned over the
 //! store's executor, the rows a mutation staged laid over the store's, iterated a row at a time
 //! (`queryStreamNext`) or read a page at a time (`queryPage`).
 

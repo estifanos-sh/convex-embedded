@@ -2,7 +2,7 @@ import type { FunctionReference, GenericDataModel, GenericMutationCtx } from "co
 import { hostedError } from "../lib/error";
 
 import { revisionAddress } from "../lib/hash";
-import { Value } from "../runtime/value";
+import { Value } from "../client/value";
 import { record } from "../lib/record";
 import type { Capture } from "./capture";
 import type { Installation } from "./installation";

@@ -1,7 +1,7 @@
 // The compatibility gate (`node scripts/build.ts runtime --gate`, lane Q0b): every function of the
 // gate application (`crates/runtime/gate/convex`) runs twice, once in Convex's own runtime, a
 // private local backend (`scripts/backend.ts`), and once in QuickJS-ng through the device pack
-// (the bundler's device output over `src/device`, compiled by `pack`) against the bench gate's stub
+// (the bundler's device output over `src/runtime`, compiled by `pack`) against the bench gate's stub
 // core (`crates/bench/src/gate.rs`, `bench gate`). A row is its function's answer, logged lines
 // included; it passes when both runtimes give the same one. Convex is the specification: a row
 // that differs blocks lane Q.
@@ -156,7 +156,7 @@ export const pack = async (paths: Paths, sources: Record<string, string>): Promi
   const js = output(paths);
   mkdirSync(out, { recursive: true });
   await new Device(
-    join(paths.root, "packages/embedded/src/device/root.ts"),
+    join(paths.root, "packages/embedded/src/runtime/root.ts"),
     paths.app ?? join(paths.root, GATE),
     sources,
   ).write(js);

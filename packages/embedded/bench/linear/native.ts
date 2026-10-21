@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
-import type { EmbeddedClient } from "../../src/runtime/client";
+import type { EmbeddedClient } from "../../src/client/client";
 import type { HeapCounter } from "./counter";
 import { LinearApp, type Ids } from "./app";
 import type { Batch, Dataset } from "./data";

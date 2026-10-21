@@ -1,7 +1,7 @@
 import { Worker as Thread, type Transferable } from "node:worker_threads";
 
-import { failed } from "../runtime/connection";
-import type { ConvexEmbeddedRemoteOptions } from "../runtime/client";
+import { failed } from "../client/connection";
+import type { ConvexEmbeddedRemoteOptions } from "../client/client";
 import { EmbeddedClosedError, EmbeddedError, EmbeddedNotOpenError } from "../lib/error";
 import { Once } from "../lib/once";
 import { randomId } from "../lib/random";

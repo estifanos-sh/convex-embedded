@@ -13,7 +13,7 @@ import type {
   FunctionVisibility,
   MutationCtx as RuntimeMutationCtx,
   QueryCtx as RuntimeQueryCtx,
-} from "../runtime/functions";
+} from "../client/functions";
 
 /** Local-query context without host storage. @typeParam DataModel Application data model. */
 export type LocalQueryCtx<DataModel extends GenericDataModel> = Omit<

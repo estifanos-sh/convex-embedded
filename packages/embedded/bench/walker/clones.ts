@@ -10,8 +10,8 @@ import { serialize, deserialize } from "node:v8";
 
 import { Coordinator } from "../../src/browser/coordinator/runtime";
 import { Writer } from "../../src/lib/writer";
-import { Answers } from "../../src/runtime/answers";
-import type { Core } from "../../src/runtime/core";
+import { Answers } from "../../src/client/answers";
+import type { Core } from "../../src/client/core";
 import { Awaiting } from "../../src/worker/awaiting";
 import { Leader, type RunnerState } from "../../src/worker/leader";
 import type { WorkerResponse } from "../../src/worker/protocol";

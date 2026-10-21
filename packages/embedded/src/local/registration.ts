@@ -1,7 +1,7 @@
 import type { GenericValidator, PropertyValidators } from "convex/values";
 
 import { record } from "../lib/record";
-import type { FunctionVisibility } from "../runtime/functions";
+import type { FunctionVisibility } from "../client/functions";
 
 export const EMBEDDED_LOCAL_REFERENCE = "__embeddedLocalReference";
 export const LOCAL_FUNCTION_PREFIX = "local/";

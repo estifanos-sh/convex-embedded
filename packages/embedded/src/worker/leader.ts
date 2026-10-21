@@ -1,7 +1,7 @@
 import { record } from "../lib/record";
 import { EmbeddedError, EmbeddedInvariantError, storeReopen } from "../lib/error";
-import type { Span } from "../runtime/trace";
-import { Patch, type WatchPatch } from "../runtime/patch";
+import type { Span } from "../client/trace";
+import { Patch, type WatchPatch } from "../client/patch";
 import { assertSameRuntimeIdentity } from "./identity";
 import type { AuthSource } from "../storage/types";
 import {
@@ -15,13 +15,8 @@ import {
   type WorkerRequest,
   type WorkerResponse,
 } from "./protocol";
-import { decodeStanding, type RunnerPath } from "../runtime/runner";
-import {
-  watchKey,
-  type Committed,
-  type StopOnUpdate,
-  type WatchUpdateInfo,
-} from "../runtime/watch";
+import { decodeStanding, type RunnerPath } from "../client/runner";
+import { watchKey, type Committed, type StopOnUpdate, type WatchUpdateInfo } from "../client/watch";
 import type { Worker } from "./runtime";
 import type { Peer } from "../browser/coordinator/peer";
 import type { Message } from "../browser/coordinator/protocol";

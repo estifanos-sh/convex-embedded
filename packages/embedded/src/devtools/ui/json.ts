@@ -3,11 +3,11 @@
 import { convexToJson, jsonToConvex } from "convex/values";
 import { EmbeddedInvalidArgumentError } from "../../lib/error";
 import { record } from "../../lib/record";
-import { Value } from "../../runtime/value";
+import { Value } from "../../client/value";
 import { json as jsonLanguage, jsonParseLinter } from "@codemirror/lang-json";
 import { linter, lintGutter } from "@codemirror/lint";
 import { basicSetup, EditorView } from "codemirror";
-import { owner } from "../../runtime/doc";
+import { owner } from "../../client/doc";
 import { button, el } from "./dom";
 
 /** A CodeMirror JSON editor with a diagnostic line under it. */

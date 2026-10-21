@@ -31,9 +31,10 @@ it; never work around the check.
 
 ## Layout
 
-- `packages/embedded`: the one npm package, `@estifanos-sh/convex-embedded`. `src/runtime` is the
+- `packages/embedded`: the one npm package, `@estifanos-sh/convex-embedded`. `src/client` is the
   client, the shell over the core's runs (`core-runner.ts`) and the watches; the functions
-  themselves run in `crates/kernel/src/handlers`; `src/storage` is the binding
+  themselves run in `crates/kernel/src/handlers`; `src/runtime` is the shim QuickJS runs, Convex's
+  runtime (its globals, the handler port, the pack's chunks), which `crates/runtime` loads; `src/storage` is the binding
   to the Rust store; `src/worker` the worker runtime the browser, Node and Bun share (its leader,
   remote, protocol, and the page's port); `src/browser` the page's runner, OPFS, the WASM boot and
   the tabs coordinator (`coordinator/`); `src/node` and `src/bun` the worker thread's host and its

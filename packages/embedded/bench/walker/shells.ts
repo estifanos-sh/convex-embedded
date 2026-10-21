@@ -12,7 +12,7 @@ import { Leader } from "../../src/worker/leader";
 import type { RunnerState } from "../../src/worker/leader";
 import { Worker } from "../../src/worker/runtime";
 import type { WorkerResponse } from "../../src/worker/protocol";
-import { Queries, QueryWatch } from "../../src/runtime/queries";
+import { Queries, QueryWatch } from "../../src/client/queries";
 
 export class ShellCost {
   static async optimistic(watches: number): Promise<number> {

@@ -1,10 +1,10 @@
 import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 
 import { Pointer } from "../lib/pointer";
-import { owner } from "../runtime/doc";
+import { owner } from "../client/doc";
 import type { IdReference } from "../schema/id";
 import type { Installation } from "./installation";
-import { Value } from "../runtime/value";
+import { Value } from "../client/value";
 
 type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">;
 

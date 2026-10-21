@@ -57,7 +57,7 @@ Rules:
   (Bounds), `errors.md`.
 - `server/device/`, `server/replicated.ts`: `size.md` (what a device bundles), `lexicon.md`.
 
-### Device runtime: `packages/embedded/src/runtime/`, `schema/`, `lib/`
+### Client: `packages/embedded/src/client/`, `schema/`, `lib/`
 
 - `scan.ts`, `schema/disclosure.ts`: `disclosure.md`, `read-cost.md`, `search.md` (a search's
   chunks).
@@ -135,7 +135,7 @@ Rules:
 - `crates/node/`, `crates/mobile/`: `settlement.md` (store jobs and panics), `files.md` (Android
   heap), `contracts.md` (`mobile`).
 - `Cargo.toml` profiles, `scripts/build.ts`: `size.md`.
-- `crates/runtime/`, `crates/icu/`, `crates/pack/`, `packages/embedded/src/device/`,
+- `crates/runtime/`, `crates/icu/`, `crates/pack/`, `packages/embedded/src/runtime/`,
   `src/bundler/device.ts`, `src/bundler/packer.ts`, `scripts/compat/`, `scripts/icu.ts`: `engine.md`.
 - `packages/embedded/bench/`: `bench/SPEC.md` names the law each product check holds; the
   checks' doc comments cite it.

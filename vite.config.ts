@@ -138,11 +138,11 @@ export default defineConfig({
         // freezes, through `Date.now` and `performance`, and throws the plain errors Convex's
         // globals throw, as an application's code would.
         files: [
-          "packages/embedded/src/device/globals/**",
-          "packages/embedded/src/device/context/**",
-          "packages/embedded/src/device/engine.ts",
-          "packages/embedded/src/device/registry.ts",
-          "packages/embedded/src/device/devtools.ts",
+          "packages/embedded/src/runtime/globals/**",
+          "packages/embedded/src/runtime/context/**",
+          "packages/embedded/src/runtime/engine.ts",
+          "packages/embedded/src/runtime/registry.ts",
+          "packages/embedded/src/runtime/devtools.ts",
         ],
         rules: {
           "no-restricted-properties": "off",

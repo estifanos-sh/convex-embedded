@@ -1,5 +1,5 @@
-import { failed } from "../runtime/connection";
-import { Trace } from "../runtime/trace";
+import { failed } from "../client/connection";
+import { Trace } from "../client/trace";
 import {
   EmbeddedClosedError,
   EmbeddedInvariantError,

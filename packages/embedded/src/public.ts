@@ -2,12 +2,12 @@ export { EmbeddedError } from "./lib/error";
 export type { EmbeddedErrorCode } from "./lib/error";
 export type { AdmissionCode, CapabilityCode } from "./lib/refusal";
 export type { EmbeddedSchema } from "./schema/define";
-export type { OpenTelemetry } from "./runtime/otel";
+export type { OpenTelemetry } from "./client/otel";
 export type {
   EmbeddedSpan,
   EmbeddedSpanAttributes,
   EmbeddedSpanEvent,
   Watch,
-} from "./runtime/client";
+} from "./client/client";
 export type { EmbeddedRevision } from "./contract/revision";
-export { UploadFetch, type ConvexEmbeddedUploadFetch } from "./runtime/upload";
+export { UploadFetch, type ConvexEmbeddedUploadFetch } from "./client/upload";

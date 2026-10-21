@@ -14,7 +14,7 @@ export const DEVICE_ENTRY = "entry.js";
  */
 const SHIM = "shim/root";
 /**
- * The shim's chunks, each in `chunks/` beside its root (`dist/device/chunks/<name>.mjs`) and
+ * The shim's chunks, each in `chunks/` beside its root (`dist/runtime/chunks/<name>.mjs`) and
  * bundled apart from it: the engine evaluates one when the shim first reaches it
  * (`crates/runtime/src/native/shim.rs`).
  */
@@ -23,7 +23,7 @@ const APP = "app";
 
 /**
  * The bundler's device output: an application's device functions and the shim
- * (`src/device`) as the ES modules a pack holds, which the pack compiler (`crates/runtime`,
+ * (`src/runtime`) as the ES modules a pack holds, which the pack compiler (`crates/runtime`,
  * `pack`) turns into QuickJS bytecode. The entry imports the shim, so the globals Convex's runtime
  * defines exist before any application module evaluates, and registers each function module
  * under its Convex module id by the pack module that holds it, which the engine evaluates at the
@@ -43,7 +43,7 @@ const APP = "app";
  * `EMBEDDED_DEFINITION`, before anything is written.
  */
 export class Device {
-  /** The shim's root module (`dist/device/root.mjs`, built from `src/device`). */
+  /** The shim's root module (`dist/runtime/root.mjs`, built from `src/runtime`). */
   private readonly root: string;
   /** The application's functions directory, the base of its module ids. */
   private readonly dir: string;

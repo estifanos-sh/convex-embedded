@@ -48,7 +48,7 @@
     "dist/component/schema.js",
     "dist/component/sequencer.d.mts",
     "dist/component/sequencer.js",
-    "dist/device/**/*.mjs",
+    "dist/runtime/**/*.mjs",
     "dist/devtools/index.d.mts",
     "dist/devtools/index.mjs",
     "dist/internal/device.d.mts",

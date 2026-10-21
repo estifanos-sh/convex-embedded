@@ -1,7 +1,7 @@
 # Engine
 
 A device runs an application's device functions in its own JavaScript engine, QuickJS-ng
-(`crates/runtime`), over the shim (`packages/embedded/src/device`) that defines the globals
+(`crates/runtime`), over the shim (`packages/embedded/src/runtime`) that defines the globals
 Convex's runtime defines. Convex's runtime is the specification: each global a device defines
 answers as Convex's V8 answers it, and the compatibility gate (`node scripts/build.ts runtime
 --gate`, `scripts/compat/gate.ts`) runs every function of the gate application in both and
@@ -16,7 +16,7 @@ application registers runs there (`crates/kernel/src/handlers.rs`, `dispatch.rs`
 answer one effect. Nothing about a run crosses to the host between them.
 
 - A query or mutation runs to its end inside the exchange that serves it. Its reads, writes,
-  nested calls and `ctx.meta` are the handler port's operations (`src/device/context/port.ts`),
+  nested calls and `ctx.meta` are the handler port's operations (`src/runtime/context/port.ts`),
   answered in process by `handlers/session.rs` from the store: a query reads the version it pinned
   at its start, a mutation holds the store's gate from its start to its finish and stages its
   writes in the store's run, which commits them with its receipt, its schedules and its push in

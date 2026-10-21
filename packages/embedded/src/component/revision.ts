@@ -6,7 +6,7 @@ import { Reference } from "../lib/reference";
 import type { Doc, MutationCtx, QueryCtx } from "./server";
 import { Answer } from "../lib/answer";
 import { Cursor } from "../lib/cursor";
-import { Scan } from "../runtime/scan";
+import { Scan } from "../client/scan";
 import { read as readTime } from "./time";
 
 type Revision = Doc<"revisions">;

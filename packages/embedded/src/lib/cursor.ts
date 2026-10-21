@@ -1,6 +1,6 @@
 import type { JSONValue } from "convex/values";
 
-import { Value } from "../runtime/value";
+import { Value } from "../client/value";
 import { base64url, unbase64url } from "./base64";
 import { EmbeddedInvalidArgumentError } from "./error";
 import { record } from "./record";

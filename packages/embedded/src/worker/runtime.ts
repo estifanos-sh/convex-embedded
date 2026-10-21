@@ -1,7 +1,7 @@
-import { CoreRunner } from "../runtime/core-runner";
-import type { RuntimeFunctionManifest } from "../runtime/described";
-import type { Runner } from "../runtime/runner";
-import type { Span, Trace } from "../runtime/trace";
+import { CoreRunner } from "../client/core-runner";
+import type { RuntimeFunctionManifest } from "../client/described";
+import type { Runner } from "../client/runner";
+import type { Span, Trace } from "../client/trace";
 import type { Dialer } from "../storage/socket";
 import type { NativeStore } from "../storage/native";
 import type { Transfer } from "../storage/transfer";

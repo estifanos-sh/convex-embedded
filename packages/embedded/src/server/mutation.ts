@@ -13,7 +13,7 @@ import { Meter } from "../component/meter";
 import { stood } from "../component/sequenced/answers";
 import { currentRuntime } from "../contract/wire";
 import { EmbeddedDefinitionError, errorMessage, hostedError } from "../lib/error";
-import { validateJson } from "../runtime/validate";
+import { validateJson } from "../client/validate";
 import { validatorJson } from "../schema/meta";
 import { Writer } from "../sequence/id";
 import { decodeRecord } from "../sequence/op";

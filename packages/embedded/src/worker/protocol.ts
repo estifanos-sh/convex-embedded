@@ -6,7 +6,7 @@ import {
   StoreEndedError,
   type EmbeddedErrorCode,
 } from "../lib/error";
-import type { ConnectionFrame } from "../runtime/connection";
+import type { ConnectionFrame } from "../client/connection";
 import type { AdmissionCode, CapabilityCode } from "../lib/refusal";
 import type { Program } from "../browser/program";
 
@@ -18,10 +18,10 @@ export interface WorkerFrame extends ConnectionFrame {
   readonly turned?: true;
   readonly fence?: { readonly leader: string; readonly incarnation: string };
 }
-import type { RunnerPath } from "../runtime/runner";
-import type { Committed } from "../runtime/watch";
-import type { WatchPatch } from "../runtime/patch";
-import type { Span } from "../runtime/trace";
+import type { RunnerPath } from "../client/runner";
+import type { Committed } from "../client/watch";
+import type { WatchPatch } from "../client/patch";
+import type { Span } from "../client/trace";
 
 /** One leader's term: its fence and the worker that holds it, which leads at most once. */
 export interface Term {

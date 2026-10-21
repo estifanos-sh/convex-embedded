@@ -1,6 +1,6 @@
 import { convexToJson, type JSONValue, type Value } from "convex/values";
 
-import { Expression, FilterBuilder } from "../device/context/expression";
+import { Expression, FilterBuilder } from "../runtime/context/expression";
 import { EmbeddedInvalidArgumentError, errorMessage } from "../lib/error";
 import { Value as RuntimeValue } from "./value";
 

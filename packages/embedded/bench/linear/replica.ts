@@ -5,9 +5,9 @@ import type { FunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
 import type { LocalFunctionReturns, PublicLocalAction } from "../../src/local/types";
-import type { EmbeddedClient, LocalArgs, Watch } from "../../src/runtime/client";
-import { handle } from "../../src/runtime/handle";
-import type { Attributes, Span } from "../../src/runtime/trace";
+import type { EmbeddedClient, LocalArgs, Watch } from "../../src/client/client";
+import { handle } from "../../src/client/handle";
+import type { Attributes, Span } from "../../src/client/trace";
 import { Threaded, type Instruments } from "./threaded";
 
 /** What a product check's device drives: its store on a host, replicating while online. */

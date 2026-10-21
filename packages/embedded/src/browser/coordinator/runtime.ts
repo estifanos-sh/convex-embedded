@@ -6,7 +6,7 @@ import {
   storeReopen,
 } from "../../lib/error";
 import { record } from "../../lib/record";
-import { REPLAY_SAFE } from "../../runtime/runner";
+import { REPLAY_SAFE } from "../../client/runner";
 import { BundleIdentity, runtimeScope } from "../../worker/identity";
 import {
   deserializeError,

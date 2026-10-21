@@ -1,6 +1,6 @@
 import { Reader } from "../../src/lib/reader";
 import { Writer } from "../../src/lib/writer";
-import { Value } from "../../src/runtime/value";
+import { Value } from "../../src/client/value";
 import type { Case } from "./pairs";
 import type { Host } from "./host";
 

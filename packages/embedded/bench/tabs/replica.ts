@@ -6,7 +6,7 @@ import { getFunctionName, type FunctionReference } from "convex/server";
 import { convexToJson, type Value } from "convex/values";
 import { chromium, webkit, type BrowserContext, type Page } from "playwright";
 
-import type { EmbeddedConnectionState } from "../../src/runtime/connection";
+import type { EmbeddedConnectionState } from "../../src/client/connection";
 import type { ReplicaPort } from "../linear/replica";
 
 const TYPES: Record<string, string> = {

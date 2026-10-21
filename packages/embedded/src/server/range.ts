@@ -1,6 +1,6 @@
 import type { GenericDocument, IndexRange, IndexRangeBuilder } from "convex/server";
 
-import { RangeBuilder } from "../device/context/expression";
+import { RangeBuilder } from "../runtime/context/expression";
 import { hostedError } from "../lib/error";
 
 type Bound = { value: unknown; inclusive: boolean };

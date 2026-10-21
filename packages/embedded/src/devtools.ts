@@ -2,7 +2,7 @@
 
 import { TanStackDevtoolsCore } from "@tanstack/devtools";
 import { Panel } from "./devtools/panel";
-import type { EmbeddedClient } from "./runtime/client";
+import type { EmbeddedClient } from "./client/client";
 
 /** Options for the browser-only embedded devtools panel. */
 export interface EmbeddedDevtoolsOptions {

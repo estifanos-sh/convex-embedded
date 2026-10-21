@@ -8,13 +8,13 @@
  */
 import { makeFunctionReference } from "convex/server";
 
-import { Core } from "../../src/runtime/core";
-import { Functions } from "../../src/runtime/described";
+import { Core } from "../../src/client/core";
+import { Functions } from "../../src/client/described";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import type { StoreBinding } from "../../src/storage/binding";
-import { Answers } from "../../src/runtime/answers";
-import { Patch } from "../../src/runtime/patch";
-import { Watch } from "../../src/runtime/watch";
+import { Answers } from "../../src/client/answers";
+import { Patch } from "../../src/client/patch";
+import { Watch } from "../../src/client/watch";
 import { Reader } from "../../src/lib/reader";
 import { Writer } from "../../src/lib/writer";
 import type { CallRequest, CoreAnswer } from "../../src/storage/call";

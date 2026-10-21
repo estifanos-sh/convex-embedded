@@ -1,8 +1,8 @@
 /// <reference lib="dom" />
 
 import type { TanStackDevtoolsPlugin, TanStackDevtoolsPluginProps } from "@tanstack/devtools";
-import type { EmbeddedClient } from "../runtime/client";
-import type { handle } from "../runtime/handle";
+import type { EmbeddedClient } from "../client/client";
+import type { handle } from "../client/handle";
 import { Spans } from "./spans";
 import type { Frame } from "./ui/app";
 

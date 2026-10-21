@@ -1,4 +1,4 @@
-//! The engine's own functions for the application's shim (`packages/embedded/src/device`): what
+//! The engine's own functions for the application's shim (`packages/embedded/src/runtime`): what
 //! Convex's runtime computes natively for its globals (text encodings, Web Crypto, `Intl`, URL
 //! parsing), computed here in Rust. Each is `__native.<module>.<name>`, which
 //! the shim takes and deletes from the global object before an application's module runs, so no

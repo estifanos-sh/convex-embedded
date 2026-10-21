@@ -13,9 +13,9 @@ import { Expression } from "./expression";
 import { jsonToConvex, type JSONValue } from "convex/values";
 
 import { canonicalJson } from "../lib/hash";
-import { Filter } from "../runtime/filter";
-import { Value } from "../runtime/value";
-import { Scan } from "../runtime/scan";
+import { Filter } from "../client/filter";
+import { Value } from "../client/value";
+import { Scan } from "../client/scan";
 import { assertReplicatedIndex } from "../schema/define";
 import { fieldValue } from "../schema/field";
 import type { Capture } from "./capture";
@@ -43,7 +43,7 @@ export function referencePath(reference: unknown): string | undefined {
 
 /**
  * The application function a reference names, as the device's `address` reads it
- * (`device/context/scheduler.ts`): a name or a reference carrying one, never a function handle
+ * (`runtime/context/scheduler.ts`): a name or a reference carrying one, never a function handle
  * or a component's reference.
  */
 export function applicationName(reference: unknown): string | undefined {

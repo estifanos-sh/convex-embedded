@@ -10,7 +10,7 @@ import {
 } from "./registration";
 
 import { EmbeddedSchema, type DeviceDataModel } from "../schema/define";
-import type { FunctionVisibility } from "../runtime/functions";
+import type { FunctionVisibility } from "../client/functions";
 import type { LocalBuilder } from "./types";
 
 /**

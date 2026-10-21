@@ -4,7 +4,7 @@ import type { GenericId, Value } from "convex/values";
 
 import diagnostics, { type Spec } from "../../specs/NativeConvexEmbedded";
 import { ConvexEmbeddedClient } from "../../src/native/client";
-import { handle } from "../../src/runtime/handle";
+import { handle } from "../../src/client/handle";
 
 interface Listed {
   page: { _id: GenericId<"notes">; length: number }[];

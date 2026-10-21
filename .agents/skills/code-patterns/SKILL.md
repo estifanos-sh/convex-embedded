@@ -59,7 +59,7 @@ Receivers are one-word nouns; nouns are fields; a call reads `client.trace.subsc
 `store.field.read`, `watch.open`. Shared runtime state is built once and handed whole, never as a
 bag of callbacks.
 
-**Canonical: `Core`, `packages/embedded/src/runtime/core.ts`**: the store, schema, registry, ids
+**Canonical: `Core`, `packages/embedded/src/client/core.ts`**: the store, schema, registry, ids
 and the two serialization points, built once by the runner and handed to each executor. One
 composition root, `new ConvexEmbeddedClient(options)` (per host: `packages/embedded/src/browser.ts`,
 `packages/embedded/src/node/client.ts`), builds the tree; collaborators arrive through
@@ -103,9 +103,9 @@ export class ReplicaId {
     return /^[0-9a-f]{32}$/.test(input) && input !== "0".repeat(32) ? input : undefined;
   }
 }
-// packages/embedded/src/runtime/runner.ts: a union's decoder
+// packages/embedded/src/client/runner.ts: a union's decoder
 export function decodeStanding(input: unknown): Standing | undefined { ... }
-// packages/embedded/src/runtime/change.ts: derived state is a getter
+// packages/embedded/src/client/change.ts: derived state is a getter
 get empty(): boolean { return this.tables.size === 0 && this.rows.size === 0; }
 ```
 
@@ -131,7 +131,7 @@ outcome, and every wait ends on its event.
 ## 7. Lifecycle and state ownership
 
 Lifecycle is `open` and `close`; a class holding a resource implements `Symbol.asyncDispose`
-(`packages/embedded/src/runtime/client.ts`). No module-level state, no side table (`WeakMap` from a
+(`packages/embedded/src/client/client.ts`). No module-level state, no side table (`WeakMap` from a
 value to its data): what belongs to a value is a field on it. Every component function module
 exports `experimental_reuseContext = true` (`packages/embedded/src/component/rows.ts`), which is
 sound only because no module keeps state.

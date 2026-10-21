@@ -1,5 +1,5 @@
 import { record } from "../lib/record";
-import { Value } from "../runtime/value";
+import { Value } from "../client/value";
 import { IndexKey } from "./key";
 
 /**

@@ -33,7 +33,7 @@ export const core = async (
     root,
   );
   const { CoreRunner } = await load<
-    typeof import("../../packages/embedded/src/runtime/core-runner.ts")
+    typeof import("../../packages/embedded/src/client/core-runner.ts")
   >("runtime/core-runner.ts", root);
   const directory = mkdtempSync(join(tmpdir(), "convex-embedded-gate-"));
   const path = join(directory, "store");
@@ -75,7 +75,7 @@ export const core = async (
 /** The answer the core gives `row`: its value, or the failure it threw. */
 const answer = async (
   runner: Awaited<
-    ReturnType<typeof import("../../packages/embedded/src/runtime/core-runner.ts").CoreRunner.open>
+    ReturnType<typeof import("../../packages/embedded/src/client/core-runner.ts").CoreRunner.open>
   >,
   row: Row,
   canonical: (value: unknown) => string,

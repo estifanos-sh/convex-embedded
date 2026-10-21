@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 
-import type { AttributeValue, Span } from "../../../runtime/trace";
+import type { AttributeValue, Span } from "../../../client/trace";
 import { text, type Spans } from "../../spans";
 import { badge, button, el, empty, replace, segmented, time } from "../dom";
 import { jsonViewer } from "../json";

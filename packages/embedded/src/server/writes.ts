@@ -3,7 +3,7 @@ import { ConvexError, type ValidatorJSON, type Value } from "convex/values";
 import type { Based } from "../component/sequenced/answers";
 import { Lineage } from "../component/sequenced/lineage";
 import { EmbeddedInadmissibleError, hostedError } from "../lib/error";
-import { validateJson } from "../runtime/validate";
+import { validateJson } from "../client/validate";
 import { Fits } from "../sequence/fits";
 import type { Kind } from "../sequence/schema";
 import type { Bases } from "./bases";

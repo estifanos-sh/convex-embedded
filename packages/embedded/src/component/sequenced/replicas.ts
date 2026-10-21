@@ -2,7 +2,7 @@ import { ConvexError } from "convex/values";
 
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
-import { Value } from "../../runtime/value";
+import { Value } from "../../client/value";
 import { Writer } from "../../sequence/id";
 import { decodeRecord, type Record, recordMinted } from "../../sequence/op";
 import type { Doc, MutationCtx, QueryCtx } from "../server";

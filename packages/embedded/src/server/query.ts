@@ -31,7 +31,7 @@ import {
 import { changeValidator, mergeKindValidator, pullMergeValidator } from "../component/model";
 import { hashDocument, hashValue, omitFields } from "../lib/hash";
 import { Domain } from "../lib/domain";
-import { Value } from "../runtime/value";
+import { Value } from "../client/value";
 import { currentRuntime } from "../contract/wire";
 import { pointerPart } from "../schema/id";
 import { syncWireValidator } from "../schema/sync";

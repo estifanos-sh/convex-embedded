@@ -1,9 +1,9 @@
 /// <reference lib="dom" />
 
-import type { EmbeddedConnectionState } from "../../../runtime/connection";
-import { SYSTEM_TABLES } from "../../../runtime/rows";
-import { handle } from "../../../runtime/handle";
-import type { Span } from "../../../runtime/trace";
+import type { EmbeddedConnectionState } from "../../../client/connection";
+import { SYSTEM_TABLES } from "../../../client/rows";
+import { handle } from "../../../client/handle";
+import type { Span } from "../../../client/trace";
 import type { TableDef } from "../../../storage/types";
 import type { PanelClient } from "../../panel";
 import { strings } from "../../spans";

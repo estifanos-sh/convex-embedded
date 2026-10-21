@@ -1,6 +1,6 @@
 import type { PaginationOptions, PaginationResult } from "convex/server";
 
-import { Scan } from "../runtime/scan";
+import { Scan } from "../client/scan";
 import { LIMITS } from "./limits";
 import { Cursor, type CursorEntry } from "./cursor";
 import { EmbeddedInvalidArgumentError } from "./error";

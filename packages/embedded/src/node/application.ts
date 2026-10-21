@@ -4,7 +4,7 @@ import { stampLocal } from "../local/internal";
 import { access } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
-import type { RuntimeFunctionManifest } from "../runtime/described";
+import type { RuntimeFunctionManifest } from "../client/described";
 
 type LocalModuleMap = Record<string, () => Promise<unknown>>;
 import { EmbeddedSchema } from "../schema/define";

@@ -128,7 +128,7 @@ export const replay = async (
   const js = join(out, "js");
   mkdirSync(out, { recursive: true });
   await new Device(
-    join(paths.root, "packages/embedded/src/device/root.ts"),
+    join(paths.root, "packages/embedded/src/runtime/root.ts"),
     application.dir,
     application.modules,
     application.plugins,

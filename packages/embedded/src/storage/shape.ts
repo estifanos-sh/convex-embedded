@@ -3,7 +3,7 @@ import { type Value as ConvexValue } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
 import { ADMISSION_CODES } from "../lib/refusal";
-import { Value as RuntimeValue } from "../runtime/value";
+import { Value as RuntimeValue } from "../client/value";
 import type * as Call from "./call";
 import type {
   Bound,

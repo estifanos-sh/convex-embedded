@@ -2,8 +2,8 @@ import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
 import { makeFunctionReference } from "convex/server";
 import { jsonToConvex, type Value } from "convex/values";
 
-import type { EmbeddedConnectionState } from "../../src/runtime/connection";
-import { handle } from "../../src/runtime/handle";
+import type { EmbeddedConnectionState } from "../../src/client/connection";
+import { handle } from "../../src/client/handle";
 
 declare global {
   /** The tab's client, which a product check's device process drives (`bench/tabs/replica.ts`). */

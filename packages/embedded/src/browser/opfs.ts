@@ -1,6 +1,6 @@
 import { EmbeddedError, EmbeddedInvariantError, StorageUnavailableError } from "../lib/error";
 import { record } from "../lib/record";
-import type { Attributes } from "../runtime/trace";
+import type { Attributes } from "../client/trace";
 import type { WasmInstance } from "./instance";
 import { Verifier } from "./verifier";
 

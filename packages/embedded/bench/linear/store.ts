@@ -3,7 +3,7 @@ import type { GenericId } from "convex/values";
 
 import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
 
-import { handle } from "../../src/runtime/handle";
+import { handle } from "../../src/client/handle";
 import { LinearApp } from "./app";
 import type { Batch, Dataset } from "./data";
 import * as files from "./local/files";

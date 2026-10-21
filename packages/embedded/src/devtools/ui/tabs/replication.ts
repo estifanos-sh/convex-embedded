@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 
-import { handle } from "../../../runtime/handle";
-import type { Span } from "../../../runtime/trace";
+import { handle } from "../../../client/handle";
+import type { Span } from "../../../client/trace";
 import type { PanelClient } from "../../panel";
 import {
   alerts,

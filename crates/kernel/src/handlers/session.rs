@@ -1,6 +1,6 @@
 //! The core's half of the handler port, for one run: every read the handler makes answered from
 //! the store and what the run staged, every write staged or refused, every effect it awaits
-//! recorded for the core to perform (`packages/embedded/src/device/context/port.ts`).
+//! recorded for the core to perform (`packages/embedded/src/runtime/context/port.ts`).
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -46,7 +46,7 @@ pub(crate) struct Session<'a, 'e> {
     failure: Option<Fault>,
 }
 
-/// The port's operations (`device/context/port.ts`, `Op`).
+/// The port's operations (`runtime/context/port.ts`, `Op`).
 pub(crate) mod op {
     pub(crate) const GET: u32 = 0;
     pub(crate) const STREAM: u32 = 1;

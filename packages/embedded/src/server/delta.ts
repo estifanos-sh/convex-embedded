@@ -1,5 +1,5 @@
 import { hostedError } from "../lib/error";
-import { Value } from "../runtime/value";
+import { Value } from "../client/value";
 
 /**
  * A collaborative value as an edit of the `B` it was written over (docs/laws/settlement.md, nested

@@ -3,7 +3,7 @@ import { BundleIdentity } from "./worker/identity";
 import { EmbeddedDefinitionError } from "./lib/error";
 import { BrowserClient, type ConvexEmbeddedClientOptions } from "./browser/client";
 import { Shell } from "./browser/shell";
-import { handle } from "./runtime/handle";
+import { handle } from "./client/handle";
 
 /**
  * A browser client backed by the dedicated-worker OPFS runtime.

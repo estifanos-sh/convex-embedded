@@ -1,6 +1,6 @@
 import type { BaseConvexClientOptions } from "convex/browser";
 
-import { EmbeddedClient } from "../runtime/client";
+import { EmbeddedClient } from "../client/client";
 import type { BundleIdentity } from "../worker/identity";
 import { WorkerRunner } from "./proxy";
 
