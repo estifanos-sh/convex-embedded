@@ -23,8 +23,8 @@
 //!   the text, since a view row's size is drawn by its keys' hashes: one place samples one row,
 //!   which may hold a few leaves at one length and `BUDGET` bytes at the other. Alone as
 //!   `scale feed <dir>`; `scale rich <dir>` runs it on a text with marks (`rich feed entry`), 64
-//!   of three keys spread over it and one around each keystroke, which an answer reaches by a
-//!   search of the mark view for each key, never every mark.
+//!   of three keys spread over it and one around each keystroke, which an answer reaches by one
+//!   stab of the mark view, never every mark.
 //! - `refusal` (3): one record refused with `n` records pending, and on a text `n` long.
 //! - `staged` (8, 9): a mutation's write and then its read of one table, once it staged `n` rows
 //!   there and read them in that order before: rows it inserted read by position

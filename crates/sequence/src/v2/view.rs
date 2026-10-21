@@ -16,6 +16,7 @@ use value::Domain;
 
 use crate::digest::Digest;
 use crate::error::{Error, Miss};
+use crate::id::ID;
 use crate::shared::ARC;
 
 use super::store::{Key, Nodes, Page, Position, Span, Tree, BUDGET};
@@ -166,6 +167,8 @@ pub struct Item {
     pub leaves: u64,
     pub bytes: u64,
     pub first: Option<Span>,
+    /// For a mark view's page, how far past the weight before it its stretches reach (`Slot`).
+    pub reach: u64,
 }
 
 /// A stored page: one page's items, or a group of consecutive level-0 pages' (`blocks`, how many
@@ -315,7 +318,7 @@ impl Row {
             blocks.push(Arc::new(Block::new(
                 self.key.position.level,
                 self.anchor(nth),
-                View::stubs(nodes, items)?,
+                View::stubs(nodes, self.key.position.tree, items)?,
                 Some(self.stored(nth)),
             )));
         }
@@ -333,6 +336,11 @@ struct Slot {
     lvl: u8,
     weight: u64,
     leaves: u64,
+    /// How far past the weight before the item the leaves under it reach: a leaf its weight and
+    /// its extent (`View::extent`), a page the furthest of its items. In a mark view, whose
+    /// weights are where stretches start, it is where the furthest stretch under it ends, so a
+    /// stab descends only into items that reach it (`View::stab`).
+    reach: u64,
 }
 
 /// A page in memory: its level, the key of its first leaf (its position's anchor), its items,
@@ -425,12 +433,13 @@ pub struct View {
 }
 
 impl Slot {
-    fn leaf(leaf: Leaf, lvl: u8) -> Self {
+    fn leaf(leaf: Leaf, lvl: u8, tree: Tree) -> Self {
         Self {
             lvl,
             weight: leaf.weight,
             leaves: 1,
             digest: None,
+            reach: leaf.weight + View::extent(tree, &leaf),
             held: Held::Leaf(leaf),
         }
     }
@@ -516,6 +525,12 @@ pub struct Mark {
     loose: usize,
     cut: usize,
 }
+
+/// What a stab keeps, and what it found.
+type Stabbed<'a> = (
+    &'a mut dyn FnMut(&Leaf) -> bool,
+    &'a mut Vec<(u64, u64, Leaf)>,
+);
 
 /// A page's identity while it stands in the tree.
 fn identity(block: &Arc<Block>) -> usize {
@@ -813,7 +828,7 @@ impl View {
             .into_iter()
             .map(|leaf| {
                 let lvl = Self::level(tree, &leaf);
-                Slot::leaf(leaf, lvl)
+                Slot::leaf(leaf, lvl, tree)
             })
             .collect();
         self.splice(from, to, slots)
@@ -951,7 +966,34 @@ impl View {
         }
         self.loose.append(&mut loose);
         self.gone.append(&mut gone);
+        if let Some(top) = self.top.as_mut() {
+            Self::refit(top, index, container, self.tree)?;
+        }
         Ok(None)
+    }
+
+    /// The reach of each item on the path to leaf `index`, whose weight changed, taken again.
+    fn refit(slot: &mut Slot, index: u64, container: u32, tree: Tree) -> Result<(), Error> {
+        if let Held::Leaf(leaf) = &slot.held {
+            slot.reach = leaf.weight + Self::extent(tree, leaf);
+            return Ok(());
+        }
+        let block = slot.page_mut(container)?;
+        let mut left = index;
+        let mut next = 0;
+        for (at, child) in block.slots.iter().enumerate() {
+            if left < child.leaves {
+                next = at;
+                break;
+            }
+            left -= child.leaves;
+        }
+        if let Some(child) = block.slots.get_mut(next) {
+            Self::refit(child, left, container, tree)?;
+        }
+        let reach = Self::reach(&block.slots);
+        slot.reach = reach;
+        Ok(())
     }
 
     /// The old tree's pages above `level`, which a tree that now tops out at `level` drops, and
@@ -1110,13 +1152,136 @@ impl View {
         let weight = slots.iter().map(|slot| slot.weight).sum();
         let leaves = slots.iter().map(|slot| slot.leaves).sum();
         let anchor = slots.first().map_or_else(Span::default, Slot::first);
+        let reach = Self::reach(&slots);
         Slot {
             held: Held::Page(Arc::new(Block::new(level, anchor, slots, None))),
             digest: None,
             lvl,
             weight,
             leaves,
+            reach,
         }
+    }
+
+    /// How far past the weight before them `slots`, in order, reach.
+    fn reach(slots: &[Slot]) -> u64 {
+        let mut before = 0;
+        let mut reach = 0;
+        for slot in slots {
+            reach = reach.max(before + slot.reach);
+            before += slot.weight;
+        }
+        reach
+    }
+
+    /// The scalars a leaf covers past where it starts: a mark view's leaf's stretch's length,
+    /// `u64(len)` after its tag and its two scalars (`v2/marks.rs`); no other tree's leaf covers
+    /// any.
+    #[must_use]
+    pub fn extent(tree: Tree, leaf: &Leaf) -> u64 {
+        if tree != Tree::Marks {
+            return 0;
+        }
+        leaf.bytes()
+            .get(1 + 2 * ID..9 + 2 * ID)
+            .and_then(|len| <[u8; 8]>::try_from(len).ok())
+            .map_or(0, u64::from_be_bytes)
+    }
+
+    /// A mark view's leaves meeting `low..high` that `keep` keeps, each with its index and where
+    /// it starts: those starting before `high` that reach past `low`, read off each item's weight
+    /// and reach, so it reads only the pages on the paths to them and to the items it steps over.
+    pub fn stab(
+        &self,
+        (low, high): (u64, u64),
+        keep: &mut dyn FnMut(&Leaf) -> bool,
+    ) -> Result<Vec<(u64, u64, Leaf)>, Error> {
+        let mut out = Vec::new();
+        if let Some(top) = &self.top {
+            self.stabbed(top, (0, 0), (low, high), &mut (keep, &mut out))?;
+        }
+        Ok(out)
+    }
+
+    fn stabbed(
+        &self,
+        slot: &Slot,
+        (index, before): (u64, u64),
+        (low, high): (u64, u64),
+        out: &mut Stabbed<'_>,
+    ) -> Result<(), Error> {
+        if before >= high || before + slot.reach <= low {
+            return Ok(());
+        }
+        if let Held::Leaf(leaf) = &slot.held {
+            let start = before + slot.weight;
+            if start < high && (out.0)(leaf) {
+                out.1.push((index, start, leaf.clone()));
+            }
+            return Ok(());
+        }
+        let (mut index, mut before) = (index, before);
+        for child in &slot.page(self.container)?.slots {
+            if before >= high {
+                break;
+            }
+            self.stabbed(child, (index, before), (low, high), out)?;
+            index += child.leaves;
+            before += child.weight;
+        }
+        Ok(())
+    }
+
+    /// The index of a mark view's first leaf at or after one starting at `start` and keyed `key`,
+    /// by start and then by key. A leaf's key begins with the scalar it starts on, so a page's
+    /// anchor tells whether its first leaf starts at `start` without reading it: a page is read
+    /// only where its first leaf may come before and its last at or after, about one path.
+    pub fn place(&self, start: u64, key: &[u8]) -> Result<u64, Error> {
+        let Some(top) = &self.top else {
+            return Ok(0);
+        };
+        Ok(self
+            .placed(std::slice::from_ref(top), 0, start, key)?
+            .unwrap_or(top.leaves))
+    }
+
+    /// Where among `slots`, the weight before them `before`, the leaf at (`start`, `key`) goes:
+    /// none when after every one of them.
+    fn placed(
+        &self,
+        slots: &[Slot],
+        mut before: u64,
+        start: u64,
+        key: &[u8],
+    ) -> Result<Option<u64>, Error> {
+        let scalar = key.get(..ID);
+        let mut index = 0;
+        for slot in slots {
+            let last = before + slot.weight;
+            if last >= start {
+                if let Held::Leaf(leaf) = &slot.held {
+                    if last > start || leaf.key() >= key {
+                        return Ok(Some(index));
+                    }
+                } else {
+                    let anchor = slot.first();
+                    if scalar.is_some() && anchor.get(..ID) == scalar {
+                        if *anchor >= *key {
+                            return Ok(Some(index));
+                        }
+                    } else if before >= start {
+                        return Ok(Some(index));
+                    }
+                    let page = slot.page(self.container)?;
+                    if let Some(at) = self.placed(&page.slots, before, start, key)? {
+                        return Ok(Some(index + at));
+                    }
+                }
+            }
+            index += slot.leaves;
+            before = last;
+        }
+        Ok(None)
     }
 
     /// `slot`'s digest, hashing the leaves and pages under it that lack theirs.
@@ -1421,7 +1586,7 @@ impl View {
         })?;
         let slots: Vec<Slot> = ViewPage::read_leaves(reader)?
             .into_iter()
-            .map(|(leaf, lvl)| Slot::leaf(leaf, lvl))
+            .map(|(leaf, lvl)| Slot::leaf(leaf, lvl, tree))
             .collect();
         let mut view = Self::of(container, tree);
         if !slots.is_empty() {
@@ -1503,6 +1668,7 @@ impl View {
             lvl: slot.lvl,
             weight: slot.weight,
             leaves: slot.leaves,
+            reach: slot.reach,
         }
     }
 
@@ -1519,6 +1685,7 @@ impl View {
             leaves: slot.leaves,
             bytes: 0,
             first: None,
+            reach: slot.reach,
         })
     }
 
@@ -1594,6 +1761,7 @@ impl View {
             leaves: slot.leaves,
             bytes: if level0 { stored.bytes } else { 0 },
             first,
+            reach: slot.reach,
         }
     }
 
@@ -1669,6 +1837,7 @@ impl View {
             leaves: slot.leaves,
             bytes: if level0 { stored.bytes } else { 0 },
             first,
+            reach: slot.reach,
         })
     }
 
@@ -1826,7 +1995,7 @@ impl View {
     ) -> Result<Self, Error> {
         let mut view = Self::of(container, tree);
         view.top = match top {
-            Some(item) => Self::load(nodes, std::slice::from_ref(item))?.pop(),
+            Some(item) => Self::load(nodes, tree, std::slice::from_ref(item))?.pop(),
             None => None,
         };
         Ok(view)
@@ -1842,7 +2011,7 @@ impl View {
     ) -> Result<Self, Error> {
         let mut view = Self::of(container, tree);
         view.top = match top {
-            Some(item) => Self::stubs(nodes, std::slice::from_ref(item))?.pop(),
+            Some(item) => Self::stubs(nodes, tree, std::slice::from_ref(item))?.pop(),
             None => None,
         };
         Ok(view)
@@ -1850,7 +2019,7 @@ impl View {
 
     /// The slots a row's items name, each page a stub of the row it stands in: a group's pages
     /// share one, read once. A page whose item claims no digest is read at once.
-    fn stubs(nodes: &dyn Nodes, items: &[Item]) -> Result<Vec<Slot>, Error> {
+    fn stubs(nodes: &dyn Nodes, tree: Tree, items: &[Item]) -> Result<Vec<Slot>, Error> {
         let mut out = Vec::with_capacity(items.len());
         let mut at = 0;
         while at < items.len() {
@@ -1863,6 +2032,7 @@ impl View {
                         lvl: item.lvl,
                         weight: item.weight,
                         leaves: item.leaves,
+                        reach: item.weight + Self::extent(tree, leaf),
                     });
                     at += 1;
                     continue;
@@ -1906,6 +2076,7 @@ impl View {
                     lvl: named.lvl,
                     weight: named.weight,
                     leaves: named.leaves,
+                    reach: named.reach,
                 });
             }
             at += named.len();
@@ -1915,17 +2086,19 @@ impl View {
 
     /// The slots a row's items name, each page read whole: a group's pages share their row, read
     /// once.
-    fn load(nodes: &dyn Nodes, items: &[Item]) -> Result<Vec<Slot>, Error> {
+    fn load(nodes: &dyn Nodes, tree: Tree, items: &[Item]) -> Result<Vec<Slot>, Error> {
         let mut out = Vec::with_capacity(items.len());
         let mut at = 0;
         while at < items.len() {
             let item = &items[at];
             let Node::Page(key) = &item.node else {
+                let leaf = match &item.node {
+                    Node::Leaf(leaf) => leaf.clone(),
+                    Node::Page(_) => return Err(Error::mismatch("a view item")),
+                };
                 out.push(Slot {
-                    held: Held::Leaf(match &item.node {
-                        Node::Leaf(leaf) => leaf.clone(),
-                        Node::Page(_) => return Err(Error::mismatch("a view item")),
-                    }),
+                    reach: item.weight + Self::extent(tree, &leaf),
+                    held: Held::Leaf(leaf),
                     digest: item.digest,
                     lvl: item.lvl,
                     weight: item.weight,
@@ -1957,7 +2130,7 @@ impl View {
                     .items
                     .get(from..to)
                     .ok_or_else(|| Error::mismatch("a view row shorter than its blocks"))?;
-                let slots = Self::load(nodes, held)?;
+                let slots = Self::load(nodes, tree, held)?;
                 from = to;
                 let block = Block::new(
                     key.position.level,
@@ -1978,6 +2151,7 @@ impl View {
                     lvl: named.lvl,
                     weight: named.weight,
                     leaves: named.leaves,
+                    reach: named.reach,
                 });
             }
             at += group;
@@ -1997,7 +2171,7 @@ impl Item {
     }
 
     /// `(0x00 lp(key) u64(weight) lp(bytes) opt(lp(data)) | 0x01 key u64(bytes) opt(lp(first)))
-    /// opt(digest) u8(lvl) u64(weight) u64(leaves)`.
+    /// opt(digest) u8(lvl) u64(weight) u64(leaves)`, and a mark view's page `u64(reach)`.
     pub fn write(&self, out: &mut value::Writer) {
         match &self.node {
             Node::Leaf(leaf) => {
@@ -2018,6 +2192,14 @@ impl Item {
         out.byte(self.lvl);
         out.u64(self.weight);
         out.u64(self.leaves);
+        if self.marks() {
+            out.u64(self.reach);
+        }
+    }
+
+    /// Whether it names a mark view's page, whose reach it carries.
+    fn marks(&self) -> bool {
+        matches!(&self.node, Node::Page(key) if key.position.tree == Tree::Marks)
     }
 
     pub fn read(reader: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
@@ -2046,7 +2228,7 @@ impl Item {
                 .try_into()
                 .map_err(|_| reader.refusal_at(at, "a digest"))
         })?;
-        Ok(Self {
+        let mut item = Self {
             node,
             digest,
             lvl: reader.byte()?,
@@ -2054,7 +2236,12 @@ impl Item {
             leaves: reader.u64()?,
             bytes,
             first,
-        })
+            reach: 0,
+        };
+        if item.marks() {
+            item.reach = reader.u64()?;
+        }
+        Ok(item)
     }
 }
 
@@ -2285,6 +2472,7 @@ impl ViewPage {
             leaves: 1,
             bytes: 0,
             first: None,
+            reach: 0,
         })
     }
 }

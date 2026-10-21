@@ -19,6 +19,8 @@ import { EmbeddedInvariantError, EmbeddedUnloadedError } from "../../lib/error";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Digest } from "../digest";
+import { ID } from "../id";
+import { Values } from "../values";
 import { Codec } from "./codec";
 import { BUDGET, Key, Need, type Nodes, Position, type Tree } from "./store";
 
@@ -144,7 +146,14 @@ export class Item {
     readonly leaves: number,
     readonly bytes = 0,
     readonly first: Uint8Array | undefined = undefined,
+    /** For a mark view's page, how far past the weight before it its stretches reach (`Slot`). */
+    readonly reach = 0,
   ) {}
+
+  /** Whether it names a mark view's page, whose reach it carries. */
+  get marks(): boolean {
+    return this.node.kind === "page" && this.node.key.position.tree === "marks";
+  }
 
   /** The container its pages are written under, when it names a page. */
   container(): number | undefined {
@@ -153,7 +162,7 @@ export class Item {
 
   /**
    * `(0x00 lp(key) u64(weight) lp(bytes) opt(lp(data)) | 0x01 key u64(bytes) opt(lp(first)))
-   * opt(digest) u8(lvl) u64(weight) u64(leaves)`.
+   * opt(digest) u8(lvl) u64(weight) u64(leaves)`, and a mark view's page `u64(reach)`.
    */
   write(out: Bytes): void {
     const node = this.node;
@@ -173,6 +182,7 @@ export class Item {
     out.byte(this.lvl);
     out.count(this.weight);
     out.count(this.leaves);
+    if (this.marks) out.count(this.reach);
   }
 
   static read(this: void, reader: Reader): Item {
@@ -194,7 +204,11 @@ export class Item {
     const lvl = reader.byte();
     const weight = Codec.number(reader, "a weight");
     const leaves = Codec.number(reader, "a leaf count");
-    return new Item(node, digest, lvl, weight, leaves, size, first);
+    const reach =
+      node.kind === "page" && node.key.position.tree === "marks"
+        ? Codec.number(reader, "a reach")
+        : 0;
+    return new Item(node, digest, lvl, weight, leaves, size, first, reach);
   }
 }
 
@@ -432,7 +446,12 @@ interface Group {
   readonly kept: Key | undefined;
 }
 
-/** One item of a page in memory. */
+/**
+ * One item of a page in memory. Its reach is how far past the weight before it the leaves under it
+ * reach: a leaf its weight and its extent (`View.extent`), a page the furthest of its items. In a
+ * mark view, whose weights are where stretches start, it is where the furthest stretch under it
+ * ends, so a stab descends only into items that reach it (`View.stab`).
+ */
 class Slot {
   constructor(
     public held: Leaf | Block,
@@ -440,14 +459,15 @@ class Slot {
     readonly lvl: number,
     readonly weight: number,
     readonly leaves: number,
+    readonly reach: number,
   ) {}
 
-  static leaf(leaf: Leaf, lvl: number): Slot {
-    return new Slot(leaf, undefined, lvl, leaf.weight, 1);
+  static leaf(leaf: Leaf, lvl: number, tree: Tree): Slot {
+    return new Slot(leaf, undefined, lvl, leaf.weight, 1, leaf.weight + View.extent(tree, leaf));
   }
 
   copy(): Slot {
-    return new Slot(this.held, this.digest, this.lvl, this.weight, this.leaves);
+    return new Slot(this.held, this.digest, this.lvl, this.weight, this.leaves, this.reach);
   }
 
   /** The key of the first leaf under the item. */
@@ -620,6 +640,101 @@ export class View {
     return index;
   }
 
+  /**
+   * The scalars a leaf covers past where it starts: a mark view's leaf's stretch's length, `u64(len)`
+   * after its tag and its two scalars (`v2/marks.ts`); no other tree's leaf covers any.
+   */
+  static extent(this: void, tree: Tree, leaf: Leaf): number {
+    const bytes = leaf.bytes;
+    const at = 1 + 2 * ID;
+    if (tree !== "marks" || bytes.length < at + 8) return 0;
+    return Number(new DataView(bytes.buffer, bytes.byteOffset + at, 8).getBigUint64(0));
+  }
+
+  /**
+   * A mark view's leaves meeting `low..high` that `keep` keeps, each `[index, start, leaf]`: those
+   * starting before `high` that reach past `low`, read off each item's weight and reach, so it reads
+   * only the pages on the paths to them and to the items it steps over.
+   */
+  stab(low: number, high: number, keep: (leaf: Leaf) => boolean): [number, number, Leaf][] {
+    const out: [number, number, Leaf][] = [];
+    const top = this.#top;
+    if (top !== undefined) View.#stabbed(top, 0, 0, low, high, keep, out);
+    return out;
+  }
+
+  static #stabbed(
+    this: void,
+    slot: Slot,
+    index: number,
+    before: number,
+    low: number,
+    high: number,
+    keep: (leaf: Leaf) => boolean,
+    out: [number, number, Leaf][],
+  ): void {
+    if (before >= high || before + slot.reach <= low) return;
+    const held = slot.held;
+    if (!(held instanceof Block)) {
+      const start = before + slot.weight;
+      if (start < high && keep(held)) out.push([index, start, held]);
+      return;
+    }
+    for (const child of held.items) {
+      if (before >= high) break;
+      View.#stabbed(child, index, before, low, high, keep, out);
+      index += child.leaves;
+      before += child.weight;
+    }
+  }
+
+  /**
+   * The index of a mark view's first leaf at or after one starting at `start` and keyed `key`, by
+   * start and then by key. A leaf's key begins with the scalar it starts on, so a page's anchor tells
+   * whether its first leaf starts at `start` without reading it: a page is read only where its first
+   * leaf may come before and its last at or after, about one path.
+   */
+  place(start: number, key: Uint8Array): number {
+    const top = this.#top;
+    if (top === undefined) return 0;
+    return View.#placed([top], 0, start, key) ?? top.leaves;
+  }
+
+  /** Where among `slots`, the weight before them `before`, the leaf at (`start`, `key`) goes. */
+  static #placed(
+    this: void,
+    slots: readonly Slot[],
+    before: number,
+    start: number,
+    key: Uint8Array,
+  ): number | undefined {
+    const scalar = key.length < ID ? undefined : key.subarray(0, ID);
+    let index = 0;
+    for (const slot of slots) {
+      const last = before + slot.weight;
+      if (last >= start) {
+        const held = slot.held;
+        if (!(held instanceof Block)) {
+          if (last > start || Values.bytes(held.key, key) >= 0) return index;
+        } else {
+          const anchor = held.anchor;
+          if (
+            scalar !== undefined &&
+            anchor.length >= ID &&
+            sameBytes(anchor.subarray(0, ID), scalar)
+          ) {
+            if (Values.bytes(anchor, key) >= 0) return index;
+          } else if (before >= start) return index;
+          const at = View.#placed(held.items, before, start, key);
+          if (at !== undefined) return index + at;
+        }
+      }
+      index += slot.leaves;
+      before = last;
+    }
+    return undefined;
+  }
+
   /** Leaves `from..to`, onto `out`: answers the weight before them. */
   span(from: number, to: number, out: Leaf[]): number {
     if (from >= to) return 0;
@@ -722,7 +837,7 @@ export class View {
     const old = top instanceof Block ? top.level : undefined;
     const total = this.leaves;
     const hasher = this.#hasher();
-    let slots: Slot[] = leaves.map((leaf) => Slot.leaf(leaf, this.#level(leaf, hasher)));
+    let slots: Slot[] = leaves.map((leaf) => Slot.leaf(leaf, this.#level(leaf, hasher), this.tree));
     let low = from;
     let high = to;
     // What marks the pages this edit takes, at every level.
@@ -905,7 +1020,9 @@ export class View {
     const lvl = slots.at(-1)?.lvl ?? 0;
     let weight = 0;
     let leaves = 0;
+    let reach = 0;
     for (const slot of slots) {
+      reach = Math.max(reach, weight + slot.reach);
       weight += slot.weight;
       leaves += slot.leaves;
     }
@@ -919,7 +1036,7 @@ export class View {
       block.anchor = anchor;
       block.stored = undefined;
     }
-    return new Slot(block, undefined, lvl, weight, leaves);
+    return new Slot(block, undefined, lvl, weight, leaves, reach);
   }
 
   /** `slot`'s digest, hashing the leaves and pages under it that lack theirs. */
@@ -1222,7 +1339,7 @@ export class View {
       this.#owner,
       undefined,
     );
-    return new Slot(block, slot.digest, slot.lvl, slot.weight, slot.leaves);
+    return new Slot(block, slot.digest, slot.lvl, slot.weight, slot.leaves, slot.reach);
   }
 
   /** A level-0 page's encoded size: its row's while it has not changed. */
@@ -1341,6 +1458,7 @@ export class View {
       slot.leaves,
       held.level === 0 ? held.bytes : 0,
       sameBytes(held.anchor, stored.position.anchor) ? undefined : held.anchor,
+      slot.reach,
     );
   }
 
@@ -1396,7 +1514,9 @@ export class View {
       this.#where.set(position.key, [...(this.#where.get(position.key) ?? []), block]);
       held = block;
     } else held = node.leaf;
-    return new Slot(held, item.digest, item.lvl, item.weight, item.leaves);
+    const reach =
+      node.kind === "page" ? item.reach : item.weight + View.extent(this.tree, node.leaf);
+    return new Slot(held, item.digest, item.lvl, item.weight, item.leaves, reach);
   }
 
   /** Fill the unloaded page at `key`'s position with its row. Nothing any read answers changes. */

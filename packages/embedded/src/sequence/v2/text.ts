@@ -346,9 +346,7 @@ export class Text {
     const text = this.render();
     const rich = this.rich;
     if (rich === undefined) return text;
-    const marks = rich
-      .render(this.order)
-      .map(([from, to, key, value]) => ({ from, key, to, value }));
+    const marks = rich.render().map(([from, to, key, value]) => ({ from, key, to, value }));
     return { marks, text };
   }
 
@@ -635,7 +633,7 @@ export class Text {
     const len = scalars(op.text);
     const run = new Run(op.first, len, op.left, depth, tag);
     if (owner !== undefined && !owner.equals(op.first.writer)) run.held().owner = owner;
-    const cut = this.rich?.inserting(this.order, rank) ?? [];
+    const cut = this.rich?.inserting(rank) ?? [];
     this.order.insertAfter(spot, run);
     this.rich?.inserted(this.order, rank, len, cut);
     this.#splice(rank, 0, new Chars(op.first, op.text, len));
@@ -655,9 +653,9 @@ export class Text {
   /** Take out the items from `low` through `high`, two reads of this version. */
   #delete(low: Spot, high: Spot, tag: Tag): readonly [number, number] {
     const [from, to] = Lane.ranks(low, high);
-    const lifted = this.rich?.removing(this.order, from, to);
+    const left = this.rich?.removing(from, to);
     new Lane(this).take(low, high, tag, false);
-    if (lifted !== undefined) this.rich?.removed(this.order, from, to, lifted);
+    if (left !== undefined) this.rich?.removed(this.order, left);
     this.#splice(from, to - from, undefined);
     return [from, to - from];
   }
@@ -714,7 +712,7 @@ export class Text {
     const len = scalars(text);
     const canon = placement.cursor?.id;
     const run = new Run(first, len, canon, placement.depth, tag);
-    const cut = this.rich?.inserting(this.order, placement.rank) ?? [];
+    const cut = this.rich?.inserting(placement.rank) ?? [];
     lane.insert(placement, run, left?.id, placing);
     this.rich?.inserted(this.order, placement.rank, len, cut);
     this.#splice(placement.rank, 0, new Chars(first, text, len));

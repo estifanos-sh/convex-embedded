@@ -178,23 +178,17 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
       text.reclaim(ancestor, owner);
   }
 
-  /**
-   * `descent`'s rich text's marks as it renders them: each mark's ends are found first, each
-   * loading the order page it stands in and the path above it, so the render runs once.
-   */
+  /** `descent`'s rich text's marks as it renders them, its mark view read where it is not yet. */
   static async rendered<D extends QueryCtx["db"]>(
     this: void,
     descent: Descent<D>,
   ): Promise<Rendered[] | undefined> {
-    await descent.reach(descent.text.rich?.ends() ?? [], (text, id) => text.order.locate(id));
     return await descent.read((text) => Branch.marks(text));
   }
 
   /** A rich text's marks as it renders them, `{ from, to, key, value }` by `from`; none for a plain one. */
   static marks(this: void, text: Text): Rendered[] | undefined {
-    return text.rich
-      ?.render(text.order)
-      .map(([from, to, key, value]) => ({ from, to, key, value }));
+    return text.rich?.render().map(([from, to, key, value]) => ({ from, to, key, value }));
   }
 
   /** The writer's records `from..to` (exclusive) that wrote the field, as their rows hold them. */

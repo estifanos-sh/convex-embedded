@@ -814,7 +814,7 @@ export class Diff {
     const trim = Trim.of(base?.render() ?? "", text);
     const first = this.clock;
     for (const change of trim.changes(text)) this.#push(path, change);
-    const held: Rendered[] = base?.rich?.render(base.order) ?? [];
+    const held: Rendered[] = base?.rich?.render() ?? [];
     const { old, fresh, prefix, suffix } = trim;
     const inserted = fresh - prefix - suffix;
     const kept = fresh - suffix;

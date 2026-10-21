@@ -25,11 +25,14 @@ opens at its top in the same way: a view page is read where a walk or an edit's 
 each a range of a subtree's scalars that an edit splits or trims without reading it; regenerating
 the view around an edit reads the pages its walk steps onto, so an answer entry or a keystroke costs
 the paths it touches; what reads the whole value (a render, the diff a write is taken against, a
-searched field's chunks) reads every page. A rich text's mark view opens at its top too: a change
-finds the stretches it meets by one search of the view for each key it holds, its keys found by a
-search past each, and ranks a stretch's ends through the order where those searches step, so a
-keystroke costs the keys and the paths it touches, never every mark; a render reads the mark view
-and the order whole. A composite's texts' views are read whole. The deployment opens a field of another kind
+searched field's chunks) reads every page. A rich text's mark view opens at its top too, and is an interval tree its pages persist: its
+leaves are ordered by the rank their stretch starts at, each weighing how far past the stretch
+before it its own starts, and each item carries how far the stretches under it reach. A change
+finds the stretches it meets by one stab of the view, which descends only into items that reach
+it, and moves the first stretch past it by rewriting that one leaf's weight, so a keystroke costs
+O(log M + stretches meeting it) mark pages, never every mark or every key, and reads no order page
+to rank a mark; a render reads the mark view whole and places each stretch by the weights before
+it. A composite's texts' views are read whole. The deployment opens a field of another kind
 in part too ("App tables and the component"): a batch reads the directory entries, view and order
 pages its records touch and the paths above them, a `B` its directory and views whole and its
 orders where its steps reach, and a compile what its `B`'s frame does not carry. The overlay's pages are written again as the

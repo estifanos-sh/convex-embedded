@@ -330,12 +330,11 @@ impl Text {
     }
 
     /// Read every page of its view a whole-value read renders (`Text::paged`): a rich text's
-    /// marks too, and its order, which ranks them.
+    /// marks too, which their weights place without the order.
     pub fn read(&mut self, nodes: &dyn Nodes) -> Result<(), Error> {
         self.content.read(nodes)?;
         if let Some(rich) = &mut self.rich {
             rich.read(nodes)?;
-            self.order.load(nodes)?;
         }
         Ok(())
     }
@@ -368,7 +367,7 @@ impl Text {
     pub fn marks(&self) -> Result<Vec<super::marks::Rendered>, Error> {
         self.rich
             .as_ref()
-            .map_or_else(|| Ok(Vec::new()), |rich| rich.render(&self.order))
+            .map_or_else(|| Ok(Vec::new()), Marks::render)
     }
 
     /// The value it renders: a plain text's string, or a rich text's `{ marks, text }`, its
@@ -384,7 +383,7 @@ impl Text {
             reason = "a text's ranks stay far below 2^52"
         )]
         let marks = rich
-            .render(&self.order)?
+            .render()?
             .into_iter()
             .map(|(from, to, key, value)| {
                 let mut mark = Object::with_capacity(4);
@@ -780,7 +779,7 @@ impl Text {
                     run.extra().owner = Some(owner);
                 }
                 let cut = match &mut self.rich {
-                    Some(rich) => rich.inserting(&self.order, rank)?,
+                    Some(rich) => rich.inserting(rank)?,
                     None => Vec::new(),
                 };
                 self.order.insert_after(spot.as_ref(), run)?;
@@ -962,12 +961,12 @@ impl Text {
     fn delete(&mut self, low: &Spot, high: &Spot, tag: Tag) -> Result<(u64, u64), Error> {
         let (from, to) = Lane::ranks(low, high)?;
         let left = match &mut self.rich {
-            Some(rich) => rich.removing(&self.order, from, to)?,
+            Some(rich) => rich.removing(from, to)?,
             None => Vec::new(),
         };
         self.lane().take(low, high, tag, false)?;
         if let Some(rich) = &mut self.rich {
-            rich.removed(&self.order, left)?;
+            rich.removed(&self.order, &left)?;
         }
         self.content.remove(from, to);
         self.stretches.mark(from, to - from, 0);
@@ -1082,7 +1081,7 @@ impl Text {
         let canon = placement.cursor.as_ref().map(Spot::id);
         let run = Run::new(first, len, canon, placement.depth, tag);
         let cut = match &mut self.rich {
-            Some(rich) => rich.inserting(&self.order, placement.rank)?,
+            Some(rich) => rich.inserting(placement.rank)?,
             None => Vec::new(),
         };
         self.lane()
