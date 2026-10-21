@@ -396,7 +396,7 @@ export const shape = query(() =>
       ];
     },
     () => (Intl.NumberFormat as unknown as () => Intl.NumberFormat)().format(1234),
-    () => Intl.PluralRules(),
+    () => Reflect.apply(Intl.PluralRules, undefined, []),
     () => {
       class Sub extends Intl.NumberFormat {}
       return new Sub("fr").format(1234.5);

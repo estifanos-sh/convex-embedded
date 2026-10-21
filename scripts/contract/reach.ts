@@ -41,12 +41,25 @@ const name = (value: unknown): string | undefined => {
   return undefined;
 };
 
+const bound = (pattern: unknown): string[] => {
+  if (!node(pattern)) return [];
+  if (pattern.type === "ObjectPattern" && Array.isArray(pattern.properties)) {
+    return pattern.properties.flatMap((item: unknown) =>
+      node(item) ? bound(item.type === "RestElement" ? item.argument : item.value) : [],
+    );
+  }
+  if (pattern.type === "ArrayPattern" && Array.isArray(pattern.elements)) {
+    return pattern.elements.flatMap(bound);
+  }
+  if (pattern.type === "AssignmentPattern") return bound(pattern.left);
+  const id = name(pattern);
+  return id === undefined ? [] : [id];
+};
+
 const declared = (declaration: unknown): string[] => {
   if (!node(declaration)) return [];
   if (declaration.type === "VariableDeclaration" && Array.isArray(declaration.declarations)) {
-    return declaration.declarations.flatMap((item: unknown) =>
-      node(item) ? [name(item.id)].filter((id) => id !== undefined) : [],
-    );
+    return declaration.declarations.flatMap((item: unknown) => (node(item) ? bound(item.id) : []));
   }
   const id = name(declaration.id);
   return id === undefined ? [] : [id];

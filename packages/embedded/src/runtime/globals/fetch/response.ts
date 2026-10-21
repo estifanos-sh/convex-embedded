@@ -22,11 +22,24 @@ const length = Symbol("[[contentLength]]");
 export const redirected = Symbol("[[redirected]]");
 export const kind = Symbol("[[responseType]]");
 
+/** What `fetch` reads and sets of a `Response`. */
+export interface ResponseObject {
+  readonly status: number;
+  readonly headers: Headers;
+  [redirected]: boolean;
+  [kind]: string;
+}
+
+export type ResponseConstructor = new (
+  body?: unknown,
+  options?: ResponseOptions | null,
+) => ResponseObject;
+
 /** The fetch standard's `Response` as Convex's runtime defines it (`udf-runtime/src/23_response.ts`). */
 export class Responses {
   constructor(readonly forms: Forms) {}
 
-  define() {
+  define(): ResponseConstructor {
     const forms = this.forms;
 
     class Response {

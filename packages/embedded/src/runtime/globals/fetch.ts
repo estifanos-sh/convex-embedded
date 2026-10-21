@@ -4,8 +4,20 @@ import { FormData } from "./blobs/form";
 import { extract } from "./fetch/body";
 import { Forms } from "./fetch/forms";
 import { Headers } from "./fetch/headers";
-import { length, type RequestOptions, Requests } from "./fetch/request";
-import { kind, redirected, Responses } from "./fetch/response";
+import {
+  length,
+  type RequestConstructor,
+  type RequestObject,
+  type RequestOptions,
+  Requests,
+} from "./fetch/request";
+import {
+  kind,
+  redirected,
+  type ResponseConstructor,
+  type ResponseObject,
+  Responses,
+} from "./fetch/response";
 import type { Globals } from "./globals";
 import { Uncatchable } from "./uncatchable";
 
@@ -13,9 +25,6 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 /** The redirects `fetch` follows before it refuses, Convex's. */
 const MOST_REDIRECTS = 20;
 const BODY_HEADERS = ["Content-Encoding", "Content-Language", "Content-Location", "Content-Type"];
-
-type Request = InstanceType<ReturnType<Requests["define"]>>;
-type Response = InstanceType<ReturnType<Responses["define"]>>;
 
 /** A fetch's answer as the core gives it (`port.ts`, `Effect.fetch`). */
 interface Answer {
@@ -88,11 +97,11 @@ class Fetcher {
   constructor(
     readonly port: Port,
     readonly natives: Natives,
-    readonly Request: ReturnType<Requests["define"]>,
-    readonly Response: ReturnType<Responses["define"]>,
+    readonly Request: RequestConstructor,
+    readonly Response: ResponseConstructor,
   ) {}
 
-  async fetch(resource: unknown, init?: RequestOptions): Promise<Response> {
+  async fetch(resource: unknown, init?: RequestOptions): Promise<ResponseObject> {
     let options = init;
     let request = new this.Request(resource, options);
     let response = await this.once(request);
@@ -136,7 +145,7 @@ class Fetcher {
   }
 
   /** One request without redirects, Convex's `fetchWithoutRedirect`. */
-  private async once(request: Request): Promise<Response> {
+  private async once(request: RequestObject): Promise<ResponseObject> {
     const sent = await this.send(request);
     let answer: Answer;
     try {
@@ -161,7 +170,7 @@ class Fetcher {
   }
 
   /** The request as the port's `fetch` takes it, its body read whole, as Convex's `convexV8ObjectFromRequest`. */
-  private async send(request: Request): Promise<object> {
+  private async send(request: RequestObject): Promise<object> {
     const headers = [...request.headers.entries()];
     const declared = request[length];
     if (declared !== null && !request.headers.has("content-length")) {

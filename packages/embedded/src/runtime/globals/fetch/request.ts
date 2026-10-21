@@ -26,6 +26,20 @@ const METHODS = new Set(["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "P
 /** Convex keeps a request's declared length under a symbol (`[[contentLength]]`). */
 export const length = Symbol("[[contentLength]]");
 
+/** What `fetch` reads of a `Request`. */
+export interface RequestObject {
+  readonly url: string;
+  readonly method: string;
+  readonly headers: Headers;
+  readonly body: ReadableStream<Uint8Array> | null;
+  readonly [length]: number | null;
+}
+
+export type RequestConstructor = new (
+  input: unknown,
+  options?: RequestOptions | null,
+) => RequestObject;
+
 const validate = (input: string): string => {
   const url = new URL(input);
   const protocol = url.protocol;
@@ -44,7 +58,7 @@ export class Requests {
     readonly uncatchable: Uncatchable,
   ) {}
 
-  define() {
+  define(): RequestConstructor {
     const forms = this.forms;
     const uncatchable = this.uncatchable;
 

@@ -67,10 +67,10 @@ export class CoreRunner implements Runner {
     const rows = new Rows(core, this.watches, this.answers);
     this.rows = {
       read: (table, cursor) => rows.read(table, cursor),
-      write: (table, id, fields, { provider } = {}) =>
-        rows.write(table, id, fields, core.stand(provider ?? this.made)),
-      delete: (table, id, { provider } = {}) =>
-        rows.delete(table, id, core.stand(provider ?? this.made)),
+      write: (table, id, fields, options) =>
+        rows.write(table, id, fields, core.stand(options?.provider ?? this.made)),
+      delete: (table, id, options) =>
+        rows.delete(table, id, core.stand(options?.provider ?? this.made)),
       clear: () => rows.clear(),
     };
     this.schema = { read: async () => [...core.schemas.values()] };
