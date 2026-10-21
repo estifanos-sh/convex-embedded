@@ -16,6 +16,9 @@
 //!   its entries name, and the read's linear, as `pending read`'s is. The pages the answer reads and
 //!   those one more keystroke reads after it are flat (a field opens at its top), and the read
 //!   reads no order page (`docs/laws/read-cost.md`).
+//! - `feed entry` (2): a keystroke's answer on a text of `n` scalars (100,000 and 1,000,000), in
+//!   allocations, bytes allocated, peak bytes and pages read, all flat: an answer reads the pages
+//!   its entries name, never the text (`docs/laws/read-cost.md`). Alone as `scale feed <dir>`.
 //! - `refusal` (3): one record refused with `n` records pending, and on a text `n` long.
 //! - `staged` (8, 9): a mutation's write and then its read of one table, once it staged `n` rows
 //!   there and read them in that order before: rows it inserted read by position
@@ -235,6 +238,63 @@ fn remote(dir: &Path, n: usize, own: bool) -> Result<Remote, StorageError> {
         order: after.0 - between.0,
         keystroke: (end.0 - start.0) + (end.1 - start.1),
     })
+}
+
+/// What a feed entry costs a text of `chars` scalars: the answers to `KEYS` keystrokes typed at
+/// its middle, each pushed and answered alone with nothing else pending, in allocations, bytes
+/// allocated and the highest peak, and the pages they read.
+fn fed(dir: &Path, chars: usize) -> Result<(u64, u64, u64, u64), StorageError> {
+    const KEYS: usize = 8;
+    let (mut deployment, mut device) = offline(dir, &format!("scale-feed-{chars}"), chars, 0)?;
+    let mut run = Run::default();
+    let (mut blocks, mut bytes, mut peak, mut pages) = (0, 0, 0, 0);
+    for at in 0..KEYS {
+        device.write(typed(chars / 2 + at))?;
+        device.push(&mut deployment, usize::MAX)?;
+        let before = device.store.maintenance().pages();
+        let (usage, answered) = HEAP.measure(|| device.feed(&mut deployment, 64));
+        answered?;
+        let after = device.store.maintenance().pages();
+        blocks += usage.blocks;
+        bytes += usage.allocated;
+        peak = peak.max(usage.peak);
+        pages += (after.0 - before.0) + (after.1 - before.1);
+        catch_up(&mut device, &mut deployment, &mut run, 64)?;
+    }
+    Ok((blocks, bytes, peak, pages))
+}
+
+/// Gate 2's feed rows: a keystroke's answer on a text that grew tenfold reads the pages its
+/// entry names, so its allocations, bytes, peak and pages are flat (`docs/laws/read-cost.md`).
+pub(super) fn feeds(dir: &Path) -> Result<bool, StorageError> {
+    let small = fed(dir, 100_000)?;
+    let large = fed(dir, 1_000_000)?;
+    let mut flat = super::flat(2, "feed entry", "allocations", 100_000, small.0, large.0);
+    flat &= super::flat(
+        2,
+        "feed entry bytes",
+        "bytes allocated",
+        100_000,
+        small.1,
+        large.1,
+    );
+    flat &= super::flat(
+        2,
+        "feed entry peak",
+        "peak bytes",
+        100_000,
+        small.2,
+        large.2,
+    );
+    flat &= super::flat(
+        2,
+        "feed entry pages",
+        "pages read",
+        100_000,
+        small.3,
+        large.3,
+    );
+    Ok(flat)
 }
 
 fn refusal(dir: &Path, chars: usize, n: usize) -> Result<u64, StorageError> {
@@ -1658,6 +1718,7 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
         large_peak,
     );
     flat &= texts(dir)?;
+    flat &= feeds(dir)?;
     flat &= super::flat(
         3,
         "refusal pending",

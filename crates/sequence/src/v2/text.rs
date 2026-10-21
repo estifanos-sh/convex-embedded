@@ -283,6 +283,11 @@ impl<'a> Piece<'a> {
     }
 }
 
+/// A text leaf's scalars.
+pub(super) fn scalars(leaf: &Leaf) -> Result<&str, Error> {
+    Ok(Piece::decode(leaf)?.text)
+}
+
 fn signed(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
@@ -314,12 +319,27 @@ impl Text {
         }
     }
 
-    /// The text it renders: a whole-value read.
+    /// The text it renders: a whole-value read, of a text read whole (`read`).
     pub fn render(&self) -> Result<String, Error> {
+        self.whole()?;
         Ok(self.content.text())
     }
 
-    /// The text it renders, as a rope a clone shares.
+    /// Fails on a text opened at its top and not read whole since.
+    fn whole(&self) -> Result<(), Error> {
+        if self.content.complete() {
+            Ok(())
+        } else {
+            Err(Error::mismatch("a text read in part, rendered whole"))
+        }
+    }
+
+    /// Read every page of its view a whole-value read renders (`Text::paged`).
+    pub fn read(&mut self, nodes: &dyn Nodes) -> Result<(), Error> {
+        self.content.read(nodes)
+    }
+
+    /// The text it renders, as a rope a clone shares: read whole once [`Self::read`] ran.
     #[must_use]
     pub const fn content(&self) -> &Rope {
         &self.content
@@ -331,7 +351,8 @@ impl Text {
         usize::try_from(self.content.len()).unwrap_or(usize::MAX)
     }
 
-    /// The text it renders, as its chunks: what the write law scans, never copied whole.
+    /// The text it renders, as its chunks: what the write law scans, never copied whole. A text
+    /// opened at its top is read whole first (`read`).
     pub fn chunks(&self) -> impl Iterator<Item = &str> + Clone {
         self.content.chunks()
     }
@@ -352,6 +373,7 @@ impl Text {
     /// The value it renders: a plain text's string, or a rich text's `{ marks, text }`, its
     /// marks `{ from, key, to, value }` by `from`, then key.
     pub fn value(&self) -> Result<Value, Error> {
+        self.whole()?;
         let text = Value::String(self.content.text());
         let Some(rich) = &self.rich else {
             return Ok(text);
@@ -389,7 +411,7 @@ impl Text {
     /// The text's view root: `H(root, 0x01 ‖ tree(L))`, or a rich text's
     /// `H(root, 0x02 ‖ tree(L) ‖ tree(marks))`.
     pub fn root(&mut self, hashes: &mut Hashes) -> Result<[u8; 32], Error> {
-        self.project()?;
+        self.projected()?;
         let tree = self.view.digest(hashes);
         let mut parts = Grammar::default();
         match &mut self.rich {
@@ -411,8 +433,12 @@ impl Text {
     }
 
     /// Regenerate the view over every stretch the order changed since: its canonical leaves,
-    /// from the order's text, and the pages over them.
-    pub fn project(&mut self) -> Result<(), Error> {
+    /// from the order's text, and the pages over them, each page read where its walk steps.
+    pub fn project(&mut self, nodes: &dyn Nodes) -> Result<(), Error> {
+        self.reached(nodes, true, &mut Self::projected)
+    }
+
+    fn projected(&mut self) -> Result<(), Error> {
         let Some(stretches) = self.stretches.take() else {
             return Ok(());
         };
@@ -465,7 +491,7 @@ impl Text {
         let start = unsigned(signed(before) + left);
         let stop = unsigned(signed(end) + left + delta);
         let mut text = String::new();
-        self.content.slice(start, stop, &mut text);
+        self.content.slice(start, stop, &mut text)?;
         let mut pieces = Vec::new();
         let mut rest = text.as_str();
         self.order.cover(start, stop, &mut |first, len| {
@@ -506,7 +532,7 @@ impl Text {
 
     /// Write the order's and the view's nodes changed since as pages: the version's tops.
     pub fn persist(&mut self, nodes: &mut dyn Nodes, hashes: &mut Hashes) -> Result<Roots, Error> {
-        self.project()?;
+        self.projected()?;
         Ok(Roots {
             order: self.order.persist(nodes)?,
             view: self.view.persist(nodes, hashes)?,
@@ -578,30 +604,64 @@ impl Text {
         })
     }
 
+    /// [`Self::lazy`] with its view and its text read only where a walk steps too (`View::lazy`,
+    /// `Rope::hollow`): an answer reads the pages its entries reach, and a whole-value read reads
+    /// them all (`read`). A rich text opens as [`Self::lazy`] does.
+    pub fn paged(
+        container: u32,
+        nodes: &dyn Nodes,
+        roots: &Roots,
+        lists: (Held<Override>, Held<Mark>),
+        rich: bool,
+    ) -> Result<Self, Error> {
+        if rich {
+            return Self::lazy(container, nodes, roots, lists, rich);
+        }
+        let (overrides, marks) = lists;
+        let mut order = Order::lazy(container, roots.order.as_ref())?;
+        order.aliases = roots.aliases.clone();
+        let view = View::lazy(container, Tree::View, nodes, roots.view.as_ref())?;
+        let content = view
+            .part()
+            .map_or_else(Rope::default, |(part, len)| Rope::hollow(part, len));
+        Ok(Self {
+            order,
+            view,
+            overrides,
+            marks,
+            rich: None,
+            content,
+            stretches: Stretches::default(),
+        })
+    }
+
     /// `work` on this text, its order read from `nodes` wherever the work steps: on a copy while
     /// a page is unread, read in and the work done again from the start each time it steps onto
     /// one, so what it changed stands only once it ran on what it read. Whatever else `work`
-    /// changes it changes again on each run.
+    /// changes it changes again on each run. An edit never reads its view: a hole it cuts in
+    /// the text stays a hole (`Rope`), so a view read in part never makes it a copy.
     pub fn reach<T>(
         &mut self,
         nodes: &dyn Nodes,
         mut work: impl FnMut(&mut Self) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let mut out = None;
-        self.reached(nodes, &mut |text| {
+        self.reached(nodes, false, &mut |text| {
             out = Some(work(text)?);
             Ok(())
         })?;
         out.ok_or_else(|| Error::mismatch("a reach that ran no work"))
     }
 
+    /// [`Self::reach`]; a `view` walk steps onto view pages not read too, as order pages.
     fn reached(
         &mut self,
         nodes: &dyn Nodes,
+        view: bool,
         work: &mut dyn FnMut(&mut Self) -> Result<(), Error>,
     ) -> Result<(), Error> {
         loop {
-            if self.order.complete() {
+            if self.order.complete() && !(view && self.view.partial()) {
                 return work(self);
             }
             let mut trial = self.clone();
@@ -1277,7 +1337,7 @@ impl Text {
 
 impl super::inline::Trees for Text {
     fn content(&mut self, limit: u64) -> Result<u64, Error> {
-        self.project()?;
+        self.projected()?;
         let mut total = self.order.content(limit);
         if total <= limit {
             total += self.view.content(limit - total)?;

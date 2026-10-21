@@ -1,11 +1,21 @@
 //! The visible text a text keeps beside its order: its scalars in chunks, in the run tree
 //! (`crate::tree`), positions counted in scalars. Typing appends to the chunk it continues, and a
 //! version shares every chunk it does not change, as the order tree does.
+//!
+//! A text opened at its top (`Text::paged`) holds its view's subtrees as holes (`view::Part`), each
+//! a range of a subtree's scalars: an edit splits and trims holes without reading them. A
+//! whole-text read (`read`) reads the pages under every hole; a slice steps into the holes it
+//! covers, a page not read failing naming its row (`Miss::Page`), which the text's owner reads
+//! and slices again.
 
 use std::sync::Arc;
 
+use crate::error::Error;
 use crate::shared::ARC;
 use crate::tree::{At, Total, Tree, Unit, Write};
+
+use super::store::Nodes;
+use super::view;
 
 /// Scalars a widening reads at a time.
 const READ: u64 = 32;
@@ -24,24 +34,38 @@ pub struct Chunk {
     )]
     text: Arc<String>,
     len: u32,
+    /// The scalars of a view subtree it stands for while not read, its text then empty. A hole
+    /// is never joined.
+    hole: Option<Hole>,
 }
 
-/// What a subtree of chunks holds: its scalars and the bytes they take.
+/// Scalars `skip..skip + len` of a view subtree, `len` the chunk's.
+#[derive(Clone, Debug)]
+struct Hole {
+    part: view::Part,
+    skip: u64,
+}
+
+/// What a subtree of chunks holds: its scalars, the bytes they take (of the chunks read) and its
+/// holes.
 #[derive(Clone, Copy, Debug)]
 pub struct Extent {
     scalars: u64,
     bytes: u64,
+    holes: u64,
 }
 
 impl Total for Extent {
     const ZERO: Self = Self {
         scalars: 0,
         bytes: 0,
+        holes: 0,
     };
 
     fn add(&mut self, other: &Self) {
         self.scalars += other.scalars;
         self.bytes += other.bytes;
+        self.holes += other.holes;
     }
 
     fn items(&self) -> u64 {
@@ -77,10 +101,23 @@ impl Unit for Chunk {
     }
 
     fn split(&mut self, at: u32) -> Self {
+        if let Some(hole) = &self.hole {
+            let tail = Self {
+                text: Arc::default(),
+                len: self.len - at,
+                hole: Some(Hole {
+                    part: hole.part.clone(),
+                    skip: hole.skip + u64::from(at),
+                }),
+            };
+            self.len = at;
+            return tail;
+        }
         let cut = self.byte(at);
         let tail = Self {
             text: Arc::new(self.text[cut..].to_owned()),
             len: self.len - at,
+            hole: None,
         };
         let head = Arc::make_mut(&mut self.text);
         head.truncate(cut);
@@ -90,7 +127,7 @@ impl Unit for Chunk {
     }
 
     fn continues(&self, next: &Self) -> bool {
-        self.text.len() + next.text.len() <= BYTES
+        self.hole.is_none() && next.hole.is_none() && self.text.len() + next.text.len() <= BYTES
     }
 
     fn absorb(&mut self, next: &Self) {
@@ -102,11 +139,20 @@ impl Unit for Chunk {
         Extent {
             scalars: u64::from(self.len),
             bytes: self.text.len() as u64,
+            holes: u64::from(self.hole.is_some()),
         }
     }
 }
 
 impl Chunk {
+    fn hole(part: view::Part, skip: u64, len: u64) -> Self {
+        Self {
+            text: Arc::default(),
+            len: u32::try_from(len).unwrap_or(u32::MAX),
+            hole: Some(Hole { part, skip }),
+        }
+    }
+
     /// The byte offset of scalar `at`: the scalar itself in a chunk of one byte a scalar.
     fn byte(&self, at: u32) -> usize {
         if self.text.len() == self.len as usize {
@@ -155,9 +201,117 @@ impl Rope {
         self.len() == 0
     }
 
+    /// A rope standing for `part`'s text, `len` scalars, read where an edit or a slice steps.
+    #[must_use]
+    pub fn hollow(part: view::Part, len: u64) -> Self {
+        let mut rope = Self::default();
+        if len > 0 {
+            let start = rope.tree.start();
+            let _: At = rope.tree.insert(start, Chunk::hole(part, 0, len));
+        }
+        rope
+    }
+
+    /// Whether every chunk is read: none stands for a part not read.
+    #[must_use]
+    pub fn complete(&self) -> bool {
+        self.tree.total().holes == 0
+    }
+
+    /// Read every hole: a whole-text read.
+    pub fn read(&mut self, nodes: &dyn Nodes) -> Result<(), Error> {
+        while let Some(found) = self.tree.seek(&|sum| sum.holes, 0) {
+            let start = found.before.scalars;
+            self.expand(Some(nodes), found.at, start)?;
+        }
+        Ok(())
+    }
+
+    /// The hole at `at`, starting at scalar `start`, read into its pieces in its place: the
+    /// leaves under it as chunks of their text, its pages as holes of their own. Its page is read
+    /// from `nodes` when given, and fails naming its row otherwise.
+    fn expand(&mut self, nodes: Option<&dyn Nodes>, at: At, start: u64) -> Result<(), Error> {
+        let chunk = self.tree.span(at);
+        let (Some(hole), len) = (chunk.hole.clone(), u64::from(chunk.len)) else {
+            return Ok(());
+        };
+        let pieces = hole.part.open(nodes)?;
+        self.tree.write(start, start + len, &mut Write::Remove);
+        let (from, to) = (hole.skip, hole.skip + len);
+        let (mut place, mut seen) = (start, 0);
+        for piece in pieces {
+            let weight = match &piece {
+                view::Piece::Leaf(leaf) => leaf.weight,
+                view::Piece::Part(_, weight) => *weight,
+            };
+            let (low, high) = (seen.max(from), (seen + weight).min(to));
+            if low < high {
+                match piece {
+                    view::Piece::Leaf(leaf) => {
+                        let text = super::text::scalars(&leaf)?;
+                        let byte = |text: &str, at: u64| {
+                            let at = usize::try_from(at).unwrap_or(usize::MAX);
+                            text.char_indices()
+                                .nth(at)
+                                .map_or(text.len(), |(byte, _)| byte)
+                        };
+                        let begin = byte(text, low - seen);
+                        let end = begin + byte(&text[begin..], high - low);
+                        self.insert(place, &text[begin..end]);
+                    }
+                    view::Piece::Part(part, _) => {
+                        let at = self.before(place);
+                        let _: At = self
+                            .tree
+                            .insert(at, Chunk::hole(part, low - seen, high - low));
+                    }
+                }
+                place += high - low;
+            }
+            seen += weight;
+            if seen >= to {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Read every hole holding a scalar of `from..to`.
+    fn read_range(&mut self, from: u64, to: u64) -> Result<(), Error> {
+        let mut at = from;
+        while at < to {
+            let Some(found) = self.tree.seek(&|sum| sum.scalars, at) else {
+                break;
+            };
+            let start = found.before.scalars;
+            if self.tree.span(found.at).hole.is_some() {
+                self.expand(None, found.at, start)?;
+            } else {
+                at = start + u64::from(self.tree.span(found.at).len);
+            }
+        }
+        Ok(())
+    }
+
+    /// The place before scalar `at`, which falls between chunks.
+    fn before(&self, at: u64) -> At {
+        let found = at
+            .checked_sub(1)
+            .and_then(|last| self.tree.seek(&|sum| sum.scalars, last));
+        match found {
+            Some(found) if found.at.item + 1 < self.tree.span(found.at).len => At {
+                item: found.at.item + 1,
+                ..found.at
+            },
+            Some(found) => self.tree.past(found.at),
+            None => self.tree.start(),
+        }
+    }
+
     /// Put `text` before scalar `at`: into the chunk that holds the place while it has room, as a
     /// chunk of its own otherwise. A text longer than a chunk goes in as chunks of at most
-    /// `BYTES`, so a version that writes one copies a chunk, never the whole text.
+    /// `BYTES`, so a version that writes one copies a chunk, never the whole text. A hole the
+    /// place falls inside is split, never read.
     pub fn insert(&mut self, at: u64, text: &str) {
         if text.is_empty() {
             return;
@@ -190,7 +344,8 @@ impl Rope {
             None => None,
         };
         if let Some(place) = held {
-            if self.tree.span(place).text.len() + text.len() <= BYTES {
+            let chunk = self.tree.span(place);
+            if chunk.hole.is_none() && chunk.text.len() + text.len() <= BYTES {
                 self.tree.widen(
                     place,
                     &mut |chunk| {
@@ -201,6 +356,7 @@ impl Rope {
                     Extent {
                         scalars: u64::from(len),
                         bytes: text.len() as u64,
+                        holes: 0,
                     },
                 );
                 return;
@@ -219,20 +375,22 @@ impl Rope {
         let chunk = Chunk {
             text: Arc::new(text.to_owned()),
             len,
+            hole: None,
         };
         let _: At = self.tree.insert(place, chunk);
     }
 
     /// Take scalars `from..to` out: from the one chunk that holds them, in place, when one does
-    /// and keeps others.
+    /// and keeps others. A hole it covers or cuts is taken or trimmed, never read.
     pub fn remove(&mut self, from: u64, to: u64) {
         if to <= from {
             return;
         }
         if let Some(found) = self.tree.seek(&|sum| sum.scalars, from) {
             let count = u32::try_from(to - from).unwrap_or(u32::MAX);
-            let held = self.tree.span(found.at).len;
-            if found.at.item + count <= held && count < held {
+            let chunk = self.tree.span(found.at);
+            let held = chunk.len;
+            if chunk.hole.is_none() && found.at.item + count <= held && count < held {
                 let item = found.at.item;
                 self.tree.reshape(found.at, &mut |chunk| {
                     let (start, end) = (chunk.byte(item), chunk.byte(item + count));
@@ -245,8 +403,15 @@ impl Rope {
         self.tree.write(from, to, &mut Write::Remove);
     }
 
-    /// Scalars `from..to`, appended to `out`.
-    pub fn slice(&self, from: u64, to: u64, out: &mut String) {
+    /// Scalars `from..to`, appended to `out`: the holes they stand in read first.
+    pub fn slice(&mut self, from: u64, to: u64, out: &mut String) -> Result<(), Error> {
+        self.read_range(from, to)?;
+        self.read_slice(from, to, out);
+        Ok(())
+    }
+
+    /// Scalars `from..to` of a rope read there, appended to `out`.
+    fn read_slice(&self, from: u64, to: u64, out: &mut String) {
         self.tree.each(
             &|sum| sum.scalars,
             (from, to),
@@ -292,8 +457,8 @@ impl Rope {
         let from = prefix - self.reach(prefix, true, wide);
         let past = suffix - suffix.min(self.reach(self.len() - suffix, false, wide));
         let mut out = (String::new(), String::new());
-        before.slice(from, before.len() - past, &mut out.0);
-        self.slice(from, self.len() - past, &mut out.1);
+        before.read_slice(from, before.len() - past, &mut out.0);
+        self.read_slice(from, self.len() - past, &mut out.1);
         Some(out)
     }
 
@@ -311,7 +476,7 @@ impl Rope {
                 return count;
             }
             piece.clear();
-            self.slice(from, to, &mut piece);
+            self.read_slice(from, to, &mut piece);
             let run = if back {
                 piece
                     .chars()

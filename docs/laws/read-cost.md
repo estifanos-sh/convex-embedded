@@ -17,7 +17,14 @@ a plain text, and of each list and plain text a field of another kind holds in r
 where a walk steps onto it, an item it looks up found through the run index each persist files
 (`FieldRuns`), and its overrides and own-authored-delete marks are the ones its version keeps
 beside its tops (`Meta::lists`); a rich text's, a tree's and those of the older version a pending
-record's after-image replays are still read whole. The deployment opens a field of another kind
+record's after-image replays are still read whole. A plain text's view tree opens at its top in the
+same way: a view page is read where a walk or an edit's offsets step onto it (`Held::Stub`,
+`crates/sequence/src/v2/view.rs`), and its rope holds the chunks of the pages read, the rest holes,
+each a range of a subtree's scalars that an edit splits or trims without reading it; regenerating
+the view around an edit reads the pages its walk steps onto, so an answer entry or a keystroke costs
+the paths it touches; what reads the whole value (a render, the diff a write is taken against, a
+searched field's chunks) reads every page. A rich text's view and a composite's texts' views are
+read whole. The deployment opens a field of another kind
 in part too ("App tables and the component"): a batch reads the directory entries, view and order
 pages its records touch and the paths above them, a `B` its directory and views whole and its
 orders where its steps reach, and a compile what its `B`'s frame does not carry. The overlay's pages are written again as the

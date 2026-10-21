@@ -9,13 +9,13 @@
 //! are taken when a root is read, each new page hashed once, and `persist` writes the pages made
 //! since as rows.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use value::Domain;
 
 use crate::digest::Digest;
-use crate::error::Error;
+use crate::error::{Error, Miss};
 use crate::shared::ARC;
 
 use super::store::{Key, Nodes, Page, Position, Tree, BUDGET};
@@ -77,6 +77,142 @@ pub struct Hashes {
 enum Held {
     Leaf(Leaf),
     Page(Arc<Block>),
+    /// A page not read yet (`View::lazy`).
+    Stub(Stub),
+}
+
+/// Page `nth` of a row not read yet, and the digest its parent claims for it: an item that
+/// claims none is read at once, so a stub's digest is never taken from its leaves.
+#[derive(Clone, Debug)]
+struct Stub {
+    row: Arc<Row>,
+    nth: usize,
+    digest: [u8; 32],
+}
+
+/// A stored row as the item naming it gives it: its key, and each page it holds with its
+/// anchor and encoded size. It is read once, every clone holding it sharing what it read, so a
+/// walk that steps into it fails (`Miss::Page`) until its owner reads it (`Unread::read`) and
+/// walks again, in the original as in a copy.
+#[derive(Debug)]
+struct Row {
+    key: Key,
+    pages: Vec<(Arc<[u8]>, u64)>,
+    read: OnceLock<Vec<Arc<Block>>>,
+}
+
+/// A row a walk of a view read in part stepped into: its owner reads it and walks again.
+#[derive(Clone, Debug)]
+pub struct Unread(Arc<Row>);
+
+impl Unread {
+    /// Read the row, once.
+    pub fn read(&self, nodes: &dyn Nodes) -> Result<(), Error> {
+        self.0.fill(nodes)
+    }
+}
+
+/// A subtree of a view as a version held it, read or not, which a text's rope stands for until
+/// a walk steps into it (`Rope`): what it holds never changes, as an edit copies what it changes.
+#[derive(Clone, Debug)]
+pub struct Part {
+    held: Held,
+    container: u32,
+}
+
+/// What a part holds, in order: parts of its own with their weights, or leaves.
+pub enum Piece {
+    Part(Part, u64),
+    Leaf(Leaf),
+}
+
+impl Part {
+    /// Its children, its page read from `nodes` if it is not yet; without them, a page not read
+    /// fails naming its row.
+    pub fn open(&self, nodes: Option<&dyn Nodes>) -> Result<Vec<Piece>, Error> {
+        let block = match &self.held {
+            Held::Leaf(leaf) => return Ok(vec![Piece::Leaf(leaf.clone())]),
+            Held::Page(block) => block,
+            Held::Stub(stub) => {
+                if let Some(nodes) = nodes {
+                    stub.row.fill(nodes)?;
+                }
+                stub.unread(self.container)?
+            }
+        };
+        Ok(block
+            .slots
+            .iter()
+            .map(|slot| match &slot.held {
+                Held::Leaf(leaf) => Piece::Leaf(leaf.clone()),
+                held => Piece::Part(
+                    Self {
+                        held: held.clone(),
+                        container: self.container,
+                    },
+                    slot.weight,
+                ),
+            })
+            .collect())
+    }
+}
+
+impl Row {
+    fn block(&self, nth: usize) -> Option<&Arc<Block>> {
+        self.read.get().and_then(|blocks| blocks.get(nth))
+    }
+
+    fn stored(&self, nth: usize) -> Stored {
+        Stored {
+            key: self.key.clone(),
+            bytes: self.pages.get(nth).map_or(0, |page| page.1),
+            group: self.pages.len(),
+        }
+    }
+
+    fn anchor(&self, nth: usize) -> Arc<[u8]> {
+        self.pages.get(nth).map_or_else(
+            || Arc::clone(&self.key.position.anchor),
+            |page| Arc::clone(&page.0),
+        )
+    }
+
+    /// Its pages from the row, their children stubs of rows of their own.
+    fn fill(&self, nodes: &dyn Nodes) -> Result<(), Error> {
+        if self.read.get().is_some() {
+            return Ok(());
+        }
+        let page = nodes.read(&self.key)?;
+        let page = page.view()?;
+        let counts = if page.blocks.is_empty() {
+            vec![page.items.len()]
+        } else {
+            page.blocks.clone()
+        };
+        if counts.len() != self.pages.len() {
+            return Err(Error::mismatch(
+                "a view row that its parent names otherwise",
+            ));
+        }
+        let mut blocks = Vec::with_capacity(counts.len());
+        let mut from = 0;
+        for (nth, count) in counts.into_iter().enumerate() {
+            let items = page
+                .items
+                .get(from..from + count)
+                .ok_or_else(|| Error::mismatch("a view row shorter than its blocks"))?;
+            from += count;
+            blocks.push(Arc::new(Block::new(
+                self.key.position.level,
+                self.anchor(nth),
+                View::stubs(nodes, items)?,
+                Some(self.stored(nth)),
+            )));
+        }
+        self.read
+            .set(blocks)
+            .map_err(|_| Error::mismatch("a view row read twice"))
+    }
 }
 
 /// One item of a page in memory.
@@ -143,7 +279,8 @@ impl Block {
 
 /// Level-0 pages of one stored row, and the row that still stands for them.
 struct Group {
-    blocks: Vec<Arc<Block>>,
+    /// Its pages, by their place among the level-1 page's items.
+    members: Vec<usize>,
     kept: Option<Key>,
 }
 
@@ -169,6 +306,14 @@ pub struct View {
     gone: Vec<Key>,
     /// Group rows a level-0 page left, retired by the next persist unless a group stands on them.
     loose: Vec<Key>,
+    /// Whether it was opened at its top (`lazy`), its pages read where a walk steps.
+    lazy: bool,
+    /// Subtrees not read that the tree stopped holding, whose rows the next persist reads to
+    /// retire them.
+    cut: Vec<Stub>,
+    /// Pages not read standing in rows another version retired, which the next persist reads
+    /// and writes again (`unshare`).
+    forgotten: Vec<Stub>,
 }
 
 impl Slot {
@@ -187,7 +332,72 @@ impl Slot {
         match &self.held {
             Held::Leaf(leaf) => Arc::clone(&leaf.key),
             Held::Page(block) => Arc::clone(&block.anchor),
+            Held::Stub(stub) => stub.row.anchor(stub.nth),
         }
+    }
+
+    /// The level of the page it holds: none for a leaf.
+    fn level(&self) -> Option<u8> {
+        match &self.held {
+            Held::Leaf(_) => None,
+            Held::Page(block) => Some(block.level),
+            Held::Stub(stub) => Some(stub.row.key.position.level),
+        }
+    }
+
+    /// The page it holds, once read: none for a leaf or a page not read yet.
+    fn read(&self) -> Option<&Arc<Block>> {
+        match &self.held {
+            Held::Leaf(_) => None,
+            Held::Page(block) => Some(block),
+            Held::Stub(stub) => stub.row.block(stub.nth),
+        }
+    }
+
+    /// The page it holds; a page not read fails naming its row, and a leaf is no page.
+    fn page(&self, container: u32) -> Result<&Arc<Block>, Error> {
+        match &self.held {
+            Held::Leaf(_) => Err(Error::mismatch("a view leaf where a page stands")),
+            Held::Page(block) => Ok(block),
+            Held::Stub(stub) => stub.unread(container),
+        }
+    }
+
+    /// The page it holds, to change: a stub read becomes the page it read.
+    fn page_mut(&mut self, container: u32) -> Result<&mut Block, Error> {
+        if let Held::Stub(stub) = &self.held {
+            let block = Arc::clone(stub.unread(container)?);
+            self.held = Held::Page(block);
+        }
+        match &mut self.held {
+            Held::Page(block) => Ok(Arc::make_mut(block)),
+            _ => Err(Error::mismatch("a view leaf where a page stands")),
+        }
+    }
+
+    /// The row the page it holds was last written in, if any.
+    fn stored(&self) -> Option<Stored> {
+        match &self.held {
+            Held::Leaf(_) => None,
+            Held::Page(block) => block.stored(),
+            Held::Stub(stub) => stub
+                .row
+                .block(stub.nth)
+                .map_or_else(|| Some(stub.row.stored(stub.nth)), |block| block.stored()),
+        }
+    }
+}
+
+impl Stub {
+    /// The page read, or the row to read for it.
+    fn unread(&self, container: u32) -> Result<&Arc<Block>, Error> {
+        self.row
+            .block(self.nth)
+            .ok_or_else(|| Error::unreached(container, Miss::Page(Unread(Arc::clone(&self.row)))))
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.row, &other.row) && self.nth == other.nth
     }
 }
 
@@ -211,7 +421,30 @@ impl View {
             top: None,
             gone: Vec::new(),
             loose: Vec::new(),
+            lazy: false,
+            cut: Vec::new(),
+            forgotten: Vec::new(),
         }
+    }
+
+    /// Whether it was opened at its top, its pages read where a walk steps.
+    #[must_use]
+    pub const fn partial(&self) -> bool {
+        self.lazy
+    }
+
+    /// The whole tree as a part, and its weight: none when empty.
+    #[must_use]
+    pub fn part(&self) -> Option<(Part, u64)> {
+        self.top.as_ref().map(|top| {
+            (
+                Part {
+                    held: top.held.clone(),
+                    container: self.container,
+                },
+                top.weight,
+            )
+        })
     }
 
     #[must_use]
@@ -245,13 +478,10 @@ impl View {
     /// The top page's level, one less than the tree's height.
     #[must_use]
     pub fn height(&self) -> u8 {
-        match &self.top {
-            Some(Slot {
-                held: Held::Page(block),
-                ..
-            }) => block.level + 1,
-            _ => 0,
-        }
+        self.top
+            .as_ref()
+            .and_then(Slot::level)
+            .map_or(0, |level| level + 1)
     }
 
     /// A leaf's level: its key's, or for a directory, which nothing hashes into a root, its key's
@@ -286,22 +516,19 @@ impl View {
         let mut index = 0u64;
         let mut before = 0u64;
         loop {
-            match &slot.held {
-                Held::Leaf(leaf) => return Ok(Some((index, before, leaf.clone()))),
-                Held::Page(block) => {
-                    let mut next = None;
-                    for child in &block.slots {
-                        if at < before + child.weight {
-                            next = Some(child);
-                            break;
-                        }
-                        before += child.weight;
-                        index += child.leaves;
-                    }
-                    slot =
-                        next.ok_or_else(|| Error::mismatch("a view page short of its weight"))?;
-                }
+            if let Held::Leaf(leaf) = &slot.held {
+                return Ok(Some((index, before, leaf.clone())));
             }
+            let mut next = None;
+            for child in &slot.page(self.container)?.slots {
+                if at < before + child.weight {
+                    next = Some(child);
+                    break;
+                }
+                before += child.weight;
+                index += child.leaves;
+            }
+            slot = next.ok_or_else(|| Error::mismatch("a view page short of its weight"))?;
         }
     }
 
@@ -317,22 +544,19 @@ impl View {
         let mut left = index;
         let mut before = 0u64;
         loop {
-            match &slot.held {
-                Held::Leaf(leaf) => return Ok(Some((before, leaf.clone()))),
-                Held::Page(block) => {
-                    let mut next = None;
-                    for child in &block.slots {
-                        if left < child.leaves {
-                            next = Some(child);
-                            break;
-                        }
-                        left -= child.leaves;
-                        before += child.weight;
-                    }
-                    slot =
-                        next.ok_or_else(|| Error::mismatch("a view page short of its leaves"))?;
-                }
+            if let Held::Leaf(leaf) = &slot.held {
+                return Ok(Some((before, leaf.clone())));
             }
+            let mut next = None;
+            for child in &slot.page(self.container)?.slots {
+                if left < child.leaves {
+                    next = Some(child);
+                    break;
+                }
+                left -= child.leaves;
+                before += child.weight;
+            }
+            slot = next.ok_or_else(|| Error::mismatch("a view page short of its leaves"))?;
         }
     }
 
@@ -371,14 +595,11 @@ impl View {
     /// The level-`level` page holding leaf `leaf` (the last page for the leaf past the end), the
     /// index of its first leaf and the weight before it.
     fn page_at(&self, level: u8, leaf: u64) -> Result<(Arc<Block>, u64, u64), Error> {
-        let Some(Slot {
-            held: Held::Page(top),
-            ..
-        }) = &self.top
-        else {
-            return Err(Error::mismatch("a view with no page"));
-        };
-        let mut block = Arc::clone(top);
+        let top = self
+            .top
+            .as_ref()
+            .ok_or_else(|| Error::mismatch("a view with no page"))?;
+        let mut block = Arc::clone(top.page(self.container)?);
         let mut start = 0u64;
         let mut weight = 0u64;
         loop {
@@ -395,8 +616,10 @@ impl View {
                 start += child.leaves;
                 weight += child.weight;
             }
-            block = match next.map(|child| &child.held) {
-                Some(Held::Page(child)) => Arc::clone(child),
+            block = match next {
+                Some(child) if !matches!(child.held, Held::Leaf(_)) => {
+                    Arc::clone(child.page(self.container)?)
+                }
                 _ => return Err(Error::mismatch("a view page level out of order")),
             };
         }
@@ -413,14 +636,12 @@ impl View {
     /// retired), and the page's identity. The pages above it stay as they are, to be replaced by
     /// the level above.
     fn take(&mut self, level: u8, leaf: u64) -> Result<(Vec<Slot>, usize), Error> {
-        let Some(Slot {
-            held: Held::Page(top),
-            ..
-        }) = &mut self.top
-        else {
-            return Err(Error::mismatch("a view with no page"));
-        };
-        let mut block = Arc::make_mut(top);
+        let container = self.container;
+        let top = self
+            .top
+            .as_mut()
+            .ok_or_else(|| Error::mismatch("a view with no page"))?;
+        let mut block = top.page_mut(container)?;
         let mut start = 0u64;
         while block.level != level {
             let count = block.slots.len();
@@ -432,10 +653,7 @@ impl View {
                 }
                 start += child.leaves;
             }
-            block = match &mut block.slots[index].held {
-                Held::Page(child) => Arc::make_mut(child),
-                Held::Leaf(_) => return Err(Error::mismatch("a view page level out of order")),
-            };
+            block = block.slots[index].page_mut(container)?;
         }
         let id = std::ptr::from_ref::<Block>(block) as usize;
         let stored = block.stored();
@@ -474,13 +692,7 @@ impl View {
 
     /// Replace leaves `from..to` by `slots`, each its leaf with its level.
     fn splice(&mut self, from: u64, to: u64, mut slots: Vec<Slot>) -> Result<(), Error> {
-        let old = match &self.top {
-            Some(Slot {
-                held: Held::Page(block),
-                ..
-            }) => Some(block.level),
-            _ => None,
-        };
+        let old = self.top.as_ref().and_then(Slot::level);
         let total = self.leaves();
         let (mut low, mut high) = (from, to);
         let mut level = 0u8;
@@ -554,9 +766,9 @@ impl View {
             match &slot.held {
                 Held::Leaf(held) if held.key == leaf.key => break (held.weight, slot.lvl),
                 Held::Leaf(_) => return Ok(Some(leaf)),
-                Held::Page(block) => {
+                _ => {
                     let mut next = None;
-                    for child in &block.slots {
+                    for child in &slot.page(self.container)?.slots {
                         if left < child.leaves {
                             next = Some(child);
                             break;
@@ -573,6 +785,7 @@ impl View {
             return Ok(Some(leaf));
         }
         let (mut gone, mut loose) = (Vec::new(), Vec::new());
+        let container = self.container;
         let Some(mut slot) = self.top.as_mut() else {
             return Ok(Some(leaf));
         };
@@ -580,36 +793,32 @@ impl View {
         loop {
             slot.digest = None;
             slot.weight = slot.weight - old + leaf.weight;
-            match &mut slot.held {
-                Held::Leaf(held) => {
-                    *held = leaf;
-                    break;
-                }
-                Held::Page(block) => {
-                    let block = Arc::make_mut(block);
-                    let stored = block
-                        .stored
-                        .get_mut()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .take();
-                    if let Some(stored) = stored {
-                        if block.level == 0 {
-                            loose.push(stored.key);
-                        } else {
-                            gone.push(stored.key);
-                        }
-                    }
-                    let mut next = 0;
-                    for (at, child) in block.slots.iter().enumerate() {
-                        if left < child.leaves {
-                            next = at;
-                            break;
-                        }
-                        left -= child.leaves;
-                    }
-                    slot = &mut block.slots[next];
+            if let Held::Leaf(held) = &mut slot.held {
+                *held = leaf;
+                break;
+            }
+            let block = slot.page_mut(container)?;
+            let stored = block
+                .stored
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(stored) = stored {
+                if block.level == 0 {
+                    loose.push(stored.key);
+                } else {
+                    gone.push(stored.key);
                 }
             }
+            let mut next = 0;
+            for (at, child) in block.slots.iter().enumerate() {
+                if left < child.leaves {
+                    next = at;
+                    break;
+                }
+                left -= child.leaves;
+            }
+            slot = &mut block.slots[next];
         }
         self.loose.append(&mut loose);
         self.gone.append(&mut gone);
@@ -619,11 +828,7 @@ impl View {
     /// The old tree's pages above `level`, which a tree that now tops out at `level` drops, and
     /// each page of `level` under them that the edit did not take, whole.
     fn abandon(&mut self, level: u8, taken: &[usize]) {
-        let Some(Slot {
-            held: Held::Page(top),
-            ..
-        }) = &self.top
-        else {
+        let Some(top) = self.top.as_ref().and_then(Slot::read) else {
             return;
         };
         if top.level <= level {
@@ -639,8 +844,13 @@ impl View {
             }
             self.leave(&block);
             for slot in &block.slots {
-                if let Held::Page(child) = &slot.held {
-                    stack.push(Arc::clone(child));
+                match &slot.held {
+                    Held::Page(child) => stack.push(Arc::clone(child)),
+                    Held::Stub(stub) => match stub.row.block(stub.nth) {
+                        Some(child) => stack.push(Arc::clone(child)),
+                        None => self.cut.push(stub.clone()),
+                    },
+                    Held::Leaf(_) => {}
                 }
             }
         }
@@ -668,10 +878,21 @@ impl View {
             }
             self.leave(&block);
             for slot in &block.slots {
-                if let Held::Page(child) = &slot.held {
-                    stack.push(Arc::clone(child));
-                }
+                self.drop_held(&slot.held, &mut stack);
             }
+        }
+    }
+
+    /// A child the tree stops holding: a page read goes on `stack`, one not read is cut, its rows
+    /// read by the next persist to retire them.
+    fn drop_held(&mut self, held: &Held, stack: &mut Vec<Arc<Block>>) {
+        match held {
+            Held::Page(child) => stack.push(Arc::clone(child)),
+            Held::Stub(stub) => match stub.row.block(stub.nth) {
+                Some(child) => stack.push(Arc::clone(child)),
+                None => self.cut.push(stub.clone()),
+            },
+            Held::Leaf(_) => {}
         }
     }
 
@@ -718,9 +939,14 @@ impl View {
             let put = if gone > 0 { cut.0 } else { put };
             // A child page the level below did not take was skipped whole: its subtree leaves.
             for slot in held.splice(put..put + gone, new) {
-                if let Held::Page(child) = &slot.held {
-                    if !below.contains(&identity(child)) {
-                        self.drop_tree(child);
+                match &slot.held {
+                    Held::Page(child) if below.contains(&identity(child)) => {}
+                    held => {
+                        let mut stack = Vec::new();
+                        self.drop_held(held, &mut stack);
+                        if let Some(child) = stack.pop() {
+                            self.drop_tree(&child);
+                        }
                     }
                 }
             }
@@ -776,6 +1002,7 @@ impl View {
                 hashes.leaves += 1;
                 Digest::leaf(&leaf.bytes)
             }
+            Held::Stub(stub) => stub.digest,
             Held::Page(block) => {
                 let block = Arc::make_mut(block);
                 let mut digests = Vec::with_capacity(block.slots.len());
@@ -792,9 +1019,12 @@ impl View {
 
     /// Forgets every digest the view holds, so the next [`Self::digest`] hashes what it holds
     /// rather than what the pages it was loaded from claimed: an installed snapshot's root is
-    /// checked against its content.
+    /// checked against its content. A page not read keeps the digest its parent claims.
     pub fn rehash(&mut self) {
         fn forget(slot: &mut Slot) {
+            if let Held::Stub(_) = slot.held {
+                return;
+            }
             slot.digest = None;
             if let Held::Page(block) = &mut slot.held {
                 for child in &mut Arc::make_mut(block).slots {
@@ -813,23 +1043,17 @@ impl View {
             return Digest::tree(None);
         };
         let digest = Self::fill(top, hashes);
-        let level = match &top.held {
-            Held::Page(block) => block.level,
-            Held::Leaf(_) => 0,
-        };
-        Digest::tree(Some((digest, level)))
+        Digest::tree(Some((digest, top.level().unwrap_or(0))))
     }
 
-    /// Each leaf in order, visited where it stands.
+    /// Each leaf in order, visited where it stands: of a view read in part, the leaves read.
     pub fn each(&self, each: &mut dyn FnMut(&Leaf)) {
         fn visit(slot: &Slot, each: &mut dyn FnMut(&Leaf)) {
-            match &slot.held {
-                Held::Leaf(leaf) => each(leaf),
-                Held::Page(block) => {
-                    for slot in &block.slots {
-                        visit(slot, each);
-                    }
-                }
+            if let Held::Leaf(leaf) = &slot.held {
+                each(leaf);
+            }
+            for slot in slot.read().iter().flat_map(|block| &block.slots) {
+                visit(slot, each);
             }
         }
         if let Some(top) = &self.top {
@@ -837,15 +1061,17 @@ impl View {
         }
     }
 
-    /// Every leaf in order: a whole-value read.
+    /// Every leaf in order: a whole-value read, of a view read in part the leaves read.
     #[must_use]
     pub fn all(&self) -> Vec<Leaf> {
         let mut out = Vec::new();
         let mut stack: Vec<&Slot> = self.top.iter().collect();
         while let Some(slot) = stack.pop() {
-            match &slot.held {
-                Held::Leaf(leaf) => out.push(leaf.clone()),
-                Held::Page(block) => stack.extend(block.slots.iter().rev()),
+            if let Held::Leaf(leaf) = &slot.held {
+                out.push(leaf.clone());
+            }
+            if let Some(block) = slot.read() {
+                stack.extend(block.slots.iter().rev());
             }
         }
         out
@@ -859,6 +1085,18 @@ impl View {
         nodes: &mut dyn Nodes,
         hashes: &mut Hashes,
     ) -> Result<Option<Item>, Error> {
+        while let Some(stub) = self.cut.pop() {
+            stub.row.fill(&*nodes)?;
+            let block = Arc::clone(stub.unread(self.container)?);
+            self.drop_tree(&block);
+        }
+        let forgotten = std::mem::take(&mut self.forgotten);
+        if !forgotten.is_empty() {
+            let container = self.container;
+            if let Some(top) = &mut self.top {
+                Self::recall(top, &forgotten, &*nodes, container, &mut self.loose)?;
+            }
+        }
         for key in std::mem::take(&mut self.gone) {
             nodes.retire(&key)?;
         }
@@ -897,6 +1135,36 @@ impl View {
         Ok(top)
     }
 
+    /// Read each of the `forgotten` pages under the pages written nowhere above them and copy it,
+    /// written nowhere too, its row left (`unshare`).
+    fn recall(
+        slot: &mut Slot,
+        forgotten: &[Stub],
+        nodes: &dyn Nodes,
+        container: u32,
+        loose: &mut Vec<Key>,
+    ) -> Result<(), Error> {
+        match &slot.held {
+            Held::Stub(stub) if forgotten.iter().any(|held| held.same(stub)) => {
+                stub.row.fill(nodes)?;
+                let block = slot.page_mut(container)?;
+                let stored = block
+                    .stored
+                    .get_mut()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                loose.extend(stored.map(|stored| stored.key));
+            }
+            Held::Page(block) if block.stored().is_none() && block.level > 0 => {
+                for child in &mut slot.page_mut(container)?.slots {
+                    Self::recall(child, forgotten, nodes, container, loose)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Copy every page standing in a row `gone` names, and the pages above it, written nowhere,
     /// so the next persist writes them: a version sharing rows another version retired stops
     /// reading them. A lean tree reads its leaves' data back from those rows (`loose`). Answers
@@ -905,18 +1173,38 @@ impl View {
         fn reaches(block: &Block, gone: &dyn Fn(&Key) -> bool) -> bool {
             block.stored().is_some_and(|stored| gone(&stored.key))
                 || (block.level > 0
-                    && block.slots.iter().any(|slot| match &slot.held {
-                        Held::Page(block) => reaches(block, gone),
-                        Held::Leaf(_) => false,
-                    }))
+                    && block
+                        .slots
+                        .iter()
+                        .any(|slot| match (slot.read(), &slot.held) {
+                            (Some(block), _) => reaches(block, gone),
+                            (None, Held::Stub(stub)) => gone(&stub.row.key),
+                            (None, _) => false,
+                        }))
         }
-        fn walk(slot: &mut Slot, gone: &dyn Fn(&Key) -> bool, loose: &mut Vec<Key>) {
+        fn walk(
+            slot: &mut Slot,
+            gone: &dyn Fn(&Key) -> bool,
+            (loose, forgotten): (&mut Vec<Key>, &mut Vec<Stub>),
+        ) {
+            match (slot.read(), &slot.held) {
+                (Some(block), _) if reaches(block, gone) => {}
+                // A page not read in a row another version retired is read and copied by the
+                // next persist, which reads it while the row still stands.
+                (None, Held::Stub(stub)) if gone(&stub.row.key) => {
+                    forgotten.push(stub.clone());
+                    return;
+                }
+                _ => return,
+            }
+            if let Held::Stub(stub) = &slot.held {
+                if let Some(block) = stub.row.block(stub.nth) {
+                    slot.held = Held::Page(Arc::clone(block));
+                }
+            }
             let Held::Page(block) = &mut slot.held else {
                 return;
             };
-            if !reaches(block, gone) {
-                return;
-            }
             let block = Arc::make_mut(block);
             let stored = block
                 .stored
@@ -928,20 +1216,22 @@ impl View {
             }
             if block.level > 0 {
                 for child in &mut block.slots {
-                    walk(child, gone, loose);
+                    walk(child, gone, (&mut *loose, &mut *forgotten));
                 }
             }
         }
         let Some(top) = &mut self.top else {
             return false;
         };
-        let Held::Page(block) = &top.held else {
-            return false;
+        let hit = match (top.read(), &top.held) {
+            (Some(block), _) => reaches(block, gone),
+            (None, Held::Stub(stub)) => gone(&stub.row.key),
+            (None, _) => false,
         };
-        if !reaches(block, gone) {
+        if !hit {
             return false;
         }
-        walk(top, gone, &mut self.loose);
+        walk(top, gone, (&mut self.loose, &mut self.forgotten));
         true
     }
 
@@ -952,19 +1242,21 @@ impl View {
         self.digest(hashes);
         let digest = match &self.top {
             Some(Slot {
-                held: Held::Page(_),
-                digest,
+                held: Held::Leaf(_),
                 ..
-            }) => *digest,
-            _ => None,
+            })
+            | None => None,
+            Some(top) => top.digest,
         };
         out.option(digest.as_ref(), &mut |out, digest| out.raw(digest));
         let mut leaves: Vec<(&Leaf, u8)> = Vec::new();
         let mut stack: Vec<&Slot> = self.top.iter().collect();
         while let Some(slot) = stack.pop() {
-            match &slot.held {
-                Held::Page(block) => stack.extend(block.slots.iter().rev()),
-                Held::Leaf(leaf) => leaves.push((leaf, slot.lvl)),
+            if let Held::Leaf(leaf) = &slot.held {
+                leaves.push((leaf, slot.lvl));
+            }
+            if let Some(block) = slot.read() {
+                stack.extend(block.slots.iter().rev());
             }
         }
         ViewPage::write_leaves(out, &leaves);
@@ -1003,13 +1295,16 @@ impl View {
             if total > limit {
                 break;
             }
-            let Held::Page(block) = &slot.held else {
-                continue;
-            };
-            if block.level == 0 {
-                total += Self::bytes(block)?;
-            } else {
-                stack.extend(&block.slots);
+            match (slot.read(), &slot.held) {
+                (Some(block), _) if block.level == 0 => total += Self::bytes(block)?,
+                (Some(block), _) => stack.extend(&block.slots),
+                (None, Held::Stub(stub)) if stub.row.key.position.level == 0 => {
+                    total += stub.row.stored(stub.nth).bytes;
+                }
+                // A page not read above level 0 stands in rows, as it was opened from: it counts
+                // as past any limit, and keeps them.
+                (None, Held::Stub(_)) => return Ok(u64::MAX),
+                (None, _) => {}
             }
         }
         Ok(total)
@@ -1023,9 +1318,10 @@ impl View {
         keys.extend(self.gone.drain(..));
         let mut stack: Vec<&Slot> = self.top.iter().collect();
         while let Some(slot) = stack.pop() {
-            let Held::Page(block) = &slot.held else {
+            if let Held::Leaf(_) = slot.held {
                 continue;
-            };
+            }
+            let block = slot.page(self.container)?;
             if let Some(stored) = block.stored() {
                 keys.insert(stored.key);
             }
@@ -1047,7 +1343,7 @@ impl View {
 
     /// `slot` with every page under it copied and written nowhere.
     fn unstored(slot: &Slot) -> Slot {
-        let Held::Page(block) = &slot.held else {
+        let Some(block) = slot.read() else {
             return slot.clone();
         };
         Slot {
@@ -1100,37 +1396,59 @@ impl View {
     /// of it unchanged, and all of that row.
     fn groups(slots: &[Slot]) -> Result<Vec<Group>, Error> {
         let mut out = Vec::new();
-        let mut open: Vec<Arc<Block>> = Vec::new();
+        let mut open: Vec<usize> = Vec::new();
         let mut bytes = 0;
-        for slot in slots {
-            let Held::Page(block) = &slot.held else {
-                return Err(Error::mismatch("a view page level out of order"));
+        for (at, slot) in slots.iter().enumerate() {
+            let size = match (slot.read(), &slot.held) {
+                (Some(block), _) => Self::bytes(block)?,
+                (None, Held::Stub(stub)) => stub.row.stored(stub.nth).bytes,
+                (None, _) => return Err(Error::mismatch("a view page level out of order")),
             };
-            let size = Self::bytes(block)?;
             if !open.is_empty() && bytes + size > BUDGET {
-                out.push(Self::close(std::mem::take(&mut open)));
+                out.push(Self::close(slots, std::mem::take(&mut open)));
                 bytes = 0;
             }
-            open.push(Arc::clone(block));
+            open.push(at);
             bytes += size;
         }
         if !open.is_empty() {
-            out.push(Self::close(open));
+            out.push(Self::close(slots, open));
         }
         Ok(out)
     }
 
-    fn close(blocks: Vec<Arc<Block>>) -> Group {
-        let first = blocks.first().and_then(|block| block.stored());
+    fn close(slots: &[Slot], members: Vec<usize>) -> Group {
+        let stored = |at: &usize| slots.get(*at).and_then(Slot::stored);
+        let first = members.first().and_then(stored);
         let kept = first
             .filter(|first| {
-                first.group == blocks.len()
-                    && blocks
+                first.group == members.len()
+                    && members
                         .iter()
-                        .all(|block| block.stored().is_some_and(|stored| stored.key == first.key))
+                        .all(|at| stored(at).is_some_and(|stored| stored.key == first.key))
             })
             .map(|first| first.key);
-        Group { blocks, kept }
+        Group { members, kept }
+    }
+
+    /// The item of a page not read, as its parent names it.
+    fn named(slot: &Slot, stub: &Stub, grouping: &mut Grouping) -> Item {
+        let stored = stub.row.stored(stub.nth);
+        let level0 = stub.row.key.position.level == 0;
+        if level0 {
+            grouping.stands.insert(stored.key.clone());
+        }
+        let anchor = stub.row.anchor(stub.nth);
+        let first = (level0 && anchor != stored.key.position.anchor).then_some(anchor);
+        Item {
+            node: Node::Page(stored.key),
+            digest: Some(stub.digest),
+            lvl: slot.lvl,
+            weight: slot.weight,
+            leaves: slot.leaves,
+            bytes: if level0 { stored.bytes } else { 0 },
+            first,
+        }
     }
 
     fn store(
@@ -1142,6 +1460,10 @@ impl View {
         let block = match &slot.held {
             Held::Leaf(_) => return Self::item(slot),
             Held::Page(block) => block,
+            Held::Stub(stub) => match stub.row.block(stub.nth) {
+                Some(block) => block,
+                None => return Ok(Self::named(slot, stub, grouping)),
+            },
         };
         if block.stored().is_none() {
             if block.level == 0 {
@@ -1149,12 +1471,22 @@ impl View {
             } else {
                 if block.level == 1 {
                     for group in Self::groups(&block.slots)? {
-                        match group.kept {
-                            Some(key) => {
-                                grouping.stands.insert(key);
-                            }
-                            None => self.group(nodes, &group.blocks, grouping)?,
+                        if let Some(key) = group.kept {
+                            grouping.stands.insert(key);
+                            continue;
                         }
+                        let mut blocks = Vec::with_capacity(group.members.len());
+                        for at in group.members {
+                            let child = block
+                                .slots
+                                .get(at)
+                                .ok_or_else(|| Error::mismatch("a view group past its page"))?;
+                            if let Held::Stub(stub) = &child.held {
+                                stub.row.fill(&*nodes)?;
+                            }
+                            blocks.push(Arc::clone(child.page(self.container)?));
+                        }
+                        self.group(nodes, &blocks, grouping)?;
                     }
                 }
                 let mut items = Vec::with_capacity(block.slots.len());
@@ -1271,7 +1603,7 @@ impl View {
                         leaf.data = Some(View::held(leaf, grouping)?);
                     }
                     Held::Leaf(_) => {}
-                    Held::Page(_) => walk(child, nodes, grouping)?,
+                    Held::Page(_) | Held::Stub(_) => walk(child, nodes, grouping)?,
                 }
             }
             Ok(())
@@ -1329,7 +1661,7 @@ impl View {
         for child in &mut block.slots {
             match &mut child.held {
                 Held::Leaf(leaf) => leaf.data = None,
-                Held::Page(_) => Self::strip(child, written),
+                Held::Page(_) | Held::Stub(_) => Self::strip(child, written),
             }
         }
     }
@@ -1362,6 +1694,88 @@ impl View {
             None => None,
         };
         Ok(view)
+    }
+
+    /// The view of kind `tree` a version's top item names, its top page not read: each page is
+    /// read where a walk steps into it (`Miss::Page`), every clone sharing what it read.
+    pub fn lazy(
+        container: u32,
+        tree: Tree,
+        nodes: &dyn Nodes,
+        top: Option<&Item>,
+    ) -> Result<Self, Error> {
+        let mut view = Self::of(container, tree);
+        view.top = match top {
+            Some(item) => Self::stubs(nodes, std::slice::from_ref(item))?.pop(),
+            None => None,
+        };
+        view.lazy = true;
+        Ok(view)
+    }
+
+    /// The slots a row's items name, each page a stub of the row it stands in: a group's pages
+    /// share one, read once. A page whose item claims no digest is read at once.
+    fn stubs(nodes: &dyn Nodes, items: &[Item]) -> Result<Vec<Slot>, Error> {
+        let mut out = Vec::with_capacity(items.len());
+        let mut at = 0;
+        while at < items.len() {
+            let item = &items[at];
+            let key = match &item.node {
+                Node::Leaf(leaf) => {
+                    out.push(Slot {
+                        held: Held::Leaf(leaf.clone()),
+                        digest: item.digest,
+                        lvl: item.lvl,
+                        weight: item.weight,
+                        leaves: item.leaves,
+                    });
+                    at += 1;
+                    continue;
+                }
+                Node::Page(key) => key,
+            };
+            let named = items[at..]
+                .iter()
+                .take_while(|named| matches!(&named.node, Node::Page(other) if other == key))
+                .collect::<Vec<_>>();
+            let row = Arc::new(Row {
+                key: key.clone(),
+                pages: named
+                    .iter()
+                    .map(|named| {
+                        let anchor = named
+                            .first
+                            .as_ref()
+                            .map_or_else(|| Arc::clone(&key.position.anchor), Arc::clone);
+                        (anchor, named.bytes)
+                    })
+                    .collect(),
+                read: OnceLock::new(),
+            });
+            if named.iter().any(|named| named.digest.is_none()) {
+                row.fill(nodes)?;
+            }
+            for (nth, named) in named.iter().enumerate() {
+                let held = match (named.digest, row.block(nth)) {
+                    (Some(digest), _) => Held::Stub(Stub {
+                        row: Arc::clone(&row),
+                        nth,
+                        digest,
+                    }),
+                    (None, Some(block)) => Held::Page(Arc::clone(block)),
+                    (None, None) => return Err(Error::mismatch("a view row read short")),
+                };
+                out.push(Slot {
+                    held,
+                    digest: named.digest,
+                    lvl: named.lvl,
+                    weight: named.weight,
+                    leaves: named.leaves,
+                });
+            }
+            at += named.len();
+        }
+        Ok(out)
     }
 
     /// The slots a row's items name, each page read whole: a group's pages share their row, read

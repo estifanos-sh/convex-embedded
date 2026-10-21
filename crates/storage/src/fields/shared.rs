@@ -166,7 +166,7 @@ impl Shared {
     ) -> Result<Text, StorageError> {
         let roots = Roots::decode(&drawn.tops).map_err(|refusal| refused(&refusal))?;
         let paged = Paged::overlay(keys, prefix, meta.generation, drawn.stamp);
-        Text::lazy(
+        Text::paged(
             CONTAINER,
             &paged,
             &roots,
@@ -217,7 +217,7 @@ impl Shared {
         let paged = Paged::new(keys, prefix, meta.generation);
         let rich = matches!(meta.kind, Kind::Rich);
         let mut text = if let Some(lists) = lists {
-            Text::lazy(CONTAINER, &paged, &roots, Self::lists(lists)?, rich).map_err(engine)?
+            Text::paged(CONTAINER, &paged, &roots, Self::lists(lists)?, rich).map_err(engine)?
         } else {
             let mut text =
                 Text::open(CONTAINER, &paged, &roots, Default::default(), rich).map_err(engine)?;
@@ -299,8 +299,9 @@ impl Shared {
         // pages apart.
         self.caught((keys, prefix))?;
         let pages = self.pages(keys, prefix);
+        self.canonical.project(&pages).map_err(engine)?;
         self.canonical
-            .reach(&pages, |text| text.root(&mut Hashes::default()))
+            .root(&mut Hashes::default())
             .map_err(engine)?;
         self.overlay = self.canonical.clone();
         self.drawn = false;
@@ -490,6 +491,7 @@ impl Shared {
                     Ok(_) => {
                         replay.text = placed;
                         if at == wanted {
+                            replay.text.read(&pages).map_err(engine)?;
                             image = Some(replay.text.value().map_err(engine)?);
                         }
                     }
@@ -612,6 +614,7 @@ impl Shared {
         for _ in 0..2 {
             self.ready((keys, prefix))?;
             let root = self.root((keys, prefix))?;
+            self.read((keys, prefix))?;
             out.push((self.overlay.value().map_err(engine)?, root));
             self.fold(writer);
         }
@@ -627,9 +630,8 @@ impl Shared {
     /// The overlay's view root.
     fn root(&mut self, (keys, prefix): (&Keys<'_>, &Prefix)) -> Result<[u8; 32], StorageError> {
         let reader = self.reader(keys, prefix);
-        self.overlay
-            .reach(&reader, |text| text.root(&mut Hashes::default()))
-            .map_err(engine)
+        self.overlay.project(&reader).map_err(engine)?;
+        self.overlay.root(&mut Hashes::default()).map_err(engine)
     }
 
     /// The overlay: what a handler reads.
@@ -638,7 +640,15 @@ impl Shared {
         (keys, prefix): (&Keys<'_>, &Prefix),
     ) -> Result<Value, StorageError> {
         self.ready((keys, prefix))?;
+        self.read((keys, prefix))?;
         self.overlay.value().map_err(engine)
+    }
+
+    /// The overlay read whole, for a read of the whole text: an operation that renders nothing
+    /// reads only the pages it reaches (`Text::paged`).
+    fn read(&mut self, (keys, prefix): (&Keys<'_>, &Prefix)) -> Result<(), StorageError> {
+        let reader = self.reader(keys, prefix);
+        self.overlay.read(&reader).map_err(engine)
     }
 
     pub(crate) fn canonical(
@@ -646,6 +656,8 @@ impl Shared {
         (keys, prefix): (&Keys<'_>, &Prefix),
     ) -> Result<Value, StorageError> {
         self.caught((keys, prefix))?;
+        let pages = self.pages(keys, prefix);
+        self.canonical.read(&pages).map_err(engine)?;
         self.canonical.value().map_err(engine)
     }
 
@@ -656,6 +668,7 @@ impl Shared {
         (keys, prefix): (&Keys<'_>, &Prefix),
     ) -> Result<Rope, StorageError> {
         self.ready((keys, prefix))?;
+        self.read((keys, prefix))?;
         Ok(self.overlay.content().clone())
     }
 
@@ -668,6 +681,7 @@ impl Shared {
         before: Option<&Rope>,
     ) -> Result<Option<Moved>, StorageError> {
         self.ready((keys, prefix))?;
+        self.read((keys, prefix))?;
         Ok(before
             .and_then(|before| {
                 self.overlay
@@ -727,7 +741,7 @@ impl Shared {
         }
         let stamp = self.meta.overlay.as_ref().map_or(0, |drawn| drawn.stamp) + 1;
         let reader = self.reader(keys, prefix);
-        self.overlay.reach(&reader, Text::project).map_err(engine)?;
+        self.overlay.project(&reader).map_err(engine)?;
         let mut paged = Paged::overlay(keys, prefix, self.meta.generation, stamp);
         let roots = if moved {
             if !retired.is_empty() {
@@ -782,6 +796,7 @@ impl Shared {
         clock: u64,
     ) -> Result<Option<Vec<v2::Edit>>, StorageError> {
         self.ready((keys, prefix))?;
+        self.read((keys, prefix))?;
         let changes = match written {
             _ if self.rich => {
                 let marks = self.overlay.marks().map_err(engine)?;
@@ -914,6 +929,7 @@ impl Shared {
         let mut lacking: Vec<u64> = lacking.into_iter().collect();
         if let Some(tip) = self.tip.filter(|tip| lacking.last() == Some(tip)) {
             lacking.pop();
+            self.read((keys, prefix))?;
             self.shown
                 .insert(tip, Some(self.overlay.value().map_err(engine)?));
         }
@@ -1015,9 +1031,7 @@ impl Shared {
         self.caught((keys, prefix))?;
         self.meta.version += 1;
         let mut paged = Paged::new(keys, prefix, self.meta.generation);
-        self.canonical
-            .reach(&paged, Text::project)
-            .map_err(engine)?;
+        self.canonical.project(&paged).map_err(engine)?;
         paged.stamp(self.meta.version);
         let roots = self
             .canonical
@@ -1164,12 +1178,12 @@ impl Shared {
             ));
         };
         let pages = self.pages(keys, prefix);
-        if self
+        self.canonical.project(&pages).map_err(engine)?;
+        let held = self
             .canonical
-            .reach(&pages, |text| text.root(&mut Hashes::default()))
-            .map_err(engine)?
-            != root
-        {
+            .root(&mut Hashes::default())
+            .map_err(engine)?;
+        if held != root {
             return Ok(Fed::Mismatch("the visible root".to_owned()));
         }
         // Placed at the version this step writes: kept while an after-image folds it.

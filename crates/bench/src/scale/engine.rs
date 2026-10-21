@@ -735,14 +735,16 @@ fn scatter(n: u64) -> Result<Cost, String> {
         None,
     )
     .map_err(fail)?;
-    text.project().map_err(fail)?;
+    text.project(&sequence::v2::store::Memory::default())
+        .map_err(fail)?;
     let (reads, steps) = (text.order.reads(), text.stretches());
     let gap = LONG / n;
     for (seq, at) in (2..).zip(0..n) {
         let place = (at * 7_919) % n;
         insert(&mut text, place * gap, LONG + at, seq)?;
     }
-    text.project().map_err(fail)?;
+    text.project(&sequence::v2::store::Memory::default())
+        .map_err(fail)?;
     Ok(Cost {
         reads: (text.order.reads() - reads).div_ceil(n),
         blocks: 0,

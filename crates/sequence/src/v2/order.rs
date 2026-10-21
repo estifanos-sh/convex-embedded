@@ -240,6 +240,7 @@ impl Order {
         match miss {
             Miss::Slot(slot) => self.fill(nodes, *slot),
             Miss::Id(id) => self.seek_id(nodes, id),
+            Miss::Page(row) => row.read(nodes),
         }
     }
 

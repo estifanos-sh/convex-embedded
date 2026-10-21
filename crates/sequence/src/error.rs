@@ -4,6 +4,7 @@ use value::Refusal;
 
 use crate::id::Id;
 use crate::tree::Slot;
+use crate::v2::view::Unread;
 
 /// What the engine refuses, each as the lexicon names it: bytes that are not a message, a write
 /// the API does not accept (`EMBEDDED_INVALID_ARGUMENT`), a write past a declared bound
@@ -17,17 +18,19 @@ pub enum Error {
     Mismatch(String),
     /// The page store failed to read or write.
     Store(String),
-    /// A walk reached what the order tree of page container `.0` has not read yet: its owner
-    /// reads it and walks again (`Text::reach`, `Field::reach`), so it never leaves the engine.
+    /// A walk reached what the order or view tree of page container `.0` has not read yet: its
+    /// owner reads it and walks again (`Text::reach`, `Field::reach`), so it never leaves the
+    /// engine.
     Unreached(u32, Miss),
 }
 
-/// What a walk of a partly read tree needs read: a stub it stepped into, or an item it looked up
-/// that no read part holds.
-#[derive(Clone, Copy, Debug)]
+/// What a walk of a partly read tree needs read: a stub it stepped into, an item it looked up
+/// that no read part holds, or a view's row (`View::lazy`), read in place for every clone.
+#[derive(Clone, Debug)]
 pub enum Miss {
     Slot(Slot),
     Id(Id),
+    Page(Unread),
 }
 
 impl Error {
@@ -70,7 +73,9 @@ impl fmt::Display for Error {
             Self::Invalid(what) | Self::Limit(what) => f.write_str(what),
             Self::Mismatch(what) => write!(f, "sequence: {what}"),
             Self::Store(what) => write!(f, "sequence: the page store failed: {what}"),
-            Self::Unreached(_, Miss::Slot(_)) => f.write_str("sequence: a page not read"),
+            Self::Unreached(_, Miss::Slot(_) | Miss::Page(_)) => {
+                f.write_str("sequence: a page not read")
+            }
             Self::Unreached(_, Miss::Id(_)) => f.write_str("sequence: an item on a page not read"),
         }
     }

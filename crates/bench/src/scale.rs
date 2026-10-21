@@ -176,6 +176,16 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                 ))
             }
         }),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("feed") => stores(args, |dir| {
+            if store::feeds(dir)? {
+                Ok(())
+            } else {
+                Err(storage::StorageError::Invariant(
+                    "a feed gate is not flat".to_owned(),
+                ))
+            }
+        }),
         Some("engine") => lines(engine::run()),
         Some("g9") => lines(chains::chains()),
         Some("g19") => lines(costs::lists()),
@@ -194,7 +204,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("rows") => rows::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] | search [dir] | composite [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | host | rows | device <pack>"
+                "usage: bench scale store [dir] | search [dir] | composite [dir] | feed [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | host | rows | device <pack>"
             );
             ExitCode::FAILURE
         }
