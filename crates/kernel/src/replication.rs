@@ -100,6 +100,7 @@ impl Core {
             return self.outbox.settle(call, failed(&failure));
         }
         self.replication.terminal = None;
+        self.hosted.stir();
         if self.replication.options.as_ref() != Some(&options) {
             let provider = options.provider;
             let replaced = self.replication.options.replace(options);
@@ -118,6 +119,7 @@ impl Core {
     /// Takes the host's `stop`, answered once the client has ended.
     pub(crate) fn stop(&mut self, call: u32) {
         self.replication.options = None;
+        self.hosted.stir();
         match &mut self.client {
             ClientState::Active(client) => client.stop(u64::from(call)),
             ClientState::Idle(_) => self.outbox.settle(call, done(Ok(()))),

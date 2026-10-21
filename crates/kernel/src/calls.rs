@@ -49,6 +49,8 @@ pub(crate) struct Calls {
     stands: Standing,
     /// How many times the store has moved to another partition.
     moves: u32,
+    /// How many times what decides whether a call may run, a gate or the partition, has changed.
+    epoch: u32,
     gates: BTreeMap<u32, Gate>,
     /// Calls whose provider's identity is not admitted yet.
     blocked: Vec<Waiting>,
@@ -60,6 +62,7 @@ impl Calls {
         Self {
             stands,
             moves: 0,
+            epoch: 0,
             gates: BTreeMap::new(),
             blocked: Vec::new(),
             ready: Vec::new(),
@@ -122,6 +125,10 @@ impl Calls {
         self.moves
     }
 
+    pub(crate) const fn epoch(&self) -> u32 {
+        self.epoch
+    }
+
     pub(crate) const fn standing(&self) -> &Standing {
         &self.stands
     }
@@ -137,6 +144,7 @@ impl Calls {
         if moved {
             self.moves = self.moves.wrapping_add(1);
         }
+        self.epoch = self.epoch.wrapping_add(1);
         self.stands = stands;
         moved
     }
@@ -145,6 +153,7 @@ impl Calls {
     /// be refused.
     pub(crate) fn gate(&mut self, provider: u32, gate: Gate, outbox: &mut Outbox) {
         self.gates.insert(provider, gate);
+        self.epoch = self.epoch.wrapping_add(1);
         if gate == Gate::Waiting {
             return;
         }
@@ -156,6 +165,7 @@ impl Calls {
     /// `provider` is gone: what waited on it is judged again, and is left.
     pub(crate) fn forget(&mut self, provider: u32, outbox: &mut Outbox) {
         self.gates.remove(&provider);
+        self.epoch = self.epoch.wrapping_add(1);
         for waiting in std::mem::take(&mut self.blocked) {
             self.arrive(waiting, outbox);
         }
@@ -164,6 +174,7 @@ impl Calls {
     /// `old` is replaced by `new`: what waited on one waits on the other.
     pub(crate) fn replace(&mut self, old: u32, new: u32) {
         self.gates.remove(&old);
+        self.epoch = self.epoch.wrapping_add(1);
         for waiting in &mut self.blocked {
             if let Stand::Provider { provider } = &mut waiting.request.stand {
                 if *provider == old {

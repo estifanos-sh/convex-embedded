@@ -105,9 +105,12 @@ pub(crate) struct Hosted {
     /// The watches the running session does not hold: a session started holds none of them.
     unsent: BTreeSet<u32>,
     /// Something happened that may let what waits go: an action or a mutation arrived, a row an
-    /// action waits on was mapped or dropped, the session they wait for may have started, or the
-    /// identity the store stands in moved.
+    /// action waits on was mapped or dropped, the session they wait for may have started or
+    /// ended, or the deployment or the store's close changed what they wait for.
     stirred: bool,
+    /// The calls' epoch the unsent watches were last judged at: a gate or the identity the store
+    /// stands in moving since may let one go.
+    judged: u32,
 }
 
 /// What an action's arguments are once their local ids are swapped for the hosted ids they map to.
@@ -244,8 +247,9 @@ impl Core {
     /// mutations and the watches' queries the session may now carry.
     pub(crate) fn send_hosted(&mut self, now: Time) {
         let stirred = std::mem::take(&mut self.hosted.stirred);
-        // A watch waits for the identity it is made as, which no event of the hosted calls marks.
-        if !stirred && self.hosted.unsent.is_empty() {
+        let moved =
+            std::mem::replace(&mut self.hosted.judged, self.calls.epoch()) != self.calls.epoch();
+        if !stirred && !moved {
             return;
         }
         let open = self.is_open();

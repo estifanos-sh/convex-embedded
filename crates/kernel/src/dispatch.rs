@@ -224,7 +224,6 @@ impl Core {
             if commit.scheduled {
                 self.schedule.stale();
             }
-            self.hosted.stir();
             self.replication.owe();
             self.watches.commit(&commit.change, &mut self.outbox);
         }
@@ -258,7 +257,6 @@ impl Core {
                 if commit.scheduled {
                     self.schedule.stale();
                 }
-                self.hosted.stir();
                 self.replication.owe();
                 let at = self.watches.commit(&commit.change, &mut self.outbox);
                 self.outbox.settle_at(call, answer, at);

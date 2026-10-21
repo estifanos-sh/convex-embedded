@@ -8,6 +8,8 @@
 //!   it did with one waiting (Principle 3: a wait ends on its event, the settlement that maps it).
 //! - `pending actions`: `n` actions of the deployment's waiting for an id of theirs to map: a
 //!   commit of a row none of them names costs the allocations it did with one waiting.
+//! - `queued hosted calls`: `n` hosted mutations queued for a session and `n` hosted queries
+//!   waiting to be sent on one: a commit of a row none names costs the allocations it did with one.
 //! - `system get`: a point read of one of `n` scheduled jobs through `db.system.get` costs what it
 //!   does with one job.
 //! - `system take`: `db.system.query` of the jobs table, `take(1)`, costs what it does with one job.
@@ -412,6 +414,53 @@ fn actions(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     }])
 }
 
+/// The allocations a commit of a row no hosted call names takes beyond one with nothing waiting,
+/// while `n` hosted mutations queue for a session and `n` hosted queries wait to be sent on one.
+fn queued(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("queued-{n}")))?;
+    driven.drive(vec![CoreInput::Connected {
+        socket: 1,
+        failure: Some(binding::HostFailure {
+            kind: binding::HostFailureKind::Refused,
+            message: "the gate's host refuses".to_owned(),
+        }),
+    }])?;
+    let commit = |driven: &mut Driven| {
+        let call = driven.next_call();
+        driven.turn(vec![CoreInput::Call {
+            call,
+            request: request(
+                CallKind::Mutation,
+                "notes:create",
+                &Value::Object(Object::new()),
+                call,
+            ),
+        }])
+    };
+    let notes = (0..n)
+        .map(|_| driven.note())
+        .collect::<Result<Vec<_>, _>>()?;
+    commit(&mut driven)?;
+    let bare = commit(&mut driven)?;
+    let mut inputs = Vec::new();
+    for (watch, note) in (1..=n).zip(notes) {
+        inputs.push(CoreInput::Watch {
+            watch,
+            provider: 0,
+            request: request(CallKind::Query, "hosted:query", &id(note.clone()), watch),
+            hosted: true,
+        });
+        let call = driven.next_call();
+        inputs.push(CoreInput::Call {
+            call,
+            request: request(CallKind::Mutation, "hosted:mutate", &id(note), call),
+        });
+    }
+    driven.drive(inputs)?;
+    driven.turn(Vec::new())?;
+    Ok(commit(&mut driven)?.saturating_sub(bare))
+}
+
 fn watch_args(run: &str, fields: &[(&str, f64)]) -> Value {
     let mut args = Object::new();
     args.insert("run", Value::String(run.to_owned()));
@@ -508,6 +557,29 @@ fn watch_laws(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     Ok(pass)
 }
 
+/// The hosted calls that wait for a session, as a commit of the device's own meets them.
+fn hosted_laws(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let (small, large) = (queued(pack, dir, n)?, queued(pack, dir, 10 * n)?);
+    let (pending, pending_large) = (actions(pack, dir, n)?, actions(pack, dir, 10 * n)?);
+    let waiting = super::flat(
+        "D1",
+        "pending actions",
+        "allocations per unrelated commit",
+        u64::from(n),
+        pending,
+        pending_large,
+    );
+    Ok(waiting
+        & super::flat(
+            "D13",
+            "queued hosted calls",
+            "allocations per unrelated commit",
+            u64::from(n),
+            small,
+            large,
+        ))
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
         eprintln!("usage: bench scale device <pack> [dir]");
@@ -524,15 +596,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             "D1",
             "pending watches",
             "allocations per idle turn",
-            u64::from(n),
-            small,
-            large,
-        );
-        let (small, large) = (actions(pack, &dir, n)?, actions(pack, &dir, 10 * n)?);
-        pass &= super::flat(
-            "D1",
-            "pending actions",
-            "allocations per unrelated commit",
             u64::from(n),
             small,
             large,
@@ -598,7 +661,10 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             small,
             large,
         );
-        Ok(pass & watch_laws(pack, &dir, 5 * n)? & super::runs::run(pack, &dir, u64::from(n))?)
+        Ok(pass
+            & hosted_laws(pack, &dir, n)?
+            & watch_laws(pack, &dir, 5 * n)?
+            & super::runs::run(pack, &dir, u64::from(n))?)
     })();
     std::fs::remove_dir_all(&dir).ok();
     match measured {
