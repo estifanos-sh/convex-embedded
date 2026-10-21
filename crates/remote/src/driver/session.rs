@@ -597,6 +597,40 @@ impl Session {
         self.identity_read(call)
     }
 
+    /// Authenticates the session under `provider` from now on, on the link it holds, and reads
+    /// the identity the deployment accepts for its token for the host's call `call`. A token or
+    /// read the replaced provider still waits on is let go, so no answer of its reaches the new
+    /// provider; the other calls it held are returned, for their caller to answer.
+    pub(crate) fn authenticate(
+        &mut self,
+        call: u64,
+        provider: Option<u32>,
+    ) -> RemoteResult<Vec<u64>> {
+        self.config.provider = provider;
+        self.auth_rejections = 0;
+        self.auth_stale = false;
+        self.auth_refused = false;
+        let mut replaced = Vec::new();
+        for (held, query) in self.ops.calls() {
+            if let Some(query) = query {
+                self.base.unsubscribe(query);
+            }
+            if held != call {
+                replaced.push(held);
+            }
+        }
+        if let Link::Token { op } = self.link {
+            self.ops.abandon(op);
+            self.begin()?;
+        }
+        if provider.is_none() {
+            self.token = None;
+            self.base.authenticate(AuthenticationToken::None);
+        }
+        self.identity(call)?;
+        Ok(replaced)
+    }
+
     /// The token the identity call asked for: the session authenticates with it, then reads.
     pub(crate) fn identity_token(&mut self, call: u64, token: Option<String>) -> RemoteResult<()> {
         let token = token.map_or(AuthenticationToken::None, AuthenticationToken::User);

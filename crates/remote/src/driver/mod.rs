@@ -140,6 +140,11 @@ pub enum Command {
     Pull { local_progress: bool },
     /// The identity the deployment accepts for the session's token.
     Identity,
+    /// Authenticates the session under `provider` on the socket it holds, as Convex's `setAuth`
+    /// does (convex-js `AuthenticationManager.setConfig`): the connection, its query set and its
+    /// reconnect state carry on. Answered as `Identity` is, for the new provider's token; an
+    /// identity read of the provider it replaces answers that the read closed.
+    Authenticate { provider: Option<u32> },
     /// A change to the scope.
     Scope(RemoteScope),
     /// Runs the deployment's action `path` once, as Convex's client does: it goes on the session's
@@ -766,6 +771,11 @@ impl RemoteDriver {
                 self.pulled.push(call);
             }
             Command::Identity => self.session.identity(call)?,
+            Command::Authenticate { provider } => {
+                for replaced in self.session.authenticate(call, provider)? {
+                    self.answer(replaced, Err(RemoteError::Closed));
+                }
+            }
             Command::Scope(scope) => {
                 self.scopes.push_back(scope);
                 self.answer(call, Ok(Answered::Done));

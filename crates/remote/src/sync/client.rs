@@ -80,6 +80,8 @@ pub struct SyncClient {
     older_queries: BTreeSet<QueryId>,
     older_mutations: BTreeSet<SessionRequestSeqNumber>,
     older_auth: bool,
+    /// The identity the last `Authenticate` queued on this connection named a user.
+    authenticated: bool,
 }
 
 impl Default for SyncClient {
@@ -110,6 +112,7 @@ impl SyncClient {
             older_queries: BTreeSet::new(),
             older_mutations: BTreeSet::new(),
             older_auth: false,
+            authenticated: false,
         }
     }
 
@@ -328,8 +331,16 @@ impl SyncClient {
             .collect()
     }
 
-    /// Queue `token` as the session's identity from the next identity version.
+    /// Queue `token` as the session's identity from the next identity version. Signing out a
+    /// session that names no user sends nothing, as convex-js clears auth only `if
+    /// (this.syncState.hasAuth())` (`AuthenticationManager.refetchToken`): a new identity version
+    /// would have the deployment run every query again for the identity it already holds.
     pub fn authenticate(&mut self, token: AuthenticationToken) {
+        let user = matches!(token, AuthenticationToken::User(_));
+        if !user && !self.authenticated {
+            return;
+        }
+        self.authenticated = user;
         let base_version = self.identity_version;
         self.identity_version += 1;
         self.outgoing.push_back(ClientMessage::Authenticate {
@@ -346,6 +357,7 @@ impl SyncClient {
         self.outgoing.clear();
         self.identity_version = 0;
         self.older_auth = false;
+        self.authenticated = false;
         if let Some(token) = token.filter(|token| *token != AuthenticationToken::None) {
             self.authenticate(token);
             self.older_auth = true;

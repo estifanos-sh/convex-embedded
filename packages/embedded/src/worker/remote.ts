@@ -110,8 +110,9 @@ export class WorkerRemote {
 
   /**
    * Makes `post`'s page the one the session takes its tokens from, unless a claim of a higher
-   * standing holds it; answers whether it does. A session authenticates as one identity, so the
-   * core starts one bound to another page's provider again under this page's.
+   * standing holds it; answers whether it does. A session authenticates as one provider, so the
+   * core authenticates one bound to another page's provider again under this page's, on the
+   * socket it holds.
    */
   async own(post: Post, standing: Standing, provider: number): Promise<boolean> {
     const attached = this.attached;

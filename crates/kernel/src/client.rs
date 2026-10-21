@@ -289,6 +289,15 @@ impl Client {
         self.pull(false);
     }
 
+    /// Authenticates the session under `provider` on the socket it holds, and reads the identity
+    /// the deployment accepts for its token.
+    pub(crate) fn authenticate(&mut self, provider: Option<u32>) {
+        self.wait(Input::Call {
+            call: IDENTITY,
+            command: Command::Authenticate { provider },
+        });
+    }
+
     /// Reads the identity the deployment accepts for the session.
     pub(crate) fn identify(&mut self) {
         self.wait(Input::Call {
@@ -405,6 +414,16 @@ impl Client {
             }
             input => input,
         };
+        // The session is the new provider's from the input that moves it on: an identity the run
+        // read before it answered the provider it replaced.
+        if let Input::Call {
+            command: Command::Authenticate { provider },
+            ..
+        } = &input
+        {
+            self.provider = *provider;
+            self.report.identity = None;
+        }
         if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.driver.input(now, input))) {
             self.driver
                 .panicked(RemoteExit::panic(payload.as_ref(), None));

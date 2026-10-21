@@ -126,10 +126,11 @@ export interface ClientState {
    */
   release: () => Promise<void>;
   /**
-   * Starts the replication session again under the current token provider, where the client
-   * replicates in this realm; the new session negotiates the identity and moves the partition.
+   * Authenticates the replication session under the current token provider, where the client
+   * replicates in this realm: on the socket it holds, as Convex's `setAuth` does, the core
+   * starting a new session only where the identity negotiated moves the store's partition.
    */
-  restart?: () => void;
+  authenticate?: () => void;
   runner: Runner;
 }
 
@@ -1102,9 +1103,9 @@ export class EmbeddedClient implements QuerySource {
     const installed = this.installing
       .catch(() => undefined)
       .then(async () => {
-        const { restart, runner } = await this.current();
+        const { authenticate, runner } = await this.current();
         await runner.identity.install(provider, source, replaces, this.hosted !== undefined);
-        restart?.();
+        authenticate?.();
       });
     this.installing = installed;
     installed.then(
@@ -1140,8 +1141,8 @@ export class EmbeddedClient implements QuerySource {
     const provider = this.provider;
     if (this.hosted === undefined || provider === 0 || this.ended) return;
     void this.current()
-      .then(async ({ restart, runner }) => {
-        if (restart !== undefined || runner.remote === undefined) return;
+      .then(async ({ authenticate, runner }) => {
+        if (authenticate !== undefined || runner.remote === undefined) return;
         await runner.remote.claim(standing, provider);
         if (this.claiming === provider) this.claiming = 0;
       })

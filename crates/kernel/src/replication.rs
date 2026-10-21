@@ -2,8 +2,9 @@
 //! stands (docs/laws/settlement.md, Replication). It starts the client the host's `start` asks
 //! for, reads the identity the deployment accepts, pulls on each local commit, reconnect and
 //! drained upload, and starts the client again after a failure once the reconnect clock lets it,
-//! after the store moved partition, and under options that differ. From the same facts it derives
-//! the one `status` every host reports and the reachability the watches answer by.
+//! after the store moved partition, and under options that differ beyond the provider, which the
+//! running session authenticates with in place. From the same facts it derives the one `status`
+//! every host reports and the reachability the watches answer by.
 
 use std::sync::Arc;
 
@@ -30,7 +31,7 @@ pub(crate) struct Replication {
     options: Option<RemoteOptions>,
     attach: Attach,
     /// An identity read of the attached session in flight.
-    reading: bool,
+    reading: Reading,
     /// The store's partition moves as the session attached; a later move restarts it.
     moves: Option<u32>,
     /// A pull owed to the client, and whether local writes wait for it.
@@ -47,6 +48,17 @@ pub(crate) struct Replication {
     terminal: Option<Failure>,
     connections: u32,
     status: Option<Status>,
+}
+
+/// An identity read of the session in flight: none, one of the provider it started under or of
+/// one the store does not yet serve, or one of a provider it authenticated with in place, whose
+/// answer keeps the session bound to the partition it attached in.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Reading {
+    #[default]
+    Idle,
+    Identity,
+    Authenticate,
 }
 
 /// Where the client's session stands with the deployment: none running, reading the identity
@@ -76,7 +88,8 @@ impl Replication {
 
 impl Core {
     /// Takes the host's `start`, answered once taken: options that differ from the running
-    /// session's restart it under them, and a start after a terminal end replicates again.
+    /// session's only in the provider authenticate it again in place, any other difference
+    /// restarts it under them, and a start after a terminal end replicates again.
     pub(crate) fn start(&mut self, call: u32, options: RemoteOptions) {
         if !self.is_open() {
             return self
@@ -88,8 +101,16 @@ impl Core {
         }
         self.replication.terminal = None;
         if self.replication.options.as_ref() != Some(&options) {
-            self.replication.options = Some(options);
-            self.restart();
+            let provider = options.provider;
+            let replaced = self.replication.options.replace(options);
+            if replaced.is_some_and(|mut replaced| {
+                replaced.provider = provider;
+                self.replication.options.as_ref() == Some(&replaced)
+            }) {
+                self.authenticate(provider);
+            } else {
+                self.restart();
+            }
         }
         self.outbox.settle(call, CoreAnswer::Done);
     }
@@ -101,6 +122,22 @@ impl Core {
             ClientState::Active(client) => client.stop(u64::from(call)),
             ClientState::Idle(_) => self.outbox.settle(call, done(Ok(()))),
         }
+    }
+
+    /// A start that changes only the provider authenticates the running session under it on the
+    /// socket it holds, as Convex's `setAuth` does (convex-js `AuthenticationManager.setConfig`,
+    /// `WebSocketManager.pause` and `resume`): the connection count and the reconnect clock carry
+    /// on. The session stays only while the store stays in its partition: an identity that moves
+    /// it ends the session (`supervise`), and the next one starts in the partition it moved to.
+    fn authenticate(&mut self, provider: Option<u32>) {
+        let ClientState::Active(client) = &mut self.client else {
+            return;
+        };
+        if !client.running() {
+            return;
+        }
+        client.authenticate(provider);
+        self.replication.reading = Reading::Authenticate;
     }
 
     /// Ends the running client, which the next turn lets go of and starts again.
@@ -175,8 +212,10 @@ impl Core {
             .as_ref()
             .and_then(|options| options.provider);
         if let Some(provider) = provider {
-            if !replication.reading && !self.calls.serves(&Stand::Provider { provider }) {
-                replication.reading = true;
+            if replication.reading == Reading::Idle
+                && !self.calls.serves(&Stand::Provider { provider })
+            {
+                replication.reading = Reading::Identity;
                 client.identify();
             }
         }
@@ -225,7 +264,7 @@ impl Core {
         }
         let replication = &mut self.replication;
         replication.attach = Attach::Detached;
-        replication.reading = false;
+        replication.reading = Reading::Idle;
         replication.moves = None;
         replication.diagnostic = None;
     }
@@ -301,15 +340,18 @@ impl Core {
                     replication.failures = 0;
                     replication.owe();
                 }
-                // The read binds the session to the partition it moved the store to.
-                replication.moves = None;
-                replication.reading = false;
+                // The read binds the session to the partition it moved the store to, unless the
+                // session authenticated in place, which a move ends instead.
+                if replication.reading != Reading::Authenticate {
+                    replication.moves = None;
+                }
+                replication.reading = Reading::Idle;
             }
             // The driver's end answers the read too, and is reported on its own.
             Some(Err(RemoteError::Exited(_) | RemoteError::Closed)) | None => {}
             Some(Err(error)) => {
                 let failure = Failure::from(error);
-                self.replication.reading = false;
+                self.replication.reading = Reading::Idle;
                 if self.terminal(&failure) {
                     self.end(failure);
                 } else if self.replication.attach == Attach::Reading {

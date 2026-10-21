@@ -66,7 +66,7 @@ Two codes name an outcome the caller cannot learn from the call itself:
 - `EMBEDDED_HOSTED_INDETERMINATE`: a hosted mutation or action returned no definitive result
   before the client closed: a socket took it, so the deployment may have committed it, and no
   session is left to send it again. A hosted mutation a replication session's driver ended before
-  its answer (a new provider, a partition move, a failure the session restarts after) is not
+  its answer (a partition move, new options, a failure the session restarts after) is not
   indeterminate: the store keeps one Convex session for its life, its id and the request id it
   numbers from in the store (`store.remote().session()`), every request numbered before a socket
   takes it, so the next driver sends the mutation again under the same session and request id,

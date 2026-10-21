@@ -84,7 +84,7 @@ export class ProcessClient extends EmbeddedClient {
       migrated();
     }
     let stops: Array<(() => void) | undefined> = [];
-    let restart: (() => void) | undefined;
+    let authenticate: (() => void) | undefined;
     try {
       await this.reinstall(runner);
       if (hosted !== undefined) {
@@ -96,7 +96,8 @@ export class ProcessClient extends EmbeddedClient {
             if (storeReopen(error)) this.reopen();
           }),
         ];
-        // The core restarts the session under a provider other than the one it runs with.
+        // A start under another provider authenticates the running session in place; the core
+        // starts a new one only where the identity it negotiates moves the store's partition.
         const start = () =>
           remote.start({
             ...(this.provider === 0 ? {} : { provider: this.provider }),
@@ -107,7 +108,7 @@ export class ProcessClient extends EmbeddedClient {
             url: hosted.url,
           });
         await start();
-        restart = () => void start().catch(() => undefined);
+        authenticate = () => void start().catch(() => undefined);
       }
     } catch (error) {
       this.tracer.close(opening, error);
@@ -130,7 +131,7 @@ export class ProcessClient extends EmbeddedClient {
         close().catch((error: unknown) => {
           if (!storeReopen(error)) throw error;
         }),
-      restart,
+      authenticate,
       runner,
     };
   }

@@ -63,10 +63,17 @@ unplace's target), and applies only where they hold, so no op lands by position 
 - Partition switch: a mid-session `client.setAuth` or `clearAuth` that moves the store to another
   partition leaves the client as an open on that partition would. Every watch and page re-reads
   that partition's rows, and nothing of the partition it left (rows, results, fields) is
-  served. Replication restarts there: a replication session authenticates with the one token
-  provider it started under, so an auth change starts a new session, and a session the store
-  moved under is replaced by one started on its partition (its replica, pulls and pushes); the
-  core does both itself (`crates/kernel/src/replication.rs`), a host only naming the provider. A write the left
+  served. An auth change authenticates the running session in place, as Convex's `setAuth` does
+  (convex-js `browser/sync/authentication_manager.ts`, `setConfig`; `web_socket_manager.ts`,
+  `pause` and `resume`): the session sends `Authenticate` with the new provider's token on the
+  socket it holds and reads the identity the deployment accepts, its connection, query set and
+  reconnect state carrying on, so the change counts no connection (`connectionCount`) and no
+  failure (`connectionRetries`). Where that identity keeps the store in its partition (the same
+  subject, a refreshed token, signed out to signed out) the session continues; where it moves the
+  store to another partition, the session ends and one started on that partition replaces it (its
+  replica, pulls and pushes), as does a session the store moved under any other way. That end is
+  deliberate: it arms no reconnect backoff and counts no failure. The core does all of it itself
+  (`crates/kernel/src/replication.rs`), a host only naming the provider. A write the left
   partition holds unpushed stays with it and lands once, under the identity it was made under.
   An application holding state across the move (an open document) drops it when the move is
   accepted, as it would on open. `set` and `clear` take one path: the identity the client ran as
@@ -99,10 +106,11 @@ unplace's target), and applies only where they hold, so no op lands by position 
   uploads or pulls one partition's data under another identity's token. A POST's answer is the
   one store write that crosses a move: it keeps its receipt only on its own upload, in the
   partition that upload was claimed in and under that claim, and lets the claim go there
-  ("Files", Durable). A session is started for
-  one token provider (`RemoteOptions.provider`), every `Effect::Auth` names it, and a provider the
-  application has replaced answers no token, so the session never authenticates as another
-  identity. The core answers a call or watch only
+  ("Files", Durable). A session authenticates for
+  one token provider at a time (`RemoteOptions.provider`; a start naming another moves it on in
+  place), every `Effect::Auth` names it, a token or identity read the replaced provider still
+  waited on is let go, and a provider the application has replaced answers no token, so the
+  session never authenticates as another identity. The core answers a call or watch only
   while its store stands in the partition of the identity it was made as: a call waits, and a
   watch neither runs nor answers, until it does. The core orders the calls (`crates/kernel/src/calls.rs`):
   a write, and anything that moves the store, is an exclusive call, which runs alone in the order it
@@ -145,9 +153,10 @@ unplace's target), and applies only where they hold, so no op lands by position 
   provider is its own number in the leader, which numbers it for the core and installs it again on
   every store it opens. In the browser
   the worker's session takes its tokens from the page: each `set` and `clear` installs a new
-  token provider, a session is bound to the provider of its first token, and the leader refuses it
-  any later provider's, so it never authenticates past an identity change and restarts under the
-  new provider instead.
+  token provider, a session authenticates with one provider at a time, and the leader answers no
+  token of a provider the page replaced, so the session never authenticates as an identity the
+  page left: it authenticates in place under the new provider, and ends only where the identity
+  that provider names moves the store's partition.
 - Row deletion: deleting a row detaches its fields, leaving them to nothing that reads them: no
   query reaches them through the row, and a replay that writes one fails as Convex's `patch` of a
   missing document does, settling its record `rejected`. A revision that can restore the row
