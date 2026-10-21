@@ -83,7 +83,11 @@ to the document it read, not on a changed value.
 A page answers from its rows and each collaborative field's head ("App tables and the component"),
 read with the rows' collaborative values in one call a read batch: the lineage id of a row a replica
 inserted offline, and each field's `fieldRef`, the seq its head stands at and, for a field the run
-read, the capability that discloses it (`{seq, cap}`). Those reads are the page run's,
+read, the capability that discloses it (`{seq, cap}`). Reads a run makes while such a call is in
+flight (`Promise.all` over `ctx.db.get`) go together in the next, which that call's answer sends,
+never a wait for more. A stream (`for await` over a query) costs a call a row it yields and reads
+none ahead: Convex's read set covers only the rows a stream has yielded, so a row read ahead would
+run the page again on writes its handler never reached. Those reads are the page run's,
 so its watch runs again when the sequencer moves a field its run read, or another field of its rows
 starts. A page's answer discloses
 exactly that: each row's lineage, and each field's kind and `fieldRef` with its `{seq, cap}`, or as a

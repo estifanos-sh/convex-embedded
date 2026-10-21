@@ -10,6 +10,7 @@ import { FilesCost } from "./files";
 import { HeadCost } from "./heads";
 import { MeterCost } from "./meter";
 import { QueueCost } from "./queue";
+import { RowsCost } from "./rows";
 import { SlotsCost } from "./slots";
 import { Race } from "./v2";
 
@@ -129,6 +130,15 @@ export class Scale {
         small: count(filesSmall),
         large: count(filesLarge),
       });
+    const [rowsSmall, rowsLarge] = [await RowsCost.run(200), await RowsCost.run(2_000)];
+    gates.push({
+      item: "C5",
+      name: "row gets",
+      unit: "render calls past one a batch",
+      n: 200,
+      small: rowsSmall,
+      large: rowsLarge,
+    });
     gates.push({
       item: "20",
       name: "clones",

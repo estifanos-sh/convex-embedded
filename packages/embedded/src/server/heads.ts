@@ -43,19 +43,71 @@ export interface Source {
   ): Promise<ReadonlyMap<string, Row>>;
 }
 
+/** A read waiting for the render call in flight to answer. */
+interface Ask {
+  readonly table: string;
+  readonly rowIds: readonly string[];
+  readonly built: readonly string[];
+  readonly answer: PromiseWithResolvers<ReadonlyMap<string, Row>>;
+}
+
 /**
  * Hosted reads as a query or a page reads them (docs/laws/component.md): every collaborative field
  * at its head, the value of each the read builds, with the seq and capability the page discloses to
  * `identity`.
+ *
+ * A read made while a render call is in flight waits for its answer and goes in the next call with
+ * every other read of the same table and fields made meanwhile: `Promise.all` over `ctx.db.get`
+ * costs a call per batch of rows, not one a row. The call's answer is the event that sends the next
+ * one; no read waits for anything else, and one made with nothing in flight is sent at once.
  */
 export class Heads implements Source {
+  readonly #asks: Ask[] = [];
+  #flying = false;
+
   constructor(
     private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "runQuery">,
     private readonly installation: Installation,
     private readonly identity: string | undefined,
   ) {}
 
-  async read(
+  read(
+    table: string,
+    rowIds: readonly string[],
+    built: readonly string[],
+  ): Promise<ReadonlyMap<string, Row>> {
+    const answer = Promise.withResolvers<ReadonlyMap<string, Row>>();
+    this.#asks.push({ table, rowIds, built, answer });
+    if (!this.#flying) void this.#fly();
+    return answer.promise;
+  }
+
+  async #fly(): Promise<void> {
+    this.#flying = true;
+    while (this.#asks.length > 0) {
+      const groups = new Map<string, Ask[]>();
+      for (const ask of this.#asks.splice(0)) {
+        const key = JSON.stringify([ask.table, ask.built]);
+        const group = groups.get(key);
+        if (group === undefined) groups.set(key, [ask]);
+        else group.push(ask);
+      }
+      for (const asks of groups.values()) {
+        const [first] = asks;
+        if (first === undefined) continue;
+        const rowIds = [...new Set(asks.flatMap(({ rowIds }) => rowIds))];
+        try {
+          const out = await this.#render(first.table, rowIds, first.built);
+          for (const { answer } of asks) answer.resolve(out);
+        } catch (error) {
+          for (const { answer } of asks) answer.reject(error);
+        }
+      }
+    }
+    this.#flying = false;
+  }
+
+  async #render(
     table: string,
     rowIds: readonly string[],
     built: readonly string[],
@@ -63,7 +115,7 @@ export class Heads implements Source {
     const out = new Map<string, Row>();
     const rows = Heads.rows(this.installation, table, rowIds);
     const builds = new Set(built);
-    for (const batch of Heads.batches(rows, 1)) {
+    for (const batch of Heads.batches(rows, rows[0]?.fields.length ?? 1)) {
       const answers = await this.ctx.runQuery(this.installation.component.sequencer.render, {
         rows: batch,
         built: [...built],
