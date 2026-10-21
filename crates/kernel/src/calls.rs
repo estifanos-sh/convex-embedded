@@ -171,19 +171,6 @@ impl Calls {
         }
     }
 
-    /// `old` is replaced by `new`: what waited on one waits on the other.
-    pub(crate) fn replace(&mut self, old: u32, new: u32) {
-        self.gates.remove(&old);
-        self.epoch = self.epoch.wrapping_add(1);
-        for waiting in &mut self.blocked {
-            if let Stand::Provider { provider } = &mut waiting.request.stand {
-                if *provider == old {
-                    *provider = new;
-                }
-            }
-        }
-    }
-
     fn verdict(&self, stand: &Stand) -> Verdict {
         match stand {
             Stand::Any => Verdict::Serve,

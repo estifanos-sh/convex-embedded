@@ -236,10 +236,11 @@ internal class Device private constructor(
       is CoreEffect.Taken -> Unit
       is CoreEffect.Cancel -> transfers.cancel(effect.op)
       is CoreEffect.Close -> sockets.close(effect.socket)
-      is CoreEffect.Auth -> identity.token(effect.op, effect.provider, effect.forceRefreshToken)
+      is CoreEffect.Auth -> identity.token(effect.op, effect.forceRefreshToken)
       is CoreEffect.Upload -> transfers.upload(effect.op, effect.upload)
       is CoreEffect.Download -> transfers.download(effect.op, effect.url, effect.chunk)
       is CoreEffect.Identity -> Unit
+      is CoreEffect.Holder -> Unit
       is CoreEffect.Moved -> Unit
       is CoreEffect.Trace -> Unit
       is CoreEffect.Tick -> Unit
@@ -252,8 +253,9 @@ internal class Device private constructor(
   }
 
   /**
-   * Replicates with the deployment as the provider installed now: the core attaches, pulls,
-   * restarts after a failure on its reconnect clock, and starts again under another provider.
+   * Replicates with the deployment as the provider the core decides holds the session: the core
+   * attaches, pulls, restarts after a failure on its reconnect clock, and authenticates again when
+   * the application sets another source.
    */
   suspend fun replicate() {
     val deployment = deployment ?: return
@@ -267,7 +269,6 @@ internal class Device private constructor(
             moduleGraphHash = moduleGraphHash,
             contractId = Contract.WIRE,
             convexClientHeader = deployment.clientId,
-            provider = identity.current.takeIf { provider -> provider != 0L },
           ),
         )
       }
@@ -311,6 +312,7 @@ internal class Device private constructor(
 
   private suspend fun start() {
     ask { CoreInput.Install(it, app.root, emptyList()) }
+    identity.arrive()
     give(CoreInput.Jobs(local = deployment != null))
     replicate()
   }

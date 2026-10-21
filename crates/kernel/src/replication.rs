@@ -2,9 +2,10 @@
 //! stands (docs/laws/settlement.md, Replication). It starts the client the host's `start` asks
 //! for, reads the identity the deployment accepts, pulls on each local commit, reconnect and
 //! drained upload, and starts the client again after a failure once the reconnect clock lets it,
-//! after the store moved partition, and under options that differ beyond the provider, which the
-//! running session authenticates with in place. From the same facts it derives the one `status`
-//! every host reports and the reachability the watches answer by.
+//! after the store moved partition, and under options that differ. The session takes its tokens
+//! from the provider the core judges holds it (`remote::Claims`), and authenticates in place when
+//! that provider, or its source, changes. From the same facts it derives the one `status` every
+//! host reports and the reachability the watches answer by.
 
 use std::sync::Arc;
 
@@ -25,6 +26,10 @@ const TERMINAL: [&str; 1] = ["EMBEDDED_PROTOCOL_MISMATCH"];
 pub(crate) struct Replication {
     /// What the host's last `start` asked to replicate with; none until one, and after `stop`.
     options: Option<RemoteOptions>,
+    /// The provider the session takes its tokens from, and which of its sources.
+    holder: Option<(u32, u32)>,
+    /// The store's gates and partition as `holder` was last judged against them.
+    judged: Option<u32>,
     attach: Attach,
     /// An identity read of the attached session in flight.
     reading: Reading,
@@ -84,8 +89,7 @@ impl Replication {
 
 impl Core {
     /// Takes the host's `start`, answered once taken: options that differ from the running
-    /// session's only in the provider authenticate it again in place, any other difference
-    /// restarts it under them, and a start after a terminal end replicates again.
+    /// session's restart it under them, and a start after a terminal end replicates again.
     pub(crate) fn start(&mut self, call: u32, options: RemoteOptions) {
         if !self.is_open() {
             return self
@@ -98,16 +102,8 @@ impl Core {
         self.replication.terminal = None;
         self.hosted.stir();
         if self.replication.options.as_ref() != Some(&options) {
-            let provider = options.provider;
-            let replaced = self.replication.options.replace(options);
-            if replaced.is_some_and(|mut replaced| {
-                replaced.provider = provider;
-                self.replication.options.as_ref() == Some(&replaced)
-            }) {
-                self.authenticate(provider);
-            } else {
-                self.restart();
-            }
+            self.replication.options = Some(options);
+            self.restart();
         }
         self.outbox.settle(call, CoreAnswer::Done);
     }
@@ -122,20 +118,56 @@ impl Core {
         }
     }
 
-    /// A start that changes only the provider authenticates the running session under it on the
-    /// socket it holds, as Convex's `setAuth` does (convex-js `AuthenticationManager.setConfig`,
-    /// `WebSocketManager.pause` and `resume`): the connection count and the reconnect clock carry
-    /// on. The session stays only while the store stays in its partition: an identity that moves
-    /// it ends the session (`Command::Authenticate`), and the next one starts in the partition it
-    /// moved to.
-    fn authenticate(&mut self, provider: Option<u32>) {
+    /// The last client that replicates left: replication stops as the host's `stop` does.
+    pub(crate) fn idle(&mut self) {
+        self.journal.stopped();
+        self.replication.options = None;
+        self.hosted.stir();
+        self.restart();
+    }
+
+    /// Judges the provider the session takes its tokens from where a client arrived, set its
+    /// source or left, or the store's gates moved. A new holder, or a new source of it,
+    /// authenticates the running session in place; with none left, a session under a provider
+    /// ends, and the next starts only where the store is signed out.
+    pub(crate) fn hold(&mut self) {
+        let epoch = self.calls.epoch();
+        let served = self.replication.judged != Some(epoch);
+        self.replication.judged = Some(epoch);
+        if !self.identity.moved() && !served {
+            return;
+        }
+        let holder = self.identity.holder(&self.calls);
+        let before = self.replication.holder;
+        if holder == before {
+            return;
+        }
+        self.replication.holder = holder;
+        if holder.map(|(provider, _)| provider) != before.map(|(provider, _)| provider) {
+            self.outbox.effect(&CoreEffect::Holder {
+                provider: holder.map(|(provider, _)| provider),
+            });
+        }
+        match holder {
+            Some(holder) => self.authenticate(holder),
+            None if before.is_some() => self.restart(),
+            None => {}
+        }
+    }
+
+    /// The session authenticates as `holder` on the socket it holds, as Convex's `setAuth` does
+    /// (convex-js `AuthenticationManager.setConfig`, `WebSocketManager.pause` and `resume`): the
+    /// connection count and the reconnect clock carry on. The session stays only while the store
+    /// stays in its partition: an identity that moves it ends the session
+    /// (`Command::Authenticate`), and the next one starts in the partition it moved to.
+    fn authenticate(&mut self, holder: (u32, u32)) {
         let ClientState::Active(client) = &mut self.client else {
             return;
         };
         if !client.running() {
             return;
         }
-        client.authenticate(provider);
+        client.authenticate(holder);
         self.replication.reading = Reading::Authenticate;
     }
 
@@ -149,14 +181,12 @@ impl Core {
     }
 
     /// Whether replication is wanted now: started, not ended for good, and not held for a store
-    /// that holds an identity while the options name no provider to negotiate it with.
+    /// that holds an identity while no provider holds the session to negotiate it with.
     fn wanted(&self) -> bool {
-        let Some(options) = &self.replication.options else {
-            return false;
-        };
-        self.is_open()
+        self.replication.options.is_some()
+            && self.is_open()
             && self.replication.terminal.is_none()
-            && (options.provider.is_some() || self.calls.standing().identity.is_none())
+            && (self.replication.holder.is_some() || self.calls.standing().identity.is_none())
     }
 
     /// Whether the host asked to replicate with a deployment.
@@ -206,11 +236,7 @@ impl Core {
         }
         replication.owed = false;
         // A provider whose identity the store does not yet serve is negotiated in this session.
-        let provider = replication
-            .options
-            .as_ref()
-            .and_then(|options| options.provider);
-        if let Some(provider) = provider {
+        if let Some((provider, _)) = replication.holder {
             if replication.reading == Reading::Idle
                 && !self.calls.serves(&Stand::Provider { provider })
             {
@@ -233,7 +259,15 @@ impl Core {
         let ClientState::Idle(operations) = &mut self.client else {
             return;
         };
-        match Client::open(options, Arc::clone(&self.store), entropy, now, operations) {
+        let holder = self.replication.holder;
+        match Client::open(
+            options,
+            holder,
+            Arc::clone(&self.store),
+            entropy,
+            now,
+            operations,
+        ) {
             Ok(mut client) => {
                 for input in self.posted.drain(..) {
                     client.give(input);

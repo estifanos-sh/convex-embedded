@@ -2,10 +2,9 @@ import { UploadToken } from "../client/upload-token";
 import { gather, type Incoming, type Outgoing, type Transfer } from "../storage/transfer";
 import type { Dialer, Line } from "../storage/socket";
 import type { ConnectionFrame } from "../client/connection";
-import type { Standing } from "../client/runner";
 import { EmbeddedError } from "../lib/error";
 import type { RemoteTransportHost, RemoteTransportIngress } from "../storage/types";
-import { type RemoteInit, type WorkerFrame, type WorkerResponse } from "./protocol";
+import type { RemoteInit, WorkerFrame } from "./protocol";
 import type { Performers, Worker } from "./runtime";
 
 /** The driver reading this socket's frames has ended, so nothing reads them any more. */
@@ -23,28 +22,17 @@ export type RemoteSocketState =
   | { kind: "connect"; id: number; socket: Line; reject: (error: Error) => void }
   | { kind: "open"; id: number; socket: Line };
 
-const RANKS: Readonly<Record<Standing, number>> = { standby: 0, held: 1, fresh: 2 };
-
-type Post = (message: WorkerResponse) => void;
-
 /**
- * The worker's side of hosted replication: the socket the core's client runs over, the page
- * whose provider the session takes its tokens from, and the relay of what the core reports to
- * every page. The core owns the session itself: it attaches, pulls, starts again after a failure
- * and derives the one status the pages show (docs/laws/settlement.md, Replication).
+ * The worker's side of hosted replication: the socket the core's client runs over, and the relay
+ * of what the core reports to every page. The core owns the session itself: it attaches, pulls,
+ * starts again after a failure, judges which page's provider it takes its tokens from, stops once
+ * no page replicates, and derives the one status the pages show (docs/laws/settlement.md,
+ * Replication).
  */
 export class WorkerRemote {
   socket: RemoteSocketState = { kind: "idle" };
   /** The last replication frame, replayed to a runner that attaches later. */
   frame?: WorkerFrame;
-  private attached?: { init: RemoteInit; post: Post };
-  /**
-   * The standing of the claim that made `attached.post` the session's page: none while it is
-   * only the first page to attach, whose session runs under no provider, which the core holds
-   * while the store holds an identity, so a leader that took over never authenticates the shared
-   * store as its own page's identity before the page whose claim held it re-asserts it.
-   */
-  private standing: Standing | undefined;
   private key?: string;
   /**
    * The downloads in flight, which the core cancels: a transfer ends by its answer or that
@@ -52,8 +40,6 @@ export class WorkerRemote {
    * never aborted: its answer settles its upload whichever client is running then.
    */
   private readonly downloads = new Map<number, AbortController>();
-  /** The core's number for the token provider of the page the session takes its tokens from. */
-  private provider = 0;
 
   private readonly dialer: Dialer;
   private readonly transfer: Transfer;
@@ -69,11 +55,6 @@ export class WorkerRemote {
     host.runner.connection?.subscribe((frame) => this.relay(frame));
   }
 
-  /** Whether replication runs. */
-  get active(): boolean {
-    return this.attached !== undefined;
-  }
-
   /** Adopts `init` as the configuration; `false` when a different one is already adopted. */
   adopt(init: RemoteInit): boolean {
     const key = JSON.stringify({
@@ -87,65 +68,16 @@ export class WorkerRemote {
     return true;
   }
 
-  /** Replicates for `init`; the session takes its tokens from `post`'s page until another claims it. */
-  ensure(init: RemoteInit, post: Post): Promise<void> {
+  /** Replicates for `init`, answered once the core took it. */
+  async ensure(init: RemoteInit): Promise<void> {
     if (!this.adopt(init)) {
       throw new EmbeddedError(
         "EMBEDDED_RUNTIME",
         "ConvexEmbeddedClient cannot attach to an existing runtime with a different remote configuration.",
       );
     }
-    this.attached = { init, post: this.attached?.post ?? post };
-    return this.start();
-  }
-
-  /** Whether the session takes its tokens from `post`'s page. */
-  owns(post: Post): boolean {
-    return this.attached?.post === post;
-  }
-
-  /**
-   * Makes `post`'s page the one the session takes its tokens from, unless a claim of a higher
-   * standing holds it; answers whether it does. A session authenticates as one provider, so the
-   * core authenticates one bound to another page's provider again under this page's, on the
-   * socket it holds.
-   */
-  async own(post: Post, standing: Standing, provider: number): Promise<boolean> {
-    const attached = this.attached;
-    if (attached === undefined) return false;
-    // The holder re-claiming keeps the session at the higher of its standings.
-    if (attached.post === post && this.standing !== undefined) {
-      if (RANKS[standing] > RANKS[this.standing]) this.standing = standing;
-    } else if (this.standing !== undefined && RANKS[standing] < RANKS[this.standing]) {
-      return false;
-    } else {
-      this.standing = standing;
-    }
-    this.provider = provider;
-    this.attached = { init: attached.init, post };
-    await this.start();
-    return true;
-  }
-
-  /**
-   * The holder `from` left: its standing goes with it, and in the same step `to` (when there is
-   * one) takes the session as a standby, so no claim of a page that is gone outranks the
-   * successor or the claims after it. Answers whether `from` still held the session.
-   */
-  handOff(from: Post, to: Post | undefined): boolean {
-    const attached = this.attached;
-    if (attached === undefined || attached.post !== from) return false;
-    this.standing = to === undefined ? undefined : "standby";
-    if (to !== undefined) this.attached = { init: attached.init, post: to };
-    return true;
-  }
-
-  private async start(): Promise<void> {
-    const attached = this.attached;
-    if (attached === undefined || this.host.closed) return;
-    const { init } = attached;
+    if (this.host.closed) return;
     await this.host.store.remote.start({
-      ...(this.provider === 0 ? {} : { provider: this.provider }),
       convexClientHeader: init.convexClientHeader,
       moduleGraphHash: init.moduleGraphHash,
       contractId: init.contractId,
@@ -157,7 +89,6 @@ export class WorkerRemote {
 
   /** Ends replication; `closeRemote: false` leaves the store's remote, which is gone, alone. */
   async close(closeRemote = true): Promise<void> {
-    this.attached = undefined;
     this.key = undefined;
     if (closeRemote) await this.host.store.remote.close().catch(() => undefined);
     this.drop(new EmbeddedError("EMBEDDED_REPLICATION", "websocket closed during connect"));

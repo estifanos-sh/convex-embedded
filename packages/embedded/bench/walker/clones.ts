@@ -58,7 +58,6 @@ export class CloneCost {
       gone: new AbortController(),
       confirm: () => undefined,
       id: "t",
-      installs: new Map(),
       observed: false,
       post: (response) => relayed.call(follower, clone(response)),
       remoteConfigured: false,

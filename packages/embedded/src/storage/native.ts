@@ -101,9 +101,10 @@ export class NativeStore implements StoreBinding {
           identity: decodeIdentity(state.identity),
         };
       },
-      install: (provider, source, replaces, hosted) =>
-        installs.install(provider, source, replaces, hosted),
+      arrive: (hosted) => installs.arrive(hosted),
+      set: (provider, source, fresh) => installs.set(provider, source, fresh),
       retire: (provider) => installs.retire(provider),
+      held: (listener) => host.held(listener),
     };
     this.mutation = {
       receipt: {
@@ -212,7 +213,6 @@ export class NativeStore implements StoreBinding {
       reported: (listener) => this.host.reported(listener),
       turned: (listener) => this.host.turned(listener),
       network: async (online) => remote.network(online),
-      token: { read: () => this.host.token },
     };
     this.watch = watches;
     this.calls = calls;
@@ -275,7 +275,6 @@ export class NativeStore implements StoreBinding {
       ...(options.convexClientHeader === undefined
         ? {}
         : { convexClientHeader: options.convexClientHeader }),
-      ...(options.provider === undefined ? {} : { provider: options.provider }),
     };
   }
 

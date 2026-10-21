@@ -11,7 +11,7 @@ import type { OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./wa
 export interface RunOptions {
   /** The call may name an internal function: it is the runtime's own. */
   allowInternal?: boolean;
-  /** The token provider the work was made as, whose identity the core must admit first. */
+  /** The core's token provider the work was made as, whose identity it must admit first. */
   provider?: number;
   /** Whether the watch reads the deployment's copy while the store replicates. */
   hosted?: boolean;
@@ -33,36 +33,16 @@ export interface RunMutationOptions extends RunOptions {
   job?: string;
 }
 
-/**
- * How a page's claim on a shared replication session ranks within one leader's term, lowest
- * first. `fresh` is a page's `set` or `clear`, or the page whose claim held the session before a
- * handoff: the latest claim always takes it. `held` is a page re-asserting, after its holder went
- * with the old leader, the identity the store holds, which moves no partition. `standby` is a page
- * whose identity the store left offering itself for a session no other page holds.
- */
-export type Standing = "standby" | "held" | "fresh";
-
-export type Handoff = "owned" | "orphaned";
-
-export function decodeStanding(input: unknown): Standing | undefined {
-  return input === "standby" || input === "held" || input === "fresh" ? input : undefined;
-}
-
 /** The port a client drives: the local runtime below, or a page's proxy to a worker's. */
 export interface Runner {
   readonly identity: {
     read(): Promise<{ identity: UserIdentity | null; identityKey: string } | undefined>;
     /**
-     * Installs the token provider numbered `provider`, which replaces `replaces`: the core admits
-     * the identity it names, and every call and watch made as it waits until it does. A provider
-     * with no source is Convex's `clearAuth`. `hosted`: a deployment can accept the identity.
+     * Sets the source this client's token provider reads from, none for Convex's `clearAuth`: the
+     * core admits the identity it names, and every call and watch made after it waits until it
+     * does. The core numbers the provider and decides which one the replication session takes.
      */
-    install(
-      provider: number,
-      source: AuthSource | undefined,
-      replaces: number | undefined,
-      hosted: boolean,
-    ): Promise<void>;
+    set(source: AuthSource | undefined): Promise<void>;
   };
   readonly local: { readonly configured: boolean; readonly ready?: Promise<void> };
   /**
@@ -113,21 +93,6 @@ export interface Runner {
   readonly changes: Source<Commit>;
   /** Where the runtime's replication stands, as the core reports it, in connection frames. */
   readonly connection?: Source<ConnectionFrame>;
-  readonly remote?: {
-    /**
-     * Makes the caller's provider the one the replication session takes its tokens from: where
-     * several pages share one store, the page that last installed or cleared a provider is the
-     * one the session authenticates as, under `provider`, which the core negotiates. `standing`
-     * ranks the claim within a leader's term.
-     */
-    claim(standing: Standing, provider: number): Promise<void>;
-    /**
-     * Where a store several pages share passed to another leader, or this page's worker was
-     * replaced: `owned` when this page's claim held the session it lost, `orphaned` when the
-     * page that held it went with the old leader.
-     */
-    readonly handoff?: Source<Handoff | undefined>;
-  };
   watch(
     ref: FunctionReference,
     args: Record<string, unknown>,
@@ -184,5 +149,4 @@ export const REPLAY_SAFE: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
   "hosted",
   "mutation",
   "query",
-  "remote.claim",
 ]);

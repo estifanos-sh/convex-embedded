@@ -1,11 +1,9 @@
 import type {
-  Handoff,
   Runner,
   RunnerCall,
   RunnerPath,
   RunMutationOptions,
   RunOptions,
-  Standing,
 } from "../client/runner";
 import type { StopOnUpdate } from "../client/watch";
 import { functionName } from "../client/service";
@@ -89,13 +87,11 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   protected observed = false;
   private readonly pending = new Map<number, PendingRequest>();
   protected readonly watches = new Map<number, Watch>();
-  /** What answers the worker's token requests, by the page's number for the provider. */
-  private readonly sources = new Map<number, AuthSource>();
-  /** The provider just replaced, which the worker may still report signed out. */
-  private retired: AuthSource | undefined;
-  private retiredProvider = 0;
-  /** The provider the page installed last, which a worker that replaces the one it told is told. */
-  private installed: { hosted: boolean; provider: number; source: boolean } | undefined;
+  /**
+   * The token source the page set last, none for a clear, which answers the worker's token
+   * requests and which a worker that replaces the one it told is told; unset before the first.
+   */
+  private installed: { source: AuthSource | undefined } | undefined;
 
   /**
    * One port call, answered by the worker's runner. The frame around the result crossed the
@@ -115,31 +111,12 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
 
   readonly identity: Runner["identity"] = {
     read: () => this.invoke("identity.read", []),
-    install: async (provider, source, replaces, hosted) => {
-      this.retired = undefined;
-      if (replaces !== undefined) {
-        this.retired = this.sources.get(replaces);
-        this.retiredProvider = replaces;
-        this.sources.delete(replaces);
-      }
-      if (source !== undefined) this.sources.set(provider, source);
-      this.installed = { hosted, provider, source: source !== undefined };
+    set: async (source) => {
+      this.installed = { source };
       const link = this.current();
       await link.ready;
-      await this.request(link, {
-        hosted,
-        op: "install",
-        provider,
-        source: source !== undefined,
-        ...(replaces === undefined ? {} : { replaces }),
-      });
+      await this.request(link, { fresh: true, op: "install", source: source !== undefined });
     },
-  };
-
-  readonly remote = {
-    claim: (standing: Standing, provider: number) =>
-      this.invoke("remote.claim", [standing, provider]),
-    handoff: new Signal<Handoff | undefined>(undefined),
   };
 
   flush(): Promise<void> {
@@ -150,8 +127,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     return this.invoke("hosted", [name]);
   }
 
-  query(ref: FunctionReference, args: Record<string, unknown> = {}, options: RunOptions = {}) {
-    return this.invoke("query", [functionName(ref), args, provided(options)]);
+  query(ref: FunctionReference, args: Record<string, unknown> = {}, _options: RunOptions = {}) {
+    return this.invoke("query", [functionName(ref), args, {}]);
   }
 
   async mutation(
@@ -163,30 +140,25 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     return await this.invoke("mutation", [
       name,
       args,
-      {
-        ...provided(options),
-        mutationId: options.mutationId ?? `${this.current().runnerId}:${this.nextId++}`,
-      },
+      { mutationId: options.mutationId ?? `${this.current().runnerId}:${this.nextId++}` },
     ]);
   }
 
-  action(ref: FunctionReference, args: Record<string, unknown> = {}, options: RunOptions = {}) {
-    return this.invoke("action", [functionName(ref), args, provided(options)]);
+  action(ref: FunctionReference, args: Record<string, unknown> = {}, _options: RunOptions = {}) {
+    return this.invoke("action", [functionName(ref), args, {}]);
   }
 
-  upload(url: string, blob: Blob, options: RunOptions = {}) {
-    return this.invoke("upload", [url, blob, provided(options)]);
+  upload(url: string, blob: Blob, _options: RunOptions = {}) {
+    return this.invoke("upload", [url, blob, {}]);
   }
 
   readonly schema: Runner["schema"] = { read: () => this.invoke("schema.read", []) };
 
   readonly rows: Runner["rows"] = {
-    read: (table, cursor, options = {}) =>
-      this.invoke("rows.read", [table, cursor, provided(options)]),
-    write: (table, id, fields, options = {}) =>
-      this.invoke("rows.write", [table, id, fields, provided(options)]),
-    delete: (table, id, options = {}) => this.invoke("rows.delete", [table, id, provided(options)]),
-    clear: (options = {}) => this.invoke("rows.clear", [provided(options)]),
+    read: (table, cursor) => this.invoke("rows.read", [table, cursor, {}]),
+    write: (table, id, fields) => this.invoke("rows.write", [table, id, fields, {}]),
+    delete: (table, id) => this.invoke("rows.delete", [table, id, {}]),
+    clear: () => this.invoke("rows.clear", [{}]),
   };
 
   /** One trace across worker generations; the worker forwards its spans while anyone listens. */
@@ -273,7 +245,6 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
           args: watch.args,
           name: watch.name,
           op: "watch.open",
-          ...(watch.options.provider === undefined ? {} : { provider: watch.options.provider }),
           watchId,
         });
         if (watch.stopped && this.link === link) this.closeWatch(link, watchId);
@@ -348,11 +319,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     }
   }
 
-  /** The leader of the term a frame came from, where pages share one store through it. */
-  protected lead(_leader: string | undefined): void {}
-
-  /** The page whose claim holds the session of `leader`'s term, where pages share one store. */
-  protected owned(_leader: string, _runner: string | undefined): void {}
+  /** The runner whose page's provider holds the replication session, if any does. */
+  protected owned(_runner: string | undefined): void {}
 
   /** The worker holds its own lock from now until it dies, where a lock tells its death. */
   protected leased(_link: L): void {}
@@ -374,20 +342,14 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       }
       case "span":
         return this.trace.publish(message.span);
-      case "connection": {
-        this.lead(message.frame.fence?.incarnation);
-        this.connection.write(message.frame);
-        return;
-      }
+      case "connection":
+        return this.connection.write(message.frame);
       case "auth":
         return this.answerAuth(link, message);
       case "identity":
-        return (
-          this.sources.get(message.provider) ??
-          (message.provider === this.retiredProvider ? this.retired : undefined)
-        )?.change(message.authenticated);
+        return this.installed?.source?.change(message.authenticated);
       case "owner":
-        return this.owned(message.leader, message.runner);
+        return this.owned(message.runner);
       case "leased":
         return this.leased(link);
       case "terminal":
@@ -428,52 +390,39 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   }
 
   /**
-   * Hands a new generation of the worker the provider this page installed: the one it replaces
-   * knew nothing of it.
+   * Hands a new generation of the worker the source this page set, which the one it replaces
+   * knew: `fresh` when this page's provider held the replication session there.
    */
-  protected reinstate(link: L): void {
+  protected reinstate(link: L, fresh: boolean): void {
     const installed = this.installed;
     if (installed === undefined) return;
     void link.ready
-      .then(() => this.request(link, { op: "install", ...installed }))
+      .then(() =>
+        this.request(link, { fresh, op: "install", source: installed.source !== undefined }),
+      )
       .catch(() => undefined);
   }
 
   /**
-   * Answers a token request from the provider it names, and refuses one for a provider the page
-   * has since replaced: a session authenticates only as the identity it was started for, so the
-   * writes its partition holds are never pushed under the next. Each request is answered once, by
-   * its id: with the token, the provider's failure, or `replaced`.
+   * Answers a token request from the source the page set now. A request the core made of a
+   * source since replaced is answered from the new one, which the core lets go of unread. Each
+   * request is answered once, by its id: with the token, or the source's failure.
    */
   private answerAuth(link: L, request: Extract<WorkerResponse, { op: "auth" }>): void {
-    const { authRequestId, forceRefreshToken, provider } = request;
+    const { authRequestId, forceRefreshToken } = request;
     const answer = (frame: Frame) =>
       link.port.postMessage({
         ...frame,
         id: this.nextId++,
       } satisfies WorkerRequest);
-    const source = this.sources.get(provider);
-    if (source === undefined) {
-      answer({ authRequestId, op: "auth", replaced: true });
-      return;
-    }
+    const source = this.installed?.source;
     void Promise.resolve()
-      .then(async () => await source.token(forceRefreshToken))
+      .then(async () => (await source?.token(forceRefreshToken)) ?? null)
       .then(
-        (token) =>
-          answer(
-            this.sources.get(provider) === source
-              ? { authRequestId, op: "auth", provider, token }
-              : { authRequestId, op: "auth", replaced: true },
-          ),
+        (token) => answer({ authRequestId, op: "auth", token }),
         (error) => answer({ authRequestId, error: serializeError(error), op: "auth" }),
       );
   }
-}
-
-/** The options a call crosses with: the token provider it was made as, when it was made as one. */
-function provided(options: { provider?: number }): { provider?: number } {
-  return options.provider === undefined ? {} : { provider: options.provider };
 }
 
 /** `error` as an `Error`, typed when it was not one. */

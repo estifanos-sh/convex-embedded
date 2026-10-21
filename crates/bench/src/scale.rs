@@ -17,7 +17,11 @@
 //!   (`rows.rs`, the `device` feature);
 //! - `device <pack>`: the core's waiting watches and hosted calls (`device.rs`, the `device`
 //!   feature), and its reopen of an ended store (`reopen.rs`, alone as `reopen <pack>`).
+//! - `auth <pack>`: what one `setAuth` costs the core with `n` watches open (`auth.rs`, the
+//!   `device` feature).
 
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod auth;
 mod chains;
 #[cfg(not(target_arch = "wasm32"))]
 mod composite;
@@ -209,6 +213,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("fan") => device::fan(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("auth") => auth::auth(&args[1..]),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("tick") => tick::run(),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("host") => host::run(),
@@ -216,7 +222,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("rows") => rows::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | host | rows | device <pack> | reopen <pack> | fan <pack>"
+                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | host | rows | device <pack> | reopen <pack> | fan <pack> | auth <pack>"
             );
             ExitCode::FAILURE
         }

@@ -184,7 +184,6 @@ export interface RemoteOptions {
   schemaHash: string;
   moduleGraphHash: string;
   contractId: string;
-  provider?: number;
 }
 export interface Reroot {
   table: string;
@@ -353,7 +352,8 @@ export type CoreInput =
   | { kind: "abandon"; call: number }
   | { kind: "install"; call: number; root: string; files: PackFile[] }
   | { kind: "fetched"; op: number; reply?: FetchReply; failure?: HostFailure }
-  | { kind: "auth"; provider: number; source: boolean; replaces?: number; hosted: boolean }
+  | { kind: "arrive"; call: number; hosted: boolean }
+  | { kind: "auth"; call: number; provider: number; source: boolean; fresh: boolean }
   | { kind: "retire"; provider: number }
   | { kind: "jobs"; local: boolean }
   | { kind: "stage"; call: number; url?: string }
@@ -376,6 +376,7 @@ export type CoreAnswer =
   | { kind: "threw"; failure: Failure }
   | { kind: "rejected"; mutationId: string; error?: string; data?: ConvexValue }
   | { kind: "left" }
+  | { kind: "provider"; provider: number }
   | { kind: "transfer"; transfer?: Transfer }
   | { kind: "written"; file: FileMetadata }
   | { kind: "failed"; failure: Failure };
@@ -390,6 +391,7 @@ export type CoreEffect =
   | { kind: "download"; op: number; url: string; chunk: number }
   | { kind: "cancel"; op: number }
   | { kind: "identity"; provider: number; authenticated: boolean }
+  | { kind: "holder"; provider?: number }
   | { kind: "moved"; key: string }
   | { kind: "trace"; span: string; error: string }
   | {
@@ -1000,11 +1002,6 @@ function writeRemoteOptions(out: Writer, value: RemoteOptions): void {
   out.str(value.schemaHash);
   out.str(value.moduleGraphHash);
   out.str(value.contractId);
-  if (value.provider === undefined || value.provider === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.u32(value.provider);
-  }
 }
 function readReroot(input: Reader): Reroot {
   const $table = input.str();
@@ -1480,27 +1477,28 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
         writeHostFailure(out, value.failure);
       }
       return;
-    case "auth":
+    case "arrive":
       out.u32(13);
-      out.u32(value.provider);
-      out.bool(value.source);
-      if (value.replaces === undefined || value.replaces === null) out.byte(0);
-      else {
-        out.byte(1);
-        out.u32(value.replaces);
-      }
+      out.u32(value.call);
       out.bool(value.hosted);
       return;
-    case "retire":
+    case "auth":
       out.u32(14);
+      out.u32(value.call);
+      out.u32(value.provider);
+      out.bool(value.source);
+      out.bool(value.fresh);
+      return;
+    case "retire":
+      out.u32(15);
       out.u32(value.provider);
       return;
     case "jobs":
-      out.u32(15);
+      out.u32(16);
       out.bool(value.local);
       return;
     case "stage":
-      out.u32(16);
+      out.u32(17);
       out.u32(value.call);
       if (value.url === undefined || value.url === null) out.byte(0);
       else {
@@ -1509,22 +1507,22 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "write":
-      out.u32(17);
+      out.u32(18);
       out.u32(value.call);
       out.u32(value.op);
       writeFileStoreInput(out, value.input);
       return;
     case "open":
-      out.u32(18);
+      out.u32(19);
       out.u32(value.call);
       out.str(value.sha256);
       return;
     case "release":
-      out.u32(19);
+      out.u32(20);
       out.u32(value.op);
       return;
     case "connected":
-      out.u32(20);
+      out.u32(21);
       out.u32(value.socket);
       if (value.failure === undefined || value.failure === null) out.byte(0);
       else {
@@ -1533,17 +1531,17 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "frame":
-      out.u32(21);
+      out.u32(22);
       out.u32(value.socket);
       out.str(value.text);
       return;
     case "closed":
-      out.u32(22);
+      out.u32(23);
       out.u32(value.socket);
       out.str(value.reason);
       return;
     case "token":
-      out.u32(23);
+      out.u32(24);
       out.u32(value.op);
       if (value.token === undefined || value.token === null) out.byte(0);
       else {
@@ -1557,7 +1555,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "uploaded":
-      out.u32(24);
+      out.u32(25);
       out.u32(value.op);
       if (value.reply === undefined || value.reply === null) out.byte(0);
       else {
@@ -1571,7 +1569,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "downloaded":
-      out.u32(25);
+      out.u32(26);
       out.u32(value.op);
       if (value.status === undefined || value.status === null) out.byte(0);
       else {
@@ -1585,13 +1583,13 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "network":
-      out.u32(26);
+      out.u32(27);
       out.bool(value.online);
       return;
   }
 }
 function readCoreAnswer(input: Reader): CoreAnswer {
-  switch (input.tag(11)) {
+  switch (input.tag(12)) {
     case 0: {
       const result: Extract<CoreAnswer, { kind: "done" }> = { kind: "done" };
       return result;
@@ -1641,12 +1639,20 @@ function readCoreAnswer(input: Reader): CoreAnswer {
       return result;
     }
     case 8: {
+      const $provider = input.u32();
+      const result: Extract<CoreAnswer, { kind: "provider" }> = {
+        kind: "provider",
+        provider: $provider,
+      };
+      return result;
+    }
+    case 9: {
       const $transfer = input.bool() ? readTransfer(input) : undefined;
       const result: Extract<CoreAnswer, { kind: "transfer" }> = { kind: "transfer" };
       if ($transfer !== undefined) result.transfer = $transfer;
       return result;
     }
-    case 9: {
+    case 10: {
       const $file = readFileMetadata(input);
       const result: Extract<CoreAnswer, { kind: "written" }> = { kind: "written", file: $file };
       return result;
@@ -1659,7 +1665,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(18)) {
+  switch (input.tag(19)) {
     case 0: {
       const $call = input.u32();
       const $answer = readCoreAnswer(input);
@@ -1752,11 +1758,17 @@ function readCoreEffect(input: Reader): CoreEffect {
       return result;
     }
     case 10: {
+      const $provider = input.bool() ? input.u32() : undefined;
+      const result: Extract<CoreEffect, { kind: "holder" }> = { kind: "holder" };
+      if ($provider !== undefined) result.provider = $provider;
+      return result;
+    }
+    case 11: {
       const $key = input.str();
       const result: Extract<CoreEffect, { kind: "moved" }> = { kind: "moved", key: $key };
       return result;
     }
-    case 11: {
+    case 12: {
       const $span = input.str();
       const $error = input.str();
       const result: Extract<CoreEffect, { kind: "trace" }> = {
@@ -1766,7 +1778,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 12: {
+    case 13: {
       const $watch = input.u32();
       const $subscribers = input.list(() => input.u32());
       const $at = input.i64();
@@ -1782,7 +1794,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       if ($edits !== undefined) result.edits = $edits;
       return result;
     }
-    case 13: {
+    case 14: {
       const $op = input.u32();
       const $request = readFetchRequest(input);
       const result: Extract<CoreEffect, { kind: "fetch" }> = {
@@ -1792,17 +1804,17 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 14: {
+    case 15: {
       const $tick = readTick(input);
       const result: Extract<CoreEffect, { kind: "tick" }> = { kind: "tick", tick: $tick };
       return result;
     }
-    case 15: {
+    case 16: {
       const $status = readStatus(input);
       const result: Extract<CoreEffect, { kind: "status" }> = { kind: "status", status: $status };
       return result;
     }
-    case 16: {
+    case 17: {
       const $phase = input.str();
       const $records = input.u32();
       const result: Extract<CoreEffect, { kind: "migrated" }> = {

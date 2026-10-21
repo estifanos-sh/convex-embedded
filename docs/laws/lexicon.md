@@ -40,7 +40,7 @@ protocols, and tool configuration keep their native spelling.
   functions.
 - A decoder takes untrusted input and returns the typed value or `undefined`; a wire decoder
   throws a typed refusal instead. It is `X.decode` when `X` is a class (`ReplicaId.decode`;
-  Rust `Id::decode`), and `decodeX` when `X` is a record or union (`decodeStanding`).
+  Rust `Id::decode`), and `decodeX` when `X` is a record or union (`decodeShape`).
 - The core is `crates/kernel` (the store, its replication client and the handlers); the runtime is
   `crates/runtime` (QuickJS-ng, the engine the handlers run in).
 - A device's pack (`crates/pack`) is its installed immutable bytes by name: `pack.read(name)`

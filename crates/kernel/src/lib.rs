@@ -409,6 +409,7 @@ impl Core {
         if let Err(error) = self.admit() {
             self.failure.get_or_insert_with(|| error.into());
         }
+        self.hold();
         self.serve_calls(now);
         self.run_watches(now);
         self.wake_actions(now);
@@ -591,13 +592,9 @@ impl Core {
         Ok(Wake::min(scheduled, replication))
     }
 
-    fn install_provider(
-        &mut self,
-        provider: u32,
-        source: bool,
-        replaces: Option<u32>,
-        hosted: bool,
-    ) {
+    /// A client of the store arrived: the core numbers its provider, which its calls and watches
+    /// are made as.
+    fn arrive(&mut self, call: u32, hosted: bool) {
         let mut stage = stage(
             &self.store,
             &mut self.client,
@@ -606,11 +603,27 @@ impl Core {
             &mut self.watches,
             &self.tally,
         );
-        let installed = self
+        let provider = self.identity.arrive(hosted, &mut stage);
+        self.journal.arrived(provider, hosted);
+        self.outbox.settle(call, CoreAnswer::Provider { provider });
+    }
+
+    /// The application set the token source of `provider`, the `generation`th when a reopen sets
+    /// it again.
+    fn set_source(&mut self, provider: u32, source: bool, fresh: bool, generation: Option<u32>) {
+        let mut stage = stage(
+            &self.store,
+            &mut self.client,
+            &mut self.calls,
+            &mut self.outbox,
+            &mut self.watches,
+            &self.tally,
+        );
+        if let Some(generation) = self
             .identity
-            .install(provider, source, replaces, hosted, &mut stage);
-        if let (true, Some(old)) = (installed, replaces) {
-            self.hosted.replace(old, provider);
+            .set(provider, source, fresh, generation, &mut stage)
+        {
+            self.journal.set(provider, source, fresh, generation);
         }
     }
 
@@ -631,15 +644,24 @@ impl Core {
                 let answer = self.store.close_step().map(|_| ()).map_err(Failure::from);
                 self.outbox.settle(call, done(answer));
             }
+            CoreInput::Arrive { call, hosted } => self.arrive(call, hosted),
             CoreInput::Auth {
+                call,
                 provider,
                 source,
-                replaces,
-                hosted,
-            } => self.install_provider(provider, source, replaces, hosted),
+                fresh,
+            } => {
+                self.set_source(provider, source, fresh, None);
+                self.outbox.settle(call, CoreAnswer::Done);
+            }
             CoreInput::Retire { provider } => {
-                self.identity
-                    .retire(provider, &mut self.calls, &mut self.outbox);
+                self.journal.retired(provider);
+                if self
+                    .identity
+                    .retire(provider, &mut self.calls, &mut self.outbox)
+                {
+                    self.idle();
+                }
             }
             input @ CoreInput::Token { .. } => self.token(input),
             input @ (CoreInput::Call { .. } | CoreInput::Abandon { .. }) => {
@@ -720,9 +742,13 @@ impl Core {
             CoreInput::Watch {
                 watch: subscriber,
                 provider,
-                request,
+                mut request,
                 hosted,
             } if subscriber & FIRST == 0 => {
+                let provider = self.identity.made_as(provider);
+                if provider == 0 {
+                    request.stand = binding::Stand::Any;
+                }
                 match self.outbox.fan.join(subscriber, provider, &request, hosted) {
                     Joined::Opened(watch) => CoreInput::Watch {
                         watch,
@@ -893,7 +919,7 @@ impl Core {
     }
 
     /// The identities the deployment accepted for the session of `session`.
-    fn negotiated(&mut self, session: Option<u32>, accepted: &[remote::AcceptedIdentity]) {
+    fn negotiated(&mut self, session: Option<(u32, u32)>, accepted: &[remote::AcceptedIdentity]) {
         for accepted in accepted {
             let mut stage = stage(
                 &self.store,
@@ -1226,9 +1252,26 @@ impl Core {
         std::mem::swap(&mut fresh.client, &mut self.client);
         fresh.next_wait = self.next_wait;
         fresh.next_first = self.next_first;
+        fresh.identity.follow(&self.identity);
         let journal = std::mem::take(&mut self.journal);
         *self = fresh;
-        for input in journal.replay() {
+        let (providers, sets, inputs) = journal.replay();
+        for (provider, hosted) in providers {
+            let mut stage = stage(
+                &self.store,
+                &mut self.client,
+                &mut self.calls,
+                &mut self.outbox,
+                &mut self.watches,
+                &self.tally,
+            );
+            self.identity.enter(provider, hosted, &mut stage);
+            self.journal.arrived(provider, hosted);
+        }
+        for (provider, source, fresh, generation) in sets {
+            self.set_source(provider, source, fresh, Some(generation));
+        }
+        for input in inputs {
             self.take(now, input);
         }
         // The watches the host's subscribers share keep their ids and the answers they hold.

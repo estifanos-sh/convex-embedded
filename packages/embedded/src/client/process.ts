@@ -83,26 +83,18 @@ export class ProcessClient extends EmbeddedClient {
       migrated();
     }
     let stops: Array<(() => void) | undefined> = [];
-    let authenticate: (() => void) | undefined;
     try {
       await this.reinstall(runner);
       if (hosted !== undefined) {
-        const remote = store.remote;
         opening.event("remote-attach");
         stops = [runner.connection?.subscribe((frame) => this.apply(frame))];
-        // A start under another provider authenticates the running session in place; the core
-        // starts a new one only where the identity it negotiates moves the store's partition.
-        const start = () =>
-          remote.start({
-            ...(this.provider === 0 ? {} : { provider: this.provider }),
-            contractId: CURRENT_WIRE_CONTRACT_ID,
-            convexClientHeader: hosted.convexClientHeader,
-            moduleGraphHash,
-            schemaHash: schema.hash ?? "local",
-            url: hosted.url,
-          });
-        await start();
-        authenticate = () => void start().catch(() => undefined);
+        await store.remote.start({
+          contractId: CURRENT_WIRE_CONTRACT_ID,
+          convexClientHeader: hosted.convexClientHeader,
+          moduleGraphHash,
+          schemaHash: schema.hash ?? "local",
+          url: hosted.url,
+        });
       }
     } catch (error) {
       this.tracer.close(opening, error);
@@ -125,7 +117,6 @@ export class ProcessClient extends EmbeddedClient {
         close().catch((error: unknown) => {
           if (!storeReopen(error)) throw error;
         }),
-      authenticate,
       runner,
     };
   }

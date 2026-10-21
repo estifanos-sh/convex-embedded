@@ -1,17 +1,21 @@
 //! Identity admission: which application identity each token provider runs calls and watches as,
-//! and when it may (sans-IO §2.2, lane P4c). The host installs a provider (Convex's `setAuth`, or
-//! `clearAuth` when it has no source) and answers the token reads the core asks for; the core
-//! admits the identity the provider names, from the store or from the deployment's negotiation,
-//! gates the provider's calls and watches on it, and reports `onChange` once per provider.
+//! and when it may (sans-IO §2.2, lane P4c). The core numbers one provider for each client that
+//! arrives; the host sets its source (Convex's `setAuth`, or `clearAuth` when it has none) and
+//! answers the token reads the core asks for; the core admits the identity the source names, from
+//! the store or from the deployment's negotiation, gates the provider's calls and watches on it,
+//! reports `onChange` once per source, and judges which provider the replication session takes
+//! its tokens from (`remote::Claims`).
 
 mod token;
 
 use std::collections::BTreeMap;
 
 use binding::CoreEffect;
-use remote::{AcceptedIdentity, Operations};
+use remote::{AcceptedIdentity, Claims, Operations};
 use storage::{EmbeddedStore, StorageError};
 use value::Value;
+
+use binding::Stand;
 
 use crate::calls::{Calls, Gate, Standing};
 use crate::outbox::Outbox;
@@ -33,6 +37,8 @@ pub(crate) struct Stage<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
+    /// No source set yet: the provider runs as the identity the store holds.
+    Unset,
     /// The provider's token is being read; `forced` once its first read answered no one.
     Reading {
         op: u32,
@@ -48,6 +54,8 @@ enum State {
 }
 
 struct Provider {
+    /// The sources set on it so far; a session's negotiation names the one it read for.
+    generation: u32,
     source: bool,
     hosted: bool,
     state: State,
@@ -83,70 +91,119 @@ impl Provider {
 
 pub(crate) struct Identity {
     providers: BTreeMap<u32, Provider>,
+    /// The number the next client that arrives is given.
+    next: u32,
+    claims: Claims,
     /// The partition of the identity no one holds, which a provider that names no one moves the
     /// store to.
     signed_out: String,
 }
 
 impl Identity {
-    pub(crate) const fn new(signed_out: String) -> Self {
+    pub(crate) fn new(signed_out: String) -> Self {
         Self {
             providers: BTreeMap::new(),
+            next: 0,
+            claims: Claims::default(),
             signed_out,
         }
     }
 
-    /// The host installed `provider`, which replaces `replaces`. What waited on the old one waits
-    /// on the new; a `clearAuth` reports the old one signed out.
-    pub(crate) fn install(
-        &mut self,
-        provider: u32,
-        source: bool,
-        replaces: Option<u32>,
-        hosted: bool,
-        stage: &mut Stage<'_>,
-    ) -> bool {
-        if provider == 0 || self.providers.contains_key(&provider) {
-            return false;
-        }
-        if let Some(old) = replaces {
-            if let Some(gone) = self.providers.remove(&old) {
-                if !source && gone.source && gone.reported != Some(false) {
-                    stage.outbox.effect(&CoreEffect::Identity {
-                        provider: old,
-                        authenticated: false,
-                    });
-                }
-            }
-            stage.calls.replace(old, provider);
-        }
-        let begun = if source {
-            Self::ask(provider, false, stage)
-                .map_or(State::Waiting, |op| State::Reading { op, forced: false })
-        } else {
-            State::Signing
-        };
+    /// Numbers past the providers of the instance `ended`, which a reopened core enters again.
+    pub(crate) const fn follow(&mut self, ended: &Self) {
+        self.next = ended.next;
+    }
+
+    /// A client arrived: the number its calls and watches are made as.
+    pub(crate) fn arrive(&mut self, hosted: bool, stage: &mut Stage<'_>) -> u32 {
+        self.next = self.next.wrapping_add(1).max(1);
+        let provider = self.next;
+        self.enter(provider, hosted, stage);
+        provider
+    }
+
+    /// Files the provider `provider` of a client that arrived, its calls running as the identity
+    /// the store holds until its first source.
+    pub(crate) fn enter(&mut self, provider: u32, hosted: bool, stage: &mut Stage<'_>) {
         self.providers.insert(
             provider,
             Provider {
-                source,
+                generation: 0,
+                source: false,
                 hosted,
-                state: begun,
+                state: State::Unset,
                 subject: None,
                 refused: false,
                 accepted: None,
                 reported: None,
             },
         );
-        stage.calls.gate(provider, Gate::Waiting, stage.outbox);
-        true
+        self.claims.arrive(provider, hosted);
+        stage.calls.gate(provider, Gate::Admitted, stage.outbox);
     }
 
-    /// The host dropped `provider`: what waited on it is left, and nothing of it is kept.
-    pub(crate) fn retire(&mut self, provider: u32, calls: &mut Calls, outbox: &mut Outbox) {
+    /// The application set the source of `provider`, its `generation`th: what was admitted under
+    /// the one before is withdrawn, and its calls wait for the identity this one names. A provider
+    /// no client holds is not set.
+    pub(crate) fn set(
+        &mut self,
+        provider: u32,
+        source: bool,
+        fresh: bool,
+        generation: Option<u32>,
+        stage: &mut Stage<'_>,
+    ) -> Option<u32> {
+        let entry = self.providers.get_mut(&provider)?;
+        entry.generation = generation.unwrap_or_else(|| entry.generation.wrapping_add(1));
+        entry.source = source;
+        entry.subject = None;
+        entry.refused = false;
+        entry.accepted = None;
+        entry.reported = None;
+        entry.state = if source {
+            Self::ask(provider, false, stage)
+                .map_or(State::Waiting, |op| State::Reading { op, forced: false })
+        } else {
+            State::Signing
+        };
+        let generation = entry.generation;
+        self.claims.set(provider, fresh);
+        stage.calls.gate(provider, Gate::Waiting, stage.outbox);
+        Some(generation)
+    }
+
+    /// The client of `provider` left: what waited on it is left, and nothing of it is kept.
+    /// Answers whether it was the last client that replicates.
+    pub(crate) fn retire(&mut self, provider: u32, calls: &mut Calls, outbox: &mut Outbox) -> bool {
         if self.providers.remove(&provider).is_some() {
             calls.forget(provider, outbox);
         }
+        self.claims.leave(provider)
+    }
+
+    /// What a call or watch made as `provider` is made as: none before its first source, when it
+    /// runs as the identity the store holds.
+    pub(crate) fn made_as(&self, provider: u32) -> u32 {
+        match self.providers.get(&provider) {
+            Some(entry) if entry.state == State::Unset => 0,
+            _ => provider,
+        }
+    }
+
+    /// Whether a client arrived, set its source or left since the holder was last judged.
+    pub(crate) fn moved(&mut self) -> bool {
+        self.claims.moved()
+    }
+
+    /// The provider the replication session takes its tokens from, and the generation of the
+    /// source it reads; none while no replicating client set one.
+    pub(crate) fn holder(&self, calls: &Calls) -> Option<(u32, u32)> {
+        let provider = self
+            .claims
+            .holder(&mut |provider| calls.serves(&Stand::Provider { provider }))?;
+        self.providers
+            .get(&provider)
+            .map(|entry| (provider, entry.generation))
     }
 
     fn ask(provider: u32, forced: bool, stage: &mut Stage<'_>) -> Option<u32> {
@@ -229,15 +286,23 @@ impl Identity {
         }
     }
 
-    /// The deployment accepted `accepted` for the session `session` authenticates with. A session
-    /// that names no one while its provider has a source is the deployment refusing that token.
+    /// The deployment accepted `accepted` for the session `session` authenticates with, a provider
+    /// and the source of it the session read for: one the application has since set again is
+    /// not this source's. A session that names no one while its provider has a source is the
+    /// deployment refusing that token.
     pub(crate) fn negotiated(
         &mut self,
-        session: Option<u32>,
+        session: Option<(u32, u32)>,
         accepted: &AcceptedIdentity,
         stage: &mut Stage<'_>,
     ) -> Result<(), StorageError> {
-        let provider = session.filter(|provider| self.providers.contains_key(provider));
+        let provider = session
+            .filter(|(provider, generation)| {
+                self.providers
+                    .get(provider)
+                    .is_some_and(|entry| entry.generation == *generation)
+            })
+            .map(|(provider, _)| provider);
         if let Some(entry) = provider.and_then(|provider| self.providers.get_mut(&provider)) {
             if accepted.identity.is_none() && entry.source {
                 entry.refused = true;
@@ -328,7 +393,12 @@ impl Identity {
         let settled: Vec<(u32, bool)> = self
             .providers
             .iter()
-            .filter(|(_, entry)| !matches!(entry.state, State::Reading { .. } | State::Signing))
+            .filter(|(_, entry)| {
+                !matches!(
+                    entry.state,
+                    State::Unset | State::Reading { .. } | State::Signing
+                )
+            })
             .map(|(provider, entry)| (*provider, entry.owns(&key, identity.as_ref())))
             .collect();
         for (provider, owned) in settled {

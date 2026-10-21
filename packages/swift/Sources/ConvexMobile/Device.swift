@@ -42,9 +42,9 @@ final class Device: CorePerformer, @unchecked Sendable {
   private var issued: UInt32 = 0
   private var watches: [UInt32: Watching] = [:]
   private var watched: UInt32 = 0
-  private var sources: [UInt32: TokenSource?] = [:]
-  private var providers: UInt32 = 0
-  /// The provider calls run as, or 0 before the application installed one.
+  /// What the application's token provider reads from, nil before it set one or once it cleared it.
+  private var source: TokenSource?
+  /// The provider the core numbered for this client, which its calls and watches are made as.
   private(set) var provider: UInt32 = 0
   private lazy var sockets = Sockets(device: self)
   private lazy var transfers = Transfers(device: self)
@@ -109,6 +109,12 @@ final class Device: CorePerformer, @unchecked Sendable {
     out.raw(placed.store)
     try Wire.Reply.read(try await core.call(out.finish())) { _ in }
     _ = try await ask { .install(call: $0, root: placed.root, files: []) }
+    let hosted = deployment != nil
+    guard case .provider(let provider) = try await ask({ .arrive(call: $0, hosted: hosted) }) else {
+      throw Wire.Refused(
+        failure: Wire.Failure(code: "EMBEDDED_INVARIANT", message: "the core numbered no provider"))
+    }
+    try await on { self.provider = provider }
     run { self.give(.jobs(local: self.deployment != nil)) }
     if deployment != nil {
       reachability.pathUpdateHandler = { [weak self] path in
@@ -191,21 +197,18 @@ final class Device: CorePerformer, @unchecked Sendable {
 
   var stand: Wire.Stand { provider == 0 ? .any : .provider(provider: provider) }
 
-  /// Installs the application's token source: the newest provider is the one calls stand as, and a
-  /// provider cleared has no source, its identity the unauthenticated one.
-  func install(_ source: TokenSource?) {
-    providers &+= 1
-    let installed = providers
-    let replaces = provider == 0 ? nil : provider
-    sources[installed] = .some(source)
-    provider = installed
-    give(.auth(provider: installed, source: source != nil, replaces: replaces, hosted: deployment != nil))
-    if let replaces { sources[replaces] = nil }
-    Task { await self.replicate() }
+  /// Sets the application's token source, none once it cleared it, its identity then the
+  /// unauthenticated one: the core admits the identity it names before any call made after it.
+  func install(_ source: TokenSource?) async throws {
+    _ = try await ask { call in
+      self.source = source
+      return .auth(call: call, provider: self.provider, source: source != nil, fresh: true)
+    }
   }
 
-  /// Replicates with the deployment as the provider installed now: the core attaches, pulls,
-  /// restarts after a failure on its reconnect clock, and starts again under another provider.
+  /// Replicates with the deployment as the provider the core decides holds the session: the core
+  /// attaches, pulls, restarts after a failure on its reconnect clock, and authenticates again
+  /// when the application sets another source.
   func replicate() async {
     guard let deployment, let placed else { return }
     do {
@@ -215,8 +218,7 @@ final class Device: CorePerformer, @unchecked Sendable {
           options: Wire.RemoteOptions(
             url: deployment.url, convexClientHeader: deployment.clientId,
             schemaHash: placed.schema, moduleGraphHash: placed.graph,
-            contractId: Wire.Contract.wire,
-            provider: self.provider == 0 ? nil : self.provider))
+            contractId: Wire.Contract.wire))
       }
     } catch {
       Self.log.error("\(String(describing: error), privacy: .public)")
@@ -275,7 +277,7 @@ final class Device: CorePerformer, @unchecked Sendable {
   }
 
   func auth(op: UInt32, provider: UInt32, refresh: Bool) {
-    run { self.token(op: op, provider: provider, refresh: refresh) }
+    run { self.token(op: op, refresh: refresh) }
   }
 
   func upload(op: UInt32, upload: Wire.Upload) {
@@ -331,16 +333,13 @@ final class Device: CorePerformer, @unchecked Sendable {
     case .ended(let failure):
       Self.log.error("\(failure.message, privacy: .public)")
     case .connect, .send, .taken, .close, .auth, .upload, .download, .cancel, .fetch, .identity,
-      .moved, .trace, .tick, .migrated:
+      .holder, .moved, .trace, .tick, .migrated:
       return
     }
   }
 
-  private func token(op: UInt32, provider: UInt32, refresh: Bool) {
-    guard let source = sources[provider] else {
-      return give(
-        .token(op: op, failure: Wire.HostFailure(kind: .provider, message: "the token provider was replaced")))
-    }
+  private func token(op: UInt32, refresh: Bool) {
+    let source = source
     Task {
       let input: Wire.CoreInput
       do {

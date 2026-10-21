@@ -317,11 +317,6 @@ export interface RemoteSurface {
    * holds a start until it comes up.
    */
   network(online: boolean): Promise<void>;
-  /**
-   * The token the client's provider last handed the running session, `null` before it hands one
-   * or once the session stops. It is held in memory alone: no store record or log carries it.
-   */
-  token: { read(): string | null };
 }
 
 /**
@@ -540,8 +535,6 @@ export type RemoteMutationSettlement =
     };
 
 export interface RemoteStartOptions {
-  /** The token provider the session authenticates with. */
-  provider?: number;
   convexClientHeader?: string;
   moduleGraphHash: string;
   contractId: string;

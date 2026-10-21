@@ -153,7 +153,6 @@ impl Driven {
                     schema_hash: String::new(),
                     module_graph_hash: String::new(),
                     contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
-                    provider: None,
                 },
             },
         ])?;

@@ -273,14 +273,15 @@ The reconnect clock outlives the replication client that armed it, and the core 
 the network is down or that clock runs.
 
 The core supervises replication itself (`crates/kernel/src/replication.rs`); a host only performs
-its effects and shows what it reports. A host's `start` names the deployment and the token
-provider, and is answered once the core took it; `stop` is answered once the client has ended.
+its effects and shows what it reports. A host's `start` names the deployment, and is
+answered once the core took it; `stop` is answered once the client has ended.
 The core starts its client, reads the identity the deployment accepts, and pulls once attached, on
 each local commit, on each reconnect and while a turn drains queued uploads. It starts the client
 again after a failure once the reconnect clock lets it, after the store moved to another
-partition, and under a `start` whose options differ (another provider), and holds every start
-while the store holds an identity and the options name no provider, so a session never signs a
-held identity out before a provider is installed or cleared. Two failures end replication until
+partition, and under a `start` whose options differ, and holds every start while the store holds
+an identity and no provider holds the session, so a session never signs a held identity out before
+a client sets or clears its source. The last client that replicates leaving stops replication, as
+a `stop` does. Two failures end replication until
 the next `start`, reported once by the `ended` effect: a deployment this build cannot speak to
 (`EMBEDDED_PROTOCOL_MISMATCH`). A store that ended is not one: the core reopens it and starts
 replication again on the new instance.

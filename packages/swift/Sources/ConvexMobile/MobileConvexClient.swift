@@ -68,7 +68,11 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
 
   private func install(_ source: TokenSource?) async throws {
     let device = try await opening.device()
-    device.run { device.install(source) }
+    do {
+      try await device.install(source)
+    } catch {
+      throw Self.failure(error)
+    }
   }
 
   private func run(_ kind: Wire.CallKind, _ name: String, _ args: [String: String]) async throws

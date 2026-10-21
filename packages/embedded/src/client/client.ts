@@ -18,7 +18,7 @@ import type {
 import type { ConvexReactClient, MutationOptions, Watch, WatchQueryOptions } from "convex/react";
 import type { FunctionReference as RuntimeReference } from "./functions";
 import { functionName } from "./service";
-import type { Runner, Standing } from "./runner";
+import type { Runner } from "./runner";
 import type { AuthSource } from "../storage/types";
 import type { StopOnUpdate } from "./watch";
 import { Queries, type QuerySource, type QueryWatch } from "./queries";
@@ -116,12 +116,6 @@ export interface ClientState {
    * longer listened to, and a store the client opened is closed.
    */
   release: () => Promise<void>;
-  /**
-   * Authenticates the replication session under the current token provider, where the client
-   * replicates in this realm: on the socket it holds, as Convex's `setAuth` does, the core
-   * starting a new session only where the identity negotiated moves the store's partition.
-   */
-  authenticate?: () => void;
   runner: Runner;
 }
 
@@ -172,15 +166,15 @@ export class EmbeddedClient implements QuerySource {
   protected readonly settings: EmbeddedClientOptions;
   protected readonly hosted: ConvexEmbeddedRemoteOptions | undefined;
   /**
-   * The token provider installed now, numbered by the installs so far: zero until the application
-   * first calls `set` or `clear`, when the client runs as the identity the store last accepted.
+   * What the application last set the token provider to read from, none for `clearAuth`; unset
+   * until it first calls either, when the client runs as the identity the store last accepted.
    */
-  protected provider = 0;
-  /** What the provider installed now reads its tokens from, and reports `onChange` through. */
-  private authSource: AuthSource | undefined;
-  private change: ((authenticated: boolean) => void) | undefined;
-  /** The provider whose page has yet to make it the shared session's; zero for none. */
-  private claiming = 0;
+  private installed: { source: AuthSource | undefined } | undefined;
+  /**
+   * The source whose `onChange` the core's reports reach: one the runner has taken. A report the
+   * core made before it took the source belongs to the one it replaced, and is dropped.
+   */
+  private reporting: AuthSource | undefined;
   /** The runner has been handed every install up to the latest. */
   private installing: Promise<void> = Promise.resolve();
   private readonly state = new Signal<EmbeddedConnectionState>(
@@ -275,12 +269,12 @@ export class EmbeddedClient implements QuerySource {
     store: {
       schema: () => this.ready((runner) => runner.schema.read()),
       rows: (table: string, cursor: string | null) =>
-        this.ready(async (runner) => runner.rows.read(table, cursor, this.madeAs)),
+        this.ready(async (runner) => runner.rows.read(table, cursor)),
       write: (table: string, id: string, fields: Record<string, unknown>) =>
-        this.ready(async (runner) => runner.rows.write(table, id, fields, this.madeAs)),
+        this.ready(async (runner) => runner.rows.write(table, id, fields)),
       remove: (table: string, id: string) =>
-        this.ready(async (runner) => runner.rows.delete(table, id, this.madeAs)),
-      clear: () => this.ready(async (runner) => runner.rows.clear(this.madeAs)),
+        this.ready(async (runner) => runner.rows.delete(table, id)),
+      clear: () => this.ready(async (runner) => runner.rows.clear()),
     },
   };
 
@@ -376,9 +370,7 @@ export class EmbeddedClient implements QuerySource {
     const target = reference(query, runner.local.configured);
     const name = functionName(target);
     const checked = this.args(args[0]);
-    return await this.record("query", name, checked, async () =>
-      runner.query(target, checked, this.madeAs),
-    );
+    return await this.record("query", name, checked, async () => runner.query(target, checked));
   }
 
   /**
@@ -434,7 +426,7 @@ export class EmbeddedClient implements QuerySource {
     const checked = this.args(arg);
     return await this.record("mutation", name, checked, async (live) => {
       if (!(await runner.hosted(name))) {
-        return runner.mutation(target, checked, { ...this.madeAs, parent: live.id });
+        return runner.mutation(target, checked, { parent: live.id });
       }
       handedOff();
       const lift =
@@ -442,7 +434,7 @@ export class EmbeddedClient implements QuerySource {
           ? undefined
           : this.queries.apply(optimisticUpdate, arg ?? {});
       try {
-        return await runner.mutation(target, checked, this.madeAs);
+        return await runner.mutation(target, checked);
       } finally {
         lift?.();
       }
@@ -476,9 +468,7 @@ export class EmbeddedClient implements QuerySource {
     const target = reference(action, runner.local.configured);
     const name = functionName(target);
     const checked = this.args(args[0]);
-    return await this.record("action", name, checked, async () =>
-      runner.action(target, checked, this.madeAs),
-    );
+    return await this.record("action", name, checked, async () => runner.action(target, checked));
   }
 
   /** Stores a blob behind a local upload URL a mutation minted with `generateUploadUrl`. */
@@ -486,7 +476,7 @@ export class EmbeddedClient implements QuerySource {
     const runner = await this.runner();
     return this.record("upload", "storage.upload", { url }, async (live) => {
       live.set({ size: blob.size, content_type: blob.type || undefined });
-      const result = await runner.upload(url, blob, this.madeAs);
+      const result = await runner.upload(url, blob);
       live.set({ storage_id: result.storageId });
       return result;
     });
@@ -633,7 +623,6 @@ export class EmbeddedClient implements QuerySource {
           args,
           (value) => publish(value, undefined),
           (error) => publish(undefined, error),
-          this.madeAs,
         );
         return () => {
           this.watches.delete(watch);
@@ -745,23 +734,7 @@ export class EmbeddedClient implements QuerySource {
     const forwarding: NonNullable<typeof this.forwarding> = { runner, stop: undefined };
     this.forwarding = forwarding;
     this.forward(this.tracer.observed);
-    // A page's runner negotiates in its worker's session, which takes only the provider installed
-    // now: a claim that failed (offline, or against the session of a replaced provider) is made
-    // again once replication runs.
-    const stops = [
-      runner.connection?.subscribe((frame) => {
-        this.apply(frame);
-        if (
-          frame.replication?.status === "online" &&
-          this.claiming !== 0 &&
-          this.claiming === this.provider
-        )
-          this.claim("fresh");
-      }),
-      runner.remote?.handoff?.subscribe((handoff) => {
-        if (handoff !== undefined) this.claim(handoff === "owned" ? "fresh" : "held");
-      }),
-    ];
+    const stops = [runner.connection?.subscribe((frame) => this.apply(frame))];
     const stop = (): void => {
       forwarding.stop?.();
       forwarding.stop = undefined;
@@ -874,26 +847,22 @@ export class EmbeddedClient implements QuerySource {
   }
 
   /**
-   * Installs the token provider `fetchToken` names (Convex's `setAuth`), or none (`clearAuth`),
-   * under the next number. The core reads its token, admits the identity it names and reports
-   * `onChange` once; every call and watch made as it waits for that. What the client ran as is
-   * withdrawn the moment this is called.
+   * Sets the source the client's token provider reads (Convex's `setAuth`), or none
+   * (`clearAuth`). The core reads its token, admits the identity it names and reports `onChange`
+   * once; every call and watch made after waits for that. What the client ran as is withdrawn the
+   * moment this is called.
    */
   private install(
     fetchToken: AuthTokenFetcher | undefined,
     change: ((authenticated: boolean) => void) | undefined,
   ): void {
-    const replaces = this.provider === 0 ? undefined : this.provider;
-    const previous = this.change;
-    const provider = this.provider + 1;
-    this.provider = provider;
-    this.change = change;
-    this.authSource =
+    const source: AuthSource | undefined =
       fetchToken === undefined
         ? undefined
         : {
             token: async (forceRefreshToken) => (await fetchToken({ forceRefreshToken })) ?? null,
             change: (authenticated) => {
+              if (this.reporting !== source) return;
               try {
                 change?.(authenticated);
               } catch (error) {
@@ -901,64 +870,31 @@ export class EmbeddedClient implements QuerySource {
               }
             },
           };
-    if (!this.opened) {
-      if (fetchToken === undefined) previous?.(false);
-      return;
-    }
-    this.claiming = provider;
-    const source = this.authSource;
+    this.installed = { source };
+    this.reporting = undefined;
+    if (!this.opened) return;
     const installed = this.installing
       .catch(() => undefined)
       .then(async () => {
-        const { authenticate, runner } = await this.current();
-        await runner.identity.install(provider, source, replaces, this.hosted !== undefined);
-        authenticate?.();
+        const { runner } = await this.current();
+        await this.hand(runner, source);
       });
     this.installing = installed;
-    installed.then(
-      () => this.claim("fresh"),
-      () => undefined,
-    );
     for (const watch of Array.from(this.watches)) watch.restart();
   }
 
   /**
-   * Installs the provider the application set before the runtime launched, on the runtime it
-   * launched: a new store has installed none.
+   * Hands the runtime it launched the source the application set before it launched: a new store
+   * has been told none.
    */
   protected async reinstall(runner: Runner): Promise<void> {
-    if (this.provider === 0) return;
-    await runner.identity.install(
-      this.provider,
-      this.authSource,
-      undefined,
-      this.hosted !== undefined,
-    );
-    this.claiming = this.provider;
-    this.claim("fresh");
+    if (this.installed === undefined) return;
+    await this.hand(runner, this.installed.source);
   }
 
-  /**
-   * Makes this page's provider the one the replication session of a store several pages share
-   * authenticates with, where the runner is a page's over a worker: the session negotiates the
-   * identity, which the core admits. A claim another page outranks, or a session that cannot
-   * reach the deployment, is made again once replication runs.
-   */
-  private claim(standing: Standing): void {
-    const provider = this.provider;
-    if (this.hosted === undefined || provider === 0 || this.ended) return;
-    void this.current()
-      .then(async ({ authenticate, runner }) => {
-        if (authenticate !== undefined || runner.remote === undefined) return;
-        await runner.remote.claim(standing, provider);
-        if (this.claiming === provider) this.claiming = 0;
-      })
-      .catch(() => undefined);
-  }
-
-  /** What a call made now is made as: the provider installed, none before the first. */
-  protected get madeAs(): { provider?: number } {
-    return this.provider === 0 ? {} : { provider: this.provider };
+  private async hand(runner: Runner, source: AuthSource | undefined): Promise<void> {
+    await runner.identity.set(source);
+    if (this.installed?.source === source) this.reporting = source;
   }
 }
 

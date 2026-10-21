@@ -70,8 +70,8 @@ export class WorkerRunner extends PortRunner<Link> {
   private readonly closing = new Once();
   /** Every runner id this page's workers took: a session's page is named by one of them. */
   private readonly mine = new Set<string>();
-  /** The leader of the term this page last heard from, and the runner whose page holds its session. */
-  private ownership: { leader?: string; owner?: string } = {};
+  /** The runner whose page's provider holds the session of the term this page last heard from. */
+  private owner: string | undefined;
   private readonly listeners = new Map<BrowserEvent, () => void>();
   /** The worker started at construction, until the first generation takes it. */
   private started: EmbeddedWorker | undefined;
@@ -231,8 +231,7 @@ export class WorkerRunner extends PortRunner<Link> {
     this.started = undefined;
     const runnerId = randomId("runner");
     const lock = workerName(runtimeScope(identity), runnerId);
-    const { owner } = this.ownership;
-    const held = owner !== undefined && this.mine.has(owner);
+    const held = this.owner !== undefined && this.mine.has(this.owner);
     this.mine.add(runnerId);
     const onMessage = (event: { data: WorkerResponse }) => {
       if (this.link === link) this.receive(link, event.data);
@@ -293,31 +292,9 @@ export class WorkerRunner extends PortRunner<Link> {
       if (this.observed) this.observe(link);
     });
     link.ready.catch((error: unknown) => this.fail(link, asError(error)));
-    this.reinstate(link);
-    // The session this page's replaced worker held passed to another page when it ended.
-    if (held)
-      void link.ready.then(
-        () => {
-          if (this.link === link) this.remote.handoff.write("owned");
-        },
-        () => undefined,
-      );
+    this.reinstate(link, held);
     this.claim(link, identity);
     return link;
-  }
-
-  /**
-   * Notes the leader of the term a frame came from. On a new term the session starts unclaimed:
-   * the page whose claim held it under the old leader claims it again, and when that page went
-   * with the old leader, every page may.
-   */
-  protected override lead(leader: string | undefined): void {
-    if (leader === undefined || leader === this.ownership.leader) return;
-    const { leader: previous, owner } = this.ownership;
-    this.ownership = { leader };
-    if (previous === undefined || owner === undefined) return;
-    if (this.mine.has(owner)) this.remote.handoff.write("owned");
-    else if (owner === previous) this.remote.handoff.write("orphaned");
   }
 
   /**
@@ -451,9 +428,8 @@ export class WorkerRunner extends PortRunner<Link> {
     link.worker.terminate?.();
   }
 
-  protected override owned(leader: string, runner: string | undefined): void {
-    this.lead(leader);
-    this.ownership.owner = runner;
+  protected override owned(runner: string | undefined): void {
+    this.owner = runner;
   }
 }
 

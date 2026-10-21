@@ -116,7 +116,11 @@ class MobileConvexClient(
 
     private suspend fun install(source: TokenSource?) {
         val device = opened()
-        withContext(device.host) { device.identity.install(source) }
+        try {
+            withContext(device.host) { device.identity.install(source) }
+        } catch (error: StoreFailure) {
+            throw internal(error.failure)
+        }
     }
 
     override suspend fun flush() {

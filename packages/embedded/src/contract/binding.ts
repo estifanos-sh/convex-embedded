@@ -223,7 +223,6 @@ export const BINDING_DECLARATION = {
         schemaHash: "str",
         moduleGraphHash: "str",
         contractId: "str",
-        provider: "u32?",
       },
     },
     Reroot: { fields: { table: "str", id: "str", revId: "str" } },
@@ -415,9 +414,10 @@ export const BINDING_DECLARATION = {
         // Replication. \`start\` asks the core to replicate with the deployment \`options\` name, and is
         // answered once it took them: the core starts its client, reads the identity the
         // deployment accepts, pulls, restarts after a failure on its reconnect clock, and starts
-        // again under options that differ (another provider) and after the store moved partition.
-        // It holds every start while the store holds an identity and \`options\` name no provider.
-        // \`stop\` ends replication, answered once the client has ended.
+        // again under options that differ and after the store moved partition. The session takes
+        // its tokens from the provider the core arbitrates (\`holder\`), and the core holds every
+        // start while the store holds an identity and no provider holds the session. \`stop\` ends
+        // replication, answered once the client has ended.
         start: { call: "u32", options: "RemoteOptions" },
         stop: { call: "u32" },
         // The store's own calls. \`flush\` is answered once every commit before it is synced, one
@@ -463,12 +463,19 @@ export const BINDING_DECLARATION = {
         install: { call: "u32", root: "str", files: "PackFile[]" },
         // What the host's fetch answered for the action effect \`op\`.
         fetched: { op: "u32", reply: "FetchReply?", failure: "HostFailure?" },
-        // A token provider the application installs (Convex's \`setAuth\`, or \`clearAuth\` when it
-        // has no \`source\`), numbered by the host and replacing \`replaces\`. The core reads its
-        // token, admits the identity it names, and reports \`identity\` once. \`hosted\`: a
-        // deployment can accept the identity the store does not yet hold.
-        auth: { provider: "u32", source: "bool", replaces: "u32?", hosted: "bool" },
-        // The host dropped \`provider\`: its page is gone. What waited on it is left.
+        // The token providers: one per client of the store (a page, or the host's one client).
+        // \`arrive\`: a client arrives, answered \`provider\` with the number the core gives it,
+        // which its calls and watches are made as; until its first \`auth\` they run as the
+        // identity the store holds. \`hosted\`: it replicates, so a deployment can accept an
+        // identity the store does not yet hold. \`auth\`: the application set its token source
+        // (Convex's \`setAuth\`, or \`clearAuth\` when it has no \`source\`), answered once taken:
+        // the core reads its token, admits the identity it names, and reports \`identity\`.
+        // \`fresh\`: the application set it now, or the page held the replication session before
+        // its leader or worker was replaced; a source carried to a new leader otherwise is not.
+        // \`retire\`: the client is gone, and what waited on it is left; once no client that
+        // replicates is left, replication stops.
+        arrive: { call: "u32", hosted: "bool" },
+        auth: { call: "u32", provider: "u32", source: "bool", fresh: "bool" },
         retire: { provider: "u32" },
         // The scheduler. \`jobs\`: the host runs scheduled jobs, of the device's own functions
         // alone with \`local\`, which a store that replicates sets (its watches then read the
@@ -511,6 +518,8 @@ export const BINDING_DECLARATION = {
         rejected: { mutationId: "str", error: "str?", data: "value?" },
         // A call that needs one partition found the store in another.
         left: {},
+        // The number the core gave a client that arrived.
+        provider: { provider: "u32" },
         transfer: { transfer: "Transfer?" },
         written: { file: "FileMetadata" },
         failed: { failure: "Failure" },
@@ -536,8 +545,11 @@ export const BINDING_DECLARATION = {
         // The core abandoned the download \`op\`: the host stops it and still answers \`downloaded\`.
         cancel: { op: "u32" },
         // The identity a token provider's \`onChange\` reports: \`authenticated\` when it names an
-        // identity, once per provider.
+        // identity, once per source the application set.
         identity: { provider: "u32", authenticated: "bool" },
+        // The provider the replication session takes its tokens from now, none while no client
+        // that replicates has set one (docs/laws/identity.md).
+        holder: { provider: "u32?" },
         // The store moved to the identity partition \`key\`: what the runtime scopes to it is read
         // again.
         moved: { key: "str" },

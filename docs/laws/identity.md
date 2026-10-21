@@ -91,7 +91,7 @@ unplace's target), and applies only where they hold, so no op lands by position 
   The pause ends only on the read's answer, the provider's failure to give a token, `stop`, or
   another auth change. A session that cannot read the identity (no token, a refusal) starts again
   under the new provider. The core does all of it itself
-  (`crates/kernel/src/replication.rs`), a host only naming the provider. A write the left
+  (`crates/kernel/src/replication.rs`), a host only setting its client's source. A write the left
   partition holds unpushed stays with it and lands once, under the identity it was made under.
   An application holding state across the move (an open document) drops it when the move is
   accepted, as it would on open. `set` and `clear` take one path: the identity the client ran as
@@ -107,11 +107,13 @@ unplace's target), and applies only where they hold, so no op lands by position 
   application first calls `set` or `clear`, the client runs as the identity the store last
   accepted, and a store holding a signed-in identity starts no replication session, on every host,
   since a session with no provider would sign it out; a signed-out store replicates at once. With no deployment configured, a provider naming any other identity refuses every
-  call `EMBEDDED_OFFLINE`. The core admits the identity (`crates/kernel/src/identity.rs`): the host
-  installs a token provider (`Input::Auth`, numbered by the host, replacing the one before it), the
+  call `EMBEDDED_OFFLINE`. The core admits the identity (`crates/kernel/src/identity.rs`): each
+  client of the store arrives (`Input::Arrive`) and the core numbers its token provider, the host
+  sets that provider's source (`Input::Auth`, each set replacing the one before it), the
   core asks for its token (`Effect::Auth`, answered by `Input::Token`) and reads who it names, the
   calls and watches made as the provider wait on that (`Stand::Provider`), and `onChange` is
-  `Effect::Identity`. `onChange` reports as Convex's `setAuth` does, once per provider:
+  `Effect::Identity`. `onChange` reports as Convex's `setAuth` does, once per `set` (`clear`
+  reports nothing, as Convex's `clearAuth` does), and only for the source set now:
   `true` when an identity is admitted, `false` when the provider names no one (a null token,
   then a null forced refresh, which signs the device out) or the deployment refuses its token
   (a forced refresh after the deployment's `AuthError` returns the token it just refused, or the
@@ -129,10 +131,10 @@ unplace's target), and applies only where they hold, so no op lands by position 
   one store write that crosses a move: it keeps its receipt only on its own upload, in the
   partition that upload was claimed in and under that claim, and lets the claim go there
   ("Files", Durable). A session authenticates for
-  one token provider at a time (`RemoteOptions.provider`; a start naming another moves it on in
-  place), every `Effect::Auth` names it, a token or identity read the replaced provider still
-  waited on is let go, and a provider the application has replaced answers no token, so the
-  session never authenticates as another identity. The core answers a call or watch only
+  one token provider at a time, the one the core judges holds it (`crates/remote/src/claims.rs`;
+  another holder, or a new source of it, moves the session on in place), every `Effect::Auth`
+  names it, a token or identity read of a replaced source is let go, and a host answers a token
+  read only from the source set now, so the session never authenticates as another identity. The core answers a call or watch only
   while its store stands in the partition of the identity it was made as: a call waits, and a
   watch neither runs nor answers, until it does. The core orders the calls (`crates/kernel/src/calls.rs`):
   a write, and anything that moves the store, is an exclusive call, which runs alone in the order it
@@ -155,29 +157,27 @@ unplace's target), and applies only where they hold, so no op lands by position 
   or failure the store has left is dropped, the job left to that partition's next lease), a fenced call whose
   store has left that partition refused before it begins; an action that spans a move is refused at
   its next effect. The tabs of one origin share one store and so
-  one partition: the session takes its tokens from the page that last installed or cleared a
-  provider (its `claim`), or, once that page is gone, another replicating page; a session no page
-  has claimed runs under no provider, which the core holds while the store holds an identity, so
-  a leader never authenticates the shared store as its own page's identity. A claim ranks within a leader's term (`Standing`):
-  `fresh` (a `set` or `clear`, or the page whose claim held the session before a failover or
-  before its worker was replaced) always takes the session, `held` (a page re-asserting, once the
-  page that held it went with the old leader, the identity the store holds) takes it from a
-  standby, and `standby` (a page whose identity the store left, offering itself then, or the page
-  a departing holder hands the session to) only from another standby. A holder that leaves or
-  stops replicating takes its standing with it in the step that hands the session to its
-  successor, so no claim of a page that is gone outranks one that is not, and a holder
-  re-claiming keeps the higher of its standings; so after a failover the
-  latest claimant, or a page of the identity it left the store in, holds the session again, and
-  a page that attaches learns the session's page as an attached one did. Every
-  move of the partition judges every page's provider, and a page that has installed or cleared a
-  provider runs only while the store holds its own identity (its token's, or signed out), waiting
-  with its watches loading otherwise, so no tab is served another identity's data. A page's
-  provider is its own number in the leader, which numbers it for the core and installs it again on
-  every store it opens. In the browser
-  the worker's session takes its tokens from the page: each `set` and `clear` installs a new
-  token provider, a session authenticates with one provider at a time, and the leader answers no
-  token of a provider the page replaced, so the session never authenticates as an identity the
-  page left: it authenticates in place under the new provider, and ends only where the identity
+  one partition, and each client of it (a page's runner in the leader, or a host's one client)
+  arrives with its own provider. The core judges which one the session takes its tokens from,
+  among the providers of clients that replicate and have set a source (`Claims::holder`): a fresh
+  set (a `set` or `clear`, or the source a page carries to a new leader when its provider held
+  the session before a failover or before its worker was replaced) always takes the session, the
+  latest holding it; any other carried source ranks `served` where the store holds the identity
+  it names and below that otherwise, and takes the session only from a claim of no higher rank, a
+  carried source never lowering a claim it holds. A session no provider holds runs under none,
+  which the core holds while the store holds an identity, so a leader never authenticates the
+  shared store as its own page's identity. A client that leaves takes its claim with it in the
+  step that judges the next holder, so no claim of a page that is gone outranks one that is not,
+  and the last replicating client leaving stops replication as `stop` does. The core reports the
+  holder (`Effect::Holder`), which the leader tells every page, so a page that attaches learns the
+  session's page as an attached one did, and after a failover the page that held the session, or
+  a page of the identity it left the store in, holds it again. Every move of the partition judges
+  every client's provider, and a client that has set or cleared a source runs only while the store
+  holds its own identity (its token's, or signed out), waiting with its watches loading
+  otherwise, so no tab is served another identity's data. In the browser the worker's session
+  takes its tokens from the page whose provider holds it, which answers each token read from the
+  source it set last, so the session never authenticates as an identity the page left: it
+  authenticates in place when the holder or its source changes, and ends only where the identity
   that provider names moves the store's partition.
 - Row deletion: deleting a row detaches its fields, leaving them to nothing that reads them: no
   query reaches them through the row, and a replay that writes one fails as Convex's `patch` of a

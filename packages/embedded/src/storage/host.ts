@@ -10,33 +10,29 @@ import type {
 } from "./types";
 
 /**
- * What a store calls back on its host: the token providers the application installed, the
+ * What a store calls back on its host: the token source each client's provider was set to, the
  * transport of the remote client it was started with, and what replication reports. Before a
  * start, and after its client stops, a transport call answers as having nothing.
  */
 export class Host {
   private options: RemoteStartOptions | undefined;
-  #token: string | null = null;
   private readonly watched = new Map<number, WatchHandler>();
   private readonly enters = new Set<(key: string) => void>();
+  private readonly holders = new Set<(provider: number | undefined) => void>();
   private readonly faults = new Set<(span: string, error: string) => void>();
   private readonly reports = new Set<(status: Status) => void>();
   private readonly turns = new Set<(tick: RemoteTick) => void>();
   private readonly migrations = new Set<(phase: string, records: number) => void>();
-  /** The providers not replaced: a cleared one has no source, and its token is none. */
+  /** The source each client's provider was last set to; a cleared one has none. */
   private readonly sources = new Map<number, AuthSource | undefined>();
-  /** The providers just replaced, which the core may still report signed out. */
-  private readonly retired = new Map<number, AuthSource>();
   private watches = 0;
 
   start(options: RemoteStartOptions): void {
-    if (this.options?.provider !== options.provider) this.#token = null;
     this.options = options;
   }
 
   stop(): void {
     this.options = undefined;
-    this.#token = null;
   }
 
   /** Files a watch's handler under the id the core knows it by. */
@@ -70,6 +66,11 @@ export class Host {
   entered(listener: (key: string) => void): () => void {
     this.enters.add(listener);
     return () => this.enters.delete(listener);
+  }
+
+  held(listener: (provider: number | undefined) => void): () => void {
+    this.holders.add(listener);
+    return () => this.holders.delete(listener);
   }
 
   faulted(listener: (span: string, error: string) => void): () => void {
@@ -117,45 +118,32 @@ export class Host {
     for (const enter of this.enters) enter(key);
   }
 
-  /** Files the token provider `provider`, which replaces `replaces`. */
-  provide(provider: number, source: AuthSource | undefined, replaces: number | undefined): void {
-    this.retired.clear();
-    if (replaces !== undefined) {
-      const old = this.sources.get(replaces);
-      this.sources.delete(replaces);
-      if (old !== undefined) this.retired.set(replaces, old);
-    }
+  /** The replication session takes its tokens from `provider` now, or from none. */
+  hold(provider: number | undefined): void {
+    for (const listener of this.holders) listener(provider);
+  }
+
+  /** Sets the source the token reads of `provider` are answered from. */
+  provide(provider: number, source: AuthSource | undefined): void {
     this.sources.set(provider, source);
   }
 
-  /** Drops the provider whose page is gone. */
+  /** Drops the provider of a client that left. */
   retire(provider: number): void {
     this.sources.delete(provider);
-    this.retired.delete(provider);
   }
 
   /** The provider's `onChange`. */
   change(provider: number, authenticated: boolean): void {
-    (this.sources.get(provider) ?? this.retired.get(provider))?.change(authenticated);
-  }
-
-  /** The token the provider last handed the running client, `null` before one or after it stops. */
-  get token(): string | null {
-    return this.#token;
+    this.sources.get(provider)?.change(authenticated);
   }
 
   /**
-   * The provider's token: none for a provider that was cleared. A provider the application has
-   * since replaced answers no token, so a session bound to it never authenticates as another.
+   * A token of the source `provider` is set to now: none for one cleared. A read the core asked
+   * of a source since replaced is answered from the new one, which the core lets go of unread.
    */
   async auth(forceRefreshToken: boolean, provider: number): Promise<string | null> {
-    const options = this.options;
-    if (!this.sources.has(provider))
-      throw new EmbeddedOfflineError("the token provider was replaced");
-    const token = (await this.sources.get(provider)?.token(forceRefreshToken)) ?? null;
-    if (options !== undefined && this.options === options && options.provider === provider)
-      this.#token = token;
-    return token;
+    return (await this.sources.get(provider)?.token(forceRefreshToken)) ?? null;
   }
 
   connect(socket: number, url: string, convexClientHeader: string): Promise<void> {

@@ -38,8 +38,10 @@ pub(crate) struct Client {
     waiting: VecDeque<(u64, Input<'static>)>,
     frames: VecDeque<(u64, u32, String)>,
     state: State,
-    /// The token provider the session authenticates with.
-    provider: Option<u32>,
+    /// The token provider the session authenticates with, and which of its sources.
+    provider: Option<(u32, u32)>,
+    /// The sources the `Authenticate` inputs waiting for the driver authenticate with, in order.
+    authenticates: VecDeque<(u32, u32)>,
     /// Whether the identity read in flight is an in-place `Authenticate`'s.
     authenticating: bool,
     /// The path of each action the session runs, by its call: an error it ends with names it.
@@ -71,7 +73,7 @@ pub(crate) struct Report {
 /// came, whether it answers an in-place `Authenticate`, and what the deployment accepted. Every
 /// answer is kept, since the driver wrote the store's identity before it reported one.
 pub(crate) struct Negotiation {
-    pub(crate) provider: Option<u32>,
+    pub(crate) provider: Option<(u32, u32)>,
     pub(crate) authenticated: bool,
     pub(crate) answer: Result<AcceptedIdentity, RemoteError>,
 }
@@ -89,13 +91,14 @@ enum State {
 impl Client {
     pub(crate) fn open(
         options: RemoteOptions,
+        provider: Option<(u32, u32)>,
         store: Arc<EmbeddedStore>,
         entropy: Entropy,
         now: Time,
         operations: &mut Operations,
     ) -> Result<Self, Failure> {
-        let provider = options.provider;
-        let config = RemoteConfig::try_from(options)?;
+        let mut config = RemoteConfig::try_from(options)?;
+        config.provider = provider.map(|(provider, _)| provider);
         Ok(Self {
             driver: RemoteDriver::open(config, store, entropy, now, std::mem::take(operations))
                 .map_err(Failure::from)?,
@@ -104,6 +107,7 @@ impl Client {
             frames: VecDeque::new(),
             state: State::Running,
             provider,
+            authenticates: VecDeque::new(),
             authenticating: false,
             actions: BTreeMap::new(),
             mutations: BTreeMap::new(),
@@ -274,6 +278,7 @@ impl Client {
             | CoreInput::Fence { .. }
             | CoreInput::Reset { .. }
             | CoreInput::Close { .. }
+            | CoreInput::Arrive { .. }
             | CoreInput::Auth { .. }
             | CoreInput::Watch { .. }
             | CoreInput::Unwatch { .. }
@@ -302,12 +307,15 @@ impl Client {
         self.pull(false);
     }
 
-    /// Authenticates the session under `provider` on the socket it holds, and reads the identity
-    /// the deployment accepts for its token.
-    pub(crate) fn authenticate(&mut self, provider: Option<u32>) {
+    /// Authenticates the session under `provider`'s source on the socket it holds, and reads the
+    /// identity the deployment accepts for its token.
+    pub(crate) fn authenticate(&mut self, provider: (u32, u32)) {
+        self.authenticates.push_back(provider);
         self.wait(Input::Call {
             call: IDENTITY,
-            command: Command::Authenticate { provider },
+            command: Command::Authenticate {
+                provider: Some(provider.0),
+            },
         });
     }
 
@@ -431,10 +439,10 @@ impl Client {
         // read before it answered the provider it replaced.
         match &input {
             Input::Call {
-                command: Command::Authenticate { provider },
+                command: Command::Authenticate { .. },
                 ..
             } => {
-                self.provider = *provider;
+                self.provider = self.authenticates.pop_front();
                 self.authenticating = true;
             }
             Input::Call {

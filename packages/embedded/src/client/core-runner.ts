@@ -41,6 +41,12 @@ export class CoreRunner implements Runner {
   private readonly answers: Answers;
   private readonly uploads: Uploads;
   private readonly stops: Array<() => void>;
+  /**
+   * The provider the core numbered for this runner's own client, at its first `set`: a leader's
+   * runners each arrive their own and name it in `options.provider` instead.
+   */
+  private provider: Promise<number> | undefined;
+  private made: number | undefined;
 
   private constructor(
     private readonly store: StoreBinding,
@@ -62,8 +68,9 @@ export class CoreRunner implements Runner {
     this.rows = {
       read: (table, cursor) => rows.read(table, cursor),
       write: (table, id, fields, { provider } = {}) =>
-        rows.write(table, id, fields, core.stand(provider)),
-      delete: (table, id, { provider } = {}) => rows.delete(table, id, core.stand(provider)),
+        rows.write(table, id, fields, core.stand(provider ?? this.made)),
+      delete: (table, id, { provider } = {}) =>
+        rows.delete(table, id, core.stand(provider ?? this.made)),
       clear: () => rows.clear(),
     };
     this.schema = { read: async () => [...core.schemas.values()] };
@@ -130,8 +137,12 @@ export class CoreRunner implements Runner {
 
   readonly identity: Runner["identity"] = {
     read: () => this.partition().read(),
-    install: async (provider, source, replaces, hosted) =>
-      this.partition().install(provider, source, replaces, hosted),
+    set: async (source) => {
+      this.provider ??= this.partition().arrive(this.core.remoteEnabled);
+      const provider = await this.provider;
+      await this.partition().set(provider, source, true);
+      this.made = provider;
+    },
   };
 
   flush(): Promise<void> {
@@ -163,7 +174,7 @@ export class CoreRunner implements Runner {
       kind,
       name,
       args: Writer.encode((out) => out.value(args)),
-      stand: this.core.stand(options.provider),
+      stand: this.core.stand(options.provider ?? this.made),
       ...(options.allowInternal === true ? { internal: true } : {}),
     };
     if (kind === "mutation" && options.mutationId !== undefined && options.receipt !== undefined)
@@ -214,6 +225,10 @@ export class CoreRunner implements Runner {
     onError?: OnUpdateErrorCallback,
     options?: RunOptions,
   ): StopOnUpdate {
-    return this.watches.open(ref, args, callback, onError, options);
+    const provider = options?.provider ?? this.made;
+    return this.watches.open(ref, args, callback, onError, {
+      ...options,
+      ...(provider === undefined ? {} : { provider }),
+    });
   }
 }

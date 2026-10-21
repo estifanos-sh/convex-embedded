@@ -47,19 +47,22 @@ export interface StoreBinding {
 export interface IdentitySurface {
   read(): Promise<{ identity: UserIdentity | null; identityKey: string }>;
   /**
-   * Installs the token provider numbered `provider`, which replaces `replaces`: the core reads its
-   * token, admits the identity it names and reports it through `source.change`. A provider with
-   * no source is Convex's `clearAuth`: the application runs signed out. `hosted`: a deployment
-   * can accept an identity the store does not hold.
+   * A client of the store arrived: the number the core gives its provider, which its calls and
+   * watches are made as. `hosted`: it replicates, so a deployment can accept an identity the
+   * store does not hold.
    */
-  install(
-    provider: number,
-    source: AuthSource | undefined,
-    replaces: number | undefined,
-    hosted: boolean,
-  ): void;
-  /** Drops the provider numbered `provider`, whose page is gone. */
+  arrive(hosted: boolean): Promise<number>;
+  /**
+   * Sets the token source of `provider` (Convex's `setAuth`, or `clearAuth` with none): the core
+   * reads its token, admits the identity it names and reports it through `source.change`.
+   * `fresh`: the application set it now, or the client held the replication session before its
+   * leader or worker was replaced. Answered once the core took it.
+   */
+  set(provider: number, source: AuthSource | undefined, fresh: boolean): Promise<void>;
+  /** Drops the provider of a client that left. */
   retire(provider: number): void;
+  /** Calls `listener` with the provider the replication session takes its tokens from. */
+  held(listener: (provider: number | undefined) => void): () => void;
 }
 
 export interface LeaderSurface {

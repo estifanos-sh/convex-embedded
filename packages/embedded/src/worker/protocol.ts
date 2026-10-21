@@ -81,8 +81,6 @@ export type WorkerRequest =
       id: number;
       name: string;
       op: "watch.open";
-      /** The token provider the page made the watch as, in the page's numbers. */
-      provider?: number;
       watchId: number;
     }
   | { id: number; op: "watch.close"; watchId: number }
@@ -93,25 +91,14 @@ export type WorkerRequest =
       error?: SerializedError;
       id: number;
       op: "auth";
-      /** The page's token provider the token came from, in the page's numbers. */
-      provider?: number;
-      /** Set when the session is bound to a provider the page has since replaced. */
-      replaced?: true;
       token?: string | null;
     }
   /**
-   * The page installed the token provider it numbered `provider`, which replaces `replaces`;
-   * `source` when the page answers its token requests, `hosted` when a deployment can accept the
-   * identity it names.
+   * The page set its token source (`source` when it answers token requests, none for a clear):
+   * `fresh` when the application set it now, or the page's provider held the replication session
+   * of the term or worker before.
    */
-  | {
-      hosted: boolean;
-      id: number;
-      op: "install";
-      provider: number;
-      replaces?: number;
-      source: boolean;
-    }
+  | { fresh: boolean; id: number; op: "install"; source: boolean }
   /** `compiling`: the page compiles the artifact's module and posts it in a `program` frame. */
   | { compiling?: true; id: number; op: "owner" }
   /** Unanswered; without `program` the page's compile failed and the worker compiles its own. */
@@ -131,12 +118,12 @@ export type WorkerResponse =
   | { error: SerializedError; op: "watch.error"; watchId: number }
   | { op: "span"; span: Span }
   | { frame: WorkerFrame; op: "connection" }
-  /** `runner` holds the replication session of `leader`'s term; none until a page claims it. */
-  | { leader: string; op: "owner"; runner?: string }
-  /** The core reads the token of the page's provider `provider`. */
-  | { authRequestId: number; forceRefreshToken: boolean; op: "auth"; provider: number }
-  /** The provider's `onChange`: whether it names an identity, once. */
-  | { authenticated: boolean; op: "identity"; provider: number }
+  /** `runner`'s page's provider holds the replication session of `leader`'s term, if any does. */
+  | { op: "owner"; runner?: string }
+  /** The core reads the token of the page's source. */
+  | { authRequestId: number; forceRefreshToken: boolean; op: "auth" }
+  /** The source's `onChange`: whether it names an identity, once. */
+  | { authenticated: boolean; op: "identity" }
   /** The worker holds its own lock from now until it dies; the page watches it for that death. */
   | { op: "leased" }
   | { error: SerializedError; op: "terminal" };

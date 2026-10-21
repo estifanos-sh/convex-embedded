@@ -25,7 +25,8 @@ impl From<RemoteError> for Failure {
 impl TryFrom<RemoteOptions> for RemoteConfig {
     type Error = Failure;
 
-    /// The client's configuration; the host answers its tokens for `provider`, when it names one.
+    /// The client's configuration, under no provider: the core names the one its session takes
+    /// its tokens from.
     fn try_from(options: RemoteOptions) -> Result<Self, Failure> {
         let mut config = Self::new(remote::DeploymentUrl::parse(&options.url)?);
         if let Some(header) = options.convex_client_header {
@@ -36,7 +37,6 @@ impl TryFrom<RemoteOptions> for RemoteConfig {
             module_graph_hash: options.module_graph_hash,
             contract_id: options.contract_id,
         };
-        config.provider = options.provider;
         Ok(config)
     }
 }

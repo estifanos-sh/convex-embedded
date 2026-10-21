@@ -179,6 +179,9 @@ export class Performer {
       case "moved":
         this.host.enter(effect.key);
         return;
+      case "holder":
+        this.host.hold(effect.provider);
+        return;
       case "trace":
         this.host.fault(effect.span, effect.error);
         return;

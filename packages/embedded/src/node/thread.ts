@@ -150,7 +150,6 @@ export class Thread {
       gone: new AbortController(),
       confirm: () => undefined,
       id: init.runnerId,
-      installs: new Map(),
       observed: false,
       post,
       remoteConfigured: init.remote !== undefined,
@@ -229,7 +228,7 @@ export class Thread {
       }
       this.state = { kind: "serving", init, leader: current };
       current.attach(runner);
-      if (init.remote !== undefined) current.ensureRemote(init.remote, runner.post);
+      if (init.remote !== undefined) current.ensureRemote(init.remote);
       return local.local.configured;
     } catch (error) {
       if (leader === undefined) {

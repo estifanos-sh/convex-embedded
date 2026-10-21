@@ -998,12 +998,14 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["tick scale", bench, ["scale", "tick"]],
     ["host scale", bench, ["scale", "host"]],
     ["core scale", bench, ["scale", "device", pack, join(stores, "core")]],
+    ["core auth switch", bench, ["scale", "auth", pack, join(stores, "auth")]],
     // After parity scale, whose traces its overrides gate reads.
     ["walker v2 scale", "node", ["--no-warnings", walker, "v2", "scale", stores]],
     ["walker v2 chains (g9)", "node", ["--no-warnings", walker, "v2", "chains"]],
     ["walker publish", "node", ["--no-warnings", walker, "publish"]],
     ["walker shells", "node", ["--no-warnings", walker, "shells"]],
     ["walker clones", "node", ["--no-warnings", walker, "clones"]],
+    ["walker authswitch", "node", ["--no-warnings", walker, "authswitch"]],
     ["walker ingress", "node", ["--no-warnings", walker, "ingress"]],
   ] as const;
   const ran = runs.map(([harness, program, args]) => {

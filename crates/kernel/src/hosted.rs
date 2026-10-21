@@ -159,15 +159,6 @@ impl Hosted {
         self.stirred || self.judged != epoch
     }
 
-    /// `old` is replaced by `new`: the watches made as one are made as the other.
-    pub(crate) fn replace(&mut self, old: u32, new: u32) {
-        for query in self.queries.values_mut() {
-            if matches!(query.stand, Stand::Provider { provider } if provider == old) {
-                query.stand = Stand::Provider { provider: new };
-            }
-        }
-    }
-
     /// The row `id` of `table` was mapped, or dropped: what waits on it is sent again.
     pub(crate) fn mapped(&mut self, table: &str, id: &str) {
         if self.awaiting.is_empty() {

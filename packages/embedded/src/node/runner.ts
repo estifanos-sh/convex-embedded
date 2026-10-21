@@ -215,7 +215,7 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
       if (this.observed) this.observe(link);
     });
     link.ready.catch((error: unknown) => this.fail(link, asError(error)));
-    this.reinstate(link);
+    this.reinstate(link, true);
     return link;
   }
 

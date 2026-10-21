@@ -1102,7 +1102,6 @@ pub struct RemoteOptions {
     pub schema_hash: String,
     pub module_graph_hash: String,
     pub contract_id: String,
-    pub provider: Option<u32>,
 }
 
 impl RemoteOptions {
@@ -1114,9 +1113,6 @@ impl RemoteOptions {
         out.str(&self.schema_hash);
         out.str(&self.module_graph_hash);
         out.str(&self.contract_id);
-        out.option(self.provider.as_ref(), &mut |out, v0| {
-            out.u32(*v0);
-        });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -1126,7 +1122,6 @@ impl RemoteOptions {
             schema_hash: input.str()?,
             module_graph_hash: input.str()?,
             contract_id: input.str()?,
-            provider: input.option(&mut |input| input.u32())?,
         })
     }
 }
@@ -2107,11 +2102,15 @@ pub enum CoreInput<'a> {
         reply: Option<FetchReply>,
         failure: Option<HostFailure>,
     },
+    Arrive {
+        call: u32,
+        hosted: bool,
+    },
     Auth {
+        call: u32,
         provider: u32,
         source: bool,
-        replaces: Option<u32>,
-        hosted: bool,
+        fresh: bool,
     },
     Retire {
         provider: u32,
@@ -2246,69 +2245,72 @@ impl<'a> CoreInput<'a> {
                     v0.encode(out);
                 });
             }
-            Self::Auth {
-                provider,
-                source,
-                replaces,
-                hosted,
-            } => {
+            Self::Arrive { call, hosted } => {
                 out.u64(13);
-                out.u32(*provider);
-                out.bool(*source);
-                out.option(replaces.as_ref(), &mut |out, v0| {
-                    out.u32(*v0);
-                });
+                out.u32(*call);
                 out.bool(*hosted);
             }
-            Self::Retire { provider } => {
+            Self::Auth {
+                call,
+                provider,
+                source,
+                fresh,
+            } => {
                 out.u64(14);
+                out.u32(*call);
+                out.u32(*provider);
+                out.bool(*source);
+                out.bool(*fresh);
+            }
+            Self::Retire { provider } => {
+                out.u64(15);
                 out.u32(*provider);
             }
             Self::Jobs { local } => {
-                out.u64(15);
+                out.u64(16);
                 out.bool(*local);
             }
             Self::Stage { call, url } => {
-                out.u64(16);
+                out.u64(17);
                 out.u32(*call);
                 out.option(url.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
             }
             Self::Write { call, op, input } => {
-                out.u64(17);
+                out.u64(18);
                 out.u32(*call);
                 out.u32(*op);
                 input.encode(out);
             }
             Self::Open { call, sha256 } => {
-                out.u64(18);
+                out.u64(19);
                 out.u32(*call);
                 out.str(sha256);
             }
             Self::Release { op } => {
-                out.u64(19);
+                out.u64(20);
                 out.u32(*op);
             }
             Self::Connected { socket, failure } => {
-                out.u64(20);
+                out.u64(21);
                 out.u32(*socket);
                 out.option(failure.as_ref(), &mut |out, v0| {
                     v0.encode(out);
                 });
             }
             Self::Frame { socket, text } => {
-                out.u64(21);
+                out.u64(22);
                 out.u32(*socket);
                 out.str(text);
             }
             Self::Closed { socket, reason } => {
-                out.u64(22);
+                out.u64(23);
                 out.u32(*socket);
                 out.str(reason);
             }
             Self::Token { op, token, failure } => {
-                out.u64(23);
+                out.u64(24);
                 out.u32(*op);
                 out.option(token.as_ref(), &mut |out, v0| {
                     out.str(v0);
@@ -2318,7 +2320,7 @@ impl<'a> CoreInput<'a> {
                 });
             }
             Self::Uploaded { op, reply, failure } => {
-                out.u64(24);
+                out.u64(25);
                 out.u32(*op);
                 out.option(reply.as_ref(), &mut |out, v0| {
                     v0.encode(out);
@@ -2332,7 +2334,7 @@ impl<'a> CoreInput<'a> {
                 status,
                 failure,
             } => {
-                out.u64(25);
+                out.u64(26);
                 out.u32(*op);
                 out.option(status.as_ref(), &mut |out, v0| {
                     out.u32(*v0);
@@ -2342,14 +2344,14 @@ impl<'a> CoreInput<'a> {
                 });
             }
             Self::Network { online } => {
-                out.u64(26);
+                out.u64(27);
                 out.bool(*online);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(match input.tag(27)? {
+        Ok(match input.tag(28)? {
             0 => Self::Start {
                 call: input.u32()?,
                 options: RemoteOptions::decode(input)?,
@@ -2390,55 +2392,59 @@ impl<'a> CoreInput<'a> {
                 reply: input.option(&mut |input| FetchReply::decode(input))?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
             },
-            13 => Self::Auth {
-                provider: input.u32()?,
-                source: input.bool()?,
-                replaces: input.option(&mut |input| input.u32())?,
+            13 => Self::Arrive {
+                call: input.u32()?,
                 hosted: input.bool()?,
             },
-            14 => Self::Retire {
+            14 => Self::Auth {
+                call: input.u32()?,
+                provider: input.u32()?,
+                source: input.bool()?,
+                fresh: input.bool()?,
+            },
+            15 => Self::Retire {
                 provider: input.u32()?,
             },
-            15 => Self::Jobs {
+            16 => Self::Jobs {
                 local: input.bool()?,
             },
-            16 => Self::Stage {
+            17 => Self::Stage {
                 call: input.u32()?,
                 url: input.option(&mut |input| input.str())?,
             },
-            17 => Self::Write {
+            18 => Self::Write {
                 call: input.u32()?,
                 op: input.u32()?,
                 input: FileStoreInput::decode(input)?,
             },
-            18 => Self::Open {
+            19 => Self::Open {
                 call: input.u32()?,
                 sha256: input.str()?,
             },
-            19 => Self::Release { op: input.u32()? },
-            20 => Self::Connected {
+            20 => Self::Release { op: input.u32()? },
+            21 => Self::Connected {
                 socket: input.u32()?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
             },
-            21 => Self::Frame {
+            22 => Self::Frame {
                 socket: input.u32()?,
                 text: input.text().map(Cow::Borrowed)?,
             },
-            22 => Self::Closed {
+            23 => Self::Closed {
                 socket: input.u32()?,
                 reason: input.str()?,
             },
-            23 => Self::Token {
+            24 => Self::Token {
                 op: input.u32()?,
                 token: input.option(&mut |input| input.str())?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
             },
-            24 => Self::Uploaded {
+            25 => Self::Uploaded {
                 op: input.u32()?,
                 reply: input.option(&mut |input| UploadReply::decode(input))?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
             },
-            25 => Self::Downloaded {
+            26 => Self::Downloaded {
                 op: input.u32()?,
                 status: input.option(&mut |input| input.u32())?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
@@ -2476,16 +2482,17 @@ impl<'a> CoreInput<'a> {
             Self::Abandon { call } => CoreInput::Abandon { call },
             Self::Install { call, root, files } => CoreInput::Install { call, root, files },
             Self::Fetched { op, reply, failure } => CoreInput::Fetched { op, reply, failure },
+            Self::Arrive { call, hosted } => CoreInput::Arrive { call, hosted },
             Self::Auth {
+                call,
                 provider,
                 source,
-                replaces,
-                hosted,
+                fresh,
             } => CoreInput::Auth {
+                call,
                 provider,
                 source,
-                replaces,
-                hosted,
+                fresh,
             },
             Self::Retire { provider } => CoreInput::Retire { provider },
             Self::Jobs { local } => CoreInput::Jobs { local },
@@ -2539,6 +2546,9 @@ pub enum CoreAnswer {
         data: Option<Value>,
     },
     Left,
+    Provider {
+        provider: u32,
+    },
     Transfer {
         transfer: Option<Transfer>,
     },
@@ -2593,25 +2603,29 @@ impl CoreAnswer {
             Self::Left => {
                 out.u64(7);
             }
-            Self::Transfer { transfer } => {
+            Self::Provider { provider } => {
                 out.u64(8);
+                out.u32(*provider);
+            }
+            Self::Transfer { transfer } => {
+                out.u64(9);
                 out.option(transfer.as_ref(), &mut |out, v0| {
                     v0.encode(out);
                 });
             }
             Self::Written { file } => {
-                out.u64(9);
+                out.u64(10);
                 file.encode(out);
             }
             Self::Failed { failure } => {
-                out.u64(10);
+                out.u64(11);
                 failure.encode(out);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(11)? {
+        Ok(match input.tag(12)? {
             0 => Self::Done,
             1 => Self::Fenced {
                 fence: input.str()?,
@@ -2632,10 +2646,13 @@ impl CoreAnswer {
                 data: input.option(&mut |input| Value::read(input))?,
             },
             7 => Self::Left,
-            8 => Self::Transfer {
+            8 => Self::Provider {
+                provider: input.u32()?,
+            },
+            9 => Self::Transfer {
                 transfer: input.option(&mut |input| Transfer::decode(input))?,
             },
-            9 => Self::Written {
+            10 => Self::Written {
                 file: FileMetadata::decode(input)?,
             },
             _ => Self::Failed {
@@ -2686,6 +2703,9 @@ pub enum CoreEffect {
     Identity {
         provider: u32,
         authenticated: bool,
+    },
+    Holder {
+        provider: Option<u32>,
     },
     Moved {
         key: String,
@@ -2784,12 +2804,18 @@ impl CoreEffect {
                 out.u32(*provider);
                 out.bool(*authenticated);
             }
-            Self::Moved { key } => {
+            Self::Holder { provider } => {
                 out.u64(10);
+                out.option(provider.as_ref(), &mut |out, v0| {
+                    out.u32(*v0);
+                });
+            }
+            Self::Moved { key } => {
+                out.u64(11);
                 out.str(key);
             }
             Self::Trace { span, error } => {
-                out.u64(11);
+                out.u64(12);
                 out.str(span);
                 out.str(error);
             }
@@ -2800,7 +2826,7 @@ impl CoreEffect {
                 answer,
                 edits,
             } => {
-                out.u64(12);
+                out.u64(13);
                 out.u32(*watch);
                 out.list(subscribers, &mut |out, v0| {
                     out.u32(*v0);
@@ -2816,32 +2842,32 @@ impl CoreEffect {
                 });
             }
             Self::Fetch { op, request } => {
-                out.u64(13);
+                out.u64(14);
                 out.u32(*op);
                 request.encode(out);
             }
             Self::Tick { tick } => {
-                out.u64(14);
+                out.u64(15);
                 tick.encode(out);
             }
             Self::Status { status } => {
-                out.u64(15);
+                out.u64(16);
                 status.encode(out);
             }
             Self::Migrated { phase, records } => {
-                out.u64(16);
+                out.u64(17);
                 out.str(phase);
                 out.u32(*records);
             }
             Self::Ended { failure } => {
-                out.u64(17);
+                out.u64(18);
                 failure.encode(out);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(18)? {
+        Ok(match input.tag(19)? {
             0 => Self::Settle {
                 call: input.u32()?,
                 answer: CoreAnswer::decode(input)?,
@@ -2880,12 +2906,15 @@ impl CoreEffect {
                 provider: input.u32()?,
                 authenticated: input.bool()?,
             },
-            10 => Self::Moved { key: input.str()? },
-            11 => Self::Trace {
+            10 => Self::Holder {
+                provider: input.option(&mut |input| input.u32())?,
+            },
+            11 => Self::Moved { key: input.str()? },
+            12 => Self::Trace {
                 span: input.str()?,
                 error: input.str()?,
             },
-            12 => Self::Publish {
+            13 => Self::Publish {
                 watch: input.u32()?,
                 subscribers: input.list(&mut |input| input.u32())?,
                 at: input.i64()?,
@@ -2893,17 +2922,17 @@ impl CoreEffect {
                 edits: input
                     .option(&mut |input| input.list(&mut |input| WatchEdit::decode(input)))?,
             },
-            13 => Self::Fetch {
+            14 => Self::Fetch {
                 op: input.u32()?,
                 request: FetchRequest::decode(input)?,
             },
-            14 => Self::Tick {
+            15 => Self::Tick {
                 tick: Tick::decode(input)?,
             },
-            15 => Self::Status {
+            16 => Self::Status {
                 status: Status::decode(input)?,
             },
-            16 => Self::Migrated {
+            17 => Self::Migrated {
                 phase: input.str()?,
                 records: input.u32()?,
             },
@@ -2932,7 +2961,7 @@ pub enum Peek {
 impl CoreEffect {
     /// Reads one effect, deciding from its tag how much of it to decode.
     pub fn peek(input: &mut Reader<'_>) -> Result<Peek, Refusal> {
-        Ok(match input.tag(18)? {
+        Ok(match input.tag(19)? {
             0 => Peek::Settle { call: input.u32()? },
             1 => Peek::Performed(Self::Connect {
                 socket: input.u32()?,
@@ -2970,15 +2999,21 @@ impl CoreEffect {
                 Peek::Passed
             }
             10 => {
-                input.slice()?;
+                if input.bool()? {
+                    input.u32()?;
+                }
                 Peek::Passed
             }
             11 => {
                 input.slice()?;
-                input.slice()?;
                 Peek::Passed
             }
             12 => {
+                input.slice()?;
+                input.slice()?;
+                Peek::Passed
+            }
+            13 => {
                 input.u32()?;
                 for _ in 0..input.count()? {
                     input.u32()?;
@@ -2994,19 +3029,19 @@ impl CoreEffect {
                 }
                 Peek::Passed
             }
-            13 => Peek::Performed(Self::Fetch {
+            14 => Peek::Performed(Self::Fetch {
                 op: input.u32()?,
                 request: FetchRequest::decode(input)?,
             }),
-            14 => {
+            15 => {
                 Tick::skip(input)?;
                 Peek::Passed
             }
-            15 => {
+            16 => {
                 Status::skip(input)?;
                 Peek::Passed
             }
-            16 => {
+            17 => {
                 input.slice()?;
                 input.u32()?;
                 Peek::Passed
@@ -3252,7 +3287,7 @@ impl Status {
 
 impl CoreAnswer {
     pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
-        match input.tag(11)? {
+        match input.tag(12)? {
             0 | 7 => {}
             1 | 4 => {
                 input.slice()?;
@@ -3273,11 +3308,14 @@ impl CoreAnswer {
                 }
             }
             8 => {
+                input.u32()?;
+            }
+            9 => {
                 if input.bool()? {
                     Transfer::skip(input)?;
                 }
             }
-            9 => {
+            10 => {
                 FileMetadata::skip(input)?;
             }
             _ => {

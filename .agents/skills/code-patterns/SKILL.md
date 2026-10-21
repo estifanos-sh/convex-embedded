@@ -103,13 +103,13 @@ export class ReplicaId {
     return /^[0-9a-f]{32}$/.test(input) && input !== "0".repeat(32) ? input : undefined;
   }
 }
-// packages/embedded/src/client/runner.ts: a union's decoder
-export function decodeStanding(input: unknown): Standing | undefined { ... }
+// packages/embedded/src/schema/shape.ts: a union's decoder
+export function decodeShape(value: unknown): Extract<Shape, { kind: "map" }> | undefined { ... }
 // packages/embedded/src/client/change.ts: derived state is a getter
 get empty(): boolean { return this.tables.size === 0 && this.rows.size === 0; }
 ```
 
-Instead of `isReplicaId(x): x is string`, `normalizeId(x)`, `toStanding(x)`, `change.isEmpty()`.
+Instead of `isReplicaId(x): x is string`, `normalizeId(x)`, `toShape(x)`, `change.isEmpty()`.
 
 ## 6. A long-lived process is a state machine
 

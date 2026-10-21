@@ -7,6 +7,7 @@
 //! network-free.
 
 mod chunk;
+mod claims;
 mod codec;
 mod config;
 pub mod driver;
@@ -25,6 +26,7 @@ pub mod sync;
 mod tick;
 pub mod upload;
 
+pub use claims::Claims;
 pub use config::{ConvexClientHeader, DeploymentUrl, RemoteConfig};
 pub use driver::clock::{Cause, Wake};
 pub use driver::{

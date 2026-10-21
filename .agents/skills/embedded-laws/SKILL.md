@@ -65,7 +65,7 @@ Rules:
 - `core-runner.ts`, `described.ts`, `answers.ts`: `engine.md` ("Handlers"), the host's shell over the
   core's runs.
 - `client.ts`, `connection.ts`, `token.ts`, `runner.ts`: `identity.md` (Identity partition,
-  Partition switch, claims), `settlement.md` (`flush`, `close`, connection status).
+  Partition switch), `settlement.md` (`flush`, `close`, connection status).
 - `watch.ts` (the host's delivery of the core's answers), `lib/answer.ts`, `lib/cursor.ts`:
   `pages.md`.
 - `mutation.ts`, `tick.ts`, `push-envelope.ts`, `change.ts`: `settlement.md`, `fields.md`.
@@ -116,7 +116,7 @@ Rules:
   `admission.md`, `retention.md` (reclaim). `rows.rs`, `scope.rs`, `subscription.rs`, `page.rs`:
   `pages.md`. `feeds.rs`, `feed.rs`, `snapshot.rs`: `pages.md` (feeds, snapshots),
   `disclosure.md` (capabilities). `uploads.rs`, `downloads.rs`, `upload.rs`, `download.rs`:
-  `files.md`. `session.rs`, `store.rs`, `transport.rs`: `identity.md` (sessions, the partition fence in `remote/src/store.rs`),
+  `files.md`. `session.rs`, `store.rs`, `transport.rs`: `identity.md` (sessions, the partition fence in `remote/src/store.rs`; `claims.rs`, the provider that holds the session),
   `settlement.md` (inbound frames).
 - `crates/lsm/`: `settlement.md` (maintenance, Fence, Atomicity, Order, the file pool).
 - `crates/kernel/src/handlers.rs`, `dispatch.rs` and `handlers/`: `engine.md` ("Handlers"). In
