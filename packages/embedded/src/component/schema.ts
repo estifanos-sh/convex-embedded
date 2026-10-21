@@ -252,16 +252,24 @@ export default defineSchema({
     needs: v.number(),
     /** The release point its push moved its replica's to, which the batch placing it collects below. */
     released: v.optional(v.number()),
-    /**
-     * A text record's: the ids its edits name, an insert's origins and a delete range's ends, each
-     * once (`Named`). A tombstone any of them names is never dropped while the record waits.
-     */
-    named: v.optional(v.array(v.object({ writer: v.string(), clock: v.number() }))),
   })
     .index("by_field", ["field"])
     .index("by_field_and_needs", ["field", "needs"])
     .index("by_record", ["record"])
     .index("by_field_and_hex_and_counter", ["field", "hex", "counter"]),
+  /**
+   * The ids a queued text record names, one row each (`Named`): an insert's origins and a delete
+   * range's ends. A tombstone any of them names is never dropped while the record waits. Written
+   * with the queue row and deleted with it, so a batch reads the names of the runs it would drop.
+   */
+  queueNames: defineTable({
+    field: v.string(),
+    writer: v.string(),
+    clock: v.number(),
+    entry: v.id("queue"),
+  })
+    .index("by_field_and_writer_and_clock", ["field", "writer", "clock"])
+    .index("by_entry", ["entry"]),
   /**
    * A field whose row was deleted, until its pass has deleted what the field holds
    * (`sequenced/detached.ts`): whether a step of the pass is scheduled, or it waits for the last

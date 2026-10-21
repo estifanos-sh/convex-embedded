@@ -1,6 +1,6 @@
 import type { Id as Ident } from "../../sequence/id";
 import type { Edit } from "../../sequence/v2/ops";
-import type { MutationCtx } from "../server";
+import type { Id, MutationCtx } from "../server";
 
 /** An id a queued text record names: its writer, in hex, and clock. */
 export interface Name {
@@ -10,7 +10,7 @@ export interface Name {
 
 /**
  * The ids queued text records name (docs/laws/retention.md): a tombstone an unresolved record names
- * as its left origin or a range's end is never dropped. Each record's ride on its queue row, so they
+ * as its left origin or a range's end is never dropped. Each is a `queueNames` row beside its queue row, so they
  * leave with it when it is placed, and a batch reads them only for the runs it would drop.
  */
 export class Named {
@@ -29,6 +29,14 @@ export class Named {
     return [...ids.values()];
   }
 
+  /** The names of a queue row, which leave with it. */
+  static async release(this: void, db: MutationCtx["db"], entry: Id<"queue">): Promise<void> {
+    for await (const name of db
+      .query("queueNames")
+      .withIndex("by_entry", (q) => q.eq("entry", entry)))
+      await db.delete(name._id);
+  }
+
   /** The runs of `due` no queued record names an id of. */
   static async free(
     this: void,
@@ -36,28 +44,21 @@ export class Named {
     field: string,
     due: readonly [Ident, number][],
   ): Promise<[Ident, number][]> {
-    if (due.length === 0) return [];
-    // What the queued records name, read once: one range, a row a queued record.
-    const named = new Map<string, number[]>();
-    for await (const entry of db.query("queue").withIndex("by_field", (q) => q.eq("field", field)))
-      for (const { writer, clock } of entry.named ?? []) {
-        const clocks = named.get(writer) ?? [];
-        clocks.push(clock);
-        named.set(writer, clocks);
-      }
-    for (const clocks of named.values()) clocks.sort((a, b) => a - b);
-    const names = ([first, len]: readonly [Ident, number]): boolean => {
-      const clocks = named.get(first.writer.hex);
-      if (clocks === undefined) return false;
-      let low = 0;
-      let high = clocks.length;
-      while (low < high) {
-        const mid = (low + high) >> 1;
-        if ((clocks[mid] as number) < first.clock) low = mid + 1;
-        else high = mid;
-      }
-      return low < clocks.length && (clocks[low] as number) < first.clock + len;
-    };
-    return due.filter((run) => !names(run));
+    const free: [Ident, number][] = [];
+    for (const run of due) {
+      const [first, len] = run;
+      const named = await db
+        .query("queueNames")
+        .withIndex("by_field_and_writer_and_clock", (q) =>
+          q
+            .eq("field", field)
+            .eq("writer", first.writer.hex)
+            .gte("clock", first.clock)
+            .lt("clock", first.clock + len),
+        )
+        .first();
+      if (named === null) free.push(run);
+    }
+    return free;
   }
 }

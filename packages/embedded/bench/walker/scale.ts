@@ -9,6 +9,7 @@ import { FanCost } from "./fan";
 import { FilesCost } from "./files";
 import { HeadCost } from "./heads";
 import { MeterCost } from "./meter";
+import { NamesCost } from "./names";
 import { QueueCost } from "./queue";
 import { RowsCost } from "./rows";
 import { SlotsCost } from "./slots";
@@ -88,6 +89,14 @@ export class Scale {
         small: await run(200),
         large: await run(2_000),
       });
+    gates.push({
+      item: "C4",
+      name: "queue names",
+      unit: "documents a batch of due runs",
+      n: 200,
+      small: await NamesCost.reads(200),
+      large: await NamesCost.reads(2_000),
+    });
     const drops = [await HeadCost.drops(30), await HeadCost.drops(300)];
     for (const [name, unit, key] of [
       ["drops walk", "find steps a due tombstone", "steps"],

@@ -452,14 +452,15 @@ export class Simulation {
         changes: Bytes.buffer(write.changes),
         ...(write.pin === undefined ? {} : { pin: write.pin }),
       });
-      await ctx.db.insert("queue", {
+      const entry = await ctx.db.insert("queue", {
         field: write.field,
         record: id,
         hex: device.writer.hex,
         counter: rec.counter,
         needs: write.needs,
-        ...(write.named === undefined || write.named.length === 0 ? {} : { named: write.named }),
       });
+      for (const { writer, clock } of write.named ?? [])
+        await ctx.db.insert("queueNames", { field: write.field, writer, clock, entry });
     }
     this.pushes += 1;
   }

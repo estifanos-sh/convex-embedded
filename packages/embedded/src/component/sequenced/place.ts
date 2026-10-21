@@ -84,6 +84,7 @@ export class Place {
         counter: record.counter,
         seq,
       });
+      await Named.release(this.ctx.db, entry);
       await this.ctx.db.delete(entry);
     }
     if (rows.length === 0) return;

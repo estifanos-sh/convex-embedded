@@ -320,15 +320,16 @@ export const enqueue = mutation({
         ...(queued.fixes === undefined ? {} : { fixes: queued.fixes }),
         ...(queued.pin === undefined ? {} : { pin: queued.pin }),
       });
-      await ctx.db.insert("queue", {
+      const entry = await ctx.db.insert("queue", {
         field: queued.field,
         record,
         hex,
         counter: replicas.record.counter,
         needs: queued.needs,
         ...(at === 0 && released !== undefined ? { released } : {}),
-        ...(queued.named === undefined || queued.named.length === 0 ? {} : { named: queued.named }),
       });
+      for (const { writer: named, clock } of queued.named ?? [])
+        await ctx.db.insert("queueNames", { field: queued.field, writer: named, clock, entry });
     });
     const jobs =
       args.wake && compiled.queued.length > 0

@@ -51,8 +51,9 @@ Inside a text, a list or a tree, collection is a causal event (`component/sequen
 below it expire, and a tombstone whose delete and `named` watermark the floor has passed is
 dropped by an entry of the deployment's writer at its own seq, which takes it out of every view
 from that seq on, on every replica, as many runs as the batch's log page has room for, the rest in
-a later batch. In a text, no queued record may name it (`named`: an insert's left origin and a range's
-ends, filed on the record's queue row and gone with it when it is placed); in a list or a tree, its
+a later batch. In a text, no queued record may name it (`queueNames`: an insert's left origin and a range's
+ends, one row each beside the record's queue row and gone with it when it is placed, so a batch reads
+only the names of the runs it would drop); in a list or a tree, its
 delete or retraction stands at or below the oldest `needs` of the field's queued records. A record
 standing past the drop passes over it: it is absent from that record ("Conflicts", Positions). A dropped run's bytes
 are purged once the floor has passed its drop and its `named` watermark (the newest seq a

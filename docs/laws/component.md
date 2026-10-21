@@ -40,7 +40,7 @@ Nothing is added to an app table's schema.
   node's children's tree) are left out of every stored page and restored on open, so a field's
   stored bytes are about its values, ids and keys. Only a placement moves a field's head row and
   writes its versions past seq 0: a sequencer batch, or a hosted write in its own transaction; a
-  push writes its own records and queue rows, its replica's admission row, and, for a field its
+  push writes its own records, queue rows and their `queueNames` rows (one for each id a queued text record names, indexed by field, writer and clock, deleted with the queue row), its replica's admission row, and, for a field its
   run starts, the empty head and seq-0 version (`Writes.create`). The call's first read-ahead reads on
   the push's own snapshot (`useStaleSnapshot`), so a batch that places or collects what it read
   meets no push; what that read stands on and another commit can move the push reads again in its
