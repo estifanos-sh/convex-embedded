@@ -1,0 +1,389 @@
+//! The core's reopen of a store instance that ended under it (docs/laws/settlement.md), driven
+//! as `device` drives the core, the instance ended as a panicking store job ends it (`Core::crash`).
+//! Each check counts what the core released as a host reads it, at `n` and `10n`:
+//!
+//! - `rerouted watches`: `n` watches of the deployment's query, each waiting for a row inserted
+//!   offline to map, publish nothing once the reopened core replays them: the install replayed
+//!   ahead of them routes them to the session again, never to the device's functions.
+//! - `sequence across reopen`: after `n` commits, a watch the reopened core replays publishes at no
+//!   sequence below one it published before, so a page that saw one never drops the next as stale.
+//! - `mapped replays`: `n` replays of the deployment's mutation, each one a receipt says was sent,
+//!   naming a row inserted offline, send no frame carrying its local id: a replay is mapped before
+//!   it is sent, as a first send is.
+//! - `settlement order`: a commit that reached `n` watches as the instance ended settles after each
+//!   restored watch has published (`Settle` leaves behind the publications of what it changed).
+//! - `turns while stopping`: the turns from the end until the restored watch publishes, while an
+//!   action sleeps `n` ms: the stopping core idles until the action's wake, its suspended watch
+//!   owing no turn.
+
+use std::path::Path;
+
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Replay, Reply, WatchChange};
+use value::{Object, Value};
+
+use super::device::{id, request, watch_args, Driven, Played};
+
+enum Seen {
+    Settle(u32),
+    Publish { watch: u32, at: i64, failed: bool },
+}
+
+struct Turned {
+    busy: bool,
+    wake: Option<f64>,
+}
+
+/// One exchange with `inputs`, keeping the settlements and publications it released in order.
+fn turn(
+    driven: &mut Driven,
+    inputs: Vec<CoreInput>,
+    seen: &mut Vec<Seen>,
+) -> Result<Turned, String> {
+    driven.step += 1;
+    let reply = driven.core.run(super::device::now(driven.step), inputs);
+    Reply::decode(&reply, &mut |input| {
+        let busy = input.bool()?;
+        let wake = if input.bool()? {
+            Some(input.f64()?)
+        } else {
+            None
+        };
+        while !input.rest().is_empty() {
+            match CoreEffect::decode(input)? {
+                CoreEffect::Settle { call, .. } => seen.push(Seen::Settle(call)),
+                CoreEffect::Publish { watch, at, answer } => seen.push(Seen::Publish {
+                    watch,
+                    at,
+                    failed: matches!(
+                        answer,
+                        Some(CoreAnswer::Failed { .. } | CoreAnswer::Threw { .. })
+                    ),
+                }),
+                _ => {}
+            }
+        }
+        Ok(Turned { busy, wake })
+    })
+    .map_err(|failure| failure.message)
+}
+
+/// Hands the core `inputs`, then runs it until it idles.
+fn idle(driven: &mut Driven, inputs: Vec<CoreInput>, seen: &mut Vec<Seen>) -> Result<(), String> {
+    let mut inputs = inputs;
+    for _ in 0..10_000 {
+        if !turn(driven, std::mem::take(&mut inputs), seen)?.busy {
+            return Ok(());
+        }
+    }
+    Err("the core never idled".to_owned())
+}
+
+fn watch(watch: u32, name: &str, args: &Value, hosted: bool) -> CoreInput<'static> {
+    CoreInput::Watch {
+        watch,
+        provider: 0,
+        request: request(CallKind::Query, name, args),
+        hosted,
+    }
+}
+
+/// A core whose `n` watches read the one row of the run `r`.
+fn windows(pack: &str, path: &Path, n: u32, seen: &mut Vec<Seen>) -> Result<Driven, String> {
+    let mut driven = Driven::open(pack, path)?;
+    driven.call(
+        CallKind::Mutation,
+        "watch:seed",
+        &watch_args("r", &[("count", 1.0), ("bytes", 8.0)]),
+    )?;
+    let args = watch_args("r", &[("lo", 0.0), ("hi", 1.0)]);
+    let watches = (1..=n)
+        .map(|at| watch(at, "watch:window", &args, false))
+        .collect();
+    idle(&mut driven, watches, seen)?;
+    Ok(driven)
+}
+
+/// The host's commit of the table the watches read, as the instance ends.
+fn commit(call: u32) -> CoreInput<'static> {
+    CoreInput::Commit {
+        call,
+        change: WatchChange {
+            tables: vec!["watch".to_owned()],
+            rows: Vec::new(),
+        },
+    }
+}
+
+/// The failures `n` replayed watches of the deployment's query published after the reopen.
+fn rerouted(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("rerouted-{n}")))?;
+    let mut watches = Vec::new();
+    for at in 1..=n {
+        let note = driven.note()?;
+        watches.push(watch(at, "hosted:query", &id(note), true));
+    }
+    driven.drive(watches)?;
+    driven.core.crash();
+    let mut seen = Vec::new();
+    idle(&mut driven, Vec::new(), &mut seen)?;
+    Ok(count(
+        seen.iter()
+            .filter(|seen| matches!(seen, Seen::Publish { failed: true, .. }))
+            .count(),
+    ))
+}
+
+/// The publications after the reopen at a sequence below one published before it, `n` commits on.
+fn sequence(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut seen = Vec::new();
+    let mut driven = windows(pack, &dir.join(format!("sequence-{n}")), 1, &mut seen)?;
+    for at in 0..n {
+        let mut args = Object::new();
+        args.insert("run", Value::String("r".to_owned()));
+        args.insert("n", Value::Float64(0.0));
+        args.insert("body", Value::String(format!("0:{at}")));
+        let call = driven.next_call();
+        let bump = CoreInput::Call {
+            call,
+            request: request(CallKind::Mutation, "watch:bump", &Value::Object(args)),
+        };
+        idle(&mut driven, vec![bump], &mut seen)?;
+    }
+    let before = seen
+        .iter()
+        .filter_map(|seen| match seen {
+            Seen::Publish { at, .. } => Some(*at),
+            Seen::Settle(_) => None,
+        })
+        .max()
+        .ok_or("the watch never published")?;
+    seen.clear();
+    driven.core.crash();
+    idle(&mut driven, Vec::new(), &mut seen)?;
+    Ok(count(
+        seen.iter()
+            .filter(|seen| matches!(seen, Seen::Publish { at, .. } if *at < before))
+            .count(),
+    ))
+}
+
+/// The frames of `n` receipt-backed replays of the deployment's mutation sent while the row each
+/// names, inserted offline, has no hosted id: each such frame carries the local id.
+fn replays(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut driven = Driven::opened(pack, &dir.join(format!("replays-{n}")), true, &|store| {
+        for at in 0..n {
+            store
+                .mutation()
+                .receipt()
+                .send("worker", &format!("m{at}"), 1_000 + at)?;
+        }
+        Ok(())
+    })?;
+    let mut played = Played {
+        socket: 0,
+        version: 0,
+        rows: 0,
+        covered: false,
+    };
+    // A watch whose page the deployment answers, which opens the session.
+    let args = watch_args("r", &[("lo", 0.0), ("hi", 1.0)]);
+    let mut sent = Vec::new();
+    exchange(
+        &mut driven,
+        &mut played,
+        vec![watch(1, "watch:window", &args, true)],
+        &mut sent,
+    )?;
+    let notes = (0..n)
+        .map(|_| driven.note())
+        .collect::<Result<Vec<_>, _>>()?;
+    exchange(&mut driven, &mut played, Vec::new(), &mut sent)?;
+    let mut replayed = Vec::new();
+    for (at, note) in (0..n).zip(notes) {
+        let mut asked = request(CallKind::Mutation, "hosted:mutate", &id(note));
+        asked.replay = Some(Replay {
+            mutation_id: format!("m{at}"),
+            owner: "worker".to_owned(),
+        });
+        let call = driven.next_call();
+        replayed.push(CoreInput::Call {
+            call,
+            request: asked,
+        });
+    }
+    sent.clear();
+    exchange(&mut driven, &mut played, replayed, &mut sent)?;
+    Ok(count(
+        sent.iter()
+            .filter(|message| message.contains("hosted:mutate"))
+            .count(),
+    ))
+}
+
+/// Hands the core `inputs` and answers what it sends as the deployment does, keeping every frame.
+fn exchange(
+    driven: &mut Driven,
+    played: &mut Played,
+    inputs: Vec<CoreInput>,
+    sent: &mut Vec<String>,
+) -> Result<(), String> {
+    driven.drive(inputs)?;
+    loop {
+        let mut replies = Vec::new();
+        for effect in std::mem::take(&mut driven.wire) {
+            match effect {
+                CoreEffect::Connect { socket, .. } => {
+                    played.socket = socket;
+                    replies.push(CoreInput::Connected {
+                        socket,
+                        failure: None,
+                    });
+                }
+                CoreEffect::Send { message, .. } => {
+                    if let Some(text) = played.reply(&message)? {
+                        replies.push(CoreInput::Frame {
+                            socket: played.socket,
+                            text: text.into(),
+                        });
+                    }
+                    sent.push(message);
+                }
+                _ => {}
+            }
+        }
+        if replies.is_empty() {
+            return Ok(());
+        }
+        driven.drive(replies)?;
+    }
+}
+
+/// The `n` watches a commit reached as the instance ended that published after its settlement.
+fn order(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut seen = Vec::new();
+    let mut driven = windows(pack, &dir.join(format!("order-{n}")), n, &mut seen)?;
+    seen.clear();
+    driven.core.crash();
+    let call = driven.next_call();
+    idle(&mut driven, vec![commit(call)], &mut seen)?;
+    let settled = seen
+        .iter()
+        .position(|seen| matches!(seen, Seen::Settle(settled) if *settled == call))
+        .ok_or("the commit never settled")?;
+    Ok(count((1..=n)
+        .filter(|watch| {
+            !seen[..settled]
+                .iter()
+                .any(|seen| matches!(seen, Seen::Publish { watch: published, .. } if published == watch))
+        })
+        .count()))
+}
+
+/// The turns from the end until the restored watch publishes while an action sleeps `ms`, the core
+/// woken only when it is busy or at the instant it asks for.
+fn stopping(pack: &str, dir: &Path, ms: u32) -> Result<u64, String> {
+    let mut seen = Vec::new();
+    let mut driven = windows(pack, &dir.join(format!("stopping-{ms}")), 1, &mut seen)?;
+    let mut args = Object::new();
+    args.insert("ms", Value::Float64(f64::from(ms)));
+    driven.call(
+        CallKind::Action,
+        "local/linear:sleeper",
+        &Value::Object(args),
+    )?;
+    seen.clear();
+    driven.core.crash();
+    let call = driven.next_call();
+    let mut inputs = vec![commit(call)];
+    for turns in 1..=100_000 {
+        let turned = turn(&mut driven, std::mem::take(&mut inputs), &mut seen)?;
+        if seen.iter().any(|seen| matches!(seen, Seen::Publish { .. })) {
+            return Ok(turns);
+        }
+        if turned.busy {
+            continue;
+        }
+        let wake = turned.wake.ok_or("the stopping core idled with no wake")?;
+        while f64::from(driven.step + 1) < wake {
+            driven.step += 1;
+        }
+    }
+    Err("the restored watch never published".to_owned())
+}
+
+fn count(counted: usize) -> u64 {
+    u64::try_from(counted).unwrap_or(u64::MAX)
+}
+
+pub(super) fn run(pack: &str, dir: &Path) -> Result<bool, String> {
+    let n = 2;
+    let (small, large) = (rerouted(pack, dir, n)?, rerouted(pack, dir, 10 * n)?);
+    let mut pass = super::none(
+        "R1",
+        "rerouted watches",
+        "failures published by the deployment's watches after a reopen",
+        u64::from(n),
+        small,
+        large,
+    );
+    let (small, large) = (sequence(pack, dir, n)?, sequence(pack, dir, 10 * n)?);
+    pass &= super::none(
+        "R2",
+        "sequence across reopen",
+        "publications after a reopen below a sequence published before it",
+        u64::from(n),
+        small,
+        large,
+    );
+    let (small, large) = (replays(pack, dir, n)?, replays(pack, dir, 10 * n)?);
+    pass &= super::none(
+        "R3",
+        "mapped replays",
+        "replayed mutation frames sent carrying a local id",
+        u64::from(n),
+        small,
+        large,
+    );
+    let (small, large) = (order(pack, dir, n)?, order(pack, dir, 10 * n)?);
+    pass &= super::none(
+        "R4",
+        "settlement order",
+        "watches a commit reached that published after it settled across a reopen",
+        u64::from(n),
+        small,
+        large,
+    );
+    let ms = 100;
+    let (small, large) = (stopping(pack, dir, ms)?, stopping(pack, dir, 10 * ms)?);
+    pass &= super::flat(
+        "R5",
+        "turns while stopping",
+        "turns from an instance's end to its restored watch's publication, an action asleep n ms",
+        u64::from(ms),
+        small,
+        large,
+    );
+    Ok(pass)
+}
+
+/// The reopen checks alone: `reopen <pack> [dir]`.
+pub(super) fn run_alone(args: &[String]) -> std::process::ExitCode {
+    let Some(pack) = args.first() else {
+        eprintln!("usage: bench scale reopen <pack> [dir]");
+        return std::process::ExitCode::FAILURE;
+    };
+    let dir = args.get(1).map_or_else(
+        || std::env::temp_dir().join("reopen-scale"),
+        std::path::PathBuf::from,
+    );
+    let ran = run(pack, &dir);
+    std::fs::remove_dir_all(&dir).ok();
+    match ran {
+        Ok(true) => std::process::ExitCode::SUCCESS,
+        Ok(false) => std::process::ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("reopen: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}

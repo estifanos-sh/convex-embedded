@@ -16,7 +16,7 @@
 //! - `rows`: the allocations of the mobile library's walk of a page's rows as the rows grow
 //!   (`rows.rs`, the `device` feature);
 //! - `device <pack>`: the core's waiting watches and hosted calls (`device.rs`, the `device`
-//!   feature).
+//!   feature), and its reopen of an ended store (`reopen.rs`, alone as `reopen <pack>`).
 
 mod chains;
 #[cfg(not(target_arch = "wasm32"))]
@@ -32,6 +32,8 @@ mod host;
 mod lsm;
 #[cfg(not(target_arch = "wasm32"))]
 mod parity;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod reopen;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod rows;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
@@ -203,6 +205,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("device") => device::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("reopen") => reopen::run_alone(&args[1..]),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("tick") => tick::run(),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("host") => host::run(),
@@ -210,7 +214,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("rows") => rows::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | host | rows | device <pack>"
+                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | host | rows | device <pack> | reopen <pack>"
             );
             ExitCode::FAILURE
         }

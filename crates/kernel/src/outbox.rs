@@ -149,16 +149,6 @@ impl Outbox {
         }
     }
 
-    /// The store instance ended and the core reopens it: every settlement a watch of the ended
-    /// instance held is released, since no watch of it answers again.
-    pub(crate) fn reopened(&mut self) {
-        self.owed.clear();
-        self.oldest.clear();
-        while let Some((_, call, answer)) = self.held.pop_front() {
-            self.settle(call, answer);
-        }
-    }
-
     /// Everything released since the last exchange, encoded in order.
     #[must_use]
     pub fn release(&mut self) -> Vec<u8> {

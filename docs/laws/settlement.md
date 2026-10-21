@@ -225,8 +225,10 @@ durable sync ends the store instance: that call answers `EMBEDDED_COMMIT_INDETER
 later call answers `EMBEDDED_STORE_ENDED`, and the core reopens the same path, on every host: it
 stops the instance's replication client, opens a new instance at the path and keys it opened, and
 gives it again what the host asked of the old one and has not withdrawn (the installed pack, its
-jobs, its token providers, its replication options and its watches), so the host serves on with
-no step of its own and the reopened store decides whether the commit landed. A call that arrives
+jobs, its token providers, its replication options and its watches, each routed once the pack is
+installed), so the host serves on with no step of its own and the reopened store decides whether
+the commit landed. The restored watches publish on from the ended instance's commit sequence, and
+a settlement it held waits for their publications, as any commit's does. A call that arrives
 while the instance stops answers `EMBEDDED_STORE_ENDED`; a reopen that fails ends the core with
 the `ended` effect. A panic inside a
 store job ends it the same way, on every host: that call answers `EMBEDDED_INVARIANT` naming the

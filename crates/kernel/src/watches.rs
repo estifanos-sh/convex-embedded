@@ -127,6 +127,12 @@ impl Watches {
         rereads.len() as u64
     }
 
+    /// Carries on the commit sequence of the watches of an instance that ended, so no answer of
+    /// the reopened one stands below one its host already took.
+    pub(crate) const fn follow(&mut self, ended: &Self) {
+        self.version = ended.version;
+    }
+
     /// The commit sequence now, which an answer the deployment sent stands at.
     pub(crate) fn at(&self) -> i64 {
         signed(self.version)

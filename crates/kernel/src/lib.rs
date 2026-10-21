@@ -126,6 +126,9 @@ pub struct Core {
     journal: Journal,
     /// The store instance ended under the core, which closes it and reopens the same path.
     reopening: bool,
+    /// The watches taken while the pack an install names is placed or set up, routed once it is
+    /// installed: only its functions tell the deployment's queries from the device's.
+    unrouted: Vec<CoreInput<'static>>,
 }
 
 struct Opened {
@@ -256,6 +259,7 @@ impl Core {
             },
             journal: Journal::default(),
             reopening: false,
+            unrouted: Vec::new(),
         })
     }
 
@@ -485,7 +489,8 @@ impl Core {
     /// What the core owes after its turn: the watches' runs and scope writes, a unit of the
     /// store's maintenance or close, or the wake of its earliest scheduled job.
     fn step(&mut self, now: Time) -> Step {
-        let unwritten = self.watches.owing()
+        // An ending instance runs no watch: its queue is the reopened instance's to run.
+        let unwritten = self.watches.owing() && !self.reopening
             || self.hosted.owes(self.calls.epoch())
             || matches!(&self.client, ClientState::Active(client) if client.owed() || !client.ended()
                 && self.watches.unwritten())
@@ -498,6 +503,14 @@ impl Core {
                     self.failure.get_or_insert_with(|| error.into());
                     IDLE
                 }
+            },
+            // A stop waits for the run in flight, so a sleeping action's wake is all it waits on.
+            Ok(Step::Idle { .. }) if self.phase == Phase::Stopping => Step::Idle {
+                wake: self
+                    .handlers
+                    .as_ref()
+                    .and_then(Handlers::wake)
+                    .map(|at| scheduled(now, at)),
             },
             Ok(step) => step,
             Err(error) => {
@@ -530,6 +543,13 @@ impl Core {
         self.hosted.visits()
     }
 
+    /// Ends the store instance under the core as a panicking store job does, which the reopen
+    /// gates drive the core's reopen with.
+    #[cfg(feature = "bench")]
+    pub fn crash(&self) {
+        drop(self.store.panicked(&"the reopen gate ended the instance"));
+    }
+
     /// Frees a core whose host asked no `Close`, or never saw it answered: the client ends with
     /// it, its effects never performed, and the store closes here to its end, in the units a
     /// `Close` takes. A core whose `Close` was answered is already closed.
@@ -557,10 +577,7 @@ impl Core {
         .into_iter()
         .flatten()
         .min_by(f64::total_cmp)
-        .map(|at| Wake {
-            at: now.mono_ms() + (at - now.wall_ms()).max(0.0),
-            cause: Cause::Scheduled,
-        });
+        .map(|at| scheduled(now, at));
         let replication = match &self.client {
             ClientState::Active(client) => client.wake(),
             ClientState::Idle(_) => self.resumes().map(|at| Wake {
@@ -697,6 +714,9 @@ impl Core {
     /// A watch opens or closes: one of the deployment's query joins the session's query set, any
     /// other the watches the core runs.
     fn watch(&mut self, input: CoreInput) {
+        if self.routing() {
+            return self.unrouted.push(input.owned());
+        }
         match input {
             CoreInput::Watch { watch, request, .. }
                 if self
@@ -712,6 +732,26 @@ impl Core {
                 }
             }
             input => self.watches.take(input, &mut self.outbox),
+        }
+    }
+
+    /// Whether a watch waits for the install underway to be routed.
+    fn routing(&self) -> bool {
+        #[cfg(unix)]
+        let placing = self.served.is_some();
+        #[cfg(not(unix))]
+        let placing = false;
+        let installing = self.setup.as_ref().is_some_and(|setup| !setup.answered());
+        self.handlers.is_none() && (placing || installing)
+    }
+
+    /// Routes the watches taken while an install was underway, once it is not.
+    pub(crate) fn route(&mut self) {
+        if self.unrouted.is_empty() || self.routing() {
+            return;
+        }
+        for input in std::mem::take(&mut self.unrouted) {
+            self.watch(input);
         }
     }
 
@@ -1120,8 +1160,10 @@ impl Core {
                 return;
             }
         };
-        self.outbox.reopened();
+        // The outbox carries the settlements the ended instance's watches held: each is released
+        // once the watch the reopened core restores publishes (docs/laws/settlement.md).
         std::mem::swap(&mut fresh.outbox, &mut self.outbox);
+        fresh.watches.follow(&self.watches);
         std::mem::swap(&mut fresh.client, &mut self.client);
         fresh.next_wait = self.next_wait;
         fresh.next_first = self.next_first;
@@ -1144,6 +1186,14 @@ impl Core {
             };
         })?;
         Ok(if stepped? { Step::Busy } else { IDLE })
+    }
+}
+
+/// The wake at the wall instant `at`, read against `now`'s monotonic one.
+fn scheduled(now: Time, at: f64) -> Wake {
+    Wake {
+        at: now.mono_ms() + (at - now.wall_ms()).max(0.0),
+        cause: Cause::Scheduled,
     }
 }
 

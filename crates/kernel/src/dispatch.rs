@@ -370,6 +370,7 @@ impl Core {
         if self.installing() || self.reopening {
             return;
         }
+        self.route();
         while let Some(due) = self.watches.next() {
             let outcome = if self.calls.serves(&due.request.stand) {
                 let identity = self.calls.identity();

@@ -32,6 +32,7 @@
 //!   what it did at `n` rows, and allocates one decode of the rows and what it did at `n` past it.
 //! - `page read`: a point read of a row `n` bytes long allocates in proportion to `n`, the page the
 //!   store reads it as decoded where it stands and not joined whole first.
+//! - `R1`..`R5` (`reopen.rs`): the core's reopen of a store instance that ended under it.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -46,24 +47,30 @@ use crate::HEAP;
 
 pub(super) const WALL_MS: f64 = 1_792_238_400_000.0;
 
-struct Driven {
-    core: Core,
-    step: u32,
+pub(super) struct Driven {
+    pub(super) core: Core,
+    pub(super) step: u32,
     call: u32,
     answers: Vec<(u32, CoreAnswer)>,
     /// The sockets the core asked for and the frames it sent, kept only for a gate that plays the
     /// deployment (`plays`), so no other gate counts them.
-    wire: Vec<CoreEffect>,
+    pub(super) wire: Vec<CoreEffect>,
     plays: bool,
 }
 
 impl Driven {
-    fn open(pack: &str, path: &Path) -> Result<Self, String> {
-        Self::opened(pack, path, false)
+    pub(super) fn open(pack: &str, path: &Path) -> Result<Self, String> {
+        Self::opened(pack, path, false, &|_| Ok(()))
     }
 
-    /// A core over `pack` at `path`, keeping its sockets and frames when it `plays` the deployment.
-    fn opened(pack: &str, path: &Path, plays: bool) -> Result<Self, String> {
+    /// A core over `pack` at `path`, keeping its sockets and frames when it `plays` the deployment,
+    /// its store first handed to `prepare`.
+    pub(super) fn opened(
+        pack: &str,
+        path: &Path,
+        plays: bool,
+        prepare: &dyn Fn(&storage::EmbeddedStore) -> Result<(), storage::StorageError>,
+    ) -> Result<Self, String> {
         std::fs::remove_dir_all(path).ok();
         std::fs::create_dir_all(path).map_err(|error| error.to_string())?;
         let placed = kernel::place(
@@ -88,6 +95,7 @@ impl Driven {
                 .migration()
                 .prepare(&schema)
                 .map_err(|error| error.to_string())?;
+            prepare(&store).map_err(|error| error.to_string())?;
         }
         let core = Core::open(&db, "", "", [7; 32], now(1)).map_err(|error| error.to_string())?;
         let mut driven = Self {
@@ -119,7 +127,7 @@ impl Driven {
                     convex_client_header: None,
                     schema_hash: String::new(),
                     module_graph_hash: String::new(),
-                    contract_id: String::new(),
+                    contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
                     provider: None,
                 },
             },
@@ -127,13 +135,13 @@ impl Driven {
         Ok(driven)
     }
 
-    const fn next_call(&mut self) -> u32 {
+    pub(super) const fn next_call(&mut self) -> u32 {
         self.call += 1;
         self.call
     }
 
     /// Hands the core `inputs`, then runs it until it idles.
-    fn drive(&mut self, mut inputs: Vec<CoreInput>) -> Result<(), String> {
+    pub(super) fn drive(&mut self, mut inputs: Vec<CoreInput>) -> Result<(), String> {
         for _ in 0..10_000 {
             self.step += 1;
             let reply = self.core.run(now(self.step), std::mem::take(&mut inputs));
@@ -178,7 +186,12 @@ impl Driven {
     }
 
     /// Calls `name` with `args` as a `kind`, and answers what it returned, once it settled.
-    fn call(&mut self, kind: CallKind, name: &str, args: &Value) -> Result<Option<Value>, String> {
+    pub(super) fn call(
+        &mut self,
+        kind: CallKind,
+        name: &str,
+        args: &Value,
+    ) -> Result<Option<Value>, String> {
         let call = self.next_call();
         self.drive(vec![CoreInput::Call {
             call,
@@ -199,7 +212,7 @@ impl Driven {
     }
 
     /// A note inserted offline: its local id, which no settlement maps.
-    fn note(&mut self) -> Result<Value, String> {
+    pub(super) fn note(&mut self) -> Result<Value, String> {
         self.call(
             CallKind::Mutation,
             "notes:create",
@@ -216,12 +229,12 @@ impl Driven {
     }
 }
 
-fn now(step: u32) -> Time {
+pub(super) fn now(step: u32) -> Time {
     Time::decode(f64::from(step), WALL_MS + f64::from(step)).unwrap_or(Time::ZERO)
 }
 
 /// A call of `name`: the core pushes a replicated mutation under an id it mints.
-fn request(kind: CallKind, name: &str, args: &Value) -> CallRequest {
+pub(super) fn request(kind: CallKind, name: &str, args: &Value) -> CallRequest {
     CallRequest {
         kind,
         name: name.to_owned(),
@@ -387,7 +400,7 @@ fn page_read(pack: &str, dir: &Path, n: usize) -> Result<u64, String> {
     .map(|(_, bytes)| bytes)
 }
 
-fn id(note: Value) -> Value {
+pub(super) fn id(note: Value) -> Value {
     let mut args = Object::new();
     args.insert("id", note);
     Value::Object(args)
@@ -520,7 +533,7 @@ fn ticked(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     Ok(driven.core.hosted_visits() - before)
 }
 
-fn watch_args(run: &str, fields: &[(&str, f64)]) -> Value {
+pub(super) fn watch_args(run: &str, fields: &[(&str, f64)]) -> Value {
     let mut args = Object::new();
     args.insert("run", Value::String(run.to_owned()));
     for (name, number) in fields {
@@ -792,11 +805,11 @@ fn exchange_laws(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
 /// watch's page holds `rows` rows of `watch`, its result either splicing each in (`covered`) or
 /// holding each inline, so no row covers it; pushes stay unanswered, so a row the device writes
 /// stays its own.
-struct Played {
-    socket: u32,
-    version: u64,
-    rows: u32,
-    covered: bool,
+pub(super) struct Played {
+    pub(super) socket: u32,
+    pub(super) version: u64,
+    pub(super) rows: u32,
+    pub(super) covered: bool,
 }
 
 impl Played {
@@ -863,7 +876,7 @@ impl Played {
         }
     }
 
-    fn reply(&mut self, message: &str) -> Result<Option<String>, String> {
+    pub(super) fn reply(&mut self, message: &str) -> Result<Option<String>, String> {
         let frame: serde_json::Value =
             serde_json::from_str(message).map_err(|error| error.to_string())?;
         match frame["type"].as_str() {
@@ -913,7 +926,12 @@ struct Rerun {
 /// of one decode of those rows: what reading the retained result back costs past the run.
 fn retained_rerun(pack: &str, dir: &Path, rows: u32, covered: bool) -> Result<Rerun, String> {
     let label = if covered { "covered" } else { "uncovered" };
-    let mut driven = Driven::opened(pack, &dir.join(format!("{label}-{rows}")), true)?;
+    let mut driven = Driven::opened(
+        pack,
+        &dir.join(format!("{label}-{rows}")),
+        true,
+        &|_| Ok(()),
+    )?;
     let mut played = Played {
         socket: 0,
         version: 0,
@@ -1050,7 +1068,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             & exchange_laws(pack, &dir, n)?
             & hosted_laws(pack, &dir, n)?
             & watch_laws(pack, &dir, 5 * n)?
-            & super::runs::run(pack, &dir, u64::from(n))?)
+            & super::runs::run(pack, &dir, u64::from(n))?
+            & super::reopen::run(pack, &dir)?)
     })();
     std::fs::remove_dir_all(&dir).ok();
     match measured {

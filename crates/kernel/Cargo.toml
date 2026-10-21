@@ -13,6 +13,8 @@ doctest = false
 
 [features]
 heap = ["runtime/heap"]
+# The entry points only `crates/bench` drives (`Core::crash`); never shipped.
+bench = []
 
 [dependencies]
 base64 = { workspace = true }

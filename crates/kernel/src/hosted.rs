@@ -38,6 +38,9 @@ pub(crate) struct Asked {
     call: u32,
     path: String,
     args: Value,
+    /// Whether the arguments' local ids were swapped for hosted ones: a mutation goes again as it
+    /// was sent, and a worker's replay of one carries the arguments the worker asked with.
+    mapped: bool,
     request: Option<u32>,
     receipt: Option<(String, String)>,
 }
@@ -48,6 +51,7 @@ impl Asked {
             call,
             path,
             args,
+            mapped: false,
             request: None,
             receipt: None,
         }
@@ -83,7 +87,11 @@ impl Asked {
 
     /// The call sent with `args`, its local ids swapped for hosted ones.
     fn with(self, args: Value) -> Self {
-        Self { args, ..self }
+        Self {
+            args,
+            mapped: true,
+            ..self
+        }
     }
 }
 
@@ -230,6 +238,7 @@ impl Hosted {
             call,
             path,
             args,
+            mapped: false,
             request,
             receipt,
         });
@@ -389,8 +398,7 @@ impl Core {
                 self.hosted.mutations.push(asked);
                 continue;
             }
-            // One a session numbered went with its hosted ids already.
-            let asked = if asked.request.is_some() {
+            let asked = if asked.mapped {
                 asked
             } else {
                 let Some(asked) = self.map_args(asked, Parked::Mutation) else {
