@@ -40,17 +40,13 @@ use super::resolve::{Interval, Range, Resolve};
 use super::rope::Rope;
 use super::run::Run;
 use super::store::{Key, Nodes, Tree};
+use super::stretches::Stretches;
 use super::summary::Lazy;
 use super::tag::Tag;
 use super::view::{Hashes, Item, Leaf, View};
 
 /// A scalar run a leaf holds at most, and the clocks leaves are cut at.
-const LEAF: u64 = 256;
-
-/// Stretches closer than this are projected as one: a projection reads the leaf before a
-/// stretch's and the one after, at most two leaves each side, so two stretches this far apart
-/// never read each other's leaves.
-const NEAR: u64 = 2 * LEAF + 1;
+pub(super) const LEAF: u64 = 256;
 
 /// A text edit as a record carries it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -133,15 +129,6 @@ impl Track for Mark {
     }
 }
 
-/// A stretch of visible text the order changed since the view was last projected: ranks
-/// `lo..hi` now, which held `hi - lo - delta` scalars in the view.
-#[derive(Clone, Copy, Debug)]
-struct Stretch {
-    lo: u64,
-    hi: u64,
-    delta: i64,
-}
-
 /// A version's tops as persisted: the order's, the view's and a rich text's mark view's, and the
 /// field's reclaims.
 #[derive(Clone, Debug, Default)]
@@ -209,8 +196,7 @@ pub struct Text {
     pub rich: Option<Marks>,
     /// The visible text, by visible rank.
     content: Rope,
-    /// Ordered and apart by more than `NEAR`.
-    stretches: Vec<Stretch>,
+    stretches: Stretches,
 }
 
 /// Id-consecutive scalars, borrowed from the order or the leaf that holds them.
@@ -312,7 +298,7 @@ impl Text {
             marks: Held::default(),
             rich: None,
             content: Rope::default(),
-            stretches: Vec::new(),
+            stretches: Stretches::default(),
         }
     }
 
@@ -334,6 +320,12 @@ impl Text {
     #[must_use]
     pub const fn content(&self) -> &Rope {
         &self.content
+    }
+
+    /// Its visible scalars.
+    #[must_use]
+    pub fn scalars(&self) -> usize {
+        usize::try_from(self.content.len()).unwrap_or(usize::MAX)
     }
 
     /// The text it renders, as its chunks: what the write law scans, never copied whole.
@@ -409,51 +401,22 @@ impl Text {
         Ok(Digest::root(&parts.0))
     }
 
-    /// Mark visible ranks `at..at + removed` replaced by `inserted` scalars.
-    fn touch(&mut self, at: u64, removed: u64, inserted: u64) {
-        let end = at + removed;
-        let shift = signed(inserted) - signed(removed);
-        let first = self
-            .stretches
-            .partition_point(|stretch| stretch.hi + NEAR < at);
-        let mut last = first;
-        let mut joined = Stretch {
-            lo: at,
-            hi: end,
-            delta: 0,
-        };
-        while let Some(stretch) = self.stretches.get(last) {
-            if stretch.lo > end + NEAR {
-                break;
-            }
-            joined.lo = joined.lo.min(stretch.lo);
-            joined.hi = joined.hi.max(stretch.hi);
-            joined.delta += stretch.delta;
-            last += 1;
-        }
-        joined.hi = unsigned(signed(joined.hi) + shift);
-        joined.delta += shift;
-        for stretch in &mut self.stretches[last..] {
-            stretch.lo = unsigned(signed(stretch.lo) + shift);
-            stretch.hi = unsigned(signed(stretch.hi) + shift);
-        }
-        self.stretches.splice(first..last, std::iter::once(joined));
+    /// Steps descents onto the stretches the order changed have taken so far.
+    #[must_use]
+    pub fn stretches(&self) -> u64 {
+        self.stretches.steps()
     }
 
     /// Regenerate the view over every stretch the order changed since: its canonical leaves,
     /// from the order's text, and the pages over them.
     pub fn project(&mut self) -> Result<(), Error> {
-        if self.stretches.is_empty() {
+        let Some(stretches) = self.stretches.take() else {
             return Ok(());
+        };
+        for (low, high, left, delta) in stretches.views() {
+            self.reproject((low, high), left, delta)?;
         }
-        let stretches = std::mem::take(&mut self.stretches);
-        let mut left: i64 = stretches.iter().map(|stretch| stretch.delta).sum();
-        for stretch in stretches.iter().rev() {
-            left -= stretch.delta;
-            let low = unsigned(signed(stretch.lo) - left);
-            let high = unsigned(signed(stretch.hi - stretch.lo) - stretch.delta) + low;
-            self.reproject((low, high), left, stretch.delta)?;
-        }
+        self.stretches.clear(stretches);
         Ok(())
     }
 
@@ -593,7 +556,7 @@ impl Text {
             marks,
             rich,
             content,
-            stretches: Vec::new(),
+            stretches: Stretches::default(),
         })
     }
 
@@ -650,7 +613,7 @@ impl Text {
                     rich.inserted(&self.order, rank, u64::from(len), cut)?;
                 }
                 self.content.insert(rank, text);
-                self.touch(rank, 0, u64::from(len));
+                self.stretches.mark(rank, 0, u64::from(len));
                 // The left is the run's parent, which any branch reads as its left origin, so
                 // its `named` rises to the placement, as the sequencer's raise did.
                 if let Some(id) = left {
@@ -832,7 +795,7 @@ impl Text {
             rich.removed(&self.order, from, to, left)?;
         }
         self.content.remove(from, to);
-        self.touch(from, to - from, 0);
+        self.stretches.mark(from, to - from, 0);
         Ok((from, to - from))
     }
 
@@ -953,7 +916,7 @@ impl Text {
             rich.inserted(&self.order, placement.rank, u64::from(len), cut)?;
         }
         self.content.insert(placement.rank, text);
-        self.touch(placement.rank, 0, u64::from(len));
+        self.stretches.mark(placement.rank, 0, u64::from(len));
         Ok(vec![Placed {
             scanned: placement.scanned,
             op: OpForm::Text(TextOp::Insert {
@@ -1225,7 +1188,7 @@ impl Text {
             + view
             + self.overrides.heap()
             + self.marks.heap()
-            + self.stretches.capacity() * size_of::<Stretch>()
+            + self.stretches.heap()
             + self.rich.as_ref().map_or(0, Marks::heap)
     }
 }

@@ -146,9 +146,10 @@ impl Fits {
         bytes
     }
 
-    /// Refuses a plain text `written` past the document bound, as [`Self::check`] refuses it.
-    pub fn text(written: &str) -> Result<(), Error> {
-        if Self::quoted(written) > Limits::DOCUMENT_BYTES {
+    /// Refuses a plain text whose JSON is `json` bytes long past the document bound, as
+    /// [`Self::check`] refuses it.
+    pub fn text(json: usize) -> Result<(), Error> {
+        if json > Limits::DOCUMENT_BYTES {
             return Err(Self::bytes());
         }
         Ok(())
@@ -202,14 +203,23 @@ impl Fits {
 
     /// A string's length as JSON: its UTF-8 bytes, its quotes, and each escape.
     fn quoted(text: &str) -> usize {
-        text.bytes()
-            .map(|byte| match byte {
-                b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
-                0..0x20 => 6,
-                _ => 1,
-            })
-            .sum::<usize>()
-            + 2
+        text.bytes().map(Self::byte).sum::<usize>() + 2
+    }
+
+    const fn byte(byte: u8) -> usize {
+        match byte {
+            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
+            0..0x20 => 6,
+            _ => 1,
+        }
+    }
+
+    /// What scalar `ch` adds to a string's JSON, as `quoted` counts its bytes.
+    pub(crate) fn scalar(ch: char) -> usize {
+        match u8::try_from(ch) {
+            Ok(byte) if byte.is_ascii() => Self::byte(byte),
+            _ => ch.len_utf8(),
+        }
     }
 
     /// A double's length as JavaScript's `Number.prototype.toString` writes it (ECMA-262

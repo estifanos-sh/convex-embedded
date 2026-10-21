@@ -306,13 +306,14 @@ impl Deployment {
                 let shown = b.value()?;
                 let marks = b.marks()?;
                 Diff::rich_changes(
-                    ((b.chunks(), b.chunks_rev()), &marks),
+                    ((b.scalars(), b.chunks(), b.chunks_rev()), &marks),
                     &intent.write(&shown),
                 )?
             } else {
                 let shown = b.render()?;
                 Diff::text_changes(
                     (
+                        b.scalars(),
                         std::iter::once(shown.as_str()),
                         std::iter::once(shown.as_str()),
                     ),

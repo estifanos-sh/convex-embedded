@@ -10,6 +10,9 @@
 //!   over it (`drops`, `frames`, `expire`, `purge`) once one item has changed.
 //! - `clones` (20): a text `n` long typed apart and persisted, cloned, typed into once and
 //!   persisted again, counted in the bytes it allocates too.
+//! - `scatter` (S1): `n` remote inserts applied to a text 100,000 long at ranks farther apart than
+//!   a projection joins, in an order that scatters them, then projected: per insert, the order's
+//!   descents and the steps its changed stretches take, which no later stretch may add to.
 //! - `union` (Q5): a valid value checked against a union of `n` literals, counted in allocations.
 //! - `encode` (Q4): an array of `n` nulls encoded; the allocator's bytes stay within four times
 //!   the encoding, which one walk into one growing buffer keeps and a walk that first sizes the
@@ -28,13 +31,14 @@ use value::{Object, Validator, Value};
 use super::costs::{edit, id, mark, place, typist};
 use crate::HEAP;
 
-/// What an operation cost: the order's descents and the allocator's blocks, and for a copy the
-/// bytes it allocated.
+/// What an operation cost: the order's descents and the allocator's blocks, for a copy the
+/// bytes it allocated, and for a text's remote edits the steps its changed stretches took.
 #[derive(Clone, Copy, Default)]
 struct Cost {
     reads: u64,
     blocks: u64,
     bytes: u64,
+    steps: u64,
 }
 
 #[expect(
@@ -115,6 +119,7 @@ fn purge(n: u64) -> Result<Cost, String> {
         reads: text.order.reads() - before,
         blocks: usage.blocks,
         bytes: 0,
+        steps: 0,
     })
 }
 
@@ -157,6 +162,7 @@ fn keys(n: u64) -> Result<Cost, String> {
         reads: reads / 200,
         blocks: blocks / 200,
         bytes: 0,
+        steps: 0,
     })
 }
 
@@ -241,6 +247,7 @@ fn rich(n: u64) -> Result<Cost, String> {
         reads: 0,
         blocks: usage.blocks,
         bytes: 0,
+        steps: 0,
     })
 }
 
@@ -280,6 +287,7 @@ fn scans(n: u64) -> Result<Cost, String> {
         reads: 0,
         blocks: usage.blocks,
         bytes: 0,
+        steps: 0,
     })
 }
 
@@ -296,6 +304,7 @@ fn line(
         ("order reads", small.reads, large.reads),
         ("allocations", small.blocks, large.blocks),
         ("bytes allocated", small.bytes, large.bytes),
+        ("stretch steps", small.steps, large.steps),
     ]
     .into_iter()
     .filter(|(_, at, at10)| *at > 0 || *at10 > 0)
@@ -336,6 +345,39 @@ fn clones(n: u64) -> Result<Cost, String> {
         reads: 0,
         blocks: usage.blocks,
         bytes: usage.allocated,
+        steps: 0,
+    })
+}
+
+/// A text 100,000 long applied `n` remote inserts at ranks spread over it, each farther from the
+/// next than a projection joins, in an order that scatters them, then projected: the mean per
+/// insert of the order's descents and of the steps the changed stretches take.
+fn scatter(n: u64) -> Result<Cost, String> {
+    const LONG: u64 = 100_000;
+    let mut text = Text::new(0);
+    text.apply(
+        &OpForm::Text(TextOp::Insert {
+            left: None,
+            first: id(0),
+            text: "a".repeat(usize::try_from(LONG).unwrap_or(0)),
+        }),
+        Tag::new(1, 0),
+        None,
+    )
+    .map_err(fail)?;
+    text.project().map_err(fail)?;
+    let (reads, steps) = (text.order.reads(), text.stretches());
+    let gap = LONG / n;
+    for (seq, at) in (2..).zip(0..n) {
+        let place = (at * 7_919) % n;
+        insert(&mut text, place * gap, LONG + at, seq)?;
+    }
+    text.project().map_err(fail)?;
+    Ok(Cost {
+        reads: (text.order.reads() - reads).div_ceil(n),
+        blocks: 0,
+        bytes: 0,
+        steps: (text.stretches() - steps).div_ceil(n),
     })
 }
 
@@ -376,6 +418,7 @@ fn union(n: u64) -> Cost {
         reads: 0,
         blocks: usage.blocks,
         bytes: 0,
+        steps: 0,
     }
 }
 
@@ -406,6 +449,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         line(13, "rich", 20_000, rich(20_000)?, rich(200_000)?),
         line(19, "scans", 600, scans(600)?, scans(6_000)?),
         line(20, "clones", 100_000, clones(100_000)?, clones(1_000_000)?),
+        line("S1", "scatter", 18, scatter(18)?, scatter(180)?),
         line("Q5", "union", 100, union(100), union(1_000)),
         encode_lines(100_000),
     ]

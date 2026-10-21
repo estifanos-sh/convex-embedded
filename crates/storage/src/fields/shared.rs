@@ -688,15 +688,27 @@ impl Shared {
             _ if self.rich => {
                 let marks = self.overlay.marks().map_err(engine)?;
                 Diff::rich_changes(
-                    ((self.overlay.chunks(), self.overlay.chunks_rev()), &marks),
+                    (
+                        (
+                            self.overlay.scalars(),
+                            self.overlay.chunks(),
+                            self.overlay.chunks_rev(),
+                        ),
+                        &marks,
+                    ),
                     written,
                 )
                 .map_err(engine)?
             }
-            Value::String(written) => {
-                Diff::text_changes((self.overlay.chunks(), self.overlay.chunks_rev()), written)
-                    .map_err(engine)?
-            }
+            Value::String(written) => Diff::text_changes(
+                (
+                    self.overlay.scalars(),
+                    self.overlay.chunks(),
+                    self.overlay.chunks_rev(),
+                ),
+                written,
+            )
+            .map_err(engine)?,
             _ => {
                 return Err(StorageError::InvalidArgument(
                     "a text field's value is a string".to_owned(),

@@ -40,6 +40,7 @@ pub mod rope;
 pub mod run;
 pub mod shapes;
 pub mod store;
+mod stretches;
 pub mod summary;
 pub mod tag;
 pub mod text;

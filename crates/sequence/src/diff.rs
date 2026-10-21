@@ -36,8 +36,9 @@ use crate::schema::Kind;
 use crate::values::Values;
 
 /// A text's base against its written value: their lengths in scalars, the scalars they share at
-/// either end, and the written window between, as byte offsets into the written text. Read off
-/// the base's chunks and the written text as they stand, so the write law copies neither.
+/// either end, the written window between, as byte offsets into the written text, and the
+/// written text's JSON length (`Fits`). Read off the base's chunks and the written text as they
+/// stand, so the write law copies neither, and the written text is walked once.
 struct Trim {
     old: usize,
     new: usize,
@@ -45,24 +46,21 @@ struct Trim {
     suffix: usize,
     from: usize,
     to: usize,
+    json: usize,
 }
 
 impl Trim {
-    /// The base is its chunks from the first (`ahead`) and from the last (`behind`), so the
-    /// prefix and the suffix are each read from their own end.
+    /// The base is its length in scalars and its chunks from the first (`ahead`) and from the
+    /// last (`behind`), so the prefix and the suffix are each read from their own end.
     fn of<'a>(
-        (ahead, behind): (
-            impl Iterator<Item = &'a str> + Clone,
+        (old, ahead, behind): (
+            usize,
+            impl Iterator<Item = &'a str>,
             impl Iterator<Item = &'a str>,
         ),
         written: &str,
     ) -> Self {
-        let old = ahead
-            .clone()
-            .map(|chunk| chunk.chars().count())
-            .sum::<usize>();
-        let new = written.chars().count();
-        let (mut prefix, mut from) = (0, 0);
+        let (mut prefix, mut from, mut json) = (0, 0, 2);
         let mut wanted = written.char_indices();
         'ahead: for chunk in ahead {
             for ch in chunk.chars() {
@@ -70,23 +68,30 @@ impl Trim {
                     Some((at, held)) if held == ch => {
                         prefix += 1;
                         from = at + held.len_utf8();
+                        json += Fits::scalar(held);
                     }
                     _ => break 'ahead,
                 }
             }
         }
-        let room = old.min(new) - prefix;
+        let rest = &written[from..];
         let (mut suffix, mut to) = (0, written.len());
         for (old, (at, new)) in behind
             .flat_map(|chunk| chunk.chars().rev())
-            .zip(written.char_indices().rev())
-            .take(room)
+            .zip(rest.char_indices().rev())
+            .take(old - prefix)
         {
             if old != new {
                 break;
             }
             suffix += 1;
-            to = at;
+            to = from + at;
+            json += Fits::scalar(new);
+        }
+        let mut new = prefix + suffix;
+        for ch in written[from..to].chars() {
+            new += 1;
+            json += Fits::scalar(ch);
         }
         Self {
             old,
@@ -95,6 +100,7 @@ impl Trim {
             suffix,
             from,
             to,
+            json,
         }
     }
 
@@ -528,13 +534,15 @@ impl<'a> Diff<'a> {
     /// `limitExceeded` for a text past the document bound (`Fits`).
     pub fn text_changes<'t>(
         base: (
-            impl Iterator<Item = &'t str> + Clone,
+            usize,
+            impl Iterator<Item = &'t str>,
             impl Iterator<Item = &'t str>,
         ),
         written: &str,
     ) -> Result<Vec<Change>, Error> {
-        Fits::text(written)?;
-        Ok(Trim::of(base, written).changes(written))
+        let trim = Trim::of(base, written);
+        Fits::text(trim.json)?;
+        Ok(trim.changes(written))
     }
 
     /// A rich text's write against its base's rendering `{ text, marks }`: the text's window,
@@ -546,7 +554,8 @@ impl<'a> Diff<'a> {
     pub fn rich_changes<'t>(
         (base, held): (
             (
-                impl Iterator<Item = &'t str> + Clone,
+                usize,
+                impl Iterator<Item = &'t str>,
                 impl Iterator<Item = &'t str>,
             ),
             &[crate::v2::Rendered],
@@ -827,8 +836,8 @@ impl<'a> Diff<'a> {
     /// The base text's window against `written`: read off its chunks, or an empty base's.
     fn trim(text: Option<&crate::v2::Text>, written: &str) -> Trim {
         match text {
-            Some(text) => Trim::of((text.chunks(), text.chunks_rev()), written),
-            None => Trim::of((std::iter::empty(), std::iter::empty()), written),
+            Some(text) => Trim::of((text.scalars(), text.chunks(), text.chunks_rev()), written),
+            None => Trim::of((0, std::iter::empty(), std::iter::empty()), written),
         }
     }
 
