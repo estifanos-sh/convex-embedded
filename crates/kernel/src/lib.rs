@@ -541,6 +541,13 @@ impl Core {
         self.store.maintenance().counters().operations
     }
 
+    /// The providers the core's identity admission and its session holder have examined, which
+    /// the scale gates count.
+    #[must_use]
+    pub fn claimant_visits(&self) -> u64 {
+        self.identity.visits()
+    }
+
     /// The hosted calls `send_hosted` has examined, which the scale gates count.
     #[must_use]
     pub const fn hosted_visits(&self) -> u64 {
@@ -611,6 +618,7 @@ impl Core {
     /// The application set the token source of `provider`, the `generation`th when a reopen sets
     /// it again.
     fn set_source(&mut self, provider: u32, source: bool, fresh: bool, generation: Option<u32>) {
+        let first = self.identity.made_as(provider) == 0;
         let mut stage = stage(
             &self.store,
             &mut self.client,
@@ -624,6 +632,14 @@ impl Core {
             .set(provider, source, fresh, generation, &mut stage)
         {
             self.journal.set(provider, source, fresh, generation);
+            // The subscribers made as the store's own identity before this first source are
+            // made again as the provider, reading loading until its identity is admitted.
+            if first {
+                for (subscriber, input) in self.outbox.fan.sourced(provider) {
+                    self.watch(CoreInput::Unwatch { watch: subscriber });
+                    self.watch(input);
+                }
+            }
         }
     }
 
@@ -745,8 +761,14 @@ impl Core {
                 mut request,
                 hosted,
             } if subscriber & FIRST == 0 => {
+                let asked = provider;
                 let provider = self.identity.made_as(provider);
                 if provider == 0 {
+                    if asked != 0 {
+                        self.outbox
+                            .fan
+                            .early(subscriber, asked, request.clone(), hosted);
+                    }
                     request.stand = binding::Stand::Any;
                 }
                 match self.outbox.fan.join(subscriber, provider, &request, hosted) {

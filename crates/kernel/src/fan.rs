@@ -58,6 +58,10 @@ pub(crate) struct Fan {
     by_key: BTreeMap<Vec<u8>, u32>,
     shared: BTreeMap<u32, Shared>,
     next: u32,
+    /// The subscribers made as the store's own identity because their provider had no source
+    /// yet, by that provider, with what they asked: its first source makes them again as it.
+    early: BTreeMap<(u32, u32), (CallRequest, bool)>,
+    early_of: BTreeMap<u32, u32>,
 }
 
 impl Fan {
@@ -104,8 +108,53 @@ impl Fan {
         Joined::Opened(watch)
     }
 
+    /// `subscriber` of `provider`, asking `request`, was made as the store's own identity, its
+    /// provider having no source yet.
+    pub(crate) fn early(
+        &mut self,
+        subscriber: u32,
+        provider: u32,
+        request: CallRequest,
+        hosted: bool,
+    ) {
+        self.early.insert((provider, subscriber), (request, hosted));
+        self.early_of.insert(subscriber, provider);
+    }
+
+    /// `provider` set its first source: the subscribers made as the store's own identity before
+    /// it, each with the input that subscribes it again as `provider`.
+    pub(crate) fn sourced(&mut self, provider: u32) -> Vec<(u32, CoreInput<'static>)> {
+        let mut theirs = Vec::new();
+        while let Some(key) = self
+            .early
+            .range((provider, 0)..)
+            .next()
+            .map(|(key, _)| *key)
+            .filter(|(of, _)| *of == provider)
+        {
+            let Some((request, hosted)) = self.early.remove(&key) else {
+                break;
+            };
+            let subscriber = key.1;
+            self.early_of.remove(&subscriber);
+            theirs.push((
+                subscriber,
+                CoreInput::Watch {
+                    watch: subscriber,
+                    provider,
+                    request,
+                    hosted,
+                },
+            ));
+        }
+        theirs
+    }
+
     /// Takes `subscriber` off its watch.
     pub(crate) fn leave(&mut self, subscriber: u32) -> Left {
+        if let Some(provider) = self.early_of.remove(&subscriber) {
+            self.early.remove(&(provider, subscriber));
+        }
         let Some(watch) = self.by_subscriber.remove(&subscriber) else {
             return Left::Unknown;
         };

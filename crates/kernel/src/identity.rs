@@ -8,14 +8,12 @@
 
 mod token;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use binding::CoreEffect;
 use remote::{AcceptedIdentity, Claims, Operations};
 use storage::{EmbeddedStore, StorageError};
 use value::Value;
-
-use binding::Stand;
 
 use crate::calls::{Calls, Gate, Standing};
 use crate::outbox::Outbox;
@@ -94,9 +92,13 @@ pub(crate) struct Identity {
     /// The number the next client that arrives is given.
     next: u32,
     claims: Claims,
+    /// The providers whose source names no one, waiting to move the store to the signed-out
+    /// partition: what a turn's `progress` runs, without a walk of every provider.
+    signing: BTreeSet<u32>,
     /// The partition of the identity no one holds, which a provider that names no one moves the
     /// store to.
     signed_out: String,
+    visits: u64,
 }
 
 impl Identity {
@@ -105,7 +107,9 @@ impl Identity {
             providers: BTreeMap::new(),
             next: 0,
             claims: Claims::default(),
+            signing: BTreeSet::new(),
             signed_out,
+            visits: 0,
         }
     }
 
@@ -139,11 +143,12 @@ impl Identity {
             },
         );
         self.claims.arrive(provider, hosted);
-        stage.calls.gate(provider, Gate::Admitted, stage.outbox);
+        gate(&mut self.claims, provider, Gate::Admitted, stage);
     }
 
     /// The application set the source of `provider`, its `generation`th: what was admitted under
-    /// the one before is withdrawn, and its calls wait for the identity this one names. A provider
+    /// the one before is withdrawn: its calls wait for the identity this one names, and its
+    /// watches run again, reading loading until it is admitted, on every host alike. A provider
     /// no client holds is not set.
     pub(crate) fn set(
         &mut self,
@@ -160,15 +165,18 @@ impl Identity {
         entry.refused = false;
         entry.accepted = None;
         entry.reported = None;
-        entry.state = if source {
+        let next = if source {
             Self::ask(provider, false, stage)
                 .map_or(State::Waiting, |op| State::Reading { op, forced: false })
         } else {
             State::Signing
         };
+        enter_state(&mut self.signing, provider, entry, next);
         let generation = entry.generation;
         self.claims.set(provider, fresh);
-        stage.calls.gate(provider, Gate::Waiting, stage.outbox);
+        gate(&mut self.claims, provider, Gate::Waiting, stage);
+        let rereads = stage.watches.reread(Some(provider), stage.outbox);
+        stage.tally.reread(rereads);
         Some(generation)
     }
 
@@ -178,6 +186,7 @@ impl Identity {
         if self.providers.remove(&provider).is_some() {
             calls.forget(provider, outbox);
         }
+        self.signing.remove(&provider);
         self.claims.leave(provider)
     }
 
@@ -190,6 +199,10 @@ impl Identity {
         }
     }
 
+    pub(crate) fn visits(&self) -> u64 {
+        self.visits + self.claims.visits()
+    }
+
     /// Whether a client arrived, set its source or left since the holder was last judged.
     pub(crate) fn moved(&mut self) -> bool {
         self.claims.moved()
@@ -197,10 +210,8 @@ impl Identity {
 
     /// The provider the replication session takes its tokens from, and the generation of the
     /// source it reads; none while no replicating client set one.
-    pub(crate) fn holder(&self, calls: &Calls) -> Option<(u32, u32)> {
-        let provider = self
-            .claims
-            .holder(&mut |provider| calls.serves(&Stand::Provider { provider }))?;
+    pub(crate) fn holder(&mut self) -> Option<(u32, u32)> {
+        let provider = self.claims.holder()?;
         self.providers
             .get(&provider)
             .map(|entry| (provider, entry.generation))
@@ -246,7 +257,7 @@ impl Identity {
             }
             Ok(None) => {
                 entry.refused = true;
-                entry.state = State::Signing;
+                enter_state(&mut self.signing, provider, entry, State::Signing);
             }
             Ok(Some(token)) => {
                 entry.subject = Subject::of(&token);
@@ -282,7 +293,7 @@ impl Identity {
             entry.state = State::Waiting;
         } else {
             entry.state = State::Offline;
-            stage.calls.gate(provider, Gate::Offline, stage.outbox);
+            gate(&mut self.claims, provider, Gate::Offline, stage);
         }
     }
 
@@ -357,15 +368,11 @@ impl Identity {
         if stage.store.gate().held() {
             return Ok(());
         }
-        let signing: Vec<u32> = self
-            .providers
-            .iter()
-            .filter(|(_, entry)| entry.state == State::Signing)
-            .map(|(provider, _)| *provider)
-            .collect();
-        if signing.is_empty() {
+        if self.signing.is_empty() {
             return Ok(());
         }
+        let signing: Vec<u32> = self.signing.iter().copied().collect();
+        self.visits += signing.len() as u64;
         let mut written = Err(StorageError::Ended);
         stage
             .store
@@ -407,7 +414,7 @@ impl Identity {
             } else if let Some(entry) = self.providers.get_mut(&provider) {
                 if entry.state == State::Admitted {
                     entry.state = State::Waiting;
-                    stage.calls.gate(provider, Gate::Waiting, stage.outbox);
+                    gate(&mut self.claims, provider, Gate::Waiting, stage);
                 }
             }
         }
@@ -420,12 +427,12 @@ impl Identity {
             return;
         };
         let was = entry.state == State::Admitted;
-        entry.state = State::Admitted;
+        enter_state(&mut self.signing, provider, entry, State::Admitted);
         let report = entry.source && entry.reported != Some(authenticated);
         if report {
             entry.reported = Some(authenticated);
         }
-        stage.calls.gate(provider, Gate::Admitted, stage.outbox);
+        gate(&mut self.claims, provider, Gate::Admitted, stage);
         if reread && !was {
             let rereads = stage.watches.reread(Some(provider), stage.outbox);
             stage.tally.reread(rereads);
@@ -437,4 +444,22 @@ impl Identity {
             });
         }
     }
+}
+
+/// Moves `entry`, the provider `provider`, to `state`, keeping `signing` the providers that sign
+/// out.
+fn enter_state(signing: &mut BTreeSet<u32>, provider: u32, entry: &mut Provider, state: State) {
+    if state == State::Signing {
+        signing.insert(provider);
+    } else if entry.state == State::Signing {
+        signing.remove(&provider);
+    }
+    entry.state = state;
+}
+
+/// Gates the calls made as `provider`, and ranks its claim on the session by whether the store
+/// now serves it.
+fn gate(claims: &mut Claims, provider: u32, gate: Gate, stage: &mut Stage<'_>) {
+    stage.calls.gate(provider, gate, stage.outbox);
+    claims.serve(provider, gate == Gate::Admitted);
 }

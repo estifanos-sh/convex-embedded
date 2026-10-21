@@ -97,7 +97,9 @@ unplace's target), and applies only where they hold, so no op lands by position 
   accepted, as it would on open. `set` and `clear` take one path: the identity the client ran as
   is withdrawn the moment either is called, so every local query, mutation, action and upload
   waits, and every watch reads loading, until the next identity is admitted, and none runs as
-  the identity it replaced or in that identity's partition. `clear` admits signed out at once, its
+  the identity it replaced or in that identity's partition. The core publishes that loading
+  itself, once a watch, on every host; a watch opened before its provider's first source, made
+  as the identity the store held, is made again as the provider by that source. `clear` admits signed out at once, its
   partition known offline. `set` admits the identity the deployment negotiates for the new
   provider, in a session started under it, which moves the store to that identity's partition;
   before that answer, the identity the store already holds is admitted only when the provider's
@@ -164,7 +166,9 @@ unplace's target), and applies only where they hold, so no op lands by position 
   the session before a failover or before its worker was replaced) always takes the session, the
   latest holding it; any other carried source ranks `served` where the store holds the identity
   it names and below that otherwise, and takes the session only from a claim of no higher rank, a
-  carried source never lowering a claim it holds. A session no provider holds runs under none,
+  carried source never lowering a claim it holds. Within a rank the latest set wins: every set,
+  fresh or carried, is ordered as the core takes it, never by the provider's number, and the
+  claims are kept ranked, so judging the holder never walks every client. A session no provider holds runs under none,
   which the core holds while the store holds an identity, so a leader never authenticates the
   shared store as its own page's identity. A client that leaves takes its claim with it in the
   step that judges the next holder, so no claim of a page that is gone outranks one that is not,

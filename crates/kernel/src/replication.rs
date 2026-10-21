@@ -28,8 +28,6 @@ pub(crate) struct Replication {
     options: Option<RemoteOptions>,
     /// The provider the session takes its tokens from, and which of its sources.
     holder: Option<(u32, u32)>,
-    /// The store's gates and partition as `holder` was last judged against them.
-    judged: Option<u32>,
     attach: Attach,
     /// An identity read of the attached session in flight.
     reading: Reading,
@@ -127,17 +125,14 @@ impl Core {
     }
 
     /// Judges the provider the session takes its tokens from where a client arrived, set its
-    /// source or left, or the store's gates moved. A new holder, or a new source of it,
+    /// source, was admitted or withdrawn, or left. A new holder, or a new source of it,
     /// authenticates the running session in place; with none left, a session under a provider
     /// ends, and the next starts only where the store is signed out.
     pub(crate) fn hold(&mut self) {
-        let epoch = self.calls.epoch();
-        let served = self.replication.judged != Some(epoch);
-        self.replication.judged = Some(epoch);
-        if !self.identity.moved() && !served {
+        if !self.identity.moved() {
             return;
         }
-        let holder = self.identity.holder(&self.calls);
+        let holder = self.identity.holder();
         let before = self.replication.holder;
         if holder == before {
             return;

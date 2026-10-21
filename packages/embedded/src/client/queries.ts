@@ -289,27 +289,6 @@ export class QueryWatch {
     await previous.then((stop) => stop()).catch(() => undefined);
   }
 
-  /**
-   * Withdraws what the watch answered under an identity the client no longer runs as: its
-   * listeners read loading, and it subscribes again under the identity settled next.
-   */
-  restart(): void {
-    const previous = this.subscription;
-    this.generation += 1;
-    if (previous === undefined && this.value === undefined && this.error === undefined) return;
-    this.value = undefined;
-    this.error = undefined;
-    // The replaced subscription stops before the next one starts: its stop takes the watch off
-    // the client, which the next subscription puts it back on.
-    if (previous !== undefined) {
-      this.subscription = previous
-        .then((stop) => stop())
-        .catch(() => undefined)
-        .then(() => this.open());
-    }
-    this.landed();
-  }
-
   /** Subscribes a detached watch on the client's current runner. */
   attach(): void {
     if (!this.detached) return;

@@ -880,7 +880,6 @@ export class EmbeddedClient implements QuerySource {
         await this.hand(runner, source);
       });
     this.installing = installed;
-    for (const watch of Array.from(this.watches)) watch.restart();
   }
 
   /**

@@ -6,6 +6,8 @@
 //! owner reopens the same path (docs/laws/settlement.md): the core is that owner, on every host,
 //! and gives the reopened instance these inputs again, so the host serves on as it did.
 
+use std::collections::BTreeMap;
+
 use binding::{CoreInput, PackFile, RemoteOptions};
 
 /// The call id the core's own replay of an input is answered under, which no host hears.
@@ -15,12 +17,15 @@ pub(crate) const REPLAYED: u32 = u32::MAX - 2;
 pub(crate) struct Journal {
     install: Option<(String, Vec<PackFile>)>,
     jobs: Option<bool>,
-    /// The providers of the clients that arrived and have not left, in the order they arrived,
-    /// with whether each replicates.
-    providers: Vec<(u32, bool)>,
-    /// The source last set on each of them, in the order they were set: whether it has one, was
+    /// The providers of the clients that arrived and have not left, numbered in the order they
+    /// arrived, with whether each replicates.
+    providers: BTreeMap<u32, bool>,
+    /// The source last set on each of them, by the order they were set: whether it has one, was
     /// set fresh, and which of the provider's sources it is.
-    sets: Vec<(u32, bool, bool, u32)>,
+    sets: BTreeMap<u64, (u32, bool, bool, u32)>,
+    /// Where each provider's set stands in `sets`.
+    placed: BTreeMap<u32, u64>,
+    order: u64,
     start: Option<RemoteOptions>,
 }
 
@@ -47,27 +52,33 @@ impl Journal {
     }
 
     pub(crate) fn arrived(&mut self, provider: u32, hosted: bool) {
-        self.providers.push((provider, hosted));
+        self.providers.insert(provider, hosted);
     }
 
     /// A carried source keeps the place and rank of the set before it, as `remote::Claims` does.
     pub(crate) fn set(&mut self, provider: u32, source: bool, fresh: bool, generation: u32) {
-        let held = self.sets.iter_mut().find(|(held, ..)| *held == provider);
-        match held {
-            Some(set) if !fresh => {
+        let placed = self.placed.get(&provider).copied();
+        if let Some(set) = placed.and_then(|order| self.sets.get_mut(&order)) {
+            if !fresh {
                 set.1 = source;
                 set.3 = generation;
-            }
-            _ => {
-                self.sets.retain(|(held, ..)| *held != provider);
-                self.sets.push((provider, source, fresh, generation));
+                return;
             }
         }
+        if let Some(order) = placed {
+            self.sets.remove(&order);
+        }
+        self.order += 1;
+        self.sets
+            .insert(self.order, (provider, source, fresh, generation));
+        self.placed.insert(provider, self.order);
     }
 
     pub(crate) fn retired(&mut self, provider: u32) {
-        self.providers.retain(|(held, _)| *held != provider);
-        self.sets.retain(|(held, ..)| *held != provider);
+        self.providers.remove(&provider);
+        if let Some(order) = self.placed.remove(&provider) {
+            self.sets.remove(&order);
+        }
     }
 
     /// Replication stopped with no client left that replicates.
@@ -95,6 +106,10 @@ impl Journal {
                 options,
             });
         }
-        (self.providers, self.sets, inputs)
+        (
+            self.providers.into_iter().collect(),
+            self.sets.into_values().collect(),
+            inputs,
+        )
     }
 }

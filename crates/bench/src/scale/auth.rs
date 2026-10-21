@@ -2,9 +2,13 @@
 //! switch). A client's provider, its source set and `n` watches open as it, sets a new source
 //! whose token names no one, as the store's signed-out identity does: counted are the inputs the
 //! host hands the core (the set and each token read's answer), the effects the core answers with
-//! by kind, the publications, and the allocations, until the core idles. A host that restarts
-//! its watches on a switch (a page's client) adds their `unwatch` and `watch`, counted on its side
-//! (`walker authswitch`).
+//! by kind, the publications, and the allocations, until the core idles. Each watch publishes
+//! loading once and then its answer, on every host alike; the host restarts none. A first source
+//! set after the watches opened makes them again as the provider, the same two publications each.
+//!
+//! `A2`: `n` and `10n` replicating clients attach in turn, each arriving and setting its source
+//! in its own inputs: the providers the core examines judging the session's holder and admitting
+//! them, and the allocations, grow with `n`, never with `n` per attach.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -82,20 +86,15 @@ fn run(driven: &mut Driven, mut inputs: Vec<CoreInput>) -> Result<Switched, Stri
     Ok(switched)
 }
 
-/// The provider a client of the core arrived with.
-fn arrive(driven: &mut Driven) -> Result<u32, String> {
+/// The provider a client of the core arrived with, and the allocations its arrival took.
+fn arrive(driven: &mut Driven, hosted: bool) -> Result<(u32, u64), String> {
     let call = driven.next_call();
-    let ran = run(
-        driven,
-        vec![CoreInput::Arrive {
-            call,
-            hosted: false,
-        }],
-    )?;
+    let ran = run(driven, vec![CoreInput::Arrive { call, hosted }])?;
+    let blocks = ran.blocks;
     ran.settled
         .into_iter()
         .find_map(|(settled, answer)| match answer {
-            CoreAnswer::Provider { provider } if settled == call => Some(provider),
+            CoreAnswer::Provider { provider } if settled == call => Some((provider, blocks)),
             _ => None,
         })
         .ok_or_else(|| "arrive numbered no provider".to_owned())
@@ -130,42 +129,61 @@ fn watch(id: u32, at: u32, provider: u32) -> CoreInput<'static> {
     }
 }
 
-/// One switch of a provider `n` watches are open as; with `restart`, the host closes and opens
-/// each again with it, as a page's client does.
-fn switch(pack: &str, dir: &Path, n: u32, restart: bool) -> Result<Switched, String> {
-    let mut driven = Driven::open(pack, &dir.join(format!("auth-{n}-{restart}")))?;
+/// One switch of a provider `n` watches are open as; with `first`, the watches opened before the
+/// provider's first source, which the switch is.
+fn switch(pack: &str, dir: &Path, n: u32, first: bool) -> Result<Switched, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("auth-{n}-{first}")))?;
     driven.call(
         CallKind::Mutation,
         "watch:seed",
         &watch_args("a", &[("count", 20.0), ("bytes", 64.0)]),
     )?;
-    let provider = arrive(&mut driven)?;
-    set(&mut driven, provider)?;
+    let (provider, _) = arrive(&mut driven, false)?;
+    if !first {
+        set(&mut driven, provider)?;
+    }
     let watches = (1..=n).map(|at| watch(at, at, provider)).collect();
     run(&mut driven, watches)?;
-    let call = driven.next_call();
-    let mut inputs = vec![CoreInput::Auth {
-        call,
-        provider,
-        source: true,
-        fresh: true,
-    }];
-    if restart {
-        inputs.extend((1..=n).map(|at| CoreInput::Unwatch { watch: at }));
-        inputs.extend((1..=n).map(|at| watch(n + at, at, provider)));
+    set(&mut driven, provider)
+}
+
+/// `n` replicating clients attach one after another, each in its own inputs: it arrives and sets
+/// its source. Answers the providers the core examined and the allocations, over all `n`.
+fn attach(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64), String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("attach-{n}")))?;
+    let visits = driven.core.claimant_visits();
+    let mut blocks = 0;
+    for _ in 0..n {
+        let (provider, arrived) = arrive(&mut driven, true)?;
+        blocks += arrived + set(&mut driven, provider)?.blocks;
     }
-    run(&mut driven, inputs)
+    Ok((driven.core.claimant_visits() - visits, blocks))
 }
 
 fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
+    let n = 100;
+    let ((visits, blocks), (visits_m, blocks_m)) =
+        (attach(pack, dir, n)?, attach(pack, dir, 10 * n)?);
+    let attached = super::linear(
+        "A2",
+        "attaches visits",
+        "providers examined over n attaches",
+        u64::from(n),
+        visits,
+        visits_m,
+    ) & super::linear(
+        "A2",
+        "attaches allocations",
+        "allocations over n attaches",
+        u64::from(n),
+        blocks,
+        blocks_m,
+    );
     let n = 10;
-    for (restart, label) in [
-        (false, "auth switch"),
-        (true, "auth switch, watches reopened"),
-    ] {
+    for (first, label) in [(false, "auth switch"), (true, "auth switch, first source")] {
         let (small, large) = (
-            switch(pack, dir, n, restart)?,
-            switch(pack, dir, 10 * n, restart)?,
+            switch(pack, dir, n, first)?,
+            switch(pack, dir, 10 * n, first)?,
         );
         let mut rows = vec![
             (
@@ -201,7 +219,7 @@ fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
             );
         }
     }
-    Ok(true)
+    Ok(attached)
 }
 
 /// `auth <pack> [dir]`: the auth switch counts alone.
