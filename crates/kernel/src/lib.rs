@@ -447,6 +447,7 @@ impl Core {
     /// store's maintenance or close, or the wake of its earliest scheduled job.
     fn step(&mut self, now: Time) -> Step {
         let unwritten = self.watches.owing()
+            || self.hosted.owes(self.calls.epoch())
             || matches!(&self.client, ClientState::Active(client) if client.owed() || !client.ended()
                 && self.watches.unwritten())
             || self.startable(now);
@@ -513,6 +514,29 @@ impl Core {
         Ok(Wake::min(scheduled, replication))
     }
 
+    fn install_provider(
+        &mut self,
+        provider: u32,
+        source: bool,
+        replaces: Option<u32>,
+        hosted: bool,
+    ) {
+        let mut stage = stage(
+            &self.store,
+            &mut self.client,
+            &mut self.calls,
+            &mut self.outbox,
+            &mut self.watches,
+            &self.tally,
+        );
+        let installed = self
+            .identity
+            .install(provider, source, replaces, hosted, &mut stage);
+        if let (true, Some(old)) = (installed, replaces) {
+            self.hosted.replace(old, provider);
+        }
+    }
+
     fn take(&mut self, now: Time, input: CoreInput) {
         match input {
             CoreInput::Start { call, options } => self.start(call, options),
@@ -534,18 +558,7 @@ impl Core {
                 source,
                 replaces,
                 hosted,
-            } => {
-                let mut stage = stage(
-                    &self.store,
-                    &mut self.client,
-                    &mut self.calls,
-                    &mut self.outbox,
-                    &mut self.watches,
-                    &self.tally,
-                );
-                self.identity
-                    .install(provider, source, replaces, hosted, &mut stage);
-            }
+            } => self.install_provider(provider, source, replaces, hosted),
             CoreInput::Retire { provider } => {
                 self.identity
                     .retire(provider, &mut self.calls, &mut self.outbox);

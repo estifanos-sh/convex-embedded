@@ -131,6 +131,21 @@ impl Hosted {
         self.stirred = true;
     }
 
+    /// Whether `send_hosted` has work the last turn's events left it: a stir or a gate moved
+    /// after it ran.
+    pub(crate) const fn owes(&self, epoch: u32) -> bool {
+        self.stirred || self.judged != epoch
+    }
+
+    /// `old` is replaced by `new`: the watches made as one are made as the other.
+    pub(crate) fn replace(&mut self, old: u32, new: u32) {
+        for query in self.queries.values_mut() {
+            if matches!(query.stand, Stand::Provider { provider } if provider == old) {
+                query.stand = Stand::Provider { provider: new };
+            }
+        }
+    }
+
     /// The row `id` of `table` was mapped, or dropped: the actions waiting on it are sent again.
     pub(crate) fn mapped(&mut self, table: &str, id: &str) {
         if let Some(asked) = self.awaiting.remove(&(table.to_owned(), id.to_owned())) {

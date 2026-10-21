@@ -105,9 +105,9 @@ impl Identity {
         replaces: Option<u32>,
         hosted: bool,
         stage: &mut Stage<'_>,
-    ) {
+    ) -> bool {
         if provider == 0 || self.providers.contains_key(&provider) {
-            return;
+            return false;
         }
         if let Some(old) = replaces {
             if let Some(gone) = self.providers.remove(&old) {
@@ -139,6 +139,7 @@ impl Identity {
             },
         );
         stage.calls.gate(provider, Gate::Waiting, stage.outbox);
+        true
     }
 
     /// The host dropped `provider`: what waited on it is left, and nothing of it is kept.
