@@ -35,7 +35,7 @@ impl Held {
             Kind::Text | Kind::Rich => {
                 Self::Text(Box::new(Shared::open(keys, prefix, meta, writer)?))
             }
-            _ => Self::Composite(Box::new(Composite::open(keys, prefix, meta, writer)?)),
+            _ => Self::Composite(Box::new(Composite::open(meta, writer)?)),
         })
     }
 
@@ -135,7 +135,7 @@ impl Held {
     ) -> Result<Value, StorageError> {
         match self {
             Self::Text(text) => text.canonical((keys, prefix)),
-            Self::Composite(field) => field.canonical(),
+            Self::Composite(field) => field.canonical((keys, prefix)),
         }
     }
 
@@ -253,7 +253,7 @@ impl Held {
     ) -> Result<u64, StorageError> {
         match self {
             Self::Text(text) => text.tombstones((keys, prefix)),
-            Self::Composite(field) => Ok(field.tombstones()),
+            Self::Composite(field) => field.tombstones((keys, prefix)),
         }
     }
 

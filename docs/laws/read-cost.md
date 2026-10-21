@@ -16,7 +16,9 @@ pages and a logarithmic factor, never the `n` records. A field opens at its tops
 a plain text, and of each list and plain text a field of another kind holds in rows, is read only
 where a walk steps onto it, an item it looks up found through the run index each persist files
 (`FieldRuns`), and its overrides and own-authored-delete marks are the ones its version keeps
-beside its tops (`Meta::lists`); a rich text's, a tree's and those of the older version a pending
+beside its tops (`Meta::lists`); a field of another kind whose overlay the store keeps reads its
+canonical version only once an operation needs it, so a read or a write on that overlay opens one
+version, not two; a rich text's, a tree's and those of the older version a pending
 record's after-image replays are still read whole. A plain text's view tree opens at its top in the
 same way: a view page is read where a walk or an edit's offsets step onto it (`Held::Stub`,
 `crates/sequence/src/v2/view.rs`), and its rope holds the chunks of the pages read, the rest holes,

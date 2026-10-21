@@ -1797,16 +1797,6 @@ impl View {
         }
     }
 
-    /// Drop the data of every leaf a lean tree holds: it holds a version read whole from its rows.
-    pub fn lean_out(&mut self) {
-        if !self.lean() {
-            return;
-        }
-        if let Some(top) = &mut self.top {
-            Self::strip(top, None);
-        }
-    }
-
     /// The tree a version's top item names, read whole from its rows.
     pub fn open(container: u32, nodes: &dyn Nodes, top: Option<&Item>) -> Result<Self, Error> {
         Self::open_of(container, Tree::View, nodes, top)

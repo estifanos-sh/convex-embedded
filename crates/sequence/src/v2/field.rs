@@ -951,16 +951,16 @@ impl Field {
         }
     }
 
-    /// The path a directory key names, up to the end or a sibling list's `0x02`.
-    fn unkeyed(key: &mut value::Reader<'_>) -> Result<Vec<Step>, Error> {
-        let mut path = Vec::new();
+    /// The path a directory key names, up to the end or a sibling list's `0x02`, into `path`.
+    fn unkeyed(key: &mut value::Reader<'_>, path: &mut Vec<Step>) -> Result<(), Error> {
+        path.clear();
         while key.rest().first().is_some_and(|byte| *byte != SIBLING) {
             path.push(match key.tag(2)? {
                 0 => Step::Key(key.str()?),
                 _ => Step::Item(super::codec::read_id(key)?),
             });
         }
-        Ok(path)
+        Ok(())
     }
 
     /// A sibling list's directory key: its list's key, then `0x02 ‖ opt(parent)`.
@@ -1188,6 +1188,46 @@ impl Field {
         }
     }
 
+    /// `work` on this field for each step of `0..count` in turn, as [`Self::reach`] does one: a
+    /// step that fails with a mismatch leaves the field as it stood before that step. One copy taken before a run of steps stands for all of them, so the
+    /// pages they change are copied once, not once a step; a step that steps onto an unread page
+    /// or does not hold returns the field to that copy and places the run's held steps again,
+    /// and a new run starts there, so each step is placed at most twice.
+    pub fn reach_each(
+        &mut self,
+        nodes: &dyn Nodes,
+        count: usize,
+        work: &mut dyn FnMut(&mut Self, usize) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let mut held = Vec::with_capacity(count);
+        let mut start = self.clone();
+        let mut run = 0;
+        while held.len() < count {
+            let at = held.len();
+            match work(self, at) {
+                Ok(()) => held.push(true),
+                Err(error @ (Error::Unreached(..) | Error::Mismatch(_))) => {
+                    *self = start;
+                    if let Error::Unreached(container, miss) = &error {
+                        self.fill_order(nodes, *container, miss)?;
+                    }
+                    for again in run..at {
+                        if held.get(again).copied().unwrap_or(false) {
+                            self.reached(nodes, &mut |field| work(field, again))?;
+                        }
+                    }
+                    if matches!(error, Error::Mismatch(_)) {
+                        held.push(false);
+                    }
+                    start = self.clone();
+                    run = held.len();
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
     /// Read in what `miss` names in the order of page container `container`, which leaves the
     /// lazy containers once read whole.
     fn fill_order(&mut self, nodes: &dyn Nodes, container: u32, miss: &Miss) -> Result<(), Error> {
@@ -1275,12 +1315,13 @@ impl Field {
         };
         let entries = field.directory.all();
         let mut siblings = Vec::new();
+        let mut path = Vec::new();
         for entry in &entries {
             let data = entry
                 .data()
                 .ok_or_else(|| Error::mismatch("a directory entry with no tops"))?;
             let mut key = value::Reader::new(entry.key());
-            let path = Self::unkeyed(&mut key)?;
+            Self::unkeyed(&mut key, &mut path)?;
             match data.split_first() {
                 Some((&CONTAINER, rest)) => {
                     key.finish()?;
@@ -1296,7 +1337,7 @@ impl Field {
                     let roots = Roots::read(&mut tops)?;
                     let inline = Inline::read(&mut tops)?;
                     tops.finish()?;
-                    siblings.push((path, parent, roots, inline));
+                    siblings.push((path.clone(), parent, roots, inline));
                 }
                 _ => return Err(Error::mismatch("a directory entry of no kind")),
             }
@@ -1319,7 +1360,6 @@ impl Field {
                 field.lazy.insert(container, handle);
             }
         }
-        field.directory.lean_out();
         field.index();
         Ok(field)
     }

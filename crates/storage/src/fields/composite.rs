@@ -13,7 +13,7 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use sequence::v2::{Field, Hashes, Key, Mint, Nodes, Page, Placing, Tag, FOLD};
-use sequence::{v2, Diff, Entry, Own, Writer};
+use sequence::{v2, Diff, Entry, Kind, Own, Writer};
 use value::Value;
 
 use super::engine;
@@ -59,6 +59,10 @@ pub(crate) struct Composite {
     pub(crate) meta: Meta,
     pub(crate) records: Records,
     canonical: Field,
+    /// Whether the canonical version is read: a field opened on the overlay the store keeps
+    /// reads it only once an operation needs it (`unread`), so a read or a write on that overlay
+    /// opens one version, not two.
+    read: bool,
     overlay: Field,
     /// Whether the overlay was read from the pages the store keeps it in, which it then reads
     /// the rest of its orders from; else it shares the canonical version's.
@@ -86,33 +90,25 @@ pub(crate) struct Composite {
 }
 
 impl Composite {
-    /// The field `meta` describes, read from the store: its canonical version from its pages; its
-    /// overlay, once read, from the pages the store keeps it in, else its pending records folded
-    /// on.
-    pub(crate) fn open(
-        keys: &Keys<'_>,
-        prefix: &Prefix,
-        meta: Meta,
-        writer: Option<Writer>,
-    ) -> Result<Self, StorageError> {
-        let canonical = Self::version(
-            (keys, prefix),
-            &meta,
-            (&meta.tops, Some(&meta.lists)),
-            meta.checkpoint,
-            meta.version,
-        )?;
+    /// The field `meta` describes, read from the store: its overlay, once read, from the pages
+    /// the store keeps it in, else its pending records folded on its canonical version, which is
+    /// read from its pages once an operation needs it (`unread`).
+    pub(crate) fn open(meta: Meta, writer: Option<Writer>) -> Result<Self, StorageError> {
         let kept = meta
             .overlay
             .as_ref()
             .is_some_and(|drawn| drawn.version == meta.version);
         let records = Records::new(meta.tally);
         let saved = meta.encode();
+        // Stands in for both versions until `unread` reads the canonical one and `ready` draws the
+        // overlay, before either is read.
+        let canonical = Field::new(&Kind::Value).map_err(engine)?;
         let mut field = Self {
             meta,
             records,
             overlay: canonical.clone(),
             canonical,
+            read: false,
             drawn: false,
             stage: None,
             saved,
@@ -129,6 +125,21 @@ impl Composite {
             _ => field.fold(writer),
         }
         Ok(field)
+    }
+
+    /// Reads the canonical version from its pages, unless read already.
+    fn unread(&mut self, (keys, prefix): (&Keys<'_>, &Prefix)) -> Result<(), StorageError> {
+        if !self.read {
+            self.canonical = Self::version(
+                (keys, prefix),
+                &self.meta,
+                (&self.meta.tops, Some(&self.meta.lists)),
+                self.meta.checkpoint,
+                self.meta.version,
+            )?;
+            self.read = true;
+        }
+        Ok(())
     }
 
     /// Canonical version `to`: the checkpoint at `from` its `tops` name, read from its pages,
@@ -210,6 +221,7 @@ impl Composite {
         &mut self,
         (keys, prefix): (&Keys<'_>, &Prefix),
     ) -> Result<[u8; 32], StorageError> {
+        self.unread((keys, prefix))?;
         let pages = self.pages(keys, prefix);
         self.canonical
             .reach(&pages, |field| field.root(&mut Hashes::default()))
@@ -258,13 +270,7 @@ impl Composite {
         };
         self.records.whole(keys, prefix)?;
         let pages = self.pages(keys, prefix);
-        let folded = Self::fold_on(
-            (&mut self.overlay, &pages),
-            &self.records,
-            &self.canonical,
-            writer,
-            0,
-        )?;
+        let folded = Self::fold_on((&mut self.overlay, &pages), &self.records, writer, 0)?;
         self.meta.past = self.meta.past.saturating_add(folded);
         Ok(())
     }
@@ -286,7 +292,7 @@ impl Composite {
         }
         .map_err(engine)?;
         let from = drawn.through + 1;
-        self.overlay = base.clone();
+        self.overlay = base;
         self.drawn = true;
         let Some((newest, _)) = self.records.tally().newest else {
             return Ok(());
@@ -295,13 +301,7 @@ impl Composite {
             return Ok(());
         }
         drop(self.records.range(keys, prefix, from, newest)?);
-        let folded = Self::fold_on(
-            (&mut self.overlay, &paged),
-            &self.records,
-            &base,
-            writer,
-            from,
-        )?;
+        let folded = Self::fold_on((&mut self.overlay, &paged), &self.records, writer, from)?;
         self.meta.past = self.meta.past.saturating_add(folded);
         if self.standing == Standing::Stored {
             self.standing = Standing::Edited;
@@ -310,66 +310,36 @@ impl Composite {
     }
 
     /// As a text's fold (`Shared::fold_on`): every pending record from counter `from` on onto
-    /// `overlay`, which stands on `base`, on the overlay itself until a record does not hold,
-    /// then on copies.
+    /// `overlay` in one walk (`Field::reach_each`); a record whose edits do not hold stays out.
     fn fold_on(
         (overlay, nodes): (&mut Field, &dyn Nodes),
         records: &Records,
-        base: &Field,
         writer: Writer,
         from: u64,
     ) -> Result<u64, StorageError> {
-        let mut weight = 0;
-        let mut placed = Vec::new();
-        let mut careful = false;
-        for (counter, held) in records.held() {
-            if counter < from || !held.pending() {
-                continue;
-            }
-            weight += u64::try_from(held.edits.len()).unwrap_or(u64::MAX);
-            let placing = Self::placing(writer, counter, held);
-            let resolved = held.resolved().map_err(engine)?;
-            let place = |field: &mut Field| {
-                field.place(&resolved, &placing, &mut Mint::new(writer, held.clock))
-            };
-            let outcome = if careful {
-                let mut next = overlay.clone();
-                let outcome = next.reach(nodes, place);
-                if outcome.is_ok() {
-                    *overlay = next;
-                }
-                outcome
-            } else {
-                overlay.reach(nodes, place)
-            };
-            match outcome {
-                Ok(_) => {
-                    placed.push(counter);
-                }
-                Err(sequence::Error::Mismatch(_)) => {
-                    if !careful {
-                        careful = true;
-                        *overlay = base.clone();
-                        for at in &placed {
-                            if let Some(held) = records.holding(*at) {
-                                let placing = Self::placing(writer, *at, held);
-                                let resolved = held.resolved().map_err(engine)?;
-                                overlay
-                                    .reach(nodes, |field| {
-                                        field.place(
-                                            &resolved,
-                                            &placing,
-                                            &mut Mint::new(writer, held.clock),
-                                        )
-                                    })
-                                    .map_err(engine)?;
-                            }
-                        }
-                    }
-                }
-                Err(error) => return Err(engine(error)),
-            }
-        }
+        let held: Vec<(u64, &Pending)> = records
+            .held()
+            .filter(|(counter, held)| *counter >= from && held.pending())
+            .collect();
+        let weight = held
+            .iter()
+            .map(|(_, held)| u64::try_from(held.edits.len()).unwrap_or(u64::MAX))
+            .sum();
+        overlay
+            .reach_each(nodes, held.len(), &mut |field, at| {
+                let Some(&(counter, held)) = held.get(at) else {
+                    return Ok(());
+                };
+                let resolved = held.resolved()?;
+                field
+                    .place(
+                        &resolved,
+                        &Self::placing(writer, counter, held),
+                        &mut Mint::new(writer, held.clock),
+                    )
+                    .map(drop)
+            })
+            .map_err(engine)?;
         Ok(weight)
     }
 
@@ -411,6 +381,7 @@ impl Composite {
                 }
                 _ => {
                     let field = if on == self.meta.version {
+                        self.unread((keys, prefix))?;
                         self.canonical.clone()
                     } else {
                         let (tops, from) = (first.tops.clone(), first.from);
@@ -526,8 +497,12 @@ impl Composite {
     }
 
     /// The placements and scalars the canonical version holds that no longer render.
-    pub(crate) fn tombstones(&self) -> u64 {
-        self.canonical.tombstones()
+    pub(crate) fn tombstones(
+        &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
+    ) -> Result<u64, StorageError> {
+        self.unread((keys, prefix))?;
+        Ok(self.canonical.tombstones())
     }
 
     pub(crate) const fn installing(&self) -> bool {
@@ -567,7 +542,11 @@ impl Composite {
         self.overlay.value().map_err(engine)
     }
 
-    pub(crate) fn canonical(&self) -> Result<Value, StorageError> {
+    pub(crate) fn canonical(
+        &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
+    ) -> Result<Value, StorageError> {
+        self.unread((keys, prefix))?;
         self.canonical.value().map_err(engine)
     }
 
@@ -848,6 +827,7 @@ impl Composite {
                 })?;
         }
         if let Some((from, to)) = renames.writers() {
+            self.unread((keys, prefix))?;
             self.canonical.reclaim(from, to);
             self.persist(keys, prefix, staged)?;
         }
@@ -879,6 +859,7 @@ impl Composite {
         prefix: &Prefix,
         staged: &mut Writes,
     ) -> Result<(), StorageError> {
+        self.unread((keys, prefix))?;
         self.meta.version += 1;
         self.canonical_root((keys, prefix))?;
         let mut paged = Paged::new(keys, prefix, self.meta.generation);
@@ -953,6 +934,7 @@ impl Composite {
         entries: &[Entry],
         heads: &BTreeMap<u64, Own>,
     ) -> Result<Fed, StorageError> {
+        self.unread((keys, prefix))?;
         let mut own = Vec::new();
         let mut root = None;
         if author.is_some() && self.records.count() > 0 {
@@ -1333,6 +1315,7 @@ impl Composite {
         staging.drop_generation(old);
         staging.finish(staged, None)?;
         self.canonical = field;
+        self.read = true;
         let mut out = Vec::new();
         for counter in held {
             if self.records.pending(keys, prefix, *counter)?.is_some() {
