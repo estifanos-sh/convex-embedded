@@ -21,9 +21,10 @@ export interface WatchPatch {
 /**
  * A watch answer as the edits that turn the value a subscriber last received into it, so what
  * crosses to a tab is what changed, not the whole answer, and no edit at all says it did not
- * change. One rule decides every edit: objects are compared key by key; arrays and strings by
- * their common prefix and suffix, an array whose window is one item on each side recursing into
- * it; and any other value is replaced when it differs. Applying a patch copies only the
+ * change. One rule decides every edit: objects are compared key by key; strings by their common
+ * prefix and suffix; arrays by the same window, whose items are compared pairwise when both sides
+ * have as many and otherwise matched by `_id`, so only the rows that came, went or changed are
+ * sent; and any other value is replaced when it differs. Applying a patch copies only the
  * containers on an edited path, so every unchanged row keeps its identity.
  */
 export class Patch {
@@ -63,15 +64,7 @@ export class Patch {
       const [at, cut] = Patch.window(previous.length, next.length, (left, right) =>
         Value.equal(previous[left], next[right]),
       );
-      const put = next.length - previous.length + cut;
-      if (cut === 0 && put === 0) return;
-      if (cut === 1 && put === 1) {
-        path.push(at);
-        Patch.diff(previous[at], next[at], path, edits);
-        path.pop();
-        return;
-      }
-      edits.push({ at, cut, insert: next.slice(at, at + put), path: [...path] });
+      Patch.rows(previous, next, at, cut, next.length - previous.length + cut, path, edits);
       return;
     }
     if (typeof previous === "string" && typeof next === "string") {
@@ -106,6 +99,75 @@ export class Patch {
       return;
     }
     if (!Value.equal(previous, next)) edits.push({ path: [...path], value: next });
+  }
+
+  /**
+   * Appends the edits for the array window `[at, at + cut)` of `previous` that became
+   * `[at, at + put)` of `next`. Each edit is addressed in `next`'s positions, since the edits
+   * before it have made everything left of it equal to `next`.
+   */
+  private static rows(
+    previous: unknown[],
+    next: unknown[],
+    at: number,
+    cut: number,
+    put: number,
+    path: Path,
+    edits: WatchEdit[],
+  ): void {
+    if (cut === put) {
+      for (let row = at; row < at + cut; row++) {
+        path.push(row);
+        Patch.diff(previous[row], next[row], path, edits);
+        path.pop();
+      }
+      return;
+    }
+    const before = new Set<string>();
+    const after = new Set<string>();
+    for (let row = at; row < at + cut; row++) Patch.collect(previous[row], before);
+    for (let row = at; row < at + put; row++) Patch.collect(next[row], after);
+    const absent = (ids: Set<string>, item: unknown): boolean => {
+      const id = Patch.id(item);
+      return id === undefined || !ids.has(id);
+    };
+    let left = at;
+    let right = at;
+    while (left < at + cut || right < at + put) {
+      const id = left < at + cut ? Patch.id(previous[left]) : undefined;
+      if (id !== undefined && right < at + put && id === Patch.id(next[right])) {
+        path.push(right);
+        Patch.diff(previous[left], next[right], path, edits);
+        path.pop();
+        left += 1;
+        right += 1;
+        continue;
+      }
+      const from = right;
+      const gone = left;
+      while (left < at + cut && absent(after, previous[left])) left += 1;
+      while (right < at + put && absent(before, next[right])) right += 1;
+      if (left === gone && right === from) {
+        edits.push({
+          at: from,
+          cut: at + cut - left,
+          insert: next.slice(from, at + put),
+          path: [...path],
+        });
+        return;
+      }
+      edits.push({ at: from, cut: left - gone, insert: next.slice(from, right), path: [...path] });
+    }
+  }
+
+  private static id(item: unknown): string | undefined {
+    const id = Value.plain(item)?._id;
+    return typeof id === "string" ? id : undefined;
+  }
+
+  private static collect(item: unknown, ids: Set<string>): void {
+    const id = Patch.id(item);
+    if (id !== undefined) ids.add(id);
   }
 
   /**

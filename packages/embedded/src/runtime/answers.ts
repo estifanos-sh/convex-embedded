@@ -55,8 +55,9 @@ export class Answers {
   private static decode(bytes: Uint8Array): Decoded {
     const files = new Set<string>();
     const input = new Reader(bytes, (text) => {
+      if (!text.startsWith("http")) return;
       const at = text.indexOf(FILE);
-      if (at >= 0 && text.startsWith("http")) files.add(text.slice(at + FILE.length));
+      if (at >= 0) files.add(text.slice(at + FILE.length));
     });
     const value = input.value();
     input.finish();
@@ -88,10 +89,9 @@ export class Answers {
     const urls = new Map(ids.map((id, at) => [id, minted[at]]));
     const swap = (held: unknown): unknown => {
       if (typeof held === "string") {
+        if (!held.startsWith("http")) return held;
         const at = held.indexOf(FILE);
-        if (at >= 0 && held.startsWith("http"))
-          return urls.get(held.slice(at + FILE.length)) ?? null;
-        return held;
+        return at >= 0 ? (urls.get(held.slice(at + FILE.length)) ?? null) : held;
       }
       if (Array.isArray(held)) {
         let copy: unknown[] | undefined;
