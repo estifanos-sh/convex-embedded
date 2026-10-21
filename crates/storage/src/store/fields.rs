@@ -829,8 +829,8 @@ impl Txn<'_> {
     /// it holds unanswered, oldest first, each not in flight as it goes now: with the newest
     /// capability each field it writes holds, at the seq it was authored on, since its handler's
     /// arguments mean what they meant on that base. Nothing is written: `fields_send`
-    /// marks what the replica sends. One answered `OutOfOrder` or `Clock` goes again as it
-    /// stands. It reads what it answers, never the records past them.
+    /// marks what the replica sends. A record answered `Clock` goes again as it stands. It reads
+    /// what it answers, never the records past them.
     pub(crate) fn fields_batch(
         &self,
         from: u64,
@@ -1213,24 +1213,7 @@ impl Txn<'_> {
                     }
                     Ok(())
                 }
-                Answer::OutOfOrder { ready_through, .. } => {
-                    // The deployment admits only `ready_through + 1` next: every record past it
-                    // that was sent is sent again, as it stands, so a resend of one it did admit
-                    // meanwhile carries the same claim and is answered by its receipt. A batch
-                    // is a run of the queue from its front, so the sent records past it are a
-                    // prefix of the rest, and the first that is not ends the walk.
-                    let mut from = ready_through.saturating_add(1);
-                    while let Some(mut unsent) = keys
-                        .field_records_through(&identity, from, 1)?
-                        .pop()
-                        .filter(|unsent| unsent.status == Status::Sent)
-                    {
-                        from = unsent.record.counter + 1;
-                        unsent.status = Status::Again;
-                        keys.field_record_write(&identity, &unsent)?;
-                    }
-                    Ok(())
-                }
+                Answer::OutOfOrder { .. } => Ok(()),
                 Answer::Clock { clock, .. } => {
                     Self::reclock(txn, keys, touched, &identity, counter, *clock)?;
                     Ok(())

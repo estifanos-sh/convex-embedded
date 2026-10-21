@@ -283,7 +283,7 @@ pub(crate) enum Status {
     Held,
     /// Sent, and not yet answered or resolved.
     Sent,
-    /// Sent, and answered `OutOfOrder` or `Clock` (docs/laws/admission.md, Counter, Clock): the
+    /// Sent, and answered `Clock` (docs/laws/admission.md, Clock): the
     /// deployment holds nothing of it, and the next batch sends it again as it stands.
     Again,
 }
