@@ -1233,8 +1233,7 @@ impl Watches {
         }
     }
 
-    /// Takes `watch` out of the hosted scope as it closes, and lets the retained result go once
-    /// no watch answers into it.
+    /// Takes `watch` out of the hosted scope as it closes.
     pub(super) fn retire(&mut self, watch: Watch) {
         self.anchor(watch, &[]);
         let Some(entry) = self.watched.get(&watch) else {
@@ -1279,17 +1278,11 @@ impl Watches {
                 self.hosts.moving.remove(&table);
             }
         }
+        // The retained result stays: its pages are held until a scope write drops the query, and
+        // the rows lane deletes it with the last of them (docs/laws/pages.md, Held).
         if let Some(key) = key {
             if self.hosts.scope.holders(&key).next().is_none() {
                 self.hosts.refusals.remove(&key);
-                let store = Arc::clone(&self.store);
-                // A result that cannot be deleted now is a dead record the next landing of its
-                // key replaces.
-                store
-                    .job(&mut |store| {
-                        store.result().delete(&key).ok();
-                    })
-                    .ok();
             }
         }
     }

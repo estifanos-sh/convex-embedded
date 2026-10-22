@@ -225,6 +225,7 @@ const SPECS: Record<string, Spec> = {
   demand: { devices: 1, notes: 0, into: one },
   "overlap-open": { devices: 1, notes: 0, into: one },
   "overlap-change": { devices: 1, notes: 0, into: one },
+  reopen: { devices: 1, notes: 0, into: one },
   collect: { devices: 1, notes: 0, into: one },
   large: { devices: 1, notes: 0, into: one },
   unions: { devices: 1, notes: 0, into: one },
@@ -407,7 +408,12 @@ if (workload === "search") {
   await new ReclaimCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "watch") {
   await new WatchCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
-} else if (workload === "demand" || workload === "overlap-open" || workload === "overlap-change") {
+} else if (
+  workload === "demand" ||
+  workload === "overlap-open" ||
+  workload === "overlap-change" ||
+  workload === "reopen"
+) {
   await new DemandCheck({ url, scale, operations, out, stores, settleMs, guardMs }, workload).run();
 } else if (workload === "held") {
   await new HeldCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();

@@ -112,6 +112,7 @@ const CHECKS = [
   "demand",
   "overlap-open",
   "overlap-change",
+  "reopen",
   "collect",
   "large",
   "unions",

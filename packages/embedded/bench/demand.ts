@@ -29,6 +29,10 @@ type Row = { n: number; body: string };
  *   then one inside the third (the sentinel, after which no answer of the churn can still come).
  * - `overlap-open`: holding `[0, P)`, the device opens `[P/2, 3P/2)`, half of whose rows it holds.
  * - `overlap-change`: holding both, the deployment rewrites a row both read.
+ * - `reopen`: holding `[0, P)`, the device stops its watch of the window and watches it again at
+ *   once, and the window answers a hosted change; closes with the watch open and reopens online, and the window answers again (pages.md,
+ *   Held and Catch-up); then it closes, the deployment rewrites a held row, and the reopened watch
+ *   answers the change. Its counts are all three's.
  */
 export class DemandCheck {
   constructor(
@@ -39,8 +43,12 @@ export class DemandCheck {
   async run(): Promise<void> {
     const { url, scale, out, stores, guardMs } = this.setting;
     const verdict = new Verdict(out, scale, this.workload);
+    let stage = "seed";
     const guard = setTimeout(
-      () => verdict.fail(`${this.workload} stalled past its guard`),
+      () =>
+        verdict.fail(
+          `${this.workload} stalled past its guard at ${stage}: ${JSON.stringify(device.state())}`,
+        ),
       guardMs,
     );
     const run = crypto.randomUUID().slice(0, 8);
@@ -50,13 +58,22 @@ export class DemandCheck {
       await hosted.mutation(seed, { run, count: Math.min(SEED, scale - from), bytes: BODY, from });
     const counts = { frames: 0, received: 0, sent: 0, bodies: 0, bodyBytes: 0, held: 0 };
     const bodies: number[] = [];
+    /** Frames received and sent in each stage of the timed part. */
+    const stages = new Map<string, { received: number; sent: number }>();
+    const tally = () => {
+      const held = stages.get(stage) ?? { received: 0, sent: 0 };
+      stages.set(stage, held);
+      return held;
+    };
     const path = join(stores, `demand-${run}.db`);
     const taps = {
       sent: (text: string) => {
         counts.sent += text.length;
+        tally().sent += 1;
       },
       received: (text: string) => {
         counts.frames += 1;
+        tally().received += 1;
         counts.received += text.length;
         DemandCheck.bodies(JSON.parse(text), (fields) => {
           counts.bodies += 1;
@@ -83,6 +100,7 @@ export class DemandCheck {
       await device.idle();
       Object.assign(counts, { frames: 0, received: 0, sent: 0, bodies: 0, bodyBytes: 0 });
       bodies.length = 0;
+      stages.clear();
       started = Date.now();
     };
     if (this.workload === "demand") {
@@ -102,6 +120,31 @@ export class DemandCheck {
       heldBefore = (n) => n < page;
       await begin();
       await hold(page / 2, page + page / 2);
+      await device.idle();
+    } else if (this.workload === "reopen") {
+      stage = "hold";
+      const stop = device.watch(window, span(0, page), () => {});
+      await device.until<Row[]>(window, span(0, page), (rows) => rows.length === page);
+      await begin();
+      stage = "rewatch";
+      stop();
+      await hold(0, page);
+      const first = Math.floor(page / 4);
+      await hosted.mutation(bump, { run, n: first, body: changed(first) });
+      await shows(0, page, first, changed(first));
+      await device.idle();
+      stage = "reopen";
+      await device.close();
+      await device.open(true);
+      await hold(0, page);
+      await device.idle();
+      stage = "reopen changed";
+      await device.close();
+      const n = Math.floor(page / 2);
+      await hosted.mutation(bump, { run, n, body: changed(n) });
+      await device.open(true);
+      device.watch(window, span(0, page), () => {});
+      await shows(0, page, n, changed(n));
       await device.idle();
     } else if (this.workload === "overlap-change") {
       await hold(0, page);
@@ -125,6 +168,7 @@ export class DemandCheck {
       body: BODY,
       workload: this.workload,
       ...counts,
+      stages: Object.fromEntries(stages),
       timed: [started / 1000, ended / 1000],
       check: { pass: true, failures: [] },
     };
