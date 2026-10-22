@@ -9,7 +9,7 @@ compares their answers row by row.
 
 ## Handlers
 
-The core owns the engine. `crates/kernel` opens one warm `script::Engine` from the application's
+The core owns the engine. `crates/kernel` opens one warm `runtime::Engine` from the application's
 device pack when the host installs it (`CoreInput::Install`: the path of the pack's manifest, whose
 schema and module graph hashes are the ones the core's pushes name), and every function an
 application registers runs there (`crates/kernel/src/handlers.rs`, `dispatch.rs`): a call is one input, its

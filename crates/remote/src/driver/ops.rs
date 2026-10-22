@@ -20,7 +20,7 @@ pub(crate) type OpId = u32;
 /// What a round trip's answer continues: the one round trip a lane holds on the wire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Waiter {
-    /// The `embedded:identity` read of the host's call `call`.
+    /// The `embedded:pull identity` read of the host's call `call`.
     Identity { call: u64 },
     /// The rows lane's page request.
     Page,

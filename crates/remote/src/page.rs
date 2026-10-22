@@ -139,22 +139,12 @@ impl PageRequest {
         matches!(self, Self::Open { .. } | Self::Rerun { .. })
     }
 
+    /// The request's arguments; a read asks the deployment to keep its pages current.
     pub fn args(
         &self,
         runtime: &RuntimeWireIdentity,
         replica_id: &str,
         epoch: i64,
-    ) -> RemoteResult<ConvexArgs> {
-        self.request(runtime, replica_id, epoch, false)
-    }
-
-    /// The request's arguments, for pages the replica watches when `watch` holds.
-    pub fn request(
-        &self,
-        runtime: &RuntimeWireIdentity,
-        replica_id: &str,
-        epoch: i64,
-        watch: bool,
     ) -> RemoteResult<ConvexArgs> {
         let mut request = Object::default();
         let mut replica_id = replica_id;
@@ -229,7 +219,7 @@ impl PageRequest {
                 "remove"
             }
         };
-        if watch && matches!(self, Self::Open { .. } | Self::Rerun { .. }) {
+        if self.reads() {
             request = request.value("watch", Value::Boolean(true));
         }
         Ok(request

@@ -1,4 +1,4 @@
-# The crate half of `no-core-async` (sans-IO §2.7): no executor or channel crate reaches the
+# The crate half of `no-core-async` (docs/laws/shape.md): no executor or channel crate reaches the
 # replication driver or the store. `futures` enters only under napi, the Node addon's binding, which
 # awaits nothing of ours, and under `crates/runtime`, the runtime, which runs Convex's
 # runtime's promises; every other runtime and channel crate is refused outright. Run as
@@ -29,27 +29,27 @@ wildcards = "allow"
 deny = [
   { crate = "futures", wrappers = [
     "napi",
-  ], reason = "the core holds no future (sans-IO §2.7)" },
+  ], reason = "the core holds no future (docs/laws/shape.md)" },
   { crate = "futures-executor", wrappers = [
     "futures",
-  ], reason = "the core runs no executor (sans-IO §2.7)" },
+  ], reason = "the core runs no executor (docs/laws/shape.md)" },
   { crate = "futures-util", wrappers = [
     "futures",
     "futures-executor",
     "multer",
     "runtime",
-  ], reason = "the core holds no future (sans-IO §2.7)" },
+  ], reason = "the core holds no future (docs/laws/shape.md)" },
   { crate = "futures-channel", wrappers = [
     "futures",
     "futures-util",
-  ], reason = "the core holds no channel (sans-IO §2.7)" },
-  { crate = "tokio", reason = "the core runs no executor (sans-IO §2.7)" },
-  { crate = "async-std", reason = "the core runs no executor (sans-IO §2.7)" },
-  { crate = "smol", reason = "the core runs no executor (sans-IO §2.7)" },
-  { crate = "pollster", reason = "the core runs no executor (sans-IO §2.7)" },
-  { crate = "async-executor", reason = "the core runs no executor (sans-IO §2.7)" },
-  { crate = "crossbeam-channel", reason = "the core holds no channel (sans-IO §2.7)" },
-  { crate = "flume", reason = "the core holds no channel (sans-IO §2.7)" },
-  { crate = "async-channel", reason = "the core holds no channel (sans-IO §2.7)" },
-  { crate = "parking_lot", reason = "the core takes no lock (sans-IO §2.7)" },
+  ], reason = "the core holds no channel (docs/laws/shape.md)" },
+  { crate = "tokio", reason = "the core runs no executor (docs/laws/shape.md)" },
+  { crate = "async-std", reason = "the core runs no executor (docs/laws/shape.md)" },
+  { crate = "smol", reason = "the core runs no executor (docs/laws/shape.md)" },
+  { crate = "pollster", reason = "the core runs no executor (docs/laws/shape.md)" },
+  { crate = "async-executor", reason = "the core runs no executor (docs/laws/shape.md)" },
+  { crate = "crossbeam-channel", reason = "the core holds no channel (docs/laws/shape.md)" },
+  { crate = "flume", reason = "the core holds no channel (docs/laws/shape.md)" },
+  { crate = "async-channel", reason = "the core holds no channel (docs/laws/shape.md)" },
+  { crate = "parking_lot", reason = "the core takes no lock (docs/laws/shape.md)" },
 ]

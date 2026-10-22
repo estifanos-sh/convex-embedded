@@ -99,7 +99,7 @@ export class Loop implements Transport {
   }
 
   /**
-   * The host's one timer (sans-IO §2.6), at the monotonic instant the core named, the earliest of
+   * The host's one timer, at the monotonic instant the core named, the earliest of
    * its clocks: it posts the turn that fires what came due, and each idle turn names the next.
    */
   private arm(at: number | undefined): void {

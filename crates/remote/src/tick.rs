@@ -183,7 +183,7 @@ pub enum TickEvent {
 pub struct RemoteTick {
     /// What the turns did that a host acts on, in order.
     pub events: Vec<TickEvent>,
-    /// The latest connectivity transition observed by the native actor.
+    /// The latest connectivity transition observed by the native host.
     pub connected: Option<bool>,
     pub rows_applied: usize,
     pub pull_attempted: usize,
@@ -216,7 +216,7 @@ pub struct RemoteTick {
     /// The diagnostics the latest turn reported ([`TickEvent::Diagnostic`]): a host holds its
     /// connection in error while it is not zero, and the turn after clears it.
     pub pull_diagnostics: usize,
-    /// Authoritative durable and actor-owned work remaining after the latest turn.
+    /// Authoritative durable and driver-owned work remaining after the latest turn.
     pub pending: Option<RemotePending>,
 }
 

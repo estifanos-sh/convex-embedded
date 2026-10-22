@@ -128,7 +128,7 @@ impl Runner {
     }
 
     /// Waits for the next event, or until the instant the core named, the one timer this thread
-    /// keeps for every clock of the core (sans-IO §2.6): `None` means the time came.
+    /// keeps for every clock of the core: `None` means the time came.
     fn wait(&mut self, at: Option<f64>) -> Option<Event> {
         let delay = match (at, self.clock.read()) {
             (Some(at), Ok(now)) => {

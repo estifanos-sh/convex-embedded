@@ -14,7 +14,11 @@ use crate::store::{
 };
 use crate::types::{CommitChanges, CommitPush};
 
-scoped! { Outbox }
+scoped! {
+    /// The store's side of the unsent-writes outbox (`crates/storage/src/outbox.rs`), not the core's
+    /// queue of answers.
+    Outbox
+}
 
 /// A carried call as this version queues it: the push fields this version names, and the ids
 /// minted now for the rows its call recorded inserting, in the same order.

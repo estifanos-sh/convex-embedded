@@ -119,9 +119,6 @@ pub struct RemoteConfig {
     /// (`Effect::Auth`); none runs it unauthenticated.
     pub provider: Option<u32>,
     pub runtime: RuntimeWireIdentity,
-    /// Whether the replica watches each page it holds as a query subscription, which the
-    /// deployment keeps current with no fan; one that does not is kept current by its inbox.
-    pub watch: bool,
 }
 
 impl RemoteConfig {
@@ -136,7 +133,6 @@ impl RemoteConfig {
                 module_graph_hash: "local".to_owned(),
                 contract_id: CURRENT_WIRE_CONTRACT_ID.to_owned(),
             },
-            watch: true,
         }
     }
 }

@@ -1,4 +1,4 @@
-//! `tick`: what a replication turn costs the host when `n` rows change (sans-IO §2.4), counted at
+//! `tick`: what a replication turn costs the host when `n` rows change, counted at
 //! `n` and `10n` over the encoded `tick` effect the core hands its host: its bytes and the
 //! allocations of building and encoding it. The turn names its changed tables and counts; a row
 //! is the core's own business, so the cost is the tables touched, whatever the rows are.

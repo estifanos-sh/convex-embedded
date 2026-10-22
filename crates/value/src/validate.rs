@@ -1,7 +1,7 @@
 use crate::{Minted, Object, Value};
 
 /// A table's document validator (convex-js `ValidatorJSON`), compiled once, which checks a
-/// written row and refuses it in the words TypeScript's `validateJson` (`runtime/validate.ts`)
+/// written row and refuses it in the words TypeScript's `validateJson` (`client/validate.ts`)
 /// uses. Where a row breaks it in several
 /// places, the refusal names the first in Convex's value order: an object's undeclared field
 /// before any other fault, then its fields by name in UTF-8 order, as convex-backend walks them.
@@ -413,7 +413,7 @@ fn minted(text: &str, table: &str) -> bool {
     Minted::decode(text).is_some_and(|id| id.table == table)
 }
 
-/// What a refusal says it received, as `received` in `runtime/validate.ts` words it.
+/// What a refusal says it received, as `received` in `client/validate.ts` words it.
 fn received(value: &Value) -> &'static str {
     match value {
         Value::Null => "; received null",

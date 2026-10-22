@@ -140,9 +140,7 @@ impl Driver {
         if path.starts_with(":memory:") {
             return Ok(());
         }
-        Self::remove(
-            Self::slots(path).chain(["-wal", "-shm"].map(|suffix| format!("{path}{suffix}"))),
-        )
+        Self::remove(Self::slots(path))
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -220,11 +218,7 @@ impl Driver {
         if let Ok(io) = Self::pool(path) {
             lsm::Engine::delete(io.as_ref(), "store").map_err(engine)?;
         }
-        Self::remove(
-            Self::slots(path)
-                .chain(["-wal", "-shm"].map(|suffix| format!("{path}{suffix}")))
-                .chain(crate::outbox::names(path)),
-        )
+        Self::remove(Self::slots(path).chain(crate::outbox::names(path)))
     }
 
     /// The store's files are named after the path's last component.

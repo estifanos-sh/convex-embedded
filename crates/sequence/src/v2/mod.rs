@@ -45,7 +45,6 @@ mod stretches;
 pub mod summary;
 pub mod tag;
 pub mod text;
-pub mod tree;
 pub mod view;
 
 pub use aliases::Aliases;

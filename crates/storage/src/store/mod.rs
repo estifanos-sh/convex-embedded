@@ -26,7 +26,6 @@ use crate::types::{
 };
 
 mod batch;
-mod blob;
 mod collaborative;
 mod content;
 mod core;

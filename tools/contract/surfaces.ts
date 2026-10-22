@@ -226,6 +226,9 @@ type Json = Record<string, any>;
 
 const SKIP = new Set(["id", "span", "docs", "links", "crate_id", "has_body", "visibility"]);
 
+// A `#[cfg]` is kept as a debug-printed `CfgTrace` string whose nodes carry `file:line:col` spans.
+const SOURCE_SPAN = /,? ?(?:span: )?[\w./-]+\.rs:\d+:\d+: \d+:\d+ \(#\d+\)/g;
+
 export class Rustdoc {
   readonly #index: Json;
   readonly #paths: Json;
@@ -250,7 +253,7 @@ export class Rustdoc {
   item(key: string): Json {
     const item = this.#index[key];
     const [kind, inner] = Object.entries(item.inner as Json)[0];
-    return { name: item.name, kind, attrs: item.attrs, body: this.body(kind, inner) };
+    return { name: item.name, kind, attrs: this.clean(item.attrs), body: this.body(kind, inner) };
   }
 
   body(kind: string, inner: Json): unknown {
@@ -332,6 +335,7 @@ export class Rustdoc {
 
   clean(value: unknown): unknown {
     if (Array.isArray(value)) return value.map((entry) => this.clean(entry));
+    if (typeof value === "string") return value.replace(SOURCE_SPAN, "");
     if (typeof value !== "object" || value === null) return value;
     const cleaned: Json = {};
     for (const [key, entry] of Object.entries(value)) {

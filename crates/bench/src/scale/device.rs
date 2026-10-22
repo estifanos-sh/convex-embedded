@@ -1,4 +1,4 @@
-//! `device <pack> [dir]`: the core's watch and hosted-call gates (sans-IO §2.4), each run at `n`
+//! `device <pack> [dir]`: the core's watch and hosted-call gates, each run at `n`
 //! and `10n` over the bench application's pack, the core driven as a host drives it with a
 //! deployment configured that never answers, so every row written stays unmapped. Each gate prints
 //! one `gate` line, which `bench/run.ts --race scale` reads.

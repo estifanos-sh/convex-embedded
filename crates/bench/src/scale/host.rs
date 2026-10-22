@@ -1,4 +1,4 @@
-//! `host`: what a native host's loop allocates reading one turn's effects (sans-IO §3.3), counted
+//! `host`: what a native host's loop allocates reading one turn's effects, counted
 //! at `n` and `10n` effects and at `n` and `10n` rows in each answer. A turn's answers go on to the
 //! application as the bytes they arrived in, so the loop's reading allocates only for the few
 //! effects it performs itself, whatever the answers hold. A byte payload crossing the boundary is

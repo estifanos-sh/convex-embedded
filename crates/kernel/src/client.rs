@@ -674,5 +674,5 @@ fn answered(answer: Result<Answered, RemoteError>) -> CoreAnswer {
 #[cold]
 #[inline(never)]
 pub(crate) fn exited(exit: &RemoteExit) -> Failure {
-    Failure::coded(exit.code, format!("remote actor exited: {}", exit.message))
+    Failure::coded(exit.code, format!("remote driver exited: {}", exit.message))
 }

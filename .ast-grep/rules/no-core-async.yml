@@ -3,7 +3,7 @@ language: rust
 severity: error
 message: The core crates hold no `async` and no `.await`; a wait is a named state its input ends.
 note: |
-  sans-IO §2.7: the device's core and the crates it stands on (`device`, `remote`, `storage`, `lsm`)
+  docs/laws/shape.md: the device's core and the crates it stands on (`kernel`, `remote`, `storage`, `lsm`)
   have no `async`, no executor and no future. Each wait is a state of an explicit `enum` holding
   the id it waits for, advanced by an input (`crates/remote/src/driver/mod.rs`). Locks, channels,
   `park`, `sleep` and threads are refused by `crates/remote/clippy.toml`, and executor and channel

@@ -1,7 +1,7 @@
-//! The application's calls: which may run now and where the store stands while they do (sans-IO
-//! §2.2). The core runs every call's handler itself, in the order the calls arrived, to its end
-//! or until it awaits the host; a call made as a token provider waits until the core admits the
-//! identity that provider names, so a call never runs against an identity it was not made as.
+//! The application's calls: which may run now and where the store stands while they do. The core
+//! runs every call's handler itself, in the order the calls arrived, to its end or until it awaits
+//! the host; a call made as a token provider waits until the core admits the identity that provider
+//! names, so a call never runs against an identity it was not made as.
 
 use std::collections::BTreeMap;
 

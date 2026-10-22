@@ -1,5 +1,5 @@
 //! Identity admission: which application identity each token provider runs calls and watches as,
-//! and when it may (sans-IO §2.2, lane P4c). The core numbers one provider for each client that
+//! and when it may. The core numbers one provider for each client that
 //! arrives; the host sets its source (Convex's `setAuth`, or `clearAuth` when it has none) and
 //! answers the token reads the core asks for; the core admits the identity the source names, from
 //! the store or from the deployment's negotiation, gates the provider's calls and watches on it,

@@ -1,5 +1,5 @@
 //! The watched queries: which commit reaches which watch, which watch owes a run, what each run
-//! answers, and the order the answers to a commit leave in (sans-IO §2.4). The core runs a watch's
+//! answers, and the order the answers to a commit leave in. The core runs a watch's
 //! query itself, decides its answer from the run and, while the store replicates, the
 //! deployment's copy of what it read (`hosted`), and publishes it through the outbox, behind
 //! which the commit's own `Settle` waits.

@@ -1,7 +1,7 @@
 //! Reassembly of chunked `Transition` frames, scoped to one WebSocket connection.
 //!
 //! A deployment may split a single `Transition` across several `TransitionChunk` frames. The sync
-//! client rejects a raw chunk outright, so the transport joins the sequence and hands the actor the
+//! client rejects a raw chunk outright, so the transport joins the sequence and hands the driver the
 //! `Transition` the protocol promises.
 
 use crate::{sync::ServerMessage, RemoteError, RemoteResult};
@@ -40,7 +40,7 @@ impl TransitionChunkDecoder {
     /// Decode one inbound text frame.
     ///
     /// Returns `None` while a chunk sequence is still incomplete: the frame was consumed and there
-    /// is no message for the actor yet.
+    /// is no message for the driver yet.
     pub(crate) fn accept(&mut self, raw: &str) -> RemoteResult<Option<ServerMessage>> {
         let decoded = self.decode(raw);
         if decoded.is_err() {

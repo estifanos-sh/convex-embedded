@@ -3,7 +3,8 @@
 //! files beside the store's pool and never in the engine, so no change to the store's layout, the
 //! engine's files, the wire or the pack can make it unreadable: a version that cannot read the
 //! store reads its outbox, resets the store and replays each call. Only this module reads or
-//! writes the format, and it reads nothing of the store.
+//! writes the format, and it reads nothing of the store. It is the store's outbox of unsent
+//! writes, not the core's queue of answers (`crates/kernel/src/outbox.rs`).
 //!
 //! A file is a header and then frames. The header names the format's version, the file's epoch
 //! and the region of frames a compaction wrote, with that region's checksum; the frames after the

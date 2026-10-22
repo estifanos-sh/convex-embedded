@@ -1693,9 +1693,8 @@ impl RowsLane {
         then: Then,
     ) -> RemoteResult<()> {
         let replica = session.replica()?;
-        let watch = session.config.watch;
-        let args = request.request(&session.config.runtime, replica.as_str(), self.epoch, watch)?;
-        let step = if watch && request.reads() {
+        let args = request.args(&session.config.runtime, replica.as_str(), self.epoch)?;
+        let step = if request.reads() {
             session.query(Waiter::Page, protocol::pull_function()?, args)?;
             Asked::Read
         } else {
@@ -2032,9 +2031,6 @@ impl RowsLane {
     /// Watches each page held since and stops watching each page no longer held; whether any
     /// changed. It costs the pages that came and went, never every page held.
     fn watched(&mut self, session: &mut Session) -> RemoteResult<bool> {
-        if !session.config.watch {
-            return Ok(false);
-        }
         let mut changed = false;
         for page_id in std::mem::take(&mut self.unheld) {
             if let Some(watch) = self.watches.remove(&page_id) {

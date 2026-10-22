@@ -1,34 +1,34 @@
 # The root's configuration (`clippy.toml`), which this file replaces for `remote`, and the half of
-# `no-core-async` the type system can hold (sans-IO §2.7): the driver takes no lock, holds no
+# `no-core-async` the type system can hold (docs/laws/shape.md): the driver takes no lock, holds no
 # channel, and never parks, sleeps, spawns or joins a thread. Store jobs run on the caller's thread.
 doc-valid-idents = ["QuickJS", "QuickJS-ng", ".."]
 disallowed-methods = [
   { path = "std::time::SystemTime::now", reason = "time is supplied by the host to every core call" },
   { path = "std::time::Instant::now", reason = "time is supplied by the host to every core call" },
   { path = "std::time::Instant::elapsed", reason = "time is supplied by the host to every core call" },
-  { path = "std::thread::spawn", reason = "the driver owns no thread (sans-IO §2.7)" },
-  { path = "std::thread::scope", reason = "the driver owns no thread (sans-IO §2.7)" },
-  { path = "std::thread::Builder::spawn", reason = "the driver owns no thread (sans-IO §2.7)" },
-  { path = "std::thread::park", reason = "a wait is a state its input ends (sans-IO §2.7)" },
-  { path = "std::thread::park_timeout", reason = "a wait is a state its input ends (sans-IO §2.7)" },
-  { path = "std::thread::sleep", reason = "the driver keeps no timer (sans-IO §2.6)" },
-  { path = "std::thread::JoinHandle::join", reason = "the driver owns no thread (sans-IO §2.7)" },
-  { path = "std::sync::mpsc::channel", reason = "the driver holds no channel (sans-IO §2.7)" },
-  { path = "std::sync::mpsc::sync_channel", reason = "the driver holds no channel (sans-IO §2.7)" },
+  { path = "std::thread::spawn", reason = "the driver owns no thread (docs/laws/shape.md)" },
+  { path = "std::thread::scope", reason = "the driver owns no thread (docs/laws/shape.md)" },
+  { path = "std::thread::Builder::spawn", reason = "the driver owns no thread (docs/laws/shape.md)" },
+  { path = "std::thread::park", reason = "a wait is a state its input ends (docs/laws/shape.md)" },
+  { path = "std::thread::park_timeout", reason = "a wait is a state its input ends (docs/laws/shape.md)" },
+  { path = "std::thread::sleep", reason = "the driver keeps no timer (AGENTS.md, Principle 3)" },
+  { path = "std::thread::JoinHandle::join", reason = "the driver owns no thread (docs/laws/shape.md)" },
+  { path = "std::sync::mpsc::channel", reason = "the driver holds no channel (docs/laws/shape.md)" },
+  { path = "std::sync::mpsc::sync_channel", reason = "the driver holds no channel (docs/laws/shape.md)" },
 ]
 disallowed-types = [
   { path = "anyhow::Error", reason = "one concrete error type per crate (AGENTS.md \"Size\"); no anyhow in shipped code" },
-  { path = "std::sync::Mutex", reason = "the driver takes no lock (sans-IO §2.7)" },
-  { path = "std::sync::RwLock", reason = "the driver takes no lock (sans-IO §2.7)" },
-  { path = "std::sync::Condvar", reason = "a wait is a state its input ends (sans-IO §2.7)" },
-  { path = "std::sync::Barrier", reason = "a wait is a state its input ends (sans-IO §2.7)" },
-  { path = "std::sync::mpsc::Sender", reason = "the driver holds no channel (sans-IO §2.7)" },
-  { path = "std::sync::mpsc::SyncSender", reason = "the driver holds no channel (sans-IO §2.7)" },
-  { path = "std::sync::mpsc::Receiver", reason = "the driver holds no channel (sans-IO §2.7)" },
-  { path = "std::thread::JoinHandle", reason = "the driver owns no thread (sans-IO §2.7)" },
-  { path = "std::task::Waker", reason = "the driver holds no future (sans-IO §2.7)" },
-  { path = "std::task::Context", reason = "the driver holds no future (sans-IO §2.7)" },
-  { path = "std::task::Poll", reason = "the driver holds no future (sans-IO §2.7)" },
+  { path = "std::sync::Mutex", reason = "the driver takes no lock (docs/laws/shape.md)" },
+  { path = "std::sync::RwLock", reason = "the driver takes no lock (docs/laws/shape.md)" },
+  { path = "std::sync::Condvar", reason = "a wait is a state its input ends (docs/laws/shape.md)" },
+  { path = "std::sync::Barrier", reason = "a wait is a state its input ends (docs/laws/shape.md)" },
+  { path = "std::sync::mpsc::Sender", reason = "the driver holds no channel (docs/laws/shape.md)" },
+  { path = "std::sync::mpsc::SyncSender", reason = "the driver holds no channel (docs/laws/shape.md)" },
+  { path = "std::sync::mpsc::Receiver", reason = "the driver holds no channel (docs/laws/shape.md)" },
+  { path = "std::thread::JoinHandle", reason = "the driver owns no thread (docs/laws/shape.md)" },
+  { path = "std::task::Waker", reason = "the driver holds no future (docs/laws/shape.md)" },
+  { path = "std::task::Context", reason = "the driver holds no future (docs/laws/shape.md)" },
+  { path = "std::task::Poll", reason = "the driver holds no future (docs/laws/shape.md)" },
 ]
 disallowed-macros = [
   { path = "anyhow::anyhow", reason = "one concrete error type per crate (AGENTS.md \"Size\"); no anyhow in shipped code" },

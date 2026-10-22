@@ -1,5 +1,5 @@
 //! The core's reads: every read of the store a host asks for, many to a call, answered in order
-//! at the one state the core stands in (sans-IO §2.2, lane P3). A read that fails answers
+//! at the one state the core stands in. A read that fails answers
 //! `Failed` and the others still answer.
 
 use std::cell::Cell;

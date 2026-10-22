@@ -68,7 +68,7 @@ use crate::watches::Watches;
 /// Whether the core owes more work: the host continues a `Busy` core on an event it posts itself.
 /// `Idle` owes none until an input arrives, or until `wake`, the monotonic instant of the earliest
 /// of the core's clocks (`remote::Cause`), which the host's one timer wakes it at, replacing any
-/// it armed before (sans-IO §2.6).
+/// it armed before.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step {
     Busy,

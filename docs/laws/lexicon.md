@@ -24,7 +24,9 @@ protocols, and tool configuration keep their native spelling.
   at one state, a failing read answering `failed` alone (`crates/kernel/src/reads.rs`); and the application's file calls (`crates/kernel/src/files.rs`): `url` mints an upload URL's
   token, `stage` opens a transfer to write a file's bytes, `open` one to read them, `write` publishes
   a stage, `release` lets a transfer go; and the store's outbox (`store.outbox`,
-  `docs/laws/contracts.md`): `carry` reconciles the queue with the outbox and answers the calls the
+  `docs/laws/contracts.md`; "outbox" means the frozen file of unsent writes alone, and the core's
+  queue of answers and effects, `Outbox` in `crates/kernel/src/outbox.rs`, is its release queue
+  in prose): `carry` reconciles the queue with the outbox and answers the calls the
   store does not hold, `replay` queues one again.
   Native Convex primitives (`ctx.db.patch`, `ctx.db.delete`, `query`, `mutation`, `action`) keep
   their names, and so does the client: it is a drop-in for Convex's `ConvexReactClient`, so its

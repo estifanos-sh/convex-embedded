@@ -1,4 +1,4 @@
-//! `driver`: the replication driver's scale gates (sans-IO L2), each run at `n` and `10n`, the
+//! `driver`: the replication driver's scale gates, each run at `n` and `10n`, the
 //! driver fed inputs as a host would and its effects read back, with no socket and no deployment.
 //! Each gate prints one `gate` line, which `bench/run.ts --race scale` reads.
 //!
@@ -752,7 +752,7 @@ struct Deployment {
     socket: u32,
     version: (u32, u64),
     watching: Vec<(u64, String)>,
-    /// The session's `embedded:identity` read, once it asks.
+    /// The session's `embedded:pull identity` read, once it asks.
     identity: Option<u64>,
     acks: usize,
     blocks: u64,

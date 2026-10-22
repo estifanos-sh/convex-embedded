@@ -174,7 +174,7 @@ impl StorageError {
     }
 }
 
-/// What a panic's payload says, when it carries a message: a store job's and the remote actor's
+/// What a panic's payload says, when it carries a message: a store job's and the remote driver's
 /// alike.
 #[must_use]
 pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> Option<&str> {

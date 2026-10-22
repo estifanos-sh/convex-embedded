@@ -413,7 +413,7 @@ export interface RemoteTransportIngress {
   frame(socket: number, message: string): Promise<boolean>;
 }
 
-/** One thing the actor's turns did that the runtime acts on, in the order they did it. */
+/** One thing the driver's turns did that the runtime acts on, in the order they did it. */
 export type RemoteTickEvent =
   | { kind: "result"; key: string }
   | { kind: "refusal"; refusal: RemoteQueryRefusal }

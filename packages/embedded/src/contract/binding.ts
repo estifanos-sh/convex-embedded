@@ -312,7 +312,7 @@ export const BINDING_DECLARATION = {
         uploads: "u32",
       },
     },
-    // What the actor's turns did that a host acts on, in the order they did it.
+    // What the driver's turns did that a host acts on, in the order they did it.
     TickEvent: {
       tag: "kind",
       variants: {

@@ -42,16 +42,13 @@ declare const self: unknown;
 const PACK_SUFFIX = ".pack";
 
 /**
- * Every file either store artifact keeps beside its storage path: the SQL database's log and
- * shared memory, or the log-structured engine's pool, the outbox's two files, and the list of
- * pack files the store's application names. A reset removes all of them, whichever artifact
- * wrote them.
+ * Every file the store keeps beside its storage path: the log-structured engine's pool, the
+ * outbox's two files, and the list of pack files the store's application names. A reset removes
+ * all of them.
  */
 const STORE_SUFFIXES = [
   "",
   PACK_SUFFIX,
-  "-wal",
-  "-shm",
   ...Array.from({ length: 47 }, (_, at) => `-${at + 1}`),
   "-outbox-0",
   "-outbox-1",

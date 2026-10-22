@@ -86,7 +86,7 @@ No lint can tell a thin shell from a thick one, so review holds this rule.
 ## 3. No async in the core: a wait is a state its input ends
 
 The replication driver and the crates it stands on (`remote`, `storage`, `lsm`) hold no `async`,
-no future, no executor, no channel and no lock, and own no thread (sans-IO §2.7). A wait is a named
+no future, no executor, no channel and no lock, and own no thread. A wait is a named
 state of an explicit `enum` holding the id it waits for, and the input carrying that id ends it:
 the host hands the driver inputs and performs the effects it answers with.
 

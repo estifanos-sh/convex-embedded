@@ -1,4 +1,4 @@
-//! The application's files in the core (sans-IO lane P4d): the upload URLs its mutations mint and
+//! The application's files in the core: the upload URLs its mutations mint and
 //! the transfers that move a file's bytes. Handlers still run on the host, which asks for each
 //! step as a call and moves the bytes by the transfer the core answers (`transfer.chunk`,
 //! `transfer.append`), as it does for the POSTs and downloads the core issues itself.

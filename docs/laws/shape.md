@@ -40,7 +40,7 @@ platform performs and `app` for the turn's reply holding the rest, or the Kotlin
 the whole reply. A completion returns by its `cem_<input>` (or `cem_give`, `Native.give`). The loop
 waits on its inbox or the core's wake, never a poll, and runs again at once only while the core
 reports busy. There is no host-call codec, second host-operation ID table, separate replication
-actor or store-job bridge.
+driver thread or store-job bridge.
 
 Time and entropy enter through the host. Every core call takes one validated `value::Time`
 reading; the store's creation-time and commit clocks and the driver's timestamps read that
@@ -73,7 +73,7 @@ compute (`crates/runtime/src/native`). Its objects keep Convex's shapes (a `ctx.
 functions an application may spread) and its errors Convex's classes and texts.
 
 The replication driver and the crates it stands on keep no `async`, executor, channel, lock or
-thread (sans-IO §2.7): a wait is a named state of an explicit `enum` its input ends. Held by
+thread: a wait is a named state of an explicit `enum` its input ends. Held by
 `.ast-grep/rules/no-core-async.yml` (`async`, `.await`), `crates/remote/clippy.toml`
 (`disallowed-types` and `disallowed-methods`: locks, `Condvar`, channels, `park`, `sleep`, thread
 spawning and `join`) and `deny.toml` (channel and executor crates), each **enforced**. The

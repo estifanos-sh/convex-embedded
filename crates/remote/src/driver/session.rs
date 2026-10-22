@@ -26,7 +26,7 @@ use crate::{
 /// `MAX_TOKEN_CONFIRMATION_ATTEMPTS` (convex-js `browser/sync/authentication_manager.ts`).
 const AUTH_CONFIRMATION_ATTEMPTS: u32 = 2;
 
-/// What `embedded:identity` answered: the wire contract it accepted, the partition key it names
+/// What `embedded:pull identity` answered: the wire contract it accepted, the partition key it names
 /// (the unauthenticated one when it names none), and the user identity it holds, if any.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AcceptedIdentity {
@@ -46,7 +46,7 @@ pub(crate) fn parse_identity_response(
     let Some(contract_id) = accepted_contract else {
         let received = received.map_or_else(|| "missing".to_owned(), ToString::to_string);
         return Err(RemoteError::DeploymentMismatch(format!(
-            "embedded:identity contract mismatch: expected one of {expected_contract_ids:?}, received {received}"
+            "embedded:pull identity contract mismatch: expected one of {expected_contract_ids:?}, received {received}"
         )));
     };
     let identity_key = answer
@@ -59,7 +59,7 @@ pub(crate) fn parse_identity_response(
         );
     let identity = match answer
         .get("identity")
-        .ok_or_else(|| RemoteError::protocol("embedded:identity result missing identity"))?
+        .ok_or_else(|| RemoteError::protocol("embedded:pull identity result missing identity"))?
     {
         Value::Null => None,
         identity => {
@@ -67,7 +67,9 @@ pub(crate) fn parse_identity_response(
                 .get("tokenIdentifier")
                 .and_then(Value::as_str)
                 .ok_or_else(|| {
-                    RemoteError::protocol("embedded:identity snapshot has invalid tokenIdentifier")
+                    RemoteError::protocol(
+                        "embedded:pull identity snapshot has invalid tokenIdentifier",
+                    )
                 })?;
             Some(identity.clone())
         }
@@ -79,18 +81,18 @@ pub(crate) fn parse_identity_response(
     })
 }
 
-/// What `embedded:identity` answered `ctx.meta.getDeploymentMetadata()` with: a `name`, a
+/// What `embedded:pull identity` answered `ctx.meta.getDeploymentMetadata()` with: a `name`, a
 /// `region` that is text or null, and a `class`, as convex-backend's `deployment_metadata` writes
 /// them.
 fn parse_deployment(answer: &Value) -> RemoteResult<Value> {
     let deployment = answer
         .get("deployment")
-        .ok_or_else(|| RemoteError::protocol("embedded:identity result missing deployment"))?;
+        .ok_or_else(|| RemoteError::protocol("embedded:pull identity result missing deployment"))?;
     let text = |key: &str| deployment.get(key).and_then(Value::as_str).is_some();
     let region = matches!(deployment.get("region"), Some(Value::Null)) || text("region");
     if !(text("name") && text("class") && region) {
         return Err(RemoteError::protocol(
-            "embedded:identity deployment metadata is malformed",
+            "embedded:pull identity deployment metadata is malformed",
         ));
     }
     Ok(deployment.clone())
@@ -683,7 +685,7 @@ impl Session {
         Ok(())
     }
 
-    /// What `embedded:identity` answered: the identity it accepts and the deployment it names.
+    /// What `embedded:pull identity` answered: the identity it accepts and the deployment it names.
     pub(crate) fn identity_answer(
         result: &FunctionResult,
     ) -> RemoteResult<(AcceptedIdentity, Value)> {
@@ -694,7 +696,7 @@ impl Session {
         Ok((accepted, parse_deployment(value)?))
     }
 
-    /// The store takes the partition and deployment `embedded:identity` answered, and, with
+    /// The store takes the partition and deployment `embedded:pull identity` answered, and, with
     /// `bind`, the session is bound to that partition. Whether it left another one.
     pub(crate) fn identity_adopt(
         &mut self,

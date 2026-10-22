@@ -64,11 +64,11 @@ Rules:
 - `lib/limit.ts`, `lib/size.ts`, `lib/limits.ts`: `identity.md` (Bounds).
 - `core-runner.ts`, `described.ts`, `answers.ts`: `engine.md` ("Handlers"), the host's shell over the
   core's runs.
-- `client.ts`, `connection.ts`, `token.ts`, `runner.ts`: `identity.md` (Identity partition,
+- `client.ts`, `connection.ts`, `runner.ts`: `identity.md` (Identity partition,
   Partition switch), `settlement.md` (`flush`, `close`, connection status).
 - `watch.ts` (the host's delivery of the core's answers), `lib/answer.ts`, `lib/cursor.ts`:
   `pages.md`.
-- `mutation.ts`, `tick.ts`, `push-envelope.ts`, `change.ts`: `settlement.md`, `fields.md`.
+- `tick.ts`, `change.ts`: `settlement.md`, `fields.md`.
 - `file.ts`, `upload.ts`, `upload-token.ts`: `files.md`. `crates/kernel/src/schedule.rs`:
   `identity.md` (fenced jobs).
 - `lib/error.ts`, `lib/refusal.ts`: `errors.md`. `lib/digest.ts`, `lib/domain.ts`: `contracts.md`.
@@ -108,21 +108,21 @@ Rules:
 - `crates/storage/src/store/search.rs`, `views/gate.rs`: `search.md`. `documents.rs`:
   `commit-timestamps.md`. `replica.rs`: `retention.md` (reclaim), `identity.md`. `revision.rs`:
   `settlement.md`. `remote.rs`, `result.rs`: `pages.md`, `settlement.md`. `dirty.rs`, `id.rs`:
-  `identity.md` (References, Row lineage). `file.rs`, `upload.rs`, `blob.rs`, `content.rs`,
+  `identity.md` (References, Row lineage). `file.rs`, `upload.rs`, `content.rs`,
   `crates/storage/src/arena.rs`, `chunks.rs`: `files.md`. `records.rs`, `keyspace/`:
   `contracts.md` (layout identity). `core.rs` (`job`): `settlement.md` (panics end a store).
 - `crates/storage/src/query/`: `shape.md` (`.filter`), `search.md`.
-- `crates/remote/src/driver/dispatch.rs`, `settle.rs`, `backlog.rs`, `push.rs`: `settlement.md`,
-  `admission.md`, `retention.md` (reclaim). `rows.rs`, `scope.rs`, `subscription.rs`, `page.rs`:
-  `pages.md`. `feeds.rs`, `feed.rs`, `snapshot.rs`: `pages.md` (feeds, snapshots),
-  `disclosure.md` (capabilities). `uploads.rs`, `downloads.rs`, `upload.rs`, `download.rs`:
-  `files.md`. `session.rs`, `store.rs`, `transport.rs`: `identity.md` (sessions, the partition fence in `remote/src/store.rs`; `claims.rs`, the provider that holds the session),
+- `crates/remote/src/driver/dispatch.rs`, `settle.rs`, `backlog.rs` and `crates/remote/src/push.rs`: `settlement.md`,
+  `admission.md`, `retention.md` (reclaim). `rows.rs`, `scope.rs`, `subscription.rs` and `crates/remote/src/page.rs`:
+  `pages.md`. `feeds.rs`, `crates/remote/src/feed.rs`, `snapshot.rs`: `pages.md` (feeds, snapshots),
+  `disclosure.md` (capabilities). `uploads.rs`, `downloads.rs`, `crates/remote/src/upload.rs`:
+  `files.md`. `session.rs`, `crates/remote/src/store.rs`: `identity.md` (sessions, the partition fence in `remote/src/store.rs`; `claims.rs`, the provider that holds the session),
   `settlement.md` (inbound frames).
 - `crates/lsm/`: `settlement.md` (maintenance, Fence, Atomicity, Order, the file pool).
 - `crates/kernel/src/handlers.rs`, `dispatch.rs` and `handlers/`: `engine.md` ("Handlers"). In
   `handlers/`: `session.rs` (the port's operations), `query.rs`, `cursor.rs` and `tracker.rs`:
   `pages.md`, `disclosure.md`, `search.md`, `read-cost.md`; `meter.rs`, `nest.rs`: `identity.md`
-  (Bounds), `function-metadata.md`; `ids.rs`: `identity.md`. `calls.rs`, `schedule.rs`,
+  (Bounds), `function-metadata.md`; `ids.rs`: `identity.md`. `crates/kernel/src/calls.rs`, `schedule.rs`,
   `watches.rs`: `identity.md` (the partition fence), `settlement.md`. `watches/` (`hosted.rs`,
   `scope.rs`, `retained.rs`: a watch's hosted subscription, the scope, the retained result read
   back): `pages.md`. `fan.rs`, `edits.rs` and `outbox.rs` (the subscribers a watch is shared

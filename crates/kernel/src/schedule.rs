@@ -1,4 +1,4 @@
-//! The scheduler (sans-IO §2.6): which job is due, which the core runs, and the one wake the host
+//! The scheduler: which job is due, which the core runs, and the one wake the host
 //! arms. The core leases the next due job inside the partition the store stands in, runs it in its
 //! own engine, and settles it when it ends. Jobs run one at a time, each leased and settled in
 //! the partition it was leased in. Time is a reading: the core never waits for a job's time, the

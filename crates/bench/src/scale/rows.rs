@@ -1,4 +1,4 @@
-//! `rows`: what the mobile library's walk of a page's rows allocates (sans-IO §3.3), counted at
+//! `rows`: what the mobile library's walk of a page's rows allocates, counted at
 //! `n` and `10n` rows of three fields. A walk reads each row in place and hands the host its
 //! fields, so its allocations belong to the page and not to its rows.
 

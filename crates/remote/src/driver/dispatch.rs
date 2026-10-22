@@ -452,7 +452,7 @@ impl PushLane {
         Ok(true)
     }
 
-    /// A transient failure leaves the turn to go on; any other ends the actor, and what settled
+    /// A transient failure leaves the turn to go on; any other ends the driver, and what settled
     /// before it is carried to the tick its host observes.
     fn failed(&mut self, tick: RemoteTick, error: RemoteError) -> RemoteResult<RemoteTick> {
         if error.is_transient() {

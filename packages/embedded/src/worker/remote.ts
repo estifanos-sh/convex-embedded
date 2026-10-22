@@ -140,7 +140,7 @@ export class WorkerRemote {
   }
 
   /**
-   * Dials the host's socket. Every close and wake a superseded socket handed the actor reaches it
+   * Dials the host's socket. Every close and wake a superseded socket handed the driver reaches it
    * first, so nothing that socket said lands after the client resets its channel.
    */
   private async connect(id: number, url: string, convexClientHeader: string): Promise<void> {
@@ -158,8 +158,8 @@ export class WorkerRemote {
         if (error === undefined) resolve();
         else reject(error);
       };
-      // A frame is queued for the actor as it arrives, in order; a socket that can stop reading
-      // waits for the actor to take it, so TCP holds the rest back at the server.
+      // A frame is queued for the driver as it arrives, in order; a socket that can stop reading
+      // waits for the driver to take it, so TCP holds the rest back at the server.
       const ended = (): void => {
         this.drop(new EmbeddedError("EMBEDDED_CLOSED", ACTOR_ENDED), 1000, ACTOR_ENDED);
         this.closed(id, ACTOR_ENDED);
