@@ -79,6 +79,19 @@ export class Descent<D extends QueryCtx["db"] = MutationCtx["db"]> {
     }
   }
 
+  /** `run` that leaves the head as it was, for work a second mint runs again on the same pages. */
+  async trial<T>(work: (text: Text) => T): Promise<T> {
+    for (;;) {
+      try {
+        const out = work(this.text.clone());
+        this.#last = undefined;
+        return out;
+      } catch (error) {
+        if (!(await this.#signalled(error))) throw error;
+      }
+    }
+  }
+
   /**
    * `run` for work that writes nothing: on the head itself, which a load fills and nothing else
    * changes, so no step clones it.

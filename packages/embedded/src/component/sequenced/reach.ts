@@ -43,6 +43,19 @@ export class Reach<D extends QueryCtx["db"] = QueryCtx["db"]> {
     }
   }
 
+  /** `run` that leaves the field as it was, for work a second mint runs again on the same pages. */
+  async trial<T>(work: (field: Field) => T): Promise<T> {
+    for (;;) {
+      try {
+        const out = work(this.field.clone());
+        this.#last = undefined;
+        return out;
+      } catch (error) {
+        if (!(await this.#signalled(error))) throw error;
+      }
+    }
+  }
+
   /**
    * `run` for work whose every step is whole or none (a container restored, a page loaded): on the
    * field itself, which no step clones.

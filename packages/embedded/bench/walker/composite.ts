@@ -2,7 +2,12 @@ import { ConvexError, jsonToConvex, type Value } from "convex/values";
 
 import type { Kind } from "../../src/sequence/schema";
 import { Diff } from "../../src/sequence/diff";
-import { decodeEntry, decodeResolved, type Record as Pushed } from "../../src/sequence/op";
+import {
+  decodeEntry,
+  decodeResolved,
+  type Record as Pushed,
+  resolvedBytes,
+} from "../../src/sequence/op";
 import { Field } from "../../src/sequence/v2/field";
 import { FOLD } from "../../src/sequence/v2/integrate";
 import { Mint } from "../../src/sequence/v2/mint";
@@ -27,6 +32,13 @@ import { Meter } from "../../src/component/meter";
 import { Apps } from "./apps";
 import { Deployment, type Spent } from "./deployment";
 import { named } from "./kinds";
+
+/** What a Head's compile read, by the three ways `Kinds3.headReads` runs it. */
+export interface HeadReads {
+  readonly pages: { readonly of: number; readonly once: number; readonly twice: number };
+  readonly documents: { readonly of: number; readonly once: number; readonly twice: number };
+  readonly mismatches: number;
+}
 
 /** A device's record of the field, as it authored it on its overlay. */
 interface Rec {
@@ -195,6 +207,93 @@ export class Kinds3 {
       for (const rec of device.inflight.slice(from, to)) await this.#push(ctx, base, device, rec);
     });
     return spent;
+  }
+
+  /**
+   * The head outcome's compile of device `w`'s record `from`, counted three ways over the same `B`:
+   * `Compile.of` on a record that carries no edits (a Head), the first compile alone (what a merge
+   * reads), and the first compile and then the Head's as two separate compiles (what the deployment
+   * did before they shared their pages). `mismatches` counts the outputs of `of` that differ from
+   * the separate compiles' bytes: the Head's edits, and the merge of a record carrying the first
+   * compile's own edits.
+   */
+  async headReads(w: number, from: number): Promise<HeadReads> {
+    const device = this.devices[w] as Device;
+    const rec = device.inflight[from] as Rec;
+    const record = (edits: readonly Edit[]): Pushed => ({
+      counter: rec.counter,
+      clock: rec.clock,
+      since: rec.since,
+      fields: [
+        {
+          field: new TextEncoder().encode(FIELD),
+          base: rec.base,
+          edits: { kind: "resolved", edits },
+        },
+      ],
+    });
+    const measure = async (
+      work: (ctx: MutationCtx, read: Awaited<ReturnType<Base["read"]>>) => Promise<void>,
+    ): Promise<Spent> =>
+      (
+        await this.deployment.run("headReads", async (ctx: MutationCtx) => {
+          await Ancestry.file(ctx.db, device.root, device.writer);
+          await work(ctx, await this.#read(new Base(ctx.db, SECRET), device, rec));
+        })
+      ).spent;
+    const pages = (spent: Spent): number =>
+      (spent.tables.get("orderPages")?.docs ?? 0) + (spent.tables.get("viewPages")?.docs ?? 0);
+    const wrote = (read: Awaited<ReturnType<Base["read"]>>) => ({
+      field: FIELD,
+      kind: this.kind,
+      base: read,
+      written: rec.written,
+    });
+    const head = Writer.head(device.writer, rec.counter);
+    let first: Edit[] = [];
+    let second: Edit[] = [];
+    let of: Awaited<ReturnType<typeof Compile.of>> | undefined;
+    let merged: Awaited<ReturnType<typeof Compile.of>> | undefined;
+    const base = await measure(async () => {});
+    const once = await measure(async (ctx, read) => {
+      first = (
+        await Compile.field(ctx.db, wrote(read), device.writer, new Mint(device.writer, rec.clock))
+      ).edits;
+    });
+    const twice = await measure(async (ctx, read) => {
+      first = (
+        await Compile.field(ctx.db, wrote(read), device.writer, new Mint(device.writer, rec.clock))
+      ).edits;
+      second = (await Compile.field(ctx.db, wrote(read), device.writer, new Mint(head, 0))).edits;
+    });
+    const single = await measure(async (ctx, read) => {
+      of = await Compile.of(ctx.db, record([]), device.writer, [wrote(read)]);
+    });
+    await measure(async (ctx, read) => {
+      merged = await Compile.of(ctx.db, record(first), device.writer, [wrote(read)]);
+    });
+    const mismatches =
+      (of?.outcome === "head" &&
+      Bytes.equal(of.queued[0]?.changes ?? new Uint8Array(), resolvedBytes(second))
+        ? 0
+        : 1) +
+      (merged?.outcome === "merge" &&
+      Bytes.equal(merged.queued[0]?.changes ?? new Uint8Array(), resolvedBytes(first))
+        ? 0
+        : 1);
+    return {
+      pages: {
+        of: pages(single) - pages(base),
+        once: pages(once) - pages(base),
+        twice: pages(twice) - pages(base),
+      },
+      documents: {
+        of: single.documentsRead - base.documentsRead,
+        once: once.documentsRead - base.documentsRead,
+        twice: twice.documentsRead - base.documentsRead,
+      },
+      mismatches,
+    };
   }
 
   /** What reading the `B` of every record device `w` holds unpushed spends, alone in a call. */

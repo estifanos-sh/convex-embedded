@@ -11,7 +11,7 @@ import type { Value } from "convex/values";
 import { Values } from "../../src/sequence/values";
 import { OrderPage } from "../../src/sequence/v2/order";
 import { ViewPage } from "../../src/sequence/v2/view";
-import { Kinds3 } from "./composite";
+import { type HeadReads, Kinds3 } from "./composite";
 import type { Spent } from "./deployment";
 import { named } from "./kinds";
 
@@ -70,6 +70,59 @@ export class CompositeCost {
    * among the ones before; then write one item's plain value and count its batch, `B` and compile.
    */
   static async run(size: number, scattered: boolean): Promise<Cost> {
+    const simulation = await CompositeCost.#seed(size, scattered);
+    const device = simulation.devices[0];
+    if (device === undefined) throw new Error("no device");
+    const from = device.inflight.length;
+    CompositeCost.#edit(simulation);
+    if (device.inflight.length === from) throw new Error("the write authored nothing");
+    const base = await simulation.base(0, from);
+    const push = await simulation.push(0, from);
+    CompositeCost.#decoded = 0;
+    CompositeCost.#rendered = 0;
+    const { batches } = await CompositeCost.#counted(() => CompositeCost.#settle(simulation, true));
+    await simulation.head();
+    return {
+      batch: batches.reduce((sum, spent) => sum + spent.documentsRead, 0),
+      decoded: CompositeCost.#decoded,
+      rendered: CompositeCost.#rendered,
+      read: base.documentsRead,
+      orders: base.tables.get("orderPages")?.docs ?? 0,
+      compile: push.documentsRead - base.documentsRead,
+    };
+  }
+
+  /**
+   * The same list, one item's value written, compiled as a Head: the pages `Compile.of` reads
+   * against the first compile's alone and against two separate compiles, and how many of its
+   * outputs differ from the separate compiles' bytes (`Kinds3.headReads`).
+   */
+  static async head(size: number): Promise<HeadReads> {
+    const simulation = await CompositeCost.#seed(size, true);
+    const device = simulation.devices[0];
+    if (device === undefined) throw new Error("no device");
+    const from = device.inflight.length;
+    simulation.write(0, (value) => {
+      const held = items(value);
+      const middle = Math.floor(held.length / 2);
+      return [...held.slice(0, middle), { n: 7, v: 7 }, ...held.slice(middle + 1)];
+    });
+    if (device.inflight.length === from) throw new Error("the write authored nothing");
+    return await simulation.headReads(0, from);
+  }
+
+  /** One item of the middle of the list written a new plain value. */
+  static #edit(simulation: Kinds3): void {
+    simulation.write(0, (value) => {
+      const held = items(value);
+      const middle = Math.floor(held.length / 2);
+      return held.map((item, at) =>
+        at === middle ? { ...Values.object(item), v: 1000 + Number(Values.object(item)?.v) } : item,
+      );
+    });
+  }
+
+  static async #seed(size: number, scattered: boolean): Promise<Kinds3> {
     const kind = named("list");
     if (kind === undefined) throw new Error("no list kind");
     const simulation = new Kinds3("list", kind, 1);
@@ -94,31 +147,7 @@ export class CompositeCost {
       });
       await CompositeCost.#settle(simulation, false);
     }
-    const device = simulation.devices[0];
-    if (device === undefined) throw new Error("no device");
-    const from = device.inflight.length;
-    simulation.write(0, (value) => {
-      const held = items(value);
-      const middle = Math.floor(held.length / 2);
-      return held.map((item, at) =>
-        at === middle ? { ...Values.object(item), v: 1000 + Number(Values.object(item)?.v) } : item,
-      );
-    });
-    if (device.inflight.length === from) throw new Error("the write authored nothing");
-    const base = await simulation.base(0, from);
-    const push = await simulation.push(0, from);
-    CompositeCost.#decoded = 0;
-    CompositeCost.#rendered = 0;
-    const { batches } = await CompositeCost.#counted(() => CompositeCost.#settle(simulation, true));
-    await simulation.head();
-    return {
-      batch: batches.reduce((sum, spent) => sum + spent.documentsRead, 0),
-      decoded: CompositeCost.#decoded,
-      rendered: CompositeCost.#rendered,
-      read: base.documentsRead,
-      orders: base.tables.get("orderPages")?.docs ?? 0,
-      compile: push.documentsRead - base.documentsRead,
-    };
+    return simulation;
   }
 
   static async #settle(

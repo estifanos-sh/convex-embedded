@@ -6,6 +6,7 @@
  */
 import { Simulation } from "./component";
 import { type Cost, CompositeCost } from "./composites";
+import type { HeadReads } from "./composite";
 import { FanCost } from "./fan";
 import { FilesCost } from "./files";
 import { HeadCost } from "./heads";
@@ -243,6 +244,66 @@ export class Scale {
         small: count(few),
         large: count(many),
       });
+    const [headFew, headMany] = [await CompositeCost.head(200), await CompositeCost.head(2_000)];
+    const [textFew, textMany] = [await MarkRead.head(100), await MarkRead.head(1_000)];
+    gates.push(
+      {
+        item: "C1",
+        name: "head compile pages (list)",
+        unit: "order and view pages a Head's compile reads per 1000 items",
+        n: 200,
+        small: Math.round((headFew.pages.of * 1_000) / 200),
+        large: Math.round((headMany.pages.of * 1_000) / 2_000),
+      },
+      {
+        item: "C8",
+        name: "head compile pages (rich text)",
+        unit: "order and view pages a Head's compile reads per 100 marks",
+        n: 100,
+        small: Math.round((textFew.pages.of * 100) / 100),
+        large: Math.round((textMany.pages.of * 100) / 1_000),
+      },
+    );
+    for (const [name, unit, count, bound] of [
+      [
+        "head compile pages past one compile",
+        "order and view pages a Head's compile reads beyond the first compile's",
+        (cost: HeadReads) => cost.pages.of - cost.pages.once,
+        0,
+      ],
+      [
+        "head compile documents past one compile",
+        "documents a Head's compile reads beyond the first compile's",
+        (cost: HeadReads) => cost.documents.of - cost.documents.once,
+        0,
+      ],
+      [
+        "head compile output mismatches",
+        "outputs differing from two separate compiles",
+        (cost: HeadReads) => cost.mismatches,
+        0,
+      ],
+    ] as const)
+      gates.push(
+        {
+          item: "C1",
+          name: `${name} (list)`,
+          unit,
+          n: 200,
+          small: count(headFew),
+          large: count(headMany),
+          bound,
+        },
+        {
+          item: "C8",
+          name: `${name} (rich text)`,
+          unit,
+          n: 100,
+          small: count(textFew),
+          large: count(textMany),
+          bound,
+        },
+      );
     const pass = ({ small, large, bound = 2 }: Gate): boolean =>
       large <= bound * Math.max(small, 1);
     const lines = gates.map(

@@ -60,6 +60,12 @@ interface Bytes2 {
   readonly edits: readonly Edit2[];
 }
 
+/** A field's compile under one mint, and the same compile again under another over the same pages. */
+interface Resolved {
+  readonly edits: Edit2[];
+  readonly again: (mint: Mint) => Promise<Edit2[]>;
+}
+
 /** How a record's run decided it, and the writes the sequencer is to place. */
 export interface Compiled {
   readonly outcome: "merge" | "head" | "none";
@@ -104,19 +110,30 @@ export class Compile {
       });
       clock += writeMinted(write);
     }
-    const compile = async (write: Written, author: Writer, from: number): Promise<Bytes2> => {
+    const compile = async (write: Written, from: number) => {
       const text = write.base.text !== undefined;
-      const edits = text
-        ? await Compile.text(db, write, writer, new Mint(author, from))
-        : (await Compile.field(db, write, writer, new Mint(author, from))).edits;
+      const { edits, again } = text
+        ? await Compile.text(db, write, writer, new Mint(writer, from))
+        : await Compile.field(db, write, writer, new Mint(writer, from));
       Compile.logged(text, edits);
-      return Compile.#text(edits);
+      return {
+        bytes: Compile.#text(edits),
+        head: async (author: Writer): Promise<Bytes2> => {
+          const out = await again(new Mint(author, 0));
+          Compile.logged(text, out);
+          return Compile.#text(out);
+        },
+      };
     };
-    const compiled: { readonly write: Written; readonly bytes: Bytes2 }[] = [];
+    const compiled: {
+      readonly write: Written;
+      readonly bytes: Bytes2;
+      readonly head: (author: Writer) => Promise<Bytes2>;
+    }[] = [];
     for (const write of writes)
       compiled.push({
         write,
-        bytes: await compile(write, writer, carried.get(write.field)?.clock ?? clock),
+        ...(await compile(write, carried.get(write.field)?.clock ?? clock)),
       });
     Compile.#bound(compiled.reduce((sum, { bytes }) => sum + bytes.count, 0));
     const authored = compiled.filter(({ bytes }) => bytes.count > 0);
@@ -144,14 +161,10 @@ export class Compile {
       };
     const head = Writer.head(writer, record.counter);
     const queued: Queued[] = [];
-    for (const { write, bytes } of compiled)
+    for (const { write, bytes, head: again } of compiled)
       if (bytes.count > 0 || carried.has(write.field))
         queued.push(
-          Compile.#queued(
-            write,
-            0,
-            bytes.count === 0 ? Compile.#text([]) : await compile(write, head, 0),
-          ),
+          Compile.#queued(write, 0, bytes.count === 0 ? Compile.#text([]) : await again(head)),
         );
     const run = new Set(writes.map((write) => write.field));
     for (const [field, held] of carried)
@@ -184,12 +197,12 @@ export class Compile {
     write: Written,
     writer: Writer,
     mint: Mint,
-  ): Promise<Edit2[]> {
+  ): Promise<Resolved> {
     const { text, frame, folded, base, marks: rendered } = write.base;
     if (text === undefined || frame === undefined)
       throw new EmbeddedInvariantError("sequencer: a text's base with no frame");
     const changes = Compile.changes(write.field, text, rendered, write.written);
-    if (changes.length === 0) return [];
+    if (changes.length === 0) return { edits: [], again: async () => [] };
     const descent = await Frame.decode(Bytes.of(frame)).open(
       db,
       write.field,
@@ -208,16 +221,22 @@ export class Compile {
       resolved.order.seekVisible(mark.to - 1);
     });
     // `B`'s marks are the ones it renders, laid over its order: the stretches a mark resolves on.
+    if (rendered !== undefined && rendered.length > 0)
+      await descent.run((resolved) => {
+        for (const mark of rendered)
+          resolved.rich?.assign(resolved.order, mark.from, mark.to, mark.key, mark.value, 0);
+      });
     // A run cut by a load runs again on the text as it stood, the mint's walk with it.
-    const start = mint.clock;
-    return await descent.run((resolved) => {
-      for (const mark of rendered ?? [])
-        resolved.rich?.assign(resolved.order, mark.from, mark.to, mark.key, mark.value, 0);
-      const walk = new Mint(mint.writer, start);
-      const edits = resolved.resolve(changes, placing, walk).map((form) => new Edit2([], form));
-      mint.clock = walk.clock;
-      return edits;
-    });
+    const resolve = async (to: Mint): Promise<Edit2[]> => {
+      const start = to.clock;
+      return await descent.trial((resolved) => {
+        const walk = new Mint(to.writer, start);
+        const edits = resolved.resolve(changes, placing, walk).map((form) => new Edit2([], form));
+        to.clock = walk.clock;
+        return edits;
+      });
+    };
+    return { edits: await resolve(mint), again: resolve };
   }
 
   /**
@@ -233,7 +252,7 @@ export class Compile {
     write: Written,
     writer: Writer,
     mint: Mint,
-  ): Promise<{ readonly edits: Edit2[]; readonly pages: ReadonlyMap<string, Page> }> {
+  ): Promise<Resolved & { readonly pages: ReadonlyMap<string, Page> }> {
     const { state, folded, base } = write.base;
     if (write.kind === undefined || state === undefined)
       throw new ConvexError({
@@ -249,28 +268,30 @@ export class Compile {
       own: true,
       names: false,
     };
-    try {
-      const changes = await reach.read((field) =>
-        Diff.edits(field, write.written, mint.writer, mint.clock),
-      );
-      // A run cut by a load runs again on the field as it stood, the mint's walk with it.
-      const start = mint.clock;
-      const edits = await reach.run((field) => {
-        const walk = new Mint(mint.writer, start);
-        const out = field.resolve(changes, placing, walk);
-        mint.clock = walk.clock;
-        return out;
-      });
-      return { edits, pages };
-    } catch (error) {
-      if (error instanceof EmbeddedError)
-        throw new ConvexError({
-          code: error.code,
-          message: error.message,
-          ...(error.refusal === undefined ? {} : { refusal: error.refusal }),
+    const resolve = async (to: Mint): Promise<Edit2[]> => {
+      try {
+        const changes = await reach.read((field) =>
+          Diff.edits(field, write.written, to.writer, to.clock),
+        );
+        // A run cut by a load runs again on the field as it stood, the mint's walk with it.
+        const start = to.clock;
+        return await reach.trial((field) => {
+          const walk = new Mint(to.writer, start);
+          const out = field.resolve(changes, placing, walk);
+          to.clock = walk.clock;
+          return out;
         });
-      throw error;
-    }
+      } catch (error) {
+        if (error instanceof EmbeddedError)
+          throw new ConvexError({
+            code: error.code,
+            message: error.message,
+            ...(error.refusal === undefined ? {} : { refusal: error.refusal }),
+          });
+        throw error;
+      }
+    };
+    return { edits: await resolve(mint), again: resolve, pages };
   }
 
   /**
