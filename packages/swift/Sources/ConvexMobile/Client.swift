@@ -12,8 +12,7 @@ public enum ClientError {
   /// A `ConvexError` a function's handler threw, on the device or the deployment; `data` is the
   /// JSON text of its data.
   case ConvexError(data: String)
-  /// Any other error a function's handler threw, with its message. A subscription reports a coded
-  /// failure as this too, its message alone.
+  /// Any other error a function's handler threw, with its message.
   case ServerError(msg: String)
   /// A failure that carries one of Convex Embedded's error codes, and the refusal it names when
   /// it names one. Not in convex-swift; branch on `code`, never on `msg`.

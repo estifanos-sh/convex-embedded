@@ -52,9 +52,9 @@ public class ConvexClient {
   ///
   /// Online, the first value is the deployment's copy of what the query reads, and nothing is
   /// published until it lands on the device; offline, values come from the device's store. A
-  /// handler's `ConvexError` fails the publisher with ``ClientError/ConvexError(data:)`` and any other
-  /// failure, coded ones included, with ``ClientError/ServerError(msg:)``; a failure to start the
-  /// subscription, or a value that is not a `T`, is ``ClientError/InternalError(msg:)``.
+  /// handler's `ConvexError` fails the publisher with ``ClientError/ConvexError(data:)``, a coded failure
+  /// with ``ClientError/EmbeddedError(msg:code:refusal:)``, and any other failure with
+  /// ``ClientError/ServerError(msg:)``; a value that is not a `T` is ``ClientError/InternalError(msg:)``.
   ///
   /// - Parameters:
   ///   - name: A value in "module:query_name"  format that will be used when calling the backend
