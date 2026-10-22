@@ -16,13 +16,13 @@ const modules: Record<string, () => Promise<unknown>> = {
   "./component/sequencer.js": () => import("./component/sequencer"),
 };
 
-/** What `register` asks of a `convex-test` instance, `TestConvex` from `convexTest(...)`. */
+/** What `register` asks of a `convex-test` instance: `registerComponent` as `convex-test` 0.0.62 and later declare it (earlier ones return `void`). */
 export interface TestConvex {
-  registerComponent<Api>(
+  registerComponent: <ComponentApi = unknown>(
     componentPath: string,
     schema: SchemaDefinition<GenericSchema, boolean>,
-    glob: Record<string, () => Promise<unknown>>,
-  ): Api;
+    glob: Record<string, () => Promise<any>>,
+  ) => ComponentApi;
 }
 
 /**

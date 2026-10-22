@@ -14,7 +14,8 @@ import {
 import { v, type GenericId } from "convex/values";
 
 import { e } from "../schema/values";
-import { defineEmbeddedSchema, replicatedTable, type ReplicatedDataModel } from "../schema/define";
+import { defineEmbeddedSchema, type ReplicatedDataModel } from "../schema/define";
+import { replicatedTable } from "../schema/table";
 import type { EmbeddedMutationCtx, EmbeddedQueryCtx } from "./replicated";
 
 const schema = defineEmbeddedSchema({
