@@ -170,6 +170,14 @@ pub(crate) type JSCFunction =
     unsafe extern "C" fn(*mut JSContext, JSValue, c_int, *mut JSValue) -> JSValue;
 pub(crate) type JSCFunctionMagic =
     unsafe extern "C" fn(*mut JSContext, JSValue, c_int, *mut JSValue, c_int) -> JSValue;
+pub(crate) type JSCFunctionData = unsafe extern "C" fn(
+    *mut JSContext,
+    JSValue,
+    c_int,
+    *mut JSValue,
+    c_int,
+    *mut JSValue,
+) -> JSValue;
 pub(crate) type JSInterruptHandler = unsafe extern "C" fn(*mut JSRuntime, *mut c_void) -> c_int;
 pub(crate) type JSHostPromiseRejectionTracker =
     unsafe extern "C" fn(*mut JSContext, JSValue, JSValue, bool, *mut c_void);
@@ -400,6 +408,20 @@ unsafe extern "C" {
     pub(crate) fn JS_ThrowInternalError(ctx: *mut JSContext, fmt: *const c_char, ...) -> JSValue;
     pub(crate) fn JS_NewError(ctx: *mut JSContext) -> JSValue;
     pub(crate) fn JS_NewPromiseCapability(ctx: *mut JSContext, funcs: *mut JSValue) -> JSValue;
+    pub(crate) fn JS_PromiseThen(
+        ctx: *mut JSContext,
+        promise: JSValue,
+        on_fulfilled: JSValue,
+        on_rejected: JSValue,
+    ) -> JSValue;
+    pub(crate) fn JS_NewCFunctionData(
+        ctx: *mut JSContext,
+        func: JSCFunctionData,
+        length: c_int,
+        magic: c_int,
+        data_len: c_int,
+        data: *mut JSValue,
+    ) -> JSValue;
     pub(crate) fn JS_PromiseState(ctx: *mut JSContext, v: JSValue) -> c_int;
     pub(crate) fn JS_PromiseResult(ctx: *mut JSContext, v: JSValue) -> JSValue;
     pub(crate) fn JS_GetContinuationData(ctx: *mut JSContext) -> JSValue;

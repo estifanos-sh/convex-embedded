@@ -1,7 +1,7 @@
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::ptr::{self, NonNull};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::FxHashMap;
 
@@ -85,7 +85,12 @@ pub(crate) struct State {
     next_effect: u64,
     /// Effect entries examined by a lookup, which the scale gate counts.
     visits: u64,
+    /// Held runs a settle examined, which the scale gate counts.
+    examined: u64,
     pending: BTreeMap<u64, Held>,
+    /// Held runs whose promise settled since the last settle: a held promise reports itself, so a
+    /// settle examines the runs that changed and not every run held.
+    ready: BTreeSet<u64>,
     /// Port answers whose promises settle once the job queue drains, in the order they were made.
     deferred: Vec<Deferred>,
     /// Promises rejected with no handler yet, as QuickJS reports them.
@@ -397,7 +402,9 @@ impl Engine {
             outstanding: FxHashMap::default(),
             next_effect: 0,
             visits: 0,
+            examined: 0,
             pending: BTreeMap::new(),
+            ready: BTreeSet::new(),
             deferred: Vec::new(),
             rejected: Vec::new(),
             natives: Natives::open(entries, chunks),
@@ -627,7 +634,7 @@ impl Engine {
         };
         let drained = self.drain();
         self.conclude(run.id, run.kind, result);
-        self.settle_pending();
+        self.settle_pending(run.id.0);
         drained
     }
 
@@ -699,7 +706,7 @@ impl Engine {
         } else if let Some(held) = self::state(ctx).pending.get_mut(&run.0) {
             held.spent = spent;
         }
-        self.settle_pending();
+        self.settle_pending(run.0);
         drained
     }
 
@@ -707,6 +714,12 @@ impl Engine {
     #[must_use]
     pub fn visits(&self) -> u64 {
         state(self.ctx()).visits
+    }
+
+    /// Held runs the engine's settles have examined.
+    #[must_use]
+    pub fn examined(&self) -> u64 {
+        state(self.ctx()).examined
     }
 
     /// The heap QuickJS holds now. It walks every object, so it is a measurement's, never a run's.
@@ -861,6 +874,8 @@ impl Engine {
                     budget,
                 },
             );
+            // SAFETY: `result` is the live pending promise just filed.
+            unsafe { report(ctx, run.0, result) };
             return;
         }
         self.settle(run, result);
@@ -897,20 +912,26 @@ impl Engine {
         self.returned(run, value);
     }
 
-    /// Settles every held run whose promise is no longer pending, and fails every held run whose
-    /// promise nothing can settle: one that awaits no effect.
-    fn settle_pending(&mut self) {
+    /// Settles each held run whose promise settled since the last settle, and `again`, the run
+    /// this call ran or completed an effect of, and fails each whose promise nothing can settle:
+    /// one that awaits no effect. Only these can have changed: a held run's promise reports its
+    /// settling ([`report`]), and a run's effects are awaited or not as its own calls make them.
+    fn settle_pending(&mut self, again: u64) {
         let ctx = self.ctx();
-        let ready: Vec<u64> = state(ctx)
-            .pending
-            .iter()
-            .filter(|(run, held)| {
-                // SAFETY: each pending promise is a live value the state owns.
-                let pending =
-                    unsafe { sys::JS_PromiseState(ctx, held.promise) } == sys::JS_PROMISE_PENDING;
-                !pending || !state(ctx).outstanding.contains_key(run)
+        let engine = state(ctx);
+        engine.ready.insert(again);
+        let candidates = std::mem::take(&mut engine.ready);
+        engine.examined += candidates.len() as u64;
+        let ready: Vec<u64> = candidates
+            .into_iter()
+            .filter(|run| {
+                engine.pending.get(run).is_some_and(|held| {
+                    // SAFETY: each pending promise is a live value the state owns.
+                    let pending = unsafe { sys::JS_PromiseState(ctx, held.promise) }
+                        == sys::JS_PROMISE_PENDING;
+                    !pending || !engine.outstanding.contains_key(run)
+                })
             })
-            .map(|(run, _)| *run)
             .collect();
         for run in ready {
             let Some(Held { promise, .. }) = state(ctx).pending.remove(&run) else {
@@ -1502,6 +1523,48 @@ unsafe extern "C" fn track(
             reason: sys::JS_DupValue(ctx, reason),
         });
     }
+}
+
+/// Files `run` as ready when `promise` settles, by a reaction on it.
+///
+/// # Safety
+/// `promise` is a live promise of `ctx`.
+unsafe fn report(ctx: *mut JSContext, run: u64, promise: JSValue) {
+    let mut data = [
+        JSValue::number(f64::from(
+            u32::try_from(run & 0xffff_ffff).unwrap_or(0).cast_signed(),
+        )),
+        JSValue::number(f64::from(
+            u32::try_from(run >> 32).unwrap_or(0).cast_signed(),
+        )),
+    ];
+    // SAFETY: the context is live; `data` is copied into the function, and the function and the
+    // promise the reaction derives are freed here.
+    unsafe {
+        let ready = sys::JS_NewCFunctionData(ctx, settled, 1, 0, 2, data.as_mut_ptr());
+        let derived = sys::JS_PromiseThen(ctx, promise, ready, ready);
+        sys::JS_FreeValue(ctx, derived);
+        sys::JS_FreeValue(ctx, ready);
+    }
+}
+
+/// The reaction of a held run's promise: files the run it carries as ready.
+unsafe extern "C" fn settled(
+    ctx: *mut JSContext,
+    _this: JSValue,
+    _argc: c_int,
+    _argv: *mut JSValue,
+    _magic: c_int,
+    data: *mut JSValue,
+) -> JSValue {
+    let mut parts = [0_i32; 2];
+    for (at, part) in parts.iter_mut().enumerate() {
+        // SAFETY: the function holds the two numbers `report` gave it.
+        unsafe { sys::JS_ToInt32(ctx, part, *data.add(at)) };
+    }
+    let run = u64::from(parts[1].cast_unsigned()) << 32 | u64::from(parts[0].cast_unsigned());
+    state(ctx).ready.insert(run);
+    JSValue::UNDEFINED
 }
 
 /// The port while a run that has not spent its budget is on the stack: a run past it reaches the

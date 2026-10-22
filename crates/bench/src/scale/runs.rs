@@ -1,7 +1,7 @@
 //! The engine's bookkeeping of held runs at `n` and `10n` held actions: `n` actions of the bench
 //! application, each awaiting an effect nothing answers, then the effect entries the engine
-//! examines per query run and per completed effect. A run touches its own effects, so neither may
-//! grow with the others waiting.
+//! examines per query run and per completed effect, and the held runs a settle examines per engine
+//! call. A run touches its own effects, so none may grow with the others waiting.
 
 use std::path::Path;
 use std::rc::Rc;
@@ -110,6 +110,28 @@ fn completions(root: &str, n: u64) -> Result<u64, String> {
     Ok((engine.visits() - before) / RUNS)
 }
 
+fn settles(root: &str, n: u64) -> Result<u64, String> {
+    let mut engine = held(root, n)?;
+    let before = engine.examined();
+    for id in 0..RUNS {
+        start(&mut engine, n + 1 + id, "local/linear:get", Kind::Query)?;
+    }
+    for id in 0..RUNS {
+        engine
+            .complete(
+                &mut Silent,
+                NOW,
+                Effect(id),
+                Err(Rejected {
+                    message: "refused",
+                    ..refusal()
+                }),
+            )
+            .map_err(|error| error.to_string())?;
+    }
+    Ok((engine.examined() - before) / (2 * RUNS))
+}
+
 pub(super) fn run(pack: &str, dir: &Path, n: u64) -> Result<bool, String> {
     let placed = super::device::place(pack, &dir.join("runs"))?;
     let (small, large) = (queries(&placed.root, n)?, queries(&placed.root, 10 * n)?);
@@ -129,6 +151,15 @@ pub(super) fn run(pack: &str, dir: &Path, n: u64) -> Result<bool, String> {
         "D10",
         "completions",
         "effect entries examined per completed effect",
+        n,
+        small,
+        large,
+    );
+    let (small, large) = (settles(&placed.root, n)?, settles(&placed.root, 10 * n)?);
+    pass &= super::flat(
+        "D10",
+        "settle pending",
+        "held runs examined per engine call",
         n,
         small,
         large,
