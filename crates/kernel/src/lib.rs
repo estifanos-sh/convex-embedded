@@ -580,6 +580,12 @@ impl Core {
         self.identity.visits()
     }
 
+    /// The calls judged against a gate or the partition so far, which the scale gates count.
+    #[must_use]
+    pub const fn call_visits(&self) -> u64 {
+        self.calls.visits()
+    }
+
     /// The hosted calls `send_hosted` has examined, which the scale gates count.
     #[must_use]
     pub const fn hosted_visits(&self) -> u64 {

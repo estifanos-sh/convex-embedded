@@ -6,6 +6,10 @@
 //! loading once and then its answer, on every host alike; the host restarts none. A first source
 //! set after the watches opened makes them again as the provider, the same two publications each.
 //!
+//! `A3`: calls blocked on `p` providers' tokens, `n` in all and a constant few on the provider
+//! the event names: a token arriving for it and a provider retiring each judge again only the
+//! calls waiting on it, never the others.
+//!
 //! `A2`: `n` and `10n` replicating clients attach in turn, each arriving and setting its source
 //! in its own inputs: the providers the core examines judging the session's holder and admitting
 //! them, and the allocations, grow with `n`, never with `n` per attach.
@@ -160,6 +164,156 @@ fn attach(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64), String> {
     Ok((driven.core.claimant_visits() - visits, blocks))
 }
 
+/// The providers calls wait on, and the calls waiting on each of the others than the first.
+const PROVIDERS: u32 = 10;
+/// The calls waiting on each provider an event names.
+const AFFECTED: u32 = 10;
+
+/// What one event cost the core: the calls it judged again, and the allocations.
+struct Rejudged {
+    visits: u64,
+    blocks: u64,
+}
+
+/// `total` calls blocked on `PROVIDERS` providers whose tokens are unanswered, `AFFECTED` of them
+/// on each of the first two and the rest spread over the others; then a null token read again
+/// settles the first, and then the second retires.
+fn recheck(pack: &str, dir: &Path, total: u32) -> Result<(Rejudged, Rejudged), String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("recheck-{total}")))?;
+    let mut ops = BTreeMap::new();
+    let mut providers = Vec::new();
+    for _ in 0..PROVIDERS {
+        let (provider, _) = arrive(&mut driven, false)?;
+        providers.push(provider);
+        let call = driven.next_call();
+        let input = CoreInput::Auth {
+            call,
+            provider,
+            source: true,
+            fresh: true,
+        };
+        for (op, owner) in held(&mut driven, vec![input])? {
+            ops.insert(owner, op);
+        }
+    }
+    let others = u64::from(total - 2 * AFFECTED) / u64::from(PROVIDERS - 2);
+    let mut calls = Vec::new();
+    for (at, provider) in providers.iter().enumerate() {
+        let count = if at < 2 { u64::from(AFFECTED) } else { others };
+        for _ in 0..count {
+            let call = driven.next_call();
+            let mut asked = request(
+                CallKind::Query,
+                "watch:window",
+                &watch_args("a", &[("lo", 0.0), ("hi", 20.0)]),
+            );
+            asked.stand = Stand::Provider {
+                provider: *provider,
+            };
+            calls.push(CoreInput::Call {
+                call,
+                request: asked,
+            });
+        }
+    }
+    held(&mut driven, calls)?;
+    let event = |driven: &mut Driven, input: CoreInput<'static>| {
+        let visits = driven.core.call_visits();
+        let (usage, ran) = HEAP.measure(|| driven.drive(vec![input]));
+        ran.map(|()| Rejudged {
+            visits: driven.core.call_visits() - visits,
+            blocks: usage.blocks,
+        })
+    };
+    let refresh = held(
+        &mut driven,
+        vec![CoreInput::Token {
+            op: ops[&providers[0]],
+            token: None,
+            failure: None,
+        }],
+    )?;
+    let (op, _) = *refresh
+        .first()
+        .ok_or("a null token was not read again with a forced refresh")?;
+    let token = event(
+        &mut driven,
+        CoreInput::Token {
+            op,
+            token: None,
+            failure: None,
+        },
+    )?;
+    let retired = event(
+        &mut driven,
+        CoreInput::Retire {
+            provider: providers[1],
+        },
+    )?;
+    Ok((token, retired))
+}
+
+/// Hands the core `inputs` and runs it until it idles, answering no token read: the reads' ops,
+/// by the provider they read for.
+fn held(driven: &mut Driven, mut inputs: Vec<CoreInput>) -> Result<Vec<(u32, u32)>, String> {
+    let mut reads = Vec::new();
+    for _ in 0..10_000 {
+        driven.step += 1;
+        let reply = driven
+            .core
+            .run(now(driven.step), std::mem::take(&mut inputs));
+        let busy = Reply::decode(&reply, &mut |input| {
+            let busy = input.bool()?;
+            if input.bool()? {
+                input.f64()?;
+            }
+            while !input.rest().is_empty() {
+                if let CoreEffect::Auth { op, provider, .. } = CoreEffect::decode(input)? {
+                    reads.push((op, provider));
+                }
+            }
+            Ok(busy)
+        })
+        .map_err(|failure| failure.message)?;
+        if !busy {
+            return Ok(reads);
+        }
+    }
+    Err("the core never idled".to_owned())
+}
+
+fn rechecks(pack: &str, dir: &Path) -> Result<bool, String> {
+    let n = 100;
+    let (small, large) = (recheck(pack, dir, n)?, recheck(pack, dir, 10 * n)?);
+    let mut passed = true;
+    for (event, at, at_m) in [
+        ("token arrives", &small.0, &large.0),
+        ("provider retires", &small.1, &large.1),
+    ] {
+        passed &= super::flat(
+            "A3",
+            &format!("recheck {event} calls judged"),
+            &format!("calls judged again, {AFFECTED} waiting on the provider"),
+            u64::from(n),
+            at.visits,
+            at_m.visits,
+        );
+        println!(
+            "{}",
+            super::gate(
+                "A3",
+                &format!("recheck {event} allocations"),
+                "allocations per event",
+                (u64::from(n), u64::from(10 * n)),
+                (at.blocks, at_m.blocks),
+                "report",
+                true,
+            )
+        );
+    }
+    Ok(passed)
+}
+
 fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
     let n = 100;
     let ((visits, blocks), (visits_m, blocks_m)) =
@@ -219,7 +373,7 @@ fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
             );
         }
     }
-    Ok(attached)
+    Ok(attached & rechecks(pack, dir)?)
 }
 
 /// `auth <pack> [dir]`: the auth switch counts alone.

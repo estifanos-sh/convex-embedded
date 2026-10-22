@@ -27,7 +27,7 @@ pub(crate) enum Gate {
 
 enum Verdict {
     Serve,
-    Wait,
+    Wait(u32),
     Left,
     Offline,
 }
@@ -35,6 +35,57 @@ enum Verdict {
 struct Waiting {
     call: u32,
     request: CallRequest,
+}
+
+/// The calls blocked on each provider, each under the order it arrived in.
+#[derive(Default)]
+struct Blocked {
+    arrivals: u64,
+    by_provider: BTreeMap<u32, BTreeMap<u64, Waiting>>,
+    places: BTreeMap<u32, (u32, u64)>,
+}
+
+impl Blocked {
+    fn push(&mut self, provider: u32, waiting: Waiting) {
+        self.arrivals += 1;
+        self.places.insert(waiting.call, (provider, self.arrivals));
+        self.by_provider
+            .entry(provider)
+            .or_default()
+            .insert(self.arrivals, waiting);
+    }
+
+    fn remove(&mut self, call: u32) {
+        let Some((provider, at)) = self.places.remove(&call) else {
+            return;
+        };
+        if let Some(waiting) = self.by_provider.get_mut(&provider) {
+            waiting.remove(&at);
+            if waiting.is_empty() {
+                self.by_provider.remove(&provider);
+            }
+        }
+    }
+
+    fn take(&mut self, provider: u32) -> Vec<Waiting> {
+        let waiting = self.by_provider.remove(&provider).unwrap_or_default();
+        for held in waiting.values() {
+            self.places.remove(&held.call);
+        }
+        waiting.into_values().collect()
+    }
+
+    fn drain(&mut self) -> Vec<Waiting> {
+        self.places.clear();
+        std::mem::take(&mut self.by_provider)
+            .into_values()
+            .flat_map(BTreeMap::into_values)
+            .collect()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.places.is_empty()
+    }
 }
 
 /// A call the store stands where it needs: the core runs it now.
@@ -53,19 +104,22 @@ pub(crate) struct Calls {
     epoch: u32,
     gates: BTreeMap<u32, Gate>,
     /// Calls whose provider's identity is not admitted yet.
-    blocked: Vec<Waiting>,
+    blocked: Blocked,
     ready: Vec<Ready>,
+    /// The calls judged against a gate or the partition, which the scale gates count.
+    visits: u64,
 }
 
 impl Calls {
-    pub(crate) const fn new(stands: Standing) -> Self {
+    pub(crate) fn new(stands: Standing) -> Self {
         Self {
             stands,
             moves: 0,
             epoch: 0,
             gates: BTreeMap::new(),
-            blocked: Vec::new(),
+            blocked: Blocked::default(),
             ready: Vec::new(),
+            visits: 0,
         }
     }
 
@@ -83,9 +137,7 @@ impl Calls {
                 Some(refused) => outbox.settle(call, refused.clone()),
             },
             CoreInput::Abandon { call } => {
-                if let Some(at) = self.blocked.iter().position(|waiting| waiting.call == call) {
-                    self.blocked.remove(at);
-                }
+                self.blocked.remove(call);
                 self.ready.retain(|ready| ready.call != call);
             }
             _ => {}
@@ -100,7 +152,7 @@ impl Calls {
         outbox: &mut Outbox,
     ) -> Vec<Ready> {
         if let Some(refused) = refused {
-            for waiting in self.blocked.drain(..) {
+            for waiting in self.blocked.drain() {
                 outbox.settle(waiting.call, refused.clone());
             }
         }
@@ -119,7 +171,7 @@ impl Calls {
 
     /// Lets go of every call: the core is freed without them.
     pub(crate) fn clear(&mut self) {
-        self.blocked.clear();
+        self.blocked = Blocked::default();
         self.ready.clear();
     }
 
@@ -163,7 +215,7 @@ impl Calls {
         if gate == Gate::Waiting {
             return;
         }
-        for waiting in std::mem::take(&mut self.blocked) {
+        for waiting in self.blocked.take(provider) {
             self.arrive(waiting, outbox);
         }
     }
@@ -172,7 +224,7 @@ impl Calls {
     pub(crate) fn forget(&mut self, provider: u32, outbox: &mut Outbox) {
         self.gates.remove(&provider);
         self.epoch = self.epoch.wrapping_add(1);
-        for waiting in std::mem::take(&mut self.blocked) {
+        for waiting in self.blocked.take(provider) {
             self.arrive(waiting, outbox);
         }
     }
@@ -182,7 +234,7 @@ impl Calls {
             Stand::Any => Verdict::Serve,
             Stand::Provider { provider } => match self.gates.get(provider) {
                 Some(Gate::Admitted) => Verdict::Serve,
-                Some(Gate::Waiting) => Verdict::Wait,
+                Some(Gate::Waiting) => Verdict::Wait(*provider),
                 Some(Gate::Offline) => Verdict::Offline,
                 None => Verdict::Left,
             },
@@ -196,7 +248,12 @@ impl Calls {
         }
     }
 
+    pub(crate) const fn visits(&self) -> u64 {
+        self.visits
+    }
+
     fn arrive(&mut self, waiting: Waiting, outbox: &mut Outbox) {
+        self.visits += 1;
         match self.verdict(&waiting.request.stand) {
             Verdict::Serve => self.ready.push(Ready {
                 call: waiting.call,
@@ -204,7 +261,7 @@ impl Calls {
                 identity: self.identity(),
                 partition: self.stands.key.clone(),
             }),
-            Verdict::Wait => self.blocked.push(waiting),
+            Verdict::Wait(provider) => self.blocked.push(provider, waiting),
             Verdict::Left => outbox.settle(waiting.call, CoreAnswer::Left),
             Verdict::Offline => outbox.settle(waiting.call, offline()),
         }
