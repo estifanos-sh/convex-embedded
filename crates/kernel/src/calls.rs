@@ -41,7 +41,7 @@ struct Waiting {
 #[derive(Default)]
 struct Blocked {
     arrivals: u64,
-    by_provider: BTreeMap<u32, BTreeMap<u64, Waiting>>,
+    by_provider: BTreeMap<(u32, u64), Waiting>,
     places: BTreeMap<u32, (u32, u64)>,
 }
 
@@ -49,37 +49,35 @@ impl Blocked {
     fn push(&mut self, provider: u32, waiting: Waiting) {
         self.arrivals += 1;
         self.places.insert(waiting.call, (provider, self.arrivals));
-        self.by_provider
-            .entry(provider)
-            .or_default()
-            .insert(self.arrivals, waiting);
+        self.by_provider.insert((provider, self.arrivals), waiting);
     }
 
     fn remove(&mut self, call: u32) {
-        let Some((provider, at)) = self.places.remove(&call) else {
-            return;
-        };
-        if let Some(waiting) = self.by_provider.get_mut(&provider) {
-            waiting.remove(&at);
-            if waiting.is_empty() {
-                self.by_provider.remove(&provider);
-            }
+        if let Some(place) = self.places.remove(&call) {
+            self.by_provider.remove(&place);
         }
     }
 
     fn take(&mut self, provider: u32) -> Vec<Waiting> {
-        let waiting = self.by_provider.remove(&provider).unwrap_or_default();
-        for held in waiting.values() {
-            self.places.remove(&held.call);
+        let keys: Vec<(u32, u64)> = self
+            .by_provider
+            .range((provider, 0)..=(provider, u64::MAX))
+            .map(|(key, _)| *key)
+            .collect();
+        let mut taken = Vec::with_capacity(keys.len());
+        for key in keys {
+            if let Some(held) = self.by_provider.remove(&key) {
+                self.places.remove(&held.call);
+                taken.push(held);
+            }
         }
-        waiting.into_values().collect()
+        taken
     }
 
     fn drain(&mut self) -> Vec<Waiting> {
         self.places.clear();
         std::mem::take(&mut self.by_provider)
             .into_values()
-            .flat_map(BTreeMap::into_values)
             .collect()
     }
 
