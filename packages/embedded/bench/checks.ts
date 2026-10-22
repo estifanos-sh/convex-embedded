@@ -27,6 +27,7 @@ import { ActionsCheck } from "./actions";
 import { ReclaimCheck } from "./reclaim";
 import { SearchCheck } from "./search";
 import { UnreadCheck } from "./unread";
+import { IdleCheck } from "./idle";
 import { SigninCheck } from "./signin";
 import { Device } from "./device";
 import { BrowserReplica, type Promotion } from "./tabs/replica";
@@ -78,6 +79,9 @@ import { Verdict } from "./verdict";
  * - `signin`: Principle 4 for a row the device never held: a query call and a watch read it online
  *   only once the deployment's copy lands, signed out and right after a mid-session `setAuth` whose
  *   token names it (`signin.ts`).
+ * - `idle`: replication reads `online` and `idle` only once nothing is queued, in flight or owed:
+ *   a fresh signed-out store holding no query gets there, and a watched page's `ack` and the
+ *   watch's answer after it hold it back (`idle.ts`).
  * - `actions`: the deployment's actions a device runs on its session: answered, a `ConvexError`,
  *   refused offline, lost with the socket and never sent again (`actions.ts`).
  * - `pins`: docs/laws/retention.md's pins: a first pin refused for its capability holds nothing and
@@ -208,7 +212,7 @@ const SPECS: Record<string, Spec> = {
   offline: { devices: 2, notes: 1, into: one, drain: true, network: true },
   restart: { devices: 2, notes: 1, into: one, restart: true },
   failover: { devices: 2, notes: 1, into: one, failover: FAILOVER },
-  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`, `nested.ts`, `unread.ts`, `signin.ts`, `held.ts`, `collect.ts`, `unions.ts`): the rest of this file
+  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`, `nested.ts`, `unread.ts`, `signin.ts`, `idle.ts`, `held.ts`, `collect.ts`, `unions.ts`): the rest of this file
   // never reads them.
   search: { devices: 3, notes: 0, into: one },
   files: { devices: 3, notes: 0, into: one },
@@ -219,6 +223,7 @@ const SPECS: Record<string, Spec> = {
   ceiling: { devices: 1, notes: 0, into: one },
   unread: { devices: 1, notes: 0, into: one },
   signin: { devices: 1, notes: 0, into: one },
+  idle: { devices: 1, notes: 0, into: one },
   reclaim: { devices: 1, notes: 0, into: one },
   held: { devices: 1, notes: 0, into: one },
   watch: { devices: 1, notes: 0, into: one },
@@ -404,6 +409,8 @@ if (workload === "search") {
   await new UnreadCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "signin") {
   await new SigninCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "idle") {
+  await new IdleCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reclaim") {
   await new ReclaimCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "watch") {

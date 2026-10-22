@@ -1178,7 +1178,10 @@ impl RemoteDriver {
             inflight: self.pushes.inflight() + self.pushes.pinning() + self.pulls.feeds.unpinned(),
             mutations: durable.mutations,
             refused,
-            scope: waiting + usize::from(retiring) + self.pulls.writes.pending.len(),
+            scope: waiting
+                + usize::from(retiring)
+                + self.pulls.writes.pending.len()
+                + self.rows.owing(&self.session),
             settlements: durable.settlements,
             uploads: durable.uploads,
         })

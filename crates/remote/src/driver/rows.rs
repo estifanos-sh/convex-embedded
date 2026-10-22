@@ -497,6 +497,9 @@ pub(crate) struct RowsLane {
     /// Each page a re-run registered, with the newest commit the lane had observed then: its
     /// watch's answers from before it are stale.
     fences: BTreeMap<String, Option<Timestamp>>,
+    /// The newest fence a re-run or an `ack` set: until the results reach it, the deployment's
+    /// write is not yet one the watches have answered after.
+    through: Option<Timestamp>,
     /// Pages the observed inbox listed, or whose watch split, that no re-run has taken up yet.
     backlog: Backlog,
     /// Each held page's watch while the replica watches its pages, by page, and the page each
@@ -1137,6 +1140,18 @@ impl RowsLane {
         (self.waiting, self.refused)
     }
 
+    /// The lane's work the deployment has yet to see through: a page request on the wire, each
+    /// `ack` owed, and, until the results reach the newest fence, the transition after a re-run or
+    /// an `ack` (docs/laws/pages.md: the device takes up no later answer of a page until its
+    /// `ack` is answered and the watch has run again after it).
+    #[must_use]
+    pub(crate) fn owing(&self, session: &Session) -> usize {
+        let reached = session.base.version().ts;
+        usize::from(self.asking.is_some())
+            + self.acks.len()
+            + usize::from(self.through.is_some_and(|through| reached < through))
+    }
+
     /// Whether the store took on `replica` while this session runs and the lane has not taken it
     /// up yet: its pages open again under it, and the one it left is removed, on the next turn.
     #[must_use]
@@ -1200,6 +1215,7 @@ impl RowsLane {
         self.unwatched = self.pages.keys().cloned().collect();
         self.backlog.clear();
         self.fences.clear();
+        self.through = None;
     }
 
     /// The deployment time every held page has answered at or after, or `None` while one has not
@@ -2168,6 +2184,7 @@ impl RowsLane {
     /// Records `at` as the fence of `page_id`'s next watch answer. A page parked behind the
     /// fence it had is looked at again against the new one.
     fn fence(&mut self, page_id: String, at: Option<Timestamp>) {
+        self.through = self.through.max(at);
         if let Some(Some(before)) = self.fences.insert(page_id.clone(), at) {
             if self.fenced.remove(&(before, page_id.clone())) {
                 self.untaken.insert(page_id);
