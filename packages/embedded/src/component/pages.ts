@@ -66,6 +66,13 @@ const pageFields = {
   boundary: v.optional(boundaryValidator),
   members: v.array(memberValidator),
   /**
+   * The base its members and result part stand at: one on for each `ack` applied, and as a read
+   * writes them, 0 for a page it opens and two past the base it replaces for one it re-runs, a
+   * base no replica holding the page it replaces can hold. A watch's answer names the base it
+   * was made against, and the replica takes it up only over the base it holds.
+   */
+  base: v.number(),
+  /**
    * The digest of the result part the replica last took up (`resultPart`): a watch's answer
    * carries the part only when its own differs.
    */
@@ -371,24 +378,26 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * Applies what a replica took up of a page's answer to the members the answer was made against:
-   * each `changed` row takes the hash of the body it carried, each `removed` row leaves, and a
-   * `result` the answer carried becomes the part the page's next answer is made against. The
+   * Applies what a replica took up of a page's answer to the members the answer was made against,
+   * which stand at `base`: each `changed` row takes the hash of the body it carried, each
+   * `removed` row leaves, a `result` the answer carried becomes the part the page's next answer
+   * is made against, and the base moves on by one, as the replica's store already holds it. The
    * replica takes up no later answer of the page until this is answered and the watch has run
-   * after it, so the members it applies to are the ones the answer was made against, and the
-   * page's next answer carries only the rows that changed since. A page the replica does not
-   * hold is already closed.
+   * after it, so the page's next answer carries only the rows that changed since. A page whose
+   * base has moved (a re-run wrote it again) is not the one the answer was made against, and a
+   * page the replica does not hold is already closed: neither changes.
    */
   async acknowledge(
     this: Pages<MutationCtx>,
     scope: Scope,
     id: Id<"pages">,
+    base: number,
     changed: readonly { table: string; rowId: string; hash: string }[],
     removed: readonly { table: string; rowId: string }[],
     result: string | undefined,
   ): Promise<void> {
     const page = await this.#owned(scope, id);
-    if (page === null) return;
+    if (page === null || page.base !== base) return;
     const members = new Map(
       page.members.map((member) => [`${member.table}\u0000${member.id}`, member]),
     );
@@ -396,6 +405,7 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
     for (const { table, rowId, hash } of changed)
       members.set(`${table}\u0000${rowId}`, { table, id: rowId, hash });
     await this.ctx.db.patch("pages", id, {
+      base: base + 1,
       members: [...members.values()],
       ...(result === undefined ? {} : { result }),
     });

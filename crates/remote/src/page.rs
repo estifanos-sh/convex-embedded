@@ -102,6 +102,9 @@ pub enum PageRequest {
     },
     Rerun {
         page_ids: Vec<String>,
+        /// The base the store holds each page at, by `page_ids`: a page held at another base than
+        /// the deployment's is answered every body.
+        bases: Vec<Option<i64>>,
     },
     Close {
         page_id: String,
@@ -127,11 +130,12 @@ pub enum PageRequest {
 }
 
 /// What the store took up of one page's answer, against the members and the result part the
-/// deployment answered it against: each row whose body the answer carried, by table and id, with
-/// that body's hash, each row the answer no longer returns, and the digest of the part it carried
-/// whole. It costs what the answer changed, never the page.
+/// deployment answered it against, which stand at `base`: each row whose body the answer carried,
+/// by table and id, with that body's hash, each row the answer no longer returns, and the digest
+/// of the part it carried whole. It costs what the answer changed, never the page.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Taken {
+    pub base: i64,
     pub changed: BTreeMap<(String, String), String>,
     pub removed: BTreeSet<(String, String)>,
     pub result: Option<String>,
@@ -207,16 +211,30 @@ impl PageRequest {
                 }
                 "open"
             }
-            Self::Rerun { page_ids } => {
+            Self::Rerun { page_ids, bases } => {
                 if page_ids.len() > PAGE_BATCH {
                     return Err(RemoteError::protocol(
                         "embedded:page re-runs too many pages",
                     ));
                 }
-                request = request.value(
-                    "pageIds",
-                    Value::Array(page_ids.iter().cloned().map(Value::String).collect()),
-                );
+                request = request
+                    .value(
+                        "pageIds",
+                        Value::Array(page_ids.iter().cloned().map(Value::String).collect()),
+                    )
+                    .value(
+                        "bases",
+                        Value::Array(
+                            bases
+                                .iter()
+                                .map(|base| {
+                                    base.map_or(Value::Null, |base| {
+                                        Value::Float64(Number::encode(base))
+                                    })
+                                })
+                                .collect(),
+                        ),
+                    );
                 "rerun"
             }
             Self::Close { page_id } | Self::Watch { page_id } => {
@@ -230,6 +248,7 @@ impl PageRequest {
             Self::Ack { page_id, taken } => {
                 request = request
                     .text("pageId", page_id)
+                    .number("base", taken.base)
                     .value(
                         "changed",
                         Taken::rows(
@@ -411,16 +430,36 @@ impl PageAnswer {
         self
     }
 
-    /// The digest of the part the answer leaves standing, when it carries none.
+    /// The base a watch's rows were answered against, when they were.
     #[must_use]
-    pub fn standing(&self) -> Option<&str> {
+    pub const fn base(&self) -> Option<i64> {
         match self {
-            Self::Rows { page, .. } => match &page.result {
-                Some(PullPart::Stands(hash)) => Some(hash),
-                _ => None,
-            },
+            Self::Rows {
+                page:
+                    PullPage {
+                        base,
+                        members: PullMembers::Changed { .. },
+                        ..
+                    },
+                ..
+            } => Some(*base),
             _ => None,
         }
+    }
+
+    /// Whether the answer leaves its part standing, carrying none.
+    #[must_use]
+    pub const fn stands(&self) -> bool {
+        matches!(
+            self,
+            Self::Rows {
+                page: PullPage {
+                    result: Some(PullPart::Stands),
+                    ..
+                },
+                ..
+            }
+        )
     }
 
     #[must_use]

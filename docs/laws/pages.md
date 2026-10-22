@@ -66,9 +66,8 @@ do not join are no result: the query's watch loads, and pins nothing, until ever
 answered. A page that leaves keeps its part, and the rows
 it discloses, until the next write of its query's result replaces or drops it in that write's
 transaction, so a reopened entry's result never shrinks before it grows. The page's record keeps
-only whether it answered and where a later page continues it, never a second copy of its part; the
-part keeps the deployment's digest of itself (`resultHash`), written in the transaction that writes
-the part. A
+only whether it answered, where a later page continues it and the base its members and part stand
+at (see below), never a second copy of its part. A
 page that arrives costs that page, never the whole list; a read costs the result it returns.
 
 A result holds a collaborative value by reference: any value of it equal to a collaborative value
@@ -133,14 +132,11 @@ when the write lands, never in part. Its result goes the same way, against the p
 acknowledged: a page's part (the skeleton, each row it splices in by reference and each
 collaborative value it names) has a digest that never covers a row's body, the deployment's page
 record keeps the digest of the part the device last took up, and an answer carries the part whole
-only when its run's digest differs, else only the digest (`resultHash`). A row whose value changed
+only when its run's digest differs (`resultHash`), else none. A row whose value changed
 changes no part, so an answer that changes rows in place costs those rows, never the result; a part
 whose skeleton changes (a row added, dropped or moved, a collaborative value's seq, or what the
 handler returns around its rows) goes whole, at the size the handler returns. An answer that leaves
-its part standing writes no part, and the members its write lets go of leave with it: the device
-takes it up only over a part stored under the digest it names, and reads the page whole again
-(`rerun`) when the part it holds is another (a refused answer cleared it, or the store closed before
-its `ack` went), never applying rows over a part they were not answered against. A member's hash
+its part standing writes no part, and the members its write lets go of leave with it. A member's hash
 leaves its collaborative fields out, so an answer still names each collaborative row's field
 manifest, whatever changed. An open or a re-run reads the page whole, its part included, and names
 every member. Those members are what the device last told the deployment it holds: once the store
@@ -150,7 +146,27 @@ body's hash, each row it no longer returns, and the digest of the part it carrie
 the watch's next answer carries only what changed after, and an `ack` costs what the answer
 changed, never the page. The device takes up no later answer of that page until the `ack` is answered and the watch has run
 again after it: an answer made against members older than the store's would leave out a row that
-changed back, and the device would keep the version it holds. The device reads a page it opens, and re-runs one its watch answered `split`,
+changed back, and the device would keep the version it holds. The page's members and part stand
+at a base, which the deployment's page record keeps: an `ack` names the base its answer was made
+against and moves the page on by one, changing nothing when the page stands at another; an open
+writes a new page at 0, and a re-run writes the page it replaces two past its base, which no device
+holding the page it replaces can hold (a device holds a base the deployment answered, or one past
+it while its `ack` is owed), so no answer made against one write of a page is taken up over
+another. Every answer names its base, and the device keeps the base it holds in its record of the
+page, written in the transaction that lands both the page's membership and its part: the
+answer's base for an open's or a re-run's answer and for a watch's answer that owes no `ack`, and
+one past it for one that does, as the deployment holds it once that `ack` is applied. A page whose
+part another page's write lands (the parts of a query's pages land in one write, staged after
+theirs) holds no base in its own write; the write landing the part writes its base. A watch's
+answer is taken up only when its base is the one the store holds; otherwise the device reads the
+page again (`rerun`) before applying anything, never applying rows or leaving a part standing
+over members or a part the answer was not made against: the store closed after the page's write
+and before its `ack` went (it holds one past the deployment's base) or before the write landing
+its part (it holds none), or a refused answer cleared the part (it holds none). A re-run names
+the base the device holds each page at, and its answer leaves out the bodies of rows whose hash
+the page's members hold only when that is the deployment's base; at another, every body goes, as
+the members it was acknowledged at are not the ones the store holds. Keeping the base costs a
+number on the page record and on the store's record of the page, never a walk of the members. The device reads a page it opens, and re-runs one its watch answered `split`,
 through `embedded:pull` (`open`, `rerun`) at one snapshot, which tiles it, and `embedded:page`
 `hold` then registers the pages that read answered: page records without holders, so no write fans
 to them and the registration reads no row a writer writes. The fan and the inbox keep only the pages a device holds without watching them.

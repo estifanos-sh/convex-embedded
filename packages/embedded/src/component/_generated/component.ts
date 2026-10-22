@@ -447,6 +447,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          base: number;
           changed: Array<{ hash: string; rowId: string; table: string }>;
           epoch: number;
           identity?: string;
@@ -501,6 +502,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             _creationTime: number;
             _id: string;
             args: any;
+            base: number;
             boundary?: {
               rowId: string;
               values: Array<
@@ -570,6 +572,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           identity?: string;
           pages: Array<{
             args: any;
+            base: number;
             boundary?: {
               rowId: string;
               values: Array<

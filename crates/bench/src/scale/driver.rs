@@ -28,12 +28,15 @@
 //! - `watch burst`: `n` held pages whose watches all answer twice in two transitions while no
 //!   acknowledgement of the first has been answered: the allocations to take every page up and
 //!   acknowledge it grow with the pages (at most 20x for 10x), the pages waiting on their
-//!   acknowledgements being looked at again only when it is sent, never on every turn.
+//!   acknowledgements being looked at again only when it is sent, never on every turn. The
+//!   deployment answers each page again once its first acknowledgement moves the page's base,
+//!   as Convex runs the watch again over the page record the acknowledgement changed.
 //! - `ack` and `answer`: one watched page of `n` rows answering again with one row changed: its
 //!   acknowledgement's frame is the same bytes whatever `n` is, and the turn that takes the
 //!   answer up, writes the page and sends the acknowledgement, and the decoding of the answer
 //!   within it, cost within 1.2x of what they did at `n` (docs/laws/pages.md: an answer and an
-//!   `ack` cost what changed, never the page).
+//!   `ack` cost what changed, never the page); an answer made against an older base is then
+//!   never applied or acknowledged, and the page is read whole again.
 //! - `dispatch`: the turn that sends a push while `n` mutations with large arguments are queued,
 //!   and while each queued mutation wrote a row of `d` bytes: the bytes allocated grow with what
 //!   the call carries (Convex's argument bound cuts it), never with what else is queued, and not
@@ -54,6 +57,7 @@
 //!   result arriving once: the allocations, bytes allocated and peak bytes of the transition, and
 //!   the bytes the driver keeps afterwards, stay those of one result whatever `n` is, and a
 //!   subscriber joining late costs what an `Arc` costs, whatever the result holds.
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -368,6 +372,7 @@ fn refused(dir: &Path, n: usize) -> Result<u64, String> {
             last: None,
             epoch: 0,
             result_key: "notes:list".to_owned(),
+            base: None,
         };
         store
             .remote()
@@ -390,6 +395,7 @@ fn refused(dir: &Path, n: usize) -> Result<u64, String> {
                 page_id: "0".repeat(64),
             },
             &page,
+            &[],
         )?;
         Ok::<_, storage::StorageError>(())
     })()
@@ -901,9 +907,16 @@ struct Deployment {
     socket: u32,
     version: (u32, u64),
     watching: Vec<(u64, String)>,
+    /// Each watched page's base, which an `ack` made against it moves on by one.
+    bases: BTreeMap<String, i64>,
+    /// Each watched page's last answer, as a watch's answer before its base is filled in
+    /// (`BASE`): what Convex runs the watch again to after an `ack` changes the page's record.
+    latest: BTreeMap<String, (u64, String)>,
     /// The session's `embedded:pull identity` read, once it asks.
     identity: Option<u64>,
     acks: usize,
+    /// The re-runs the driver asked for.
+    reruns: usize,
     /// The bytes of the last acknowledgement's frame.
     acked: usize,
     blocks: u64,
@@ -925,11 +938,25 @@ impl Deployment {
         self.allocated += usage.allocated;
     }
 
+    /// `answer`, a watch's answer of the page `query` watches, made against the page's base.
+    fn based(&mut self, query: u64, answer: &str) -> String {
+        let Some((_, id)) = self.watching.iter().find(|(watch, _)| *watch == query) else {
+            return answer.to_owned();
+        };
+        if !answer.contains(BASE) {
+            return answer.to_owned();
+        }
+        self.latest.insert(id.clone(), (query, answer.to_owned()));
+        let base = self.bases.get(id).copied().unwrap_or(0);
+        answer.replace(BASE, &base.to_string())
+    }
+
     fn transition(&mut self, query_set: u32, updates: &[(u64, String)]) {
         let (set, ts) = self.version;
         let modifications = updates
             .iter()
             .map(|(query, value)| {
+                let value = self.based(*query, value);
                 format!(
                     r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
                 )
@@ -949,8 +976,8 @@ impl Deployment {
     /// only what changed; either carries its result, the one row, whole.
     fn page(page_id: Option<&str>, at: usize, hash: &str, body: &str) -> String {
         let named = page_id.map_or_else(
-            || format!(r#""members":[{{"table":"notes","rowId":"r{at}"}}],"#),
-            |id| format!(r#""pageId":"{id}","removed":[],"#),
+            || format!(r#""base":0,"members":[{{"table":"notes","rowId":"r{at}"}}],"#),
+            |id| format!(r#""pageId":"{id}","removed":[],"base":{BASE},"#),
         );
         format!(
             r#"{{{named}"changes":[{{"op":"put","table":"notes","rowId":"r{at}","plainHash":"{hash}","fields":{{"body":"{body}"}}}}],"merge":[],"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{at}"}}],"resultFields":[],"resultHash":"{hash}{at}"}}"#
@@ -1003,12 +1030,14 @@ impl Deployment {
                             self.watching.push((query, id));
                         }
                         Some("identity") => self.identity = Some(query),
+                        Some("rerun") => self.reruns += 1,
                         _ => {}
                     }
                 }
                 self.transition(new, &updates);
             }
             Some("Mutation") => {
+                let mut again = None;
                 let request = &frame["args"][0]["request"];
                 let id = frame["requestId"].as_u64().unwrap_or(0);
                 let result = match request["kind"].as_str() {
@@ -1019,6 +1048,21 @@ impl Deployment {
                     Some("ack") => {
                         self.acks += 1;
                         self.acked = frame.to_string().len();
+                        let page = request["pageId"].as_str().unwrap_or("").to_owned();
+                        let hash = request["changed"][0]["hash"].as_str().unwrap_or("");
+                        let base = self.bases.entry(page.clone()).or_default();
+                        if Some(*base) == request["base"].as_i64() {
+                            *base += 1;
+                            // The watch runs again over the moved base; an answer the ack did not
+                            // take up goes again, made against it.
+                            again = self
+                                .latest
+                                .get(&page)
+                                .filter(|(_, answer)| {
+                                    !answer.contains(&format!(r#""plainHash":"{hash}""#))
+                                })
+                                .cloned();
+                        }
                         r#"{"pages":[]}"#.to_owned()
                     }
                     _ => "{}".to_owned(),
@@ -1027,6 +1071,9 @@ impl Deployment {
                     r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{result}}}"#
                 );
                 self.feed(&text);
+                if let Some(again) = again {
+                    self.transition(self.version.0, &[again]);
+                }
             }
             _ => {}
         }
@@ -1084,8 +1131,7 @@ struct Acked {
 
 /// A watch's answer for page `id` as the deployment makes it: the first `changed` rows carried
 /// with bodies `hash`, and the page's result, a list of its `n` rows each spliced in whole: the
-/// part whole while `whole`, else only its digest, as when the part the device last
-/// acknowledged stands.
+/// part whole while `whole`, else none, as when the part the device last acknowledged stands.
 fn watch_answer(id: &str, n: usize, changed: usize, hash: &str, whole: bool) -> String {
     let puts = (0..changed)
         .map(|at| {
@@ -1103,13 +1149,19 @@ fn watch_answer(id: &str, n: usize, changed: usize, hash: &str, whole: bool) -> 
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            r#""result":{{"page":[{skeleton}],"isDone":true,"continueCursor":"c"}},"resultRows":[{rows}],"resultFields":[],"resultHash":"{digest}""#
+            r#","result":{{"page":[{skeleton}],"isDone":true,"continueCursor":"c"}},"resultRows":[{rows}],"resultFields":[],"resultHash":"{digest}""#
         )
     } else {
-        format!(r#""resultHash":"{digest}""#)
+        String::new()
     };
-    format!(r#"{{"pageId":"{id}","removed":[],"changes":[{puts}],"merge":[],"files":[],{part}}}"#)
+    format!(
+        r#"{{"pageId":"{id}","removed":[],"base":{BASE},"changes":[{puts}],"merge":[],"files":[]{part}}}"#
+    )
 }
+
+/// Where a watch's answer names the base it was made against, which the deployment fills in as
+/// it sends the answer.
+const BASE: &str = "@base";
 
 fn acked(dir: &Path, n: usize) -> Result<Acked, String> {
     let name = format!("acks-{n}");
@@ -1126,7 +1178,11 @@ fn acked(dir: &Path, n: usize) -> Result<Acked, String> {
     let whole = deployment.acks;
     deployment.blocks = 0;
     deployment.allocated = 0;
-    let changed = watch_answer(&id, n, 1, "k", false);
+    let template = watch_answer(&id, n, 1, "k", false);
+    let changed = template.replace(
+        BASE,
+        &deployment.bases.get(&id).copied().unwrap_or(0).to_string(),
+    );
     let probe = format!(
         r#"{{"type":"Transition","startVersion":{{"querySet":0,"identity":0,"ts":"{at}"}},"endVersion":{{"querySet":0,"identity":0,"ts":"{at}"}},"modifications":[{{"type":"QueryUpdated","queryId":{query},"value":{changed},"logLines":[]}}]}}"#,
         at = timestamp(0)
@@ -1147,7 +1203,7 @@ fn acked(dir: &Path, n: usize) -> Result<Acked, String> {
         return Err("the changed answer does not decode".to_owned());
     }
     let before = super::store::files(&path);
-    deployment.transition(query_set, &[(query, changed.clone())]);
+    deployment.transition(query_set, &[(query, template)]);
     deployment.drain()?;
     let written = super::store::files(&path).saturating_sub(before);
     if whole != 1 || deployment.acks != 2 {
@@ -1156,10 +1212,23 @@ fn acked(dir: &Path, n: usize) -> Result<Acked, String> {
             deployment.acks
         ));
     }
+    let turn = (deployment.blocks, deployment.allocated);
+    // An answer made against the base the deployment held before the last `ack`, as after a store
+    // that closed before its `ack` went, is never applied: the page is read whole again.
+    let stale = watch_answer(&id, n, 1, "s", false).replace(BASE, "1");
+    deployment.transition(query_set, &[(query, stale)]);
+    deployment.drain()?;
+    if deployment.acks != 2 || deployment.reruns != 1 {
+        return Err(format!(
+            "an answer against another base was acknowledged {} times and read again {} times",
+            deployment.acks - 2,
+            deployment.reruns
+        ));
+    }
     Ok(Acked {
         frame: deployment.acked,
         wire: changed.len(),
-        turn: (deployment.blocks, deployment.allocated),
+        turn,
         decode: (decoded.blocks, decoded.allocated),
         written,
     })
@@ -1486,8 +1555,11 @@ fn watching(
         socket,
         version: (0, 0),
         watching: Vec::new(),
+        bases: BTreeMap::new(),
+        latest: BTreeMap::new(),
         identity: None,
         acks: 0,
+        reruns: 0,
         acked: 0,
         blocks: 0,
         allocated: 0,
@@ -1731,7 +1803,7 @@ fn answer(n: usize) -> Result<(u64, u64), String> {
     page.insert("changes", Value::Array(Vec::new()));
     page.insert("merge", Value::Array(Vec::new()));
     page.insert("files", Value::Array(Vec::new()));
-    page.insert("resultHash", Value::String("h".to_owned()));
+    page.insert("base", Value::Float64(0.0));
     let end = StateVersion {
         query_set: 1,
         identity: 0,

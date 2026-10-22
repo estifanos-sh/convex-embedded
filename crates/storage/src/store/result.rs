@@ -97,16 +97,6 @@ impl Txn<'_> {
         })
     }
 
-    pub(super) fn result_part_hosted(
-        &self,
-        key: &str,
-        position: &str,
-    ) -> Result<Option<String>, StorageError> {
-        let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.result_part_hosted(&identity, key, position))
-    }
-
     /// Every row the part of the result at `key` at `position` discloses as the store holds it:
     /// the rows it splices in and those it keeps after its page let go of them, beside the part.
     /// Its page's members are its page's membership, which the page's own writes let go of.

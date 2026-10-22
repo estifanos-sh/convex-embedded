@@ -18,12 +18,6 @@ impl Results<'_> {
         self.store.read(|txn| txn.result_since(key, known))
     }
 
-    /// The deployment's digest of the part of the result at `key` the page at `position` holds,
-    /// as its page answered it.
-    pub fn hosted(&self, key: &str, position: &str) -> Result<Option<String>, StorageError> {
-        self.store.read(|txn| txn.result_part_hosted(key, position))
-    }
-
     pub fn delete(&self, key: &str) -> Result<(), StorageError> {
         self.store.read(|txn| txn.atomic(|| txn.result_delete(key)))
     }

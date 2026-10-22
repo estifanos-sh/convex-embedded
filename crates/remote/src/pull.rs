@@ -185,9 +185,8 @@ pub struct PullResult {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PullPart {
     Whole(PullResult),
-    /// A watch's answer that left the part the device last acknowledged as it is: the digest the
-    /// deployment holds for it, which the part the device holds must be stored under.
-    Stands(String),
+    /// A watch's answer that left the part the device last acknowledged as it is.
+    Stands,
 }
 
 /// One `resultRows` address: an RFC 6901 JSON Pointer into the skeleton and the hosted row it
@@ -252,6 +251,9 @@ pub enum PullMembers {
 /// One complete authorized result from the app-defined retained pull query.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullPage {
+    /// The base of the deployment's page record (docs/laws/pages.md): the one a watch's answer
+    /// was made against, or the one an open or a re-run writes.
+    pub base: i64,
     pub members: PullMembers,
     pub changes: Vec<PullChange>,
     pub merge: Vec<PullMerge>,
@@ -264,9 +266,30 @@ pub struct PullPage {
 }
 
 impl PullPage {
+    /// Whether the deployment is told what the store took up of this answer: a watch's answer
+    /// that carried a body, dropped a row or carried its part.
+    pub(crate) fn owed(&self) -> bool {
+        match &self.members {
+            PullMembers::Whole(_) => false,
+            PullMembers::Changed { removed } => {
+                !self.changes.is_empty()
+                    || !removed.is_empty()
+                    || matches!(self.result, Some(PullPart::Whole(_)))
+            }
+        }
+    }
+
+    /// The base the deployment holds the page at once the store holds this answer and the `ack`
+    /// it owes is answered: each `ack` moves it on by one from the base its answer was made
+    /// against.
+    pub(crate) fn acknowledged(&self) -> i64 {
+        self.base.saturating_add(i64::from(self.owed()))
+    }
+
     /// The page the result fields `fields` hold beside its `members`, none of them past a page's
     /// own. Only a watch's answer (`members` changed) may leave its part standing.
     pub(crate) fn fields(mut fields: Fields, members: PullMembers) -> RemoteResult<Self> {
+        let base = fields.integer("base")?;
         fields.only(&[
             "changes",
             "merge",
@@ -279,15 +302,14 @@ impl PullPage {
         let changes = each(fields.array("changes")?, PullChange::decode)?;
         let merge = each(fields.array("merge")?, PullMerge::decode)?;
         let files = each(fields.array("files")?, PullFile::decode)?;
-        let hash = fields.string("resultHash")?;
         let result = match fields.present("result") {
             Some(skeleton) => PullPart::Whole(PullResult {
                 skeleton,
                 rows: PullResultRow::decode_all(fields.required("resultRows")?)?,
                 fields: result_fields(fields.required("resultFields")?)?,
-                hash: Some(hash),
+                hash: Some(fields.string("resultHash")?),
             }),
-            None if matches!(members, PullMembers::Changed { .. }) => PullPart::Stands(hash),
+            None if matches!(members, PullMembers::Changed { .. }) => PullPart::Stands,
             None => {
                 return Err(RemoteError::protocol(
                     "an open's or re-run's page carries no result",
@@ -295,6 +317,7 @@ impl PullPage {
             }
         };
         Ok(Self {
+            base,
             members,
             changes,
             merge,

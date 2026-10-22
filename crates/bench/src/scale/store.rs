@@ -1383,7 +1383,6 @@ fn holding(dir: &Path, n: usize) -> Result<u64, StorageError> {
             .collect(),
         fields: Vec::new(),
         page: Some(subscription.clone()),
-        hosted: None,
         skeleton_hash: [0; 32],
     };
     let before = held(&store)?;

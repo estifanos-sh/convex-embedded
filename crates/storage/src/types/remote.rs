@@ -95,10 +95,6 @@ pub struct ResultEntry {
     /// holds the page's members, which the store holds once, as the page's membership, and the
     /// part only whether it holds them, so a part read back names none.
     pub page: Option<String>,
-    /// The deployment's digest of the part as it answered it (`resultHash`), when a page
-    /// answered it: a watch's answer that leaves the part as it is names only this digest, and
-    /// is taken up only over a part stored under it (docs/laws/pages.md).
-    pub hosted: Option<String>,
     /// A digest of the skeleton and the rows it splices in.
     pub skeleton_hash: Digest,
 }
@@ -146,7 +142,6 @@ impl ResultEntry {
     pub(crate) fn record(&self, mut record: Record, held: &[bool]) -> Record {
         record = record
             .flag(self.page.is_some())
-            .opt_text(self.hosted.as_deref())
             .value(&self.skeleton)
             .count(self.rows.len());
         for (at, row) in self.rows.iter().enumerate() {
@@ -172,13 +167,6 @@ impl ResultEntry {
     /// Whether the part stored as `bytes` holds its page's members, read from its first byte.
     pub(crate) fn holds(bytes: &[u8]) -> Result<bool, StorageError> {
         Values::new(bytes).flag()
-    }
-
-    /// The deployment's digest of the part stored as `bytes`, read from its head.
-    pub(crate) fn hosted_of(bytes: &[u8]) -> Result<Option<String>, StorageError> {
-        let mut values = Values::new(bytes);
-        values.flag()?;
-        values.opt_text()
     }
 
     /// The rows the part splices in that its page does not hold (`held`, as [`Self::record`]
@@ -272,7 +260,6 @@ impl ResultEntry {
             rows: first.rows,
             fields: first.fields,
             page: None,
-            hosted: None,
             skeleton_hash: hash.finish(),
         })
     }
@@ -302,7 +289,6 @@ impl ResultEntry {
         values: &mut Values<'_>,
     ) -> Result<StoredPart, StorageError> {
         values.flag()?;
-        let hosted = values.opt_text()?;
         let skeleton = values.value()?;
         let mut unheld = FxHashSet::default();
         let rows = (0..values.count()?)
@@ -344,7 +330,6 @@ impl ResultEntry {
             rows,
             fields,
             page: None,
-            hosted,
             skeleton_hash: values
                 .bytes()?
                 .try_into()
@@ -459,6 +444,10 @@ pub struct RemoteHeldPage {
     /// The retained result the page's query answers into, which leaves with the query's last
     /// page when the query leaves the scope, even one it left while no driver ran.
     pub result_key: String,
+    /// The base the deployment holds the page's members and part at once this write's answer is
+    /// acknowledged (docs/laws/pages.md): a watch's answer is taken up only over the base it was
+    /// made against. None while no answer the deployment holds a base for stands.
+    pub base: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

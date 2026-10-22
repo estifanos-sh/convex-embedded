@@ -290,7 +290,6 @@ fn result() -> ResultEntry {
             at: "/text".to_owned(),
         }],
         page: Some("subscription".to_owned()),
-        hosted: Some("digest".to_owned()),
         skeleton_hash: [9; 32],
     }
 }
@@ -834,6 +833,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         last: text(full, "last"),
                         epoch: 3,
                         result_key: "result".to_owned(),
+                        base: full.then_some(3),
                     },
                 )?;
             }

@@ -320,7 +320,8 @@ impl Keys<'_> {
             .opt_text(page.cursor.as_deref())
             .opt_text(page.last.as_deref())
             .int(page.epoch)
-            .text(&page.result_key);
+            .text(&page.result_key)
+            .opt_int(page.base);
         self.write(key, record.into_bytes());
         Ok(())
     }
@@ -383,6 +384,7 @@ impl Keys<'_> {
             last: values.opt_text()?,
             epoch: values.int()?,
             result_key: values.text()?,
+            base: values.opt_int()?,
         })
     }
 

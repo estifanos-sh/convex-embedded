@@ -79,6 +79,12 @@ export const rerunValidator = v.object({
   kind: v.literal("rerun"),
   ...scope,
   pageIds: v.array(v.string()),
+  /**
+   * The base the replica holds each page at, by `pageIds`: a page it holds at another base than
+   * the deployment's is answered every body, since the members it was acknowledged at are not
+   * the ones its store holds.
+   */
+  bases: v.array(v.union(v.number(), v.null())),
   watch: v.optional(v.boolean()),
 });
 
@@ -110,14 +116,16 @@ const pageRequestValidator = v.union(
   v.object({ kind: v.literal("hold"), ...scope, registration: registrationValidator }),
   v.object({ kind: v.literal("close"), ...scope, pageId: v.string() }),
   /**
-   * What a watching replica's store took up of a watched page's answer, against the members the
-   * answer was made against: each row whose body it carried, with that body's hash, and each row
-   * it no longer returns. It costs what the answer changed, never the page.
+   * What a watching replica's store took up of a watched page's answer, against the members and
+   * part the answer was made against, at the `base` it named: each row whose body it carried,
+   * with that body's hash, each row it no longer returns, and the digest of the part it carried.
+   * It costs what the answer changed, never the page.
    */
   v.object({
     kind: v.literal("ack"),
     ...scope,
     pageId: v.string(),
+    base: v.number(),
     changed: v.array(v.object({ ...ackRowValidator.fields, hash: v.string() })),
     removed: v.array(ackRowValidator),
     /** The digest of the result part the answer carried, when it carried one. */
@@ -156,6 +164,8 @@ export const pageResultValidator = v.union(
   v.object({ pageId: v.string(), pending: v.literal(true) }),
   v.object({
     pageId: v.string(),
+    /** The base the page's record is written at. */
+    base: v.number(),
     members: v.array(rowValidator),
     ...pageRowsValidator.fields,
     ...resultPartValidator.fields,
@@ -174,6 +184,8 @@ export const watchRequestValidator = v.object({
 
 const watchedRows = {
   pageId: v.string(),
+  /** The base of the members and part it was made against (`Pages.acknowledge`). */
+  base: v.number(),
   ...pageRowsValidator.fields,
   removed: v.array(rowValidator),
   continueCursor: v.union(v.string(), v.null()),
@@ -182,13 +194,13 @@ const watchedRows = {
 /**
  * A watch's answer: what changed of the members the replica last acknowledged (the rows whose
  * hash differs, carried whole, and the rows it no longer returns) and of the result part it last
- * acknowledged (the part whole when its `resultHash` differs, else only the digest), or that the
- * page was closed, refused, or no longer fits one page (`split`), which the replica re-runs
- * through `embedded:page` to tile. It costs what changed, never the page.
+ * acknowledged (the part whole when its `resultHash` differs, else none), against the base it
+ * names, or that the page was closed, refused, or no longer fits one page (`split`), which the
+ * replica re-runs through `embedded:page` to tile. It costs what changed, never the page.
  */
 export const watchedValidator = v.union(
   v.object({ ...watchedRows, ...resultPartValidator.fields }),
-  v.object({ ...watchedRows, resultHash: v.string() }),
+  v.object(watchedRows),
   closedValidator,
   refusedValidator,
   v.object({ pageId: v.string(), split: v.literal(true) }),
@@ -338,6 +350,7 @@ export class Page {
         await ctx.runMutation(rows.acknowledge, {
           ...scope,
           pageId: request.pageId,
+          base: request.base,
           changed: request.changed,
           removed: request.removed,
           ...(request.result === undefined ? {} : { result: request.result }),
@@ -362,7 +375,14 @@ export class Page {
       if (page === null) results.push({ pageId, closed: true });
       else
         results.push(
-          ...(await this.rerun(ctx, scope, request.runtime, page, request.watch === true)),
+          ...(await this.rerun(
+            ctx,
+            scope,
+            request.runtime,
+            page,
+            request.bases[index] ?? null,
+            request.watch === true,
+          )),
         );
     }
     return { pages: await Page.carried(ctx, results) };
@@ -475,6 +495,7 @@ export class Page {
             ? { pageId, ...Page.refused(piece.run.refused), removed: left }
             : {
                 pageId,
+                base: piece.input.base,
                 members: piece.run.rows.map(({ table, rowId }) => ({ table, rowId })),
                 ...(await this.answer(ctx, runtime, piece.run, piece.input.members, prior)),
                 ...piece.part,
@@ -520,7 +541,11 @@ export class Page {
           pages.push({ pageId, closed: true });
           continue;
         }
-        const { pieces, prior, removed } = await this.reread(ctx, page);
+        const { pieces, prior, removed } = await this.reread(
+          ctx,
+          page,
+          request.bases[index] ?? null,
+        );
         groups.push({
           replaces: page._id,
           pages: pieces.map(({ input }) => Page.held(input, true)),
@@ -785,9 +810,10 @@ export class Page {
     scope: Scope,
     runtime: PageRequest["runtime"],
     page: HeldPage,
+    base: number | null,
     watch: boolean,
   ): Promise<PageResult[]> {
-    const { pieces, prior, removed } = await this.reread(ctx, page);
+    const { pieces, prior, removed } = await this.reread(ctx, page, base);
     const ids = await ctx.runMutation(this.installation.component.rows.write, {
       ...scope,
       replaces: page._id,
@@ -812,7 +838,7 @@ export class Page {
     const pageId = request.pageId;
     if (page === null || page === undefined) return { pageId, closed: true };
     if (page.dirty && page.members.length === 0) return { pageId, split: true };
-    const { pieces, prior, removed } = await this.reread(ctx, page, true);
+    const { pieces, prior, removed } = await this.reread(ctx, page, page.base, true);
     const [only] = pieces;
     if (pieces.length !== 1 || only?.run === undefined) return { pageId, split: true };
     const { input, run, part } = only;
@@ -822,8 +848,9 @@ export class Page {
     }
     return {
       pageId,
+      base: page.base,
       ...(await this.answer(ctx, request.runtime, run, input.members, prior)),
-      ...(part.resultHash === page.result ? { resultHash: part.resultHash } : part),
+      ...(part.resultHash === page.result ? {} : part),
       removed,
     };
   }
@@ -848,23 +875,28 @@ export class Page {
   }
 
   /** A held page's span run again, and what it held that the run no longer returns. */
-  private async reread(ctx: Reader, page: HeldPage, watch = false) {
+  /**
+   * `page` run again over its span: its pieces, the first at a base no replica holding `page` can
+   * hold, the members a replica holding `page` at `base` holds (none at another base, so every
+   * body goes), and the rows the pieces no longer return.
+   */
+  private async reread(ctx: Reader, page: HeldPage, base: number | null, watch = false) {
     const span = Page.span(page);
-    const pieces = await this.tile(
-      ctx,
-      watch ? { ...span, watch: true as const } : span,
-      page.rows,
-      MAX_PIECES,
+    const pieces = (
+      await this.tile(ctx, watch ? { ...span, watch: true as const } : span, page.rows, MAX_PIECES)
+    ).map((piece, index) =>
+      index === 0 ? { ...piece, input: { ...piece.input, base: page.base + 2 } } : piece,
     );
-    const prior = new Map(
-      page.members.map((member) => [memberKey(member.table, member.id), member]),
+    const members = page.members.map(
+      (member) => [memberKey(member.table, member.id), member] as const,
     );
+    const prior = new Map(base === page.base ? members : []);
     const kept = new Set(
       pieces.flatMap(({ run }) => run?.rows.map((row) => memberKey(row.table, row.rowId)) ?? []),
     );
-    const removed = [...prior.values()]
-      .filter((member) => !kept.has(memberKey(member.table, member.id)))
-      .map((member) => ({ table: member.table, rowId: member.id }));
+    const removed = members
+      .filter(([key]) => !kept.has(key))
+      .map(([, member]) => ({ table: member.table, rowId: member.id }));
     return { pieces, prior, removed };
   }
 
@@ -1019,6 +1051,7 @@ export class Page {
           ? this.bounds(span, span.order)
           : {}),
       members: await this.members(run.rows),
+      base: 0,
       ...(run.refused === undefined ? { result: part.resultHash } : {}),
       built: Page.built(run.rows),
       dirty: false,
@@ -1038,6 +1071,7 @@ export class Page {
       ...this.bounds(span, order),
       ...(rows === undefined ? {} : { rows }),
       members: [],
+      base: 0,
       dirty: true,
       holders: [],
       shapes: [],

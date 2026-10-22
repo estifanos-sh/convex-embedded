@@ -39,6 +39,9 @@ pub(crate) struct HeldWrite {
     pub page: storage::RemotePageWrite,
     pub receipt: storage::RemotePageReceipt,
     pub record: storage::RemoteHeldPage,
+    /// The records of the other pages whose parts this write lands, each at the base it holds
+    /// once its part does.
+    pub carried: Vec<storage::RemoteHeldPage>,
 }
 
 /// A page write the store applied: what it answered, and what its completion settles on the
@@ -244,7 +247,6 @@ impl PullLane {
             rows,
             fields: payload.fields,
             page,
-            hosted: payload.hash,
             skeleton_hash: hash.finish(),
         }
     }
@@ -264,13 +266,17 @@ impl PullLane {
                     page,
                     receipt,
                     record,
+                    carried,
                 } = *held;
                 store
                     .remote()
                     .page()
                     .attempt()
                     .write(&page.subscription, &receipt.page_id)?;
-                store.remote().held().write(page, &receipt, &record)
+                store
+                    .remote()
+                    .held()
+                    .write(page, &receipt, &record, &carried)
             }),
             RemoteWrite::Result(page) => session
                 .store

@@ -104,19 +104,21 @@ impl Subscription<'_> {
 
 impl HeldPage<'_> {
     /// Writes a held page's rows under its receipt and the record a restarted replica knows it
-    /// by, in one transaction; deleting its subscription forgets both.
+    /// by, in one transaction; deleting its subscription forgets both. `carried` are the records
+    /// of the other pages whose parts the write lands, each rewritten while it is still held.
     pub fn write(
         &self,
         pull: RemotePageWrite,
         receipt: &RemotePageReceipt,
         page: &RemoteHeldPage,
+        carried: &[RemoteHeldPage],
     ) -> Result<RemotePageWriteResult, StorageError> {
         if page.subscription != pull.subscription {
             return Err(StorageError::Unsatisfiable(
                 "a held page's record names another subscription".to_owned(),
             ));
         }
-        RemotePage { store: self.store }.apply(pull, Some(receipt), Some(page))
+        RemotePage { store: self.store }.apply(pull, Some(receipt), Some((page, carried)))
     }
 
     pub fn list(&self) -> Result<Vec<RemoteHeldPage>, StorageError> {
@@ -379,7 +381,7 @@ impl RemotePage<'_> {
         &self,
         mut pull: RemotePageWrite,
         receipt: Option<&RemotePageReceipt>,
-        held: Option<&RemoteHeldPage>,
+        held: Option<(&RemoteHeldPage, &[RemoteHeldPage])>,
     ) -> Result<RemotePageWriteResult, StorageError> {
         self.store.read(|txn| {
             if pull.subscription.is_empty() {
@@ -442,8 +444,16 @@ impl RemotePage<'_> {
                     let identity = txn.identity_key.read();
                     txn.driver.keys(&mut |keys| {
                         keys.page_receipt_write(&identity, &pull.subscription, &receipt.page_id)?;
-                        if let Some(held) = held {
+                        if let Some((held, carried)) = held {
                             keys.held_page_write(&identity, held)?;
+                            for other in carried {
+                                if keys
+                                    .held_page_read(&identity, &other.subscription)?
+                                    .is_some()
+                                {
+                                    keys.held_page_write(&identity, other)?;
+                                }
+                            }
                         }
                         Ok(())
                     })?;
