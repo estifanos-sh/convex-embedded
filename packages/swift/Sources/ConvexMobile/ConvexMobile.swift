@@ -82,6 +82,8 @@ public class ConvexClient {
               try v?.convexEncode() ?? "null"
             }) ?? [:], subscriber: adapter)
           result(.success(subscriptionHandle))
+        } catch let error as ClientError {
+          result(.failure(error))
         } catch {
           result(.failure(ClientError.InternalError(msg: error.localizedDescription)))
         }
@@ -200,8 +202,9 @@ public class ConvexClient {
 
   /// Closes the device's store once every write is durable, and ends its replication.
   ///
-  /// Not in convex-swift. Every call still waiting fails `EMBEDDED_CLOSED`, and every subscription
-  /// stops publishing, without completing. A call made after `close` opens the store again.
+  /// Not in convex-swift. The store settles every call in flight as it closes (a hosted call a
+  /// socket already took fails `EMBEDDED_HOSTED_INDETERMINATE`), and every subscription stops
+  /// publishing, without completing. A call made after `close` fails `EMBEDDED_CLOSED`.
   public func close() async throws {
     try await ffiClient.close()
   }
@@ -261,31 +264,21 @@ public protocol AuthProvider<T> {
 }
 
 /// A bridge that adapts the push-based `onIdToken` model to the pull-based `AuthTokenProvider`
-/// callback model used by the Rust client.
-///
-/// Caches the latest pushed token so that the Rust client can pull it if needed.
-private actor AuthTokenProviderBridge: AuthTokenProvider {
-  private var cachedToken: String?
-  private var getValidToken: () async throws -> String?
+/// callback model: the token last pushed, or a fresh one when the core forces a refresh. The core
+/// holds the token it last read and decides when to read another, so the bridge keeps none; a
+/// pushed token installs a new bridge. Immutable, so `@unchecked Sendable` holds.
+private final class AuthTokenProviderBridge: AuthTokenProvider, @unchecked Sendable {
+  let token: String?
+  let getValidToken: () async throws -> String?
 
   init(token: String?, getValidToken: @escaping () async throws -> String?) {
-    self.cachedToken = token
+    self.token = token
     self.getValidToken = getValidToken
   }
 
   func fetchToken(forceRefresh: Bool) async throws -> String? {
-    // Note: it's actually not required to treat this as a "force refresh". The
-    // `getValidToken` function just needs to ensure that it's valid, which means
-    // it can be an existing token that was previously cached elsewhere by the
-    // `AuthProvider`.
-    if forceRefresh, let freshToken = try? await getValidToken() {
-      cachedToken = freshToken
-    }
-    return cachedToken
-  }
-
-  func updateToken(_ token: String?) {
-    cachedToken = token
+    guard forceRefresh, let fresh = try? await getValidToken() else { return token }
+    return fresh
   }
 }
 
@@ -374,9 +367,9 @@ private final class AuthSession<T>: @unchecked Sendable {
       do {
         if let token {
           guard let current else { return nil }
-          await current.updateToken(token)
-          try await ffiClient.setAuthCallback(provider: current)
-          return current
+          let next = AuthTokenProviderBridge(token: token, getValidToken: current.getValidToken)
+          try await ffiClient.setAuthCallback(provider: next)
+          return next
         } else {
           try await ffiClient.setAuthCallback(provider: nil)
           authPublisher.send(.unauthenticated)
@@ -521,7 +514,7 @@ public class ConvexClientWithAuth<T>: ConvexClient {
   private typealias LoginStrategy = (@Sendable @escaping (String?) -> Void) async throws -> T
 }
 
-private class SubscriptionAdapter<T: Decodable>: QuerySubscriber {
+private class SubscriptionAdapter<T: Decodable>: TypedSubscriber {
   typealias Publisher = PassthroughSubject<T, ClientError>
 
   let publisher: Publisher
@@ -539,6 +532,10 @@ private class SubscriptionAdapter<T: Decodable>: QuerySubscriber {
     }
     publisher.send(
       completion: Subscribers.Completion.failure(err))
+  }
+
+  func onError(_ error: ClientError) {
+    publisher.send(completion: .failure(error))
   }
 
   func onUpdate(value: String) {

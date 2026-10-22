@@ -197,7 +197,8 @@ export class NativeStore implements StoreBinding {
             ? new SocketTransport(
                 {
                   frame: async (socket, message) =>
-                    (await held.deref()?.frame(socket, message)) ?? false,
+                    (await held.deref()?.frame(socket, message)) ??
+                    "the client this socket fed is gone",
                   closed: (socket, reason) => held.deref()?.closed(socket, reason),
                 },
                 this.transfer,

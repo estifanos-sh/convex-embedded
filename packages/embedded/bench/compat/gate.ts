@@ -132,8 +132,12 @@ export const rows = async (sources: Record<string, string>, js: string): Promise
 /** Where the device output's modules are written. */
 export const output = (paths: Paths): string => join(paths.target, "runtime/gate/js");
 
+/** The ICU data `build.ts` placed, which the gate's packs name and the bench gate maps. */
+export const icu = (paths: Pick<Paths, "target">): string =>
+  join(paths.target, "runtime/gate/icu.dat");
+
 /**
- * The device output `js` compiled by `pack` into the installed pack `packed`, with the ICU data
+ * The device output `js` compiled by `pack` into the installed pack `packed`, naming the ICU data
  * `build.ts` placed: the path of its manifest. Its hashes and store schema are none, which no row
  * reads.
  */
@@ -145,8 +149,7 @@ export const compile = (
   const store = `${packed}.schema`;
   writeFileSync(store, "");
   const none = "0".repeat(64);
-  const icu = join(paths.target, "runtime/gate/icu.dat");
-  execFileSync(paths.pack, [packed, "entry.js", js, icu, none, none, store], {
+  execFileSync(paths.pack, [packed, "entry.js", js, icu(paths), none, none, store], {
     stdio: "inherit",
   });
   return join(packed, "manifest");
@@ -169,7 +172,7 @@ export const pack = async (paths: Paths, sources: Record<string, string>): Promi
 export const smoke = async (paths: Paths): Promise<void> => {
   const packed = await pack(paths, modules(join(paths.root, GATE)));
   const run = { run: { name: "bench:page", kind: "query", args: { limit: 1 }, trace: false } };
-  const out = execFileSync(paths.bench, ["gate", packed], {
+  const out = execFileSync(paths.bench, ["gate", packed, icu(paths)], {
     encoding: "utf8",
     input: `${JSON.stringify(run)}\n`,
   });
@@ -265,7 +268,9 @@ export const engine = async (
   packed: string,
   rows: Row[],
 ): Promise<Map<string, Answer>> => {
-  const child = spawn(paths.bench, ["gate", packed], { stdio: ["pipe", "pipe", "inherit"] });
+  const child = spawn(paths.bench, ["gate", packed, icu(paths)], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const send = (line: unknown): void => {
     child.stdin.write(`${JSON.stringify(line)}\n`);

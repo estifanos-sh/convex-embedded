@@ -712,18 +712,20 @@ export class Rust {
   }
 
   /**
-   * `CoreEffect::peek`, which a native host's loop reads a turn's effects with: the effects a
-   * platform performs, and `taken`, decoded whole; a `settle` as far as its call, for the loop to
-   * read its answer or pass it on; every other effect read past, its bytes left as they lie. The
-   * bytes are the core's own, so a skipped text is not checked as UTF-8. Each type a skipped field
-   * names gets the `skip` that reads past it.
+   * `CoreEffect::peek`, which a native host's loop reads a turn's effects with: `taken`, which the
+   * loop answers itself, decoded whole; a `settle` as far as its call, for the loop to read its
+   * answer or pass it on; every other effect read past, its bytes left as they lie, the effects a
+   * platform performs marked so the loop can hand them over apart. The bytes are the core's own,
+   * so a skipped text is not checked as UTF-8. Each type a skipped field names gets the `skip`
+   * that reads past it.
    */
   peek(): string {
     const root = this.binding.core.effect;
     if (root === undefined) return "";
     const effect = this.binding.shapes.find((shape) => shape.name === root.name);
     if (effect === undefined) return "";
-    const decoded = new Set([...this.binding.performer.effects, "taken"]);
+    const decoded = new Set(["taken"]);
+    const performed = new Set(this.binding.performer.effects);
     const variants = effect.variants;
     const [settle] = variants.filter(([name]) => name === "settle");
     if (settle === undefined || settle[1][0]?.[0] !== "call") {
@@ -742,7 +744,8 @@ export class Rust {
           return `Ok(Self::${variant}${this.literal(fields, "read")})`;
         }
         const skips = fields.map(([, e]) => `                ${this.skip(e)}\n`).join("");
-        return `{\n${skips}                Err(Unread::Passed)\n            }`;
+        const unread = performed.has(name) ? "Unread::Platform" : "Unread::Passed";
+        return `{\n${skips}                Err(${unread})\n            }`;
       }),
     );
     const skippers = this.binding.shapes
@@ -758,10 +761,11 @@ export class Rust {
       "\n/// An effect of a turn a native host's loop did not decode.\n" +
       "#[derive(Debug)]\n" +
       `pub enum Unread {\n    /// A settlement, read as far as its call; its answer follows.\n    Settle { call: u32 },\n` +
+      "    /// An effect a platform performs, its bytes read past.\n    Platform,\n" +
       "    /// Any other effect, its bytes read past.\n    Passed,\n}\n\n" +
       `impl ${effect.name} {\n` +
       "    /// Reads one effect, deciding from its tag how much of it to decode: an effect the loop\n" +
-      "    /// answers or a platform performs is decoded, any other left unread.\n" +
+      "    /// answers is decoded, any other left unread.\n" +
       `    pub fn peek(input: &mut Reader<'_>) -> Result<Result<${effect.name}, Unread>, Refusal> {\n` +
       `        Ok(match input.tag(${variants.length})? {\n${arms}        })\n    }\n}\n\n${skippers}`
     );

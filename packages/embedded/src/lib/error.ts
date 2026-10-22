@@ -46,7 +46,8 @@ export const EMBEDDED_ERROR_CODES = {
   EMBEDDED_RUNTIME: "the device-local runtime could not start, or has since failed",
   EMBEDDED_REPLICATION: "replication failed while the device-local runtime stayed usable",
   EMBEDDED_DESYNC: "the deployment's disclosed members cannot be resolved by this replica",
-  EMBEDDED_UNSUPPORTED: "a local-capable function used a primitive the server cannot reproduce",
+  EMBEDDED_UNSUPPORTED:
+    "the device cannot honour this part of Convex's surface: a refused option, a browser without OPFS, or a replicated function reaching a table not replicated",
   EMBEDDED_FIELD_PENDING:
     "a collaborative field's state has not reached this device; it is read or written once it has",
   EMBEDDED_INVALID_ARGUMENT: "a caller passed input the called API does not accept",
@@ -177,6 +178,7 @@ function coded(failure: Failure, code: EmbeddedErrorCode, cause: unknown): Embed
   if (code === "EMBEDDED_COMMIT_INDETERMINATE")
     return new IndeterminateMutationError(message, options);
   if (code === "EMBEDDED_STORE_ENDED") return new StoreEndedError(message, options);
+  if (code === "EMBEDDED_CLOSED") return new EmbeddedClosedError(message);
   if (code === "EMBEDDED_INVALID_ARGUMENT" && refusal === undefined)
     return new EmbeddedInvalidArgumentError(message);
   const admission = ADMISSION_CODES.find((known) => known === refusal);

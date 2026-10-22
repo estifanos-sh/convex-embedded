@@ -51,12 +51,16 @@ struct Harness {
 }
 
 impl Harness {
-    /// The engine over the installed pack whose manifest is `path`.
-    fn open(path: &Path) -> Self {
+    /// The engine over the installed pack whose manifest is `path`, its `icu` section the file
+    /// `icu`, which no pack's directory holds.
+    fn open(path: &Path, icu: &str) -> Self {
         let (folder, root) = path.to_str().map_or_else(
             || fail("pack", "the manifest's path is not UTF-8"),
             pack::Folder::of,
         );
+        let section = pack::Section::new("icu", runtime::ICU, 0)
+            .unwrap_or_else(|| fail("pack", "no icu section"));
+        let folder = folder.with(section.file(), icu);
         let pack = pack::Installed::open(std::rc::Rc::new(folder), &root, &ENGINE)
             .unwrap_or_else(|error| fail("pack", &error.to_string()));
         let now = Now {
@@ -184,9 +188,10 @@ fn traced_json(traced: &[Traced]) -> Json {
     )
 }
 
-/// Serves the gate's lines until stdin ends.
-pub(crate) fn serve(path: &Path) {
-    let mut harness = Harness::open(path);
+/// Serves the gate's lines until stdin ends, over the pack whose manifest is `path` and the ICU data
+/// file `icu` it names.
+pub(crate) fn serve(path: &Path, icu: &str) {
+    let mut harness = Harness::open(path, icu);
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();
     let mut out = std::io::stdout().lock();

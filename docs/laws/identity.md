@@ -91,7 +91,10 @@ unplace's target), and applies only where they hold, so no op lands by position 
   The pause ends only on the read's answer, the provider's failure to give a token, `stop`, or
   another auth change. A session that cannot read the identity (no token, a refusal) starts again
   under the new provider. The core does all of it itself
-  (`crates/kernel/src/replication.rs`), a host only setting its client's source. A write the left
+  (`crates/kernel/src/replication.rs`), a host only setting its client's source. A plain
+  reconnect resends the token the session last read, as Convex's client does: the host is asked
+  again only for a new source or, forced, after the deployment refused one, so no host keeps a
+  token of its own. A write the left
   partition holds unpushed stays with it and lands once, under the identity it was made under.
   An application holding state across the move (an open document) drops it when the move is
   accepted, as it would on open. `set` and `clear` take one path: the identity the client ran as

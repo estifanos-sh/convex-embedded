@@ -8,7 +8,6 @@ import type { RemoteInit, WorkerFrame } from "./protocol";
 import type { Performers, Worker } from "./runtime";
 
 /** The driver reading this socket's frames has ended, so nothing reads them any more. */
-const DRIVER_ENDED = "the replication driver ended";
 
 /**
  * The one socket lifecycle. `idle` holds no socket; `connect` holds one that has not opened and
@@ -160,9 +159,9 @@ export class WorkerRemote {
       };
       // A frame is queued for the driver as it arrives, in order; a socket that can stop reading
       // waits for the driver to take it, so TCP holds the rest back at the server.
-      const ended = (): void => {
-        this.drop(new EmbeddedError("EMBEDDED_CLOSED", DRIVER_ENDED), 1000, DRIVER_ENDED);
-        this.closed(id, DRIVER_ENDED);
+      const ended = (unread: string): void => {
+        this.drop(new EmbeddedError("EMBEDDED_CLOSED", unread), 1000, unread);
+        this.closed(id, unread);
       };
       socket = this.dialer.dial(
         id,
@@ -181,7 +180,8 @@ export class WorkerRemote {
           },
           message: async (text) => {
             if (socket === undefined || !live()) return;
-            if (!(await this.ingress.frame(id, text)) && live()) ended();
+            const unread = await this.ingress.frame(id, text);
+            if (unread !== undefined && live()) ended(unread);
           },
         },
       );

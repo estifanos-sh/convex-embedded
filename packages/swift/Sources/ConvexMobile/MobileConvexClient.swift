@@ -48,13 +48,17 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
   {
     let device = try await opening.device()
     let encoded = try Self.encode(args)
-    return try await device.on {
-      let watch = device.watching(Watcher(subscriber))
-      device.give(
-        .watch(
-          watch: watch, provider: device.provider,
-          request: device.request(.query, name, encoded), hosted: device.deployment != nil))
-      return SubscriptionHandle { device.run { device.unwatch(watch) } }
+    do {
+      return try await device.on {
+        let watch = try device.watch(Watcher(subscriber)) {
+          .watch(
+            watch: $0, provider: device.provider,
+            request: device.request(.query, name, encoded), hosted: device.deployment != nil)
+        }
+        return SubscriptionHandle { device.run { device.unwatch(watch) } }
+      }
+    } catch {
+      throw Self.failure(error)
     }
   }
 
@@ -80,8 +84,8 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     }
   }
 
-  /// Closes the store once every write is durable and ends replication; every call still waiting
-  /// fails `EMBEDDED_CLOSED`. A later call opens the store again.
+  /// Closes the store once every write is durable and ends replication; the store settles every
+  /// call in flight as it closes, and a later call fails `EMBEDDED_CLOSED`.
   public func close() async throws {
     await opening.close()
   }
@@ -161,6 +165,12 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     .EmbeddedError(msg: message, code: code, refusal: refusal)
   }
 
+  /// What a subscriber hears for a watch's failed answer: Convex's server error, or a typed error
+  /// with its code and refusal.
+  fileprivate static func serverError(_ failure: Wire.Failure) -> ClientError {
+    failure.code.map { coded($0, failure.message, failure.refusal) } ?? .ServerError(msg: failure.message)
+  }
+
   fileprivate static func internalError(_ failure: Wire.Failure) -> ClientError {
     failure.code.map { coded($0, failure.message, failure.refusal) } ?? .InternalError(msg: failure.message)
   }
@@ -181,6 +191,7 @@ private actor Opening {
   private let subscriber: WebSocketStateSubscriber?
   private let store: EmbeddedStore
   private var opened: Task<Device, Error>?
+  private var closed = false
 
   init(deployment: Deployment?, subscriber: WebSocketStateSubscriber?, store: EmbeddedStore) {
     self.deployment = deployment
@@ -189,6 +200,10 @@ private actor Opening {
   }
 
   func device() async throws -> Device {
+    if closed {
+      throw ClientError.EmbeddedError(
+        msg: "method called after shutdown began", code: "EMBEDDED_CLOSED", refusal: nil)
+    }
     if let opened { return try await opened.value }
     let (deployment, subscriber, store) = (deployment, subscriber, store)
     let opening = Task {
@@ -220,11 +235,18 @@ private actor Opening {
   }
 
   func close() async {
+    closed = true
     guard let opening = opened else { return }
     opened = nil
     guard let device = try? await opening.value else { return }
     await device.close()
   }
+}
+
+/// A subscriber that hears a typed failure whole, rather than as the message and data
+/// `QuerySubscriber.onError` takes, which drop its code.
+protocol TypedSubscriber: QuerySubscriber {
+  func onError(_ error: ClientError)
 }
 
 /// A subscription's handler: each answer the core releases reaches the subscriber as Convex JSON.
@@ -240,9 +262,16 @@ private final class Watcher: Watching {
       switch answer {
       case .returned(let value)?: subscriber.onUpdate(value: try MobileConvexClient.json(value))
       case .threw(let failure)?:
-        let (message, data) = try MobileConvexClient.held(failure)
-        subscriber.onError(message: message, value: data)
-      case .failed(let failure)?: subscriber.onError(message: failure.message, value: nil)
+        guard failure.data == nil, let typed = subscriber as? TypedSubscriber else {
+          let (message, data) = try MobileConvexClient.held(failure)
+          return subscriber.onError(message: message, value: data)
+        }
+        typed.onError(MobileConvexClient.serverError(failure))
+      case .failed(let failure)?:
+        guard let typed = subscriber as? TypedSubscriber else {
+          return subscriber.onError(message: failure.message, value: nil)
+        }
+        typed.onError(MobileConvexClient.serverError(failure))
       default: return
       }
     } catch {

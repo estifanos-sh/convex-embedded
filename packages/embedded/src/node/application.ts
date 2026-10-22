@@ -1,4 +1,5 @@
 import { EmbeddedDefinitionError } from "../lib/error";
+import { packaged } from "../lib/packaged";
 import { record, text } from "../lib/record";
 import { stampLocal } from "../local/internal";
 import { access } from "node:fs/promises";
@@ -56,7 +57,13 @@ export class Application {
           { cause },
         );
       }
+      const icu = packaged("icu", "icu.dat");
+      if (icu === undefined)
+        throw new EmbeddedDefinitionError(
+          "The ICU data (dist/icu/icu.dat) is not part of this installation of the package.",
+        );
       application.bundle.root = root;
+      application.bundle.icu = icu;
     }
     if (application === undefined) {
       throw new EmbeddedDefinitionError(

@@ -28,7 +28,7 @@ const PENDING = `sha256:${"0".repeat(64)}`;
 /** Every file the contract writes beside the declaration's records, by what it holds. */
 export const FILES = {
   "call.rs": "crates/binding/src/call.rs",
-  "performer.rs": "crates/host/src/abi/c/performer.rs",
+  "Performed.hpp": "packages/embedded/cpp/ConvexEmbeddedPerformed.hpp",
   "call.ts": "packages/embedded/src/storage/call.ts",
   "wire.ts": "packages/embedded/src/contract/generated.ts",
   "contract.rs": "crates/storage/src/contract.rs",
@@ -86,7 +86,6 @@ const formatted = (root: string, written: string[]): void => {
 const format = (declaration: Declaration): Record<string, string> => {
   const sources: Record<string, string> = {
     [FILES["call.rs"]]: new Rust(declaration.binding, HEADER).source(),
-    [FILES["performer.rs"]]: new Performer(declaration.binding, HEADER).source(),
     [FILES["domain.rs"]]: declaration.digests.rust(HEADER),
   };
   for (const [name, record] of declaration.records) {
@@ -161,6 +160,7 @@ const render = (
     storage,
     host,
   });
+  outputs[join(root, FILES["Performed.hpp"])] = new Performer(declaration.binding, HEADER).source();
   outputs[join(root, FILES["Wire.swift"])] = new Swift(declaration.binding, HEADER).source();
   outputs[join(root, FILES["Limits.swift"])] = Swift.limits(HEADER, data.limits);
   outputs[join(root, FILES["Contract.swift"])] = Swift.contract(HEADER, { wire, storage, host });

@@ -16,7 +16,7 @@ import { runnerImport } from "vite-plus";
 
 import { build, type Plugin } from "esbuild";
 
-import { compile } from "./gate.ts";
+import { compile, icu } from "./gate.ts";
 
 // The bundler imports the package's modules without extensions, which Vite resolves and Node's
 // type stripping does not.
@@ -136,7 +136,9 @@ export const replay = async (
   const packed = compile(paths, js, join(out, "device.pack"));
 
   // QuickJS-ng: each step through the bench binary's gate mode, its port calls traced.
-  const child = spawn(paths.bench, ["gate", packed], { stdio: ["pipe", "pipe", "inherit"] });
+  const child = spawn(paths.bench, ["gate", packed, icu(paths)], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const declared = { ...(await indexes(paths, application.schema)), ...application.indexes };
   child.stdin.write(`${JSON.stringify({ indexes: declared })}\n`);

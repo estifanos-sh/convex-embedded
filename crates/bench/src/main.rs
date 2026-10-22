@@ -5,7 +5,7 @@
 //! - `merge`: the merge trace race and the engine parity the TypeScript port is held to
 //!   (`merge.rs`);
 //! - `memory`: what a device holds resident and peaks at (`memory.rs`);
-//! - `gate <pack>`: the compatibility gate's engine runner (`gate.rs`, the `runtime` feature);
+//! - `gate <pack> <icu>`: the compatibility gate's engine runner (`gate.rs`, the `runtime` feature);
 //! - `derive`: the contract derivations `tools/generate.ts` digests (`derive.rs`).
 #![expect(
     clippy::print_stdout,
@@ -42,12 +42,12 @@ fn main() -> ExitCode {
         )),
         Some((measure, rest)) if measure == "derive" => derive::run(rest),
         #[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
-        Some((measure, rest)) if measure == "gate" && !rest.is_empty() => {
-            gate::serve(std::path::Path::new(&rest[0]));
+        Some((measure, [pack, icu])) if measure == "gate" => {
+            gate::serve(std::path::Path::new(pack), icu);
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!("usage: bench scale | merge | memory [dir] | derive | gate <pack>");
+            eprintln!("usage: bench scale | merge | memory [dir] | derive | gate <pack> <icu>");
             ExitCode::FAILURE
         }
     }

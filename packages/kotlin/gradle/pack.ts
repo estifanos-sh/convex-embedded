@@ -1,4 +1,4 @@
-import { cp, mkdir, rm } from "node:fs/promises";
+import { copyFile, cp, mkdir, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -43,3 +43,5 @@ const placed = path.join(out, `${name}.pack`);
 await rm(placed, { force: true, recursive: true });
 await mkdir(out, { recursive: true });
 await cp(pack.dir, placed, { recursive: true });
+// The pack names ICU's section but its directory never holds it: the app carries the package's own.
+await copyFile(pack.icu.file, path.join(placed, pack.icu.name));

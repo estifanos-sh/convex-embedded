@@ -40,7 +40,8 @@ refuse each other rather than misread each other.
   the scope's workers)
   and `CoreAnswer` (how a call settles: committed, returned, threw, rejected, failed).
 - **`performer`**: the effects a native platform performs itself and the completions it posts
-  back, generated into `crates/host/src/abi/c/performer.rs` and the C header.
+  back, generated into `packages/embedded/cpp/ConvexEmbeddedPerformed.hpp`; the host splits each
+  turn's reply by it.
 - **`operations`**: the calls answered at once rather than through a turn: identity, receipts,
   `read`, id lookups, and file transfer chunks. Operation numbers follow declaration order.
 

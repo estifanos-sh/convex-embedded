@@ -7,8 +7,11 @@
 
 use std::process::ExitCode;
 
-use binding::{CoreAnswer, CoreCall, CoreEffect, Reply};
-use host::Turn;
+use std::ffi::c_void;
+
+use binding::{CoreAnswer, CoreCall, CoreEffect, FetchRequest, Header, Reply, Upload};
+use host::abi::c::{cem_buffer_free, CemBuffer, CemPerformer};
+use host::{Performer, Turn};
 use kernel::Outbox;
 use value::{Message, Value, Writer};
 
@@ -77,6 +80,96 @@ fn reply(size: usize) -> i64 {
     i64::try_from(usage.allocated).unwrap_or(i64::MAX)
 }
 
+/// Each effect a platform performs, once, and one settlement the application takes.
+fn performed(groups: u32) -> Vec<u8> {
+    let mut outbox = Outbox::default();
+    for group in 0..groups {
+        let socket = group;
+        let op = group;
+        outbox.effect(&CoreEffect::Connect {
+            socket,
+            url: "wss://example.convex.cloud/api/1.0/sync".to_owned(),
+            convex_client_header: "embedded-0.0.0".to_owned(),
+        });
+        outbox.effect(&CoreEffect::Send {
+            socket,
+            message: "{\"type\":\"ModifyQuerySet\"}".to_owned(),
+        });
+        outbox.effect(&CoreEffect::Close { socket });
+        outbox.effect(&CoreEffect::Auth {
+            op,
+            provider: 1,
+            force_refresh_token: false,
+        });
+        outbox.effect(&CoreEffect::Upload {
+            op,
+            upload: Upload {
+                size: 1024,
+                content_type: Some("text/plain".to_owned()),
+                upload_url: "https://example.convex.cloud/upload".to_owned(),
+            },
+        });
+        outbox.effect(&CoreEffect::Download {
+            op,
+            url: "https://example.convex.cloud/file".to_owned(),
+            chunk: 0,
+        });
+        outbox.effect(&CoreEffect::Cancel { op });
+        outbox.effect(&CoreEffect::Fetch {
+            op,
+            request: FetchRequest {
+                url: "https://example.com/".to_owned(),
+                method: "POST".to_owned(),
+                headers: (0..4)
+                    .map(|at| Header {
+                        name: format!("x-{at}"),
+                        value: "v".to_owned(),
+                    })
+                    .collect(),
+                body: Some(vec![7; 32]),
+            },
+        });
+        outbox.settle(group + 1, CoreAnswer::Done);
+    }
+    let mut out = Writer::new();
+    out.byte(0);
+    out.bool(false);
+    out.bool(false);
+    out.raw(&outbox.release());
+    out.finish()
+}
+
+const EFFECTS_PER_GROUP: u64 = 9;
+
+extern "C" fn handed(_: *mut c_void, buffer: CemBuffer) {
+    // SAFETY: the library handed this buffer over, and it is freed once.
+    unsafe { cem_buffer_free(buffer) };
+}
+extern "C" fn release(_: *mut c_void) {}
+
+/// What the loop allocates handing one turn of `groups` groups to a platform through the C ABI:
+/// reading the turn and crossing each effect, the platform's callbacks doing nothing.
+fn crossing(groups: u32) -> Result<(u64, u64), String> {
+    let reply = performed(groups);
+    let mut table: Box<dyn Performer> = Box::new(CemPerformer {
+        context: std::ptr::null_mut(),
+        perform: handed,
+        app: handed,
+        release,
+    });
+    let (usage, read) = HEAP.measure(|| {
+        let turn = Turn::read(reply)?;
+        table.perform(turn);
+        Ok::<(), binding::Failure>(())
+    });
+    read.map_err(|failure| failure.message)?;
+    Ok((usage.blocks, usage.allocated))
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a per-effect average for the report"
+)]
 pub(crate) fn run() -> ExitCode {
     let n = 1_000_u32;
     let counts = (cost(n, 8), cost(10 * n, 8));
@@ -122,7 +215,31 @@ pub(crate) fn run() -> ExitCode {
         reply(size).unsigned_abs(),
         reply(10 * size).unsigned_abs(),
     );
-    if by_effects && by_rows && by_piece && by_reply {
+    let groups = 100_u32;
+    let (Ok((few_blocks, few_bytes)), Ok((many_blocks, many_bytes))) =
+        (crossing(groups), crossing(10 * groups))
+    else {
+        eprintln!("the host loop refused a turn of performed effects");
+        return ExitCode::FAILURE;
+    };
+    let effects = u64::from(groups) * EFFECTS_PER_GROUP;
+    println!(
+        "H6 host: crossing per effect: {:.2} blocks, {:.1} bytes at {effects} effects; {:.2} blocks, {:.1} bytes at {} effects",
+        few_blocks as f64 / effects as f64,
+        few_bytes as f64 / effects as f64,
+        many_blocks as f64 / (10 * effects) as f64,
+        many_bytes as f64 / (10 * effects) as f64,
+        10 * effects,
+    );
+    let by_crossing = super::flat(
+        "H6",
+        "host: allocations crossing performed effects",
+        "blocks",
+        effects,
+        few_blocks,
+        many_blocks / 10,
+    );
+    if by_effects && by_rows && by_piece && by_reply && by_crossing {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

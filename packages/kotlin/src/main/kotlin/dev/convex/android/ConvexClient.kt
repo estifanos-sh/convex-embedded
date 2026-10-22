@@ -12,8 +12,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Contextual
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -123,7 +121,7 @@ open class ConvexClient(
         val subscription = ffiClient.subscribe(
             name,
             args?.mapValues { it.value.toJsonElement().toString() } ?: mapOf(),
-            object : QuerySubscriber {
+            object : QuerySubscriber, TypedSubscriber {
                 override fun onUpdate(value: String) {
                     try {
                         val data = jsonApi.decodeFromString<T>(value)
@@ -137,6 +135,10 @@ open class ConvexClient(
                         Log.e("QuerySubscriber.onUpdate", message, e)
                         cancel(message, e)
                     }
+                }
+
+                override fun onEmbeddedError(error: ClientException.EmbeddedException) {
+                    trySend(Result.failure(ServerError.from(error)))
                 }
 
                 override fun onError(message: String, value: String?) {
@@ -260,19 +262,24 @@ open class ConvexClient(
      * Returns once every write committed before the call is durable on the device, surviving a
      * power cut.
      *
-     * Not in Convex's client. Opens the store if no call has yet; a failure is thrown as the
-     * [ClientException] it is, not converted to a [ServerError].
+     * Not in Convex's client. Opens the store if no call has yet; a failure is thrown as a
+     * [ServerError] carrying its code, as a call's is.
      */
     suspend fun flush() {
-        ffiClient.flush()
+        try {
+            ffiClient.flush()
+        } catch (e: ClientException) {
+            throw e.toError()
+        }
     }
 
     /**
      * Closes the device's store once every write is durable, and ends its replication.
      *
-     * Not in Convex's client. Every call still waiting fails with [ServerError.code]
-     * `EMBEDDED_CLOSED`, and every subscription stops emitting, without completing. A call made
-     * after `close` opens the store again.
+     * Not in Convex's client. The store settles every call in flight as it closes (a hosted call a
+     * socket already took fails with [ServerError.code] `EMBEDDED_HOSTED_INDETERMINATE`), and every
+     * subscription stops emitting, without completing. A call made after `close` fails with
+     * [ServerError.code] `EMBEDDED_CLOSED`.
      */
     suspend fun close() {
         ffiClient.close()
@@ -352,7 +359,7 @@ class ConvexClientWithAuth<T>(
         return result.onSuccess { authData ->
             val token = authProvider.extractIdToken(authData)
             val bridge = AuthTokenProviderBridge(
-                initialToken = token,
+                token = token,
                 getValidToken = {
                     authProvider.loginFromCache(idTokenHandler).getOrNull()
                         ?.let { authProvider.extractIdToken(it) }
@@ -374,8 +381,11 @@ class ConvexClientWithAuth<T>(
         coroutineScope.launch {
             try {
                 if (token != null) {
-                    authBridge?.updateToken(token)
-                    authBridge?.let { ffiClient.setAuthCallback(it) }
+                    authBridge?.let { current ->
+                        val next = AuthTokenProviderBridge(token, current.getValidToken)
+                        authBridge = next
+                        ffiClient.setAuthCallback(next)
+                    }
                 } else {
                     authBridge = null
                     ffiClient.setAuthCallback(null)
@@ -390,29 +400,16 @@ class ConvexClientWithAuth<T>(
 
     /**
      * Adapts the push-based [onIdToken] model to the pull-based [AuthTokenProvider] callback
-     * model used by the Rust client.
-     *
-     * Caches the latest pushed token so the Rust client can pull it on demand (e.g. on WebSocket
-     * reconnect). When [forceRefresh] is requested, delegates to [loginFromCache] via the
-     * [getValidToken] lambda to obtain a fresh token.
+     * model: the token last pushed, or a fresh one from [getValidToken] when the core forces a
+     * refresh. The core holds the token it last read and decides when to read another, so the
+     * bridge keeps none; a pushed token installs a new bridge.
      */
-    private inner class AuthTokenProviderBridge(
-        initialToken: String?,
-        private val getValidToken: suspend () -> String?
+    private class AuthTokenProviderBridge(
+        private val token: String?,
+        val getValidToken: suspend () -> String?
     ) : AuthTokenProvider {
-        private val mutex = Mutex()
-        private var cachedToken: String? = initialToken
-
-        override suspend fun fetchToken(forceRefresh: Boolean): String? = mutex.withLock {
-            if (forceRefresh) {
-                cachedToken = getValidToken()
-            }
-            cachedToken
-        }
-
-        suspend fun updateToken(token: String?) = mutex.withLock {
-            cachedToken = token
-        }
+        override suspend fun fetchToken(forceRefresh: Boolean): String? =
+            if (forceRefresh) getValidToken() else token
     }
 }
 

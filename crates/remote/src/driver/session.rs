@@ -277,20 +277,21 @@ impl Session {
         }
     }
 
-    /// Starts a connection: the provider's token first, when the session authenticates, forced
-    /// fresh only after the deployment refused one; a plain reconnect resends the last, as
-    /// Convex's client does.
+    /// Starts a connection: the provider's token first when the session authenticates and holds
+    /// none, forced fresh after the deployment refused one; a plain reconnect resends the token it
+    /// holds without asking the host, as Convex's client does, so no host keeps a token of its own.
     fn begin(&mut self) -> RemoteResult<()> {
-        if let Some(provider) = self.provider() {
-            let op = self.ops.issue(Host::Link)?;
-            self.effects.push(Effect::Auth {
-                op,
-                provider,
-                force_refresh: self.auth_stale,
-            });
-            self.link = Link::Token { op };
-        } else {
-            self.connect()?;
+        match self.provider() {
+            Some(provider) if self.auth_stale || self.token.is_none() => {
+                let op = self.ops.issue(Host::Link)?;
+                self.effects.push(Effect::Auth {
+                    op,
+                    provider,
+                    force_refresh: self.auth_stale,
+                });
+                self.link = Link::Token { op };
+            }
+            _ => self.connect()?,
         }
         Ok(())
     }

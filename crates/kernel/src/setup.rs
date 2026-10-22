@@ -9,10 +9,12 @@
 
 use storage::{Check, EmbeddedStore, MigrationStep, StorageError, StoreSchema, Target};
 
+use crate::handlers::Root;
+
 pub struct Setup {
     /// The install this setup answers.
     pub(crate) call: u32,
-    pub(crate) root: String,
+    pub(crate) root: Root,
     target: Target,
     stage: Stage,
     /// The generations the store no longer reads from, deleted after the install is answered.
@@ -47,7 +49,7 @@ impl Setup {
     ///
     /// # Errors
     /// A schema the store refuses to hold.
-    pub fn new(call: u32, root: String, schema: StoreSchema) -> Result<Self, StorageError> {
+    pub(crate) fn new(call: u32, root: Root, schema: StoreSchema) -> Result<Self, StorageError> {
         Ok(Self {
             call,
             root,

@@ -159,8 +159,11 @@ The packer (`crates/runtime`, `pack`, run by `src/bundler/packer.ts`) writes a p
 each section placed under its digest unless it is there already, the manifest last through one
 rename, so a reader sees the old pack or the new one whole, and every section the new manifest
 does not name deleted after it. The ICU data is Convex's `icudtl.dat` as the package ships it
-(`dist/icu/icu.dat`, written by `node tools/build.ts icu`), which the pack's directory links to
-rather than copies, so no application holds a second one; its items are the entries
+(`dist/icu/icu.dat`, written by `node tools/build.ts icu`), which the manifest names as the `icu`
+section but the pack's directory never holds, so no application's tree carries a copy: Node and
+Bun map the package's own file in place (`CoreInput::Install`'s `icu`), a browser downloads it
+from the package's asset, and a native build places it from the package beside the other
+sections (`packages/kotlin/gradle/pack.ts`, React Native's `place`); its items are the entries
 `icu/<name>`, and `Dat` reads the file's table once and an item's range at its first use, never
 the whole file. A packer built for another engine than the package's (a contract rotated since
 `node tools/build.ts packer` last ran) writes a manifest the app would refuse, so the bundler

@@ -71,15 +71,17 @@ impl Calls {
 
     /// Takes one of the host's inputs that concerns the calls; any other is not theirs. A call
     /// after the store began to close is refused: what the application asked before it still runs.
-    pub(crate) fn take(&mut self, input: CoreInput, open: bool, outbox: &mut Outbox) {
+    pub(crate) fn take(
+        &mut self,
+        input: CoreInput,
+        refused: Option<&CoreAnswer>,
+        outbox: &mut Outbox,
+    ) {
         match input {
-            CoreInput::Call { call, request } => {
-                if open {
-                    self.arrive(Waiting { call, request }, outbox);
-                } else {
-                    outbox.settle(call, ended());
-                }
-            }
+            CoreInput::Call { call, request } => match refused {
+                None => self.arrive(Waiting { call, request }, outbox),
+                Some(refused) => outbox.settle(call, refused.clone()),
+            },
             CoreInput::Abandon { call } => {
                 if let Some(at) = self.blocked.iter().position(|waiting| waiting.call == call) {
                     self.blocked.remove(at);
@@ -92,10 +94,14 @@ impl Calls {
 
     /// The calls to run now. Once the store is closing, the calls still waiting for a partition
     /// that nothing can now enter are refused.
-    pub(crate) fn serve(&mut self, open: bool, outbox: &mut Outbox) -> Vec<Ready> {
-        if !open {
+    pub(crate) fn serve(
+        &mut self,
+        refused: Option<&CoreAnswer>,
+        outbox: &mut Outbox,
+    ) -> Vec<Ready> {
+        if let Some(refused) = refused {
             for waiting in self.blocked.drain(..) {
-                outbox.settle(waiting.call, ended());
+                outbox.settle(waiting.call, refused.clone());
             }
         }
         std::mem::take(&mut self.ready)
@@ -203,12 +209,6 @@ impl Calls {
             Verdict::Offline => outbox.settle(waiting.call, offline()),
         }
     }
-}
-
-#[cold]
-#[inline(never)]
-pub(crate) fn ended() -> CoreAnswer {
-    crate::failed(&binding::Failure::from(storage::StorageError::Ended))
 }
 
 /// A call made as a provider naming an identity this device has not accepted, with no deployment

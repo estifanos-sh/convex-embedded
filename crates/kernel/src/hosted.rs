@@ -15,7 +15,8 @@
 //! session, so the deployment runs it once; a worker that may replay it keeps that number as its
 //! receipt, and the replay goes again under it. Only one the store's close took after a socket
 //! did is `EMBEDDED_HOSTED_INDETERMINATE`: nothing is left to send it again; one the close took
-//! before it was sent answers `EMBEDDED_STORE_ENDED`.
+//! before it was sent answers `EMBEDDED_CLOSED`, and one an ended store took
+//! `EMBEDDED_STORE_ENDED`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -347,7 +348,8 @@ impl Core {
         for asked in std::mem::take(&mut self.hosted.waiting) {
             self.hosted.visits += 1;
             if !open {
-                self.outbox.settle(asked.call, crate::calls::ended());
+                self.outbox
+                    .settle(asked.call, crate::failed(&self.refused().into()));
                 continue;
             }
             if matches!(deployed, Deployed::None) {
@@ -377,7 +379,8 @@ impl Core {
         for asked in std::mem::take(&mut self.hosted.mutations) {
             self.hosted.visits += 1;
             if !open {
-                self.outbox.settle(asked.call, crate::calls::ended());
+                self.outbox
+                    .settle(asked.call, crate::failed(&self.refused().into()));
                 continue;
             }
             if matches!(deployed, Deployed::None) {

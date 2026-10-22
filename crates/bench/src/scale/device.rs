@@ -52,6 +52,13 @@ use value::{Object, Value};
 
 use crate::HEAP;
 
+/// The package's ICU data, which a pack names but no pack's directory holds: the host places it
+/// from the package, as a native build does.
+const ICU: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packages/embedded/dist/icu/icu.dat"
+);
+
 pub(super) const WALL_MS: f64 = 1_792_238_400_000.0;
 
 pub(super) struct Driven {
@@ -95,11 +102,13 @@ impl Driven {
     ) -> Result<Self, String> {
         std::fs::remove_dir_all(path).ok();
         std::fs::create_dir_all(path).map_err(|error| error.to_string())?;
-        let placed = kernel::place(
-            &pack::Directory::new(pack),
-            &path.join("pack").to_string_lossy(),
-        )
-        .map_err(|failure| failure.message)?;
+        let icu = pack::Section::new("icu", runtime::ICU, 0).ok_or("no icu section")?;
+        let origin = pack::Renamed {
+            files: vec![(icu.file(), ICU.to_owned())],
+            rest: Box::new(pack::Directory::new(pack)),
+        };
+        let placed = kernel::place(&origin, &path.join("pack").to_string_lossy())
+            .map_err(|failure| failure.message)?;
         let db = path.join("device.db").to_string_lossy().into_owned();
         // The store laid out for the pack's schema before the core opens it, as a host does.
         {
@@ -134,6 +143,7 @@ impl Driven {
             call,
             root: placed.root,
             files: Vec::new(),
+            icu: None,
         }];
         install.extend(with);
         driven.drive(install)?;

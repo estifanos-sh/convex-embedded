@@ -208,16 +208,45 @@ pub(crate) struct Handlers {
     sleeping: Sleepers,
 }
 
-/// The installed pack whose manifest is the file `root`: a path natively, and the name the worker
-/// placed it under in a browser.
-fn installed(root: &str) -> Result<pack::Installed, pack::Error> {
+/// Where the application's installed pack lies: its manifest, a path natively and the name the
+/// worker placed it under in a browser, and the ICU data file a host maps as its `icu` section in
+/// place of a copy beside the manifest (the package's own, on Node and Bun).
+#[derive(Clone)]
+pub(crate) struct Root {
+    pub(crate) manifest: String,
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "a browser's worker places ICU's section in OPFS")
+    )]
+    pub(crate) icu: Option<String>,
+}
+
+impl Root {
+    pub(crate) const fn new(manifest: String, icu: Option<String>) -> Self {
+        Self { manifest, icu }
+    }
+}
+
+/// The installed pack `root` names.
+fn installed(root: &Root) -> Result<pack::Installed, pack::Error> {
     #[cfg(unix)]
     let (place, root) = {
-        let (folder, file) = pack::Folder::of(root);
+        let (folder, file) = pack::Folder::of(&root.manifest);
+        let folder = match &root.icu {
+            Some(icu) => {
+                let section = pack::Section::new("icu", runtime::ICU, 0)
+                    .ok_or_else(|| pack::Error::Malformed("icu".to_owned()))?;
+                folder.with(section.file(), icu)
+            }
+            None => folder,
+        };
         (std::rc::Rc::new(folder), file)
     };
     #[cfg(target_arch = "wasm32")]
-    let (place, root) = (std::rc::Rc::new(storage::opfs::Folder), root.to_owned());
+    let (place, root) = (
+        std::rc::Rc::new(storage::opfs::Folder),
+        root.manifest.clone(),
+    );
     pack::Installed::open(place, &root, &runtime::ENGINE)
 }
 
@@ -246,7 +275,7 @@ pub fn place(origin: &dyn pack::Origin, dir: &str) -> Result<Placed, Failure> {
     let root = install.root().to_string_lossy().into_owned();
     let store = pack::Name::decode(STORE_SCHEMA)
         .ok_or_else(|| pack::Error::Malformed(STORE_SCHEMA.to_owned()))
-        .and_then(|name| pack::Pack::read(&mut installed(&root)?, &name))
+        .and_then(|name| pack::Pack::read(&mut installed(&Root::new(root.clone(), None))?, &name))
         .map_err(|error| refused(&error))?
         .to_vec();
     Ok(Placed {
@@ -262,7 +291,7 @@ const STORE_SCHEMA: &str = "app/schema";
 
 /// The store's schema the installed pack at `root` holds, `None` for a pack whose application
 /// declares no table, which carries it empty.
-pub(crate) fn schema(root: &str) -> Result<Option<storage::StoreSchema>, Failure> {
+pub(crate) fn schema(root: &Root) -> Result<Option<storage::StoreSchema>, Failure> {
     let name = pack::Name::decode(STORE_SCHEMA)
         .ok_or_else(|| definition(&pack::Error::Malformed(STORE_SCHEMA.to_owned()).to_string()))?;
     let mut pack = installed(root).map_err(|error| definition(&error.to_string()))?;
@@ -380,7 +409,7 @@ fn pending(value: &Value) -> bool {
 
 impl Handlers {
     /// Opens the application's installed pack, rooted at `root`, in a warm engine.
-    pub(crate) fn open(root: &str, entropy: &mut Entropy, now: Time) -> Result<Self, Failure> {
+    pub(crate) fn open(root: &Root, entropy: &mut Entropy, now: Time) -> Result<Self, Failure> {
         let mut pack = installed(root).map_err(|error| definition(&error.to_string()))?;
         let registry = runtime::functions(&mut pack)
             .map_err(|error| definition(&error.to_string()))

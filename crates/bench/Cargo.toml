@@ -15,7 +15,15 @@ doctest = false
 
 [features]
 # The core over an application's pack: the device scale gates (`scale/device.rs`).
-device = ["dep:binding", "dep:host", "dep:kernel", "kernel/bench", "dep:pack", "dep:runtime"]
+device = [
+  "dep:binding",
+  "dep:host",
+  "host/abi-c",
+  "dep:kernel",
+  "kernel/bench",
+  "dep:pack",
+  "dep:runtime",
+]
 # The engines the merge race runs ours beside; only that race links them.
 rivals = ["dep:automerge", "dep:diamond-types", "dep:jumprope", "dep:loro", "dep:yrs"]
 # QuickJS-ng's engine: the compatibility gate's runner and the bytecode contract derivation.

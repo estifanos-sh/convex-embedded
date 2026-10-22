@@ -366,13 +366,15 @@ export interface CallSurface {
 }
 
 /**
- * Where the application's pack stands for the core to install it: its manifest `root`, and the
+ * Where the application's pack stands for the core to install it: its manifest `root`, the
  * `files` a development server serves, which the core places beside it first (none once the host
- * placed every file).
+ * placed every file), and on Node and Bun the package's `icu` data file, mapped as the pack's ICU
+ * section.
  */
 export interface Placed {
   root: string;
   files: PackFile[];
+  icu?: string;
 }
 
 /** The application's functions in the core. */
@@ -407,10 +409,10 @@ export interface AuthSource {
 export interface RemoteTransportIngress {
   closed(socket: number, reason: string): void;
   /**
-   * Queues a frame of `socket` now; resolves once the driver took it on its credit, `false` once
-   * it has ended.
+   * Queues a frame of `socket` now; resolves `undefined` once the driver took it on its credit, or
+   * the reason it never will once it has ended.
    */
-  frame(socket: number, message: string): Promise<boolean>;
+  frame(socket: number, message: string): Promise<string | undefined>;
 }
 
 /** One thing the driver's turns did that the runtime acts on, in the order they did it. */

@@ -16,6 +16,11 @@ pub enum StorageError {
     )]
     Ended,
 
+    /// A call on a store its host closed, in the words Convex's client refuses a call after
+    /// `close` with.
+    #[error("method called after shutdown began")]
+    Closed,
+
     /// An engine or binding assumption broke: a store job panicked, and the instance ended.
     #[error("invariant broke: {0}")]
     Invariant(String),
@@ -100,6 +105,7 @@ impl StorageError {
             Self::Desync { .. } => "EMBEDDED_DESYNC",
             Self::CommitIndeterminate(_) => "EMBEDDED_COMMIT_INDETERMINATE",
             Self::Ended => "EMBEDDED_STORE_ENDED",
+            Self::Closed => "EMBEDDED_CLOSED",
             Self::Invariant(_) => "EMBEDDED_INVARIANT",
             Self::Inadmissible(..) => "EMBEDDED_INADMISSIBLE",
             Self::InvalidArgument(_) | Self::Convex(_) => "EMBEDDED_INVALID_ARGUMENT",
@@ -141,6 +147,7 @@ impl StorageError {
             | Self::CommitIndeterminate(_)
             | Self::Decode { .. }
             | Self::Ended
+            | Self::Closed
             | Self::Invariant(_)
             | Self::Engine(_)
             | Self::Desync { .. }

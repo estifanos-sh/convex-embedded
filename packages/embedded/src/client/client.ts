@@ -40,7 +40,6 @@ import {
   EmbeddedInvalidArgumentError,
   EmbeddedUnsupportedError,
   EmbeddedOfflineError,
-  StoreEndedError,
   reportListenerError,
 } from "../lib/error";
 import { handle } from "./handle";
@@ -597,8 +596,8 @@ export class EmbeddedClient implements QuerySource {
    * Closes the local runtime, replication transport, field handles, and active watchers. Mutations
    * already accepted commit first, and the store is synced as by {@link EmbeddedClient.flush}; a
    * plain Convex mutation or action still awaiting the deployment rejects
-   * `EMBEDDED_HOSTED_INDETERMINATE`. Every call after it throws `EMBEDDED_CLOSED`, but `flush()`,
-   * which throws `EMBEDDED_STORE_ENDED`.
+   * `EMBEDDED_HOSTED_INDETERMINATE`. Every call after it, `flush()` included, throws
+   * `EMBEDDED_CLOSED`.
    *
    * @returns Resolves after owned runtime resources have stopped, or rejects with the failure that
    * kept one from stopping cleanly, such as a store's failed shutdown sync. Repeated calls share
@@ -616,10 +615,11 @@ export class EmbeddedClient implements QuerySource {
    *
    * @returns Resolves once those writes are synced.
    * @throws {@link EmbeddedError} `EMBEDDED_COMMIT_INDETERMINATE` when the sync fails, which ends
-   * the store instance, and `EMBEDDED_STORE_ENDED` once the client or its store has ended.
+   * the store instance, `EMBEDDED_CLOSED` once the client closed, and `EMBEDDED_STORE_ENDED` once
+   * its store has ended.
    */
   async flush(): Promise<void> {
-    if (this.ended) throw new StoreEndedError();
+    if (this.ended) throw new EmbeddedClosedError();
     if (!this.opened) return;
     const { runner } = await this.current();
     await runner.flush();

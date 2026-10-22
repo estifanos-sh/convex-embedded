@@ -14,8 +14,8 @@ export class CoreRemote {
     await this.loop.ask({ kind: "stop" });
   }
 
-  /** Answers once the client took the frame; `false` once no core reads them. */
-  frame(socket: number, text: string): Promise<boolean> {
+  /** Answers `undefined` once the client took the frame, or the reason no core reads it. */
+  frame(socket: number, text: string): Promise<string | undefined> {
     return this.loop.frame(socket, text);
   }
 

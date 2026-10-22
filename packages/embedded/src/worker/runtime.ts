@@ -17,6 +17,8 @@ export interface WorkerBundle {
    * the origin-private file system in a browser.
    */
   root: string;
+  /** On Node and Bun, the package's ICU data file, which no pack's directory holds. */
+  icu?: string;
   manifest?: RuntimeFunctionManifest;
   moduleGraphHash?: string;
   storeSchema: StoreSchema;
@@ -87,7 +89,11 @@ export class Worker {
     const migrated = store.functions.migrated(progress);
     try {
       return await CoreRunner.open(store, bundle.storeSchema, {
-        pack: { root: bundle.root, files: [] },
+        pack: {
+          root: bundle.root,
+          files: [],
+          ...(bundle.icu === undefined ? {} : { icu: bundle.icu }),
+        },
         remote,
         trace,
       });

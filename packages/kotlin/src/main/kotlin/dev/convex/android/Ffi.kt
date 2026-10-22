@@ -29,6 +29,12 @@ interface QuerySubscriber {
     fun onError(message: String, value: String?)
 }
 
+/** A [QuerySubscriber] [ConvexClient] makes, handed a failure that carries an Embedded code whole. */
+@PublishedApi
+internal interface TypedSubscriber {
+    fun onEmbeddedError(error: ClientException.EmbeddedException)
+}
+
 /** The argument [SubscriptionHandle]'s constructor takes, kept from the official SDK's generated bindings. */
 object NoPointer
 

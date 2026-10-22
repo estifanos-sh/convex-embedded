@@ -339,9 +339,14 @@ impl Pack for Installed {
 }
 
 /// A directory of the host's file system: a section is mapped read-only, so a lease is a range of
-/// the mapping and the operating system pages in only what a read touches.
+/// the mapping and the operating system pages in only what a read touches. A file the host holds
+/// outside the directory (the package's ICU data, which every application on Node and Bun shares)
+/// is read from its own path.
 #[cfg(unix)]
-pub struct Folder(std::path::PathBuf);
+pub struct Folder {
+    dir: std::path::PathBuf,
+    outside: Option<(String, std::path::PathBuf)>,
+}
 
 #[cfg(unix)]
 impl Folder {
@@ -355,13 +360,28 @@ impl Folder {
         let dir = path
             .parent()
             .map_or_else(std::path::PathBuf::new, std::path::Path::to_path_buf);
-        (Self(dir), file)
+        (Self { dir, outside: None }, file)
+    }
+
+    /// The folder with the file `file` read from `path` rather than from the directory.
+    #[must_use]
+    pub fn with(self, file: String, path: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            outside: Some((file, path.into())),
+            ..self
+        }
     }
 
     fn path(&self, file: &str) -> Result<String, Error> {
-        self.0
-            .join(file)
-            .to_str()
+        let joined;
+        let path = match &self.outside {
+            Some((named, path)) if named == file => path,
+            _ => {
+                joined = self.dir.join(file);
+                &joined
+            }
+        };
+        path.to_str()
             .map(str::to_owned)
             .ok_or_else(|| Error::Missing(file.to_owned()))
     }

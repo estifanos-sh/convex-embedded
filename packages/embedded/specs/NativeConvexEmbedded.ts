@@ -13,10 +13,9 @@ export interface Spec extends TurboModule {
    */
   admit(bridge: string, wire: string, storage: string): void;
   /**
-   * Opens the store at `path`. `performer` is `{ effects, token }`: `effects(reply)` is handed each
-   * turn's reply, an `ArrayBuffer` of every effect the platform does not perform itself, and
-   * `token(op, provider, forceRefreshToken)` each read of a token provider's token; both are called
-   * on the JavaScript thread, in the order the core released them.
+   * Opens the store at `path`. `performer` is `{ effects }`: `effects(reply)` is handed each turn's
+   * reply, an `ArrayBuffer` of every effect the platform does not perform itself (a token
+   * provider's read among them), on the JavaScript thread, in the order the core released them.
    */
   open(
     path: string,

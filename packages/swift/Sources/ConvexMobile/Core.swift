@@ -1,19 +1,12 @@
 import ConvexEmbeddedHost
 import Foundation
 
-/// What performs a store's effects, called on the core's own thread with each effect copied out of
-/// the library: each starts its IO and returns. `app` takes the reply holding every other effect of
-/// a turn in order (a failed reply once the store failed).
+/// What performs a store's effects, called on the core's own thread with each turn's reply copied
+/// out of the library: the effects a platform performs, then every other effect of the turn, each
+/// in order behind the turn's header (a failed reply once the store failed). It starts its IO and
+/// returns.
 protocol CorePerformer: AnyObject {
-  func connect(socket: UInt32, url: String, client: String)
-  func send(socket: UInt32, message: String)
-  func close(socket: UInt32)
-  func auth(op: UInt32, provider: UInt32, refresh: Bool)
-  func upload(op: UInt32, upload: Wire.Upload)
-  func download(op: UInt32, url: String, chunk: UInt32)
-  func cancel(op: UInt32)
-  func fetch(op: UInt32, request: Wire.FetchRequest)
-  func app(_ reply: [UInt8])
+  func perform(_ reply: [UInt8])
 }
 
 /// The application's pack, placed on the device: its manifest's path (the root the core runs
@@ -54,54 +47,8 @@ final class Core: Wire.Transport, Sendable {
   ) {
     var table = CemPerformer(
       context: retained(performer),
-      connect: { context, effect in
-        guard let effect = effect?.pointee else { return }
-        performing(context)?.connect(
-          socket: effect.socket, url: text(effect.url), client: text(effect.convex_client_header))
-      },
-      send: { context, effect in
-        guard let effect = effect?.pointee else { return }
-        performing(context)?.send(socket: effect.socket, message: text(effect.message))
-      },
-      close: { context, effect in
-        guard let effect = effect?.pointee else { return }
-        performing(context)?.close(socket: effect.socket)
-      },
-      auth: { context, effect in
-        guard let effect = effect?.pointee else { return }
-        performing(context)?.auth(
-          op: effect.op, provider: effect.provider, refresh: effect.force_refresh_token)
-      },
-      upload: { context, effect in
-        guard let effect = effect?.pointee else { return }
-        performing(context)?.upload(
-          op: effect.op,
-          upload: Wire.Upload(
-            size: effect.upload.size, contentType: optionalText(effect.upload.content_type),
-            uploadUrl: text(effect.upload.upload_url)))
-      },
-      download: { context, effect in
-        guard let effect = effect?.pointee else { return }
-        performing(context)?.download(op: effect.op, url: text(effect.url), chunk: effect.chunk)
-      },
-      cancel: { context, effect in
-        guard let effect = effect?.pointee else { return }
-        performing(context)?.cancel(op: effect.op)
-      },
-      fetch: { context, effect in
-        guard let effect = effect?.pointee else { return }
-        let request = effect.request
-        let headers = UnsafeBufferPointer(start: request.headers, count: Int(request.headers_len))
-          .map { Wire.Header(name: text($0.name), value: text($0.value)) }
-        performing(context)?.fetch(
-          op: effect.op,
-          request: Wire.FetchRequest(
-            url: text(request.url), method: text(request.method), headers: headers,
-            body: request.body.ptr == nil ? nil : bytes(request.body)))
-      },
-      app: { context, buffer in
-        performing(context)?.app(owned(buffer))
-      },
+      perform: { context, buffer in performing(context)?.perform(owned(buffer)) },
+      app: { context, buffer in performing(context)?.perform(owned(buffer)) },
       release: { context in
         guard let context else { return }
         Unmanaged<Box<CorePerformer>>.fromOpaque(context).release()
@@ -155,23 +102,37 @@ final class Core: Wire.Transport, Sendable {
     }
   }
 
-  /// Queues `inputs`, each a `CoreInput` in turn, for the core's next turn.
-  func give(_ inputs: [Wire.CoreInput]) throws {
+  /// Queues `inputs`, each a `CoreInput` in turn, for the core's next turn; the number the core
+  /// gave the last call or watch among them whose id was 0.
+  @discardableResult
+  func give(_ inputs: [Wire.CoreInput]) throws -> UInt32 {
     let out = Wire.Writer()
     for input in inputs { try Wire.writeInput(out, input) }
     var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
-    out.finish().withUnsafeBufferPointer { cem_give(handle, $0.baseAddress, UInt($0.count), &error) }
+    let number = out.finish().withUnsafeBufferPointer {
+      cem_give(handle, $0.baseAddress, UInt($0.count), &error)
+    }
     if error.len > 0 { throw failure(error) }
+    return number
   }
 
-  /// Hands the replication driver one frame of `socket`, waiting until it took it; whether it
-  /// still reads.
-  func frame(socket: UInt32, text: String) throws -> Bool {
+  /// Hands the replication client the device's reachability.
+  func network(online: Bool) {
+    cem_network(handle, online)
+  }
+
+  /// Hands the replication driver one frame of `socket`, waiting until it took it; nil while it
+  /// still reads, else the core's reason it reads no more.
+  func frame(socket: UInt32, text: String) throws -> String? {
     var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
+    var reason = CemBuffer(ptr: nil, len: 0, capacity: 0)
     var message = text
-    let taken = message.withUTF8 { cem_frame(handle, socket, $0.baseAddress, UInt($0.count), &error) }
+    let taken = message.withUTF8 {
+      cem_frame(handle, socket, $0.baseAddress, UInt($0.count), &reason, &error)
+    }
+    let unread = owned(reason)
     if error.len > 0 { throw failure(error) }
-    return taken
+    return taken ? nil : String(decoding: unread, as: UTF8.self)
   }
 
   /// The `index`th chunk the POST `op` sends, held in place where the store read it, or nil past
@@ -271,10 +232,6 @@ private func bytes(_ slice: CemSlice) -> [UInt8] {
 
 private func text(_ slice: CemSlice) -> String {
   String(decoding: UnsafeBufferPointer(start: slice.ptr, count: Int(slice.len)), as: UTF8.self)
-}
-
-private func optionalText(_ slice: CemSlice) -> String? {
-  slice.ptr == nil ? nil : text(slice)
 }
 
 /// The bytes of a buffer the library handed over, which is freed here.

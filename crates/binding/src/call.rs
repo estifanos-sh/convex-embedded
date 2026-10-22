@@ -2219,6 +2219,7 @@ pub enum CoreInput<'a> {
         call: u32,
         root: String,
         files: Vec<PackFile>,
+        icu: Option<String>,
     },
     Fetched {
         op: u32,
@@ -2375,12 +2376,20 @@ impl<'a> CoreInput<'a> {
                 out.u64(10);
                 out.u32(*call);
             }
-            Self::Install { call, root, files } => {
+            Self::Install {
+                call,
+                root,
+                files,
+                icu,
+            } => {
                 out.u64(11);
                 out.u32(*call);
                 out.str(root);
                 out.list(files, &mut |out, v0| {
                     v0.encode(out);
+                });
+                out.option(icu.as_ref(), &mut |out, v0| {
+                    out.str(v0);
                 });
             }
             Self::Fetched { op, reply, failure } => {
@@ -2574,6 +2583,7 @@ impl<'a> CoreInput<'a> {
                 call: input.u32()?,
                 root: input.str()?,
                 files: input.list(&mut |input| PackFile::decode(input))?,
+                icu: input.option(&mut |input| input.str())?,
             },
             12 => Self::Fetched {
                 op: input.u32()?,
@@ -2696,7 +2706,17 @@ impl<'a> CoreInput<'a> {
             Self::Commit { call, change } => CoreInput::Commit { call, change },
             Self::Call { call, request } => CoreInput::Call { call, request },
             Self::Abandon { call } => CoreInput::Abandon { call },
-            Self::Install { call, root, files } => CoreInput::Install { call, root, files },
+            Self::Install {
+                call,
+                root,
+                files,
+                icu,
+            } => CoreInput::Install {
+                call,
+                root,
+                files,
+                icu,
+            },
             Self::Fetched { op, reply, failure } => CoreInput::Fetched { op, reply, failure },
             Self::Arrive { call, hosted } => CoreInput::Arrive { call, hosted },
             Self::Attach {
@@ -3225,46 +3245,53 @@ impl CoreEffect {
 pub enum Unread {
     /// A settlement, read as far as its call; its answer follows.
     Settle { call: u32 },
+    /// An effect a platform performs, its bytes read past.
+    Platform,
     /// Any other effect, its bytes read past.
     Passed,
 }
 
 impl CoreEffect {
     /// Reads one effect, deciding from its tag how much of it to decode: an effect the loop
-    /// answers or a platform performs is decoded, any other left unread.
+    /// answers is decoded, any other left unread.
     pub fn peek(input: &mut Reader<'_>) -> Result<Result<CoreEffect, Unread>, Refusal> {
         Ok(match input.tag(21)? {
             0 => Err(Unread::Settle { call: input.u32()? }),
-            1 => Ok(Self::Connect {
-                socket: input.u32()?,
-                url: input.str()?,
-                convex_client_header: input.str()?,
-            }),
-            2 => Ok(Self::Send {
-                socket: input.u32()?,
-                message: input.str()?,
-            }),
+            1 => {
+                input.u32()?;
+                input.slice()?;
+                input.slice()?;
+                Err(Unread::Platform)
+            }
+            2 => {
+                input.u32()?;
+                input.slice()?;
+                Err(Unread::Platform)
+            }
             3 => Ok(Self::Taken {
                 socket: input.u32()?,
             }),
-            4 => Ok(Self::Close {
-                socket: input.u32()?,
-            }),
-            5 => Ok(Self::Auth {
-                op: input.u32()?,
-                provider: input.u32()?,
-                force_refresh_token: input.bool()?,
-            }),
-            6 => Ok(Self::Upload {
-                op: input.u32()?,
-                upload: Upload::decode(input)?,
-            }),
-            7 => Ok(Self::Download {
-                op: input.u32()?,
-                url: input.str()?,
-                chunk: input.u32()?,
-            }),
-            8 => Ok(Self::Cancel { op: input.u32()? }),
+            4 | 8 => {
+                input.u32()?;
+                Err(Unread::Platform)
+            }
+            5 => {
+                input.u32()?;
+                input.u32()?;
+                input.bool()?;
+                Err(Unread::Passed)
+            }
+            6 => {
+                input.u32()?;
+                Upload::skip(input)?;
+                Err(Unread::Platform)
+            }
+            7 => {
+                input.u32()?;
+                input.slice()?;
+                input.u32()?;
+                Err(Unread::Platform)
+            }
             9 => {
                 input.u32()?;
                 input.bool()?;
@@ -3301,10 +3328,11 @@ impl CoreEffect {
                 }
                 Err(Unread::Passed)
             }
-            16 => Ok(Self::Fetch {
-                op: input.u32()?,
-                request: FetchRequest::decode(input)?,
-            }),
+            16 => {
+                input.u32()?;
+                FetchRequest::skip(input)?;
+                Err(Unread::Platform)
+            }
             17 => {
                 Tick::skip(input)?;
                 Err(Unread::Passed)
@@ -3557,9 +3585,42 @@ impl Status {
     }
 }
 
+impl Upload {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.i64()?;
+        if input.bool()? {
+            input.slice()?;
+        }
+        input.slice()?;
+        Ok(())
+    }
+}
+
 impl Fate {
     pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
         input.tag(6)?;
+        Ok(())
+    }
+}
+
+impl Header {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.slice()?;
+        input.slice()?;
+        Ok(())
+    }
+}
+
+impl FetchRequest {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        input.slice()?;
+        input.slice()?;
+        for _ in 0..input.count()? {
+            Header::skip(input)?;
+        }
+        if input.bool()? {
+            input.slice()?;
+        }
         Ok(())
     }
 }

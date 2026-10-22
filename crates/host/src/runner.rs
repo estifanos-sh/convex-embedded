@@ -229,21 +229,17 @@ impl Runner {
             busy: turn.busy,
             at: turn.at,
         };
-        let mut performed = turn.passed;
-        for (effect, _) in &mut turn.effects {
-            match effect.take() {
-                Some(CoreEffect::Taken { socket }) => self.taken(socket),
-                Some(CoreEffect::Settle { call: 0, answer }) => self.stopped(answer),
-                other => {
-                    performed |= other.is_some();
-                    *effect = other;
-                }
+        for effect in turn.answered() {
+            match effect {
+                CoreEffect::Taken { socket } => self.taken(socket),
+                CoreEffect::Settle { call: 0, answer } => self.stopped(answer),
+                _ => {}
             }
         }
         if !self.core.reading() {
             self.frames.clear();
         }
-        if performed {
+        if turn.owed() {
             self.performer.perform(turn);
         }
         wake
@@ -312,7 +308,7 @@ impl Runner {
 #[cold]
 #[inline(never)]
 pub(crate) fn closed() -> Failure {
-    Failure::coded("EMBEDDED_STORE_ENDED", "the store's host thread has ended")
+    Failure::from(storage::StorageError::Closed)
 }
 
 #[cold]

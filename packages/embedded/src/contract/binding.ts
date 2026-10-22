@@ -20,10 +20,11 @@
  * (`CoreInput`, each encoded in turn) in, and the effects the core released (`CoreEffect`) out,
  * after the byte that says whether more is owed.
  *
- * `performer` names the effects a native platform performs itself, each through its own function
- * of the host library's performer table (`crates/host/src/abi/c/performer.rs`), and the inputs that
- * complete them, each handed back by its own `cem_<input>`; every other effect reaches the
- * platform's application in the turn's reply.
+ * `performer` names the effects a native platform performs itself and the inputs that complete
+ * them. Every host reads effects and writes inputs in this one encoding; the host library's C ABI
+ * hands a platform these effects apart from the rest of a turn (`crates/host/src/abi/c`), and React
+ * Native's module reads them and writes their completions through the reader and writers generated
+ * for it (`packages/embedded/cpp/ConvexEmbeddedPerformed.hpp`).
  */
 export const BINDING_DECLARATION = {
   types: {
@@ -475,8 +476,10 @@ export const BINDING_DECLARATION = {
         // development server, are placed beside \`root\` first, the manifest last, each it does not
         // hold yet streamed by a \`download\` effect and verified against its digest name. The
         // store is set up for the schema the pack holds first, migrating it in bounded units when
-        // that schema changed, and the install is answered once the store stands on it.
-        install: { call: "u32", root: "str", files: "PackFile[]" },
+        // that schema changed, and the install is answered once the store stands on it. \`icu\`,
+        // on Node and Bun, is the package's own ICU data file, mapped as the pack's \`icu\` section
+        // in place of a copy beside the manifest, so every application shares the one copy.
+        install: { call: "u32", root: "str", files: "PackFile[]", icu: "str?" },
         // What the host's fetch answered for the action effect \`op\`.
         fetched: { op: "u32", reply: "FetchReply?", failure: "HostFailure?" },
         // The token providers: one per client of the store (a page, or the host's one client).
@@ -630,8 +633,8 @@ export const BINDING_DECLARATION = {
   // reads it back to set the store up when the pack is installed.
   core: { input: "CoreInput", effect: "CoreEffect", pack: "Schema" },
   performer: {
-    effects: ["connect", "send", "close", "auth", "upload", "download", "cancel", "fetch"],
-    completions: ["connected", "closed", "uploaded", "downloaded", "fetched", "network"],
+    effects: ["connect", "send", "close", "upload", "download", "cancel", "fetch"],
+    completions: ["connected", "closed", "uploaded", "downloaded", "fetched"],
   },
   operations: {
     "identity.read": { returns: "IdentityState" },

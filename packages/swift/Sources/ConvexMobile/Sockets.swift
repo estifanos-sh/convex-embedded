@@ -11,9 +11,6 @@ func unboundedConfiguration() -> URLSessionConfiguration {
   return configuration
 }
 
-/// The replication driver has ended, so nothing reads a socket's frames any more.
-private let driverEnded = "the replication driver ended"
-
 /// The replication client's socket, one `URLSessionWebSocketTask` at a time, read one message at a
 /// time: the next `receive` is made only once the core took the frame before it, so a slow core
 /// leaves frames in the TCP connection rather than queued here. The core keeps every clock of a
@@ -75,16 +72,15 @@ final class Sockets {
   /// Hands the core one frame, waiting until it took it; whether the line reads on. Called on the
   /// line's own delegate queue, never the device's.
   fileprivate func frame(_ held: Line, _ text: String) -> Bool {
+    guard let core = device.core else { return false }
     do {
-      guard let core = device.core, try core.frame(socket: held.socket, text: text) else {
-        device.run {
-          guard self.line === held else { return }
-          self.drop(held, code: .normalClosure, reason: driverEnded)
-          self.device.give(.closed(socket: held.socket, reason: driverEnded))
-        }
-        return false
+      guard let unread = try core.frame(socket: held.socket, text: text) else { return true }
+      device.run {
+        guard self.line === held else { return }
+        self.drop(held, code: .normalClosure, reason: unread)
+        self.device.give(.closed(socket: held.socket, reason: unread))
       }
-      return true
+      return false
     } catch {
       end(held, "websocket error: \(error.localizedDescription)")
       return false

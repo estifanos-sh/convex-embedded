@@ -2,13 +2,10 @@ import { EmbeddedError } from "../lib/error";
 import type { Incoming, Outgoing, Transfer } from "./transfer";
 import type { RemoteTransportHost, TransferSurface } from "./types";
 
-/** The driver reading this socket's frames has ended, so nothing reads them any more. */
-const DRIVER_ENDED = "the replication driver ended";
-
 /** Where a socket's frames go: the replication driver's inbox, each under the socket's number. */
 export interface SocketIngress {
-  /** Queues a frame as it is called; resolves once the driver took it, `false` once it ended. */
-  frame(socket: number, message: string): Promise<boolean>;
+  /** Queues a frame as it is called; resolves `undefined` once the driver took it, or the reason it never will. */
+  frame(socket: number, message: string): Promise<string | undefined>;
   closed(socket: number, reason: string): void;
 }
 
@@ -101,10 +98,10 @@ export class SocketTransport implements RemoteTransportHost {
           // driver took it; it rides no delivery chain, so a connect never waits on a frame.
           message: async (text) => {
             if (!live()) return;
-            if (await this.ingress.frame(socket, text)) return;
-            if (live())
-              this.drop(new EmbeddedError("EMBEDDED_CLOSED", DRIVER_ENDED), 1000, DRIVER_ENDED);
-            this.ingress.closed(socket, DRIVER_ENDED);
+            const unread = await this.ingress.frame(socket, text);
+            if (unread === undefined) return;
+            if (live()) this.drop(new EmbeddedError("EMBEDDED_CLOSED", unread), 1000, unread);
+            this.ingress.closed(socket, unread);
           },
         },
       );

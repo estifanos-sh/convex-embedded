@@ -9,9 +9,9 @@ use std::{
 use binding::rows::{Mark, Rows, Sink};
 use pack::Renamed;
 
-pub use performer::*;
+pub use performer::CemPerformer;
 
-use super::{json_read, json_write, open, BridgeError, BridgeResult};
+use super::{json_read, json_write, open, BridgeError};
 use crate::{Answer, Host, Settled as Settle};
 
 /// Owned byte buffer returned across the C ABI.
@@ -412,9 +412,11 @@ pub unsafe extern "C" fn cem_call(
     .ok();
 }
 
-/// Queues the inputs `bytes` encodes, each a `CoreInput` in turn, for the core's next turn.
+/// Queues the inputs `bytes` encodes, each a `CoreInput` in turn, for the core's next turn. A call
+/// or watch they open under the number 0 is numbered by the store, and the number the last of them
+/// was given is answered; 0 when none was.
 ///
-/// On failure this writes a UTF-8 error into `error` when it is non-null.
+/// On failure this answers 0 and writes a UTF-8 error into `error` when it is non-null.
 ///
 /// # Safety
 ///
@@ -426,30 +428,46 @@ pub unsafe extern "C" fn cem_give(
     bytes: *const u8,
     len: usize,
     error: *mut CemBuffer,
-) {
+) -> u32 {
     ffi_result(error, || {
         // SAFETY: the caller's contract above.
         Ok(Host::find(handle).give_encoded(unsafe { borrowed(bytes, len) }?)?)
-    });
+    })
+    .unwrap_or(0)
+}
+
+/// Hands the replication client the device's reachability. A store already closed ignores it, as
+/// a platform's reachability callback may outlive it by one call.
+#[unsafe(no_mangle)]
+pub extern "C" fn cem_network(handle: u64, online: bool) {
+    catch_unwind(AssertUnwindSafe(|| {
+        Host::find(handle)
+            .give(vec![binding::CoreInput::Network { online }])
+            .ok()
+    }))
+    .ok();
 }
 
 /// Hands the replication driver one UTF-8 frame of `socket`, waiting until it took it on its
-/// credit, and answers whether it still reads frames. Only the socket's own receive thread calls
-/// it, never the core's owning thread.
+/// credit, and answers whether it still reads frames; when it does not, the core's reason, which
+/// the platform closes the socket with, is written into a non-null `reason`, the platform's to free
+/// with `cem_buffer_free`. Only the socket's own receive thread calls it, never the core's owning
+/// thread.
 ///
 /// On failure this returns `false` and writes a UTF-8 error into `error` when it is non-null.
 ///
 /// # Safety
 ///
 /// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes for this
-/// synchronous call; they are copied into the core's input queue. A non-null `error` must point
-/// to writable `CemBuffer` storage.
+/// synchronous call; they are copied into the core's input queue. A non-null `reason` and a
+/// non-null `error` must each point to writable `CemBuffer` storage.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_frame(
     handle: u64,
     socket: u32,
     bytes: *const u8,
     len: usize,
+    reason: *mut CemBuffer,
     error: *mut CemBuffer,
 ) -> bool {
     ffi_result(error, || {
@@ -457,7 +475,14 @@ pub unsafe extern "C" fn cem_frame(
         // initialized bytes for this synchronous call.
         let message = String::from_utf8(unsafe { owned_bytes(bytes, len) }?)
             .map_err(|_| BridgeError::Protocol("a frame is not UTF-8".to_owned()))?;
-        Ok(Host::find(handle).frame(socket, message)?)
+        let unread = Host::find(handle).frame(socket, message)?;
+        write_error(
+            reason,
+            unread.map_or_else(CemBuffer::empty, |unread| {
+                CemBuffer::from_vec(unread.as_bytes().to_vec())
+            }),
+        );
+        Ok(unread.is_none())
     })
     .unwrap_or(false)
 }
@@ -855,6 +880,7 @@ impl CemSlice {
         }
     }
 
+    #[cfg(feature = "abi-jni")]
     pub(crate) fn maybe(bytes: Option<&[u8]>) -> Self {
         bytes.map_or(
             Self {
@@ -866,18 +892,20 @@ impl CemSlice {
     }
 }
 
+#[cfg(feature = "abi-jni")]
 /// # Safety
 ///
 /// A non-null `slice` points to `len` bytes for the call.
-pub(crate) unsafe fn bytes(slice: CemSlice) -> BridgeResult<Vec<u8>> {
+pub(crate) unsafe fn bytes(slice: CemSlice) -> Result<Vec<u8>, BridgeError> {
     // SAFETY: the caller's contract above.
     Ok(unsafe { borrowed(slice.ptr, slice.len) }?.to_vec())
 }
 
+#[cfg(feature = "abi-jni")]
 /// # Safety
 ///
 /// As `bytes`.
-pub(crate) unsafe fn text(slice: CemSlice) -> BridgeResult<String> {
+pub(crate) unsafe fn text(slice: CemSlice) -> Result<String, BridgeError> {
     // SAFETY: the caller's contract above.
     String::from_utf8(unsafe { bytes(slice) }?)
         .map_err(|_| BridgeError::Protocol("text is not UTF-8".to_owned()))
@@ -887,7 +915,7 @@ pub(crate) unsafe fn text(slice: CemSlice) -> BridgeResult<String> {
 ///
 /// As `bytes`.
 #[cfg(feature = "abi-jni")]
-pub(crate) unsafe fn optional_text(slice: CemSlice) -> BridgeResult<Option<String>> {
+pub(crate) unsafe fn optional_text(slice: CemSlice) -> Result<Option<String>, BridgeError> {
     if slice.ptr.is_null() {
         return Ok(None);
     }
@@ -895,18 +923,11 @@ pub(crate) unsafe fn optional_text(slice: CemSlice) -> BridgeResult<Option<Strin
     unsafe { text(slice) }.map(Some)
 }
 
-/// # Safety
-///
-/// A non-null `pointer` points to a `T` that lives for `'a`.
-pub(crate) const unsafe fn pointed<'a, T>(pointer: *const T) -> Option<&'a T> {
-    // SAFETY: the caller's contract above.
-    unsafe { pointer.as_ref() }
-}
-
+#[cfg(feature = "abi-jni")]
 /// # Safety
 ///
 /// A non-zero `len` needs `pointer` to point to `len` values of `T` that live for `'a`.
-pub(crate) unsafe fn items<'a, T>(pointer: *const T, len: usize) -> BridgeResult<&'a [T]> {
+pub(crate) unsafe fn items<'a, T>(pointer: *const T, len: usize) -> Result<&'a [T], BridgeError> {
     if len == 0 {
         return Ok(&[]);
     }
@@ -917,16 +938,4 @@ pub(crate) unsafe fn items<'a, T>(pointer: *const T, len: usize) -> BridgeResult
     }
     // SAFETY: the caller's contract above.
     Ok(unsafe { std::slice::from_raw_parts(pointer, len) })
-}
-
-#[cold]
-#[inline(never)]
-pub(crate) fn absent() -> BridgeError {
-    BridgeError::Protocol("the input is null".to_owned())
-}
-
-#[cold]
-#[inline(never)]
-pub(crate) fn unknown(name: &str) -> BridgeError {
-    BridgeError::Protocol(format!("no {name} has that index"))
 }

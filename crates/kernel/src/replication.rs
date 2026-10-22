@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use binding::{CoreAnswer, CoreEffect, Failure, RemoteOptions, ReplicationPhase, Stand, Status};
 use remote::{RemoteConfig, RemoteError, RemotePending, TickEvent};
-use storage::{Queued, StorageError};
+use storage::Queued;
 use value::{Entropy, Time};
 
 use crate::client::{exited, Client, Negotiation, Report, NOBODY};
@@ -92,7 +92,7 @@ impl Core {
         if !self.is_open() {
             return self
                 .outbox
-                .settle(call, failed(&Failure::from(StorageError::Ended)));
+                .settle(call, failed(&Failure::from(self.refused())));
         }
         if let Err(failure) = RemoteConfig::try_from(options.clone()) {
             return self.outbox.settle(call, failed(&failure));

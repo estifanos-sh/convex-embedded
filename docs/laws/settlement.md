@@ -248,13 +248,13 @@ the output gate is the fence: nothing the object sends leaves before the writes 
 durable. `close` is idempotent and terminal; it stops issuing work (the replication client is
 stopped, the run in flight finishes, and so does every write the application had already asked
 for, which the core grants in the order it arrived; a call asked after the close, a write
-included, is refused `EMBEDDED_STORE_ENDED` as Convex's client takes no call once closed, so a
+included, is refused `EMBEDDED_CLOSED` as Convex's client takes no call once closed, so a
 close never waits behind new work), then a store's close captures its target, the log's end
-when the close begins, and refuses every later commit `EMBEDDED_STORE_ENDED`. It fences every
+when the close begins, and refuses every later commit `EMBEDDED_CLOSED`. It fences every
 commit up to the target in its first unit, then folds the log to the target, never past it, and
 finishes the merges under way, one bounded step (`lsm::STEP`) per unit of `Core::exchange`, so a
 close holds the core no longer than a maintenance step; its `Settle` answers once the store has
-closed, and rejects rather than drops a failure. A `flush`, fence or `reset` given after the close answers `EMBEDDED_STORE_ENDED`, and a second `close` answers as the first did. The host frees the core only after that `Settle`. A failed
+closed, and rejects rather than drops a failure. A `flush`, fence or `reset` given after the close answers `EMBEDDED_CLOSED`, and a second `close` answers as the first did. Every call the application asked before the close is settled by the core before the close's own `Settle`, so a host fails no waiting call itself; a host's call after its store has gone answers `EMBEDDED_CLOSED` too. `EMBEDDED_STORE_ENDED` names only an instance that ended under the core. The host frees the core only after that `Settle`. A failed
 durable sync ends the store instance: that call answers `EMBEDDED_COMMIT_INDETERMINATE`, every
 later call answers `EMBEDDED_STORE_ENDED`, and the core reopens the same path, on every host: it
 stops the instance's replication client, opens a new instance at the path and keys it opened, and

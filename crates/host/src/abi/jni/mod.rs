@@ -124,7 +124,7 @@ impl Kotlin {
 
 impl Performer for Kotlin {
     fn perform(&mut self, turn: Turn) {
-        if let Some(reply) = turn.reply(&mut |_| true) {
+        if let Some(reply) = turn.reply() {
             self.deliver(&reply);
         }
     }
@@ -293,7 +293,8 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_post<'local>(
 }
 
 /// Queues the inputs encoded in the first `len` bytes of the direct buffer `inputs`, each a
-/// `CoreInput` in turn, for the core's next turn.
+/// `CoreInput` in turn, for the core's next turn: the number the store gave the last call or watch
+/// they open under the number 0, else 0.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_host_Native_give<'local>(
     mut env: EnvUnowned<'local>,
@@ -301,19 +302,21 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_give<'local>(
     handle: jlong,
     inputs: JByteBuffer<'local>,
     len: jint,
-) {
+) -> jlong {
     bridge(&mut env, "give", &mut |env| {
         let len = usize::try_from(len)
             .map_err(|_| BridgeError::Protocol(format!("{len} is no length")).marker())?;
         let bytes = direct_bytes(env, &inputs, Some(len)).map_err(|error| error.marker())?;
         Host::find(store(handle))
             .give_encoded(bytes)
+            .map(jlong::from)
             .map_err(|failure| failure.bridge())
-    });
+    })
 }
 
-/// Hands the replication driver one frame of `socket`, waiting until it took it on its credit;
-/// whether it still reads. Only the socket's reader thread calls it.
+/// Hands the replication driver one frame of `socket`, waiting until it took it on its credit:
+/// null once taken, else the core's reason it reads no more, which the platform closes the socket
+/// with. Only the socket's reader thread calls it.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_host_Native_frame<'local>(
     mut env: EnvUnowned<'local>,
@@ -321,7 +324,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_frame<'local>(
     handle: jlong,
     socket: jlong,
     message: JString<'local>,
-) -> jboolean {
+) -> jstring {
     bridge(&mut env, "frame", &mut |env| {
         let message = java_string(env, &message, "message")
             .and_then(|message| {
@@ -331,9 +334,14 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_frame<'local>(
         let socket = u32::try_from(socket).map_err(|_| {
             BridgeError::Protocol("socket must fit an unsigned 32-bit id".to_owned()).marker()
         })?;
-        Host::find(store(handle))
+        let unread = Host::find(store(handle))
             .frame(socket, message)
-            .map_err(|failure| failure.bridge())
+            .map_err(|failure| failure.bridge())?;
+        unread.map_or(Ok(std::ptr::null_mut()), |unread| {
+            env.new_string(unread)
+                .map(JString::into_raw)
+                .map_err(|error| host_error(format!("text allocation failed: {error}")).marker())
+        })
     })
 }
 

@@ -91,8 +91,8 @@ impl Core {
         if self.installing() {
             return;
         }
-        let open = self.is_open();
-        for ready in self.calls.serve(open, &mut self.outbox) {
+        let refused = (!self.is_open()).then(|| crate::failed(&self.refused().into()));
+        for ready in self.calls.serve(refused.as_ref(), &mut self.outbox) {
             self.run_call(now, ready);
         }
     }

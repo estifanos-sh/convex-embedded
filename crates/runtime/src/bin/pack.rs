@@ -8,15 +8,15 @@
 //! installed pack in the directory `out`: the `app` section (the application's modules, as its
 //! item `schema` the encoded store schema the file `store` holds, and as its item `functions` what
 //! the modules register once evaluated), the `shim` section (every
-//! module under `shim/`) and the `icu` section (the data file `icu`),
-//! each `<digest>.sec`, and the `manifest` naming them with the module graph and schema hashes
-//! `graph` and `schema`.
+//! module under `shim/`), each `<digest>.sec`, and the `manifest` naming them and the `icu`
+//! section (the data file `icu`) with the module graph and schema hashes `graph` and `schema`.
+//! ICU's section is never written to `out`: it is the package's own file, which every host takes
+//! from the package, so no application's tree holds a copy (`docs/laws/engine.md`, "Pack").
 //!
 //! A section already placed whose bytes hash to its digest is kept and the manifest is written
-//! last, through one rename, so a reader of `out` sees the old pack or the new one whole; the
-//! sections the new manifest does not name, and any half-written file, are deleted after it. `out`
-//! is a build output: anything there that is not a directory is removed before the directory is
-//! made.
+//! last, through one rename, so a reader of `out` sees the old pack or the new one whole; every
+//! other section file, and any half-written file, is deleted after it. `out` is a build output:
+//! anything there that is not a directory is removed before the directory is made.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -64,9 +64,6 @@ fn place(out: &Path, name: &str, bytes: &[u8]) -> Result<Section, String> {
     let section = Section::new(name, Digest::of(bytes), size)
         .ok_or_else(|| format!("no section can be named {name}"))?;
     let path = out.join(section.file());
-    if std::fs::symlink_metadata(&path).is_ok_and(|held| held.file_type().is_symlink()) {
-        std::fs::remove_file(&path).map_err(|error| failed(&path, &error))?;
-    }
     if std::fs::read(&path).map(|held| Digest::of(&held)).ok() != Some(section.digest) {
         replace(&path, bytes)?;
     }
@@ -99,14 +96,16 @@ fn run(args: &[String]) -> Result<(), String> {
         std::fs::remove_file(out).map_err(|error| failed(out, &error))?;
     }
     std::fs::create_dir_all(out).map_err(|error| failed(out, &error))?;
-    let mut sections = vec![place(out, "icu", &data)?];
+    let size = u64::try_from(data.len()).map_err(|_| "the ICU data is too long".to_owned())?;
+    let mut sections =
+        vec![Section::new("icu", icu::DATA, size).ok_or_else(|| "no icu section".to_owned())?];
     for (name, bytes) in &compiled {
         sections.push(place(out, name, bytes)?);
     }
+    let named: Vec<String> = sections.iter().skip(1).map(Section::file).collect();
     let manifest =
         Manifest::new(ENGINE, graph, schema, sections).map_err(|error| error.to_string())?;
     replace(&out.join(MANIFEST), &manifest.encode())?;
-    let named: Vec<String> = manifest.sections().iter().map(Section::file).collect();
     for placed in std::fs::read_dir(out).map_err(|error| failed(out, &error))? {
         let path = placed.map_err(|error| failed(out, &error))?.path();
         let file = path

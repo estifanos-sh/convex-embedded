@@ -39,9 +39,7 @@ final class Device: CorePerformer, @unchecked Sendable {
   private(set) var core: Core?
   private(set) var state = State.open
   private var answers: [UInt32: (Result<Wire.CoreAnswer, Error>) -> Void] = [:]
-  private var issued: UInt32 = 0
   private var watches: [UInt32: Watching] = [:]
-  private var watched: UInt32 = 0
   /// What the application's token provider reads from, nil before it set one or once it cleared it.
   private var source: TokenSource?
   /// The provider the core numbered for this client, which its calls and watches are made as.
@@ -114,7 +112,7 @@ final class Device: CorePerformer, @unchecked Sendable {
     run { self.give(.jobs(local: self.deployment != nil)) }
     if deployment != nil {
       reachability.pathUpdateHandler = { [weak self] path in
-        self?.queue.async { self?.give(.network(online: path.status == .satisfied)) }
+        self?.queue.async { self?.network(online: path.status == .satisfied) }
       }
       reachability.start(queue: queue)
     }
@@ -135,28 +133,45 @@ final class Device: CorePerformer, @unchecked Sendable {
 
   /// Queues `input` for the core's next turn.
   func give(_ input: Wire.CoreInput) {
-    guard case .open = state, let core else { return }
+    numbered(input)
+  }
+
+  /// Queues `input` for the core's next turn; the number the core gave it when it opens a call or
+  /// a watch, 0 once the store stopped taking inputs.
+  @discardableResult
+  private func numbered(_ input: Wire.CoreInput) -> UInt32 {
+    guard case .open = state, let core else { return 0 }
     do {
-      try core.give([input])
+      return try core.give([input])
     } catch {
       fail(error)
+      return 0
     }
   }
 
-  /// Makes a call under a fresh id, `answered` settling once.
+  private func network(online: Bool) {
+    guard case .open = state, let core else { return }
+    core.network(online: online)
+  }
+
+  /// What a call made once the store stopped taking inputs fails with.
+  private var refusal: Error {
+    if case .closed(let error?) = state { return error }
+    return Wire.Refused(failure: Self.ended)
+  }
+
+  /// Makes the call `build` makes with the id 0, which the core numbers, `answered` settling once.
   @discardableResult
   func open(
     _ build: (UInt32) -> Wire.CoreInput,
     answered: @escaping (Result<Wire.CoreAnswer, Error>) -> Void
   ) -> UInt32 {
-    issued &+= 1
-    let call = issued
-    if case .closed(let error) = state {
-      answered(.failure(error ?? Wire.Refused(failure: Self.ended)))
-      return call
+    let call = numbered(build(0))
+    guard call != 0 else {
+      answered(.failure(refusal))
+      return 0
     }
     answers[call] = answered
-    give(build(call))
     return call
   }
 
@@ -171,14 +186,17 @@ final class Device: CorePerformer, @unchecked Sendable {
         }
       }
     } onCancel: {
-      queue.async { if let id = call.id { self.give(.abandon(call: id)) } }
+      queue.async { if let id = call.id, id != 0 { self.give(.abandon(call: id)) } }
     }
   }
 
-  func watching(_ handler: Watching) -> UInt32 {
-    watched &+= 1
-    watches[watched] = handler
-    return watched
+  /// Opens the watch `build` makes with the id 0, which the core numbers, `handler` hearing its
+  /// answers.
+  func watch(_ handler: Watching, _ build: (UInt32) -> Wire.CoreInput) throws -> UInt32 {
+    let watch = numbered(build(0))
+    guard watch != 0 else { throw refusal }
+    watches[watch] = handler
+    return watch
   }
 
   func unwatch(_ watch: UInt32) {
@@ -234,7 +252,9 @@ final class Device: CorePerformer, @unchecked Sendable {
     for answered in waiting.values { answered(.failure(error)) }
   }
 
-  /// Closes the store once every write is durable and releases everything the host holds.
+  /// Closes the store once every write is durable and releases everything the host holds. The
+  /// core settles every call in flight as it closes; one still unanswered once it closed fails
+  /// `EMBEDDED_CLOSED`.
   func close() async {
     let closing: Core? = await withCheckedContinuation { continuation in
       queue.async {
@@ -243,9 +263,6 @@ final class Device: CorePerformer, @unchecked Sendable {
         self.reachability.cancel()
         self.transfers.abort()
         self.sockets.closeAll()
-        let waiting = self.answers
-        self.answers = [:]
-        for answered in waiting.values { answered(.failure(Wire.Refused(failure: Self.ended))) }
         continuation.resume(returning: self.core)
       }
     }
@@ -256,43 +273,19 @@ final class Device: CorePerformer, @unchecked Sendable {
         continuation.resume()
       }
     }
+    await withCheckedContinuation { continuation in
+      queue.async {
+        let waiting = self.answers
+        self.answers = [:]
+        for answered in waiting.values { answered(.failure(Wire.Refused(failure: Self.ended))) }
+        continuation.resume()
+      }
+    }
   }
 
   // MARK: CorePerformer, called on the core's thread
 
-  func connect(socket: UInt32, url: String, client: String) {
-    run { self.sockets.connect(socket: socket, url: url, client: client) }
-  }
-
-  func send(socket: UInt32, message: String) {
-    run { self.sockets.send(socket: socket, message: message) }
-  }
-
-  func close(socket: UInt32) {
-    run { self.sockets.close(socket: socket) }
-  }
-
-  func auth(op: UInt32, provider: UInt32, refresh: Bool) {
-    run { self.token(op: op, refresh: refresh) }
-  }
-
-  func upload(op: UInt32, upload: Wire.Upload) {
-    run { self.transfers.upload(op: op, upload: upload) }
-  }
-
-  func download(op: UInt32, url: String, chunk: UInt32) {
-    run { self.transfers.download(op: op, url: url, chunk: chunk) }
-  }
-
-  func cancel(op: UInt32) {
-    run { self.transfers.cancel(op: op) }
-  }
-
-  func fetch(op: UInt32, request: Wire.FetchRequest) {
-    run { self.transfers.fetch(op: op, request: request) }
-  }
-
-  func app(_ reply: [UInt8]) {
+  func perform(_ reply: [UInt8]) {
     run {
       do {
         for effect in try Self.effects(reply) { self.perform(effect) }
@@ -328,9 +321,25 @@ final class Device: CorePerformer, @unchecked Sendable {
       for subscriber in subscribers { watches[subscriber]?.publish(answer) }
     case .ended(let failure):
       Self.log.error("\(failure.message, privacy: .public)")
-    case .connect, .send, .taken, .close, .auth, .upload, .download, .cancel, .fetch, .identity,
-      .holder, .attend, .deposed, .moved, .trace, .tick, .migrated:
+    case .connect, .send, .close, .auth, .upload, .download, .cancel, .fetch:
+      guard case .open = state else { return }
+      platform(effect)
+    case .taken, .identity, .holder, .attend, .deposed, .moved, .trace, .tick, .migrated:
       return
+    }
+  }
+
+  private func platform(_ effect: Wire.CoreEffect) {
+    switch effect {
+    case .connect(let socket, let url, let client): sockets.connect(socket: socket, url: url, client: client)
+    case .send(let socket, let message): sockets.send(socket: socket, message: message)
+    case .close(let socket): sockets.close(socket: socket)
+    case .auth(let op, _, let refresh): token(op: op, refresh: refresh)
+    case .upload(let op, let upload): transfers.upload(op: op, upload: upload)
+    case .download(let op, let url, let chunk): transfers.download(op: op, url: url, chunk: chunk)
+    case .cancel(let op): transfers.cancel(op: op)
+    case .fetch(let op, let request): transfers.fetch(op: op, request: request)
+    default: return
     }
   }
 

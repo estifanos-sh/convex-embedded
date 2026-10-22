@@ -8,95 +8,15 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-#define CEM_HOST_FAILURE_KIND_NETWORK 0
-
-#define CEM_HOST_FAILURE_KIND_REFUSED 1
-
-#define CEM_HOST_FAILURE_KIND_CANCELLED 2
-
-#define CEM_HOST_FAILURE_KIND_PROVIDER 3
-
 typedef struct CemBuffer {
   uint8_t *ptr;
   uintptr_t len;
   uintptr_t capacity;
 } CemBuffer;
 
-typedef struct CemSlice {
-  const uint8_t *ptr;
-  uintptr_t len;
-} CemSlice;
-
-typedef struct CemConnectEffect {
-  uint32_t socket;
-  struct CemSlice url;
-  struct CemSlice convex_client_header;
-} CemConnectEffect;
-
-typedef struct CemSendEffect {
-  uint32_t socket;
-  struct CemSlice message;
-} CemSendEffect;
-
-typedef struct CemCloseEffect {
-  uint32_t socket;
-} CemCloseEffect;
-
-typedef struct CemAuthEffect {
-  uint32_t op;
-  uint32_t provider;
-  bool force_refresh_token;
-} CemAuthEffect;
-
-typedef struct CemUpload {
-  int64_t size;
-  struct CemSlice content_type;
-  struct CemSlice upload_url;
-} CemUpload;
-
-typedef struct CemUploadEffect {
-  uint32_t op;
-  struct CemUpload upload;
-} CemUploadEffect;
-
-typedef struct CemDownloadEffect {
-  uint32_t op;
-  struct CemSlice url;
-  uint32_t chunk;
-} CemDownloadEffect;
-
-typedef struct CemCancelEffect {
-  uint32_t op;
-} CemCancelEffect;
-
-typedef struct CemHeader {
-  struct CemSlice name;
-  struct CemSlice value;
-} CemHeader;
-
-typedef struct CemFetchRequest {
-  struct CemSlice url;
-  struct CemSlice method;
-  const struct CemHeader *headers;
-  uintptr_t headers_len;
-  struct CemSlice body;
-} CemFetchRequest;
-
-typedef struct CemFetchEffect {
-  uint32_t op;
-  struct CemFetchRequest request;
-} CemFetchEffect;
-
 typedef struct CemPerformer {
   void *context;
-  void (*connect)(void*, const struct CemConnectEffect*);
-  void (*send)(void*, const struct CemSendEffect*);
-  void (*close)(void*, const struct CemCloseEffect*);
-  void (*auth)(void*, const struct CemAuthEffect*);
-  void (*upload)(void*, const struct CemUploadEffect*);
-  void (*download)(void*, const struct CemDownloadEffect*);
-  void (*cancel)(void*, const struct CemCancelEffect*);
-  void (*fetch)(void*, const struct CemFetchEffect*);
+  void (*perform)(void*, struct CemBuffer);
   void (*app)(void*, struct CemBuffer);
   void (*release)(void*);
 } CemPerformer;
@@ -109,6 +29,11 @@ typedef struct CemFile {
   const char *name;
   const char *from;
 } CemFile;
+
+typedef struct CemSlice {
+  const uint8_t *ptr;
+  uintptr_t len;
+} CemSlice;
 
 typedef struct CemPlacement {
   struct CemSlice graph;
@@ -136,39 +61,28 @@ typedef struct CemRowSink {
   void (*end)(void*, uint32_t, double, bool, double);
 } CemRowSink;
 
-typedef struct CemHostFailure {
-  uint32_t kind;
-  struct CemSlice message;
-} CemHostFailure;
+#if defined(__ANDROID__)
+typedef struct CemHeader {
+  struct CemSlice name;
+  struct CemSlice value;
+} CemHeader;
+#endif
 
-typedef struct CemConnectedInput {
-  uint32_t socket;
-  const struct CemHostFailure *failure;
-} CemConnectedInput;
+#if defined(__ANDROID__)
+typedef void (*CemAndroidSettled)(void*, bool, struct CemSlice, double);
+#endif
 
-typedef struct CemClosedInput {
-  uint32_t socket;
-  struct CemSlice reason;
-} CemClosedInput;
-
-typedef struct CemUploadReply {
-  uint32_t status;
+#if defined(__ANDROID__)
+typedef struct CemFetchRequest {
+  struct CemSlice url;
+  struct CemSlice method;
+  const struct CemHeader *headers;
+  uintptr_t headers_len;
   struct CemSlice body;
-} CemUploadReply;
+} CemFetchRequest;
+#endif
 
-typedef struct CemUploadedInput {
-  uint32_t op;
-  const struct CemUploadReply *reply;
-  const struct CemHostFailure *failure;
-} CemUploadedInput;
-
-typedef struct CemDownloadedInput {
-  uint32_t op;
-  bool has_status;
-  uint32_t status;
-  const struct CemHostFailure *failure;
-} CemDownloadedInput;
-
+#if defined(__ANDROID__)
 typedef struct CemFetchReply {
   uint32_t status;
   struct CemSlice status_text;
@@ -177,19 +91,6 @@ typedef struct CemFetchReply {
   struct CemSlice body;
   struct CemSlice url;
 } CemFetchReply;
-
-typedef struct CemFetchedInput {
-  uint32_t op;
-  const struct CemFetchReply *reply;
-  const struct CemHostFailure *failure;
-} CemFetchedInput;
-
-typedef struct CemNetworkInput {
-  bool online;
-} CemNetworkInput;
-
-#if defined(__ANDROID__)
-typedef void (*CemAndroidSettled)(void*, bool, struct CemSlice, double);
 #endif
 
 #if defined(__ANDROID__)
@@ -227,12 +128,15 @@ void cem_call(uint64_t handle,
               void *context,
               CemSettle settle);
 
-void cem_give(uint64_t handle, const uint8_t *bytes, uintptr_t len, struct CemBuffer *error);
+uint32_t cem_give(uint64_t handle, const uint8_t *bytes, uintptr_t len, struct CemBuffer *error);
+
+void cem_network(uint64_t handle, bool online);
 
 bool cem_frame(uint64_t handle,
                uint32_t socket,
                const uint8_t *bytes,
                uintptr_t len,
+               struct CemBuffer *reason,
                struct CemBuffer *error);
 
 bool cem_export_file(uint64_t handle,
@@ -264,20 +168,6 @@ bool cem_rows_walk(const uint8_t *names,
                    uintptr_t rows_len,
                    const struct CemRowSink *sink,
                    struct CemBuffer *error);
-
-void cem_connected(uint64_t handle, const struct CemConnectedInput *input, struct CemBuffer *error);
-
-void cem_closed(uint64_t handle, const struct CemClosedInput *input, struct CemBuffer *error);
-
-void cem_uploaded(uint64_t handle, const struct CemUploadedInput *input, struct CemBuffer *error);
-
-void cem_downloaded(uint64_t handle,
-                    const struct CemDownloadedInput *input,
-                    struct CemBuffer *error);
-
-void cem_fetched(uint64_t handle, const struct CemFetchedInput *input, struct CemBuffer *error);
-
-void cem_network(uint64_t handle, const struct CemNetworkInput *input, struct CemBuffer *error);
 
 #if defined(__ANDROID__)
 bool cem_android_resolve(struct CemSlice path, struct CemBuffer *out, struct CemBuffer *error);

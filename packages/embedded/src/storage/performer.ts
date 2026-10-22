@@ -40,7 +40,7 @@ export class Performer {
   state: State = { kind: "open" };
   private readonly answers = new Map<number, Answer>();
   private calls = 0;
-  private frames = new Map<number, Array<(taken: boolean) => void>>();
+  private frames = new Map<number, Array<(unread: string | undefined) => void>>();
   /**
    * Ends once every publication the host is still delivering has. The settlement of a call or a
    * commit waits behind it, as the core released it behind the publications of the watches it
@@ -82,8 +82,8 @@ export class Performer {
    * A socket that can stop reading waits until the core takes its frame, or lets it go: the
    * core answers every frame with `taken`.
    */
-  frame(socket: number, text: string): Promise<boolean> {
-    if (this.state.kind === "closed") return Promise.resolve(false);
+  frame(socket: number, text: string): Promise<string | undefined> {
+    if (this.state.kind === "closed") return Promise.resolve(this.state.error.message);
     return new Promise((resolve) => {
       const held = this.frames.get(socket);
       if (held === undefined) this.frames.set(socket, [resolve]);
@@ -128,7 +128,7 @@ export class Performer {
     this.ordered.clear();
     const frames = this.frames;
     this.frames = new Map();
-    for (const held of frames.values()) for (const taken of held) taken(false);
+    for (const held of frames.values()) for (const unread of held) unread(error.message);
   }
 
   private perform(effect: CoreEffect): void {
@@ -154,7 +154,7 @@ export class Performer {
         return;
       case "taken": {
         const held = this.frames.get(effect.socket);
-        held?.shift()?.(true);
+        held?.shift()?.(undefined);
         if (held?.length === 0) this.frames.delete(effect.socket);
         return;
       }

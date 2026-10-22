@@ -15,7 +15,7 @@ pub(crate) const REPLAYED: u32 = u32::MAX - 2;
 
 #[derive(Default)]
 pub(crate) struct Journal {
-    install: Option<(String, Vec<PackFile>)>,
+    install: Option<(String, Vec<PackFile>, Option<String>)>,
     jobs: Option<bool>,
     /// The providers of the clients that arrived and have not left, numbered in the order they
     /// arrived, with whether each replicates.
@@ -41,8 +41,10 @@ impl Journal {
     /// Notes what `input` asks of the store that a reopened instance must be asked again.
     pub(crate) fn note(&mut self, input: &CoreInput<'_>) {
         match input {
-            CoreInput::Install { root, files, .. } => {
-                self.install = Some((root.clone(), files.clone()));
+            CoreInput::Install {
+                root, files, icu, ..
+            } => {
+                self.install = Some((root.clone(), files.clone(), icu.clone()));
             }
             CoreInput::Jobs { local } => self.jobs = Some(*local),
             CoreInput::Start { options, .. } => self.start = Some(options.clone()),
@@ -90,11 +92,12 @@ impl Journal {
     /// providers and their sources, then the pack, its jobs, and replication.
     pub(crate) fn replay(self) -> Replay {
         let mut inputs = Vec::new();
-        if let Some((root, files)) = self.install {
+        if let Some((root, files, icu)) = self.install {
             inputs.push(CoreInput::Install {
                 call: REPLAYED,
                 root,
                 files,
+                icu,
             });
         }
         if let Some(local) = self.jobs {

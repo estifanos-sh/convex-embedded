@@ -79,11 +79,17 @@ object Native {
   /** Posts the first `length` bytes of the direct buffer `request` and answers through `settle`. */
   external fun post(handle: Long, request: ByteBuffer, length: Int, settle: Settle)
 
-  /** Queues the inputs the first `length` bytes of the direct buffer `inputs` encode for the core's next turn. */
-  external fun give(handle: Long, inputs: ByteBuffer, length: Int)
+  /**
+   * Queues the inputs the first `length` bytes of the direct buffer `inputs` encode for the core's
+   * next turn: the number the store gave the call or watch they open under the number 0, else 0.
+   */
+  external fun give(handle: Long, inputs: ByteBuffer, length: Int): Long
 
-  /** Hands the replication driver one frame of `socket`, waiting until it took it; whether it still reads. */
-  external fun frame(handle: Long, socket: Long, message: String): Boolean
+  /**
+   * Hands the replication driver one frame of `socket`, waiting until it took it: null once taken,
+   * else the core's reason it reads no more, which the socket is closed with.
+   */
+  external fun frame(handle: Long, socket: Long, message: String): String?
 
   /** The `index`th chunk the POST `op` sends, in a direct buffer ready to read, or null past the last. */
   external fun transferChunk(handle: Long, op: Int, index: Int, reuse: ByteBuffer?): ByteBuffer?

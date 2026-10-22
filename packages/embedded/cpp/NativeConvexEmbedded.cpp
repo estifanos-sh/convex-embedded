@@ -17,6 +17,8 @@
 #include <utility>
 #include <vector>
 
+#include "ConvexEmbeddedBuffer.hpp"
+#include "ConvexEmbeddedPerformed.hpp"
 #include "ConvexEmbeddedRows.h"
 #include "ConvexEmbeddedViewed.hpp"
 #include "convex_embedded_host.h"
@@ -56,11 +58,10 @@ struct Stores {
   }
 };
 
-/// What JavaScript performs for one store: each turn's application effects, and each read of a
-/// token provider's token. Made, called and destroyed on the JavaScript thread alone.
+/// What JavaScript performs for one store: each turn's application effects. Made, called and
+/// destroyed on the JavaScript thread alone.
 struct Listener {
   jsi::Function effects;
-  jsi::Function token;
 };
 
 /// The listeners of the stores whose performers the library still holds. Only the JavaScript
@@ -180,71 +181,161 @@ void answered(void *context, CemBuffer buffer) noexcept {
   settle->resolve([reply](jsi::Runtime &rt) -> jsi::Value { return jsi::ArrayBuffer(rt, reply); });
 }
 
-std::string text(CemSlice slice) {
-  return slice.ptr == nullptr ? std::string()
-                              : std::string(reinterpret_cast<const char *>(slice.ptr), slice.len);
-}
+namespace performed = convex_embedded::performed;
 
-CemSlice slice(const std::string &text) {
-  return CemSlice{reinterpret_cast<const uint8_t *>(text.data()), text.size()};
+performed::HostFailure failure(const std::string &error) {
+  return {performed::HostFailureKind::Network, error};
 }
 
 /// One store's performer, the context of its `CemPerformer`, whose functions the library calls on
-/// the store's thread: the platform performs the store's IO, each completion handed back by its
-/// `cem_<input>` from whichever thread finished, and JavaScript its application's effects. A
+/// the store's thread: the platform performs the store's IO, each completion handed back through
+/// `cem_give` from whichever thread finished, and JavaScript its application's effects. A
 /// completion that outlives the store finds its handle closed.
-struct Performing {
+class Performing final : public performed::Performer,
+                         public std::enable_shared_from_this<Performing> {
+ public:
   std::shared_ptr<CallInvoker> invoker;
   std::shared_ptr<Platform> platform;
   std::shared_ptr<Listeners> listeners;
   /// Reset by `release`, the library's last call, on the store's thread like every other.
   std::shared_ptr<Listener> listener;
   std::atomic<uint64_t> handle{0};
-  std::mutex mutex;
-  /// The sockets the core has not closed: the end of one it closed is not reported.
-  std::set<uint32_t> sockets;
+
+  void connect(uint32_t socket, std::string url, std::string convexClientHeader) override {
+    {
+      std::lock_guard<std::mutex> guard(mutex_);
+      sockets_.insert(socket);
+    }
+    std::shared_ptr<Performing> self = shared_from_this();
+    try {
+      platform->socketOpen(handle, socket, url, {{"Convex-Client", std::move(convexClientHeader)}},
+                           [self, socket](std::string error) { self->opened(socket, error); });
+    } catch (const std::exception &error) {
+      forget(socket);
+      give(performed::connected(socket, failure(error.what())));
+    }
+  }
+
+  void send(uint32_t socket, std::string message) override {
+    try {
+      platform->socketSend(handle, socket, message);
+    } catch (const std::exception &error) {
+      if (forget(socket))
+        give(performed::closed(socket, std::string("FailedToSendMessage: ") + error.what()));
+    }
+  }
+
+  void close(uint32_t socket) override {
+    forget(socket);
+    try {
+      platform->socketClose(handle, socket, 1000, std::string());
+    } catch (const std::exception &) {
+    }
+  }
+
+  void upload(uint32_t op, performed::Upload upload) override {
+    std::shared_ptr<Performing> self = shared_from_this();
+    try {
+      platform->upload(handle, upload.uploadUrl, std::move(upload.contentType), op,
+                       static_cast<uint64_t>(upload.size),
+                       [self, op](std::string error, convex_embedded::Upload answer) {
+                         if (!error.empty()) {
+                           self->give(performed::uploaded(op, std::nullopt, failure(error)));
+                           return;
+                         }
+                         performed::UploadReply reply{static_cast<uint32_t>(answer.status),
+                                                      std::move(answer.body)};
+                         self->give(performed::uploaded(op, reply, std::nullopt));
+                       });
+    } catch (const std::exception &error) {
+      give(performed::uploaded(op, std::nullopt, failure(error.what())));
+    }
+  }
+
+  void download(uint32_t op, std::string url, uint32_t chunk) override {
+    std::shared_ptr<Performing> self = shared_from_this();
+    try {
+      platform->download(handle, url, op, chunk, [self, op](std::string error, int status) {
+        if (!error.empty()) {
+          self->give(performed::downloaded(op, std::nullopt, failure(error)));
+          return;
+        }
+        self->give(performed::downloaded(op, static_cast<uint32_t>(status), std::nullopt));
+      });
+    } catch (const std::exception &error) {
+      give(performed::downloaded(op, std::nullopt, failure(error.what())));
+    }
+  }
+
+  /// The core abandoned a download: the platform stops it, and still answers it.
+  void cancel(uint32_t op) override {
+    try {
+      platform->cancelDownload(handle, op);
+    } catch (const std::exception &) {
+    }
+  }
+
+  void fetch(uint32_t op, performed::FetchRequest request) override {
+    std::shared_ptr<Performing> self = shared_from_this();
+    try {
+      convex_embedded::Headers headers;
+      headers.reserve(request.headers.size());
+      for (auto &header : request.headers)
+        headers.emplace_back(std::move(header.name), std::move(header.value));
+      std::optional<std::string> body;
+      if (request.body) body.emplace(request.body->begin(), request.body->end());
+      platform->fetch(request.method, request.url, headers, std::move(body),
+                      [self, op](std::string error, convex_embedded::Fetched fetched) {
+                        if (!error.empty()) {
+                          self->give(performed::fetched(op, std::nullopt, failure(error)));
+                          return;
+                        }
+                        performed::FetchReply reply{static_cast<uint32_t>(fetched.status),
+                                                    std::move(fetched.statusText),
+                                                    {},
+                                                    {fetched.body.begin(), fetched.body.end()},
+                                                    std::move(fetched.url)};
+                        reply.headers.reserve(fetched.headers.size());
+                        for (auto &[name, value] : fetched.headers)
+                          reply.headers.push_back({std::move(name), std::move(value)});
+                        self->give(performed::fetched(op, reply, std::nullopt));
+                      });
+    } catch (const std::exception &error) {
+      give(performed::fetched(op, std::nullopt, failure(error.what())));
+    }
+  }
+
+ private:
+  void give(const std::vector<uint8_t> &input) {
+    cem_give(handle, input.data(), input.size(), nullptr);
+  }
 
   /// Whether `socket` was still the core's, which it no longer is.
   bool forget(uint32_t socket) {
-    std::lock_guard<std::mutex> guard(mutex);
-    return sockets.erase(socket) > 0;
+    std::lock_guard<std::mutex> guard(mutex_);
+    return sockets_.erase(socket) > 0;
   }
 
-  void connected(uint32_t socket, const std::string &error) {
-    CemHostFailure failure{CEM_HOST_FAILURE_KIND_NETWORK, slice(error)};
-    CemConnectedInput input{socket, error.empty() ? nullptr : &failure};
-    cem_connected(handle, &input, nullptr);
+  void opened(uint32_t socket, const std::string &error) {
+    if (!error.empty()) {
+      forget(socket);
+      give(performed::connected(socket, failure(error)));
+      return;
+    }
+    give(performed::connected(socket, std::nullopt));
+    std::shared_ptr<Performing> self = shared_from_this();
+    try {
+      platform->socketGone(handle, socket, [self, socket](std::string reason) {
+        if (self->forget(socket)) self->give(performed::closed(socket, reason));
+      });
+    } catch (const std::exception &error) {
+      if (forget(socket)) give(performed::closed(socket, error.what()));
+    }
   }
 
-  void closed(uint32_t socket, const std::string &reason) {
-    CemClosedInput input{socket, slice(reason)};
-    cem_closed(handle, &input, nullptr);
-  }
-
-  void uploaded(uint32_t op, const std::string &error, const convex_embedded::Upload &upload) {
-    CemHostFailure failure{CEM_HOST_FAILURE_KIND_NETWORK, slice(error)};
-    CemUploadReply reply{static_cast<uint32_t>(upload.status), slice(upload.body)};
-    CemUploadedInput input{op, error.empty() ? &reply : nullptr, error.empty() ? nullptr : &failure};
-    cem_uploaded(handle, &input, nullptr);
-  }
-
-  void downloaded(uint32_t op, const std::string &error, int status) {
-    CemHostFailure failure{CEM_HOST_FAILURE_KIND_NETWORK, slice(error)};
-    CemDownloadedInput input{op, error.empty(), static_cast<uint32_t>(status),
-                             error.empty() ? nullptr : &failure};
-    cem_downloaded(handle, &input, nullptr);
-  }
-
-  void fetched(uint32_t op, const std::string &error, const convex_embedded::Fetched &fetched) {
-    CemHostFailure failure{CEM_HOST_FAILURE_KIND_NETWORK, slice(error)};
-    std::vector<CemHeader> headers;
-    headers.reserve(fetched.headers.size());
-    for (const auto &[name, value] : fetched.headers) headers.push_back({slice(name), slice(value)});
-    CemFetchReply reply{static_cast<uint32_t>(fetched.status), slice(fetched.statusText),
-                        headers.data(), headers.size(), slice(fetched.body), slice(fetched.url)};
-    CemFetchedInput input{op, error.empty() ? &reply : nullptr, error.empty() ? nullptr : &failure};
-    cem_fetched(handle, &input, nullptr);
-  }
+  std::mutex mutex_;
+  /// The sockets the core has not closed: the end of one it closed is not reported.
+  std::set<uint32_t> sockets_;
 };
 
 /// The performer a `CemPerformer`'s context holds, kept alive by every completion in flight.
@@ -252,124 +343,13 @@ std::shared_ptr<Performing> performing(void *context) {
   return *static_cast<std::shared_ptr<Performing> *>(context);
 }
 
-void connectSocket(void *context, const CemConnectEffect *effect) noexcept {
-  std::shared_ptr<Performing> self = performing(context);
-  uint32_t socket = effect->socket;
-  {
-    std::lock_guard<std::mutex> guard(self->mutex);
-    self->sockets.insert(socket);
-  }
+/// Starts each effect of the turn the platform performs, in order. A reply that does not read as
+/// one starts nothing past where it stopped reading.
+void perform(void *context, CemBuffer buffer) noexcept {
+  convex_embedded::Buffer reply(buffer);
   try {
-    self->platform->socketOpen(
-        self->handle, socket, text(effect->url), {{"Convex-Client", text(effect->convex_client_header)}},
-        [self, socket](std::string error) {
-          if (!error.empty()) {
-            self->forget(socket);
-            self->connected(socket, error);
-            return;
-          }
-          self->connected(socket, std::string());
-          try {
-            self->platform->socketGone(self->handle, socket, [self, socket](std::string reason) {
-              if (self->forget(socket)) self->closed(socket, reason);
-            });
-          } catch (const std::exception &failure) {
-            if (self->forget(socket)) self->closed(socket, failure.what());
-          }
-        });
-  } catch (const std::exception &error) {
-    self->forget(socket);
-    self->connected(socket, error.what());
-  }
-}
-
-void sendSocket(void *context, const CemSendEffect *effect) noexcept {
-  std::shared_ptr<Performing> self = performing(context);
-  try {
-    self->platform->socketSend(self->handle, effect->socket, text(effect->message));
-  } catch (const std::exception &error) {
-    if (self->forget(effect->socket))
-      self->closed(effect->socket, std::string("FailedToSendMessage: ") + error.what());
-  }
-}
-
-void closeSocket(void *context, const CemCloseEffect *effect) noexcept {
-  std::shared_ptr<Performing> self = performing(context);
-  self->forget(effect->socket);
-  try {
-    self->platform->socketClose(self->handle, effect->socket, 1000, std::string());
+    performed::perform(reply.data(), reply.size(), *performing(context));
   } catch (const std::exception &) {
-  }
-}
-
-void readToken(void *context, const CemAuthEffect *effect) noexcept {
-  std::shared_ptr<Performing> self = performing(context);
-  std::shared_ptr<Listener> listener = self->listener;
-  if (!listener) return;
-  self->invoker->invokeAsync([listener, op = effect->op, provider = effect->provider,
-                              force = effect->force_refresh_token](jsi::Runtime &rt) {
-    try {
-      listener->token.call(rt, static_cast<double>(op), static_cast<double>(provider), force);
-    } catch (const std::exception &) {
-    }
-  });
-}
-
-void startUpload(void *context, const CemUploadEffect *effect) noexcept {
-  std::shared_ptr<Performing> self = performing(context);
-  uint32_t op = effect->op;
-  std::optional<std::string> type;
-  if (effect->upload.content_type.ptr != nullptr) type = text(effect->upload.content_type);
-  try {
-    self->platform->upload(self->handle, text(effect->upload.upload_url), std::move(type), op,
-                           static_cast<uint64_t>(effect->upload.size),
-                           [self, op](std::string error, convex_embedded::Upload upload) {
-                             self->uploaded(op, error, upload);
-                           });
-  } catch (const std::exception &error) {
-    self->uploaded(op, error.what(), {});
-  }
-}
-
-void startDownload(void *context, const CemDownloadEffect *effect) noexcept {
-  std::shared_ptr<Performing> self = performing(context);
-  uint32_t op = effect->op;
-  try {
-    self->platform->download(self->handle, text(effect->url), op, effect->chunk,
-                             [self, op](std::string error, int status) {
-                               self->downloaded(op, error, status);
-                             });
-  } catch (const std::exception &error) {
-    self->downloaded(op, error.what(), 0);
-  }
-}
-
-/// The core abandoned a download: the platform stops it, and still answers it.
-void cancelDownload(void *context, const CemCancelEffect *effect) noexcept {
-  std::shared_ptr<Performing> self = performing(context);
-  try {
-    self->platform->cancelDownload(self->handle, effect->op);
-  } catch (const std::exception &) {
-  }
-}
-
-void startFetch(void *context, const CemFetchEffect *effect) noexcept {
-  std::shared_ptr<Performing> self = performing(context);
-  uint32_t op = effect->op;
-  const CemFetchRequest &request = effect->request;
-  try {
-    convex_embedded::Headers headers;
-    for (size_t at = 0; at < request.headers_len; at++) {
-      headers.emplace_back(text(request.headers[at].name), text(request.headers[at].value));
-    }
-    std::optional<std::string> body;
-    if (request.body.ptr != nullptr) body = text(request.body);
-    self->platform->fetch(text(request.method), text(request.url), headers, std::move(body),
-                          [self, op](std::string error, convex_embedded::Fetched fetched) {
-                            self->fetched(op, error, fetched);
-                          });
-  } catch (const std::exception &error) {
-    self->fetched(op, error.what(), {});
   }
 }
 
@@ -550,8 +530,7 @@ void NativeConvexEmbedded::admit(jsi::Runtime &rt, std::string bridge, std::stri
 
 jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::string selectorKey,
                                       std::string defaultIdentityKey, jsi::Object performer) {
-  auto listener = std::make_shared<Listener>(Listener{performer.getPropertyAsFunction(rt, "effects"),
-                                                      performer.getPropertyAsFunction(rt, "token")});
+  auto listener = std::make_shared<Listener>(Listener{performer.getPropertyAsFunction(rt, "effects")});
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
     std::string resolved;
     try {
@@ -568,14 +547,7 @@ jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::s
     performing->listener = listener;
     CemPerformer table{
         .context = std::make_unique<std::shared_ptr<Performing>>(performing).release(),
-        .connect = connectSocket,
-        .send = sendSocket,
-        .close = closeSocket,
-        .auth = readToken,
-        .upload = startUpload,
-        .download = startDownload,
-        .cancel = cancelDownload,
-        .fetch = startFetch,
+        .perform = perform,
         .app = deliver,
         .release = release,
     };

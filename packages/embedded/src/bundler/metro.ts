@@ -87,7 +87,7 @@ class Metro {
     const { pack } = bundle;
     if (pack === undefined) return;
     for (const [name, { file }] of Object.entries(pack.files)) this.served.set(name, file);
-    this.served.set(ICU_DATA.file, path.join(pack.dir, ICU_DATA.file));
+    this.served.set(pack.icu.name, pack.icu.file);
   }
 
   static async open(

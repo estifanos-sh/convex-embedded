@@ -12,9 +12,6 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 
-/** The replication driver has ended, so nothing reads a socket's frames any more. */
-private const val DRIVER_ENDED = "the replication driver ended"
-
 /**
  * The replication client's sockets, which OkHttp owns. OkHttp reads a socket's next frame only once
  * `onMessage` returns, so `onMessage` waits until the core took the frame it was handed: the rest
@@ -46,13 +43,11 @@ internal class Sockets(private val device: Device) {
     }
 
     override fun onMessage(webSocket: WebSocket, text: String) {
-      val taken = Native.frame(device.handle, socket, text)
-      if (!taken) {
-        device.scope.launch {
-          if (!live) return@launch
-          drop(this@Line, 1000, DRIVER_ENDED)
-          device.give(CoreInput.Closed(socket, DRIVER_ENDED))
-        }
+      val unread = Native.frame(device.handle, socket, text) ?: return
+      device.scope.launch {
+        if (!live) return@launch
+        drop(this@Line, 1000, unread)
+        device.give(CoreInput.Closed(socket, unread))
       }
     }
 

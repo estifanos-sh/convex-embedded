@@ -53,37 +53,40 @@ loop.
 
 ## The ABIs
 
-| Entry point                                                       | Role                                                         |
-| ----------------------------------------------------------------- | ------------------------------------------------------------ |
-| `cem_admit`                                                       | admits the library for the platform's contracts              |
-| `cem_open_path`                                                   | opens a store with the platform's performer table            |
-| `cem_call`, `cem_give`, `cem_frame`                               | a call answered at once; inputs for a turn; a socket's frame |
-| `cem_transfer_chunk`, `cem_transfer_append`, `cem_export_file`    | file bytes, a chunk at a time                                |
-| `cem_place`, `cem_delete_path`, `cem_close`                       | placing a pack; deleting a store; closing                    |
-| `cem_rows_walk`                                                   | walks a page's rows (`binding::rows`) into a sink            |
-| `CemPerformer` and `cem_connected`, `cem_closed`, `cem_uploaded`… | the generated performer table and per-input completions      |
-| `Java_dev_convex_embedded_host_Native_*`                          | the JNI entry points                                         |
-| `cem_android_*`                                                   | the React Native Android platform bridge                     |
+| Entry point                                                    | Role                                                                                        |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `cem_admit`                                                    | admits the library for the platform's contracts                                             |
+| `cem_open_path`                                                | opens a store with the platform's performer table                                           |
+| `cem_call`, `cem_give`, `cem_frame`, `cem_network`             | a call answered at once; inputs for a turn, numbered; a socket's frame; the network's state |
+| `cem_transfer_chunk`, `cem_transfer_append`, `cem_export_file` | file bytes, a chunk at a time                                                               |
+| `cem_place`, `cem_delete_path`, `cem_close`                    | placing a pack; deleting a store; closing                                                   |
+| `cem_rows_walk`                                                | walks a page's rows (`binding::rows`) into a sink                                           |
+| `CemPerformer`                                                 | the performer table: `perform`, `app` and `release`                                         |
+| `Java_dev_convex_embedded_host_Native_*`                       | the JNI entry points                                                                        |
+| `cem_android_*`                                                | the React Native Android platform bridge                                                    |
 
 Every platform admits the library before it opens a store: it hands `cem_admit` (or JNI's
 `Native.admit`) the bridge, wire and storage contracts it was generated with, and the ABI refuses a
 mismatch `EMBEDDED_RUNTIME`, the one code every host answers it with (Contracts; Errors).
 
-- **Swift.** `Core.open` builds a `CemPerformer` whose callbacks forward to the device's serial
-  queue, which performs sockets (`URLSessionWebSocketTask`), transfers and auth, and gives every
-  completion back as an encoded input through `cem_give`. The public API copies the Convex Swift
-  SDK's.
+- **Swift.** `Core.open` builds a `CemPerformer` whose `perform` and `app` forward each reply to
+  the device's serial queue, which decodes the effects (generated `Wire.swift`), performs sockets
+  (`URLSessionWebSocketTask`), transfers and auth, and gives every completion back as an encoded
+  input through `cem_give`. The public API copies the Convex Swift SDK's.
 - **Kotlin.** The core hands Kotlin the whole turn's reply as one buffer; Kotlin decodes the
   effects (generated `Wire.kt`) and answers with encoded inputs. Sockets are OkHttp. The public API
   copies the Convex Android SDK's.
-- **React Native.** A C++ TurboModule over the C ABI performs sockets and transfers through a
-  platform object (`URLSession` on iOS, OkHttp on Android) and hands the rest of each reply to
-  JavaScript, which answers auth and delivers publications.
+- **React Native.** A C++ TurboModule over the C ABI decodes the effects `perform` hands it
+  (generated `ConvexEmbeddedPerformed.hpp`), performs sockets and transfers through a platform
+  object (`URLSession` on iOS, OkHttp on Android), and hands `app`'s reply to JavaScript, which
+  answers auth and delivers publications.
 
-`crates/host/src/abi/c/performer.rs` (the performer table and the completions) and the C header
-(from cbindgen, which the build script writes only with `abi-c`) are written by
-`node tools/generate.ts` from the binding declaration's `performer` section; `--check` refuses
-drift. The `host` contract identity digests this crate's surface, its ABIs included, so changing
+Every host reads and writes the one encoding the core does: there is no per-effect C struct. A
+call or watch is given with number 0 and `cem_give` (JNI's `Native.give`) answers the number the
+core assigned it, so no host keeps a counter. `cem_frame` answers the core's reason when a frame
+will never be read. `packages/embedded/cpp/ConvexEmbeddedPerformed.hpp` and the C header (from
+cbindgen, which the build script writes only with `abi-c`) are written by `node tools/generate.ts`
+from the binding declaration's `performer` section; `--check` refuses drift. The `host` contract identity digests this crate's surface, its ABIs included, so changing
 a signature rotates it (Contracts).
 
 ## The loop
@@ -111,8 +114,9 @@ late transfer) is refused as closed rather than reaching another store.
 - **Time and entropy enter here**, never in the core (Shape).
 - **Placing a pack is single-flight and verifies each file once** (Engine, "Pack").
 - **A panic ends the pass** it happened in, and the store answers `EMBEDDED_INVARIANT` from then on.
-- **The performer table has one function per platform-performed effect**, with the rest of the
-  reply going to the application (Shape).
+- **The performer table splits each turn in two**: the effects the platform performs
+  (`BINDING_DECLARATION.performer`) to `perform`, the rest to `app`, each in the turn's order
+  (Shape).
 - **Each ABI settle callback fires exactly once**, on any thread, even when its call is dropped;
   no panic or exception crosses an ABI.
 
@@ -122,8 +126,9 @@ late transfer) is refused as closed rather than reaching another store.
 - A turn's reply is walked once and compacted in place as the platform takes its effects.
 - A file is read a chunk per round trip to the core's thread, reusing one buffer.
 - The bench's `scale host` gate counts the loop's allocations at n and 10n effects.
-- Every ABI entry point copies its input bytes once into the core's queue; the performer borrows
-  each effect's fields as slices and copies nothing but a fetch's headers.
+- Every ABI entry point copies its input bytes once into the core's queue; the performer decodes
+  only the effects the loop answers itself, and copies the platform's effects once into their own
+  reply, the rest compacted in place.
 - `cem_rows_walk` reads rows in place: its allocations scale with the page, not the rows (the
   bench's `scale rows` gate).
 - JNI chunk reads reuse the caller's direct buffer when it fits.

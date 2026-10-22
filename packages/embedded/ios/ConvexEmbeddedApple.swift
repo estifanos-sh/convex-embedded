@@ -317,10 +317,7 @@ final class Store {
   func watch() {
     reachability.pathUpdateHandler = { [weak self] path in
       guard let self, let handle = try? self.openHandle() else { return }
-      var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
-      var input = CemNetworkInput(online: path.status == .satisfied)
-      cem_network(handle, &input, &error)
-      cem_buffer_free(error)
+      cem_network(handle, path.status == .satisfied)
     }
     reachability.start(queue: DispatchQueue(label: "dev.convex.embedded.reachability"))
   }
@@ -492,23 +489,27 @@ final class Store {
     return exported
   }
 
-  /// Hands the replication driver one frame of `socket`, waiting until it took it on its credit;
-  /// whether it still reads. Only a socket's own receive thread calls it.
-  func frame(_ socket: UInt32, _ message: String) throws -> Bool {
+  /// Hands the replication driver one frame of `socket`, waiting until it took it on its credit:
+  /// `nil` once taken, else the core's reason it reads no more, which the socket closes with. Only
+  /// a socket's own receive thread calls it.
+  func frame(_ socket: UInt32, _ message: String) throws -> String? {
     let handle = try openHandle()
+    var reason = CemBuffer(ptr: nil, len: 0, capacity: 0)
     var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
     var text = message
-    let accepted = text.withUTF8 { bytes in
-      cem_frame(handle, socket, bytes.baseAddress, UInt(bytes.count), &error)
+    let taken = text.withUTF8 { bytes in
+      cem_frame(handle, socket, bytes.baseAddress, UInt(bytes.count), &reason, &error)
     }
     guard error.len == 0 else {
+      cem_buffer_free(reason)
       throw NativeStoreException(consume(
         &error,
         fallback: "Rust storage could not take the frame."
       ))
     }
     cem_buffer_free(error)
-    return accepted
+    let unread = consume(&reason, fallback: "")
+    return taken ? nil : unread
   }
 
   /// Ends what the platform holds for the store; the library closes the store itself.
@@ -914,7 +915,7 @@ final class Sockets {
     _ id: Int,
     url: String,
     headers: [String: String],
-    frame: @escaping (String) throws -> Bool,
+    frame: @escaping (String) throws -> String?,
     opened: @escaping (String?) -> Void
   ) {
     guard let target = URL(string: url) else {
@@ -978,9 +979,8 @@ final class Sockets {
 /// (2026-10-10, 100 MB offered): with no `receive` outstanding the task reads nothing past the
 /// kernel's buffer, as `NWConnection` does, so the simpler API is used.
 private final class Socket: NSObject, URLSessionWebSocketDelegate {
-  private static let driverEnded = "the replication driver ended"
   private let lock = NSLock()
-  private let frame: (String) throws -> Bool
+  private let frame: (String) throws -> String?
   private var session: URLSession!
   private var task: URLSessionWebSocketTask!
   private var opened: ((String?) -> Void)?
@@ -988,7 +988,7 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
   private var waiting: ((String) -> Void)?
   var ended: (() -> Void)?
 
-  init(request: URLRequest, frame: @escaping (String) throws -> Bool) {
+  init(request: URLRequest, frame: @escaping (String) throws -> String?) {
     self.frame = frame
     super.init()
     // A queue of its own: its receive handler blocks until the client takes each frame.
@@ -1041,10 +1041,10 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
       switch result {
       case .success(.string(let text)):
         do {
-          if try self.frame(text) {
-            self.receive()
+          if let unread = try self.frame(text) {
+            self.close(code: 1000, reason: unread)
           } else {
-            self.close(code: 1000, reason: Socket.driverEnded)
+            self.receive()
           }
         } catch {
           let detail = (error as? NativeStoreException)?.reason ?? error.localizedDescription

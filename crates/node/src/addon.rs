@@ -120,7 +120,7 @@ fn time(mono_ms: f64, wall_ms: f64) -> napi::Result<Time> {
 #[cold]
 #[inline(never)]
 fn closed() -> napi::Error {
-    failed(StorageError::Ended)
+    failed(StorageError::Closed)
 }
 
 #[cold]

@@ -42,9 +42,11 @@ class MobileConvexClient(
 ) : MobileConvexClientInterface {
     private val opening = Mutex()
     private var device: Device? = null
+    private var closed = false
     private var monitor: NetworkMonitor? = null
 
     private suspend fun opened(): Device = opening.withLock {
+        if (closed) throw coded("EMBEDDED_CLOSED", "method called after shutdown began")
         device ?: open().also { device = it }
     }
 
@@ -106,19 +108,17 @@ class MobileConvexClient(
             throw failure(error)
         }
         return withContext(device.host) {
-            val watcher = Watcher(subscriber)
-            watcher.id = device.watching(watcher)
-            device.give(
+            val watch = device.watch(Watcher(subscriber)) { id ->
                 CoreInput.Watch(
-                    watch = watcher.id,
+                    watch = id,
                     provider = device.identity.current,
                     request = device.request(CallKind.Query, name, request),
                     hosted = device.deployment != null,
-                ),
-            )
+                )
+            }
             object : SubscriptionHandle(NoPointer) {
                 override fun cancel() {
-                    device.scope.launch { device.unwatch(watcher.id) }
+                    device.scope.launch { device.unwatch(watch) }
                 }
             }
         }
@@ -160,11 +160,14 @@ class MobileConvexClient(
     }
 
     /**
-     * Closes the store once every write is durable and ends replication; every call still waiting
-     * fails `EMBEDDED_CLOSED`. A later call opens the store again.
+     * Closes the store once every write is durable and ends replication; the store settles every
+     * call in flight as it closes, and a later call fails `EMBEDDED_CLOSED`.
      */
     override suspend fun close() {
-        val device = opening.withLock { device.also { device = null } } ?: return
+        val device = opening.withLock {
+            closed = true
+            device.also { device = null }
+        } ?: return
         monitor?.stop()
         monitor = null
         device.close()
@@ -194,13 +197,11 @@ class MobileConvexClient(
     }
 
     private class Watcher(private val subscriber: QuerySubscriber) : Watching {
-        var id = 0L
-
         override fun publish(answer: CoreAnswer?) {
             when (answer) {
                 is CoreAnswer.Returned -> subscriber.onUpdate(json(answer.value))
                 is CoreAnswer.Threw -> deliver(failed(answer.failure))
-                is CoreAnswer.Failed -> subscriber.onError(text(answer.failure), null)
+                is CoreAnswer.Failed -> deliver(Held.Error(text(answer.failure), null, answer.failure.code, answer.failure.refusal))
                 else -> {}
             }
         }
@@ -208,7 +209,14 @@ class MobileConvexClient(
         private fun deliver(held: Held) {
             when (held) {
                 is Held.Data -> subscriber.onUpdate(held.json)
-                is Held.Error -> subscriber.onError(held.message, held.data)
+                is Held.Error -> {
+                    val typed = subscriber as? TypedSubscriber
+                    if (held.data == null && held.code != null && typed != null) {
+                        typed.onEmbeddedError(coded(held.code, held.message, held.refusal))
+                    } else {
+                        subscriber.onError(held.message, held.data)
+                    }
+                }
             }
         }
     }

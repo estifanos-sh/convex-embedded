@@ -28,7 +28,7 @@ mod performer;
 mod runner;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, PoisonError, RwLock};
 
@@ -49,7 +49,13 @@ pub type Settled<T> = Once<Result<T, Failure>>;
 /// The inbox of each open store's thread, by the number its host is named by. A platform's
 /// callback may name a store after it closed, so a name must be checkable after its store is gone:
 /// the lookup is the price of freeing a closed store. Only an open and a close write it.
-static INBOXES: RwLock<BTreeMap<u64, Sender<Event>>> = RwLock::new(BTreeMap::new());
+static INBOXES: RwLock<BTreeMap<u64, Inbox>> = RwLock::new(BTreeMap::new());
+
+/// A store's inbox, and the number its next call or watch is given.
+struct Inbox {
+    events: Sender<Event>,
+    numbered: AtomicU32,
+}
 
 static NAMED: AtomicU64 = AtomicU64::new(1);
 
@@ -97,7 +103,13 @@ impl Host {
                         INBOXES
                             .write()
                             .unwrap_or_else(PoisonError::into_inner)
-                            .insert(named.0, inbox);
+                            .insert(
+                                named.0,
+                                Inbox {
+                                    events: inbox,
+                                    numbered: AtomicU32::new(1),
+                                },
+                            );
                         opened.send(Ok(Self(named.0)));
                         let (stopped, result) = Runner::new(core, events, clock, performer).serve();
                         drop(named);
@@ -127,7 +139,7 @@ impl Host {
         let refused = {
             let inboxes = INBOXES.read().unwrap_or_else(PoisonError::into_inner);
             match inboxes.get(&self.0) {
-                Some(inbox) => inbox.send(event).err().map(|refused| refused.0),
+                Some(inbox) => inbox.events.send(event).err().map(|refused| refused.0),
                 None => Some(event),
             }
         };
@@ -155,14 +167,36 @@ impl Host {
     }
 
     /// Queues `inputs` for the core's next turn: the completions of the effects the platform
-    /// performed, the events it observed and its application's calls.
-    pub fn give(self, inputs: Vec<CoreInput<'static>>) -> Result<(), Failure> {
-        self.send(Event::Inputs(inputs))
+    /// performed, the events it observed and its application's calls. A call or watch the inputs
+    /// open under the number 0 is numbered by the store, in the order the inbox takes them; the
+    /// number the last of them was given is answered, 0 when none was.
+    pub fn give(self, mut inputs: Vec<CoreInput<'static>>) -> Result<u32, Failure> {
+        let mut given = 0;
+        let refused = {
+            let inboxes = INBOXES.read().unwrap_or_else(PoisonError::into_inner);
+            let Some(inbox) = inboxes.get(&self.0) else {
+                return Err(closed());
+            };
+            for input in &mut inputs {
+                if let Some(number) = opened(input).filter(|number| **number == 0) {
+                    *number = inbox.numbered.fetch_add(1, Ordering::Relaxed);
+                    given = *number;
+                }
+            }
+            inbox.events.send(Event::Inputs(inputs)).err()
+        };
+        match refused {
+            Some(refused) => {
+                drop(refused);
+                Err(closed())
+            }
+            None => Ok(given),
+        }
     }
 
-    /// Queues the inputs `bytes` encodes, each a `CoreInput` in turn; inputs that refuse to decode
-    /// queue none of them.
-    pub fn give_encoded(self, bytes: &[u8]) -> Result<(), Failure> {
+    /// Queues the inputs `bytes` encodes, each a `CoreInput` in turn, as `give` does; inputs that
+    /// refuse to decode queue none of them.
+    pub fn give_encoded(self, bytes: &[u8]) -> Result<u32, Failure> {
         let mut reader = binding::Reader::new(bytes);
         let mut inputs = Vec::new();
         while !reader.rest().is_empty() {
@@ -172,8 +206,9 @@ impl Host {
     }
 
     /// Hands the replication client one frame of `socket` and waits until it took it on its
-    /// credit: whether it still reads. Only the socket's reader calls it, never the core's thread.
-    pub fn frame(self, socket: u32, text: String) -> Result<bool, Failure> {
+    /// credit: `None` once taken, else the core's reason it reads no more, which the platform
+    /// closes the socket with. Only the socket's reader calls it, never the core's thread.
+    pub fn frame(self, socket: u32, text: String) -> Result<Option<&'static str>, Failure> {
         let (sent, taken) = mpsc::sync_channel(1);
         self.send(Event::Frame {
             socket,
@@ -185,7 +220,7 @@ impl Host {
                 || false,
             ),
         })?;
-        Ok(taken.recv().unwrap_or(false))
+        Ok((!taken.recv().unwrap_or(false)).then_some(Core::UNREAD))
     }
 
     /// Reads chunk `index` of what the POST `op` sends into `out`, after `storage::CHUNK_ROOM`
@@ -295,6 +330,29 @@ pub fn place(origin: Box<dyn pack::Origin + Send>, dir: String, placed: Settled<
             placed.send(result);
         })
         .ok();
+}
+
+/// The number of the call or watch `input` opens, which the store gives when the host leaves
+/// it 0; none for an input that opens neither.
+fn opened<'a>(input: &'a mut CoreInput<'_>) -> Option<&'a mut u32> {
+    match input {
+        CoreInput::Start { call, .. }
+        | CoreInput::Stop { call }
+        | CoreInput::Flush { call }
+        | CoreInput::Fence { call, .. }
+        | CoreInput::Reset { call }
+        | CoreInput::Commit { call, .. }
+        | CoreInput::Call { call, .. }
+        | CoreInput::Install { call, .. }
+        | CoreInput::Arrive { call, .. }
+        | CoreInput::Attach { call, .. }
+        | CoreInput::Auth { call, .. }
+        | CoreInput::Stage { call, .. }
+        | CoreInput::Write { call, .. }
+        | CoreInput::Open { call, .. } => Some(call),
+        CoreInput::Watch { watch, .. } => Some(watch),
+        _ => None,
+    }
 }
 
 #[cold]

@@ -13,16 +13,19 @@ pub trait Performer: Send {
     fn failed(&mut self, failure: &Failure);
 }
 
-/// One turn's effects: the core's reply, its step's header and then each effect's encoding. Only
-/// the effects the loop answers itself and those a platform performs are decoded, each beside the
-/// bytes it occupies in that reply; every other effect stays bytes, passed to the application as
-/// they lie. An effect the loop answered itself is `None`, and no reply keeps it.
+/// One turn's effects as the core encoded them: its reply, its step's header and then each
+/// effect's encoding. Only the effects the loop answers itself are decoded, each beside the bytes
+/// it occupies; every other effect stays bytes, handed on as they lie, those a platform performs
+/// marked by their span.
 pub struct Turn {
-    pub(crate) reply: Vec<u8>,
+    reply: Vec<u8>,
     pub(crate) busy: bool,
     pub(crate) at: Option<f64>,
-    pub(crate) passed: bool,
-    pub(crate) effects: Vec<(Option<CoreEffect>, Range<usize>)>,
+    passed: bool,
+    answered: Vec<CoreEffect>,
+    cuts: Vec<Range<usize>>,
+    platform: Vec<Range<usize>>,
+    header: usize,
 }
 
 impl Turn {
@@ -37,7 +40,10 @@ impl Turn {
             busy: false,
             at: None,
             passed: false,
-            effects: Vec::new(),
+            answered: Vec::new(),
+            cuts: Vec::new(),
+            platform: Vec::new(),
+            header: 0,
         };
         Reply::decode(&reply, &mut |input| {
             turn.busy = input.bool()?;
@@ -46,6 +52,7 @@ impl Turn {
             } else {
                 None
             };
+            turn.header = reply.len() - input.rest().len();
             while !input.rest().is_empty() {
                 let start = reply.len() - input.rest().len();
                 turn.effect(input, start, reply.len())?;
@@ -74,48 +81,80 @@ impl Turn {
                 self.passed = true;
                 return Ok(());
             }
+            Err(Unread::Platform) => {
+                self.platform.push(start..len - input.rest().len());
+                return Ok(());
+            }
             Err(Unread::Passed) => {
                 self.passed = true;
                 return Ok(());
             }
         };
-        self.effects
-            .push((Some(effect), start..len - input.rest().len()));
+        self.answered.push(effect);
+        self.cuts.push(start..len - input.rest().len());
         Ok(())
     }
 
-    /// The reply with only the effects `keep` admits, in order behind the turn's header, the
-    /// others cut out where they lie; `None` when it admits none.
+    /// The effects the loop answers itself, taken out; their bytes stay cut from what is handed
+    /// on.
+    pub(crate) fn answered(&mut self) -> Vec<CoreEffect> {
+        std::mem::take(&mut self.answered)
+    }
+
+    /// Whether anything is left for a platform once the loop answered its own.
+    pub(crate) const fn owed(&self) -> bool {
+        self.passed || !self.platform.is_empty()
+    }
+
+    /// The reply with every effect the loop did not answer, in order behind the turn's header;
+    /// `None` when none is left.
     #[must_use]
-    pub fn reply(self, keep: &mut dyn FnMut(&CoreEffect) -> bool) -> Option<Vec<u8>> {
-        let Self {
-            mut reply,
-            effects,
-            passed,
-            ..
-        } = self;
-        let mut kept = 0;
-        let mut from = 0;
-        let mut any = passed;
-        for (effect, span) in &effects {
-            if effect.as_ref().is_some_and(&mut *keep) {
-                any = true;
-                continue;
-            }
-            if kept != from {
-                reply.copy_within(from..span.start, kept);
-            }
-            kept += span.start - from;
-            from = span.end;
-        }
-        if !any {
+    pub fn reply(self) -> Option<Vec<u8>> {
+        if !self.owed() {
             return None;
         }
-        let remaining = reply.len() - from;
-        if kept != from {
-            reply.copy_within(from.., kept);
-        }
-        reply.truncate(kept + remaining);
-        Some(reply)
+        Some(cut(self.reply, &self.cuts))
     }
+
+    /// The effects a platform performs, as a reply of their own, and the application's reply with
+    /// every other effect the loop did not answer; each `None` when it holds none. Each keeps the
+    /// turn's order among its own effects.
+    #[must_use]
+    pub fn split(self) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        if self.platform.is_empty() {
+            return (None, self.reply());
+        }
+        let mut platform =
+            Vec::with_capacity(self.header + self.platform.iter().map(Range::len).sum::<usize>());
+        platform.extend_from_slice(&self.reply[..self.header]);
+        for span in &self.platform {
+            platform.extend_from_slice(&self.reply[span.clone()]);
+        }
+        if !self.passed {
+            return (Some(platform), None);
+        }
+        let mut cuts = self.cuts;
+        cuts.extend(self.platform);
+        cuts.sort_unstable_by_key(|span| span.start);
+        (Some(platform), Some(cut(self.reply, &cuts)))
+    }
+}
+
+/// `reply` with each of `spans`, in order and apart, cut out where it lies.
+fn cut(mut reply: Vec<u8>, spans: &[Range<usize>]) -> Vec<u8> {
+    let mut kept = 0;
+    let mut from = 0;
+    for span in spans {
+        if kept != from {
+            reply.copy_within(from..span.start, kept);
+        }
+        kept += span.start - from;
+        from = span.end;
+    }
+    let remaining = reply.len() - from;
+    if kept != from {
+        reply.copy_within(from.., kept);
+    }
+    reply.truncate(kept + remaining);
+    reply
 }

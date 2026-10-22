@@ -37,7 +37,7 @@ fn with(
         .and_then(Option::as_mut);
     memory::reply(match core {
         Some(core) => work(core, now),
-        None => Reply::failed(&storage(storage::StorageError::Ended)).into(),
+        None => Reply::failed(&storage(storage::StorageError::Closed)).into(),
     })
 }
 

@@ -46,11 +46,11 @@ pack compiler is built and why bytecode is compiled ahead of time is told on
 
 ## Sections
 
-| Section | Holds                                                                                       | Read by             |
-| ------- | ------------------------------------------------------------------------------------------- | ------------------- |
-| `app`   | the application's module bytecode, its entry, its function registry, its schema             | `runtime`, `kernel` |
-| `shim`  | the runtime's JavaScript (Convex's globals and `ctx`), as bytecode                          | `runtime`           |
-| `icu`   | Convex's ICU data (`dist/icu/icu.dat`), placed like every section as one content-named file | `icu`               |
+| Section | Holds                                                                                    | Read by             |
+| ------- | ---------------------------------------------------------------------------------------- | ------------------- |
+| `app`   | the application's module bytecode, its entry, its function registry, its schema          | `runtime`, `kernel` |
+| `shim`  | the runtime's JavaScript (Convex's globals and `ctx`), as bytecode                       | `runtime`           |
+| `icu`   | Convex's ICU data (`dist/icu/icu.dat`), named by the manifest and taken from the package | `icu`               |
 
 ## Invariants
 

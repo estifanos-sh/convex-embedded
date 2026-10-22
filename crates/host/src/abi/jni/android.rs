@@ -19,8 +19,36 @@ use jni::{
     Env, JavaVM,
 };
 
-use crate::abi::c::{items, optional_text, text, CemBuffer, CemFetchReply, CemHeader, CemSlice};
+use crate::abi::c::{items, optional_text, text, CemBuffer, CemSlice};
 use crate::abi::BridgeResult;
+
+/// One header of a fetch, lent for the call.
+#[repr(C)]
+pub struct CemHeader {
+    pub name: CemSlice,
+    pub value: CemSlice,
+}
+
+/// A fetch's request, lent for the call; a null `body` sends none.
+#[repr(C)]
+pub struct CemFetchRequest {
+    pub url: CemSlice,
+    pub method: CemSlice,
+    pub headers: *const CemHeader,
+    pub headers_len: usize,
+    pub body: CemSlice,
+}
+
+/// A fetch's reply, lent for the call.
+#[repr(C)]
+pub struct CemFetchReply {
+    pub status: u32,
+    pub status_text: CemSlice,
+    pub headers: *const CemHeader,
+    pub headers_len: usize,
+    pub body: CemSlice,
+    pub url: CemSlice,
+}
 
 /// Ends an operation: `ok` with its text (null when it answered none) and number, else its
 /// failure's text. The text is lent for the call.
@@ -726,14 +754,14 @@ pub unsafe extern "C" fn cem_android_cancel_download(
 /// usable by `fetched` on any thread; a non-null `error` points to writable `CemBuffer` storage.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_android_fetch(
-    request: *const crate::abi::c::CemFetchRequest,
+    request: *const CemFetchRequest,
     context: *mut c_void,
     fetched: CemAndroidFetched,
     error: *mut CemBuffer,
 ) -> bool {
     let read = || {
         // SAFETY: the caller's contract above.
-        let request = unsafe { request.as_ref() }.ok_or_else(crate::abi::c::absent)?;
+        let request = unsafe { request.as_ref() }.ok_or_else(absent)?;
         // SAFETY: as above.
         unsafe {
             Ok((
@@ -849,4 +877,10 @@ pub(crate) fn java_bytes(env: &Env<'_>, value: &JByteArray<'_>) -> jni::errors::
         return Ok(Vec::new());
     }
     env.convert_byte_array(value)
+}
+
+#[cold]
+#[inline(never)]
+fn absent() -> crate::abi::BridgeError {
+    crate::abi::BridgeError::Protocol("the request is null".to_owned())
 }

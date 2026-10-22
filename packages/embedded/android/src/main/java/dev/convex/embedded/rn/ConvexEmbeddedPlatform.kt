@@ -283,10 +283,11 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     fun watch() = connectivity.registerDefaultNetworkCallback(reachability)
 
     /**
-     * Hands the replication driver one frame of `socket`, waiting until it took it on its credit;
-     * whether it still reads. Only a socket's reader thread calls it.
+     * Hands the replication driver one frame of `socket`, waiting until it took it on its credit:
+     * null once taken, else the core's reason it reads no more. Only a socket's reader thread
+     * calls it.
      */
-    fun frame(socket: Int, message: String): Boolean =
+    fun frame(socket: Int, message: String): String? =
       Library.frame(handle, socket.toLong(), message)
 
     /**
@@ -441,7 +442,7 @@ private class Hold {
 private class Sockets {
   private val open = ConcurrentHashMap<Int, Socket>()
 
-  fun open(id: Int, request: Request, opened: Long, frame: (String) -> Boolean) {
+  fun open(id: Int, request: Request, opened: Long, frame: (String) -> String?) {
     val socket = Socket(frame, opened)
     socket.ended = { open.remove(id, socket) }
     open[id] = socket
@@ -475,7 +476,7 @@ private class Sockets {
  * buffer. Holding the reader also holds OkHttp's automatic pong, which the server's 120 s
  * timeout bounds; that ends in a reconnect.
  */
-private class Socket(private val frame: (String) -> Boolean, private var opened: Long?) :
+private class Socket(private val frame: (String) -> String?, private var opened: Long?) :
   WebSocketListener() {
   private var socket: WebSocket? = null
   private var reason: String? = null
@@ -492,14 +493,14 @@ private class Socket(private val frame: (String) -> Boolean, private var opened:
   }
 
   override fun onMessage(webSocket: WebSocket, text: String) {
-    val taken = try {
+    val unread = try {
       frame(text)
     } catch (error: Exception) {
       socket?.close(1011, null)
       finish("websocket error: ${error.message ?: error.javaClass.simpleName}")
       return
     }
-    if (!taken) close(1000, DRIVER_ENDED)
+    if (unread != null) close(1000, unread)
   }
 
   override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -545,7 +546,4 @@ private class Socket(private val frame: (String) -> Boolean, private var opened:
     ended = null
   }
 
-  private companion object {
-    const val DRIVER_ENDED = "the replication driver ended"
-  }
 }

@@ -62,8 +62,8 @@ function component(): string {
 
 /**
  * A device's installed pack as the packer wrote it (`crates/pack`, `manifest.rs`): the directory
- * holding its `manifest` beside each section's `<digest>.sec`, and the files a host places where it
- * cannot read that directory.
+ * holding its `manifest` beside each section's `<digest>.sec` but ICU's, and the files a host places
+ * where it cannot read that directory.
  */
 export interface Packed {
   readonly dir: string;
@@ -71,19 +71,24 @@ export interface Packed {
   readonly root: string;
   /**
    * Every section but ICU's, then the manifest, each by the name a host places it under, with its
-   * file in `dir` (the manifest's under its digest name beside it) and its length; ICU's section
-   * is the package's own data file (`ICU_DATA`), which a host places from the package.
+   * file in `dir` (the manifest's under its digest name beside it) and its length.
    */
   readonly files: Record<string, { readonly file: string; readonly size: number }>;
+  /**
+   * ICU's section: the package's own data `file`, which a host places under `name` and which is
+   * never copied into `dir`, so no application's tree holds one.
+   */
+  readonly icu: { readonly name: string; readonly file: string };
 }
 
 /**
  * The device pack of one bundle: the application's device functions and the shim bundled as
  * Convex's runtime bundles them (`Device`), then compiled to QuickJS bytecode by the pack compiler
  * (`crates/runtime`, `pack`), which writes the installed pack: the `app` section (the functions and
- * the store's encoded schema), the `shim` section, the `icu` section (the package's ICU data) and
- * the manifest naming them with the module graph and schema hashes. The compiler ships with the
- * package beside its Node addon (`dist/native/<target>/pack`); `CONVEX_EMBEDDED_PACKER`, an
+ * the store's encoded schema), the `shim` section, and the manifest naming them and the `icu`
+ * section (the package's ICU data, which the directory never holds) with the module graph and
+ * schema hashes. The compiler ships with the package beside its Node addon
+ * (`dist/native/<target>/pack`); `CONVEX_EMBEDDED_PACKER`, an
  * absolute path, names another build of it. The core runs every handler from the pack
  * (`docs/laws/engine.md`).
  */
@@ -113,6 +118,7 @@ export class Packer {
     const encoded = new Writer();
     writeSchema(encoded, encodeSchema(schema));
     const store = encoded.finish();
+    const data = icu();
     const out = await mkdtemp(path.join(tmpdir(), "convex-embedded-pack-"));
     try {
       const js = path.join(out, "js");
@@ -127,7 +133,7 @@ export class Packer {
         dir,
         DEVICE_ENTRY,
         js,
-        icu(),
+        data,
         bundle.moduleGraphHash,
         schema.hash,
         path.join(out, "schema"),
@@ -144,7 +150,7 @@ export class Packer {
     const placed: Packed["files"] = {};
     for (const file of await readdir(dir)) {
       if (file.endsWith(".manifest") && file !== named) await rm(path.join(dir, file));
-      if (file.endsWith(".sec") && file !== ICU_DATA.file) {
+      if (file.endsWith(".sec")) {
         const at = path.join(dir, file);
         placed[file] = { file: at, size: (await stat(at)).size };
       }
@@ -152,7 +158,7 @@ export class Packer {
     await copyFile(path.join(dir, "manifest"), path.join(dir, named));
     await writeFile(path.join(dir, ".gitignore"), "*\n");
     placed[named] = { file: path.join(dir, named), size: manifest.length };
-    return { dir, root: named, files: placed };
+    return { dir, root: named, files: placed, icu: { name: ICU_DATA.file, file: data } };
   }
 }
 

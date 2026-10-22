@@ -8,6 +8,7 @@ use binding::{Failure, Read, ReadAnswer, ReadCounts, Readings};
 use storage::EmbeddedStore;
 
 use crate::calls::Calls;
+use crate::handlers::Handlers;
 
 /// What the core's reads cost so far, as plain integers the bench reads.
 #[derive(Default)]
@@ -32,7 +33,7 @@ impl Tally {
 }
 
 pub(crate) struct Reads<'a> {
-    pub(crate) functions: Option<&'a value::Value>,
+    pub(crate) handlers: Option<&'a Handlers>,
     pub(crate) store: &'a EmbeddedStore,
     pub(crate) tally: &'a Tally,
     pub(crate) calls: &'a Calls,
@@ -96,7 +97,7 @@ impl Reads<'_> {
                 identity: self.calls.identity(),
             },
             Read::Functions => ReadAnswer::Value {
-                value: self.functions.cloned(),
+                value: self.handlers.map(Handlers::functions).cloned(),
             },
             Read::Counts => {
                 let engine = store.maintenance().counters();

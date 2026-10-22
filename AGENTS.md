@@ -72,7 +72,7 @@ it; never work around the check.
   `lib/domain.ts`, `bundler/contract.ts` and `storage/call.ts`; `packages/kotlin/src/main/kotlin/dev/convex/embedded/wire/Wire.kt`,
   `Limits.kt` and `Contract.kt`; `packages/swift/Sources/ConvexMobile/Wire/Wire.swift`,
   `Limits.swift` and `Contract.swift`; `crates/value/src/limits.rs`,
-  `crates/value/src/domain.rs`, `crates/binding/src/call.rs`, `crates/host/src/abi/c/performer.rs`,
+  `crates/value/src/domain.rs`, `crates/binding/src/call.rs`, `packages/embedded/cpp/ConvexEmbeddedPerformed.hpp`,
   `crates/storage/src/keyspace/records.txt`, `crates/host/include/convex_embedded_host.h`;
   each application's `embedded.generated.ts`, `embeddedSearch.ts` and `embeddedTransport/`
   (`demos/notes/convex/embedded.generated.ts`).

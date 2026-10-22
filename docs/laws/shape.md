@@ -35,9 +35,10 @@ encoded effects reach the host through `exchange`; one performer (`src/storage/p
 answers them on every JavaScript host. Each completion returns as an input. The native host loop
 (`crates/host/src/runner.rs`) consumes the native socket's `taken` acknowledgements and its own
 shutdown answer, and hands each turn's other effects, in order, to the platform's performer: the
-host library's generated table (`crates/host/src/abi/c/performer.rs`), one function per effect the
-platform performs and `app` for the turn's reply holding the rest, or the Kotlin SDK's, which takes
-the whole reply. A completion returns by its `cem_<input>` (or `cem_give`, `Native.give`). The loop
+host library's table (`crates/host/src/abi/c/performer.rs`), `perform` for a reply of the effects
+the platform performs and `app` for a reply holding the rest, or the Kotlin SDK's, which takes the
+whole reply. A completion returns by `cem_give` (`Native.give`), which answers the number the core
+gave a call or watch the input opens. The loop
 waits on its inbox or the core's wake, never a poll, and runs again at once only while the core
 reports busy. There is no host-call codec, second host-operation ID table, separate replication
 driver thread or store-job bridge.

@@ -27,6 +27,7 @@ import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -91,10 +92,8 @@ internal class Device private constructor(
   val host = executor.asCoroutineDispatcher()
   val scope = CoroutineScope(SupervisorJob() + host)
 
-  private var issued = 0L
   private val answers = HashMap<Long, CompletableDeferred<CoreAnswer>>()
   private val watches = HashMap<Long, Watching>()
-  private var watched = 0L
 
   /** The state of the host. */
   var state: State = State.Open
@@ -102,6 +101,8 @@ internal class Device private constructor(
 
   sealed interface State {
     data object Open : State
+
+    data object Closing : State
 
     data class Closed(val error: Throwable?) : State
   }
@@ -134,19 +135,20 @@ internal class Device private constructor(
       }
     }
 
-  /** Queues `input` for the core's next turn. */
-  fun give(input: CoreInput) {
-    if (state != State.Open) return
+  /** Queues `input` for the core's next turn; the number the core gave a call or watch it opens. */
+  fun give(input: CoreInput): Long {
+    if (state is State.Closed) return 0L
     val out = Writer()
     writeInput(out, input)
     val bytes = out.finish()
     val buffer = ByteBuffer.allocateDirect(bytes.size)
     buffer.put(bytes)
     buffer.flip()
-    try {
+    return try {
       Native.give(handle, buffer, bytes.size)
     } catch (error: IllegalStateException) {
       fail(StoreFailure.bridge(error.message ?: "the store failed"))
+      0L
     }
   }
 
@@ -163,30 +165,31 @@ internal class Device private constructor(
     }
   }
 
-  /** The answer to the call `build` makes under a fresh id. */
+  /** The answer to the call `build` makes under the number the core gives it. */
   suspend fun ask(build: (Long) -> CoreInput): CoreAnswer {
-    val (call, answered) = open(build)
+    val (call, answered) = withContext(host) { open(build) }
     try {
       return answered.await()
     } finally {
-      settled(call)
+      withContext(NonCancellable + host) { settled(call) }
     }
   }
 
   /** Whether the call's caller is gone: a call not yet granted never runs. */
-  fun abandon(call: Long) = give(CoreInput.Abandon(call))
+  fun abandon(call: Long) {
+    give(CoreInput.Abandon(call))
+  }
 
-  /** Makes a call and returns its id with the answer it will settle. */
+  /** Makes a call and returns the number the core gave it with the answer it will settle. */
   fun open(build: (Long) -> CoreInput): Pair<Long, CompletableDeferred<CoreAnswer>> {
-    val call = ++issued
     val answered = CompletableDeferred<CoreAnswer>()
+    val call = give(build(0L))
     val closed = state as? State.Closed
     if (closed != null) {
       answered.completeExceptionally(closed.error ?: StoreFailure(ENDED))
-      return call to answered
+    } else {
+      answers[call] = answered
     }
-    answers[call] = answered
-    give(build(call))
     return call to answered
   }
 
@@ -194,10 +197,11 @@ internal class Device private constructor(
     answers.remove(call)
   }
 
-  fun watching(handler: Watching): Long {
-    watched += 1
-    watches[watched] = handler
-    return watched
+  /** Opens the watch `build` makes under the number the core gives it, its answers published to `handler`. */
+  fun watch(handler: Watching, build: (Long) -> CoreInput): Long {
+    val watch = give(build(0L))
+    if (state !is State.Closed) watches[watch] = handler
+    return watch
   }
 
   fun unwatch(watch: Long) {
@@ -281,7 +285,7 @@ internal class Device private constructor(
 
   /** The core or this host failed: everything waiting on the core is refused with `error`. */
   fun fail(error: Throwable) {
-    if (state !is State.Open) return
+    if (state is State.Closed) return
     state = State.Closed(error)
     for (answered in answers.values) answered.completeExceptionally(error)
     answers.clear()
@@ -291,19 +295,26 @@ internal class Device private constructor(
     ask { CoreInput.Flush(it) }
   }
 
-  /** Closes the store once every write is durable and releases everything the host holds. */
+  /**
+   * Closes the store once every write is durable and releases everything the host holds. The core
+   * settles the calls in flight before its close completes; whatever is still waiting after it is
+   * refused `EMBEDDED_CLOSED`.
+   */
   suspend fun close() {
     val closing = withContext(host) {
       if (state !is State.Open) return@withContext false
-      state = State.Closed(null)
-      transfers.abort()
-      sockets.closeAll()
-      for (answered in answers.values) answered.completeExceptionally(StoreFailure(ENDED))
-      answers.clear()
+      state = State.Closing
       true
     }
     if (!closing) return
     Native.closed(handle)
+    withContext(host) {
+      if (state is State.Closing) state = State.Closed(null)
+      transfers.abort()
+      sockets.closeAll()
+      for (answered in answers.values) answered.completeExceptionally(StoreFailure(ENDED))
+      answers.clear()
+    }
     release()
   }
 

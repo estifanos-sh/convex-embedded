@@ -53,7 +53,7 @@ use crate::calls::{Calls, Standing};
 use crate::client::{Arrived, Client};
 use crate::fan::{Joined, Left, FIRST};
 use crate::files::Urls;
-use crate::handlers::Handlers;
+use crate::handlers::{Handlers, Root};
 use crate::hosted::Hosted;
 use crate::identity::{Identity, Stage};
 use crate::journal::Journal;
@@ -135,6 +135,9 @@ pub struct Core {
     journal: Journal,
     /// The store instance ended under the core, which closes it and reopens the same path.
     reopening: bool,
+    /// The host asked the store to close: what it refuses from then on is `EMBEDDED_CLOSED`, where
+    /// a store that ended under it refuses `EMBEDDED_STORE_ENDED`.
+    closed: bool,
     /// The watches taken while the pack an install names is placed or set up, routed once it is
     /// installed: only its functions tell the deployment's queries from the device's.
     unrouted: Vec<CoreInput<'static>>,
@@ -275,6 +278,7 @@ impl Core {
             },
             journal: Journal::default(),
             reopening: false,
+            closed: false,
             unrouted: Vec::new(),
         })
     }
@@ -283,13 +287,24 @@ impl Core {
         self.phase == Phase::Open
     }
 
+    /// What a call the store no longer takes is refused with: closed by its host, or ended.
+    #[cold]
+    #[inline(never)]
+    pub(crate) const fn refused(&self) -> StorageError {
+        if self.closed {
+            StorageError::Closed
+        } else {
+            StorageError::Ended
+        }
+    }
+
     /// The reply the store gives one call of the table, answered now. A transfer's call is the
     /// core's own: it reads and writes only through the operation it names while that operation
     /// is outstanding.
     #[must_use]
     pub fn call(&mut self, now: Time, request: &[u8]) -> Message {
         if matches!(self.phase, Phase::Closing | Phase::Closed) {
-            return Reply::failed(&Failure::from(StorageError::Ended)).into();
+            return Reply::failed(&Failure::from(self.refused())).into();
         }
         self.store.clock().write(now);
         match binding::route(request) {
@@ -316,7 +331,7 @@ impl Core {
     /// The reads a call encodes, answered in order as one store job.
     fn read(&mut self, request: &[u8]) -> Message {
         let reads = Reads {
-            functions: self.handlers.as_ref().map(Handlers::functions),
+            handlers: self.handlers.as_ref(),
             store: &self.store,
             tally: &self.tally,
             calls: &self.calls,
@@ -538,6 +553,9 @@ impl Core {
         }
     }
 
+    /// Why a frame the core no longer reads was not taken: every host closes the socket with it.
+    pub const UNREAD: &'static str = "the replication driver ended";
+
     #[must_use]
     pub fn reading(&self) -> bool {
         matches!(&self.client, ClientState::Active(client) if !client.ended())
@@ -650,7 +668,7 @@ impl Core {
             } => {
                 if self.phase == Phase::Closed {
                     self.outbox
-                        .settle(call, failed(&Failure::from(StorageError::Ended)));
+                        .settle(call, failed(&Failure::from(self.refused())));
                     return;
                 }
                 let provider = self.number(hosted);
@@ -782,7 +800,7 @@ impl Core {
                 if self.phase == Phase::Closed =>
             {
                 self.outbox
-                    .settle(call, failed(&Failure::from(StorageError::Ended)));
+                    .settle(call, failed(&Failure::from(self.refused())));
             }
             CoreInput::Close { call } if self.phase == Phase::Closed => {
                 let answer = self.store.close_step().map(|_| ()).map_err(Failure::from);
@@ -806,19 +824,12 @@ impl Core {
             input @ CoreInput::Token { .. } => self.token(input),
             CoreInput::Call { call, request } => self.called(call, request),
             input @ CoreInput::Abandon { .. } => self.order(input),
-            CoreInput::Install { call, root, files } if files.is_empty() => {
-                self.install(now, call, root);
-            }
-            #[cfg(unix)]
-            CoreInput::Install { call, root, files } => self.pack(now, call, root, files),
-            #[cfg(not(unix))]
-            CoreInput::Install { call, .. } => {
-                let worker = Failure::coded(
-                    "EMBEDDED_INVARIANT",
-                    "a browser's worker places its pack before it installs it",
-                );
-                self.outbox.settle(call, failed(&worker));
-            }
+            CoreInput::Install {
+                call,
+                root,
+                files,
+                icu,
+            } => self.installs(now, call, Root::new(root, icu), files),
             #[cfg(unix)]
             CoreInput::Downloaded {
                 op,
@@ -860,6 +871,7 @@ impl Core {
                 #[cfg(unix)]
                 self.pack_close();
                 self.setup_close();
+                self.closed = true;
                 self.asked.closes.push(call);
                 if self.phase == Phase::Open {
                     self.phase = Phase::Stopping;
@@ -876,7 +888,7 @@ impl Core {
 
     /// Refuses every query call a watch of the core's own still answers: the store stops.
     fn end_firsts(&mut self) {
-        for watch in self.outbox.end_firsts(&calls::ended()) {
+        for watch in self.outbox.end_firsts(&failed(&self.refused().into())) {
             self.watch(CoreInput::Unwatch { watch });
         }
     }
@@ -1097,8 +1109,8 @@ impl Core {
             }
         }
         let before = self.calls.moves();
-        self.calls
-            .take(input, self.phase == Phase::Open, &mut self.outbox);
+        let refused = (self.phase != Phase::Open).then(|| failed(&self.refused().into()));
+        self.calls.take(input, refused.as_ref(), &mut self.outbox);
         self.entered(before);
     }
 
@@ -1171,7 +1183,7 @@ impl Core {
                 } => (
                     call,
                     if ended {
-                        Err(StorageError::Ended)
+                        Err(self.refused())
                     } else {
                         self.stored(&mut |store| {
                             let fence = store.fence().write(floor.as_deref())?;
@@ -1188,7 +1200,7 @@ impl Core {
                 Stored::Reset { call } => (
                     call,
                     if ended {
-                        Err(StorageError::Ended)
+                        Err(self.refused())
                     } else {
                         self.stored(&mut |store| store.identity().clear())
                     }
@@ -1204,7 +1216,7 @@ impl Core {
         if !self.asked.flushes.is_empty() {
             let answer = match self.phase {
                 Phase::Closing => Ok(()),
-                Phase::Closed => Err(StorageError::Ended),
+                Phase::Closed => Err(self.refused()),
                 Phase::Open | Phase::Stopping => {
                     self.stored(&mut |store| store.wal().fence_write())
                 }
@@ -1276,9 +1288,34 @@ impl Core {
         Ok(())
     }
 
+    /// Installs the pack `root` names once the `files` a development server serves are placed
+    /// beside it; a browser's worker places every file before it installs.
+    #[cfg_attr(
+        not(unix),
+        expect(
+            clippy::needless_pass_by_value,
+            reason = "only a unix host places the files it is handed"
+        )
+    )]
+    fn installs(&mut self, now: Time, call: u32, root: Root, files: Vec<binding::PackFile>) {
+        if files.is_empty() {
+            return self.install(now, call, root);
+        }
+        #[cfg(unix)]
+        self.pack(now, call, root, files);
+        #[cfg(not(unix))]
+        {
+            let worker = Failure::coded(
+                "EMBEDDED_INVARIANT",
+                "a browser's worker places its pack before it installs it",
+            );
+            self.outbox.settle(call, failed(&worker));
+        }
+    }
+
     /// Sets the store up for the schema the pack at `root` holds, which the install `call` is
     /// answered after; a pack that holds none installs at once.
-    pub(crate) fn install(&mut self, now: Time, call: u32, root: String) {
+    pub(crate) fn install(&mut self, now: Time, call: u32, root: Root) {
         if self.setup.as_ref().is_some_and(|setup| !setup.answered()) {
             return self.outbox.settle(call, failed(&installing()));
         }
@@ -1293,7 +1330,7 @@ impl Core {
     }
 
     /// Installs the application's functions from the pack whose manifest is `root`.
-    fn installed(&mut self, now: Time, call: u32, root: &str) {
+    fn installed(&mut self, now: Time, call: u32, root: &Root) {
         let answer = Handlers::open(root, &mut self.entropy, now)
             .map(|handlers| self.handlers = Some(handlers));
         self.carry();
@@ -1360,7 +1397,7 @@ impl Core {
             .job(&mut |store| released = setup.release(store))
             .and(released)
             .err()
-            .unwrap_or(StorageError::Ended);
+            .unwrap_or(StorageError::Closed);
         self.outbox.settle(setup.call, failed(&error.into()));
     }
 

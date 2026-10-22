@@ -10,7 +10,7 @@ use binding::{CoreEffect, Failure, PackFile};
 use remote::Lent;
 use rustc_hash::FxHashSet;
 
-use crate::handlers::refused;
+use crate::handlers::{refused, Root};
 use crate::{failed, operations, Core, Time};
 
 /// The store's unit a download fills without a copy; a part takes any piece it is handed.
@@ -18,7 +18,7 @@ const CHUNK: u32 = 64 * 1024;
 
 pub(crate) struct Served {
     call: u32,
-    root: String,
+    root: Root,
     install: pack::Install,
     /// The files still to place, the manifest last.
     files: VecDeque<PackFile>,
@@ -43,11 +43,11 @@ impl Served {
 impl Core {
     /// Installs the pack whose manifest is `root` once the `files` a development server serves are
     /// placed beside it.
-    pub(crate) fn pack(&mut self, now: Time, call: u32, root: String, files: Vec<PackFile>) {
+    pub(crate) fn pack(&mut self, now: Time, call: u32, root: Root, files: Vec<PackFile>) {
         if self.served.is_some() {
             return self.outbox.settle(call, failed(&busy()));
         }
-        let path = std::path::Path::new(&root);
+        let path = std::path::Path::new(&root.manifest);
         let manifest = path
             .file_name()
             .map_or_else(String::new, |file| file.to_string_lossy().into_owned());
@@ -165,7 +165,7 @@ impl Core {
             }
             self.outbox.settle(
                 served.call,
-                failed(&Failure::from(storage::StorageError::Ended)),
+                failed(&Failure::from(storage::StorageError::Closed)),
             );
         }
     }

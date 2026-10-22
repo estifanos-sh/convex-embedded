@@ -33,8 +33,6 @@ export class StoreHandle implements Transport {
     const handle = new StoreHandle(native, host);
     handle.id = await native.open(path, path, defaultIdentityKey, {
       effects: (reply: ArrayBuffer) => handle.client.receive(new Uint8Array(reply)),
-      token: (op: number, provider: number, forceRefreshToken: boolean) =>
-        handle.client.auth(op, provider, forceRefreshToken),
     });
     return handle;
   }
