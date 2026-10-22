@@ -1100,7 +1100,7 @@ impl Deployment {
                             let page = Self::page(None, at, "h", "x");
                             updates.push((
                                 query,
-                                format!(r#"{{"pages":[{page}],"registration":{{"at":{at}}}}}"#),
+                                format!(r#"{{"pages":[{page}],"registration":{{"groups":[{{"pages":[{{"at":{at}}}]}}]}}}}"#),
                             ));
                         }
                         Some("watch") => {
@@ -1120,7 +1120,9 @@ impl Deployment {
                 let id = frame["requestId"].as_u64().unwrap_or(0);
                 let result = match request["kind"].as_str() {
                     Some("hold") => {
-                        let at = request["registration"]["at"].as_u64().unwrap_or(0);
+                        let at = request["registration"]["groups"][0]["pages"][0]["at"]
+                            .as_u64()
+                            .unwrap_or(0);
                         format!(r#"{{"held":[{{"pageId":"pg{at}"}}]}}"#)
                     }
                     Some("ack") => {

@@ -65,11 +65,4 @@ export class Disclosing {
   close(): void {
     this.#disclosure.close();
   }
-
-  /** The table a row's id was minted for. */
-  static table(id: unknown): string | undefined {
-    if (typeof id !== "string") return undefined;
-    const at = id.indexOf("|");
-    return at > 0 ? id.slice(0, at) : undefined;
-  }
 }

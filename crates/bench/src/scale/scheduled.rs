@@ -116,7 +116,7 @@ impl Played {
                 let request = &add["args"][0]["request"];
                 if add["type"] == "Add" && request["kind"] == "open" {
                     updates.push(format!(
-                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"pages":[{{"base":0,"members":[],"changes":[],"merge":[],"files":[],"result":null,"resultRows":[],"resultFields":[],"resultHash":"r"}}],"registration":{{"at":0}}}},"logLines":[]}}"#,
+                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"pages":[{{"base":0,"members":[],"changes":[],"merge":[],"files":[],"result":null,"resultRows":[],"resultFields":[],"resultHash":"r"}}],"registration":{{"groups":[{{"pages":[{{"at":0}}]}}]}}}},"logLines":[]}}"#,
                         add["queryId"].as_u64().unwrap_or(0),
                     ));
                 }

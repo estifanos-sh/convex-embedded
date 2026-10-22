@@ -7,8 +7,9 @@ import type { EnginePort } from "../engine";
  */
 export const Op = {
   /**
-   * `1.0/get`: `{ id, table?, system }` to `{ row, unbuilt }`, the document or `null`, and in a
-   * query which of its collaborative keys it holds unbuilt (`unbuilt` of `next`).
+   * `1.0/get`: `{ id, table?, system }` to `{ row, table, unbuilt }`, the document or `null`, the
+   * table the core found it in (a hosted id does not spell it), and in a query which of its
+   * collaborative keys it holds unbuilt (`unbuilt` of `next`).
    */
   get: 0,
   /** `1.0/queryStream`, synchronous: `{ query }` to a stream's number. */

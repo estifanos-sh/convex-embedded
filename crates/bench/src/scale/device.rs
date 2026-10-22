@@ -869,7 +869,7 @@ impl Played {
         let mut skeleton = Vec::new();
         let mut spliced = Vec::new();
         for at in 0..self.rows {
-            let id = format!("w{at:08}");
+            let id = super::store::convex_id(usize::try_from(at).unwrap_or(usize::MAX));
             members.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
             changes.push(format!(
                 r#"{{"op":"put","table":"watch","rowId":"{id}","creationTime":{at},"plainHash":"h{at}","fields":{{"run":"r","n":{at},"body":"{at}:x"}}}}"#
@@ -937,7 +937,7 @@ impl Played {
                     if add["type"] == "Add" && add["args"][0]["request"]["kind"] == "open" {
                         self.opens += 1;
                         updates.push(format!(
-                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"at":0}}}},"logLines":[]}}"#,
+                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{{"pages":[{{"at":0}}]}}]}}}},"logLines":[]}}"#,
                             self.page()
                         ));
                     }

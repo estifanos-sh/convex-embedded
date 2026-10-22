@@ -484,28 +484,39 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
-    /// `db.get`'s answer, encoded: `{ row, unbuilt }`, the row and what `hand` says of it. A
-    /// mutation's row is written as the store read it, never built.
+    /// `db.get`'s answer, encoded: `{ row, table, unbuilt }`, the row, the table the core found
+    /// it in, which a hosted id does not spell, and what `hand` says of it. A mutation's row is
+    /// written as the store read it, never built.
     fn got(&mut self, argument: &Value) -> Result<Vec<u8>, Fault> {
         let mut handed = Buffer::default();
-        let row = match self.locate(argument)? {
-            Located::Row(def, local) if self.state.mutation => self
-                .written(&def, &local)?
-                .map_or(Cow::Borrowed(&[Tag::NULL][..]), Cow::Owned),
+        let (row, table) = match self.locate(argument)? {
+            Located::Row(def, local) if self.state.mutation => (
+                self.written(&def, &local)?
+                    .map_or(Cow::Borrowed(&[Tag::NULL][..]), Cow::Owned),
+                Some(def),
+            ),
             Located::Row(def, local) => {
                 let row = self.row_of(&def, &local)?.encode();
                 let end = row.len();
                 handed.replace(row, vec![end]);
                 self.hand(&def, &mut handed)?;
-                Cow::Borrowed(handed.last().unwrap_or_default())
+                (Cow::Borrowed(handed.last().unwrap_or_default()), Some(def))
             }
-            Located::Answered(value) => Cow::Owned(value.encode()),
+            Located::Answered(value) => (Cow::Owned(value.encode()), None),
         };
         let write = |out: &mut Writer| {
             out.byte(Tag::OBJECT);
-            out.count(2);
+            out.count(3);
             out.str("row");
             out.raw(&row);
+            out.str("table");
+            match &table {
+                Some(def) => {
+                    out.byte(Tag::STRING);
+                    out.str(&def.name);
+                }
+                None => out.byte(Tag::NULL),
+            }
             out.str("unbuilt");
             handed.write_unbuilt(out);
         };

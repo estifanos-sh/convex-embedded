@@ -3,7 +3,6 @@ import { required } from "./expression";
 import { checked } from "./values";
 import { Op, type Port } from "./port";
 import type { Disclosing } from "./disclosing";
-import { Disclosing as Disclose } from "./disclosing";
 import { QueryInitializer } from "./query";
 
 /**
@@ -91,8 +90,8 @@ async function read(
   }
   const answer = record(await port.read(Op.get, { id, table, system }));
   const row = answer?.row ?? null;
-  const disclosed = typeof table === "string" ? table : Disclose.table(id);
-  if (disclosing === undefined || row === null || disclosed === undefined) return row;
+  const disclosed = answer?.table;
+  if (disclosing === undefined || row === null || typeof disclosed !== "string") return row;
   return disclosing.rows(disclosed, [row], answer?.unbuilt)[0];
 }
 
