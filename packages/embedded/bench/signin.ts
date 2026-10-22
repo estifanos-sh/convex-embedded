@@ -23,6 +23,8 @@ type Caller = { subject: string; row: { _id: string } | null } | null;
  * sign-in. One device on the addon opens online signed out; then the deployment's
  * sign-in (`linear/convex/signin.ts`, `enroll`) inserts a row the device holds no page of.
  *
+ * 0. `empty`: the fresh store, signed out and holding no query, must go idle (Principle 3): with
+ *    nothing outstanding the replication state reaches `online` and `idle` on its own events.
  * 1. `fresh`: signed out, the device's `query` of the row's window must answer the deployment's
  *    row, never the empty store.
  * 2. `signin`: the device `setAuth`s a token whose subject is that row's id (its partition is new
@@ -30,8 +32,9 @@ type Caller = { subject: string; row: { _id: string } | null } | null;
  *    same query as a call. Every answer must hold the row: an answer naming the identity with no
  *    row, or no identity, is a stand-in the deployment's copy later replaces.
  *
- * Counted: the rows the `fresh` call answered, the watch's answers by kind, and whether the call
- * after the sign-in held the row. Waits are bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard.
+ * Counted: the replication states the `empty` store reported until it went idle, the rows the
+ * `fresh` call answered, the watch's answers by kind, and whether the call after the sign-in held
+ * the row. Waits are bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard.
  */
 export class SigninCheck {
   constructor(private readonly setting: Setting) {}
@@ -50,6 +53,22 @@ export class SigninCheck {
     const hosted = new ConvexHttpClient(url);
     const device = new Replica(join(stores, `signin-${run}`, "store.db"), url);
     await device.open(true);
+    stage = "empty";
+    let states = 0;
+    const idle = await Promise.race([
+      device
+        .replication((state) => {
+          states += 1;
+          return state.status === "online" && state.sync === "idle";
+        })
+        .then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), settleMs)),
+    ]);
+    const reported = states;
+    if (!idle)
+      failures.push(
+        `empty: the fresh store never went idle after ${reported} replication states, last ${JSON.stringify(device.state())}`,
+      );
     stage = "enroll";
     const subject = String(await hosted.mutation(enroll, { run }));
 
@@ -113,6 +132,7 @@ export class SigninCheck {
       browser: "node",
       rows: [row],
       scale,
+      empty: { idle, states: reported },
       freshRows: fresh.length,
       watchAnswers: answers,
       calledRow: called?.row != null,

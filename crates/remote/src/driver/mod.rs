@@ -786,6 +786,9 @@ impl RemoteDriver {
                 self.downloads.owe();
                 self.reconcile = true;
                 self.pulled.push(call);
+                // The core forgets what remains pending when it pulls after an attach or a local
+                // commit: this turn reports it, unchanged or not.
+                self.last_observed_pending = None;
             }
             Command::Identity => self.session.identity(call)?,
             Command::Authenticate { provider } => {
