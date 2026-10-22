@@ -12,7 +12,7 @@ declaration cannot fail to. There is no hand-kept version number to forget.
 | `host`    | the React Native JavaScript and the Swift and Kotlin libraries against the host library   | rustdoc JSON of `host` with both ABIs (private items too: the crate is the bridge), the React Native side's emitted declarations (`specs/NativeConvexEmbedded.ts`, `src/native/runtime.ts`, `handle.ts`, `store.ts`, `loop.ts`), and `BINDING_DECLARATION`, `PUSH_DECLARATION`, `LIMITS_DECLARATION` and `DIGEST_DECLARATION`, as `storage` does                                                                                                                                                                                                                                                                                              |
 | `browser` | tabs and workers of different bundles coordinating one store                              | the emitted declarations of the coordinator protocol's boundary (`src/browser/coordinator/protocol.ts`, `src/worker/protocol.ts`, `src/worker/identity.ts`): its frames and its `Channel` layout                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `runtime` | an application's bytecode pack against the engine that loads it (`EMBEDDED_DEFINITION`)   | rustdoc JSON of `runtime` (the handler port's engine half) and `pack` (the manifest's reader); the sha256 of the version and bytecode the vendored QuickJS-ng writes for a fixed program (`crates/bench/src/derive/bytecode.rs`, run at derivation time), since QuickJS reads bytecode unchecked; the declarations `tsc` emits for the shim's side (`src/runtime/engine.ts`, the natives and entry the engine and the shim agree on, and `src/runtime/context/port.ts`, the port's operations). A pack's manifest names the identity it was compiled under as its engine, the manifest format's version, and `Engine::open` refuses any other |
-| `outbox`  | a store's unsent writes against every later version of the device (frozen, never rotates) | nothing: its format is version 1 below, outside every digest, and no derivation moves it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `outbox`  | a store's unsent writes against every later version of the device (frozen, never rotates) | nothing: its format is version 3 below, outside every digest, and no derivation moves it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 The rustdoc projection drops docs, spans, source order and rustdoc's numeric ids and names every
 type by its canonical path. Declarations are emitted with comments removed, and a side's boundary is only what its roots export and those declarations name, transitively (`tools/contract/reach.ts`): tsc emits every module a root imports, a body's imports too, and a module the boundary never names moves no identity. A generated identity that appears
@@ -79,14 +79,15 @@ appended (in the same directory natively; in a browser two more OPFS files the w
 the pool). A reset (`client.reset`, deleting the store)
 deletes them with the store; an open that empties an unreadable store leaves them.
 
-Format, version 2 (version 1 is the same but for a call's `images`, which it never wrote).
+Format, version 3, the one this version writes and reads (versions 1 and 2, which held each
+call's images whole, are not read: they were never released).
 Integers are big-endian; a checksum is the low 32 bits of XXH64 with seed 0. A file is a 36-byte
 header and then frames:
 
 | Bytes | Header field                                                       |
 | ----- | ------------------------------------------------------------------ |
 | 0–7   | `CEOUTBOX`                                                         |
-| 8     | the version, `0x02` (`0x01` in a file version 1 wrote)             |
+| 8     | the version, `0x03`                                                |
 | 9–11  | zero                                                               |
 | 12–19 | the file's epoch, `u64`                                            |
 | 20–27 | the region's length in bytes, `u64`: the frames a compaction wrote |
@@ -94,16 +95,22 @@ header and then frames:
 | 32–35 | the checksum of bytes 0–31, `u32`                                  |
 
 A frame is its payload's length (`u32`, never 0), the payload's checksum (`u32`), and the payload:
-one UTF-8 JSON object of exactly one of three kinds:
+one UTF-8 JSON object of exactly one of four kinds:
 
 - `{"call":ID,"identity":KEY,"path":PATH,"args":ARGS,"inserts":[[TABLE,ID],...],"images":[...]}`:
   a write the store committed. `ARGS` is the arguments as Convex JSON (`convexToJson`), each
   argument the store already mapped to a hosted id written as that id; `inserts` the rows its run
   inserted, in order; `images` each row its run wrote, outside the component's tables, as
-  `[TABLE,ID,CREATION,VALUE]` (`VALUE` the row's plain fields as Convex JSON, without `_id` and
-  `_creationTime`, and with no collaborative value: those live in the store's field records) or
-  `[TABLE,ID]` for a row it deleted, every id in them named as `ARGS` names one. A version 1 call
-  holds no `images`, and is read as one whose run wrote none.
+  `[TABLE,ID,CREATION,SET,UNSET]`, or `[TABLE,ID]` for a row it deleted. A written row's value
+  (its plain fields as Convex JSON, without `_id` and `_creationTime`, and with no collaborative
+  value: those live in the store's field records) is its base, the newest `base` frame before
+  the call of the call's `KEY`, `TABLE` and `ID`, with each field `UNSET` (a list of field names)
+  names removed and each field of `SET` (an object) set. Every id in them is named as `ARGS`
+  names one.
+- `{"base":[TABLE,ID,VALUE],"identity":KEY}`: a row's base, `VALUE` its plain fields as an image
+  names them. The append that carries a call's image of a row whose partition holds no base for
+  it writes the image whole as the row's base first, the image then setting and removing
+  nothing, so a write costs what it changed against the base, never the row.
 - `{"settled":[ID,...]}`: calls no replay may apply again, answered by the deployment, cancelled
   by a commit that failed, or dropped with their partition.
 - `{"bound":[[FROM,TO],...]}`: renames of ids calls name, a row's device id to the hosted id its
@@ -114,15 +121,16 @@ Reading. The current file is the one of the higher epoch whose header checksum a
 checksum hold; a file whose header does not hold is not one. Its frames are read from the header
 on, through the region, until the first whose length or checksum does not hold: a power cut's torn
 tail. A call is live from its frame until a `settled` names it; a second frame for a call already
-live is dead. A version byte this build does not read (0, or past 2) in a header that holds, or a
-frame that holds and is of another kind, refuses the open `EMBEDDED_STORE_INCOMPATIBLE` and leaves
-every byte. Frames are appended only to a file of this build's version: the first append to an
-older one compacts it first, so a file holds frames of its header's version alone.
+live is dead; a base is live while a live call stands on it. A version byte other than 3 in a
+header that holds, or a frame that holds and is of another kind, refuses the open
+`EMBEDDED_STORE_INCOMPATIBLE` and leaves every byte.
 
-Cost. A commit appends its frames in one write: O(1) a call, never a rewrite of the file. Once
-the dead bytes (settled calls, `settled` and `bound` frames) weigh as much as the live calls, the
-next append compacts: the live calls, renames applied, become the region of the other file under
-the next epoch, written region first and header last. A compaction overwrites the file a power
+Cost. A commit appends its frames in one write: O(1) a call, never a rewrite of the file, and a
+call holds what its write changed against each row's base, so k writes of one d-byte row hold
+k·Δ + d. Once the dead bytes (settled calls, the bases no live call stands on, `settled` and
+`bound` frames) weigh as much as the live ones, the next append compacts: the live calls, each
+after the bases it stands on, renames applied, become the region of the other file under the next
+epoch, written region first and header last. A compaction overwrites the file a power
 cut falls back to, so when a call is live it runs only after a sync made the current file
 durable; the file it leaves keeps everything until the next compaction. So the outbox holds at
 most about twice its live calls, and each byte is copied a constant number of times.

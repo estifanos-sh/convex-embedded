@@ -52,8 +52,9 @@
 //! - `queued per keystroke` (B1): `k` keystrokes typed offline into a small field of one row
 //!   whose document is large, each a replicated mutation the store queues, counted in the bytes
 //!   the store holds a keystroke once they are queued: a queued write holds what it changed, so a
-//!   keystroke holds well under the document (the outbox's frozen copy of each write is its own,
-//!   `docs/laws/contracts.md`, and is not counted here).
+//!   keystroke holds well under the document. `outbox per keystroke` counts the same writes in
+//!   the outbox's files (`docs/laws/contracts.md`), at `k` and `10k` keystrokes and at a
+//!   document of `d` and `10d` bytes: a call holds what its write changed against its row's base.
 //! - `held row` (B4, B8): one page holding `n` rows, its retained result splicing each in, counted
 //!   in the bytes the store holds a row once it lands: a row's document, its id mapping and head,
 //!   its page membership and its place in the result, so a row costs the same at any `n`.
@@ -933,41 +934,78 @@ fn held(store: &EmbeddedStore) -> Result<u64, StorageError> {
         .sum())
 }
 
-/// The bytes the store holds for each of `k` keystrokes typed offline into the title of a note
-/// whose body is `DOCUMENT` bytes, all queued behind the note's own insert.
-fn queued(dir: &Path, k: usize) -> Result<u64, StorageError> {
-    let store = open_notes(dir, &format!("scale-queued-{k}"))?;
+/// The bytes the files beside the store at `path` hold for its outbox.
+fn outbox(path: &str) -> u64 {
+    [0, 1]
+        .iter()
+        .filter_map(|at| std::fs::metadata(format!("{path}-outbox-{at}")).ok())
+        .map(|meta| meta.len())
+        .sum()
+}
+
+/// The bytes the store, and its outbox, hold for each of `k` keystrokes typed offline into the
+/// title of a note whose body is `document` bytes, all queued behind the note's own insert.
+fn queued(dir: &Path, k: usize, document: usize) -> Result<(u64, u64), StorageError> {
+    let label = format!("scale-queued-{k}-{document}");
+    let store = open_notes(dir, &label)?;
+    let path = dir
+        .join(&label)
+        .join("store")
+        .to_string_lossy()
+        .into_owned();
     let mut row = Object::new();
-    row.insert("body", Value::String("a".repeat(DOCUMENT)));
+    row.insert("body", Value::String("a".repeat(document)));
     row.insert("title", title(0));
     typed_into(&store, &format!("{:036}", 0), true, row)?;
-    let before = held(&store)?;
+    let (before, carried) = (held(&store)?, outbox(&path));
     for at in 1..=k {
         let mut row = Object::new();
         row.insert("title", title(at));
         typed_into(&store, &format!("{at:036}"), false, row)?;
     }
     let k = u64::try_from(k).unwrap_or(u64::MAX);
-    Ok(held(&store)?.saturating_sub(before) / k)
+    Ok((
+        held(&store)?.saturating_sub(before) / k,
+        outbox(&path).saturating_sub(carried) / k,
+    ))
 }
 
-/// `queued` at `k` and `10k`: flat, and a keystroke holding under a quarter of the document.
+/// `queued` at `k` and `10k`, and the outbox's share at `d` and `10d`: flat, and a keystroke
+/// holding under a quarter of the document in the store and in the outbox.
 fn keystrokes(dir: &Path) -> Result<bool, StorageError> {
-    let (small, large) = (queued(dir, 100)?, queued(dir, 1_000)?);
+    let ((small, carried), (large, carried_large)) =
+        (queued(dir, 100, DOCUMENT)?, queued(dir, 1_000, DOCUMENT)?);
+    let (_, carried_wide) = queued(dir, 100, 10 * DOCUMENT)?;
     let under = u64::try_from(DOCUMENT / 4).unwrap_or(u64::MAX);
-    let pass = large <= 2 * small.max(1) && small < under && large < under;
-    println!(
-        "{}",
-        super::gate(
-            "B1",
-            "queued per keystroke",
-            "bytes held a keystroke",
+    let mut pass = true;
+    for (gate, n, (at, at_m)) in [
+        ("queued per keystroke", (100, 1_000), (small, large)),
+        (
+            "outbox per keystroke",
             (100, 1_000),
-            (small, large),
-            "<= 2x, < d/4",
-            pass
-        )
-    );
+            (carried, carried_large),
+        ),
+        (
+            "outbox per keystroke: row size",
+            (DOCUMENT as u64, 10 * DOCUMENT as u64),
+            (carried, carried_wide),
+        ),
+    ] {
+        let held = at_m <= 2 * at.max(1) && at < under && at_m < under;
+        pass &= held;
+        println!(
+            "{}",
+            super::gate(
+                "B1",
+                gate,
+                "bytes held a keystroke",
+                n,
+                (at, at_m),
+                "<= 2x, < d/4",
+                held
+            )
+        );
+    }
     Ok(pass)
 }
 

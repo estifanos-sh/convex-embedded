@@ -367,7 +367,7 @@ impl Txn<'_> {
                 .iter()
                 .map(|insert| (insert.table.clone(), insert.local_id.clone()))
                 .collect(),
-            images: crate::outbox::images_write(&images),
+            images,
         })
     }
 

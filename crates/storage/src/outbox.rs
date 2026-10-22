@@ -11,18 +11,18 @@
 //! region are appends, each with its own checksum, read until the first that does not hold. The
 //! current file is the one with the highest epoch whose header and region hold.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
-use value::Value;
+use value::{Object, Value};
 
 use crate::error::StorageError;
 use crate::json;
 use crate::push::Image;
 
-/// The format's version this build writes: what each version means never changes, and every
-/// earlier one is read too.
-const VERSION: u8 = 2;
+/// The format's version this build writes and reads.
+const VERSION: u8 = 3;
 const MAGIC: &[u8; 8] = b"CEOUTBOX";
 /// Magic, version, three zero bytes, epoch, region length, region checksum, header checksum.
 const HEADER: usize = 36;
@@ -55,20 +55,20 @@ fn io(error: lsm::Error) -> StorageError {
     StorageError::Engine(error)
 }
 
-/// One record the outbox appends.
+/// One record the store stages for the outbox.
 #[derive(Clone)]
 pub(crate) enum Frame {
     /// A replicated write the store committed: its mutation id, the identity partition it was
     /// written in, the function's path, its arguments as Convex JSON, the ids of the rows its
-    /// run inserted, by table, in order, and the plain values its run left in each row it wrote
-    /// (`images`, a JSON array; version 1 wrote none).
+    /// run inserted, by table, in order, and the plain values its run left in each row it wrote,
+    /// whole: the outbox holds each as what it changed against its row's base.
     Call {
         id: String,
         identity: String,
         path: String,
         args: String,
         inserts: Vec<(String, String)>,
-        images: String,
+        images: Vec<Image>,
     },
     /// Writes the deployment answered, or that left the store unsent: none is replayed again.
     Settled(Vec<String>),
@@ -79,7 +79,35 @@ pub(crate) enum Frame {
     Bound(Vec<(String, String)>),
 }
 
-impl Frame {
+/// The row a base or an image is of: its partition, table and id as the frame names them.
+type Row = (String, String, String);
+
+/// One frame as a file holds it.
+enum Written<'a> {
+    /// A call, its `images` the JSON text of its rows: `[table, id]` for a row it deleted, else
+    /// `[table, id, creationTime, set, unset]`, the row's base with the fields `unset` names
+    /// removed and those `set` holds set.
+    Call {
+        id: Cow<'a, str>,
+        identity: Cow<'a, str>,
+        path: Cow<'a, str>,
+        args: Cow<'a, str>,
+        inserts: Cow<'a, [(String, String)]>,
+        images: String,
+    },
+    /// A row's base, the plain values a call's run left in it, as Convex JSON: each later image
+    /// of the row in its partition is what its write changed against it.
+    Base {
+        identity: Cow<'a, str>,
+        table: Cow<'a, str>,
+        row: Cow<'a, str>,
+        value: String,
+    },
+    Settled(Cow<'a, [String]>),
+    Bound(Cow<'a, [(String, String)]>),
+}
+
+impl Written<'_> {
     fn payload(&self) -> String {
         let mut out = String::new();
         match self {
@@ -103,6 +131,22 @@ impl Frame {
                 pairs(inserts, &mut out);
                 out.push_str(",\"images\":");
                 out.push_str(images);
+                out.push('}');
+            }
+            Self::Base {
+                identity,
+                table,
+                row,
+                value,
+            } => {
+                out.push_str("{\"base\":[");
+                json::write_text(table, &mut out);
+                out.push(',');
+                json::write_text(row, &mut out);
+                out.push(',');
+                out.push_str(value);
+                out.push_str("],\"identity\":");
+                json::write_text(identity, &mut out);
                 out.push('}');
             }
             Self::Settled(ids) => {
@@ -133,20 +177,31 @@ impl Frame {
         out.extend_from_slice(payload.as_bytes());
     }
 
-    fn decode(payload: &[u8]) -> Result<Self, StorageError> {
+    fn decode(payload: &[u8]) -> Result<Written<'static>, StorageError> {
         let text = std::str::from_utf8(payload).map_err(|_| unreadable("a frame is not UTF-8"))?;
         let fields = json::object(text).map_err(|_| unreadable("a frame is not a JSON object"))?;
         let field = |name: &str| fields.get(name).map(|raw| raw.get());
+        let required = |name: &str| field(name).ok_or_else(|| unreadable("a frame lacks a field"));
         if let Some(id) = field("call") {
-            let required =
-                |name: &str| field(name).ok_or_else(|| unreadable("a call lacks a field"));
-            return Ok(Self::Call {
-                id: string(id)?,
-                identity: string(required("identity")?)?,
-                path: string(required("path")?)?,
-                args: required("args")?.to_owned(),
-                inserts: pairs_decode(required("inserts")?)?,
-                images: field("images").unwrap_or("[]").to_owned(),
+            return Ok(Written::Call {
+                id: Cow::Owned(string(id)?),
+                identity: Cow::Owned(string(required("identity")?)?),
+                path: Cow::Owned(string(required("path")?)?),
+                args: Cow::Owned(required("args")?.to_owned()),
+                inserts: Cow::Owned(pairs_decode(required("inserts")?)?),
+                images: required("images")?.to_owned(),
+            });
+        }
+        if let Some(base) = field("base") {
+            let parts = json::array(base)?;
+            let [table, row, value] = parts.as_slice() else {
+                return Err(unreadable("a base is not [table, row, value]"));
+            };
+            return Ok(Written::Base {
+                identity: Cow::Owned(string(required("identity")?)?),
+                table: Cow::Owned(string(table.get())?),
+                row: Cow::Owned(string(row.get())?),
+                value: value.get().to_owned(),
             });
         }
         if let Some(ids) = field("settled") {
@@ -159,13 +214,13 @@ impl Frame {
                     json::Json::String(id) => Ok(id),
                     _ => Err(unreadable("a settled id is not a string")),
                 })
-                .collect::<Result<_, _>>()
-                .map(Self::Settled);
+                .collect::<Result<Vec<_>, _>>()
+                .map(|ids| Written::Settled(Cow::Owned(ids)));
         }
         if let Some(bound) = field("bound") {
-            return pairs_decode(bound).map(Self::Bound);
+            return pairs_decode(bound).map(|pairs| Written::Bound(Cow::Owned(pairs)));
         }
-        Err(unreadable("a frame of a kind no version holds"))
+        Err(unreadable("a frame of a kind this version does not hold"))
     }
 }
 
@@ -209,7 +264,6 @@ fn pairs_decode(raw: &str) -> Result<Vec<(String, String)>, StorageError> {
 
 /// A file's header, as its first [`HEADER`] bytes hold it.
 struct Header {
-    version: u8,
     epoch: u64,
     region: u64,
     sum: u32,
@@ -219,7 +273,7 @@ impl Header {
     fn encode(&self) -> [u8; HEADER] {
         let mut out = [0u8; HEADER];
         out[..8].copy_from_slice(MAGIC);
-        out[8] = self.version;
+        out[8] = VERSION;
         out[12..20].copy_from_slice(&self.epoch.to_be_bytes());
         out[20..28].copy_from_slice(&self.region.to_be_bytes());
         out[28..32].copy_from_slice(&self.sum.to_be_bytes());
@@ -240,14 +294,13 @@ impl Header {
         if &head[..8] != MAGIC || checksum(&head[..32]) != word(32) {
             return Ok(None);
         }
-        if !(1..=VERSION).contains(&head[8]) || head[9..12] != [0, 0, 0] {
+        if head[8] != VERSION || head[9..12] != [0, 0, 0] {
             return Err(unreadable(&format!(
                 "version {} is not one this build reads",
                 head[8]
             )));
         }
         Ok(Some(Self {
-            version: head[8],
             epoch: long(12),
             region: long(20),
             sum: word(28),
@@ -255,12 +308,22 @@ impl Header {
     }
 }
 
-/// Where a live call's frame lies in the current file.
+/// Where a live call's frame lies in the current file, and the base each of its images of a
+/// written row stands on, in order.
 struct Call {
     id: String,
     identity: String,
     at: u64,
     length: u64,
+    bases: Vec<usize>,
+}
+
+/// Where a base frame lies in the current file, and how many live calls stand on it: one no
+/// live call stands on is dead.
+struct Base {
+    at: u64,
+    length: u64,
+    uses: usize,
 }
 
 /// A call the outbox holds, read back whole.
@@ -278,17 +341,19 @@ pub struct Carried {
 pub(crate) struct Outbox {
     files: [Arc<dyn lsm::File>; 2],
     current: usize,
-    /// The version the current file's header names: a file of an earlier one is compacted into
-    /// this build's before anything is appended to it.
-    version: u8,
     epoch: u64,
     /// Where the next frame goes in the current file.
     end: u64,
     /// The calls of the current file in file order, `None` once settled.
     calls: Vec<Option<Call>>,
     at: FxHashMap<String, usize>,
+    /// The base frames of the current file in file order, and the newest of each row: the one
+    /// a call written after it stands on.
+    bases: Vec<Base>,
+    newest: FxHashMap<Row, usize>,
     bound: FxHashMap<String, String>,
-    /// Bytes of the live calls' frames, and of everything else past the header.
+    /// Bytes of the live calls' frames and the bases they stand on, and of everything else past
+    /// the header.
     live: u64,
     dead: u64,
     /// Whether frames were written since the last sync, and whether the current file has been
@@ -322,11 +387,12 @@ impl Outbox {
         let mut outbox = Self {
             files,
             current: 0,
-            version: VERSION,
             epoch: 0,
             end: 0,
             calls: Vec::new(),
             at: FxHashMap::default(),
+            bases: Vec::new(),
+            newest: FxHashMap::default(),
             bound: FxHashMap::default(),
             live: 0,
             dead: 0,
@@ -335,7 +401,6 @@ impl Outbox {
         };
         if let Some((index, header, bytes)) = best {
             outbox.current = index;
-            outbox.version = header.version;
             outbox.epoch = header.epoch;
             outbox.end = outbox.scan(&bytes)?;
         }
@@ -354,44 +419,97 @@ impl Outbox {
             if length == 0 || checksum(payload) != sum {
                 break;
             }
-            self.take(&Frame::decode(payload)?, at as u64, (FRAME + length) as u64);
+            self.take(
+                &Written::decode(payload)?,
+                at as u64,
+                (FRAME + length) as u64,
+            )?;
             at += FRAME + length;
         }
         Ok(at as u64)
     }
 
     /// Takes a frame lying at `at` into the index.
-    fn take(&mut self, frame: &Frame, at: u64, length: u64) {
+    fn take(&mut self, frame: &Written<'_>, at: u64, length: u64) -> Result<(), StorageError> {
         match frame {
-            Frame::Call { id, identity, .. } => {
+            Written::Call {
+                id,
+                identity,
+                images,
+                ..
+            } => {
                 // A call appended again stands where it first stood; its later frame is dead.
-                if self.at.contains_key(id) {
+                if self.at.contains_key(id.as_ref()) {
                     self.dead += length;
-                    return;
+                    return Ok(());
+                }
+                let mut bases = Vec::new();
+                for (table, row, written) in rows(images)? {
+                    if !written {
+                        continue;
+                    }
+                    let base = *self
+                        .newest
+                        .get(&(identity.to_string(), table, row))
+                        .ok_or_else(|| unreadable("an image stands on no base"))?;
+                    let held = &mut self.bases[base];
+                    held.uses += 1;
+                    if held.uses == 1 {
+                        self.dead -= held.length;
+                        self.live += held.length;
+                    }
+                    bases.push(base);
                 }
                 self.live += length;
-                self.at.insert(id.clone(), self.calls.len());
+                self.at.insert(id.to_string(), self.calls.len());
                 self.calls.push(Some(Call {
-                    id: id.clone(),
-                    identity: identity.clone(),
+                    id: id.to_string(),
+                    identity: identity.to_string(),
                     at,
                     length,
+                    bases,
                 }));
             }
-            Frame::Settled(ids) => {
+            Written::Base {
+                identity,
+                table,
+                row,
+                ..
+            } => {
                 self.dead += length;
-                for id in ids {
-                    if let Some(call) = self
+                self.newest.insert(
+                    (identity.to_string(), table.to_string(), row.to_string()),
+                    self.bases.len(),
+                );
+                self.bases.push(Base {
+                    at,
+                    length,
+                    uses: 0,
+                });
+            }
+            Written::Settled(ids) => {
+                self.dead += length;
+                for id in ids.iter() {
+                    let Some(call) = self
                         .at
                         .remove(id)
                         .and_then(|index| self.calls[index].take())
-                    {
-                        self.live -= call.length;
-                        self.dead += call.length;
+                    else {
+                        continue;
+                    };
+                    self.live -= call.length;
+                    self.dead += call.length;
+                    for base in call.bases {
+                        let held = &mut self.bases[base];
+                        held.uses -= 1;
+                        if held.uses == 0 {
+                            self.live -= held.length;
+                            self.dead += held.length;
+                        }
                     }
                 }
             }
-            Frame::Bound(pairs) => {
+            Written::Bound(pairs) => {
                 self.dead += length;
                 self.bound.extend(
                     pairs
@@ -400,25 +518,50 @@ impl Outbox {
                 );
             }
         }
+        Ok(())
     }
 
     /// Appends `frames` in one write at the current file's end, then compacts the file once its
     /// dead bytes weigh as much as its live ones and a sync has made it the one a power cut keeps.
+    /// A call's image of a row with no base in its partition writes the row's base first; every
+    /// other is written as what it changed against its row's newest base.
     pub(crate) fn append(&mut self, frames: &[Frame]) -> Result<(), StorageError> {
         if frames.is_empty() {
             return Ok(());
         }
         if self.end == 0 {
             self.start()?;
-        } else if self.version != VERSION {
-            if self.live > 0 && !self.durable {
-                self.sync()?;
+        }
+        let mut written = Vec::with_capacity(frames.len());
+        // The bases this append writes, each the image of a call it carries, by frame and image.
+        let mut fresh: FxHashMap<Row, (usize, usize)> = FxHashMap::default();
+        for (at, frame) in frames.iter().enumerate() {
+            match frame {
+                Frame::Call {
+                    id,
+                    identity,
+                    path,
+                    args,
+                    inserts,
+                    ..
+                } => {
+                    let images = self.images(frames, at, &mut fresh, &mut written)?;
+                    written.push(Written::Call {
+                        id: Cow::Borrowed(id),
+                        identity: Cow::Borrowed(identity),
+                        path: Cow::Borrowed(path),
+                        args: Cow::Borrowed(args),
+                        inserts: Cow::Borrowed(inserts),
+                        images,
+                    });
+                }
+                Frame::Settled(ids) => written.push(Written::Settled(Cow::Borrowed(ids))),
+                Frame::Bound(pairs) => written.push(Written::Bound(Cow::Borrowed(pairs))),
             }
-            self.compact()?;
         }
         let mut bytes = Vec::new();
-        let mut spans = Vec::with_capacity(frames.len());
-        for frame in frames {
+        let mut spans = Vec::with_capacity(written.len());
+        for frame in &written {
             let at = bytes.len();
             frame.write(&mut bytes);
             spans.push((at, bytes.len() - at));
@@ -428,8 +571,8 @@ impl Outbox {
             .map_err(io)?;
         self.written = true;
         let base = self.end;
-        for (frame, (at, length)) in frames.iter().zip(spans) {
-            self.take(frame, base + at as u64, length as u64);
+        for (frame, (at, length)) in written.iter().zip(spans) {
+            self.take(frame, base + at as u64, length as u64)?;
         }
         self.end = base + bytes.len() as u64;
         if self.dead > 0 && self.dead >= self.live {
@@ -443,11 +586,82 @@ impl Outbox {
         Ok(())
     }
 
+    /// The `images` text of call `at` of `frames`: each row it wrote as what its write changed
+    /// against the row's newest base in its partition, a base this append writes before it
+    /// (`fresh`) or one the file holds. A row with neither gets its base, the image whole, pushed
+    /// to `written` first.
+    fn images<'a>(
+        &self,
+        frames: &'a [Frame],
+        at: usize,
+        fresh: &mut FxHashMap<Row, (usize, usize)>,
+        written: &mut Vec<Written<'a>>,
+    ) -> Result<String, StorageError> {
+        let Some(Frame::Call {
+            identity, images, ..
+        }) = frames.get(at)
+        else {
+            return Ok(String::from("[]"));
+        };
+        let mut text = String::from("[");
+        for (index, image) in images.iter().enumerate() {
+            if index > 0 {
+                text.push(',');
+            }
+            let (table, row_id, value, creation_time) = match image {
+                Image::Deleted { table, row_id } => {
+                    text.push('[');
+                    json::write_text(table, &mut text);
+                    text.push(',');
+                    json::write_text(row_id, &mut text);
+                    text.push(']');
+                    continue;
+                }
+                Image::Value {
+                    table,
+                    row_id,
+                    value,
+                    creation_time,
+                    ..
+                } => (table, row_id, value, *creation_time),
+            };
+            let Value::Object(whole) = value else {
+                return Err(StorageError::Unsatisfiable(
+                    "an image's value is not an object".to_owned(),
+                ));
+            };
+            let row = (identity.clone(), table.clone(), row_id.clone());
+            let filed;
+            let base = if let Some(base) = fresh
+                .get(&row)
+                .and_then(|&(frame, image)| fresh_value(frames, frame, image))
+            {
+                base
+            } else if let Some(&base) = self.newest.get(&row) {
+                filed = self.base(base)?;
+                &filed
+            } else {
+                let mut held = String::new();
+                json::write(value, &mut held);
+                written.push(Written::Base {
+                    identity: Cow::Borrowed(identity),
+                    table: Cow::Borrowed(table),
+                    row: Cow::Borrowed(row_id),
+                    value: held,
+                });
+                fresh.insert(row, (at, index));
+                whole
+            };
+            delta(table, row_id, creation_time, base, whole, &mut text);
+        }
+        text.push(']');
+        Ok(text)
+    }
+
     /// Makes the current file hold a header of the next epoch and nothing else.
     fn start(&mut self) -> Result<(), StorageError> {
         self.epoch += 1;
         let header = Header {
-            version: VERSION,
             epoch: self.epoch,
             region: 0,
             sum: checksum(&[]),
@@ -456,31 +670,33 @@ impl Outbox {
         file.truncate(0).map_err(io)?;
         file.write(0, &header.encode()).map_err(io)?;
         self.end = HEADER as u64;
-        self.version = VERSION;
         self.written = true;
         Ok(())
     }
 
-    /// Writes the live calls, every binding applied to their arguments, as the region of the
-    /// other file under the next epoch, which then is the current one. The file left keeps
-    /// everything it held, for a power cut before the next sync to fall back to.
+    /// Writes the live calls, each after the bases it stands on and every binding applied, as
+    /// the region of the other file under the next epoch, which then is the current one. The
+    /// file left keeps everything it held, for a power cut before the next sync to fall back to.
     fn compact(&mut self) -> Result<(), StorageError> {
-        let mut region = Vec::new();
-        let mut calls = Vec::with_capacity(self.calls.len());
+        let mut frames = Vec::new();
+        let mut kept = vec![false; self.bases.len()];
         for call in self.calls.iter().flatten() {
-            let frame = self.frame(call)?;
+            for &base in &call.bases {
+                if !std::mem::replace(&mut kept[base], true) {
+                    frames.push(self.base_frame(base)?);
+                }
+            }
+            frames.push(self.frame(call)?);
+        }
+        let mut region = Vec::new();
+        let mut spans = Vec::with_capacity(frames.len());
+        for frame in &frames {
             let at = HEADER + region.len();
             frame.write(&mut region);
-            calls.push(Call {
-                id: call.id.clone(),
-                identity: call.identity.clone(),
-                at: at as u64,
-                length: (HEADER + region.len() - at) as u64,
-            });
+            spans.push((at, HEADER + region.len() - at));
         }
         let other = 1 - self.current;
         let header = Header {
-            version: VERSION,
             epoch: self.epoch + 1,
             region: region.len() as u64,
             sum: checksum(&region),
@@ -490,39 +706,93 @@ impl Outbox {
         file.write(HEADER as u64, &region).map_err(io)?;
         file.write(0, &header.encode()).map_err(io)?;
         self.current = other;
-        self.version = VERSION;
         self.epoch += 1;
         self.end = (HEADER + region.len()) as u64;
-        self.at = calls
-            .iter()
-            .enumerate()
-            .map(|(index, call)| (call.id.clone(), index))
-            .collect();
-        self.live = region.len() as u64;
-        self.dead = 0;
-        self.calls = calls.into_iter().map(Some).collect();
+        self.calls.clear();
+        self.at.clear();
+        self.bases.clear();
+        self.newest.clear();
         self.bound.clear();
+        self.live = 0;
+        self.dead = 0;
+        for (frame, (at, length)) in frames.iter().zip(spans) {
+            self.take(frame, at as u64, length as u64)?;
+        }
         self.written = true;
         self.durable = false;
         Ok(())
     }
 
-    /// The call frame `call` is, its arguments and inserts read through every rename.
-    fn frame(&self, call: &Call) -> Result<Frame, StorageError> {
-        let payload = self.payload(call)?;
-        let Frame::Call {
+    /// The frame lying at `at`, `length` bytes long, in the current file.
+    fn read_at(&self, at: u64, length: u64) -> Result<Written<'static>, StorageError> {
+        let length = usize::try_from(length).unwrap_or(usize::MAX);
+        let mut bytes = vec![0; length];
+        let read = self.files[self.current].read(at, &mut bytes).map_err(io)?;
+        if read != length {
+            return Err(unreadable("a frame is cut short"));
+        }
+        Written::decode(bytes.get(FRAME..).unwrap_or_default())
+    }
+
+    /// The base frame `base` is, its row and value read through every rename.
+    fn base_frame(&self, base: usize) -> Result<Written<'static>, StorageError> {
+        let held = &self.bases[base];
+        let Written::Base {
+            identity,
+            table,
+            row,
+            value,
+        } = self.read_at(held.at, held.length)?
+        else {
+            return Err(unreadable("a base's frame holds another kind"));
+        };
+        if self.bound.is_empty() {
+            return Ok(Written::Base {
+                identity,
+                table,
+                row,
+                value,
+            });
+        }
+        let mut renamed = json::value(&value)?;
+        rename(&mut renamed, &self.bound);
+        let mut value = String::new();
+        json::write(&renamed, &mut value);
+        Ok(Written::Base {
+            identity,
+            table,
+            row: Cow::Owned(resolve(&self.bound, &row).to_owned()),
+            value,
+        })
+    }
+
+    /// The plain values base `base` holds, as the file names them.
+    fn base(&self, base: usize) -> Result<Object, StorageError> {
+        let held = &self.bases[base];
+        let Written::Base { value, .. } = self.read_at(held.at, held.length)? else {
+            return Err(unreadable("a base's frame holds another kind"));
+        };
+        match json::value(&value)? {
+            Value::Object(fields) => Ok(fields),
+            _ => Err(unreadable("a base is not an object")),
+        }
+    }
+
+    /// The call frame `call` is, its arguments, inserts and images read through every rename.
+    fn frame(&self, call: &Call) -> Result<Written<'static>, StorageError> {
+        let Written::Call {
             id,
             identity,
             path,
             args,
             inserts,
             images,
-        } = Frame::decode(&payload)?
+        } = self.read_at(call.at, call.length)?
         else {
             return Err(unreadable("a call's frame holds another kind"));
         };
         if self.bound.is_empty() {
-            return Ok(Frame::Call {
+            return Ok(Written::Call {
                 id,
                 identity,
                 path,
@@ -535,32 +805,17 @@ impl Outbox {
         rename(&mut value, &self.bound);
         let mut args = String::new();
         json::write(&value, &mut args);
-        Ok(Frame::Call {
+        Ok(Written::Call {
             id,
             identity,
             path,
-            args,
+            args: Cow::Owned(args),
             inserts: inserts
-                .into_iter()
-                .map(|(table, row)| {
-                    let named = resolve(&self.bound, &row).to_owned();
-                    (table, named)
-                })
+                .iter()
+                .map(|(table, row)| (table.clone(), resolve(&self.bound, row).to_owned()))
                 .collect(),
-            images: images_write(&images_read(&images, &self.bound)?),
+            images: renamed(&images, &self.bound)?,
         })
-    }
-
-    fn payload(&self, call: &Call) -> Result<Vec<u8>, StorageError> {
-        let length = usize::try_from(call.length).unwrap_or(usize::MAX);
-        let mut bytes = vec![0; length];
-        let read = self.files[self.current]
-            .read(call.at, &mut bytes)
-            .map_err(io)?;
-        if read != length {
-            return Err(unreadable("a call's frame is cut short"));
-        }
-        Ok(bytes.split_off(FRAME))
     }
 
     /// Makes every frame written so far durable: a fence of the store syncs this first.
@@ -588,7 +843,8 @@ impl Outbox {
             .collect()
     }
 
-    /// The live call `id`, read whole, its arguments read through every binding.
+    /// The live call `id`, read whole, its arguments and images read through every binding and
+    /// each image rebuilt from its row's base.
     pub(crate) fn read(&self, id: &str) -> Result<Option<Carried>, StorageError> {
         let Some(call) = self
             .at
@@ -597,7 +853,7 @@ impl Outbox {
         else {
             return Ok(None);
         };
-        let Frame::Call {
+        let Written::Call {
             id,
             path,
             args,
@@ -608,85 +864,156 @@ impl Outbox {
         else {
             return Err(unreadable("a call's frame holds another kind"));
         };
+        let shape = || unreadable("an image is not [table, row] or [table, row, time, set, unset]");
+        let mut bases = call.bases.iter();
+        let images = json::array(&images)?
+            .into_iter()
+            .map(|item| {
+                let parts = json::array(item.get())?;
+                let (table, row_id) = match (parts.first(), parts.get(1)) {
+                    (Some(table), Some(row)) => (string(table.get())?, string(row.get())?),
+                    _ => return Err(shape()),
+                };
+                let [_, _, time, set, unset] = parts.as_slice() else {
+                    return if parts.len() == 2 {
+                        Ok(Image::Deleted { table, row_id })
+                    } else {
+                        Err(shape())
+                    };
+                };
+                let json::Json::Number(time) = json::read(time.get())? else {
+                    return Err(shape());
+                };
+                let mut whole = self.base(*bases.next().ok_or_else(shape)?)?;
+                for field in json::array(unset.get())? {
+                    whole.remove(&string(field.get())?);
+                }
+                let Value::Object(set) = json::value(set.get())? else {
+                    return Err(shape());
+                };
+                for (field, value) in set {
+                    whole.insert(field, value);
+                }
+                let mut value = Value::Object(whole);
+                rename(&mut value, &self.bound);
+                Ok(Image::Value {
+                    table,
+                    row_id,
+                    value,
+                    collaborative: Vec::new(),
+                    creation_time: time.as_f64().ok_or_else(shape)?,
+                })
+            })
+            .collect::<Result<_, _>>()?;
         Ok(Some(Carried {
-            id,
-            path,
+            id: id.into_owned(),
+            path: path.into_owned(),
             args: json::value(&args)?,
-            inserts,
-            images: images_read(&images, &FxHashMap::default())?,
+            inserts: inserts.into_owned(),
+            images,
         }))
     }
 }
 
-/// The images a call frame's `images` text holds, every id in them read through `names`. Each
-/// item is read on its own, so a row's value nests no deeper than the store holds it.
-fn images_read(text: &str, names: &FxHashMap<String, String>) -> Result<Vec<Image>, StorageError> {
-    let shape = || unreadable("an image is not [table, row] or [table, row, time, value]");
-    json::array(text)?
+/// The value of image `image` of call `frame` in `frames`, when it is an object.
+fn fresh_value(frames: &[Frame], frame: usize, image: usize) -> Option<&Object> {
+    let Some(Frame::Call { images, .. }) = frames.get(frame) else {
+        return None;
+    };
+    match images.get(image) {
+        Some(Image::Value {
+            value: Value::Object(fields),
+            ..
+        }) => Some(fields),
+        _ => None,
+    }
+}
+
+/// Writes the image of row `row` of `table`, its value `whole`, as what it changed against
+/// `base`: `[table, row, creationTime, set, unset]`.
+fn delta(
+    table: &str,
+    row: &str,
+    creation_time: f64,
+    base: &Object,
+    whole: &Object,
+    out: &mut String,
+) {
+    out.push('[');
+    json::write_text(table, out);
+    out.push(',');
+    json::write_text(row, out);
+    out.push(',');
+    json::write(&Value::Float64(creation_time), out);
+    out.push_str(",{");
+    let mut first = true;
+    for (field, value) in whole.iter() {
+        if base.get(field) == Some(value) {
+            continue;
+        }
+        if !std::mem::take(&mut first) {
+            out.push(',');
+        }
+        json::write_text(field, out);
+        out.push(':');
+        json::write(value, out);
+    }
+    out.push_str("},[");
+    let mut first = true;
+    for field in base.keys().filter(|field| !whole.contains_key(field)) {
+        if !std::mem::take(&mut first) {
+            out.push(',');
+        }
+        json::write_text(field, out);
+    }
+    out.push_str("]]");
+}
+
+/// Each row a call's `images` text names, by table and id, and whether it wrote the row rather
+/// than deleting it.
+fn rows(images: &str) -> Result<Vec<(String, String, bool)>, StorageError> {
+    json::array(images)?
         .into_iter()
         .map(|item| {
             let parts = json::array(item.get())?;
-            let (table, row) = match (parts.first(), parts.get(1)) {
-                (Some(table), Some(row)) => (string(table.get())?, string(row.get())?),
-                _ => return Err(shape()),
-            };
-            let row_id = resolve(names, &row).to_owned();
-            match (parts.get(2), parts.get(3), parts.len()) {
-                (None, None, 2) => Ok(Image::Deleted { table, row_id }),
-                (Some(time), Some(value), 4) => {
-                    let json::Json::Number(time) = json::read(time.get())? else {
-                        return Err(shape());
-                    };
-                    let mut value = json::value(value.get())?;
-                    rename(&mut value, names);
-                    Ok(Image::Value {
-                        table,
-                        row_id,
-                        value,
-                        collaborative: Vec::new(),
-                        creation_time: time.as_f64().ok_or_else(shape)?,
-                    })
-                }
-                _ => Err(shape()),
+            match parts.as_slice() {
+                [table, row] => Ok((string(table.get())?, string(row.get())?, false)),
+                [table, row, _, _, _] => Ok((string(table.get())?, string(row.get())?, true)),
+                _ => Err(unreadable(
+                    "an image is not [table, row] or [table, row, time, set, unset]",
+                )),
             }
         })
         .collect()
 }
 
-/// The `images` text of a call frame.
-pub(crate) fn images_write(images: &[Image]) -> String {
+/// A call's `images` text with each row and every id its values name read through `names`.
+fn renamed(images: &str, names: &FxHashMap<String, String>) -> Result<String, StorageError> {
     let mut out = String::from("[");
-    for (index, image) in images.iter().enumerate() {
+    for (index, item) in json::array(images)?.into_iter().enumerate() {
         if index > 0 {
             out.push(',');
         }
+        let parts = json::array(item.get())?;
         out.push('[');
-        match image {
-            Image::Value {
-                table,
-                row_id,
-                value,
-                creation_time,
-                ..
-            } => {
-                json::write_text(table, &mut out);
+        for (at, part) in parts.iter().enumerate() {
+            if at > 0 {
                 out.push(',');
-                json::write_text(row_id, &mut out);
-                out.push(',');
-                json::write(&Value::Float64(*creation_time), &mut out);
-                out.push(',');
-                json::write(value, &mut out);
             }
-            Image::Deleted { table, row_id } => {
-                json::write_text(table, &mut out);
-                out.push(',');
-                json::write_text(row_id, &mut out);
+            match at {
+                1 => json::write_text(resolve(names, &string(part.get())?), &mut out),
+                3 => {
+                    let mut value = json::value(part.get())?;
+                    rename(&mut value, names);
+                    json::write(&value, &mut out);
+                }
+                _ => out.push_str(part.get()),
             }
         }
         out.push(']');
     }
     out.push(']');
-    out
+    Ok(out)
 }
 
 /// What `id` is named now: the last of the renames `names` chains from it. A rename always
