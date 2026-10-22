@@ -10,10 +10,7 @@
  * rule 3 asks of them, whether a placement above the floor names a tombstone, is the `named`
  * watermark its placement raised. `crates/sequence/src/v2/run.rs` is the same.
  */
-import type { Reader } from "../../lib/reader";
-import type { Writer as Bytes } from "../../lib/writer";
-import { type Id, WRITER, Writer } from "../id";
-import { Codec } from "./codec";
+import { type Id, Writer } from "../id";
 import { Tag, type Under } from "./tag";
 
 /** No marks, shared by every run that holds none. */
@@ -315,96 +312,6 @@ export class Run {
       sameAuthored(next.authored, this.authored) &&
       next.author.equals(this.author)
     );
-  }
-
-  /**
-   * `first u32(len) u32(depth) opt(parent) tag(placed) opt(tag(deleted)) opt(u64(dropped))
-   * u64(named) opt(extra)`, `extra := opt(item) opt(under u64(pin)) opt(tag(retracted))
-   * count (writer u64(seq))* opt(writer) opt(next) opt(latest)`, `under := 0x00 | 0x01 id`.
-   */
-  write(out: Bytes): void {
-    Codec.id(out, this.first);
-    out.u32(this.len);
-    out.u32(this.depth);
-    Codec.optId(out, this.parent);
-    this.placed.write(out);
-    out.bool(this.stride);
-    Codec.option(out, this.deleted, (held) => {
-      held.write(out);
-      out.byte(this.slope === 0 ? 0 : this.slope === 1 ? 1 : 2);
-    });
-    Codec.option(out, this.dropped, (held) => out.count(held));
-    out.count(this.named);
-    Codec.option(out, this.extra, (extra) => {
-      Codec.optId(out, extra.item);
-      Codec.option(out, extra.under, (under) => {
-        if (under.kind === "start") out.byte(0);
-        else {
-          out.byte(1);
-          Codec.id(out, under.id);
-        }
-        out.count(extra.pin);
-      });
-      Codec.option(out, extra.retracted, (held) => held.write(out));
-      out.count(extra.authored.length);
-      for (const [writer, seq] of extra.authored) {
-        out.raw(writer.bytes);
-        out.count(seq);
-      }
-      Codec.option(out, extra.owner, (owner) => out.raw(owner.bytes));
-      Codec.optId(out, extra.next);
-      Codec.optId(out, extra.latest);
-    });
-  }
-
-  static read(reader: Reader): Run {
-    const first = Codec.readId(reader);
-    const run = new Run(first, reader.u32(), undefined, 0, new Tag(0, 0));
-    run.depth = reader.u32();
-    run.parent = Codec.readOptId(reader);
-    run.placed = Tag.read(reader);
-    run.stride = reader.bool();
-    let slope = 0;
-    run.deleted = Codec.readOption(reader, () => {
-      const tag = Tag.read(reader);
-      const held = reader.tag(3);
-      slope = held === 0 ? 0 : held === 1 ? 1 : -1;
-      return tag;
-    });
-    run.slope = slope;
-    run.dropped = Codec.readOption(reader, () => Codec.number(reader, "a drop seq"));
-    run.named = Codec.number(reader, "a named seq");
-    run.extra = Codec.readOption(reader, () => {
-      const item = Codec.readOptId(reader);
-      let pin = 0;
-      const under = Codec.readOption(reader, (): Under => {
-        const held: Under =
-          reader.tag(2) === 0 ? { kind: "start" } : { kind: "after", id: Codec.readId(reader) };
-        pin = Codec.number(reader, "an override's floor");
-        return held;
-      });
-      const retracted = Codec.readOption(reader, () => Tag.read(reader));
-      const count = reader.count();
-      const authored: (readonly [Writer, number])[] = [];
-      for (let at = 0; at < count; at++) {
-        const writer = new Writer(reader.take(WRITER).slice());
-        authored.push([writer, Codec.number(reader, "an authored seq")]);
-      }
-      const owner = Codec.readOption(reader, () => new Writer(reader.take(WRITER).slice()));
-      const next = Codec.readOptId(reader);
-      const extra = new Extra(
-        item,
-        under,
-        retracted,
-        authored,
-        owner,
-        next,
-        Codec.readOptId(reader),
-      );
-      extra.pin = pin;
-      return extra;
-    });
-    return run;
   }
 }
 

@@ -302,4 +302,8 @@ unplace's target), and applies only where they hold, so no op lands by position 
 - Widths: a writer is a namespace byte and a 16-byte author (17 bytes); a record is its writer
   and the replica's counter, and a scalar, list item or tree node its writer and the replica's
   clock (25 bytes each), with no ordinal or offset. A list item's or tree node's `_id` is its 25
-  bytes, base64url without padding: opaque, and written back only as it was read.
+  bytes, base64url without padding: opaque, and written back only as it was read. A message (a
+  record's field, an entry, a step, a text's lists) spells each id against the writers it named
+  before it: its writer's slot, the writer's 17 bytes only where the message first names it, and
+  its clock less the last of that writer it spelled (`crates/sequence/src/v2/codec.rs`,
+  `Writers`). The id is the same 25 bytes; every message reads alone, and a key keeps the 25.

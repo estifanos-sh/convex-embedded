@@ -39,7 +39,7 @@ use crate::id::{Id, ID};
 use crate::shared::ARC;
 use crate::values::Values;
 
-use super::codec;
+use super::codec::{self, Writers};
 use super::order::Order;
 use super::resolve::{Interval, Range};
 use super::store::Nodes;
@@ -71,16 +71,16 @@ pub struct MarkOp {
 impl MarkEdit {
     pub const TAG: u8 = 0x03;
 
-    pub fn write(&self, out: &mut Bytes) {
+    pub fn write(&self, out: &mut Bytes, ids: &mut Writers) {
         out.byte(Self::TAG);
-        self.range.write(out);
+        self.range.write(out, ids);
         out.str(&self.key);
         codec::opt_value(out, self.value.as_ref());
     }
 
-    pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+    pub fn read(reader: &mut Reader<'_>, ids: &mut Writers) -> Result<Self, Refusal> {
         Ok(Self {
-            range: Range::read(reader)?,
+            range: Range::read(reader, ids)?,
             key: reader.str()?,
             value: codec::read_opt_value(reader)?,
         })
@@ -88,16 +88,16 @@ impl MarkEdit {
 }
 
 impl MarkOp {
-    pub fn write(&self, out: &mut Bytes) {
+    pub fn write(&self, out: &mut Bytes, ids: &mut Writers) {
         out.byte(MarkEdit::TAG);
-        self.interval.write(out);
+        self.interval.write(out, ids);
         out.str(&self.key);
         codec::opt_value(out, self.value.as_ref());
     }
 
-    pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+    pub fn read(reader: &mut Reader<'_>, ids: &mut Writers) -> Result<Self, Refusal> {
         Ok(Self {
-            interval: Interval::read(reader)?,
+            interval: Interval::read(reader, ids)?,
             key: reader.str()?,
             value: codec::read_opt_value(reader)?,
         })

@@ -966,7 +966,7 @@ impl Field {
         while key.rest().first().is_some_and(|byte| *byte != SIBLING) {
             path.push(match key.tag(2)? {
                 0 => Step::Key(key.str()?),
-                _ => Step::Item(super::codec::read_id(key)?),
+                _ => Step::Item(super::codec::read_key_id(key)?),
             });
         }
         Ok(())
@@ -980,7 +980,7 @@ impl Field {
             if reader.tag(2)? == 0 {
                 reader.text()?;
             } else {
-                let item = super::codec::read_id(&mut reader)?;
+                let item = super::codec::read_key_id(&mut reader)?;
                 return Ok(Some((start, item, reader.at())));
             }
         }
@@ -1006,7 +1006,7 @@ impl Field {
                             Error::mismatch("a directory entry the schema does not hold")
                         })?,
                 ),
-                _ => Link::Item(super::codec::read_id(key)?),
+                _ => Link::Item(super::codec::read_key_id(key)?),
             };
             parent = Some((above, link));
         }
@@ -1518,7 +1518,7 @@ impl Field {
                     if key.byte()? != SIBLING {
                         return Err(Error::mismatch("a sibling entry keyed by no list"));
                     }
-                    let parent = key.option(&mut |key| super::codec::read_id(key))?;
+                    let parent = key.option(&mut |key| super::codec::read_key_id(key))?;
                     key.finish()?;
                     let mut tops = value::Reader::new(rest);
                     let roots = Roots::read(&mut tops)?;

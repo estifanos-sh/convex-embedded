@@ -8,6 +8,7 @@ import { LIMITS } from "../../src/lib/limits";
 import { Writer as Bytes } from "../../src/lib/writer";
 import { Writer } from "../../src/sequence/id";
 import type { Change } from "../../src/sequence/op";
+import { Writers } from "../../src/sequence/v2/codec";
 import { Mint } from "../../src/sequence/v2/mint";
 import { Edit } from "../../src/sequence/v2/ops";
 import { Text } from "../../src/sequence/v2/text";
@@ -41,7 +42,8 @@ export class Head {
       this.#mint,
     );
     return Bytes.encode((out) => {
-      for (const form of edits) if (form.kind === "text") new Edit([], form).write(out);
+      const ids = new Writers();
+      for (const form of edits) if (form.kind === "text") new Edit([], form).write(out, ids);
     }, 64).length;
   }
 

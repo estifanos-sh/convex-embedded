@@ -1,8 +1,9 @@
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
-import { ID, Id, type Writer } from "../../sequence/id";
+import type { Writer } from "../../sequence/id";
 import type { Fix, Own } from "../../sequence/op";
 import { decodeHead, encodeHead, readPath, writePath } from "../../sequence/op";
+import { Writers } from "../../sequence/v2/codec";
 
 /**
  * A merged record as its writer's branch replays it (`Own`): the base it was authored on, the first
@@ -10,17 +11,15 @@ import { decodeHead, encodeHead, readPath, writePath } from "../../sequence/op";
  * which a log row keeps beside its entry so a later push on that branch replays it as authored.
  */
 export class Owns {
+  /** `count fix*`, their ids one message's (`Writers`). */
   static fixes(this: void, fixes: readonly Fix[]): Uint8Array {
     return Bytes.encode((out) => {
+      const ids = new Writers();
       out.count(fixes.length);
       for (const fix of fixes) {
         out.u64(BigInt(fix.after));
-        writePath(out, fix.path);
-        if (fix.parent === undefined) out.byte(0);
-        else {
-          out.byte(1);
-          out.raw(fix.parent.bytes);
-        }
+        writePath(out, fix.path, ids);
+        ids.optId(out, fix.parent);
         out.u32(fix.pos);
         out.bool(fix.retract);
       }
@@ -35,14 +34,13 @@ export class Owns {
   }
 
   static #fixes(reader: Reader): Fix[] {
+    const ids = new Writers();
     const fixes: Fix[] = [];
     const count = reader.count();
     for (let at = 0; at < count; at++) {
       const after = Number(reader.u64());
-      const path = readPath(reader);
-      const parent = reader.bool()
-        ? (Id.decode(reader.take(ID)) ?? reader.refuse("an id"))
-        : undefined;
+      const path = readPath(reader, ids);
+      const parent = ids.readOptId(reader);
       fixes.push({ after, path, parent, pos: reader.u32(), retract: reader.bool() });
     }
     return fixes;

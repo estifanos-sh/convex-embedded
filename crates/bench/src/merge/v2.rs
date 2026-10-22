@@ -685,7 +685,7 @@ pub(super) fn replay(
                 path: Vec::new(),
                 form: edit.clone(),
             }
-            .write(&mut out);
+            .write(&mut out, &mut sequence::v2::codec::Writers::default());
             edits.bytes(&out.finish());
         }
         edits.bytes(&[0xff]);

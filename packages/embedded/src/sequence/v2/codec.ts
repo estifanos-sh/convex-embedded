@@ -7,11 +7,105 @@ import type { Value } from "convex/values";
 
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
-import { ID, Id } from "../id";
+import { ID, Id, WRITER, Writer } from "../id";
 import type { Interval, Range } from "./resolve";
 
+/**
+ * The writers one message names (a record's field, an entry, a step, a text's lists), which its ids
+ * are spelled against, each against the ones before it: `u64(slot) [writer] i64(clock)`, its writer's slot among the writers the
+ * message named before it, one past them naming a new writer spelled whole there, and its clock
+ * less the last the message spelled of that writer (0 for a new one). A writer alone is its slot.
+ * Every message starts its own, so each reads alone and keeps every id its author assigned
+ * (docs/laws/identity.md, Widths). `crates/sequence/src/v2/codec.rs` `Writers` writes the same bytes.
+ */
+export class Writers {
+  /** Writing: each writer's slot by its hex. */
+  readonly #slots = new Map<string, number>();
+  /** Reading: each slot's writer. */
+  readonly #writers: Writer[] = [];
+  /** Each slot's last clock spelled or read. */
+  readonly #last: number[] = [];
+
+  /** `writer`'s slot, its 17 bytes after it the first time the message names it. */
+  #name(out: Bytes, writer: Writer): number {
+    const held = this.#slots.get(writer.hex);
+    if (held !== undefined) {
+      out.count(held);
+      return held;
+    }
+    const slot = this.#last.length;
+    out.count(slot);
+    out.raw(writer.bytes);
+    this.#slots.set(writer.hex, slot);
+    this.#last.push(0);
+    return slot;
+  }
+
+  writer(out: Bytes, writer: Writer): void {
+    this.#name(out, writer);
+  }
+
+  id(out: Bytes, id: Id): void {
+    const slot = this.#name(out, id.writer);
+    out.i64(id.clock - (this.#last[slot] ?? 0));
+    this.#last[slot] = id.clock;
+  }
+
+  optId(out: Bytes, id: Id | undefined): void {
+    Codec.option(out, id, (held) => this.id(out, held));
+  }
+
+  /** The slot read next, refused past the writers named so far plus one. */
+  #slot(reader: Reader): number {
+    const slot = reader.u32();
+    if (slot === this.#writers.length) {
+      this.#writers.push(new Writer(reader.take(WRITER).slice()));
+      this.#last.push(0);
+    }
+    return slot < this.#writers.length ? slot : reader.refuse("a writer of the message");
+  }
+
+  readWriter(reader: Reader): Writer {
+    return this.#writers[this.#slot(reader)] ?? reader.refuse("a writer of the message");
+  }
+
+  readId(reader: Reader): Id {
+    const slot = this.#slot(reader);
+    const clock = (this.#last[slot] ?? 0) + reader.i64();
+    if (!Number.isSafeInteger(clock) || clock < 0) reader.refuse("a clock within a safe integer");
+    this.#last[slot] = clock;
+    return new Id(this.#writers[slot] ?? reader.refuse("a writer of the message"), clock);
+  }
+
+  readOptId(reader: Reader): Id | undefined {
+    return Codec.readOption(reader, () => this.readId(reader));
+  }
+
+  range(out: Bytes, range: Range): void {
+    this.id(out, range.first);
+    this.id(out, range.last);
+    out.count(range.frame);
+  }
+
+  readRange(reader: Reader): Range {
+    const first = this.readId(reader);
+    const last = this.readId(reader);
+    return { first, last, frame: Codec.u32(reader, "a frame") };
+  }
+
+  interval(out: Bytes, interval: Interval): void {
+    this.id(out, interval.first);
+    this.id(out, interval.last);
+  }
+
+  readInterval(reader: Reader): Interval {
+    const first = this.readId(reader);
+    return { first, last: this.readId(reader) };
+  }
+}
+
 export class Codec {
-  /** `writer ‖ u64be(clock)`, written in place. */
+  /** An id as a key spells it: `writer ‖ u64be(clock)`, which orders and compares as the id. */
   static id(this: void, out: Bytes, id: Id): void {
     out.raw(id.writer.bytes);
     out.u64be(id.clock);
@@ -74,27 +168,5 @@ export class Codec {
     const byte = reader.byte();
     if (byte > 1) reader.refuse("an option");
     return byte === 1;
-  }
-
-  static range(this: void, out: Bytes, range: Range): void {
-    Codec.id(out, range.first);
-    Codec.id(out, range.last);
-    out.count(range.frame);
-  }
-
-  static readRange(this: void, reader: Reader): Range {
-    const first = Codec.readId(reader);
-    const last = Codec.readId(reader);
-    return { first, last, frame: Codec.u32(reader, "a frame") };
-  }
-
-  static interval(this: void, out: Bytes, interval: Interval): void {
-    Codec.id(out, interval.first);
-    Codec.id(out, interval.last);
-  }
-
-  static readInterval(this: void, reader: Reader): Interval {
-    const first = Codec.readId(reader);
-    return { first, last: Codec.readId(reader) };
   }
 }

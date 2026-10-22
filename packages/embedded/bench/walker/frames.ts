@@ -34,6 +34,7 @@ import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
 import { Field } from "../../src/sequence/v2/field";
 import { FOLD } from "../../src/sequence/v2/integrate";
+import { Writers } from "../../src/sequence/v2/codec";
 import { Mint } from "../../src/sequence/v2/mint";
 import { Edit as Resolved, MarkEdit, MarkOp, Op as Canonical } from "../../src/sequence/v2/ops";
 import { decodeRoots, encodeRoots } from "../../src/sequence/v2/roots";
@@ -180,7 +181,8 @@ function wrote(
     line(
       `field.${name}.edits`,
       Bytes.encode((out) => {
-        for (const edit of edits) edit.write(out);
+        const ids = new Writers();
+        for (const edit of edits) edit.write(out, ids);
       }),
     );
     line(`field.${name}.root`, field.root(new Hashes()));

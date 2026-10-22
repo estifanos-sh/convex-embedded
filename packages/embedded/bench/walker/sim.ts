@@ -14,7 +14,6 @@ import type { Value } from "convex/values";
 import { Hasher, Hex } from "../../src/lib/digest";
 import { Domain } from "../../src/lib/domain";
 import { EmbeddedInadmissibleError, EmbeddedInvariantError } from "../../src/lib/error";
-import { Writer as Bytes } from "../../src/lib/writer";
 import { Diff } from "../../src/sequence/diff";
 import { Writer } from "../../src/sequence/id";
 import {
@@ -81,12 +80,6 @@ export class Tally {
 }
 
 const root = (field: Field): Uint8Array => field.root(new Hashes());
-
-const opBytes = (op: Op): Uint8Array => {
-  const out = new Bytes();
-  op.write(out);
-  return out.finish();
-};
 
 export class Deployment {
   head: Field;
@@ -470,7 +463,7 @@ export class Device {
       placed.length === entry.resolved.length &&
       placed.every(([path, done], at) => {
         const op = entry.resolved[at];
-        return op !== undefined && Values.bytes(opBytes(new Op(path, done.op)), opBytes(op)) === 0;
+        return op !== undefined && Values.bytes(new Op(path, done.op).encode(), op.encode()) === 0;
       });
     if (!same) this.tally.fail(`own record ${entry.seq} placed apart from its entry`);
   }

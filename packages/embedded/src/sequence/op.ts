@@ -9,7 +9,8 @@ import type { Value } from "convex/values";
 
 import { Reader } from "../lib/reader";
 import { Writer as Bytes } from "../lib/writer";
-import { ID, Id, WRITER, Writer } from "./id";
+import { type Id, WRITER, Writer } from "./id";
+import { Writers } from "./v2/codec";
 import { Edit as Resolved, Op as Canonical } from "./v2/ops";
 
 export type Step = { readonly key: string } | { readonly item: Id };
@@ -174,26 +175,6 @@ function readU64(reader: Reader): number {
   return Number(value);
 }
 
-function writeId(out: Bytes, id: Id): void {
-  out.raw(id.bytes);
-}
-
-function readId(reader: Reader): Id {
-  return Id.decode(reader.take(ID)) ?? reader.refuse("an id");
-}
-
-function writeParent(out: Bytes, id: Id | undefined): void {
-  if (id === undefined) out.byte(0);
-  else {
-    out.byte(1);
-    writeId(out, id);
-  }
-}
-
-function readParent(reader: Reader): Id | undefined {
-  return reader.bool() ? readId(reader) : undefined;
-}
-
 function writeValue(out: Bytes, value: Value | undefined): void {
   if (value === undefined) out.byte(0);
   else {
@@ -206,8 +187,11 @@ function readValue(reader: Reader): Value | undefined {
   return reader.bool() ? reader.value() : undefined;
 }
 
-/** `path := step*`, `step := 0x00 lp(key) | 0x01 item`, behind the step count. */
-export function writePath(out: Bytes, path: Path): void {
+/**
+ * `path := step*`, `step := 0x00 lp(key) | 0x01 item`, behind the step count, its items among the
+ * message's ids.
+ */
+export function writePath(out: Bytes, path: Path, ids: Writers): void {
   out.count(path.length);
   for (const step of path) {
     if ("key" in step) {
@@ -215,16 +199,16 @@ export function writePath(out: Bytes, path: Path): void {
       out.str(step.key);
     } else {
       out.byte(1);
-      writeId(out, step.item);
+      ids.id(out, step.item);
     }
   }
 }
 
-export function readPath(reader: Reader): Path {
+export function readPath(reader: Reader, ids: Writers): Path {
   const count = reader.count();
   const path: Step[] = [];
   for (let at = 0; at < count; at++)
-    path.push(reader.tag(2) === 0 ? { key: reader.str() } : { item: readId(reader) });
+    path.push(reader.tag(2) === 0 ? { key: reader.str() } : { item: ids.readId(reader) });
   return path;
 }
 
@@ -240,8 +224,8 @@ export function minted(edit: Edit): number {
   return 0;
 }
 
-function writeEdit(out: Bytes, edit: Edit): void {
-  writePath(out, edit.path);
+function writeEdit(out: Bytes, edit: Edit, ids: Writers): void {
+  writePath(out, edit.path, ids);
   const change = edit.change;
   switch (change.kind) {
     case "insert":
@@ -262,30 +246,30 @@ function writeEdit(out: Bytes, edit: Edit): void {
       writeValue(out, change.value);
       out.count(change.covers.length);
       for (const [first, count] of change.covers) {
-        writeId(out, first);
+        ids.id(out, first);
         out.u32(count);
       }
       break;
     case "place":
       out.byte(3);
-      writeParent(out, change.parent);
+      ids.optId(out, change.parent);
       out.u32(change.rank);
       out.count(change.values.length);
       for (const value of change.values) out.value(value);
       break;
     case "retract":
       out.byte(4);
-      writeParent(out, change.parent);
+      ids.optId(out, change.parent);
       out.u32(change.rank);
-      writeId(out, change.id);
+      ids.id(out, change.id);
       break;
     case "move":
       out.byte(5);
-      writeParent(out, change.from);
+      ids.optId(out, change.from);
       out.u32(change.at);
-      writeParent(out, change.to);
+      ids.optId(out, change.to);
       out.u32(change.rank);
-      writeId(out, change.id);
+      ids.id(out, change.id);
       break;
     case "assign":
       out.byte(6);
@@ -318,7 +302,7 @@ function writeEdit(out: Bytes, edit: Edit): void {
   }
 }
 
-function readChange(reader: Reader): Change {
+function readChange(reader: Reader, ids: Writers): Change {
   switch (reader.tag(13)) {
     case 0:
       return { kind: "insert", rank: reader.u32(), text: reader.str() };
@@ -331,11 +315,11 @@ function readChange(reader: Reader): Change {
       const value = readValue(reader);
       const count = reader.count();
       const covers: (readonly [Id, number])[] = [];
-      for (let at = 0; at < count; at++) covers.push([readId(reader), reader.u32()]);
+      for (let at = 0; at < count; at++) covers.push([ids.readId(reader), reader.u32()]);
       return { kind: "mark", from, to, key, value, covers };
     }
     case 3: {
-      const parent = readParent(reader);
+      const parent = ids.readOptId(reader);
       const rank = reader.u32();
       const count = reader.count();
       const values: Value[] = [];
@@ -345,18 +329,18 @@ function readChange(reader: Reader): Change {
     case 4:
       return {
         kind: "retract",
-        parent: readParent(reader),
+        parent: ids.readOptId(reader),
         rank: reader.u32(),
-        id: readId(reader),
+        id: ids.readId(reader),
       };
     case 5:
       return {
         kind: "move",
-        from: readParent(reader),
+        from: ids.readOptId(reader),
         at: reader.u32(),
-        to: readParent(reader),
+        to: ids.readOptId(reader),
         rank: reader.u32(),
-        id: readId(reader),
+        id: ids.readId(reader),
       };
     case 6:
       return { kind: "assign", key: reader.str(), value: reader.value() };
@@ -375,17 +359,20 @@ function readChange(reader: Reader): Change {
   }
 }
 
+/** `count edit*`, one message's ids. */
 function writeEdits(out: Bytes, edits: readonly Edit[]): void {
+  const ids = new Writers();
   out.count(edits.length);
-  for (const edit of edits) writeEdit(out, edit);
+  for (const edit of edits) writeEdit(out, edit, ids);
 }
 
 function readEdits(reader: Reader): Edit[] {
+  const ids = new Writers();
   const count = reader.count();
   const edits: Edit[] = [];
   for (let at = 0; at < count; at++) {
-    const path = readPath(reader);
-    edits.push({ path, change: readChange(reader) });
+    const path = readPath(reader, ids);
+    edits.push({ path, change: readChange(reader, ids) });
   }
   return edits;
 }
@@ -422,15 +409,18 @@ function readEditsOf(reader: Reader): Edits {
   return { kind: "positional", view, edits: readEdits(reader) };
 }
 
+/** `count v2edit*`, one message's ids. */
 function writeResolved(out: Bytes, edits: readonly Resolved[]): void {
+  const ids = new Writers();
   out.count(edits.length);
-  for (const edit of edits) edit.write(out);
+  for (const edit of edits) edit.write(out, ids);
 }
 
 function readResolved(reader: Reader): Resolved[] {
+  const ids = new Writers();
   const count = reader.count();
   const edits: Resolved[] = [];
-  for (let at = 0; at < count; at++) edits.push(Resolved.read(reader));
+  for (let at = 0; at < count; at++) edits.push(Resolved.read(reader, ids));
   return edits;
 }
 
@@ -551,10 +541,15 @@ export function decodeHead(bytes: Uint8Array): HeadRecord {
   return { base, clock, edits, fixes, resolved };
 }
 
+/**
+ * `u64(seq) writer u64(counter) opt(writer[17] u64(counter)) opt(root) count op*`, its writer and
+ * its ops' ids one message's; a Head's owner is spelled whole, apart from them.
+ */
 export function encodeEntry(entry: Entry): Uint8Array {
   return Bytes.encode((out) => {
+    const ids = new Writers();
     u64(out, entry.seq);
-    out.raw(entry.writer.bytes);
+    ids.writer(out, entry.writer);
     u64(out, entry.counter);
     if (entry.headOf === undefined) out.byte(0);
     else {
@@ -568,14 +563,15 @@ export function encodeEntry(entry: Entry): Uint8Array {
       out.raw(entry.root);
     }
     out.count(entry.resolved.length);
-    for (const op of entry.resolved) op.write(out);
+    for (const op of entry.resolved) op.write(out, ids);
   });
 }
 
 export function decodeEntry(bytes: Uint8Array): Entry {
   const reader = new Reader(bytes);
+  const ids = new Writers();
   const seq = readU64(reader);
-  const writer = new Writer(reader.take(WRITER).slice());
+  const writer = ids.readWriter(reader);
   const counter = readU64(reader);
   const headOf = reader.bool()
     ? { writer: new Writer(reader.take(WRITER).slice()), counter: readU64(reader) }
@@ -583,7 +579,7 @@ export function decodeEntry(bytes: Uint8Array): Entry {
   const root = reader.bool() ? reader.take(32).slice() : undefined;
   const resolved: Canonical[] = [];
   const held = reader.count();
-  for (let at = 0; at < held; at++) resolved.push(Canonical.read(reader));
+  for (let at = 0; at < held; at++) resolved.push(Canonical.read(reader, ids));
   reader.finish();
   return { seq, writer, counter, headOf, root, resolved };
 }

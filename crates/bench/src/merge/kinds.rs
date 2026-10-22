@@ -113,6 +113,20 @@ struct Run {
     tally: BTreeMap<&'static str, u64>,
     pushes: u64,
     reopens: (u64, u64),
+    written: Written,
+}
+
+/// What a history wrote, each as `(count, bytes)`: its records, the entries its deliveries' steps
+/// logged, its entries and their ops; and the allocations and bytes allocated encoding and decoding each
+/// record and entry once.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Written {
+    records: (u64, u64),
+    steps: (u64, u64),
+    entries: (u64, u64),
+    ops: (u64, u64),
+    blocks: u64,
+    allocated: u64,
 }
 
 impl Run {
@@ -130,6 +144,7 @@ impl Run {
             tally: BTreeMap::new(),
             pushes: 0,
             reopens: (0, 0),
+            written: Written::default(),
         })
     }
 
@@ -138,6 +153,14 @@ impl Run {
         let made = self.devices[device].author(&|value: &Value| mutate(&kind, value, params))?;
         match made {
             Some(record) => {
+                let (usage, bytes) = crate::HEAP.measure(|| {
+                    let bytes = record.encode();
+                    (Record::decode(&bytes).is_ok(), bytes.len() as u64)
+                });
+                self.written.records.0 += u64::from(bytes.0);
+                self.written.records.1 += bytes.1;
+                self.written.blocks += usage.blocks;
+                self.written.allocated += usage.allocated;
                 self.lines.push(format!(
                     "edit d={device} c={} base={} record={}",
                     record.counter,
@@ -149,6 +172,21 @@ impl Run {
             None => self.lines.push(format!("edit d={device} none")),
         }
         Ok(())
+    }
+
+    fn wrote(&mut self, entry: &Entry) {
+        let (usage, bytes) = crate::HEAP.measure(|| {
+            let bytes = entry.encode();
+            (Entry::decode(&bytes).is_ok(), bytes.len() as u64)
+        });
+        self.written.entries.0 += u64::from(bytes.0);
+        self.written.entries.1 += bytes.1;
+        self.written.blocks += usage.blocks;
+        self.written.allocated += usage.allocated;
+        for op in &entry.resolved {
+            self.written.ops.0 += 1;
+            self.written.ops.1 += op.encode().len() as u64;
+        }
     }
 
     fn broadcast(&mut self, entry: &Entry) {
@@ -172,6 +210,7 @@ impl Run {
                 mutate(&kind, value, params)
             })?;
         *self.tally.entry(outcome.name()).or_default() += 1;
+        self.wrote(&entry);
         self.lines.push(format!(
             "push d={device} c={} {} seq={} entry={} root={}",
             record.counter,
@@ -201,6 +240,7 @@ impl Run {
                 short(&entry.encode()),
                 short(&entry.root.unwrap_or_default())
             ));
+            self.wrote(&entry);
             self.broadcast(&entry);
         }
         let (tops, same) = self.deployment.reopen()?;
@@ -214,11 +254,17 @@ impl Run {
     }
 
     fn deliver(&mut self, device: usize, count: usize) -> Result<(), Fail> {
+        let mut page = Vec::new();
         for _ in 0..count {
             let Some((entry, written)) = self.inbox[device].pop_front() else {
                 break;
             };
             self.devices[device].receive(&entry, written.as_ref())?;
+            page.push(entry);
+        }
+        if !page.is_empty() {
+            self.written.steps.0 += page.len() as u64;
+            self.written.steps.1 += step(self.devices[device].pin(), &page);
         }
         let held = &mut self.devices[device];
         let mut view = held.overlay()?;
@@ -313,6 +359,104 @@ impl Run {
         }
         Ok(())
     }
+}
+
+/// The bytes `crates/storage/src/fields/steps.rs` logs for one answer page of `entries`, each an
+/// applied item: no author, the pin, and each entry's seq, Head owner and ops.
+fn step(pin: u64, entries: &[Entry]) -> u64 {
+    let mut out = value::Writer::new();
+    let mut ids = sequence::v2::codec::Writers::default();
+    out.option(None::<&Writer>, &mut |out, writer| {
+        ids.writer(out, writer);
+    });
+    out.u64(pin);
+    out.count(entries.len());
+    for entry in entries {
+        out.byte(0);
+        out.u64(entry.seq);
+        let owner = entry.head_of.map(|(owner, _)| owner);
+        out.option(owner.as_ref(), &mut |out, owner| {
+            ids.writer(out, owner);
+        });
+        out.count(entry.resolved.len());
+        for op in &entry.resolved {
+            op.write(&mut out, &mut ids);
+        }
+    }
+    out.finish().len() as u64
+}
+
+/// One fixed history of `kind` among `writers`, run to its end: what it wrote.
+fn written(kind: &str, writers: u64) -> Result<Written, Fail> {
+    let loaded = script(kind, 7, 600, writers);
+    let mut state = Run::new(kind, usize::try_from(writers).unwrap_or(1))?;
+    for step in loaded["steps"].as_array().map_or(&[][..], Vec::as_slice) {
+        state.step(step.as_array().map_or(&[][..], Vec::as_slice))?;
+    }
+    state.finish()?;
+    Ok(state.written)
+}
+
+/// The record bytes gate (B5): one fixed history of each kind among 4 and then 40 writers, the
+/// bytes per record, step, entry and op, and the allocations and bytes allocated per op encoding
+/// and decoding them, held to at most twice at ten times the writers.
+pub(crate) fn bytes() -> Result<Vec<String>, String> {
+    let per = |total: u64, count: u64| total * 100 / count.max(1);
+    let shown = |hundredths: u64| format!("{}.{:02}", hundredths / 100, hundredths % 100);
+    let mut lines = Vec::new();
+    for kind in ["text", "list", "doc"] {
+        let small = written(kind, 4).map_err(|error| error.to_string())?;
+        let large = written(kind, 40).map_err(|error| error.to_string())?;
+        for (name, unit, at, at_m) in [
+            (
+                "record",
+                "bytes per record",
+                per(small.records.1, small.records.0),
+                per(large.records.1, large.records.0),
+            ),
+            (
+                "step",
+                "bytes per stepped entry",
+                per(small.steps.1, small.steps.0),
+                per(large.steps.1, large.steps.0),
+            ),
+            (
+                "entry",
+                "bytes per entry",
+                per(small.entries.1, small.entries.0),
+                per(large.entries.1, large.entries.0),
+            ),
+            (
+                "op",
+                "bytes per op",
+                per(small.ops.1, small.ops.0),
+                per(large.ops.1, large.ops.0),
+            ),
+            (
+                "codec allocations",
+                "allocations per op",
+                per(small.blocks, small.ops.0),
+                per(large.blocks, large.ops.0),
+            ),
+            (
+                "codec allocated",
+                "bytes allocated per op",
+                per(small.allocated, small.ops.0),
+                per(large.allocated, large.ops.0),
+            ),
+        ] {
+            lines.push(crate::scale::gate(
+                "B5",
+                &format!("record bytes {kind} {name}"),
+                unit,
+                (4, 40),
+                (shown(at), shown(at_m)),
+                "<= 2x",
+                at_m <= 2 * at.max(100),
+            ));
+        }
+    }
+    Ok(lines)
 }
 
 fn replay(path: &str) -> Result<Vec<String>, Fail> {

@@ -7,7 +7,8 @@
 
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
-use crate::id::{Id, Writer, ID, SAFE, WRITER};
+use crate::id::{Id, Writer, SAFE, WRITER};
+use crate::v2::codec::Writers;
 
 /// A view's repair kept with the record authored on it: the placement at `pos` of one list taken
 /// out once the own record numbered `after` was folded into the view.
@@ -206,8 +207,9 @@ const CHANGES: u64 = 13;
 const ANSWERS: u64 = 7;
 
 impl Step {
-    /// `path := step*`, `step := 0x00 lp(key) | 0x01 item`, behind the step count.
-    pub fn write(path: &[Self], out: &mut Bytes) {
+    /// `path := step*`, `step := 0x00 lp(key) | 0x01 item`, behind the step count, its items
+    /// among the message's ids.
+    pub fn write(path: &[Self], out: &mut Bytes, ids: &mut Writers) {
         out.count(path.len());
         for step in path {
             match step {
@@ -217,37 +219,22 @@ impl Step {
                 }
                 Self::Item(id) => {
                     out.byte(1);
-                    out.raw(&id.bytes());
+                    ids.id(out, id);
                 }
             }
         }
     }
 
-    pub fn read(reader: &mut Reader<'_>) -> Result<Path, Refusal> {
+    pub fn read(reader: &mut Reader<'_>, ids: &mut Writers) -> Result<Path, Refusal> {
         let count = reader.count()?;
         let mut path = Vec::with_capacity(count);
         for _ in 0..count {
             path.push(match reader.tag(2)? {
                 0 => Self::Key(reader.str()?),
-                _ => Self::Item(read_id(reader)?),
+                _ => Self::Item(ids.read_id(reader)?),
             });
         }
         Ok(path)
-    }
-
-    /// A path's bytes: the key every container and lane is held under.
-    #[must_use]
-    pub fn bytes(path: &[Self]) -> Vec<u8> {
-        let size = path
-            .iter()
-            .map(|step| match step {
-                Self::Key(key) => 6 + key.len(),
-                Self::Item(_) => 1 + ID,
-            })
-            .sum::<usize>();
-        let mut out = Bytes::with_capacity(5 + size);
-        Self::write(path, &mut out);
-        out.finish()
     }
 
     /// `path` and then `step`.
@@ -270,24 +257,6 @@ fn read_u64(reader: &mut Reader<'_>) -> Result<u64, Refusal> {
     Ok(value)
 }
 
-fn write_id(out: &mut Bytes, id: &Id) {
-    out.raw(&id.bytes());
-}
-
-fn read_id(reader: &mut Reader<'_>) -> Result<Id, Refusal> {
-    let at = reader.at();
-    let bytes = reader.take(ID)?;
-    Id::decode(bytes).ok_or_else(|| reader.refusal_at(at, "an id"))
-}
-
-fn write_parent(out: &mut Bytes, id: Option<&Id>) {
-    out.option(id, &mut |out, id| write_id(out, id));
-}
-
-fn read_parent(reader: &mut Reader<'_>) -> Result<Option<Id>, Refusal> {
-    reader.option(&mut |reader| read_id(reader))
-}
-
 fn write_value(out: &mut Bytes, value: Option<&Value>) {
     out.option(value, &mut |out, value| value.write(out));
 }
@@ -307,8 +276,8 @@ impl Edit {
         }
     }
 
-    pub fn write(&self, out: &mut Bytes) {
-        Step::write(&self.path, out);
+    pub fn write(&self, out: &mut Bytes, ids: &mut Writers) {
+        Step::write(&self.path, out, ids);
         match &self.change {
             Change::Insert { rank, text } => {
                 out.byte(0);
@@ -334,7 +303,7 @@ impl Edit {
                 write_value(out, value.as_ref());
                 out.count(covers.len());
                 for (first, count) in covers {
-                    write_id(out, first);
+                    ids.id(out, first);
                     out.u32(*count);
                 }
             }
@@ -344,7 +313,7 @@ impl Edit {
                 values,
             } => {
                 out.byte(3);
-                write_parent(out, parent.as_ref());
+                ids.opt_id(out, parent.as_ref());
                 out.u32(*rank);
                 out.count(values.len());
                 for value in values {
@@ -353,9 +322,9 @@ impl Edit {
             }
             Change::Retract { parent, rank, id } => {
                 out.byte(4);
-                write_parent(out, parent.as_ref());
+                ids.opt_id(out, parent.as_ref());
                 out.u32(*rank);
-                write_id(out, id);
+                ids.id(out, id);
             }
             Change::Move {
                 from,
@@ -365,11 +334,11 @@ impl Edit {
                 id,
             } => {
                 out.byte(5);
-                write_parent(out, from.as_ref());
+                ids.opt_id(out, from.as_ref());
                 out.u32(*at);
-                write_parent(out, to.as_ref());
+                ids.opt_id(out, to.as_ref());
                 out.u32(*rank);
-                write_id(out, id);
+                ids.id(out, id);
             }
             Change::Assign { key, value } => {
                 out.byte(6);
@@ -400,8 +369,8 @@ impl Edit {
         }
     }
 
-    pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        let path = Step::read(reader)?;
+    pub fn read(reader: &mut Reader<'_>, ids: &mut Writers) -> Result<Self, Refusal> {
+        let path = Step::read(reader, ids)?;
         let change = match reader.tag(CHANGES)? {
             0 => Change::Insert {
                 rank: reader.u32()?,
@@ -419,7 +388,7 @@ impl Edit {
                 let count = reader.count()?;
                 let mut covers = Vec::with_capacity(count);
                 for _ in 0..count {
-                    covers.push((read_id(reader)?, reader.u32()?));
+                    covers.push((ids.read_id(reader)?, reader.u32()?));
                 }
                 Change::Mark {
                     from,
@@ -430,7 +399,7 @@ impl Edit {
                 }
             }
             3 => {
-                let parent = read_parent(reader)?;
+                let parent = ids.read_opt_id(reader)?;
                 let rank = reader.u32()?;
                 let count = reader.count()?;
                 let mut values = Vec::with_capacity(count);
@@ -444,16 +413,16 @@ impl Edit {
                 }
             }
             4 => Change::Retract {
-                parent: read_parent(reader)?,
+                parent: ids.read_opt_id(reader)?,
                 rank: reader.u32()?,
-                id: read_id(reader)?,
+                id: ids.read_id(reader)?,
             },
             5 => Change::Move {
-                from: read_parent(reader)?,
+                from: ids.read_opt_id(reader)?,
                 at: reader.u32()?,
-                to: read_parent(reader)?,
+                to: ids.read_opt_id(reader)?,
                 rank: reader.u32()?,
-                id: read_id(reader)?,
+                id: ids.read_id(reader)?,
             },
             6 => Change::Assign {
                 key: reader.str()?,
@@ -482,18 +451,21 @@ impl Edit {
         Ok(Self { path, change })
     }
 
+    /// `count edit*`, one message's ids.
     pub fn write_all(edits: &[Self], out: &mut Bytes) {
+        let mut ids = Writers::default();
         out.count(edits.len());
         for edit in edits {
-            edit.write(out);
+            edit.write(out, &mut ids);
         }
     }
 
     pub fn read_all(reader: &mut Reader<'_>) -> Result<Vec<Self>, Refusal> {
+        let mut ids = Writers::default();
         let count = reader.count()?;
         let mut edits = Vec::with_capacity(count);
         for _ in 0..count {
-            edits.push(Self::read(reader)?);
+            edits.push(Self::read(reader, &mut ids)?);
         }
         Ok(edits)
     }
@@ -596,18 +568,21 @@ impl Edits {
     }
 }
 
+/// `count v2edit*`, one message's ids.
 fn write_resolved(edits: &[crate::v2::Edit], out: &mut Bytes) {
+    let mut ids = Writers::default();
     out.count(edits.len());
     for edit in edits {
-        edit.write(out);
+        edit.write(out, &mut ids);
     }
 }
 
 fn read_resolved(reader: &mut Reader<'_>) -> Result<Vec<crate::v2::Edit>, Refusal> {
+    let mut ids = Writers::default();
     let count = reader.count()?;
     let mut edits = Vec::with_capacity(count.min(1024));
     for _ in 0..count {
-        edits.push(crate::v2::Edit::read(reader)?);
+        edits.push(crate::v2::Edit::read(reader, &mut ids)?);
     }
     Ok(edits)
 }
@@ -691,11 +666,14 @@ impl Record {
 }
 
 impl Entry {
+    /// `u64(seq) writer u64(counter) opt(writer[17] u64(counter)) opt(root) count op*`, its writer
+    /// and its ops' ids one message's; a Head's owner is spelled whole, apart from them.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Bytes::new();
+        let mut ids = Writers::default();
         out.u64(self.seq);
-        out.raw(&self.writer.0);
+        ids.writer(&mut out, &self.writer);
         out.u64(self.counter);
         out.option(self.head_of.as_ref(), &mut |out, (writer, counter)| {
             out.raw(&writer.0);
@@ -704,15 +682,16 @@ impl Entry {
         out.option(self.root.as_ref(), &mut |out, root| out.raw(root));
         out.count(self.resolved.len());
         for op in &self.resolved {
-            op.write(&mut out);
+            op.write(&mut out, &mut ids);
         }
         out.finish()
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
+        let mut ids = Writers::default();
         let seq = read_u64(&mut reader)?;
-        let writer = Writer(reader.array::<WRITER>()?);
+        let writer = ids.read_writer(&mut reader)?;
         let counter = read_u64(&mut reader)?;
         let head_of = reader
             .option(&mut |reader| Ok((Writer(reader.array::<WRITER>()?), read_u64(reader)?)))?;
@@ -720,7 +699,7 @@ impl Entry {
         let count = reader.count()?;
         let mut resolved = Vec::with_capacity(count.min(1024));
         for _ in 0..count {
-            resolved.push(crate::v2::Op::read(&mut reader)?);
+            resolved.push(crate::v2::Op::read(&mut reader, &mut ids)?);
         }
         reader.finish()?;
         Ok(Self {
@@ -735,19 +714,19 @@ impl Entry {
 }
 
 impl Fix {
-    pub fn write(&self, out: &mut Bytes) {
+    pub fn write(&self, out: &mut Bytes, ids: &mut Writers) {
         out.u64(self.after);
-        Step::write(&self.path, out);
-        write_parent(out, self.parent.as_ref());
+        Step::write(&self.path, out, ids);
+        ids.opt_id(out, self.parent.as_ref());
         out.u32(self.pos);
         out.bool(self.retract);
     }
 
-    pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+    pub fn read(reader: &mut Reader<'_>, ids: &mut Writers) -> Result<Self, Refusal> {
         Ok(Self {
             after: reader.u64()?,
-            path: Step::read(reader)?,
-            parent: read_parent(reader)?,
+            path: Step::read(reader, ids)?,
+            parent: ids.read_opt_id(reader)?,
             pos: reader.u32()?,
             retract: reader.bool()?,
         })
@@ -765,17 +744,14 @@ impl Own {
         let edits = Edit::decode(&reader.bytes()?)?;
         let fixes = reader.bytes()?;
         let mut fixes = Reader::new(&fixes);
+        let mut ids = Writers::default();
         let count = fixes.count()?;
         let mut read = Vec::with_capacity(count);
         for _ in 0..count {
-            read.push(Fix::read(&mut fixes)?);
+            read.push(Fix::read(&mut fixes, &mut ids)?);
         }
         fixes.finish()?;
-        let count = reader.count()?;
-        let mut resolved = Vec::with_capacity(count.min(1024));
-        for _ in 0..count {
-            resolved.push(crate::v2::Edit::read(&mut reader)?);
-        }
+        let resolved = read_resolved(&mut reader)?;
         reader.finish()?;
         Ok(Self {
             counter,

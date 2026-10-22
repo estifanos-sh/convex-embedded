@@ -7,6 +7,8 @@
 //! - `search`: the search index's re-index and term choice (`search.rs`), with `<dir>` as `store`;
 //! - `engine`, `g9`, `g19`, `g20`, `g21`: the v2 engine's paths and cost laws (`engine.rs`,
 //!   `chains.rs`, `costs.rs`);
+//! - `ids`: the bytes per record, step, entry and op of a fixed history as its writers grow,
+//!   and the codec's allocations per op (`merge/kinds.rs`);
 //! - `lsm`: the LSM's memtable range deletions (`lsm.rs`);
 //! - `driver`: the replication driver's sessions, scopes and owners (`driver.rs`);
 //! - `tick`: the bytes and allocations of a replication turn's `tick` effect as rows change
@@ -222,6 +224,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("g19") => lines(costs::lists()),
         Some("g20") => lines(costs::trees()),
         Some("g21") => lines(costs::churn()),
+        Some("ids") => lines(crate::merge::kinds::bytes()),
         Some("lsm") => lsm::run(),
         #[cfg(not(target_arch = "wasm32"))]
         Some("driver") => driver::run(),
@@ -245,7 +248,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("rows") => rows::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver | tick | host | rows | device <pack> | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | schedule <pack>"
+                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | tick | host | rows | device <pack> | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | schedule <pack>"
             );
             ExitCode::FAILURE
         }

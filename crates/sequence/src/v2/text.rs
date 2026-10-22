@@ -27,7 +27,7 @@ use crate::op::Change;
 use crate::shared::ARC;
 
 use super::aliases::Aliases;
-use super::codec;
+use super::codec::Writers;
 use super::frame::{Frame, Override};
 use super::held::{Held, Track};
 use super::integrate::FOLD;
@@ -1292,30 +1292,34 @@ impl TextEdit {
     pub const DELETE: u8 = 0x02;
 
     /// `0x01 opt(left) first lp(utf8)` or `0x02 range`.
-    pub fn write(&self, out: &mut value::Writer) {
+    pub fn write(&self, out: &mut value::Writer, ids: &mut Writers) {
         match self {
             Self::Insert { left, first, text } => {
                 out.byte(Self::INSERT);
-                codec::opt_id(out, left.as_ref());
-                codec::id(out, first);
+                ids.opt_id(out, left.as_ref());
+                ids.id(out, first);
                 out.str(text);
             }
             Self::Delete(range) => {
                 out.byte(Self::DELETE);
-                range.write(out);
+                range.write(out, ids);
             }
         }
     }
 
-    pub fn read(tag: u8, reader: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
+    pub fn read(
+        tag: u8,
+        reader: &mut value::Reader<'_>,
+        ids: &mut Writers,
+    ) -> Result<Self, value::Refusal> {
         if tag == Self::INSERT {
             Ok(Self::Insert {
-                left: codec::read_opt_id(reader)?,
-                first: codec::read_id(reader)?,
+                left: ids.read_opt_id(reader)?,
+                first: ids.read_id(reader)?,
                 text: reader.str()?,
             })
         } else {
-            Ok(Self::Delete(Range::read(reader)?))
+            Ok(Self::Delete(Range::read(reader, ids)?))
         }
     }
 
@@ -1331,30 +1335,34 @@ impl TextEdit {
 
 impl TextOp {
     /// `0x01 opt(left) first lp(utf8)` or `0x02 interval`.
-    pub fn write(&self, out: &mut value::Writer) {
+    pub fn write(&self, out: &mut value::Writer, ids: &mut Writers) {
         match self {
             Self::Insert { left, first, text } => {
                 out.byte(TextEdit::INSERT);
-                codec::opt_id(out, left.as_ref());
-                codec::id(out, first);
+                ids.opt_id(out, left.as_ref());
+                ids.id(out, first);
                 out.str(text);
             }
             Self::Delete(interval) => {
                 out.byte(TextEdit::DELETE);
-                interval.write(out);
+                interval.write(out, ids);
             }
         }
     }
 
-    pub fn read(tag: u8, reader: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
+    pub fn read(
+        tag: u8,
+        reader: &mut value::Reader<'_>,
+        ids: &mut Writers,
+    ) -> Result<Self, value::Refusal> {
         if tag == TextEdit::INSERT {
             Ok(Self::Insert {
-                left: codec::read_opt_id(reader)?,
-                first: codec::read_id(reader)?,
+                left: ids.read_opt_id(reader)?,
+                first: ids.read_id(reader)?,
                 text: reader.str()?,
             })
         } else {
-            Ok(Self::Delete(Interval::read(reader)?))
+            Ok(Self::Delete(Interval::read(reader, ids)?))
         }
     }
 }
@@ -1408,39 +1416,42 @@ impl super::inline::Trees for Text {
     }
 }
 
-/// A sequence's overrides and own-authored-delete marks, as a store keeps them beside its tops.
+/// A sequence's overrides and own-authored-delete marks, as a store keeps them beside its tops,
+/// their writers and ids one message's ([`Writers`]).
 pub fn write_lists((overrides, marks): (&Held<Override>, &Held<Mark>), out: &mut value::Writer) {
+    let mut ids = Writers::default();
     out.count(overrides.iter().count());
     for held in overrides.iter() {
-        out.raw(&held.writer.0);
-        codec::id(out, &held.first);
+        ids.writer(out, &held.writer);
+        ids.id(out, &held.first);
         let after = match held.under {
             super::tag::Under::Start => None,
             super::tag::Under::After(id) => Some(id),
         };
-        codec::opt_id(out, after.as_ref());
+        ids.opt_id(out, after.as_ref());
         held.placed.write(out);
         out.u64(held.pin);
     }
     out.count(marks.iter().count());
     for mark in marks.iter() {
-        out.raw(&mark.writer.0);
+        ids.writer(out, &mark.writer);
         out.u64(mark.seq);
-        codec::id(out, &mark.first);
-        codec::id(out, &mark.last);
+        ids.id(out, &mark.first);
+        ids.id(out, &mark.last);
     }
 }
 
 /// The overrides and marks [`write_lists`] wrote.
 pub fn read_lists(reader: &mut value::Reader<'_>) -> Result<Lists, value::Refusal> {
-    let writer = |reader: &mut value::Reader<'_>| reader.array().map(Writer);
+    let mut ids = Writers::default();
     let count = reader.count()?;
     let mut overrides = Vec::with_capacity(count.min(reader.rest().len()));
     for _ in 0..count {
         overrides.push(Override {
-            writer: writer(reader)?,
-            first: codec::read_id(reader)?,
-            under: codec::read_opt_id(reader)?
+            writer: ids.read_writer(reader)?,
+            first: ids.read_id(reader)?,
+            under: ids
+                .read_opt_id(reader)?
                 .map_or(super::tag::Under::Start, super::tag::Under::After),
             placed: Tag::read(reader)?,
             pin: reader.u64()?,
@@ -1450,10 +1461,10 @@ pub fn read_lists(reader: &mut value::Reader<'_>) -> Result<Lists, value::Refusa
     let mut marks = Vec::with_capacity(count.min(reader.rest().len()));
     for _ in 0..count {
         marks.push(Mark {
-            writer: writer(reader)?,
+            writer: ids.read_writer(reader)?,
             seq: reader.u64()?,
-            first: codec::read_id(reader)?,
-            last: codec::read_id(reader)?,
+            first: ids.read_id(reader)?,
+            last: ids.read_id(reader)?,
         });
     }
     Ok((overrides.into_iter().collect(), marks.into_iter().collect()))

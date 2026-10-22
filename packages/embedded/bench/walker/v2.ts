@@ -24,6 +24,7 @@ import { type Id, Writer } from "../../src/sequence/id";
 import type { Change } from "../../src/sequence/op";
 import { Collect } from "../../src/sequence/v2/collect";
 import { FOLD } from "../../src/sequence/v2/integrate";
+import { Writers } from "../../src/sequence/v2/codec";
 import { Mint } from "../../src/sequence/v2/mint";
 import { Edit, type EditForm, Op, type OpForm } from "../../src/sequence/v2/ops";
 import { type Key, Memory, type Nodes, type Page, Pages } from "../../src/sequence/v2/store";
@@ -510,7 +511,7 @@ export class Race {
         digest.bytes([len >>> 24, (len >>> 16) & 0xff, (len >>> 8) & 0xff, len & 0xff]);
       }
       for (const edit of entry.rec.edits)
-        edits.bytes(Bytes.encode((out) => new Edit([], edit).write(out)));
+        edits.bytes(Bytes.encode((out) => new Edit([], edit).write(out, new Writers())));
       edits.bytes([0xff]);
     }
     const head = rich ? Race.#value(race.text.value()) : race.text.render();

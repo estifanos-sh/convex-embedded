@@ -199,8 +199,9 @@ fn wrote(
         let edits = field.resolve(changes.clone(), &placing, &mut mint)?;
         *clock = mint.clock;
         let mut bytes = value::Writer::new();
+        let mut ids = v2::codec::Writers::default();
         for edit in &edits {
-            edit.write(&mut bytes);
+            edit.write(&mut bytes, &mut ids);
         }
         line(&format!("field.{name}.edits"), &bytes.finish());
         line(
@@ -501,10 +502,7 @@ pub(crate) fn run() {
         out.u64(0);
         out.bytes(&Edit::bytes(&[]));
         out.bytes(&[0]);
-        out.count(resolved.len());
-        for edit in &resolved {
-            edit.write(&mut out);
-        }
+        out.raw(&Edits::resolved_bytes(&resolved));
         out.finish()
     };
     line("head.text", &head);

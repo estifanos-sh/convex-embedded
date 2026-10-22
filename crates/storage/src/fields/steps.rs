@@ -1,7 +1,8 @@
 use std::ops::Bound;
 
+use sequence::v2::codec::Writers;
 use sequence::v2::{self, Placing};
-use sequence::{Writer, WRITER};
+use sequence::Writer;
 use value::{Reader, Refusal, Writer as Bytes};
 
 use super::prefix::Prefix;
@@ -52,10 +53,13 @@ pub(crate) struct Step {
 }
 
 impl Step {
+    /// Its writers and ids one message's (`Writers`).
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = Bytes::new();
-        let writer = |out: &mut Bytes, writer: &Writer| out.raw(&writer.0);
-        out.option(self.author.as_ref(), &mut |out, author| writer(out, author));
+        let mut ids = Writers::default();
+        out.option(self.author.as_ref(), &mut |out, author| {
+            ids.writer(out, author);
+        });
         out.u64(self.pin);
         out.count(self.items.len());
         for item in &self.items {
@@ -63,10 +67,12 @@ impl Step {
                 Item::Apply { seq, owner, ops } => {
                     out.byte(0);
                     out.u64(*seq);
-                    out.option(owner.as_ref(), &mut |out, owner| writer(out, owner));
+                    out.option(owner.as_ref(), &mut |out, owner| {
+                        ids.writer(out, owner);
+                    });
                     out.count(ops.len());
                     for op in ops {
-                        op.write(&mut out);
+                        op.write(&mut out, &mut ids);
                     }
                 }
                 Item::Place {
@@ -76,15 +82,15 @@ impl Step {
                     edits,
                 } => {
                     out.byte(1);
-                    writer(&mut out, &placing.writer);
+                    ids.writer(&mut out, &placing.writer);
                     out.u64(placing.base);
                     out.u64(placing.pin);
                     out.u64(placing.seq);
-                    writer(&mut out, minter);
+                    ids.writer(&mut out, minter);
                     out.u64(*clock);
                     out.count(edits.len());
                     for edit in edits {
-                        edit.write(&mut out);
+                        edit.write(&mut out, &mut ids);
                     }
                 }
             }
@@ -94,33 +100,33 @@ impl Step {
 
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
-        let writer = |reader: &mut Reader<'_>| Ok(Writer(reader.array::<WRITER>()?));
-        let author = reader.option(&mut |reader| writer(reader))?;
+        let mut ids = Writers::default();
+        let author = reader.option(&mut |reader| ids.read_writer(reader))?;
         let pin = reader.u64()?;
         let mut items = Vec::new();
         for _ in 0..reader.count()? {
             items.push(if reader.tag(2)? == 0 {
                 let seq = reader.u64()?;
-                let owner = reader.option(&mut |reader| writer(reader))?;
+                let owner = reader.option(&mut |reader| ids.read_writer(reader))?;
                 let mut ops = Vec::new();
                 for _ in 0..reader.count()? {
-                    ops.push(v2::Op::read(&mut reader)?);
+                    ops.push(v2::Op::read(&mut reader, &mut ids)?);
                 }
                 Item::Apply { seq, owner, ops }
             } else {
                 let placing = Placing {
-                    writer: writer(&mut reader)?,
+                    writer: ids.read_writer(&mut reader)?,
                     base: reader.u64()?,
                     pin: reader.u64()?,
                     seq: reader.u64()?,
                     own: true,
                     names: true,
                 };
-                let minter = writer(&mut reader)?;
+                let minter = ids.read_writer(&mut reader)?;
                 let clock = reader.u64()?;
                 let mut edits = Vec::new();
                 for _ in 0..reader.count()? {
-                    edits.push(v2::Edit::read(&mut reader)?);
+                    edits.push(v2::Edit::read(&mut reader, &mut ids)?);
                 }
                 Item::Place {
                     placing,

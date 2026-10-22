@@ -13,6 +13,7 @@
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod wasm;
 
+use sequence::v2::codec::Writers;
 use sequence::v2::{EditForm, Mint, Placing, Text, TextEdit};
 use sequence::{Change, Writer};
 
@@ -58,6 +59,7 @@ impl V2 {
             names: false,
         };
         self.record.clear();
+        let mut ids = Writers::default();
         let mut op = 0;
         let changes = [
             (remove > 0).then(|| Change::Delete {
@@ -79,7 +81,7 @@ impl V2 {
                     Err(error) => panic!("the v2 engine refused a patch: {error}"),
                 };
             if let Some(EditForm::Text(edit)) = edit {
-                TextEdit::write(&edit, &mut self.record);
+                TextEdit::write(&edit, &mut self.record, &mut ids);
             }
         }
         self.record.size()

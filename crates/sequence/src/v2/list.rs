@@ -27,7 +27,7 @@ use crate::op::Change;
 use crate::shared::{btree, Map as _, Slab as _, Slots, Sorted, ARC};
 
 use super::aliases::Aliases;
-use super::codec;
+use super::codec::{self, Writers};
 use super::frame::Override;
 use super::held::Held;
 use super::inline::Inline;
@@ -99,7 +99,7 @@ impl ListEdit {
     pub const UNPLACE: u8 = 0x06;
     pub const MOVE: u8 = 0x07;
 
-    pub fn write(&self, out: &mut Bytes) {
+    pub fn write(&self, out: &mut Bytes, ids: &mut Writers) {
         match self {
             Self::Place {
                 parent,
@@ -107,8 +107,8 @@ impl ListEdit {
                 values,
             } => {
                 out.byte(Self::PLACE);
-                codec::opt_id(out, parent.as_ref());
-                codec::opt_id(out, left.as_ref());
+                ids.opt_id(out, parent.as_ref());
+                ids.opt_id(out, left.as_ref());
                 out.count(values.len());
                 for value in values {
                     value.write(out);
@@ -116,7 +116,7 @@ impl ListEdit {
             }
             Self::Retract(range) => {
                 out.byte(Self::RETRACT);
-                range.write(out);
+                range.write(out, ids);
             }
             Self::Move {
                 item,
@@ -126,20 +126,20 @@ impl ListEdit {
                 value,
             } => {
                 out.byte(Self::MOVE);
-                codec::id(out, item);
-                codec::id(out, leaves);
-                codec::opt_id(out, parent.as_ref());
-                codec::opt_id(out, left.as_ref());
+                ids.id(out, item);
+                ids.id(out, leaves);
+                ids.opt_id(out, parent.as_ref());
+                ids.opt_id(out, left.as_ref());
                 codec::opt_value(out, value.as_ref());
             }
         }
     }
 
-    pub fn read(tag: u8, reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+    pub fn read(tag: u8, reader: &mut Reader<'_>, ids: &mut Writers) -> Result<Self, Refusal> {
         match tag {
             Self::PLACE => {
-                let parent = codec::read_opt_id(reader)?;
-                let left = codec::read_opt_id(reader)?;
+                let parent = ids.read_opt_id(reader)?;
+                let left = ids.read_opt_id(reader)?;
                 let count = reader.count()?;
                 let mut values = Vec::with_capacity(count.min(256));
                 for _ in 0..count {
@@ -151,12 +151,12 @@ impl ListEdit {
                     values,
                 })
             }
-            Self::RETRACT => Ok(Self::Retract(Range::read(reader)?)),
+            Self::RETRACT => Ok(Self::Retract(Range::read(reader, ids)?)),
             _ => Ok(Self::Move {
-                item: codec::read_id(reader)?,
-                leaves: codec::read_id(reader)?,
-                parent: codec::read_opt_id(reader)?,
-                left: codec::read_opt_id(reader)?,
+                item: ids.read_id(reader)?,
+                leaves: ids.read_id(reader)?,
+                parent: ids.read_opt_id(reader)?,
+                left: ids.read_opt_id(reader)?,
                 value: codec::read_opt_value(reader)?,
             }),
         }
@@ -174,7 +174,7 @@ impl ListEdit {
 }
 
 impl ListOp {
-    pub fn write(&self, out: &mut Bytes) {
+    pub fn write(&self, out: &mut Bytes, ids: &mut Writers) {
         match self {
             Self::Place {
                 parent,
@@ -182,11 +182,11 @@ impl ListOp {
                 items,
             } => {
                 out.byte(ListEdit::PLACE);
-                codec::opt_id(out, parent.as_ref());
-                codec::opt_id(out, left.as_ref());
+                ids.opt_id(out, parent.as_ref());
+                ids.opt_id(out, left.as_ref());
                 out.count(items.len());
                 for (key, content) in items {
-                    codec::id(out, key);
+                    ids.id(out, key);
                     match content {
                         Content::Value(value) => {
                             out.byte(0);
@@ -194,7 +194,7 @@ impl ListOp {
                         }
                         Content::Item(item, value) => {
                             out.byte(1);
-                            codec::id(out, item);
+                            ids.id(out, item);
                             codec::opt_value(out, value.as_ref());
                         }
                     }
@@ -202,7 +202,7 @@ impl ListOp {
             }
             Self::Retract(interval) => {
                 out.byte(ListEdit::RETRACT);
-                interval.write(out);
+                interval.write(out, ids);
             }
             Self::Unplace {
                 target,
@@ -210,24 +210,24 @@ impl ListOp {
                 fixup,
             } => {
                 out.byte(ListEdit::UNPLACE);
-                codec::id(out, target);
+                ids.id(out, target);
                 out.byte(u8::from(*retract) | (u8::from(*fixup) << 1));
             }
         }
     }
 
-    pub fn read(tag: u8, reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+    pub fn read(tag: u8, reader: &mut Reader<'_>, ids: &mut Writers) -> Result<Self, Refusal> {
         match tag {
             ListEdit::PLACE => {
-                let parent = codec::read_opt_id(reader)?;
-                let left = codec::read_opt_id(reader)?;
+                let parent = ids.read_opt_id(reader)?;
+                let left = ids.read_opt_id(reader)?;
                 let count = reader.count()?;
                 let mut items = Vec::with_capacity(count.min(256));
                 for _ in 0..count {
-                    let key = codec::read_id(reader)?;
+                    let key = ids.read_id(reader)?;
                     let content = match reader.tag(2)? {
                         0 => Content::Value(Value::read(reader)?),
-                        _ => Content::Item(codec::read_id(reader)?, codec::read_opt_value(reader)?),
+                        _ => Content::Item(ids.read_id(reader)?, codec::read_opt_value(reader)?),
                     };
                     items.push((key, content));
                 }
@@ -237,9 +237,9 @@ impl ListOp {
                     items,
                 })
             }
-            ListEdit::RETRACT => Ok(Self::Retract(Interval::read(reader)?)),
+            ListEdit::RETRACT => Ok(Self::Retract(Interval::read(reader, ids)?)),
             _ => {
-                let target = codec::read_id(reader)?;
+                let target = ids.read_id(reader)?;
                 let at = reader.at();
                 let flags = reader.byte()?;
                 if flags > 3 {

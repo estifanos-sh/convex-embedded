@@ -4,7 +4,8 @@
  * container varint of 0, as before), then its kind's form. A record's edits are resolved
  * identities; an entry's ops are id form, with ranks gone from the wire. A drop
  * (`0x0F count (first u64(len))*`) takes id runs out of every view at its entry's seq
- * (docs/laws/retention.md). `crates/sequence/src/v2/ops.rs` is the same.
+ * (docs/laws/retention.md). Every id is spelled among its message's (`Writers`).
+ * `crates/sequence/src/v2/ops.rs` is the same.
  */
 import type { Value } from "convex/values";
 
@@ -12,7 +13,7 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import type { Id } from "../id";
 import { type Path, readPath, writePath } from "../op";
-import { Codec } from "./codec";
+import { Codec, Writers } from "./codec";
 import type { Interval, Range } from "./resolve";
 
 export const INSERT = 0x01;
@@ -48,15 +49,15 @@ export class MarkEdit {
     readonly value: Value | undefined,
   ) {}
 
-  write(out: Bytes): void {
+  write(out: Bytes, ids: Writers): void {
     out.byte(MARK);
-    Codec.range(out, this.range);
+    ids.range(out, this.range);
     out.str(this.key);
     Codec.optValue(out, this.value);
   }
 
-  static read(reader: Reader): MarkEdit {
-    const range = Codec.readRange(reader);
+  static read(reader: Reader, ids: Writers): MarkEdit {
+    const range = ids.readRange(reader);
     const key = reader.str();
     return new MarkEdit(range, key, Codec.readOptValue(reader));
   }
@@ -70,15 +71,15 @@ export class MarkOp {
     readonly value: Value | undefined,
   ) {}
 
-  write(out: Bytes): void {
+  write(out: Bytes, ids: Writers): void {
     out.byte(MARK);
-    Codec.interval(out, this.interval);
+    ids.interval(out, this.interval);
     out.str(this.key);
     Codec.optValue(out, this.value);
   }
 
-  static read(reader: Reader): MarkOp {
-    const interval = Codec.readInterval(reader);
+  static read(reader: Reader, ids: Writers): MarkOp {
+    const interval = ids.readInterval(reader);
     const key = reader.str();
     return new MarkOp(interval, key, Codec.readOptValue(reader));
   }
@@ -183,32 +184,33 @@ export class Edit {
     readonly form: EditForm,
   ) {}
 
-  write(out: Bytes): void {
-    writePath(out, this.path);
+  /** The edit, its path's and form's ids among the message's (`ids`). */
+  write(out: Bytes, ids: Writers): void {
+    writePath(out, this.path, ids);
     const form = this.form;
     switch (form.kind) {
       case "text":
-        writeTextEdit(form.edit, out);
+        writeTextEdit(form.edit, out, ids);
         return;
       case "mark":
-        form.edit.write(out);
+        form.edit.write(out, ids);
         return;
       case "list":
-        writeListEdit(form.edit, out);
+        writeListEdit(form.edit, out, ids);
         return;
       case "keyed":
         writeKeyed(form.edit, out);
     }
   }
 
-  static read(reader: Reader): Edit {
-    const path = readPath(reader);
+  static read(reader: Reader, ids: Writers): Edit {
+    const path = readPath(reader, ids);
     const tag = reader.byte();
     if (tag === INSERT || tag === DELETE)
-      return new Edit(path, { kind: "text", edit: readTextEdit(tag, reader) });
-    if (tag === MARK) return new Edit(path, { kind: "mark", edit: MarkEdit.read(reader) });
+      return new Edit(path, { kind: "text", edit: readTextEdit(tag, reader, ids) });
+    if (tag === MARK) return new Edit(path, { kind: "mark", edit: MarkEdit.read(reader, ids) });
     if (tag === PLACE || tag === RETRACT || tag === MOVE)
-      return new Edit(path, { kind: "list", edit: readListEdit(tag, reader) });
+      return new Edit(path, { kind: "list", edit: readListEdit(tag, reader, ids) });
     if (KEYED.includes(tag)) return new Edit(path, { kind: "keyed", edit: readKeyed(tag, reader) });
     return reader.refuse("an edit");
   }
@@ -228,18 +230,19 @@ export class Op {
     readonly form: OpForm,
   ) {}
 
-  write(out: Bytes): void {
-    writePath(out, this.path);
+  /** The op, its path's and form's ids among the message's (`ids`). */
+  write(out: Bytes, ids: Writers): void {
+    writePath(out, this.path, ids);
     const form = this.form;
     switch (form.kind) {
       case "text":
-        writeTextOp(form.op, out);
+        writeTextOp(form.op, out, ids);
         return;
       case "mark":
-        form.op.write(out);
+        form.op.write(out, ids);
         return;
       case "list":
-        writeListOp(form.op, out);
+        writeListOp(form.op, out, ids);
         return;
       case "keyed":
         writeKeyed(form.op, out);
@@ -248,26 +251,26 @@ export class Op {
         out.byte(DROP);
         out.count(form.runs.length);
         for (const [first, len] of form.runs) {
-          Codec.id(out, first);
+          ids.id(out, first);
           out.count(len);
         }
     }
   }
 
-  static read(reader: Reader): Op {
-    const path = readPath(reader);
+  static read(reader: Reader, ids: Writers): Op {
+    const path = readPath(reader, ids);
     const tag = reader.byte();
     if (tag === INSERT || tag === DELETE)
-      return new Op(path, { kind: "text", op: readTextOp(tag, reader) });
-    if (tag === MARK) return new Op(path, { kind: "mark", op: MarkOp.read(reader) });
+      return new Op(path, { kind: "text", op: readTextOp(tag, reader, ids) });
+    if (tag === MARK) return new Op(path, { kind: "mark", op: MarkOp.read(reader, ids) });
     if (tag === PLACE || tag === RETRACT || tag === UNPLACE)
-      return new Op(path, { kind: "list", op: readListOp(tag, reader) });
+      return new Op(path, { kind: "list", op: readListOp(tag, reader, ids) });
     if (KEYED.includes(tag)) return new Op(path, { kind: "keyed", op: readKeyed(tag, reader) });
     if (tag === DROP) {
       const count = reader.count();
       const runs: (readonly [Id, number])[] = [];
       for (let at = 0; at < count; at++) {
-        const first = Codec.readId(reader);
+        const first = ids.readId(reader);
         runs.push([first, Codec.u32(reader, "a run length")]);
       }
       return new Op(path, { kind: "drop", runs });
@@ -275,13 +278,14 @@ export class Op {
     return reader.refuse("an op");
   }
 
+  /** The op alone, a message of its own. */
   encode(): Uint8Array {
-    return Bytes.encode((out) => this.write(out));
+    return Bytes.encode((out) => this.write(out, new Writers()));
   }
 
   static decode(bytes: Uint8Array): Op {
     const reader = new Reader(bytes);
-    const op = Op.read(reader);
+    const op = Op.read(reader, new Writers());
     reader.finish();
     return op;
   }
@@ -299,25 +303,25 @@ export function scalars(text: string): number {
 }
 
 /** `0x01 opt(left) first lp(utf8)` or `0x02 range`. */
-function writeTextEdit(edit: TextEdit, out: Bytes): void {
+function writeTextEdit(edit: TextEdit, out: Bytes, ids: Writers): void {
   if (edit.kind === "insert") {
     out.byte(INSERT);
-    Codec.optId(out, edit.left);
-    Codec.id(out, edit.first);
+    ids.optId(out, edit.left);
+    ids.id(out, edit.first);
     out.str(edit.text);
   } else {
     out.byte(DELETE);
-    Codec.range(out, edit.range);
+    ids.range(out, edit.range);
   }
 }
 
-function readTextEdit(tag: number, reader: Reader): TextEdit {
+function readTextEdit(tag: number, reader: Reader, ids: Writers): TextEdit {
   if (tag === INSERT) {
-    const left = Codec.readOptId(reader);
-    const first = Codec.readId(reader);
+    const left = ids.readOptId(reader);
+    const first = ids.readId(reader);
     return { kind: "insert", left, first, text: reader.str() };
   }
-  return { kind: "delete", range: Codec.readRange(reader) };
+  return { kind: "delete", range: ids.readRange(reader) };
 }
 
 /** The scalars it mints. */
@@ -326,67 +330,67 @@ function textMinted(edit: TextEdit): number {
 }
 
 /** `0x01 opt(left) first lp(utf8)` or `0x02 interval`. */
-function writeTextOp(op: TextOp, out: Bytes): void {
+function writeTextOp(op: TextOp, out: Bytes, ids: Writers): void {
   if (op.kind === "insert") {
     out.byte(INSERT);
-    Codec.optId(out, op.left);
-    Codec.id(out, op.first);
+    ids.optId(out, op.left);
+    ids.id(out, op.first);
     out.str(op.text);
   } else {
     out.byte(DELETE);
-    Codec.interval(out, op.interval);
+    ids.interval(out, op.interval);
   }
 }
 
-function readTextOp(tag: number, reader: Reader): TextOp {
+function readTextOp(tag: number, reader: Reader, ids: Writers): TextOp {
   if (tag === INSERT) {
-    const left = Codec.readOptId(reader);
-    const first = Codec.readId(reader);
+    const left = ids.readOptId(reader);
+    const first = ids.readId(reader);
     return { kind: "insert", left, first, text: reader.str() };
   }
-  return { kind: "delete", interval: Codec.readInterval(reader) };
+  return { kind: "delete", interval: ids.readInterval(reader) };
 }
 
-function writeListEdit(edit: ListEdit, out: Bytes): void {
+function writeListEdit(edit: ListEdit, out: Bytes, ids: Writers): void {
   switch (edit.kind) {
     case "place":
       out.byte(PLACE);
-      Codec.optId(out, edit.parent);
-      Codec.optId(out, edit.left);
+      ids.optId(out, edit.parent);
+      ids.optId(out, edit.left);
       out.count(edit.values.length);
       for (const value of edit.values) out.value(value);
       return;
     case "retract":
       out.byte(RETRACT);
-      Codec.range(out, edit.range);
+      ids.range(out, edit.range);
       return;
     case "move":
       out.byte(MOVE);
-      Codec.id(out, edit.item);
-      Codec.id(out, edit.leaves);
-      Codec.optId(out, edit.parent);
-      Codec.optId(out, edit.left);
+      ids.id(out, edit.item);
+      ids.id(out, edit.leaves);
+      ids.optId(out, edit.parent);
+      ids.optId(out, edit.left);
       Codec.optValue(out, edit.value);
   }
 }
 
-function readListEdit(tag: number, reader: Reader): ListEdit {
+function readListEdit(tag: number, reader: Reader, ids: Writers): ListEdit {
   switch (tag) {
     case PLACE: {
-      const parent = Codec.readOptId(reader);
-      const left = Codec.readOptId(reader);
+      const parent = ids.readOptId(reader);
+      const left = ids.readOptId(reader);
       const count = reader.count();
       const values: Value[] = [];
       for (let at = 0; at < count; at++) values.push(reader.value());
       return { kind: "place", parent, left, values };
     }
     case RETRACT:
-      return { kind: "retract", range: Codec.readRange(reader) };
+      return { kind: "retract", range: ids.readRange(reader) };
     default: {
-      const item = Codec.readId(reader);
-      const leaves = Codec.readId(reader);
-      const parent = Codec.readOptId(reader);
-      const left = Codec.readOptId(reader);
+      const item = ids.readId(reader);
+      const leaves = ids.readId(reader);
+      const parent = ids.readOptId(reader);
+      const left = ids.readOptId(reader);
       return { kind: "move", item, leaves, parent, left, value: Codec.readOptValue(reader) };
     }
   }
@@ -404,57 +408,57 @@ function listMinted(edit: ListEdit): number {
   }
 }
 
-function writeListOp(op: ListOp, out: Bytes): void {
+function writeListOp(op: ListOp, out: Bytes, ids: Writers): void {
   switch (op.kind) {
     case "place":
       out.byte(PLACE);
-      Codec.optId(out, op.parent);
-      Codec.optId(out, op.left);
+      ids.optId(out, op.parent);
+      ids.optId(out, op.left);
       out.count(op.items.length);
       for (const [key, content] of op.items) {
-        Codec.id(out, key);
+        ids.id(out, key);
         if (content.kind === "value") {
           out.byte(0);
           out.value(content.value);
         } else {
           out.byte(1);
-          Codec.id(out, content.item);
+          ids.id(out, content.item);
           Codec.optValue(out, content.value);
         }
       }
       return;
     case "retract":
       out.byte(RETRACT);
-      Codec.interval(out, op.interval);
+      ids.interval(out, op.interval);
       return;
     case "unplace":
       out.byte(UNPLACE);
-      Codec.id(out, op.target);
+      ids.id(out, op.target);
       out.byte((op.retract ? 1 : 0) | (op.fixup ? 2 : 0));
   }
 }
 
-function readListOp(tag: number, reader: Reader): ListOp {
+function readListOp(tag: number, reader: Reader, ids: Writers): ListOp {
   switch (tag) {
     case PLACE: {
-      const parent = Codec.readOptId(reader);
-      const left = Codec.readOptId(reader);
+      const parent = ids.readOptId(reader);
+      const left = ids.readOptId(reader);
       const count = reader.count();
       const items: (readonly [Id, Content])[] = [];
       for (let at = 0; at < count; at++) {
-        const key = Codec.readId(reader);
+        const key = ids.readId(reader);
         const content: Content =
           reader.tag(2) === 0
             ? { kind: "value", value: reader.value() }
-            : { kind: "item", item: Codec.readId(reader), value: Codec.readOptValue(reader) };
+            : { kind: "item", item: ids.readId(reader), value: Codec.readOptValue(reader) };
         items.push([key, content]);
       }
       return { kind: "place", parent, left, items };
     }
     case RETRACT:
-      return { kind: "retract", interval: Codec.readInterval(reader) };
+      return { kind: "retract", interval: ids.readInterval(reader) };
     default: {
-      const target = Codec.readId(reader);
+      const target = ids.readId(reader);
       const flags = reader.byte();
       if (flags > 3) reader.refuse("unplace flags");
       return { kind: "unplace", target, retract: (flags & 1) === 1, fixup: (flags & 2) === 2 };

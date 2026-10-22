@@ -1,4 +1,4 @@
-use sequence::{v2, Kind, Record, Writer, WRITER};
+use sequence::{v2, Edits, Kind, Record, Writer, WRITER};
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use super::kinds::Kinds;
@@ -48,25 +48,12 @@ pub(crate) struct Pending {
 impl Pending {
     /// `resolved` as a record holds it.
     pub(crate) fn encoded(resolved: &[v2::Edit]) -> Box<[u8]> {
-        let mut out = Bytes::new();
-        out.count(resolved.len());
-        for edit in resolved {
-            edit.write(&mut out);
-        }
-        out.finish().into_boxed_slice()
+        Edits::resolved_bytes(resolved).into_boxed_slice()
     }
 
     /// Its write's edits.
     pub(crate) fn resolved(&self) -> Result<Vec<v2::Edit>, sequence::Error> {
-        let mut reader = Reader::new(&self.edits);
-        let count = reader.count()?;
-        // Each edit takes a byte at least, so the bytes left bound what a count may reserve.
-        let mut resolved = Vec::with_capacity(count.min(reader.rest().len()));
-        for _ in 0..count {
-            resolved.push(v2::Edit::read(&mut reader)?);
-        }
-        reader.finish()?;
-        Ok(resolved)
+        Ok(Edits::decode_resolved(&self.edits)?)
     }
 
     pub(crate) const fn pending(&self) -> bool {

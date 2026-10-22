@@ -3,14 +3,14 @@
 //! bytes are a container varint of 0, as before), then its kind's form. A record's edits are resolved
 //! identities; an entry's ops are id form, with ranks gone from the wire. A drop
 //! (`0x0F count (first u64(len))*`) takes id runs out of every view at its entry's seq
-//! (docs/laws/retention.md).
+//! (docs/laws/retention.md). Every id is spelled among its message's (`codec::Writers`).
 
 use value::{Reader, Refusal, Writer as Bytes};
 
 use crate::id::Id;
 use crate::op::{Path, Step};
 
-use super::codec;
+use super::codec::Writers;
 use super::keyed::KeyedEdit;
 use super::list::{ListEdit, ListOp};
 use super::marks::{MarkEdit, MarkOp};
@@ -48,25 +48,28 @@ pub struct Op {
 const DROP: u8 = 0x0F;
 
 impl Edit {
-    pub fn write(&self, out: &mut Bytes) {
-        Step::write(&self.path, out);
+    /// The edit, its path's and form's ids among the message's (`ids`).
+    pub fn write(&self, out: &mut Bytes, ids: &mut Writers) {
+        Step::write(&self.path, out, ids);
         match &self.form {
-            EditForm::Text(edit) => edit.write(out),
-            EditForm::Mark(edit) => edit.write(out),
-            EditForm::List(edit) => edit.write(out),
+            EditForm::Text(edit) => edit.write(out, ids),
+            EditForm::Mark(edit) => edit.write(out, ids),
+            EditForm::List(edit) => edit.write(out, ids),
             EditForm::Keyed(edit) => edit.write(out),
         }
     }
 
-    pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        let path = Step::read(reader)?;
+    pub fn read(reader: &mut Reader<'_>, ids: &mut Writers) -> Result<Self, Refusal> {
+        let path = Step::read(reader, ids)?;
         let at = reader.at();
         let tag = reader.byte()?;
         let form = match tag {
-            TextEdit::INSERT | TextEdit::DELETE => EditForm::Text(TextEdit::read(tag, reader)?),
-            MarkEdit::TAG => EditForm::Mark(MarkEdit::read(reader)?),
+            TextEdit::INSERT | TextEdit::DELETE => {
+                EditForm::Text(TextEdit::read(tag, reader, ids)?)
+            }
+            MarkEdit::TAG => EditForm::Mark(MarkEdit::read(reader, ids)?),
             ListEdit::PLACE | ListEdit::RETRACT | ListEdit::MOVE => {
-                EditForm::List(ListEdit::read(tag, reader)?)
+                EditForm::List(ListEdit::read(tag, reader, ids)?)
             }
             KeyedEdit::ASSIGN..=KeyedEdit::CLEAR => EditForm::Keyed(KeyedEdit::read(tag, reader)?),
             _ => return Err(reader.refusal_at(at, "an edit")),
@@ -86,40 +89,41 @@ impl Edit {
 }
 
 impl Op {
-    pub fn write(&self, out: &mut Bytes) {
-        Step::write(&self.path, out);
+    /// The op, its path's and form's ids among the message's (`ids`).
+    pub fn write(&self, out: &mut Bytes, ids: &mut Writers) {
+        Step::write(&self.path, out, ids);
         match &self.form {
-            OpForm::Text(op) => op.write(out),
-            OpForm::Mark(op) => op.write(out),
-            OpForm::List(op) => op.write(out),
+            OpForm::Text(op) => op.write(out, ids),
+            OpForm::Mark(op) => op.write(out, ids),
+            OpForm::List(op) => op.write(out, ids),
             OpForm::Keyed(op) => op.write(out),
             OpForm::Drop(runs) => {
                 out.byte(DROP);
                 out.count(runs.len());
                 for (first, len) in runs {
-                    codec::id(out, first);
+                    ids.id(out, first);
                     out.u64(u64::from(*len));
                 }
             }
         }
     }
 
-    pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        let path = Step::read(reader)?;
+    pub fn read(reader: &mut Reader<'_>, ids: &mut Writers) -> Result<Self, Refusal> {
+        let path = Step::read(reader, ids)?;
         let at = reader.at();
         let tag = reader.byte()?;
         let form = match tag {
-            TextEdit::INSERT | TextEdit::DELETE => OpForm::Text(TextOp::read(tag, reader)?),
-            MarkEdit::TAG => OpForm::Mark(MarkOp::read(reader)?),
+            TextEdit::INSERT | TextEdit::DELETE => OpForm::Text(TextOp::read(tag, reader, ids)?),
+            MarkEdit::TAG => OpForm::Mark(MarkOp::read(reader, ids)?),
             ListEdit::PLACE | ListEdit::RETRACT | ListEdit::UNPLACE => {
-                OpForm::List(ListOp::read(tag, reader)?)
+                OpForm::List(ListOp::read(tag, reader, ids)?)
             }
             KeyedEdit::ASSIGN..=KeyedEdit::CLEAR => OpForm::Keyed(KeyedEdit::read(tag, reader)?),
             DROP => {
                 let count = reader.count()?;
                 let mut runs = Vec::with_capacity(count.min(1024));
                 for _ in 0..count {
-                    let first = codec::read_id(reader)?;
+                    let first = ids.read_id(reader)?;
                     let at = reader.at();
                     let len = u32::try_from(reader.u64()?)
                         .map_err(|_| reader.refusal_at(at, "a run length"))?;
@@ -132,10 +136,11 @@ impl Op {
         Ok(Self { path, form })
     }
 
+    /// The op alone, a message of its own.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Bytes::new();
-        self.write(&mut out);
+        self.write(&mut out, &mut Writers::default());
         out.finish()
     }
 }

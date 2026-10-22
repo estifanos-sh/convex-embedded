@@ -25,11 +25,11 @@ import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import { Digest, Grammar, RICH, TEXT } from "../digest";
-import { ID, Id, WRITER, Writer } from "../id";
+import { ID, Id, Writer } from "../id";
 import type { Change } from "../op";
 import { Values } from "../values";
 import type { Aliases } from "./aliases";
-import { Codec } from "./codec";
+import { Writers } from "./codec";
 import { Collect } from "./collect";
 import { Frame, type Override } from "./frame";
 import { Held, MARK, OVERRIDE } from "./held";
@@ -490,33 +490,36 @@ export class Text {
 
   /**
    * A sequence's overrides and marks as a store keeps them beside its tops: `count (writer id
-   * opt(under) tag u64(pin))* count (writer u64(seq) id id)*`.
+   * opt(under) tag u64(pin))* count (writer u64(seq) id id)*`, its writers and ids one message's
+   * (`Writers`).
    */
   static writeLists(this: void, out: Bytes, [overrides, marks]: Lists): void {
+    const ids = new Writers();
     out.count(overrides.length);
     for (const held of overrides) {
-      out.raw(held.writer.bytes);
-      Codec.id(out, held.first);
-      Codec.optId(out, held.under.kind === "after" ? held.under.id : undefined);
+      ids.writer(out, held.writer);
+      ids.id(out, held.first);
+      ids.optId(out, held.under.kind === "after" ? held.under.id : undefined);
       held.placed.write(out);
       out.u64(BigInt(held.pin));
     }
     out.count(marks.length);
     for (const mark of marks) {
-      out.raw(mark.writer.bytes);
+      ids.writer(out, mark.writer);
       out.u64(BigInt(mark.seq));
-      Codec.id(out, mark.first);
-      Codec.id(out, mark.last);
+      ids.id(out, mark.first);
+      ids.id(out, mark.last);
     }
   }
 
   /** The overrides and marks `writeLists` wrote. */
   static readLists(this: void, reader: Reader): Lists {
+    const ids = new Writers();
     const overrides: Override[] = [];
     for (let count = reader.count(); count > 0; count--) {
-      const writer = new Writer(reader.take(WRITER).slice());
-      const first = Codec.readId(reader);
-      const after = Codec.readOptId(reader);
+      const writer = ids.readWriter(reader);
+      const first = ids.readId(reader);
+      const after = ids.readOptId(reader);
       overrides.push({
         writer,
         first,
@@ -528,10 +531,10 @@ export class Text {
     const marks: Mark[] = [];
     for (let count = reader.count(); count > 0; count--)
       marks.push({
-        writer: new Writer(reader.take(WRITER).slice()),
+        writer: ids.readWriter(reader),
         seq: Number(reader.u64()),
-        first: Codec.readId(reader),
-        last: Codec.readId(reader),
+        first: ids.readId(reader),
+        last: ids.readId(reader),
       });
     return [overrides, marks];
   }
