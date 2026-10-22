@@ -568,7 +568,7 @@ impl Handlers {
             let query = call.kind == Kind::Query;
             let mut unmapped = None;
             let mut bind = |tables: &[String], id: &str| -> Result<Option<String>, StorageError> {
-                if ids::owner(id).is_some() || ids::hosted(id).is_none() {
+                if ids::owner(id).is_some() || value::Hosted::decode(id).is_none() {
                     return Ok(None);
                 }
                 for table in tables {
@@ -597,13 +597,15 @@ impl Handlers {
                 let mut checked = args.clone();
                 walk.rewrite(&mut checked, &mut |tables, id| {
                     Ok(
-                        (ids::owner(id).is_none() && ids::hosted(id).is_some()).then(|| {
-                            format!(
-                                "{}|{}",
-                                tables.first().map_or("", String::as_str),
-                                "0".repeat(32)
-                            )
-                        }),
+                        (ids::owner(id).is_none() && value::Hosted::decode(id).is_some()).then(
+                            || {
+                                format!(
+                                    "{}|{}",
+                                    tables.first().map_or("", String::as_str),
+                                    "0".repeat(32)
+                                )
+                            },
+                        ),
                     )
                 })
                 .map_err(typed)?;

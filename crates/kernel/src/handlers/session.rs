@@ -516,7 +516,7 @@ impl<'a, 'e> Session<'a, 'e> {
         let id = text(argument, "id").ok_or_else(|| invalid("get names an id"))?;
         let given_system = argument.get("system").and_then(Value::as_bool) == Some(true);
         let minted = ids::owner(id);
-        if minted.is_none() && ids::hosted(id).is_none() {
+        if minted.is_none() && value::Hosted::decode(id).is_none() {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!(
@@ -618,7 +618,7 @@ impl<'a, 'e> Session<'a, 'e> {
         };
         let name = def.as_ref().map_or(table, |def| def.name.as_str());
         let minted = ids::owner(id);
-        if minted.is_some() || ids::hosted(id).is_none() {
+        if minted.is_some() || value::Hosted::decode(id).is_none() {
             return Ok(match minted {
                 Some(minted) if minted == table || minted == name => Value::String(id.to_owned()),
                 _ => Value::Null,
@@ -630,7 +630,7 @@ impl<'a, 'e> Session<'a, 'e> {
         }
         let held = self.env.store.id().hosted().any(name).map_err(typed)?;
         if let Some(held) = held {
-            if ids::hosted(&held) != ids::hosted(id) {
+            if value::Hosted::decode(&held) != value::Hosted::decode(id) {
                 return Ok(Value::Null);
             }
         }
@@ -1049,7 +1049,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// The device's id for the row a write names, or `None` when no mapping knows it.
     fn target(&self, def: &TableDef, id: &str) -> Result<Option<String>, Fault> {
-        if ids::owner(id).is_some() || ids::hosted(id).is_none() {
+        if ids::owner(id).is_some() || value::Hosted::decode(id).is_none() {
             return Ok(Some(id.to_owned()));
         }
         self.mapped(&def.name, id)

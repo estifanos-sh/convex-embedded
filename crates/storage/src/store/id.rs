@@ -190,7 +190,7 @@ impl Txn<'_> {
         id: &str,
         alias: Alias,
     ) -> Result<Option<String>, StorageError> {
-        if !hosted(id) {
+        if value::Hosted::decode(id).is_none() {
             return Ok(None);
         }
         let mut named = None;
@@ -254,13 +254,4 @@ impl Txn<'_> {
 pub(super) enum Alias {
     Record(i64),
     Derive,
-}
-
-/// Whether `id` has the shape of a hosted Convex id: base32 text of a table number, sixteen
-/// random bytes and a checksum. A local id always holds a `|`.
-fn hosted(id: &str) -> bool {
-    (28..=40).contains(&id.len())
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase())
 }

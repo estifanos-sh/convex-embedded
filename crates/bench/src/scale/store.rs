@@ -1219,6 +1219,104 @@ fn known(dir: &Path, fields: usize) -> Result<u64, StorageError> {
     Ok(usage.blocks)
 }
 
+fn union_field(name: &str) -> (String, Value) {
+    let kind = |kind: &str| {
+        let mut member = Object::new();
+        member.insert("type", Value::String(kind.to_owned()));
+        if kind == "id" {
+            member.insert("tableName", Value::String(NOTES.to_owned()));
+        }
+        Value::Object(member)
+    };
+    let mut union = Object::new();
+    union.insert("type", Value::String("union".to_owned()));
+    union.insert("value", Value::Array(vec![kind("id"), kind("string")]));
+    let mut field = Object::new();
+    field.insert("fieldType", Value::Object(union));
+    field.insert("optional", Value::Boolean(false));
+    (name.to_owned(), Value::Object(field))
+}
+
+/// The values a pulled row's `v.union(v.id(notes), v.string())` fields get wrong: a string with
+/// a hosted id's shape that is no id (one letter no id holds, then a text of the id alphabet
+/// whose checksum fails) rewritten to a device alias, or an id of the deployment left as it came,
+/// across `n` rows.
+fn unions(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let store = open_notes(dir, &format!("scale-pull-union-{n}"))?;
+    let mut schema = notes();
+    let fields = ["real", "shaped", "lookalike"].map(union_field);
+    let mut document = Object::new();
+    for (name, field) in fields {
+        document.insert(name, field);
+    }
+    let mut definition = Object::new();
+    definition.insert("type", Value::String("object".to_owned()));
+    definition.insert("value", Value::Object(document));
+    let mut table = (*schema.tables[0]).clone();
+    table.document = Some(value::Encoded::from(&Value::Object(definition)));
+    schema.tables = vec![std::sync::Arc::new(table)];
+    store.migration().prepare(&schema)?;
+    let shaped = "i".repeat(32);
+    let lookalike = "0123456789abcdefghjkmnpqrstvwxyz".to_owned();
+    let rows = (1..=n)
+        .map(|at| {
+            let mut row = Object::new();
+            row.insert("_id", Value::String(convex_id(at)));
+            row.insert("_creationTime", Value::Float64(1.0));
+            row.insert("real", Value::String(convex_id(n + at)));
+            row.insert("shaped", Value::String(shaped.clone()));
+            row.insert("lookalike", Value::String(lookalike.clone()));
+            AuthoritativeRow {
+                table: NOTES.to_owned(),
+                local_document_id: None,
+                server_document_id: convex_id(at),
+                plain_hash: "h".to_owned(),
+                row: Some(Value::Object(row)),
+                logical_clock: Some(1.0),
+                received_time: 1,
+            }
+        })
+        .collect::<Vec<_>>();
+    store.remote().page().write(RemotePageWrite {
+        subscription: "s".to_owned(),
+        members: Membership::Whole(
+            rows.iter()
+                .map(|row| RemoteMember {
+                    table: NOTES.to_owned(),
+                    server_document_id: row.server_document_id.clone(),
+                })
+                .collect(),
+        ),
+        projections: rows.clone(),
+        files: Vec::new(),
+        received_time: 1,
+        results: Vec::new(),
+        kept: false,
+        stands: false,
+        observed: None,
+    })?;
+    let mut wrong = 0;
+    for (at, row) in (1..).zip(&rows) {
+        let Some(local) = store.id().local().read(NOTES, &row.server_document_id)? else {
+            wrong += 3;
+            continue;
+        };
+        let Some(image) = store.doc().image(NOTES, &local)? else {
+            wrong += 3;
+            continue;
+        };
+        let text = |name: &str| match image.get(name) {
+            Some(Value::String(held)) => Some(held.as_str()),
+            _ => None,
+        };
+        let real = storage::remote_doc_id_encode(NOTES, &convex_id(n + at));
+        wrong += u64::from(text("real") != Some(real.as_str()));
+        wrong += u64::from(text("shaped") != Some(shaped.as_str()));
+        wrong += u64::from(text("lookalike") != Some(lookalike.as_str()));
+    }
+    Ok(wrong)
+}
+
 /// The bytes the files of the store at `path` hold: its log, its segments and its outbox.
 pub(super) fn files(path: &str) -> u64 {
     std::path::Path::new(path)
@@ -1733,6 +1831,14 @@ pub(crate) fn settles(dir: &Path) -> Result<bool, StorageError> {
         100,
         known(dir, 100)?,
         known(dir, 1_000)?,
+    );
+    flat &= super::none(
+        "S13",
+        "pull union id",
+        "values wrong a pulled row",
+        1,
+        unions(dir, 1)?,
+        unions(dir, 10)?,
     );
     flat &= super::flat(
         "S10",
