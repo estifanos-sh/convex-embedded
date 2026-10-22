@@ -25,12 +25,14 @@ pub enum Error {
 }
 
 /// What a walk of a partly read tree needs read: a stub it stepped into, an item it looked up
-/// that no read part holds, or a view's row (`View::lazy`), read in place for every clone.
+/// that no read part holds, a view's row (`View::lazy`), read in place for every clone, or the
+/// containers of a list item its field has not restored from its directory (`Field::lazy`).
 #[derive(Clone, Debug)]
 pub enum Miss {
     Slot(Slot),
     Id(Id),
     Page(Unread),
+    Entry(Id),
 }
 
 impl Error {
@@ -77,6 +79,9 @@ impl fmt::Display for Error {
                 f.write_str("sequence: a page not read")
             }
             Self::Unreached(_, Miss::Id(_)) => f.write_str("sequence: an item on a page not read"),
+            Self::Unreached(_, Miss::Entry(_)) => {
+                f.write_str("sequence: an item's containers not restored")
+            }
         }
     }
 }

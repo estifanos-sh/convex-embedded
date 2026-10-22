@@ -270,6 +270,9 @@ pub struct Sibling {
     pub marks: Held<Mark>,
     /// Whether its directory entry holds its pages (`Inline`).
     pub inline: bool,
+    /// The pages its entry held when restored, its order read from them where a walk steps
+    /// (`Order::lazy`) until a persist reads the rest.
+    pages: Option<Arc<Inline>>,
 }
 
 impl super::inline::Trees for Sibling {
@@ -300,6 +303,7 @@ impl Sibling {
             overrides: Held::default(),
             marks: Held::default(),
             inline: false,
+            pages: None,
         }
     }
 
@@ -1864,6 +1868,9 @@ impl List {
                 continue;
             };
             let sibling = &mut self.lists[slot];
+            if let Some(pages) = sibling.pages.take() {
+                sibling.order.load(&*pages)?;
+            }
             if sibling.order.container == u32::MAX {
                 sibling.order.container = *next;
                 sibling.view.container = *next;
@@ -1895,12 +1902,12 @@ impl List {
         &mut self,
         parent: Option<Id>,
         nodes: &dyn super::store::Nodes,
-        (roots, inline): (&Roots, Option<&Inline>),
+        (roots, inline): (&Roots, Option<Inline>),
         next: &mut u32,
         lists: Option<Lists>,
     ) -> Result<(), Error> {
         let held = inline.is_some();
-        let nodes: &dyn super::store::Nodes = match inline {
+        let nodes: &dyn super::store::Nodes = match &inline {
             Some(inline) => inline,
             None => nodes,
         };
@@ -1913,7 +1920,7 @@ impl List {
                 *next += 1;
                 *next - 1
             });
-        let lazy = lists.filter(|_| !self.tree && !held);
+        let lazy = lists.filter(|_| !self.tree);
         let mut order = match lazy {
             Some(_) => Order::lazy(container, roots.order.as_ref())?,
             None => Order::open(container, nodes, roots.order.as_ref())?,
@@ -1946,6 +1953,11 @@ impl List {
             .map(|held| held.writer)
             .chain(marks.iter().map(|mark| mark.writer))
             .collect();
+        // A lazy order reads its pages from the entry's until it is read whole: only they stay.
+        let pages = inline.filter(|_| !order.complete()).map(|mut inline| {
+            inline.keep(super::store::Tree::Order);
+            Arc::new(inline)
+        });
         let sibling = Sibling {
             parent,
             order,
@@ -1953,6 +1965,7 @@ impl List {
             overrides,
             marks,
             inline: held,
+            pages,
         };
         self.unsaved.remove(&parent);
         let slot = if let Some(slot) = self.slot(parent) {
@@ -1988,8 +2001,17 @@ impl List {
         miss: &Miss,
     ) -> Result<(), Error> {
         for slot in 0..self.lists.len() {
-            if self.lists[slot].order.container == container {
-                return self.lists[slot].order.reach(nodes, miss);
+            let sibling = &mut self.lists[slot];
+            if sibling.order.container == container {
+                let source: &dyn super::store::Nodes = match &sibling.pages {
+                    Some(pages) => &**pages,
+                    None => nodes,
+                };
+                sibling.order.reach(source, miss)?;
+                if sibling.order.complete() {
+                    sibling.pages = None;
+                }
+                return Ok(());
             }
         }
         Err(Error::mismatch("an order the list does not hold"))
@@ -2002,7 +2024,8 @@ impl List {
         keys: &[super::store::Key],
     ) -> Result<(), Error> {
         for slot in 0..self.lists.len() {
-            if !self.lists[slot].order.complete() {
+            // An entry's pages are no rows a checkpoint retires.
+            if !self.lists[slot].order.complete() && self.lists[slot].pages.is_none() {
                 self.lists[slot].order.reach_rows(nodes, keys)?;
             }
         }

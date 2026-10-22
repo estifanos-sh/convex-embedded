@@ -1586,7 +1586,10 @@ impl View {
         })?;
         let slots: Vec<Slot> = ViewPage::read_leaves(reader)?
             .into_iter()
-            .map(|(leaf, lvl)| Slot::leaf(leaf, lvl, tree))
+            .filter_map(|item| match item.node {
+                Node::Leaf(leaf) => Some(Slot::leaf(leaf, item.lvl, tree)),
+                Node::Page(_) => None,
+            })
             .collect();
         let mut view = Self::of(container, tree);
         if !slots.is_empty() {
@@ -2382,20 +2385,16 @@ impl ViewPage {
         }
     }
 
-    pub fn read_leaves(reader: &mut value::Reader<'_>) -> Result<Vec<(Leaf, u8)>, value::Refusal> {
+    /// The leaves `write_leaves` packed, as items.
+    pub fn read_leaves(reader: &mut value::Reader<'_>) -> Result<Vec<Item>, value::Refusal> {
         let count = reader.count()?;
         let mut items: Vec<Item> = Vec::with_capacity(count.min(256));
+        let mut scratch = Vec::new();
         for _ in 0..count {
-            let item = Self::unpack(reader, &items)?;
+            let item = Self::unpack(reader, &items, &mut scratch)?;
             items.push(item);
         }
-        Ok(items
-            .into_iter()
-            .filter_map(|item| match item.node {
-                Node::Leaf(leaf) => Some((leaf, item.lvl)),
-                Node::Page(_) => None,
-            })
-            .collect())
+        Ok(items)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, value::Refusal> {
@@ -2405,12 +2404,13 @@ impl ViewPage {
         let count = reader.count()?;
         let mut blocks = Vec::with_capacity(count.min(256));
         let mut items: Vec<Item> = Vec::new();
+        let mut scratch = Vec::new();
         for _ in 0..count {
             let held = reader.count()?;
             blocks.push(held);
             for _ in 0..held {
                 let item = if packed {
-                    Self::unpack(&mut reader, &items)?
+                    Self::unpack(&mut reader, &items, &mut scratch)?
                 } else {
                     Item::read(&mut reader)?
                 };
@@ -2425,14 +2425,20 @@ impl ViewPage {
         })
     }
 
-    fn unpack(reader: &mut value::Reader<'_>, before: &[Item]) -> Result<Item, value::Refusal> {
+    /// One packed leaf, its key and bytes built in `scratch` (reused across a page's leaves), so
+    /// the leaf's own buffer is its one allocation.
+    fn unpack(
+        reader: &mut value::Reader<'_>,
+        before: &[Item],
+        scratch: &mut Vec<u8>,
+    ) -> Result<Item, value::Refusal> {
         let at = reader.at();
         let head = reader.byte()?;
         let back = usize::from(head & 0x0f);
         if back > WINDOW || back > before.len() || (head & VALUED != 0 && head & DATA == 0) {
             return Err(reader.refusal_at(at, "a packed leaf's head"));
         }
-        let mut key = Vec::new();
+        scratch.clear();
         if back > 0 {
             let Node::Leaf(other) = &before[before.len() - back].node else {
                 return Err(reader.refusal_at(at, "a packed leaf's key"));
@@ -2441,31 +2447,45 @@ impl ViewPage {
                 .ok()
                 .filter(|shared| *shared <= other.key().len())
                 .ok_or_else(|| reader.refusal_at(at, "a packed leaf's key"))?;
-            key.extend_from_slice(&other.key()[..shared]);
+            scratch.extend_from_slice(&other.key()[..shared]);
         }
-        key.extend_from_slice(&reader.bytes()?);
+        scratch.extend_from_slice(reader.slice()?);
+        let key = scratch.len();
         let weight = reader.u64()?;
-        let mut bytes = if head & KEYED == 0 {
-            reader.bytes()?
+        let keyed = if head & KEYED == 0 {
+            scratch.extend_from_slice(reader.slice()?);
+            None
         } else {
             let first = reader.byte()?;
-            let rest = reader.bytes()?;
-            let mut bytes = Vec::with_capacity(1 + key.len() + rest.len());
-            bytes.push(first);
-            bytes.extend_from_slice(&key);
-            bytes.extend_from_slice(&rest);
-            bytes
+            scratch.push(first);
+            scratch.extend_from_within(..key);
+            scratch.extend_from_slice(reader.slice()?);
+            Some(first)
         };
         let data = if head & DATA == 0 {
             None
         } else {
-            Some(reader.bytes()?)
+            Some(reader.slice()?)
         };
-        if let (true, Some(data)) = (head & VALUED != 0, &data) {
-            bytes.extend_from_slice(&Domain::VISIBLE_VALUE.hash(data));
+        if let (true, Some(data)) = (head & VALUED != 0, data) {
+            scratch.extend_from_slice(&Domain::VISIBLE_VALUE.hash(data));
         }
+        let (name, bytes) = scratch.split_at(key);
+        let leaf = match keyed {
+            // The bytes hold the key right after their tag, so the leaf shares it.
+            Some(_) => Leaf::built(
+                bytes.get(..1).unwrap_or_default(),
+                key,
+                &mut |out| out.copy_from_slice(name),
+                bytes.get(1 + key..).unwrap_or_default(),
+                true,
+                weight,
+                data,
+            ),
+            None => Leaf::new(name, bytes, weight, data),
+        };
         Ok(Item {
-            node: Node::Leaf(Leaf::new(&key, &bytes, weight, data.as_deref())),
+            node: Node::Leaf(leaf),
             digest: None,
             lvl: reader.byte()?,
             weight,

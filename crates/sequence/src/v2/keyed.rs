@@ -386,20 +386,32 @@ impl Map {
             nested,
             stale: Vec::new(),
         };
-        for held in map.view.all() {
-            let key = std::str::from_utf8(spelled(held.key()))
-                .map_err(|_| Error::mismatch("a map leaf whose key is not UTF-8"))?;
-            if map.place(key).is_some() {
-                continue;
+        let mut read = Ok(());
+        let mut plain = Object::new();
+        map.view.each(&mut |held| {
+            if read.is_ok() {
+                read = map.plain_of(held, &mut plain);
             }
-            let data = held
-                .data()
-                .ok_or_else(|| Error::mismatch("a map leaf with no value"))?;
-            if let (_, Some(value)) = claimed(data) {
-                map.plain.insert(key, Value::decode(value)?);
-            }
-        }
+        });
+        read?;
+        map.plain = plain;
         Ok(map)
+    }
+
+    /// A persisted leaf's plain key and value into `plain`; a nested key's leaf holds none.
+    fn plain_of(&self, held: &Leaf, plain: &mut Object) -> Result<(), Error> {
+        let key = std::str::from_utf8(spelled(held.key()))
+            .map_err(|_| Error::mismatch("a map leaf whose key is not UTF-8"))?;
+        if self.place(key).is_some() {
+            return Ok(());
+        }
+        let data = held
+            .data()
+            .ok_or_else(|| Error::mismatch("a map leaf with no value"))?;
+        if let (_, Some(value)) = claimed(data) {
+            plain.insert(key, Value::decode(value)?);
+        }
+        Ok(())
     }
 
     /// The nested keys whose leaves a root must rebuild, by their place in `nested`, each once.

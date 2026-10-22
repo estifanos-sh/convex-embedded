@@ -16,7 +16,10 @@ pages and a logarithmic factor, never the `n` records. A field opens at its tops
 a plain text, and of each list and plain text a field of another kind holds in rows, is read only
 where a walk steps onto it, an item it looks up found through the run index each persist files
 (`FieldRuns`), and its overrides and own-authored-delete marks are the ones its version keeps
-beside its tops (`Meta::lists`); a field of another kind whose overlay the store keeps reads its
+beside its tops (`Meta::lists`), whether its pages are rows or its directory entry's (decoded
+only once a walk reads them); a list item's containers that stand in their directory entries
+alone (a map's or set's leaves, a count, a cell) are restored only once a walk names the item or
+the value is read whole (`Field::whole`); a field of another kind whose overlay the store keeps reads its
 canonical version only once an operation needs it, so a read or a write on that overlay opens one
 version, not two; a tree's, a composite's rich texts' and those of the older version a pending
 record's after-image replays are still read whole. A text's view tree, plain or rich,

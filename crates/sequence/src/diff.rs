@@ -177,6 +177,10 @@ impl Paint {
 /// as its kind's empty value.
 pub trait Base {
     fn kind(&self) -> &Kind;
+    /// Whether it holds every container its value renders (`Field::whole`).
+    fn whole(&self) -> bool {
+        true
+    }
     /// A text: its chunks, its marks as they render and the ids of its visible scalars, read
     /// where the write touches them; none when the base holds no text there.
     fn text(&self, path: &[Step]) -> Option<&crate::v2::Text>;
@@ -516,6 +520,9 @@ impl<'a> Diff<'a> {
         clock: u64,
     ) -> Result<Vec<Edit>, Error> {
         Fits::check(base.kind(), written)?;
+        if !base.whole() {
+            return Err(Error::mismatch("a diff against a field not restored whole"));
+        }
         let mut diff = Self {
             base,
             writer,

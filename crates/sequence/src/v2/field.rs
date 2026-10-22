@@ -81,7 +81,6 @@ const EXACT: f64 = 9_007_199_254_740_992.0;
 /// A field's containers in tables a clone shares, so a version or a `B` costs a count.
 #[derive(Clone, Debug)]
 pub struct Field {
-    pub kind: Kind,
     shapes: Arc<Shapes>,
     nodes: Slots<Node>,
     /// Each list item's or tree node's container, by its list's handle and its id.
@@ -103,6 +102,12 @@ pub struct Field {
     /// The sequence containers whose order is read in part, by its page container: what a walk
     /// stepping onto an unread page names (`Error::Unreached`).
     lazy: Sorted<u32, u32>,
+    /// The list items, by their list's handle, whose containers an open left in their directory
+    /// entries: restored once a walk names the item (`Miss::Entry`) or the value is read whole
+    /// (`Self::whole`). Only an item whose containers all stand in their entries (a map's or
+    /// set's leaves, a count, a cell) waits, so none holds pages or history. None while none
+    /// waits, so a field read whole allocates no table for it.
+    unread: Option<Sorted<(u32, Id), ()>>,
 }
 
 /// A directory entry's first byte: a container's tops, or a sibling list's.
@@ -126,7 +131,6 @@ const fn float(delta: i64) -> f64 {
 impl Field {
     pub fn new(kind: &Kind) -> Result<Self, Error> {
         let mut field = Self {
-            kind: kind.clone(),
             shapes: Arc::new(Shapes::new(kind)),
             nodes: Slots::default(),
             items: Sorted::default(),
@@ -136,6 +140,7 @@ impl Field {
             holding: Sorted::default(),
             changed: Sorted::default(),
             lazy: Sorted::default(),
+            unread: None,
         };
         field.create(if matches!(kind, Kind::Value) { NONE } else { 0 }, None)?;
         Ok(field)
@@ -240,19 +245,23 @@ impl Field {
                         .and_then(|index| node.keys.get(index).copied())
                         .filter(|handle| *handle != NONE)
                 }
-                Step::Item(item) => self.item(at, item),
+                Step::Item(item) => self.item(at, item)?,
             };
             at = next.ok_or_else(|| Error::mismatch("a container the field does not hold"))?;
         }
         Ok(at)
     }
 
-    /// The container of list `handle`'s item `item`.
-    fn item(&self, handle: u32, item: &Id) -> Option<u32> {
-        self.items
-            .below(&(handle, *item))
-            .filter(|(key, _)| *key == (handle, *item))
-            .map(|(_, at)| at)
+    /// The container of list `handle`'s item `item`, none for an item that has none.
+    fn item(&self, handle: u32, item: &Id) -> Result<Option<u32>, Error> {
+        let key = (handle, *item);
+        if let Some((_, at)) = self.items.below(&key).filter(|(held, _)| *held == key) {
+            return Ok(Some(at));
+        }
+        if self.waits(handle, *item) {
+            return Err(Error::unreached(handle, Miss::Entry(*item)));
+        }
+        Ok(None)
     }
 
     fn held(&self, handle: u32) -> &Node {
@@ -685,7 +694,7 @@ impl Field {
             Container::List(list) => {
                 let mut slots = HashMap::new();
                 for item in list.stale()? {
-                    if let Some(child) = self.item(handle, &item) {
+                    if let Some(child) = self.item(handle, &item)? {
                         slots.insert(item, self.slot(child, hashes)?);
                     }
                 }
@@ -963,6 +972,85 @@ impl Field {
         Ok(())
     }
 
+    /// A directory key's first item step: where it starts, its item and where it ends.
+    fn first_item(key: &[u8]) -> Result<Option<(usize, Id, usize)>, Error> {
+        let mut reader = value::Reader::new(key);
+        while reader.rest().first().is_some_and(|byte| *byte != SIBLING) {
+            let start = reader.at();
+            if reader.tag(2)? == 0 {
+                reader.text()?;
+            } else {
+                let item = super::codec::read_id(&mut reader)?;
+                return Ok(Some((start, item, reader.at())));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The slot the container a directory key names fills and its schema position, the key's
+    /// steps walked against the containers held, up to its end or a sibling list's `0x02`.
+    fn located(&self, key: &mut value::Reader<'_>) -> Result<(Option<(u32, Link)>, u32), Error> {
+        let mut parent: Option<(u32, Link)> = None;
+        while key.rest().first().is_some_and(|byte| *byte != SIBLING) {
+            let above = match &parent {
+                None => 0,
+                Some((up, link)) => self.child(*up, link)?,
+            };
+            let link = match key.tag(2)? {
+                0 => Link::Key(
+                    self.shapes
+                        .get(self.held(above).shape)
+                        .key(key.text()?)
+                        .and_then(|index| u32::try_from(index).ok())
+                        .ok_or_else(|| {
+                            Error::mismatch("a directory entry the schema does not hold")
+                        })?,
+                ),
+                _ => Link::Item(super::codec::read_id(key)?),
+            };
+            parent = Some((above, link));
+        }
+        let at = self.position(parent.as_ref())?;
+        Ok((parent, at))
+    }
+
+    /// The container filling `link` in container `above`.
+    fn child(&self, above: u32, link: &Link) -> Result<u32, Error> {
+        match link {
+            Link::Key(index) => self
+                .held(above)
+                .keys
+                .get(*index as usize)
+                .copied()
+                .filter(|child| *child != NONE),
+            Link::Item(item) => self.item(above, item)?,
+        }
+        .ok_or_else(|| Error::mismatch("a container the field does not hold"))
+    }
+
+    /// The container a directory key names: the field's own for a key of no steps.
+    fn resolved(&self, key: &[u8]) -> Result<u32, Error> {
+        match self.located(&mut value::Reader::new(key))?.0 {
+            None => Ok(0),
+            Some((above, link)) => self.child(above, &link),
+        }
+    }
+
+    /// Whether a directory entry's container stands in the entry alone: a map's or set's leaves,
+    /// a count, a cell.
+    fn standing(data: Option<&[u8]>) -> bool {
+        match data {
+            Some([CONTAINER, tag, rest @ ..]) => {
+                if *tag == Kind::Set.tag() || *tag == Kind::Map(Vec::new()).tag() {
+                    rest.first() == Some(&LEAVES)
+                } else {
+                    *tag == Kind::Count.tag() || *tag == Kind::Cell.tag()
+                }
+            }
+            _ => false,
+        }
+    }
+
     /// A sibling list's directory key: its list's key, then `0x02 ‖ opt(parent)`.
     fn sibling(path: &[Step], parent: Option<Id>) -> Vec<u8> {
         let mut out = value::Writer::new();
@@ -1172,7 +1260,7 @@ impl Field {
         work: &mut dyn FnMut(&mut Self) -> Result<(), Error>,
     ) -> Result<(), Error> {
         loop {
-            if self.lazy.is_empty() {
+            if self.lazy.is_empty() && self.unread.is_none() {
                 return work(self);
             }
             let mut trial = self.clone();
@@ -1231,6 +1319,16 @@ impl Field {
     /// Read in what `miss` names in the order of page container `container`, which leaves the
     /// lazy containers once read whole.
     fn fill_order(&mut self, nodes: &dyn Nodes, container: u32, miss: &Miss) -> Result<(), Error> {
+        if let Miss::Entry(item) = miss {
+            // A root reads each stale item of the list in turn: they are restored together, so
+            // it walks again once, not once an item.
+            let mut items = vec![*item];
+            if let Container::List(list) = &self.held(container).body {
+                items.extend(list.stale()?);
+            }
+            let r = self.read_items(nodes, container, &items);
+            return r;
+        }
         let handle = self
             .lazy
             .below(&container)
@@ -1250,6 +1348,67 @@ impl Field {
         };
         if complete {
             self.lazy.remove(&container, &container);
+        }
+        Ok(())
+    }
+
+    /// Whether list `list`'s item `item` waits in the directory.
+    fn waits(&self, list: u32, item: Id) -> bool {
+        let key = (list, item);
+        self.unread
+            .as_ref()
+            .and_then(|unread| unread.below(&key))
+            .is_some_and(|(held, ())| held == key)
+    }
+
+    /// Restore the containers list `list`'s items `items` hold from their directory entries.
+    fn read_items(&mut self, nodes: &dyn Nodes, list: u32, items: &[Id]) -> Result<(), Error> {
+        let mut prefix = value::Writer::new();
+        Self::entry(&self.path(list), &mut prefix);
+        let mut prefix = prefix.finish();
+        let base = prefix.len();
+        for item in items {
+            if !self.waits(list, *item) {
+                continue;
+            }
+            if let Some(unread) = &mut self.unread {
+                unread.remove(&(list, *item), &(list, *item));
+                if unread.is_empty() {
+                    self.unread = None;
+                }
+            }
+            prefix.truncate(base);
+            prefix.push(1);
+            prefix.extend_from_slice(&item.bytes());
+            let (mut at, _) = super::keyed::find(&self.directory, &prefix, super::keyed::whole)?;
+            while let Some((_, entry)) = self.directory.leaf(at)? {
+                if !entry.key().starts_with(&prefix) {
+                    break;
+                }
+                let Some((&CONTAINER, rest)) = entry.data().and_then(<[u8]>::split_first) else {
+                    return Err(Error::mismatch("an item's directory entry of no container"));
+                };
+                let mut key = value::Reader::new(entry.key());
+                let slot = self.located(&mut key)?;
+                key.finish()?;
+                self.restore(nodes, slot, rest, None)?;
+                at += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Restore every list item's containers an open left in the directory: what reads the whole
+    /// value (a render, the diff a write is taken against) holds every container.
+    pub fn whole(&mut self, nodes: &dyn Nodes) -> Result<(), Error> {
+        let Some(unread) = &self.unread else {
+            return Ok(());
+        };
+        let unread: Vec<(u32, Id)> = unread.all().map(|(key, ())| *key).collect();
+        for group in unread.chunk_by(|a, b| a.0 == b.0) {
+            let items: Vec<Id> = group.iter().map(|(_, item)| *item).collect();
+            let list = group.first().map_or(0, |(list, _)| *list);
+            self.read_items(nodes, list, &items)?;
         }
         Ok(())
     }
@@ -1302,7 +1461,6 @@ impl Field {
         reader.finish()?;
         let directory = View::open_of(0, Tree::Directory, nodes, top.as_ref())?;
         let mut field = Self {
-            kind: kind.clone(),
             shapes: Arc::new(Shapes::new(kind)),
             nodes: Slots::default(),
             items: Sorted::default(),
@@ -1312,22 +1470,50 @@ impl Field {
             holding: Sorted::default(),
             changed: Sorted::default(),
             lazy: Sorted::default(),
+            unread: None,
         };
         let entries = field.directory.all();
         let mut siblings = Vec::new();
         let mut path = Vec::new();
-        for entry in &entries {
+        // The entries before it are an item's an open restores.
+        let mut eager = 0;
+        let mut at = 0;
+        while let Some(entry) = entries.get(at) {
+            at += 1;
             let data = entry
                 .data()
                 .ok_or_else(|| Error::mismatch("a directory entry with no tops"))?;
+            if let (Some(_), true) = (&lists, at > eager) {
+                if let Some((start, item, end)) = Self::first_item(entry.key())? {
+                    let group = entry.key().get(..end).unwrap_or_default();
+                    let rest = entries
+                        .get(at..)
+                        .unwrap_or_default()
+                        .iter()
+                        .take_while(|held| held.key().starts_with(group))
+                        .count();
+                    let held = entries.get(at - 1..at + rest).unwrap_or_default();
+                    if held.iter().all(|held| Self::standing(held.data())) {
+                        let list = field.resolved(entry.key().get(..start).unwrap_or_default())?;
+                        field
+                            .unread
+                            .get_or_insert_with(Sorted::default)
+                            .insert((list, item), ());
+                        at += rest;
+                        continue;
+                    }
+                    eager = at + rest;
+                }
+            }
             let mut key = value::Reader::new(entry.key());
-            Self::unkeyed(&mut key, &mut path)?;
             match data.split_first() {
                 Some((&CONTAINER, rest)) => {
+                    let slot = field.located(&mut key)?;
                     key.finish()?;
-                    field.restore(nodes, &path, rest, lists.as_deref_mut())?;
+                    field.restore(nodes, slot, rest, lists.as_deref_mut())?;
                 }
                 Some((&SIBLING_ENTRY, rest)) => {
+                    Self::unkeyed(&mut key, &mut path)?;
                     if key.byte()? != SIBLING {
                         return Err(Error::mismatch("a sibling entry keyed by no list"));
                     }
@@ -1355,7 +1541,7 @@ impl Field {
                     .and_then(|top| lists.remove(&top.key.position.container))
                     .unwrap_or_default()
             });
-            list.restore(parent, nodes, (&roots, inline.as_ref()), next, held)?;
+            list.restore(parent, nodes, (&roots, inline), next, held)?;
             for container in list.lazy() {
                 field.lazy.insert(container, handle);
             }
@@ -1397,11 +1583,10 @@ impl Field {
     fn restore(
         &mut self,
         nodes: &dyn Nodes,
-        path: &[Step],
+        (parent, at): (Option<(u32, Link)>, u32),
         data: &[u8],
         lists: Option<&mut BTreeMap<u32, super::text::Lists>>,
     ) -> Result<(), Error> {
-        let (parent, at) = self.placed(path)?;
         let shapes = Arc::clone(&self.shapes);
         let shape = shapes.get(at);
         let kind = &shape.kind;
@@ -1493,30 +1678,9 @@ impl Field {
         Ok(())
     }
 
-    /// The slot a directory entry's container at `path` fills, and its schema position.
-    fn placed(&self, path: &[Step]) -> Result<(Option<(u32, Link)>, u32), Error> {
-        let parent = match path.split_last() {
-            None => None,
-            Some((step, above)) => {
-                let above = self.handle(above)?;
-                let shape = self.shapes.get(self.held(above).shape);
-                Some(match step {
-                    Step::Key(key) => (
-                        above,
-                        Link::Key(
-                            shape
-                                .key(key)
-                                .and_then(|index| u32::try_from(index).ok())
-                                .ok_or_else(|| {
-                                    Error::mismatch("a directory entry the schema does not hold")
-                                })?,
-                        ),
-                    ),
-                    Step::Item(item) => (above, Link::Item(*item)),
-                })
-            }
-        };
-        let at = match &parent {
+    /// The schema position of the container filling `parent`'s slot.
+    fn position(&self, parent: Option<&(u32, Link)>) -> Result<u32, Error> {
+        match parent {
             None => Some(0),
             Some((above, Link::Key(index))) => self
                 .shapes
@@ -1527,8 +1691,7 @@ impl Field {
             Some((above, Link::Item(_))) => self.shapes.get(self.held(*above).shape).item,
         }
         .filter(|at| *at != NONE)
-        .ok_or_else(|| Error::mismatch("a directory entry the schema does not hold"))?;
-        Ok((parent, at))
+        .ok_or_else(|| Error::mismatch("a directory entry the schema does not hold"))
     }
 
     /// A text's, map's or set's tops and the pages its entry holds.
@@ -1595,6 +1758,9 @@ impl Field {
 
     /// The value the field renders: a whole-value read.
     pub fn value(&self) -> Result<Value, Error> {
+        if self.unread.is_some() {
+            return Err(Error::mismatch("a render of a field not restored whole"));
+        }
         self.render(0, 0, 0)
     }
 
@@ -1677,7 +1843,7 @@ impl Field {
     /// for the fields its list adds besides.
     fn rendered(&self, handle: u32, item: &Id, depth: usize, room: usize) -> Result<Value, Error> {
         let child = self
-            .item(handle, item)
+            .item(handle, item)?
             .ok_or_else(|| Error::mismatch("an item with no container"))?;
         let mut value = self.render(child, depth, room)?;
         if let Value::Object(fields) = &mut value {
@@ -1770,7 +1936,11 @@ fn same_item(shown: &Value, written: &Value) -> bool {
 
 impl crate::diff::Base for Field {
     fn kind(&self) -> &Kind {
-        &self.kind
+        &self.shapes.get(0).kind
+    }
+
+    fn whole(&self) -> bool {
+        self.unread.is_none()
     }
 
     fn text(&self, path: &[Step]) -> Option<&Text> {
@@ -1831,7 +2001,7 @@ impl crate::diff::Base for Field {
     fn same_item(&self, path: &[Step], item: &Id, written: &Value) -> bool {
         self.handle(path)
             .ok()
-            .and_then(|list| self.item(list, item))
+            .and_then(|list| self.item(list, item).ok().flatten())
             .and_then(|handle| self.shown(handle))
             .is_some_and(|shown| same_item(shown, written))
     }

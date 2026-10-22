@@ -417,7 +417,7 @@ impl Composite {
                     Ok(_) => {
                         replay.field = placed;
                         if at == wanted {
-                            image = Self::rendered(&replay.field)?;
+                            image = Self::rendered(&mut replay.field, &pages)?;
                         }
                     }
                     Err(sequence::Error::Mismatch(_)) => {}
@@ -521,7 +521,8 @@ impl Composite {
         for _ in 0..2 {
             self.ready((keys, prefix))?;
             let root = self.root((keys, prefix))?;
-            out.push((self.overlay.value().map_err(engine)?, root));
+            let reader = self.reader(keys, prefix);
+            out.push((Self::whole(&mut self.overlay, &reader)?, root));
             self.fold(writer);
         }
         let folded = out.pop().ok_or_else(|| broken("a folded overlay"))?;
@@ -539,7 +540,8 @@ impl Composite {
         (keys, prefix): (&Keys<'_>, &Prefix),
     ) -> Result<Value, StorageError> {
         self.ready((keys, prefix))?;
-        self.overlay.value().map_err(engine)
+        let reader = self.reader(keys, prefix);
+        Self::whole(&mut self.overlay, &reader)
     }
 
     pub(crate) fn canonical(
@@ -547,7 +549,14 @@ impl Composite {
         (keys, prefix): (&Keys<'_>, &Prefix),
     ) -> Result<Value, StorageError> {
         self.unread((keys, prefix))?;
-        self.canonical.value().map_err(engine)
+        let pages = self.pages(keys, prefix);
+        Self::whole(&mut self.canonical, &pages)
+    }
+
+    /// What `field` renders, every container it left in its directory restored first.
+    fn whole(field: &mut Field, nodes: &dyn Nodes) -> Result<Value, StorageError> {
+        field.whole(nodes).map_err(engine)?;
+        field.value().map_err(engine)
     }
 
     /// The writes an operation leaves once it succeeds: the overlay's pages it changed, and its
@@ -658,6 +667,8 @@ impl Composite {
         clock: u64,
     ) -> Result<Option<Vec<v2::Edit>>, StorageError> {
         self.ready((keys, prefix))?;
+        let reader = self.reader(keys, prefix);
+        self.overlay.whole(&reader).map_err(engine)?;
         let mut changes = Diff::edits(&self.overlay, written, writer, clock).map_err(engine)?;
         if changes.is_empty() {
             return Ok(None);
@@ -754,7 +765,9 @@ impl Composite {
         let mut lacking: Vec<u64> = lacking.into_iter().collect();
         if let Some(tip) = self.tip.filter(|tip| lacking.last() == Some(tip)) {
             lacking.pop();
-            self.shown.insert(tip, Self::rendered(&self.overlay)?);
+            let reader = self.reader(keys, prefix);
+            self.shown
+                .insert(tip, Self::rendered(&mut self.overlay, &reader)?);
         }
         let rendered = self.showed((keys, prefix), writer, &lacking)?;
         self.shown.extend(lacking.into_iter().zip(rendered));
@@ -764,7 +777,8 @@ impl Composite {
     /// What `field` renders, none when its render crosses Convex's nesting bound, which merges of
     /// writes each within it can reach: no revision can hold such an after-image, so it stays in
     /// memory alone and its record readable.
-    fn rendered(field: &Field) -> Result<Option<Value>, StorageError> {
+    fn rendered(field: &mut Field, nodes: &dyn Nodes) -> Result<Option<Value>, StorageError> {
+        field.whole(nodes).map_err(engine)?;
         match field.value() {
             Ok(value) => Ok(Some(value)),
             Err(sequence::Error::Limit(_)) => Ok(None),

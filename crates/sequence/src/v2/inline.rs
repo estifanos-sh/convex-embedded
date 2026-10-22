@@ -8,7 +8,7 @@
 //! `packages/embedded/src/sequence/v2/inline.ts` is the same.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::error::Error;
 
@@ -25,9 +25,10 @@ pub trait Trees {
     fn forget(&mut self, into: Option<&mut dyn Nodes>) -> Result<(), Error>;
 }
 
-/// A held page: the page, and its bytes.
+/// A held page: its tree, its bytes, and the page, decoded once a walk reads it.
 struct Held {
-    page: Arc<Page>,
+    tree: Tree,
+    page: OnceLock<Arc<Page>>,
     bytes: Vec<u8>,
 }
 
@@ -100,34 +101,46 @@ impl Inline {
         let mut pages = BTreeMap::new();
         for _ in 0..count {
             let start = reader.rest();
-            let key = Key::read(reader)?;
+            let tree = Key::read(reader)?.position.tree;
             let named = start
                 .get(..start.len() - reader.rest().len())
                 .unwrap_or_default()
                 .to_vec();
             let bytes = reader.bytes()?;
-            let page = match key.position.tree {
-                Tree::Order => Page::Order(OrderPage::decode(&bytes)?),
-                Tree::View | Tree::Marks | Tree::Directory => Page::View(ViewPage::decode(&bytes)?),
-            };
             pages.insert(
                 named,
                 Held {
-                    page: Arc::new(page),
+                    tree,
+                    page: OnceLock::new(),
                     bytes,
                 },
             );
         }
         Ok(Some(Self { pages }))
     }
+
+    /// Keeps only the pages of `tree`: those a walk may still read once the rest are decoded.
+    pub fn keep(&mut self, tree: Tree) {
+        self.pages.retain(|_, held| held.tree == tree);
+    }
 }
 
 impl Nodes for Inline {
     fn read(&self, key: &Key) -> Result<Arc<Page>, Error> {
-        self.pages
+        let held = self
+            .pages
             .get(&name(key))
-            .map(|held| Arc::clone(&held.page))
-            .ok_or_else(|| Error::Store(format!("an entry holds no page at {key:?}")))
+            .ok_or_else(|| Error::Store(format!("an entry holds no page at {key:?}")))?;
+        if let Some(page) = held.page.get() {
+            return Ok(Arc::clone(page));
+        }
+        let page = Arc::new(match key.position.tree {
+            Tree::Order => Page::Order(OrderPage::decode(&held.bytes)?),
+            Tree::View | Tree::Marks | Tree::Directory => {
+                Page::View(ViewPage::decode(&held.bytes)?)
+            }
+        });
+        Ok(Arc::clone(held.page.get_or_init(|| page)))
     }
 
     fn write(&mut self, page: Page) -> Result<Key, Error> {
@@ -139,7 +152,8 @@ impl Nodes for Inline {
         self.pages.insert(
             name(&key),
             Held {
-                page: Arc::new(page),
+                tree: key.position.tree,
+                page: OnceLock::from(Arc::new(page)),
                 bytes,
             },
         );
