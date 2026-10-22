@@ -157,6 +157,14 @@ export class Scale {
         large: drain[1]?.[key] ?? 0,
       });
     gates.push({
+      item: "C2",
+      name: "resumed walk",
+      unit: "documents a drain of 30 due tombstones",
+      n: 300,
+      small: await HeadCost.resume(300, 30),
+      large: await HeadCost.resume(3_000, 30),
+    });
+    gates.push({
       item: "C8",
       name: "searched render",
       unit: "renders from the start a batch",

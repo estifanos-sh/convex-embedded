@@ -93,6 +93,28 @@ export class HeadCost {
     };
   }
 
+  /**
+   * A text drained after `swept` tombstones were dropped and purged, then `fresh` adjacent
+   * characters deleted, each its own record, at the text's middle: the documents the batches read
+   * until it is drained again. Only the fresh tombstones are due, so the swept history, which the
+   * order's summaries skip, must not show.
+   */
+  static async resume(swept: number, fresh: number): Promise<number> {
+    const simulation = await HeadCost.#deleted(swept);
+    do {
+      await simulation.author(0, [[0, 0, "x"]]);
+      await simulation.sequence(0);
+    } while (!(await simulation.drained()));
+    const middle = Math.floor((3 * swept) / 2);
+    const read = simulation.batch.documentsRead;
+    for (let at = fresh - 1; at >= 0; at--) await simulation.author(0, [[middle + at, 1, ""]]);
+    do {
+      await simulation.author(0, [[0, 0, "x"]]);
+      await simulation.sequence(0);
+    } while (!(await simulation.drained()));
+    return simulation.batch.documentsRead - read;
+  }
+
   /** `drops`' text, its second device away with its pin released. */
   static async #deleted(tombstones: number): Promise<Simulation> {
     const simulation = new Simulation(2, Number.POSITIVE_INFINITY);
