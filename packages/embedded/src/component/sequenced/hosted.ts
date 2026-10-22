@@ -140,7 +140,8 @@ export class Hosted {
     const mint = new Mint(this.writer, clock);
     // The placement takes the pages the compile opened, every one the head's version holds.
     const { edits, pages } = await Compile.field(ctx.db, write, this.writer, mint);
-    Compile.logged(false, edits);
+    const changes = resolvedBytes(edits);
+    Compile.logged(false, edits, changes);
     if (edits.length === 0) return false;
     await this.#admit(ctx.db, admission, counter, mint.clock);
     await new Batch(ctx).hosted(
@@ -153,7 +154,7 @@ export class Hosted {
         base: read.base,
         clock,
         merged: true,
-        changes: Bytes.buffer(resolvedBytes(edits)),
+        changes: Bytes.buffer(changes),
         pin: read.base,
       },
       pages,

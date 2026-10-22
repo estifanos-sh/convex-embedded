@@ -44,16 +44,19 @@ function claimed(data: Uint8Array): readonly [number, Uint8Array | undefined] {
   return [claim, data.length > 9 ? data.subarray(9) : undefined];
 }
 
-/** The data of a slot holding `value` (none once unset), claimed by `claim` when it is a fold's. */
-function data(value: Value | undefined, claim: number): Uint8Array | undefined {
-  if (claim === 0) return value === undefined ? undefined : Values.encode(value);
-  const encoded = value === undefined ? new Uint8Array(0) : Values.encode(value);
-  const out = new Uint8Array(9 + encoded.length);
+/**
+ * The data of a slot holding the value `encoded` encodes (none once unset), claimed by `claim` when
+ * it is a fold's.
+ */
+function data(encoded: Uint8Array | undefined, claim: number): Uint8Array | undefined {
+  if (claim === 0) return encoded;
+  const held = encoded ?? new Uint8Array(0);
+  const out = new Uint8Array(9 + held.length);
   out[0] = CLAIMED;
   const view = new DataView(out.buffer, 1, 8);
   view.setUint32(0, Math.floor(claim / 2 ** 32));
   view.setUint32(4, claim >>> 0);
-  out.set(encoded, 9);
+  out.set(held, 9);
   return out;
 }
 
@@ -146,14 +149,19 @@ export class Mapping {
     const [at, held] = find(this.view, name, spelled);
     if (claim === 0 && claimOf(this.view, at, held) > 0) return;
     const value = edit.kind === "assign" ? edit.value : undefined;
+    const encoded = value === undefined ? undefined : Values.encode(value);
     const leaves =
-      value !== undefined
+      encoded !== undefined
         ? [
             new Row(
               name,
               1,
-              new Grammar().byte(0x05).lp(encoder.encode(edit.key)).byte(0).value(value).bytes,
-              data(value, claim),
+              new Grammar()
+                .byte(0x05)
+                .lp(encoder.encode(edit.key))
+                .byte(0)
+                .raw(Values.hash(encoded)).bytes,
+              data(encoded, claim),
             ),
           ]
         : claim === 0
@@ -239,6 +247,25 @@ export class Members {
     return out;
   }
 
+  /** Its leaves holding a member, in key order: none a fold removed. */
+  live(): Leaf[] {
+    const out: Leaf[] = [];
+    for (const leaf of this.view.all()) {
+      if (leaf.data === undefined)
+        throw new EmbeddedInvariantError("sequence: a set leaf with no member");
+      if (claimed(leaf.data)[1] !== undefined) out.push(leaf);
+    }
+    return out;
+  }
+
+  /** The member a live leaf holds. */
+  static decode(this: void, leaf: Leaf): Value {
+    const member = Members.member(leaf);
+    if (member === undefined)
+      throw new EmbeddedInvariantError("sequence: a set leaf with no member");
+    return member;
+  }
+
   /** The member a leaf holds: none for a slot a fold removed. */
   static member(this: void, leaf: Leaf): Value | undefined {
     if (leaf.data === undefined)
@@ -261,14 +288,15 @@ export class Members {
     const key = Key.of(edit.value);
     const [at, held] = find(this.view, key, whole);
     if (claim === 0 && claimOf(this.view, at, held) > 0) return;
+    const encoded = edit.kind === "add" ? Values.encode(edit.value) : undefined;
     const leaves =
-      edit.kind === "add"
+      encoded !== undefined
         ? [
             new Row(
               key,
               1,
-              new Grammar().byte(0x06).lp(key).value(edit.value).bytes,
-              data(edit.value, claim),
+              new Grammar().byte(0x06).lp(key).raw(Values.hash(encoded)).bytes,
+              data(encoded, claim),
             ),
           ]
         : claim === 0

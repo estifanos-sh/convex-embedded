@@ -40,14 +40,14 @@ export class Values {
     return left.length - right.length;
   }
 
-  /** Byte strings as Rust orders `[u8]`. */
-  static bytes(a: Uint8Array, b: Uint8Array): number {
-    const length = Math.min(a.length, b.length);
+  /** Byte strings as Rust orders `[u8]`: `a`'s first `end` bytes against `b`. */
+  static bytes(a: Uint8Array, b: Uint8Array, end = a.length): number {
+    const length = Math.min(end, b.length);
     for (let at = 0; at < length; at++) {
       const diff = (a[at] ?? 0) - (b[at] ?? 0);
       if (diff !== 0) return diff;
     }
-    return a.length - b.length;
+    return end - b.length;
   }
 
   /** An object's present fields in UTF-8 order of their names, as a Convex object holds them. */
@@ -124,6 +124,11 @@ export class Values {
 
   /** `val(v) = H(value, encode(v))`. */
   static digest(value: Value): Uint8Array {
-    return new Hasher(Domain.VISIBLE_VALUE).fixed(Values.encode(value)).finish();
+    return Values.hash(Values.encode(value));
+  }
+
+  /** `val(v)` of a value already encoded. */
+  static hash(encoded: Uint8Array): Uint8Array {
+    return new Hasher(Domain.VISIBLE_VALUE).fixed(encoded).finish();
   }
 }

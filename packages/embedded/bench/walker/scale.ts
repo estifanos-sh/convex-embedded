@@ -10,6 +10,7 @@ import type { HeadReads } from "./composite";
 import { FanCost } from "./fan";
 import { FilesCost } from "./files";
 import { HeadCost } from "./heads";
+import { ListCost } from "./lists";
 import { MarkRead } from "./markread";
 import { MeterCost } from "./meter";
 import { NamesCost } from "./names";
@@ -223,6 +224,33 @@ export class Scale {
       small: SlotsCost.run(100_000),
       large: SlotsCost.run(1_000_000),
     });
+    gates.push(
+      {
+        item: "Q6",
+        name: "sweeps",
+        unit: "order reads and elements stepped",
+        n: 600,
+        small: ListCost.sweeps(600),
+        large: ListCost.sweeps(6_000),
+      },
+      {
+        item: "Q8",
+        name: "members",
+        unit: "values decoded",
+        n: 500,
+        small: ListCost.members(500),
+        large: ListCost.members(5_000),
+      },
+      {
+        item: "Q9",
+        name: "settle",
+        unit: "order reads and elements stepped",
+        n: 200,
+        small: ListCost.settle(200),
+        large: ListCost.settle(2_000),
+        bound: 20,
+      },
+    );
     for (const [name, run] of [
       ["overlaps", OverlapCost.assign],
       ["reopened", OverlapCost.reopened],

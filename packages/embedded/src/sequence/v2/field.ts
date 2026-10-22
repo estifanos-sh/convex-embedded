@@ -18,11 +18,9 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Digest, Grammar } from "../digest";
 import { Id, type Writer } from "../id";
-import { Key } from "../key";
 import { type Change, child, type Edit as Positional, type Path } from "../op";
 import type { Base } from "../diff";
 import { type Kind, Schema } from "../schema";
-import type { Member } from "../diff";
 import { Values } from "../values";
 import { Aliases } from "./aliases";
 import { Codec } from "./codec";
@@ -492,13 +490,13 @@ export class Field implements Base {
   /** Whether sequence container `handle` holds no tombstone, dropped run, override or mark. */
   #settled(handle: number): boolean {
     const body = this.#held(handle).body;
-    const held =
-      body.kind === "text" ? [body.text] : body.kind === "list" ? body.list.siblings() : [];
-    return held.every(
-      (each) =>
-        each.order.total === each.order.visible &&
-        each.overrides.length === 0 &&
-        each.marks.length === 0,
+    if (body.kind === "list") return body.list.settled;
+    if (body.kind !== "text") return true;
+    const text = body.text;
+    return (
+      text.order.total === text.order.visible &&
+      text.overrides.length === 0 &&
+      text.marks.length === 0
     );
   }
 
@@ -762,7 +760,7 @@ export class Field implements Base {
   #orders(handle: number): Order[] {
     const body = this.#held(handle).body;
     if (body.kind === "text") return [body.text.order];
-    if (body.kind === "list") return body.list.siblings().map((sibling) => sibling.order);
+    if (body.kind === "list") return body.list.history().map((sibling) => sibling.order);
     return [];
   }
 
@@ -849,7 +847,7 @@ export class Field implements Base {
     for (const handle of this.#history.keys()) {
       const body = this.#held(handle).body;
       const held =
-        body.kind === "text" ? [body.text] : body.kind === "list" ? body.list.siblings() : [];
+        body.kind === "text" ? [body.text] : body.kind === "list" ? body.list.history() : [];
       for (const sibling of held) {
         for (const override of sibling.overrides) overrides.push([override.writer, override.pin]);
         for (const mark of sibling.marks) marks.push(mark.writer);
@@ -1271,7 +1269,7 @@ export class Field implements Base {
     const body = this.#held(handle).body;
     if (body.kind !== "text" && body.kind !== "list") return;
     if (!this.#settled(handle)) this.#history.set(handle, 1);
-    const held = body.kind === "text" ? [body.text] : body.list.siblings();
+    const held = body.kind === "text" ? [body.text] : body.list.history();
     for (const each of held)
       for (const writer of [...each.overrides.writers(), ...each.marks.writers()])
         this.#hold(handle, writer);
@@ -1960,11 +1958,9 @@ export class Field implements Base {
     return body?.kind === "cell" ? body.cell : undefined;
   }
 
-  set(path: Path): readonly Member[] {
+  set(path: Path): readonly Leaf[] {
     const body = this.#read(path);
-    return body?.kind === "set"
-      ? body.set.members().map((value) => ({ key: Key.of(value), value }))
-      : [];
+    return body?.kind === "set" ? body.set.live() : [];
   }
 
   map(path: Path): ReadonlyMap<string, Value> {

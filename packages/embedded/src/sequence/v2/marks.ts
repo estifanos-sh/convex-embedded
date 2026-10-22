@@ -84,9 +84,6 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 const same = (a: Assigned | undefined, b: Assigned | undefined): boolean =>
   a === undefined ? b === undefined : b !== undefined && a.same(b);
 
-/** Keys in byte order. */
-const compare = (a: string, b: string): number => Values.bytes(Values.utf8(a), Values.utf8(b));
-
 /** A mark view leaf: one stretch, with the value it renders kept beside its bytes, unhashed. */
 class Marked implements Leaf {
   #level: number | undefined;
@@ -178,13 +175,9 @@ export class Marks {
         .raw(seq)
         .byte(value === undefined ? 0 : 1);
     }
-    if (value !== undefined) bytes.value(value);
-    return new Marked(
-      new Grammar().id(first).lp(name).bytes,
-      weight,
-      bytes.bytes,
-      value === undefined ? undefined : Values.encode(value),
-    );
+    const encoded = value === undefined ? undefined : Values.encode(value);
+    if (encoded !== undefined) bytes.raw(Values.hash(encoded));
+    return new Marked(new Grammar().id(first).lp(name).bytes, weight, bytes.bytes, encoded);
   }
 
   /** `leaf` weighing `weight` instead. */
@@ -235,7 +228,7 @@ export class Marks {
    */
   #seek(order: Order, name: Uint8Array, rank: number): number {
     return this.starts.search((entry) => {
-      const named = Values.bytes(entry.subarray(0, entry.length - ID), name);
+      const named = Values.bytes(entry, name, entry.length - ID);
       return named === 0 ? Marks.#rank(order, entry) < rank : named < 0;
     });
   }
@@ -642,6 +635,6 @@ export class Marks {
       if (value !== undefined)
         out.push([start, start + View.extent("marks", leaf), Marks.#key(leaf), value]);
     }
-    return out.sort((a, b) => a[0] - b[0] || compare(a[2], b[2]));
+    return out.sort((a, b) => a[0] - b[0] || Values.compare(a[2], b[2]));
   }
 }

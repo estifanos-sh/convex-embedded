@@ -65,7 +65,7 @@ function logged(writer: Writer, line: (name: string, bytes: Uint8Array) => void)
   ] as const) {
     const passes = (count: number): boolean => {
       try {
-        Logged.check(text, [
+        const edits = [
           new Resolved([], {
             kind: "text",
             edit: {
@@ -75,7 +75,8 @@ function logged(writer: Writer, line: (name: string, bytes: Uint8Array) => void)
               text: ch.repeat(count),
             },
           }),
-        ]);
+        ];
+        Logged.check(text, edits, resolvedBytes(edits));
         return true;
       } catch {
         return false;

@@ -38,6 +38,7 @@ import type { Content, ListEdit, ListOp } from "./ops";
 import { type Range, Resolve } from "./resolve";
 import { Run } from "./run";
 import { Slots } from "./slots";
+import { Starts } from "../starts";
 import { type Key, type Locator, type Nodes, type Page, Pages, type Position } from "./store";
 import { Lazy } from "./summary";
 import { Tag } from "./tag";
@@ -163,6 +164,17 @@ export class List {
   /** Sibling lists; the root list is the first, and every other is found by its parent node. */
   #lists = new Slots<Sibling>();
   #siblings = new Ids();
+  /**
+   * The sibling lists, by slot, that may hold a tombstone, a dropped run, an override or a mark:
+   * filed when one is taken out or placed on a writer's own branch, unfiled once collection finds
+   * one holding none, so the sweeps visit what history holds, never every list.
+   */
+  #history = new Starts();
+  /**
+   * Each writer's sibling lists, by slot, holding its overrides or own-authored-delete marks:
+   * unfiled once its expiry finds one holding none.
+   */
+  #writers = new Map<string, { readonly writer: Writer; readonly slots: Starts }>();
   /** Each run of placement keys, found by its first. */
   #keys = new Slots<Keyed>();
   #keyed = new Ids();
@@ -191,6 +203,13 @@ export class List {
     const out = new List(this.container, this.tree, this.plain);
     out.#lists = this.#lists.clone();
     out.#siblings = this.#siblings.clone();
+    out.#history = this.#history.clone();
+    out.#writers = new Map(
+      Array.from(this.#writers, ([hex, { writer, slots }]) => [
+        hex,
+        { writer, slots: slots.clone() },
+      ]),
+    );
     out.#keys = this.#keys.clone();
     out.#keyed = this.#keyed.clone();
     out.#stale = new Map(this.#stale);
@@ -240,14 +259,50 @@ export class List {
 
   /** Sibling list `parent`, made when first named, this list's own to change. */
   #sibling(parent: Id | undefined): Sibling {
+    return this.#own(this.#made(parent));
+  }
+
+  /** The slot of sibling list `parent`, made when the list holds none, and marked changed. */
+  #made(parent: Id | undefined): number {
     this.#unsave(parent);
     const slot = this.#slot(parent);
-    if (slot !== undefined) return this.#own(slot);
+    if (slot !== undefined) return slot;
     const container = parent === undefined ? this.container : UNWRITTEN;
     const made = new Sibling(parent, new Order(container), new View(container), this.#owner);
     made.order.aliases = this.#aliases;
-    if (parent !== undefined) this.#siblings.set(parent, this.#lists.push(made));
-    return made;
+    const at = this.#lists.push(made);
+    if (parent !== undefined) this.#siblings.set(parent, at);
+    return at;
+  }
+
+  /** Whether sibling list `sibling` holds no tombstone, dropped run, override or mark. */
+  static #clear(this: void, sibling: Sibling): boolean {
+    return (
+      sibling.order.total === sibling.order.visible &&
+      sibling.overrides.length === 0 &&
+      sibling.marks.length === 0
+    );
+  }
+
+  /** Whether sibling list `sibling` holds `writer`'s overrides or own-authored-delete marks. */
+  static #kept(this: void, sibling: Sibling, writer: Writer): boolean {
+    return sibling.overrides.of(writer).length > 0 || sibling.marks.of(writer).length > 0;
+  }
+
+  /**
+   * File sibling list `slot` in `history` while it holds anything a sweep reads, and in `holding`
+   * under `writer` in `writers` while it holds that writer's overrides or marks.
+   */
+  #note(slot: number, writer: Writer | undefined): void {
+    const sibling = this.#lists.get(slot);
+    if (!List.#clear(sibling)) this.#history.set(slot, 1);
+    if (writer !== undefined && List.#kept(sibling, writer)) this.#hold(slot, writer);
+  }
+
+  #hold(slot: number, writer: Writer): void {
+    let held = this.#writers.get(writer.hex);
+    if (held === undefined) this.#writers.set(writer.hex, (held = { writer, slots: new Starts() }));
+    held.slots.set(slot, 1);
   }
 
   #held(parent: Id | undefined): Sibling {
@@ -433,7 +488,9 @@ export class List {
   }
 
   #hide(parent: Id | undefined, from: number, to: number): void {
-    this.#sibling(parent).view.replace(from, to, []);
+    const slot = this.#made(parent);
+    this.#own(slot).view.replace(from, to, []);
+    this.#note(slot, undefined);
     this.#touched(parent);
   }
 
@@ -485,6 +542,7 @@ export class List {
     const run = new Run(first, len, canon, placement.depth, tag);
     if (content.kind === "item") run.held().item = content.item;
     lane.insert(placement, run, left, placing);
+    if (placing.own) this.#note(this.#made(parent), placing.writer);
     this.#file(first, len, parent);
     let placed: (readonly [Id, Content])[];
     if (content.kind === "values") {
@@ -581,6 +639,7 @@ export class List {
     const sibling = this.#sibling(parent);
     const ends = Lane.ends(sibling.order, range.first, range.last);
     const [intervals, passed] = sibling.lane().select(range, ends, placing);
+    if (placing.own) this.#note(this.#made(parent), placing.writer);
     const moved: (readonly [Id, Id])[] = [];
     for (const [from, to] of passed)
       for (let at = from; at < to; at++) {
@@ -630,12 +689,12 @@ export class List {
 
   /**
    * Every placement of `item` that renders, ordered by list and rank: its newest, and the live ones
-   * a move found beside the one it left.
+   * a move found beside the one it left (`older`, each once).
    */
-  #live(item: Id, older: readonly (readonly [Id, Id])[]): Live[] {
-    const keys = [this.#tail(item)[1].id];
-    for (const [held, key] of older)
-      if (held.equals(item) && !keys.some((known) => known.equals(key))) keys.push(key);
+  #live(item: Id, older: ReadonlyMap<string, Id>): Live[] {
+    const tail = this.#tail(item)[1].id;
+    const keys = [tail];
+    for (const key of older.values()) if (!key.equals(tail)) keys.push(key);
     const out: Live[] = [];
     for (const key of keys) {
       const [parent, spot] = this.#spot(key);
@@ -651,18 +710,32 @@ export class List {
    * closes a cycle put back where it stood.
    */
   settle(settle: Settle, placing: Placing, op: { next: number }): Placed[] {
+    const prior = new Set(settle.prior.map((item) => item.key));
+    const older = new Map<string, Map<string, Id>>();
+    for (const [item, key] of settle.older) {
+      let keys = older.get(item.key);
+      if (keys === undefined) older.set(item.key, (keys = new Map()));
+      keys.set(key.key, key);
+    }
     const wanted: (readonly [Id, boolean, boolean])[] = [];
     if (placing.seq < FOLD) {
       for (const item of settle.placed)
-        if (settle.prior.some((held) => held.equals(item)) || this.retracted(item) !== undefined)
+        if (prior.has(item.key) || this.retracted(item) !== undefined)
           wanted.push([item, true, false]);
       for (const item of settle.retracted) wanted.push([item, true, false]);
     }
     for (const [item] of settle.moved) wanted.push([item, false, true]);
+    // A law run again for an item finds nothing left to take out: each runs once.
+    const ran = new Set<string>();
+    const none = new Map<string, Id>();
     const out: Placed[] = [];
-    for (const [item, retract, keep] of wanted)
+    for (const [item, retract, keep] of wanted) {
+      const law = `${item.key} ${retract} ${keep}`;
+      if (ran.has(law)) continue;
+      ran.add(law);
+      const others = older.get(item.key) ?? none;
       for (;;) {
-        let live = this.#live(item, settle.older);
+        let live = this.#live(item, others);
         if (keep) {
           let newest: Tag | undefined;
           for (const held of live) newest = Tag.newest(newest, held.tag);
@@ -678,6 +751,7 @@ export class List {
         const placed = this.#unplace(first.key, retract, true, tag);
         if (placed !== undefined) out.push(placed);
       }
+    }
     if (this.tree && placing.seq < FOLD)
       for (const [item, left] of settle.moved) out.push(...this.#cycle(item, left, placing, op));
     return out;
@@ -689,7 +763,7 @@ export class List {
    * under it).
    */
   #cycle(item: Id, left: Left, placing: Placing, op: { next: number }): Placed[] {
-    const live = this.#live(item, []);
+    const live = this.#live(item, new Map());
     const held = live[0];
     if (held === undefined || live.length !== 1) return [];
     const parent = held.parent;
@@ -1002,6 +1076,11 @@ export class List {
       own.lane().reclaim(from, to);
       this.#unsave(own.parent);
     }
+    const moved = this.#writers.get(from.hex);
+    if (moved !== undefined) {
+      this.#writers.delete(from.hex);
+      for (const slot of moved.slots.keys()) this.#hold(slot, to);
+    }
     this.#aliases = this.#aliases.add(from, to);
   }
 
@@ -1010,6 +1089,22 @@ export class List {
     const out: Sibling[] = [];
     for (let slot = 0; slot < this.#lists.length; slot++) out.push(this.#lists.get(slot));
     return out;
+  }
+
+  /**
+   * The sibling lists that may hold a tombstone, a dropped run, an override or a mark: every other
+   * one holds none.
+   */
+  history(): Sibling[] {
+    return this.#history.keys().map((slot) => this.#lists.get(slot));
+  }
+
+  /**
+   * Whether no sibling list holds a tombstone, dropped run, override or mark, as the last
+   * collection found them.
+   */
+  get settled(): boolean {
+    return this.#history.empty;
   }
 
   /**
@@ -1046,20 +1141,22 @@ export class List {
     return true;
   }
 
-  /** Whether any sibling list holds `writer`'s overrides or own-authored-delete marks. */
+  /**
+   * Whether any sibling list holds `writer`'s overrides or own-authored-delete marks, as its last
+   * expiry found them.
+   */
   keeps(writer: Writer): boolean {
-    return this.siblings().some(
-      (sibling) => sibling.overrides.of(writer).length > 0 || sibling.marks.of(writer).length > 0,
-    );
+    return this.#writers.get(writer.hex)?.slots.empty === false;
   }
 
   /**
-   * Clear `writer`'s overrides and own-authored-delete marks its pin `pin` has reached, in every
-   * sibling list holding any.
+   * Clear `writer`'s overrides and own-authored-delete marks its pin `pin` has reached, in the
+   * sibling lists `writers` files under it.
    */
   expire(writer: Writer, pin: number): number {
     let gone = 0;
-    for (let slot = 0; slot < this.#lists.length; slot++) {
+    const holding = this.#writers.get(writer.hex)?.slots;
+    for (const slot of holding?.keys() ?? []) {
       const held = this.#lists.get(slot);
       const reached =
         (held.overrides.of(writer)[0]?.placed.seq ?? Number.POSITIVE_INFINITY) <= pin ||
@@ -1068,18 +1165,19 @@ export class List {
         gone += this.#own(slot).lane().expire(writer, pin);
         this.#unsave(held.parent);
       }
+      if (!List.#kept(this.#lists.get(slot), writer)) holding?.unfile(slot, slot);
     }
     return gone;
   }
 
   /**
-   * Purge, in every sibling list, each dropped run no record standing at or past `pin` can read
-   * (docs/laws/retention.md), but an item's first placement that names its newest while that
-   * stands.
+   * Purge, in every sibling list history holds, each dropped run no record standing at or past
+   * `pin` can read (docs/laws/retention.md), but an item's first placement that names its newest
+   * while that stands; a list it leaves holding nothing leaves history.
    */
   collect(pin: number): boolean {
     let purged = false;
-    for (let slot = 0; slot < this.#lists.length; slot++) {
+    for (const slot of this.#history.keys()) {
       const held = this.#lists.get(slot);
       let at = 0;
       for (;;) {
@@ -1094,6 +1192,7 @@ export class List {
           purged = true;
         } else at = next + len;
       }
+      if (List.#clear(this.#lists.get(slot))) this.#history.unfile(slot, slot);
     }
     return purged;
   }
@@ -1183,12 +1282,14 @@ export class List {
     sibling.marks = marks;
     sibling.inline = inline !== undefined;
     this.#unsaved.delete(parent?.key ?? "");
-    const slot = this.#slot(parent);
+    let slot = this.#slot(parent);
     if (slot !== undefined) this.#lists.set(slot, sibling);
     else {
-      const at = this.#lists.push(sibling);
-      if (parent !== undefined) this.#siblings.set(parent, at);
+      slot = this.#lists.push(sibling);
+      if (parent !== undefined) this.#siblings.set(parent, slot);
     }
+    this.#note(slot, undefined);
+    for (const writer of [...overrides.writers(), ...marks.writers()]) this.#hold(slot, writer);
   }
 
   /** Fill the unloaded page at `key`'s position, of the sibling list its container names. */

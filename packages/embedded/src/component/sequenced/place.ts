@@ -1,6 +1,6 @@
 import { encodeRoots } from "../../sequence/v2/roots";
 import type { Value } from "convex/values";
-import { decodeResolved, encodeEntry } from "../../sequence/op";
+import { decodeResolved, encodeEntry, resolvedBytes } from "../../sequence/op";
 import { FOLD } from "../../sequence/v2/integrate";
 import { Mint } from "../../sequence/v2/mint";
 import { Edit as Op2Edit } from "../../sequence/v2/ops";
@@ -201,7 +201,7 @@ export class Place {
         .resolve(changes, resolving, new Mint(writer, clock))
         .map((form) => new Op2Edit([], form));
       if (edits.length === 0) return undefined;
-      Compile.logged(true, edits);
+      Compile.logged(true, edits, resolvedBytes(edits));
       const record: Placing = {
         field: doc.field,
         writer: Bytes.buffer(writer.bytes),

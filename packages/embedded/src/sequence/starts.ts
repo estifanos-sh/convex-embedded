@@ -125,6 +125,11 @@ export class Starts {
     return slot === 0 ? undefined : bucket.keys[slot - 1];
   }
 
+  /** Whether it holds no key. */
+  get empty(): boolean {
+    return this.#buckets.length === 0;
+  }
+
   /** Every key, in order. */
   keys(): number[] {
     const out: number[] = [];

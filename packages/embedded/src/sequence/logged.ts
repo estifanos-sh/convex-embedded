@@ -8,7 +8,6 @@
  */
 import { EmbeddedInadmissibleError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
-import { resolvedBytes } from "./op";
 import type { Edit } from "./v2/ops";
 
 /** A key and its terminator, as a document holds it. */
@@ -85,10 +84,11 @@ function prefix(len: number): number {
 export class Logged {
   /**
    * Refuses `edits`, a record's write of one field of a text (`text`) or another kind, whose log
-   * row could pass `documentBytes`: `limitExceeded`, naming the bound.
+   * row could pass `documentBytes`: `limitExceeded`, naming the bound. `changes` is their
+   * `resolvedBytes`, which the caller keeps.
    */
-  static check(this: void, text: boolean, edits: readonly Edit[]): void {
-    const written = resolvedBytes(edits).length;
+  static check(this: void, text: boolean, edits: readonly Edit[], changes: Uint8Array): void {
+    const written = changes.length;
     let kept = written;
     if (text)
       for (const edit of edits)

@@ -21,13 +21,9 @@ import { type Change, child, type Edit, minted, type Path } from "./op";
 import { type Kind, Schema } from "./schema";
 import { advance, scalars, type Text } from "./text/delta";
 import { type Fields, Values } from "./values";
+import { Members } from "./v2/keyed";
 import type { Text as Sequence } from "./v2/text";
-
-/** A set's member: its Convex index key, which orders and identifies it, and its value. */
-export interface Member {
-  readonly key: Uint8Array;
-  readonly value: Value;
-}
+import type { Leaf } from "./v2/view";
 
 /**
  * What the write law reads of the base a write stands on, a container at a time by its path: a
@@ -44,8 +40,8 @@ export interface Base {
   count(path: Path): number;
   /** A cell's value, once one is assigned. */
   cell(path: Path): Value | undefined;
-  /** A set's members. */
-  set(path: Path): readonly Member[];
+  /** A set's members as its leaves hold them, in order of their keys (their Convex index keys). */
+  set(path: Path): readonly Leaf[];
   /** A map's plain keys. */
   map(path: Path): ReadonlyMap<string, Value>;
   /** Visit the items a list holds under `parent` (none: the list, or a tree's root), in order. */
@@ -765,19 +761,39 @@ export class Diff {
     if (delta !== 0) this.#push(path, { kind: "count", delta });
   }
 
-  #set(path: Path, members: readonly Member[], written: Value): void {
+  /** The held leaves' keys merge-walked against the written members': only a removed one decodes. */
+  #set(path: Path, held: readonly Leaf[], written: Value): void {
     if (!Array.isArray(written))
       throw new EmbeddedInvalidArgumentError("a set's value is an array");
-    const held = [...members].sort((a, b) => Values.bytes(a.key, b.key));
-    const wanted = new Map<string, Member>();
-    for (const value of written) wanted.set(Key.text(value), { key: Key.of(value), value });
-    const heldKeys = new Set(held.map((member) => Key.text(member.value)));
-    for (const member of held)
-      if (!wanted.has(Key.text(member.value)))
-        this.#push(path, { kind: "remove", value: member.value });
-    for (const member of [...wanted.values()].sort((a, b) => Values.bytes(a.key, b.key)))
-      if (!heldKeys.has(Key.text(member.value)))
-        this.#push(path, { kind: "add", value: member.value });
+    const sorted = written
+      .map((value) => ({ key: Key.of(value), value }))
+      .sort((a, b) => Values.bytes(a.key, b.key));
+    const wanted: { readonly key: Uint8Array; readonly value: Value }[] = [];
+    for (const member of sorted) {
+      const last = wanted[wanted.length - 1];
+      if (last !== undefined && Values.bytes(last.key, member.key) === 0) wanted.pop();
+      wanted.push(member);
+    }
+    let next = 0;
+    for (const leaf of held) {
+      let found = wanted[next];
+      while (found !== undefined && Values.bytes(found.key, leaf.key) < 0) {
+        next += 1;
+        found = wanted[next];
+      }
+      if (found === undefined || Values.bytes(found.key, leaf.key) !== 0)
+        this.#push(path, { kind: "remove", value: Members.decode(leaf) });
+    }
+    let at = 0;
+    for (const { key, value } of wanted) {
+      let leaf = held[at];
+      while (leaf !== undefined && Values.bytes(leaf.key, key) < 0) {
+        at += 1;
+        leaf = held[at];
+      }
+      if (leaf === undefined || Values.bytes(leaf.key, key) !== 0)
+        this.#push(path, { kind: "add", value });
+    }
   }
 
   /** `fresh`: the map of an item this record places, whose plain fields its placement carries. */

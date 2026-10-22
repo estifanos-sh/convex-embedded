@@ -115,13 +115,14 @@ export class Compile {
       const { edits, again } = text
         ? await Compile.text(db, write, writer, new Mint(writer, from))
         : await Compile.field(db, write, writer, new Mint(writer, from));
-      Compile.logged(text, edits);
+      const bytes = Compile.#text(edits);
+      Compile.logged(text, edits, bytes.changes);
       return {
-        bytes: Compile.#text(edits),
+        bytes,
         head: async (author: Writer): Promise<Bytes2> => {
-          const out = await again(new Mint(author, 0));
-          Compile.logged(text, out);
-          return Compile.#text(out);
+          const out = Compile.#text(await again(new Mint(author, 0)));
+          Compile.logged(text, out.edits, out.changes);
+          return out;
         },
       };
     };
@@ -344,9 +345,9 @@ export class Compile {
   }
 
   /** Refuses a write whose log row could pass a document, as the device refuses it (`Logged`). */
-  static logged(this: void, text: boolean, edits: readonly Edit2[]): void {
+  static logged(this: void, text: boolean, edits: readonly Edit2[], changes: Uint8Array): void {
     try {
-      Logged.check(text, edits);
+      Logged.check(text, edits, changes);
     } catch (error) {
       if (!(error instanceof EmbeddedInadmissibleError)) throw error;
       throw new ConvexError({
