@@ -229,8 +229,7 @@
     ]
   },
   "scripts": {
-    "prepack": "node ../../tools/build.ts all",
-    "postpack": "rm -f README.md"
+    "prepack": "node ../../tools/build.ts all"
   },
   "dependencies": {
     "esbuild": "catalog:",

@@ -1450,7 +1450,8 @@ try {
     );
   } else if (artifact === "all") {
     run("node", [join(ROOT, "tools/generate.ts"), "--check"]);
-    // The tree's one README is the root's; the tarball carries a copy, which `postpack` removes.
+    // The tree's one README is the root's; the tarball carries a gitignored copy.
+    // pnpm 11 stats every packed file after `postpack`, so a `postpack` that removes the copy fails the pack.
     copyFileSync(join(ROOT, "README.md"), join(PACKAGE, "README.md"));
     run(VP, ["pack"], { cwd: PACKAGE });
     built(await wasm(false, false));
