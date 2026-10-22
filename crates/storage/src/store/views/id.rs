@@ -33,6 +33,30 @@ impl Id<'_> {
         })
     }
 
+    /// What a push names `id` by: the hosted id of the row this device minted it for once its
+    /// settlement answered one, whether it still awaits that, or neither, for any other id.
+    pub fn bound(&self, id: &str) -> Result<crate::types::Binding, StorageError> {
+        self.store.snapshot(|txn| txn.id_bound(id))
+    }
+
+    /// The id the row this device minted `id` for is filed under: its hosted id once its
+    /// settlement filed it there, its minted id kept as its lineage, else `id` itself.
+    pub fn filed(&self, id: &str) -> Result<String, StorageError> {
+        let Some(minted) = value::Minted::decode(id) else {
+            return Ok(id.to_owned());
+        };
+        self.store.snapshot(|txn| {
+            if txn.store().validate_id_mapping_table(minted.table).is_err()
+                || txn.id_read(minted.table, id)?.is_some()
+            {
+                return Ok(id.to_owned());
+            }
+            Ok(txn
+                .lineage_read(minted.table, id)?
+                .unwrap_or_else(|| id.to_owned()))
+        })
+    }
+
     /// The table the row id `id` belongs to: the one a minted id names, else the one a hosted
     /// id's table number names once a page or settlement carried one of its rows.
     pub fn owner(&self, id: &str) -> Result<Option<String>, StorageError> {

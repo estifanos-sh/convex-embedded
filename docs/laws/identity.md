@@ -199,14 +199,31 @@ unplace's target), and applies only where they hold, so no op lands by position 
   under its hosted id, and every id it holds lands as the deployment wrote it, never rewritten:
   a hosted id names the row filed under it, or a row the device does not hold, which reads as
   missing as Convex's `get` of a missing document does. A row this device inserts is filed under
-  the id it minted until its insert settles, and a hosted id that names such a row (its settlement
-  answered it) lands as the minted id, so an index, search filter or page over a reference matches
-  by the id the row is filed under. A file the device does not hold yet lands as a stable alias,
+  the id it minted, `<table>|<36 hex>` (sixteen bytes, then a two-byte Fletcher-16 of the table's
+  UTF-8 and those bytes, so no other text and no other table's id reads as one; `value::Minted`,
+  `lib/minted.ts`), until its insert settles, and a hosted id that names such a row meanwhile
+  lands as the minted id, so an index, search filter or page over a reference matches by the id
+  the row is filed under. Offline ids are ephemeral: the settlement that answers the row's hosted
+  id files it under that id in its own transaction (its document, index, order and search entries,
+  mapping and head, pending change, revisions, collaborative fields, accepted and queued bases),
+  keeps the minted id as the row's lineage ("Row lineage"), and rewrites what named the minted id:
+  each write that stores one of a row filed under it still records its row, and each queued push
+  holding one records itself, under `[Refs]`, so the settlement reads exactly those, never a table
+  or the queue. A write that names a minted id whose row is filed under its hosted id stores the
+  hosted id, and a call handed one (`get`, `normalizeId`, a write, any argument at any position)
+  reaches the row by its lineage, so an id an application kept still names its row; an insert that
+  leaves the device unsettled drops its records. A file the device does not hold yet lands as a stable alias,
   recorded as that hosted id's mapping, and the file adopts it when it arrives. A hosted id names
   its table by its number: the device keeps the number of each table a page or settlement carried
-  a row of ("Bounds"), so an id a call names without its table finds it, as Convex's does. A push
-  names hosted ids: a replay's arguments, after-images and read rows are bound at dispatch, each
-  id this device minted mapped to its hosted id; a hosted id goes as it is.
+  a row of ("Bounds"), so an id a call names without its table finds it, as Convex's does; a
+  `v.id` of a table whose number the device has not learned holds any hosted id, which the replay
+  judges. A push names hosted ids: a replay's arguments, at any position, and its after-images and
+  read rows are bound at dispatch, each id this device minted mapped to its hosted id; a hosted id
+  goes as it is. An id whose row's insert has not settled goes as minted only behind the record
+  that inserts it, and the deployment, before a handler runs, maps each minted id at any position
+  of its arguments to the hosted row a replay inserted for it through its insertions, leaving one
+  no replay inserted as it came, a row it does not hold. A mutation's argument naming a hosted id
+  the device holds no row of is `EMBEDDED_UNSUPPORTED`.
   Localizing a row costs the references it holds, never the size of a table. A row the device wrote stays held by its write until it settles, and then until every held page has answered after the deployment committed it (an answer at the same time is no proof it was read after), and from then only while a held query lists it, so a row another device deletes before any of this device's pages lists it still leaves. A device's delete
   never erases the hosted id its row maps to: a settlement that maps the row while the deleting
   mutation runs is kept, so a later replay naming the row still binds to it.

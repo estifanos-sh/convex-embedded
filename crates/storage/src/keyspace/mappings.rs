@@ -358,6 +358,37 @@ impl Keys<'_> {
         Ok(())
     }
 
+    /// Files the mapping of `table`'s row `minted`, which maps to `hosted`, under `hosted` as the
+    /// row's own, keeping its head, with `minted` as its lineage; answers whether it held one.
+    pub(crate) fn id_mapping_rekey(
+        &mut self,
+        identity: &str,
+        table: &str,
+        minted: &str,
+        hosted: &str,
+    ) -> Result<bool, StorageError> {
+        let Some(bytes) = self.mapping_record(identity, table, minted)? else {
+            return Ok(false);
+        };
+        let Some((mapping, kept)) = Self::mapped(table, minted, &bytes)? else {
+            return Ok(false);
+        };
+        if mapping.convex_id() != Some(hosted) {
+            return Ok(false);
+        }
+        self.unfind(identity, &mapping)?;
+        let key = self.mapping_key(identity, table, minted)?.into_bytes();
+        self.delete(key);
+        let own = IdMapping {
+            local_id: hosted.to_owned(),
+            ..mapping
+        };
+        let key = self.mapping_key(identity, table, hosted)?.into_bytes();
+        self.write(key, encode(&own, kept));
+        self.lineage_write(identity, table, hosted, minted)?;
+        Ok(true)
+    }
+
     /// The head of `table`'s row `local_document_id`, kept in its mapping.
     pub(crate) fn projection_read(
         &mut self,

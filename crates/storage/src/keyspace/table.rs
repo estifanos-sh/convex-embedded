@@ -18,6 +18,10 @@ const TABLES: u8 = 0x13;
 /// whether to go on.
 pub(crate) type Visit<'v> = dyn FnMut(Fields<'_>, &[u8]) -> Result<bool, StorageError> + 'v;
 
+/// What a move hands each entry to: the key's bytes past the prefix, and the value; it answers
+/// the value the entry moves with.
+pub(crate) type Move<'m> = dyn FnMut(&[u8], Vec<u8>) -> Result<Vec<u8>, StorageError> + 'm;
+
 /// One entry as the layout samples read it: its label, key and value.
 pub(crate) type Entry = (String, Vec<u8>, Vec<u8>);
 
@@ -83,6 +87,7 @@ pub(crate) enum Table {
     ResultsKept = 91,
     FieldRuns = 92,
     Lineages = 93,
+    Refs = 94,
 }
 
 impl Table {
@@ -96,7 +101,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 52] = [
+    pub(crate) const GENERATION: [Self; 53] = [
         Self::Meta,
         Self::MutationsByOwner,
         Self::Mutations,
@@ -111,6 +116,7 @@ impl Table {
         Self::IdMappings,
         Self::IdMappingsDeletedByConvex,
         Self::Lineages,
+        Self::Refs,
         Self::Uploads,
         Self::Remote,
         Self::RemotePageReceipts,
@@ -158,7 +164,7 @@ impl Table {
     /// and `Meta`, only the upload count and the identity state. Nothing else of a generation
     /// outlives a schema change: the queue's floors (`FieldBases`) are written again with each
     /// push the candidate keeps queued.
-    pub(crate) const CARRIED: [Self; 33] = [
+    pub(crate) const CARRIED: [Self; 34] = [
         Self::FieldMeta,
         Self::FieldOrder,
         Self::FieldView,
@@ -174,6 +180,7 @@ impl Table {
         Self::IdMappings,
         Self::IdMappingsDeletedByConvex,
         Self::Lineages,
+        Self::Refs,
         Self::Schedules,
         Self::SchedulesByState,
         Self::SchedulesLocalByState,
@@ -364,6 +371,38 @@ impl Keys<'_> {
     /// The prefix every key of `table` shares, in the active generation.
     pub(crate) fn table(&self, table: Table) -> Key {
         Self::table_at(table, self.generation)
+    }
+
+    /// Moves every entry under `from` to the same key under `to`, each value as `moved` answers
+    /// it from the key's bytes past the prefix and the value.
+    pub(crate) fn moved(
+        &mut self,
+        from: &Key,
+        to: &Key,
+        moved: &mut Move<'_>,
+    ) -> Result<(), StorageError> {
+        let mut entries = Vec::new();
+        self.range(
+            from,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |fields, value| {
+                entries.push((fields.rest().to_vec(), value.to_vec()));
+                Ok(true)
+            },
+        )?;
+        if entries.is_empty() {
+            return Ok(());
+        }
+        self.delete_range(from.as_bytes().to_vec(), from.end());
+        for (rest, value) in entries {
+            let value = moved(&rest, value)?;
+            let mut key = to.as_bytes().to_vec();
+            key.extend_from_slice(&rest);
+            self.write(key, value);
+        }
+        Ok(())
     }
 
     /// Whether any entry lies under `prefix`.

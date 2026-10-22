@@ -199,10 +199,14 @@ impl Txn<'_> {
         )?;
         Ok(hits.hits.first().map_or_else(
             || {
-                format!(
-                    "{REVISIONS}|{}",
-                    value::Hex::encode(&value::Domain::REVISION_ROW.hash(rev_id.as_bytes())[..16])
-                )
+                let hash = value::Domain::REVISION_ROW.hash(rev_id.as_bytes());
+                let mut bits = [0; 16];
+                bits.copy_from_slice(&hash[..16]);
+                value::Minted {
+                    table: REVISIONS,
+                    bits,
+                }
+                .text()
             },
             |hit| hits.id(hit).to_owned(),
         ))

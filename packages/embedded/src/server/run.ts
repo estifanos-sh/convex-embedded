@@ -148,7 +148,8 @@ export class Run {
 
   /** Runs `handler` on `authored` with the run's `ctx`, a replay's on its device's clock and draws. */
   async handle(handler: MutationHandler, authored: Record<string, unknown>): Promise<unknown> {
-    const run = () => handler(this.#context(), authored);
+    const args = await this.capture.lineages.bind(authored);
+    const run = () => handler(this.#context(), args);
     if (this.#time === undefined || this.#stream === undefined) return await run();
     return await withEntropy(this.#time, this.#stream, run);
   }

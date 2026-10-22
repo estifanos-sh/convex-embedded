@@ -153,6 +153,91 @@ impl Value {
         Ok(false)
     }
 
+    /// Hands `found` each id a device minted that the value `bytes` encode holds ([`Tag::ID`]),
+    /// read off the encoding without building it.
+    pub fn minted<'a>(bytes: &'a [u8], found: &mut dyn FnMut(Minted<'a>)) -> Result<(), Refusal> {
+        let mut input = Reader::new(bytes);
+        Self::mints(&mut input, 0, found)?;
+        input.finish()
+    }
+
+    fn mints<'a>(
+        input: &mut Reader<'a>,
+        depth: usize,
+        found: &mut dyn FnMut(Minted<'a>),
+    ) -> Result<(), Refusal> {
+        let start = input.at();
+        let named = match input.clone().byte()? {
+            Tag::ID => {
+                input.byte()?;
+                found(Minted::read(input)?);
+                return Ok(());
+            }
+            Tag::ARRAY | Tag::OBJECT if depth >= Limits::VALUE_NESTING => {
+                return Err(input.refusal_at(start, "a value nested within the depth limit"));
+            }
+            Tag::ARRAY => false,
+            Tag::OBJECT => true,
+            _ => return Self::skip(input),
+        };
+        input.byte()?;
+        for _ in 0..input.count()? {
+            if named {
+                let key = input.text()?;
+                if let Some(id) = Minted::decode(key) {
+                    found(id);
+                }
+            }
+            Self::mints(input, depth + 1, found)?;
+        }
+        Ok(())
+    }
+
+    /// Hands `found` each id a device minted that the value holds, as a string or a record key.
+    pub fn held_minted<'v>(&'v self, found: &mut dyn FnMut(&'v str)) {
+        match self {
+            Self::String(text) if Minted::decode(text).is_some() => found(text),
+            Self::Array(items) => items.iter().for_each(|item| item.held_minted(found)),
+            Self::Object(fields) => {
+                for (key, field) in fields.iter() {
+                    if Minted::decode(key).is_some() {
+                        found(key);
+                    }
+                    field.held_minted(found);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Writes, for every string and record key `renamed` answers a new text for, that text,
+    /// answering whether one was.
+    pub fn rename(&mut self, renamed: &dyn Fn(&str) -> Option<String>) -> bool {
+        match self {
+            Self::String(text) => renamed(text).map(|to| *text = to).is_some(),
+            Self::Array(items) => items
+                .iter_mut()
+                .fold(false, |any, item| item.rename(renamed) | any),
+            Self::Object(fields) => {
+                let mut any = fields
+                    .values_mut()
+                    .fold(false, |any, field| field.rename(renamed) | any);
+                let keys: Vec<(String, String)> = fields
+                    .keys()
+                    .filter_map(|key| renamed(key).map(|to| (key.to_owned(), to)))
+                    .collect();
+                for (from, to) in keys {
+                    if let Some(held) = fields.remove(&from) {
+                        fields.insert(to, held);
+                        any = true;
+                    }
+                }
+                any
+            }
+            _ => false,
+        }
+    }
+
     /// The value `bytes` encode with every pending commit timestamp in it written as `timestamp`,
     /// copied off the encoding without building it.
     pub fn resolve(bytes: &[u8], timestamp: i64) -> Result<Vec<u8>, Refusal> {

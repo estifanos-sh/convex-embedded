@@ -656,6 +656,7 @@ impl Txn<'_> {
                         .unwrap_or_default();
                 }
             }
+            self.refs_note_push(&mutation, &push.record)?;
             self.write_push_envelope(push, &result)?;
         } else if !writes.is_empty() {
             return Err(StorageError::Invariant(
@@ -722,6 +723,7 @@ impl Txn<'_> {
     ) -> Result<CommitResult, StorageError> {
         let batch = &mut batch;
         self.store().validate_batch_placement(batch, options)?;
+        self.refs_note(batch)?;
         let changed_tables = batch.tables();
         let changes = if options.includes_changes() {
             batch.changes()?

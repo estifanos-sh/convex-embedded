@@ -2,6 +2,7 @@ import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 
 import { Pointer } from "../lib/pointer";
 import { Minted } from "../lib/minted";
+import { record } from "../lib/record";
 import type { IdReference } from "../schema/id";
 import type { Installation } from "./installation";
 import { Value } from "../client/value";
@@ -35,6 +36,63 @@ export class Lineages {
   inserted(table: string, hosted: string, lineage: string): void {
     this.#inserted.set(`${table}\u0000${hosted}`, lineage);
     this.#minted.set(lineage, hosted);
+  }
+
+  /**
+   * `args` with each id a replica minted for a replicated table's row, at any position, as the
+   * hosted id of the row a replay inserted for it, all looked up at once (docs/laws/identity.md,
+   * References): a handler is handed ids this deployment names. An id no replay has inserted stays
+   * as it came, naming no row, as Convex answers an id of a row it does not hold.
+   */
+  async bind(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const pending = new Map<string, { table: string; lineage: string }>();
+    const note = (text: string) => {
+      const table = Minted.owner(text);
+      if (table !== undefined && this.installation.tableNames.includes(table))
+        pending.set(text, { table, lineage: text });
+    };
+    const visit = (held: unknown): void => {
+      if (typeof held === "string") note(held);
+      else if (Array.isArray(held)) for (const item of held) visit(item);
+      else
+        for (const [key, item] of Object.entries(record(held) ?? {})) {
+          note(key);
+          visit(item);
+        }
+    };
+    visit(args);
+    for (const id of this.#minted.keys()) pending.delete(id);
+    const found =
+      pending.size === 0
+        ? []
+        : await this.ctx.runQuery(this.installation.component.sequencer.named, {
+            rows: [...pending.values()],
+          });
+    const hosted = new Map(this.#minted);
+    [...pending.keys()].forEach((id, at) => {
+      const named = found[at];
+      if (typeof named === "string") hosted.set(id, named);
+    });
+    if (hosted.size === 0) return args;
+    const rewrite = (held: unknown): unknown => {
+      if (typeof held === "string") return hosted.get(held) ?? held;
+      if (Array.isArray(held)) {
+        const items = held.map(rewrite);
+        return items.some((item, at) => item !== held[at]) ? items : held;
+      }
+      const fields = record(held);
+      if (fields === undefined) return held;
+      let changed = false;
+      const out: Record<string, unknown> = {};
+      for (const [key, item] of Object.entries(fields)) {
+        const next = rewrite(item);
+        const name = hosted.get(key) ?? key;
+        changed ||= next !== item || name !== key;
+        out[name] = next;
+      }
+      return changed ? out : held;
+    };
+    return record(rewrite(args)) ?? args;
   }
 
   /** `value`, written to `table.field` by a handler, with each hosted id as its lineage id. */

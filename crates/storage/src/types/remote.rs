@@ -547,6 +547,17 @@ pub struct RemoteRevisionMapping {
     pub rev_id: String,
 }
 
+/// What a push names an id this device minted by (docs/laws/identity.md, References).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Binding {
+    /// The hosted id of the row: its settlement answered it.
+    Hosted(String),
+    /// A row this device inserted whose insert has not settled.
+    Unsettled,
+    /// No row of a table that replicates: the id as it is.
+    Unbound,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RemoteRowTarget {
     pub table: String,

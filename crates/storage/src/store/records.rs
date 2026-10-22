@@ -59,7 +59,13 @@ fn value() -> value::Value {
         ("text".to_owned(), Value::String("é".to_owned())),
         (
             "id".to_owned(),
-            Value::String(value::Minted { table: TABLE, bits: [0x0a; 16] }.text()),
+            Value::String(
+                value::Minted {
+                    table: TABLE,
+                    bits: [0x0a; 16],
+                }
+                .text(),
+            ),
         ),
         ("bytes".to_owned(), Value::Bytes(vec![0, 255])),
         (
@@ -587,7 +593,13 @@ fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     let fields = value::Object::from([
         (
             "parent".to_owned(),
-            value::Value::String(value::Minted { table: TABLE, bits: [0x0f; 16] }.text()),
+            value::Value::String(
+                value::Minted {
+                    table: TABLE,
+                    bits: [0x0f; 16],
+                }
+                .text(),
+            ),
         ),
         ("status".to_owned(), value::Value::String("open".to_owned())),
         (
@@ -811,11 +823,33 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 )?;
             }
         }
+        Table::Refs => {
+            let id = value::Minted {
+                table: TABLE,
+                bits: [1; 16],
+            }
+            .text();
+            let holder = value::Minted {
+                table: TABLE,
+                bits: [2; 16],
+            }
+            .text();
+            for holder in [
+                crate::keyspace::refs::Holder::Row(TABLE.to_owned(), holder),
+                crate::keyspace::refs::Holder::Push("mutation".to_owned()),
+            ] {
+                keys.ref_write(IDENTITY, TABLE, &id, &holder)?;
+            }
+        }
         Table::Lineages => keys.lineage_write(
             IDENTITY,
             TABLE,
             "hosted",
-            &value::Minted { table: TABLE, bits: [0; 16] }.text(),
+            &value::Minted {
+                table: TABLE,
+                bits: [0; 16],
+            }
+            .text(),
         )?,
         Table::Uploads => {
             for upload in uploads() {

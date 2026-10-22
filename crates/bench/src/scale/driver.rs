@@ -646,8 +646,9 @@ fn dispatched(dir: &Path, n: usize) -> Result<u64, String> {
         let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
         store.fields().bind(writer)?;
         queue(&store, "q0", None)?;
+        let unsettled = crate::fixture::minted("notes", 0);
         for at in 1..n {
-            queue(&store, &format!("q{at}"), Some("notes|unmapped"))?;
+            queue(&store, &format!("q{at}"), Some(&unsettled))?;
         }
         Ok::<_, storage::StorageError>(())
     })()
@@ -863,9 +864,10 @@ fn pending(dir: &Path, n: usize) -> Result<(u64, u64), String> {
         store.migration().prepare(&schema())?;
         let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
         store.fields().bind(writer)?;
+        let unsettled = crate::fixture::minted("notes", 0);
         for at in 0..n {
             let mutation = format!("q{at}");
-            queue(&store, &mutation, (at > 0).then_some("notes|unmapped"))?;
+            queue(&store, &mutation, (at > 0).then_some(unsettled.as_str()))?;
             let field = field_at(at);
             store.fields().create(&field)?;
             let next = store.fields().replica()?.next;

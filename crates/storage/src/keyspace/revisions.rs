@@ -207,6 +207,33 @@ impl Keys<'_> {
         Ok(())
     }
 
+    /// Files `table`'s row `from`'s revisions and pending change under `to`.
+    pub(crate) fn revisions_rekey(
+        &mut self,
+        identity: &str,
+        table: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<(), StorageError> {
+        let revs = self.rowed(Table::Revs, identity, table, from)?;
+        let moved = self.rowed(Table::Revs, identity, table, to)?;
+        self.moved(&revs, &moved, &mut |_, value| Ok(value))?;
+        let row = RowKey {
+            table: table.to_owned(),
+            document_id: from.to_owned(),
+        };
+        let Some(mut dirty) = self.dirty_read(identity, &row)? else {
+            return Ok(());
+        };
+        self.dirty_delete(identity, &row)?;
+        to.clone_into(&mut dirty.row.document_id);
+        let index = self.dirty_seq_key(identity, &dirty)?;
+        self.write(index, Vec::new());
+        let key = self.dirty_key(identity, &dirty.row)?.into_bytes();
+        self.write(key, dirty.encode());
+        Ok(())
+    }
+
     /// The rows whose pending change `commit_seq` last touched.
     pub(crate) fn dirty_at(
         &mut self,

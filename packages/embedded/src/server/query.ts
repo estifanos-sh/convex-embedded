@@ -370,7 +370,7 @@ class QueryRun {
               },
         ),
       };
-      return await this.handler(appCtx, authored);
+      return await this.handler(appCtx, await run.lineages.bind(authored));
     };
     let value: unknown;
     try {

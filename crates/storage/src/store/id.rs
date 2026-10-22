@@ -153,6 +153,48 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.lineage_read(&identity, table, id))
     }
 
+    /// What a push names `id` by: the hosted id of the row this device minted it for, by the
+    /// row's mapping while the row is filed under it, else by its lineage once its settlement
+    /// filed it under its hosted id.
+    pub(super) fn id_bound(&self, id: &str) -> Result<crate::types::Binding, StorageError> {
+        use crate::types::Binding;
+        let Some(minted) = value::Minted::decode(id) else {
+            return Ok(Binding::Unbound);
+        };
+        if self
+            .store()
+            .validate_id_mapping_table(minted.table)
+            .is_err()
+        {
+            return Ok(Binding::Unbound);
+        }
+        if let Some(mapping) = self.id_read(minted.table, id)? {
+            return Ok(mapping.convex_id().map_or(Binding::Unsettled, |hosted| {
+                Binding::Hosted(hosted.to_owned())
+            }));
+        }
+        Ok(self
+            .lineage_read(minted.table, id)?
+            .map_or(Binding::Unbound, Binding::Hosted))
+    }
+
+    /// Names, at any position in `value`, each id this device minted for a row whose settlement
+    /// answered its hosted id by that hosted id.
+    pub(super) fn hosted_named(&self, value: &mut value::Value) -> Result<(), StorageError> {
+        let mut held = Vec::new();
+        value.held_minted(&mut |id| held.push(id.to_owned()));
+        let mut hosted = FxHashMap::default();
+        for id in held {
+            if let crate::types::Binding::Hosted(named) = self.id_bound(&id)? {
+                hosted.insert(id, named);
+            }
+        }
+        if !hosted.is_empty() {
+            value.rename(&|text| hosted.get(text).cloned());
+        }
+        Ok(())
+    }
+
     pub(super) fn id_read(
         &self,
         table: &str,

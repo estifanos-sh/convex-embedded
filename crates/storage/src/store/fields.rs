@@ -61,6 +61,12 @@ impl Residents {
     pub(crate) fn clear(&mut self) {
         self.held.clear();
     }
+
+    /// Drops every field of `table`'s row `row` in `identity`'s partition.
+    pub(crate) fn forget(&mut self, identity: &str, table: &str, row: &str) {
+        self.held
+            .retain(|(held, at, id, _), _| !(&**held == identity && at == table && id == row));
+    }
 }
 
 /// A field's table, row and field, owned.

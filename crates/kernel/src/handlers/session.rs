@@ -571,7 +571,7 @@ impl<'a, 'e> Session<'a, 'e> {
             };
             local
         } else if Self::belongs(table, id, &def) {
-            id.to_owned()
+            self.env.store.id().filed(id).map_err(typed)?
         } else {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
@@ -640,7 +640,9 @@ impl<'a, 'e> Session<'a, 'e> {
         let minted = ids::owner(id);
         let Some(hosted) = value::Hosted::decode(id).filter(|_| minted.is_none()) else {
             return Ok(match minted {
-                Some(minted) if minted == table || minted == name => Value::String(id.to_owned()),
+                Some(minted) if minted == table || minted == name => {
+                    Value::String(self.env.store.id().filed(id).map_err(typed)?)
+                }
                 _ => Value::Null,
             });
         };
@@ -1059,7 +1061,10 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// The device's id for the row a write names, or `None` when no mapping knows it.
     fn target(&self, def: &TableDef, id: &str) -> Result<Option<String>, Fault> {
-        if ids::owner(id).is_some() || value::Hosted::decode(id).is_none() {
+        if ids::owner(id).is_some() {
+            return Ok(Some(self.env.store.id().filed(id).map_err(typed)?));
+        }
+        if value::Hosted::decode(id).is_none() {
             return Ok(Some(id.to_owned()));
         }
         self.mapped(&def.name, id)

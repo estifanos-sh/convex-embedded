@@ -316,20 +316,7 @@ impl Txn<'_> {
     /// is a row a write still queued inserts, which the outbox binds when that write settles.
     pub(super) fn carried(&self, push: &Push) -> Result<crate::outbox::Frame, StorageError> {
         let mut args = push.args.clone();
-        for path in &push.id_paths {
-            let Some(value::Value::String(id)) = args.pointer_mut(path) else {
-                continue;
-            };
-            let Some((table, _)) = id.split_once('|') else {
-                continue;
-            };
-            if let Some(hosted) = self
-                .id_read(table, id)?
-                .and_then(|mapping| mapping.convex_id().map(str::to_owned))
-            {
-                *id = hosted;
-            }
-        }
+        self.hosted_named(&mut args)?;
         let mut text = String::new();
         crate::json::write(&args, &mut text);
         let mut images = Vec::with_capacity(push.after_images.len());
@@ -478,6 +465,29 @@ impl Txn<'_> {
         if let Some(answer) = &settlement.record {
             self.fields_settle(answer, kept.as_ref())?;
         }
+        let (settled, gone): (Vec<_>, &[crate::types::RemoteRowTarget]) = match &settlement.outcome
+        {
+            RemoteSettlementOutcome::Applied { ids, dropped, .. } => (
+                ids.iter()
+                    .filter(|mapping| {
+                        mapping.table != super::revision::REVISIONS
+                            && value::Minted::decode(&mapping.local_document_id)
+                                .is_some_and(|minted| minted.table == mapping.table)
+                    })
+                    .map(|mapping| super::refs::Settled {
+                        table: &mapping.table,
+                        minted: &mapping.local_document_id,
+                        hosted: &mapping.server_document_id,
+                    })
+                    .collect(),
+                dropped,
+            ),
+            RemoteSettlementOutcome::Rejected { targets, .. } => (Vec::new(), targets),
+        };
+        for target in gone {
+            self.refs_drop(&target.table, &target.local_document_id)?;
+        }
+        projection.committed.extend(self.rekey(&settled)?);
         Ok(RemoteSettlementWriteResult { projection })
     }
 
@@ -1898,7 +1908,9 @@ pub(super) fn remote_doc_id_encode(table: &str, server_document_id: &str) -> Str
     let mut hash = value::Hasher::new(value::Domain::PROJECTION_LOCAL_ID);
     hash.bytes(table.as_bytes())
         .bytes(server_document_id.as_bytes());
-    format!("{table}|{}", value::Hex::encode(&hash.finish()[..16]))
+    let mut bits = [0; 16];
+    bits.copy_from_slice(&hash.finish()[..16]);
+    value::Minted { table, bits }.text()
 }
 
 impl Txn<'_> {

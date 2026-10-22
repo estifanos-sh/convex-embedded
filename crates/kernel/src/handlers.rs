@@ -565,6 +565,7 @@ impl Handlers {
                 "The arguments to a Convex function must be an object.",
             ));
         }
+        ids::filed(store, &mut args).map_err(typed)?;
         if let Some(walk) = &function.walk {
             let query = call.kind == Kind::Query;
             let mut unmapped = None;

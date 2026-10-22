@@ -154,6 +154,97 @@ impl Keys<'_> {
         Ok(out)
     }
 
+    /// Files every field of `table`'s row `from` under `to`: its meta, pages, run index, reclaim
+    /// list, records and steps, each key keeping its tail, and each unresolved record naming the
+    /// row naming it as `to`. A reclaim list's range names the pages it reaches by their whole
+    /// keys, so it moves with them.
+    pub(crate) fn fields_rekey(
+        &mut self,
+        identity: &str,
+        table: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<(), StorageError> {
+        let row = |keys: &Self, space: Table, id: &str| -> Result<Key, StorageError> {
+            Ok(id_field(
+                keys.table_named(keys.scoped(space, identity)?, table)?,
+                table,
+                id,
+            ))
+        };
+        let reached = [Table::FieldOrder, Table::FieldView, Table::FieldRuns]
+            .into_iter()
+            .map(|space| Ok((row(self, space, from)?, row(self, space, to)?)))
+            .collect::<Result<Vec<_>, StorageError>>()?;
+        let mut counters = Vec::new();
+        for space in [
+            Table::FieldMeta,
+            Table::FieldOrder,
+            Table::FieldView,
+            Table::FieldGone,
+            Table::FieldRuns,
+            Table::FieldPending,
+            Table::FieldSteps,
+        ] {
+            let (old, new) = (row(self, space, from)?, row(self, space, to)?);
+            self.moved(&old, &new, &mut |rest, value| match space {
+                Table::FieldPending => {
+                    counters.extend(
+                        rest.len()
+                            .checked_sub(8)
+                            .and_then(|at| <[u8; 8]>::try_from(&rest[at..]).ok())
+                            .map(u64::from_be_bytes),
+                    );
+                    Ok(value)
+                }
+                Table::FieldGone => Self::gone_rekey(&reached, value),
+                _ => Ok(value),
+            })?;
+        }
+        counters.sort_unstable();
+        counters.dedup();
+        for counter in counters {
+            let Some(mut unsent) = self.field_record_read(identity, counter)? else {
+                continue;
+            };
+            for place in &mut unsent.places {
+                if place.0 == table && place.1 == from {
+                    to.clone_into(&mut place.1);
+                }
+            }
+            self.field_record_write(identity, &unsent)?;
+        }
+        Ok(())
+    }
+
+    /// A reclaim list's entry with the range it names, when one of `reached`'s old prefixes
+    /// starts it, under the new one.
+    fn gone_rekey(reached: &[(Key, Key)], value: Vec<u8>) -> Result<Vec<u8>, StorageError> {
+        let mut reader = value::Reader::new(&value);
+        let rekeyed = (|| -> Result<Option<Vec<u8>>, value::Refusal> {
+            if reader.tag(2)? != 1 {
+                return Ok(None);
+            }
+            let mut out = value::Writer::new();
+            out.byte(1);
+            for _ in 0..2 {
+                let bound = reader.bytes()?;
+                let moved = reached.iter().find_map(|(old, new)| {
+                    bound.strip_prefix(old.as_bytes()).map(|rest| {
+                        let mut moved = new.as_bytes().to_vec();
+                        moved.extend_from_slice(rest);
+                        moved
+                    })
+                });
+                out.bytes(moved.as_deref().unwrap_or(&bound));
+            }
+            reader.finish()?;
+            Ok(Some(out.finish()))
+        })()
+        .map_err(|refusal| corrupt("a field's reclaim list", &refusal))?;
+        Ok(rekeyed.unwrap_or(value))
+    }
+
     fn field_record_key(&self, identity: &str, counter: u64) -> Result<Vec<u8>, StorageError> {
         Ok(self
             .scoped(Table::FieldRecords, identity)?

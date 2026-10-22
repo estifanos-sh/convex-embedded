@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use sequence::{Record, Writer};
-use storage::{EmbeddedStore, WIRE_ENDPOINT_PUSH};
+use storage::{Binding, EmbeddedStore, WIRE_ENDPOINT_PUSH};
 use value::Limits;
 
 use super::{
@@ -945,7 +945,7 @@ fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<Boun
     if names_upload(store, envelope)? {
         return Ok(Bound::Uploading);
     }
-    if !map_id_paths_to_hosted(store, &mut envelope.args, &envelope.id_paths)? {
+    if !bind_ids(store, &mut envelope.args)? {
         return Ok(Bound::Unresolved);
     }
     for (table, row_id) in &mut envelope.reads {
@@ -957,7 +957,7 @@ fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<Boun
     let mut unresolved = false;
     for checkpoint in &mut envelope.revision_checkpoints {
         if let Some(revision) = &mut checkpoint.revision {
-            if !map_id_paths_to_hosted(store, revision, &checkpoint.id_paths)? {
+            if !bind_ids(store, revision)? {
                 unresolved = true;
                 continue;
             }
@@ -972,10 +972,10 @@ fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<Boun
     }
     let mut written = Vec::with_capacity(envelope.written.len());
     for (table, mut row_id) in envelope.written.drain(..) {
-        if let Some(hosted) = hosted_id_of(store, &row_id)? {
-            row_id = hosted;
-        } else if is_unresolved_local_id(&row_id) {
-            continue;
+        match store.id().bound(&row_id)? {
+            Binding::Hosted(hosted) => row_id = hosted,
+            Binding::Unsettled => continue,
+            Binding::Unbound => {}
         }
         written.push((table, row_id));
     }
@@ -983,27 +983,46 @@ fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<Boun
     Ok(Bound::Ready)
 }
 
-fn map_id_paths_to_hosted(
-    store: &EmbeddedStore,
-    args: &mut value::Value,
-    paths: &[String],
-) -> RemoteResult<bool> {
-    for path in paths {
-        let value = args.pointer_mut(path).ok_or_else(|| {
-            RemoteError::Protocol(format!(
-                "validator-derived argument path is missing: {path}"
-            ))
-        })?;
-        let text = value.as_str().ok_or_else(|| {
-            RemoteError::Protocol(format!("validator-derived ID path is not a string: {path}"))
-        })?;
-        if let Some(hosted) = hosted_id_of(store, text)? {
-            *value = value::Value::String(hosted);
-        } else if is_unresolved_local_id(text) {
-            return Ok(false);
+/// Binds every id at any position in `value`, a string or a record's key, that this device minted
+/// for a row whose settlement answered its hosted id, to that hosted id; `false` when one names a
+/// row whose insert has not settled.
+fn bind_ids(store: &EmbeddedStore, value: &mut value::Value) -> RemoteResult<bool> {
+    match value {
+        value::Value::String(text) => Ok(match store.id().bound(text)? {
+            Binding::Hosted(hosted) => {
+                *text = hosted;
+                true
+            }
+            Binding::Unsettled => false,
+            Binding::Unbound => true,
+        }),
+        value::Value::Array(items) => {
+            let mut bound = true;
+            for item in items {
+                bound &= bind_ids(store, item)?;
+            }
+            Ok(bound)
         }
+        value::Value::Object(fields) => {
+            let mut bound = true;
+            let mut renamed = Vec::new();
+            for (key, field) in fields.iter_mut() {
+                bound &= bind_ids(store, field)?;
+                match store.id().bound(key)? {
+                    Binding::Hosted(hosted) => renamed.push((key.to_owned(), hosted)),
+                    Binding::Unsettled => bound = false,
+                    Binding::Unbound => {}
+                }
+            }
+            for (from, to) in renamed {
+                if let Some(held) = fields.remove(&from) {
+                    fields.insert(to, held);
+                }
+            }
+            Ok(bound)
+        }
+        _ => Ok(true),
     }
-    Ok(true)
 }
 
 /// Whether a file the record names, in its arguments or a revision it carries, is one whose
@@ -1036,19 +1055,13 @@ fn uploading(store: &EmbeddedStore, args: &value::Value, paths: &[String]) -> Re
     Ok(false)
 }
 
-/// The hosted id a local `table|suffix` id maps to, or `None` when the string
-/// is not an id-map entry (fresh insert, opaque scalar, non-id text).
+/// The hosted id a push names `text` by, when this device minted it for a row whose settlement
+/// answered one.
 pub(super) fn hosted_id_of(store: &EmbeddedStore, text: &str) -> RemoteResult<Option<String>> {
-    let Some((table, suffix)) = text.split_once('|') else {
-        return Ok(None);
-    };
-    if suffix.is_empty() || !is_local_id_table(table) {
-        return Ok(None);
-    }
-    Ok(store
-        .id()
-        .read(table, text)?
-        .and_then(|mapping| mapping.convex_id().map(str::to_owned)))
+    Ok(match store.id().bound(text)? {
+        Binding::Hosted(hosted) => Some(hosted),
+        Binding::Unsettled | Binding::Unbound => None,
+    })
 }
 
 pub(super) fn local_id_of(store: &EmbeddedStore, table: &str, text: &str) -> RemoteResult<String> {
@@ -1057,25 +1070,4 @@ pub(super) fn local_id_of(store: &EmbeddedStore, table: &str, text: &str) -> Rem
         .local()
         .read(table, text)?
         .unwrap_or_else(|| text.to_owned()))
-}
-
-/// Whether `table` is a plausible local-id table prefix, matching the store's
-/// identifier rule so a non-id string that merely contains `|` is never read as
-/// an id-map key.
-fn is_local_id_table(table: &str) -> bool {
-    let bytes = table.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 64
-        && !bytes[0].is_ascii_digit()
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
-}
-
-/// A `table|suffix` local id that has no hosted mapping yet: a row whose insert has not settled.
-fn is_unresolved_local_id(text: &str) -> bool {
-    match text.split_once('|') {
-        Some((table, suffix)) => !suffix.is_empty() && is_local_id_table(table),
-        None => false,
-    }
 }

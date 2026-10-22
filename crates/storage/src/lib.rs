@@ -49,13 +49,13 @@ pub use store::walk;
 pub use store::{Check, EmbeddedStore, FieldAt, MaintenanceStep, MaintenanceWake, Samples, Target};
 pub use types::push;
 pub use types::{
-    AuthoritativeApplyResult, AuthoritativeRow, Bound, Budget, ColValue, ColumnDef, CommitOptions,
-    CommitResult, DeleteIn, Digest, Disposition, DocWrite, DocumentSize, FieldWrite, FileMetadata,
-    FileStoreInput, HeldRow, HostedFile, IdMapping, IdMappingContent, IndexDef, JobCompletion,
-    Lease, Membership, MergeFieldDef, MergeFieldKind, MigrationCandidate, MigrationStep,
-    MutationCall, MutationRecord, MutationStatus, Order, OriginCursor, OriginPage, Overlay,
-    OverlayRow, Page, PageLimits, PendingDownload, PendingUpload, Plan, PlanAnswer, QueuePolicy,
-    QueuePolicyState, Queued, QueuedPush, ReadSpec, Refusal, Rejection, RemoteFile,
+    AuthoritativeApplyResult, AuthoritativeRow, Binding, Bound, Budget, ColValue, ColumnDef,
+    CommitOptions, CommitResult, DeleteIn, Digest, Disposition, DocWrite, DocumentSize, FieldWrite,
+    FileMetadata, FileStoreInput, HeldRow, HostedFile, IdMapping, IdMappingContent, IndexDef,
+    JobCompletion, Lease, Membership, MergeFieldDef, MergeFieldKind, MigrationCandidate,
+    MigrationStep, MutationCall, MutationRecord, MutationStatus, Order, OriginCursor, OriginPage,
+    Overlay, OverlayRow, Page, PageLimits, PendingDownload, PendingUpload, Plan, PlanAnswer,
+    QueuePolicy, QueuePolicyState, Queued, QueuedPush, ReadSpec, Refusal, Rejection, RemoteFile,
     RemoteFileState, RemoteHeldPage, RemoteIdMapping, RemoteMember, RemotePageAttempt,
     RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
     RemoteRevisionMapping, RemoteRowTarget, RemoteScheduleMapping, RemoteSettlementOutcome,

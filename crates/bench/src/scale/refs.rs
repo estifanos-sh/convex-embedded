@@ -8,15 +8,17 @@
 //! - `rekey`: one row inserted offline and `k` rows a later offline mutation inserted naming it,
 //!   then the insert's settlement answering the row's hosted id: its allocations and engine
 //!   operations, at `k` and `10k` references (linear), and at `k` with `n` and `10n` unrelated
-//!   rows held (flat).
+//!   rows held (flat); and of a row inserted offline whose collaborative text `k` and `10k` later
+//!   offline mutations wrote, whose field state the settlement files under the hosted id with the
+//!   row (linear).
 
 use std::path::Path;
 
 use storage::{
-    AuthoritativeRow, ColumnDef, EmbeddedStore, IndexDef, Membership, RemoteIdMapping,
-    RemoteMember, RemotePageWrite, RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects,
-    RunFinish, RunPush, RunRoom, RunStart, RunWrite, StorageError, StoreSchema, TableDef,
-    TablePlacement, Value,
+    AuthoritativeRow, ColumnDef, EmbeddedStore, IndexDef, Membership, MergeFieldDef,
+    MergeFieldKind, RemoteIdMapping, RemoteMember, RemotePageWrite, RemoteSettlementOutcome,
+    RemoteSettlementWrite, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite,
+    StorageError, StoreSchema, TableDef, TablePlacement, Value,
 };
 use value::Object;
 
@@ -25,6 +27,7 @@ use crate::fixture::fresh;
 use crate::HEAP;
 
 pub(super) const REFS: &str = "refs";
+const TEXTS: &str = "texts";
 
 const ROOM: RunRoom = RunRoom {
     read: usize::MAX,
@@ -62,22 +65,49 @@ pub(super) fn schema() -> StoreSchema {
     ]));
     StoreSchema {
         hash: "0".repeat(64),
-        tables: vec![std::sync::Arc::new(TableDef {
-            name: REFS.to_owned(),
-            placement: TablePlacement::Replicated,
-            columns: vec![ColumnDef {
-                name: "parent".to_owned(),
-                field: None,
-            }],
-            merge_fields: Vec::new(),
-            document: Some(value::Encoded::from(&document)),
-            indexes: vec![IndexDef {
-                name: "by_parent".to_owned(),
-                fields: vec!["parent".to_owned()],
-                columns: None,
-            }],
-            search_indexes: Vec::new(),
-        })],
+        tables: vec![
+            std::sync::Arc::new(TableDef {
+                name: REFS.to_owned(),
+                placement: TablePlacement::Replicated,
+                columns: vec![ColumnDef {
+                    name: "parent".to_owned(),
+                    field: None,
+                }],
+                merge_fields: Vec::new(),
+                document: Some(value::Encoded::from(&document)),
+                indexes: vec![IndexDef {
+                    name: "by_parent".to_owned(),
+                    fields: vec!["parent".to_owned()],
+                    columns: None,
+                }],
+                search_indexes: Vec::new(),
+            }),
+            std::sync::Arc::new(TableDef {
+                name: TEXTS.to_owned(),
+                placement: TablePlacement::Replicated,
+                columns: Vec::new(),
+                merge_fields: vec![MergeFieldDef {
+                    field: "body".to_owned(),
+                    kind: MergeFieldKind::Text,
+                    optional: false,
+                    projection: None,
+                    shape: None,
+                    member: None,
+                }],
+                document: Some(value::Encoded::from(&Value::Object(Object::from([
+                    ("type".to_owned(), Value::String("object".to_owned())),
+                    (
+                        "value".to_owned(),
+                        Value::Object(Object::from([(
+                            "body".to_owned(),
+                            field(typed("string"), false),
+                        )])),
+                    ),
+                ])))),
+                indexes: Vec::new(),
+                search_indexes: Vec::new(),
+            }),
+        ],
     }
 }
 
@@ -299,6 +329,99 @@ fn rekeyed(dir: &Path, k: usize, held: usize) -> Result<(u64, u64), StorageError
     ))
 }
 
+/// [`rekeyed`]'s settlement of a row inserted offline holding a collaborative text that `edits`
+/// later offline mutations each wrote, no row naming it: each an unresolved record the field keeps.
+fn rekeyed_text(dir: &Path, edits: usize) -> Result<(u64, u64), StorageError> {
+    let (store, _) = open(dir, &format!("scale-refs-rekey-text-{edits}"))?;
+    let target = crate::fixture::minted(TEXTS, 0);
+    let body =
+        |text: String| Value::Object(Object::from([("body".to_owned(), Value::String(text))]));
+    start(&store, "insert")?;
+    store.run().write(
+        &RunWrite::Insert {
+            table: TEXTS.to_owned(),
+            id: target.clone(),
+            root: true,
+        },
+        ROOM,
+        &body(String::new()).encode(),
+    )?;
+    let seq = finish(&store)?;
+    for at in 1..=edits {
+        start(&store, &format!("edit:{at}"))?;
+        store.run().write(
+            &RunWrite::Patch {
+                table: TEXTS.to_owned(),
+                id: target.clone(),
+                unset: Vec::new(),
+                time: None,
+                root: true,
+            },
+            ROOM,
+            &body("x".repeat(at)).encode(),
+        )?;
+        finish(&store)?;
+    }
+    let hosted = convex_id(1 << 40);
+    let unsettled = store
+        .doc()
+        .read(TEXTS, std::slice::from_ref(&target), None, false)?;
+    let measured = settled(&store, TEXTS, &target, &hosted, seq)?;
+    let page = store
+        .doc()
+        .read(TEXTS, std::slice::from_ref(&hosted), None, false)?;
+    let gone = store
+        .doc()
+        .read(TEXTS, std::slice::from_ref(&target), None, false)?;
+    if page.rows.len() + target.len() != unsettled.rows.len() + hosted.len()
+        || gone.rows.len() + edits >= unsettled.rows.len()
+    {
+        return Err(StorageError::Invariant(
+            "a rekeyed row's text does not render under its hosted id".to_owned(),
+        ));
+    }
+    Ok(measured)
+}
+
+/// The allocations and engine operations of the settlement of mutation `insert`, committed at
+/// `seq`, answering the hosted id of `table`'s row `target`.
+fn settled(
+    store: &EmbeddedStore,
+    table: &str,
+    target: &str,
+    hosted: &str,
+    seq: i64,
+) -> Result<(u64, u64), StorageError> {
+    let outcome = RemoteSettlementOutcome::Applied {
+        ids: vec![RemoteIdMapping {
+            table: table.to_owned(),
+            server_document_id: hosted.to_owned(),
+            local_document_id: target.to_owned(),
+        }],
+        dropped: Vec::new(),
+        schedules: Vec::new(),
+        projections: Vec::new(),
+        revisions: std::sync::Arc::from(Vec::new()),
+        committed_at: Some(2.0),
+    };
+    let operations = store.maintenance().counters().operations;
+    let (usage, written) = HEAP.measure(|| {
+        store.remote().settlement().write(&RemoteSettlementWrite {
+            mutation_id: "insert".to_owned(),
+            expected_commit_seq: seq,
+            now_ms: 2,
+            outcome,
+            record: None,
+            observed: None,
+        })
+    });
+    written?;
+    Ok((
+        usage.blocks,
+        store.maintenance().counters().operations - operations,
+    ))
+}
+
 pub(crate) fn run(dir: &Path) -> Result<bool, StorageError> {
     let mut held = true;
     let (small, large) = (landed(dir, 1_000)?, landed(dir, 10_000)?);
@@ -362,5 +485,12 @@ pub(crate) fn run(dir: &Path) -> Result<bool, StorageError> {
         small.1,
         large.1,
     );
+    let (few, many) = (rekeyed_text(dir, 16)?, rekeyed_text(dir, 160)?);
+    for (unit, at, at_m) in [
+        ("allocations", few.0, many.0),
+        ("engine operations", few.1, many.1),
+    ] {
+        held &= super::linear("ids", "rekey by field records", unit, 16, at, at_m);
+    }
     Ok(held)
 }
