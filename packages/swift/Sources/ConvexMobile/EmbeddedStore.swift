@@ -5,12 +5,14 @@ import Foundation
 /// in the app's bundle as `<name>.pack/`, which the client places under Application Support once,
 /// off the calling thread, when it opens the store.
 public struct EmbeddedStore {
+  /// The store's absolute path.
   public let path: String
   let pack: String
   let placed: String
 
-  /// The store at `path` under Application Support, running the application the bundle holds
-  /// as `name`.
+  /// The store at `path` under Application Support's `convex-embedded` directory (or `path` itself
+  /// when absolute), running the application the bundle holds as `name`. Touches no file: the
+  /// client creates the directories when it opens the store.
   public static func open(path: String = "embedded.store", name: String = "convex-embedded") -> EmbeddedStore {
     let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
       .appendingPathComponent("convex-embedded", isDirectory: true)
@@ -21,7 +23,8 @@ public struct EmbeddedStore {
       placed: support.appendingPathComponent("\(name).pack").path)
   }
 
-  /// The store a client opens when its caller names none.
+  /// The store a client opens when its caller names none: `open()`, `embedded.store` running
+  /// `convex-embedded.pack`.
   public static var `default`: EmbeddedStore { open() }
 
   func prepare() throws {

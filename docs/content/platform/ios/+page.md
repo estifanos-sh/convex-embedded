@@ -33,8 +33,8 @@ node <path to packages/kotlin>/gradle/pack.ts "$SRCROOT/<app root>" convex \
 ```
 
 It writes `convex-embedded.pack/` into the bundle. `EmbeddedStore.open(path:name:)` names the
-store's path (under Application Support unless absolute, default `convex-embedded`) and the pack
-(default `convex-embedded`); the client places the pack once, off the calling thread, when it
+store's path (default `embedded.store`, under Application Support's `convex-embedded` directory
+unless absolute) and the pack (default `convex-embedded`); the client places the pack once, off the calling thread, when it
 opens the store. Pass a store as `ConvexClient(deploymentUrl:store:)`.
 
 Beside `convex-swift`'s API the client has:

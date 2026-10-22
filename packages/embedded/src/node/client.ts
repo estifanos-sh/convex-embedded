@@ -24,7 +24,9 @@ export interface ConvexEmbeddedClientOptions extends BaseConvexClientOptions {
    */
   application: URL | string;
 
-  /** Durable native-store path owned by this client. */
+  /**
+   * The store's file, resolved from the working directory. One client owns it at a time.
+   */
   path: string;
 
   /** Hosted Convex deployment URL. Omit it for device-only execution. */
@@ -69,10 +71,22 @@ export class ThreadClient extends EmbeddedClient {
 
 /**
  * Node client backed by the packaged native storage artifact; `CONVEX_EMBEDDED_NATIVE` names a
- * source-built one instead.
+ * source-built one instead. Convex's `ConvexReactClient` surface, whose store, runtime and
+ * replication run on a worker thread the client starts.
  *
- * @remarks One instance owns its local store until {@link close} resolves. Call `open()` before
- * running functions.
+ * @remarks One instance owns its local store until {@link close} resolves. `open()`, or the first
+ * call, starts the worker thread; a worker that fails fails the client with `EMBEDDED_RUNTIME`
+ * and settles every call it held. See `/platform/node`.
+ * @example
+ * ```ts
+ * const client = new ConvexEmbeddedClient({
+ *   application: new URL("./convex/embedded.generated.js", import.meta.url),
+ *   path: ".convex-embedded/app.store",
+ *   url: process.env.CONVEX_URL,
+ * });
+ *
+ * await client.open();
+ * ```
  * @public
  */
 export class ConvexEmbeddedClient extends ThreadClient {
@@ -80,6 +94,8 @@ export class ConvexEmbeddedClient extends ThreadClient {
    * Starts nothing: `open()` starts the store's worker thread.
    *
    * @param options The application's generated module, the store, and optional hosted replication.
+   * @throws {@link EmbeddedError} `EMBEDDED_UNSUPPORTED` for a Convex option the device cannot
+   * honour.
    */
   constructor(options: ConvexEmbeddedClientOptions) {
     super(options, new URL("./node/worker.mjs", import.meta.url));

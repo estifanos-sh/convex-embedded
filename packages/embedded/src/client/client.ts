@@ -147,7 +147,9 @@ const REFUSED: Partial<Record<keyof BaseConvexClientOptions, string>> = {
  * `ConvexProvider`, the `convex/react` hooks and `ConvexQueryClient` take it as they take
  * Convex's, and every call runs over this client's device runtime and its replication session.
  *
- * Platform entrypoints provide the durable store or the runner over it.
+ * Platform entrypoints provide the durable store or the runner over it. A call made before
+ * `open()` opens the client, as Convex's client connects on first use; every call after `close()`
+ * but `flush()` throws `EMBEDDED_CLOSED`. See `/guide/client`.
  */
 // The merge declares this class a `ConvexReactClient`, whose private fields make that type
 // nominal; the class implements every public member Convex's declares.
@@ -202,7 +204,11 @@ export class EmbeddedClient implements QuerySource {
   });
   private forwarding: { runner: EmbeddedRunner; stop: (() => void) | undefined } | undefined;
 
-  /** Observes every diagnostic span this client and its runtime produce. */
+  /**
+   * Observes every diagnostic span this client and its runtime produce: each span reaches a
+   * listener when it opens and again when it closes. A runtime in a worker posts its spans only
+   * while at least one listener is subscribed. Returns the unsubscriber.
+   */
   readonly trace: { subscribe(listener: (span: Span) => void): () => void } = {
     subscribe: (listener) => this.tracer.subscribe(listener),
   };
@@ -213,6 +219,13 @@ export class EmbeddedClient implements QuerySource {
    * once; every call and watch made after waits for that. The core fetches a token when the
    * deployment asks for one and never pauses the session to refresh one, so `onRefreshChange` is
    * never told it is refreshing.
+   *
+   * A token naming the user the store already holds is admitted offline at once; any other waits
+   * for the deployment. `onChange` is `true` once an identity is admitted, `false` when the
+   * provider names no one or the deployment refuses its token. Each identity has its own partition
+   * of the store, so switching users leaves the other user's rows and unsent writes in place.
+   *
+   * @throws {@link EmbeddedError} `EMBEDDED_CLOSED` after `close()`.
    */
   setAuth(
     fetchToken: AuthTokenFetcher,
@@ -223,7 +236,10 @@ export class EmbeddedClient implements QuerySource {
     this.install(fetchToken, onChange);
   }
 
-  /** Clears the token provider, as Convex's `clearAuth`: calls run unauthenticated after it. */
+  /**
+   * Clears the token provider, as Convex's `clearAuth`: the client signs out at once, without
+   * waiting for the deployment, and calls run unauthenticated after it. `onChange` is not called.
+   */
   clearAuth(): void {
     this.ensureNotClosed();
     this.install(undefined, undefined);
@@ -238,7 +254,11 @@ export class EmbeddedClient implements QuerySource {
     return this.convex.get();
   }
 
-  /** Calls `cb` with the next `ConnectionState` each time one of its facts moves. */
+  /**
+   * Calls `cb` with the next `ConnectionState` each time one of its facts moves, as Convex's.
+   *
+   * @returns The unsubscriber; after `close()` a no-op that subscribes nothing.
+   */
   subscribeToConnectionState(cb: (connectionState: ConnectionState) => void): () => void {
     return this.ended ? () => undefined : this.convex.subscribe(cb);
   }
@@ -316,9 +336,15 @@ export class EmbeddedClient implements QuerySource {
   }
 
   /**
-   * Opens the local runtime and, when configured, starts hosted replication.
+   * Opens the local runtime and, when configured, starts hosted replication. Calling it is
+   * optional: the first call or watch opens the client. Repeated calls share one open.
    *
-   * @returns Resolves after durable storage and the local runtime are ready.
+   * @returns Resolves after durable storage and the local runtime are ready, before replication
+   * has connected: a device opens offline.
+   * @throws {@link EmbeddedError} `EMBEDDED_STORE_INCOMPATIBLE` when the store holds an outbox this
+   * version cannot read (recover with {@link EmbeddedClient.reset}); `EMBEDDED_UNSUPPORTED` in a
+   * browser without OPFS; `EMBEDDED_STORAGE` or `EMBEDDED_RUNTIME` when the store or runtime cannot
+   * start; `EMBEDDED_CLOSED` after `close()`.
    */
   open(): Promise<void> {
     return this.start();
@@ -354,8 +380,13 @@ export class EmbeddedClient implements QuerySource {
    * @typeParam Query Query reference or public local query declaration.
    * @param query Callable query reference.
    * @param args Query arguments when required by `query`.
-   * @returns The query's materialized result.
-   * @throws {@link EmbeddedOfflineError} when hosted execution is required but unavailable.
+   * @returns The query's result. A replicated or local query answers from the store; while the
+   * session is online a replicated one first waits until the deployment's copy of what it reads has
+   * landed. A plain Convex query waits for the deployment's answer.
+   * @throws {@link EmbeddedError} `EMBEDDED_OFFLINE` for a plain Convex query on a client with no
+   * `url`; `EMBEDDED_FIELD_PENDING` when, offline, it reads a collaborative field the device holds
+   * only as a manifest; `EMBEDDED_CLOSED` after `close()`. The handler's own errors are rethrown as
+   * Convex's client rethrows them.
    */
   query<Query extends Ref<"query">>(
     query: Query,
@@ -377,11 +408,24 @@ export class EmbeddedClient implements QuerySource {
    * Runs a mutation in the core: the device's commits locally, the deployment's is sent on the
    * replication session.
    *
+   * A replicated or local mutation resolves once it has committed to the store, online or offline,
+   * with its record to push in the same transaction: it survives a reload or a killed process, and
+   * a power cut once a later {@link EmbeddedClient.flush} resolves. The deployment's run of a
+   * replicated one settles later; a refusal there (`EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE`,
+   * `EMBEDDED_REPLAY_RECLAIMED`) does not reject this call: it is logged through `logger` and kept
+   * as a `rejected` revision (`/features/revisions`). A plain Convex mutation waits in memory for
+   * the session, is sent once, and resolves with the deployment's result, as Convex's; its
+   * `optimisticUpdate` applies, while a replicated or local one's is not run.
+   *
    * @typeParam Mutation Mutation reference or public local mutation declaration.
    * @param mutation Callable mutation reference.
    * @param args Mutation arguments when required by `mutation`.
    * @returns The mutation's result after local commit or hosted completion.
-   * @throws {@link EmbeddedOfflineError} when hosted execution is required but unavailable.
+   * @throws {@link EmbeddedError} `EMBEDDED_INADMISSIBLE` when a replicated write would cross a
+   * Convex limit or a record's bound (nothing is written); `EMBEDDED_FIELD_PENDING` when it writes a
+   * collaborative field not yet on the device; `EMBEDDED_OFFLINE` for a plain Convex mutation on a
+   * client with no `url`; `EMBEDDED_HOSTED_INDETERMINATE` when the client closes after a socket
+   * took a plain Convex mutation and before its answer; `EMBEDDED_CLOSED` after `close()`.
    */
   mutation<Mutation extends Ref<"mutation">>(
     mutation: Mutation,
@@ -448,9 +492,11 @@ export class EmbeddedClient implements QuerySource {
    * @typeParam Action Hosted action reference or public local action declaration.
    * @param action Callable action reference.
    * @param args Action arguments when required by `action`.
-   * @returns The action's result.
-   * @throws {@link EmbeddedOfflineError} when a hosted action has no deployment, or none reachable,
-   * to run on.
+   * @returns The action's result. A local action runs online or offline; a hosted one is never
+   * queued.
+   * @throws {@link EmbeddedError} `EMBEDDED_OFFLINE` when a hosted action has no deployment, or none
+   * reachable, to run on; `EMBEDDED_HOSTED_INDETERMINATE` when the client closes after a socket took
+   * it and before its answer; `EMBEDDED_CLOSED` after `close()`.
    */
   action<Action extends Ref<"action">>(
     action: Action,
@@ -493,7 +539,9 @@ export class EmbeddedClient implements QuerySource {
    * @param argsAndOptions Query arguments when required by `query`, then Convex's
    * `WatchQueryOptions`, whose `journal` the device has no use for: the core pins a page's end for
    * as long as its query is subscribed.
-   * @returns A watch whose listeners are called after each new result.
+   * @returns A watch whose listeners are called after each new result. `localQueryResult()` is
+   * `undefined` while the query loads and throws the query's error.
+   * @throws {@link EmbeddedError} `EMBEDDED_CLOSED` after `close()`.
    */
   watchQuery<Query extends Ref<"query">>(
     query: Query,
@@ -546,7 +594,11 @@ export class EmbeddedClient implements QuerySource {
   }
 
   /**
-   * Closes the local runtime, replication transport, field handles, and active watchers.
+   * Closes the local runtime, replication transport, field handles, and active watchers. Mutations
+   * already accepted commit first, and the store is synced as by {@link EmbeddedClient.flush}; a
+   * plain Convex mutation or action still awaiting the deployment rejects
+   * `EMBEDDED_HOSTED_INDETERMINATE`. Every call after it throws `EMBEDDED_CLOSED`, but `flush()`,
+   * which throws `EMBEDDED_STORE_ENDED`.
    *
    * @returns Resolves after owned runtime resources have stopped, or rejects with the failure that
    * kept one from stopping cleanly, such as a store's failed shutdown sync. Repeated calls share

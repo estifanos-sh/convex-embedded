@@ -28,7 +28,7 @@ interface EmitContext {
  * instance to both the application and worker graphs so they share that scan.
  */
 export interface ConvexEmbeddedPluginOptions extends Layout {
-  /** Placement-aware Convex schema used to generate the device graph. */
+  /** The default export of `convex/schema.ts`, from `defineEmbeddedSchema`. */
   schema: EmbeddedSchema;
 }
 
@@ -165,7 +165,11 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions, meta) => 
 });
 
 /**
- * Bundler adapters that generate the embedded registry and identity modules.
+ * Bundler adapters that generate the embedded registry and identity modules, and write the
+ * checked-in generated files beside the schema (`convex/embedded.generated.ts`,
+ * `convex/embeddedTransport/`, `convex/embeddedSearch.ts`); commit them and never edit them. The
+ * adapter reads `convex/_generated`, so the first `convex dev --once` comes before the first
+ * build. A build of an application it cannot compile for the device throws `EMBEDDED_DEFINITION`.
  *
  * @returns The adapter for Vite, Rollup, Rolldown, Webpack, Rspack, esbuild, or `Bun.build`; a
  * `Bun.build` that compiles an executable also embeds the store's worker thread and the

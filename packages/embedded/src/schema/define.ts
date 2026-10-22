@@ -55,22 +55,32 @@ type PlacedTable<
 > = TableDefinition<VObject<ObjectType<Fields>, Fields> & EmbeddedTableValidator<Placement>>;
 
 /**
- * Declares a table replicated between the device and hosted Convex.
+ * Declares a table replicated between the device and hosted Convex, as Convex's `defineTable`
+ * declares one: a device holds the rows a query it holds lists, `replicated.*` functions read and
+ * write it on either side, and plain Convex functions read it on the deployment, where its rows
+ * hold its plain fields only. Indexes and search indexes work on the device too; a staged or
+ * vector index is the deployment's alone. See `/guide/functions`.
  *
  * @typeParam DocumentSchema The table's document validator: an object, or a union of objects, as
  * Convex's `defineTable` takes. A union table declares no collaborative field.
  * @param documentSchema The table's document validator.
  * @returns A replicated table definition accepted by {@link defineEmbeddedSchema}.
+ * @throws {@link EmbeddedError} `EMBEDDED_DEFINITION` for a collaborative field (`e.*`) inside a
+ * union member or below the top level of the row.
  */
 export function replicatedTable<DocumentSchema extends EmbeddedDocument>(
   documentSchema: DocumentSchema,
 ): TableDefinition<DocumentSchema & EmbeddedTableValidator<"replicated">>;
 /**
- * Declares a table replicated between the device and hosted Convex.
+ * Declares a table replicated between the device and hosted Convex, as Convex's `defineTable`
+ * declares one. A field declared with an `e.*` builder is collaborative: concurrent writes merge.
+ * See `/guide/functions` and `/features/collaborative-fields`.
  *
  * @typeParam DocumentSchema The table's Convex field validator map.
  * @param documentSchema The table's Convex field validators.
  * @returns A replicated table definition accepted by {@link defineEmbeddedSchema}.
+ * @throws {@link EmbeddedError} `EMBEDDED_DEFINITION` for an `e.*` field below the top level of
+ * the row, or a document-only kind outside `e.doc`.
  */
 export function replicatedTable<DocumentSchema extends EmbeddedFields>(
   documentSchema: DocumentSchema,
@@ -82,7 +92,8 @@ export function replicatedTable(
 }
 
 /**
- * Declares a table stored only on the device.
+ * Declares a table stored only on the device: `local.*` functions read and write it, it never
+ * reaches the deployment, and `reset()` deletes it.
  *
  * @typeParam DocumentSchema The table's document validator: an object, or a union of objects, as
  * Convex's `defineTable` takes.
@@ -93,11 +104,14 @@ export function localTable<DocumentSchema extends EmbeddedDocument>(
   documentSchema: DocumentSchema,
 ): TableDefinition<DocumentSchema & EmbeddedTableValidator<"local">>;
 /**
- * Declares a table stored only on the device.
+ * Declares a table stored only on the device: `local.*` functions read and write it, it never
+ * reaches the deployment, and `reset()` deletes it.
  *
  * @typeParam DocumentSchema The table's Convex field validator map.
  * @param documentSchema The table's Convex field validators.
  * @returns A device-local table definition accepted by {@link defineEmbeddedSchema}.
+ * @throws {@link EmbeddedError} `EMBEDDED_DEFINITION` for an `e.*` field: a local table holds
+ * plain fields only.
  */
 export function localTable<DocumentSchema extends EmbeddedFields>(
   documentSchema: DocumentSchema,
@@ -167,7 +181,8 @@ type DeviceTables<Tables extends GenericSchema> = {
 };
 
 /**
- * Hosted Convex data model derived from an embedded schema.
+ * Hosted Convex data model derived from an embedded schema: hosted-only and replicated tables,
+ * local tables dropped, each replicated table holding its plain fields only.
  *
  * @typeParam Schema The embedded schema definition.
  */
@@ -175,7 +190,9 @@ export type ServerDataModel<Schema extends EmbeddedSchema> = DataModelFromSchema
   SchemaDefinition<HostedTables<SourceTableTypes<Schema>>, true>
 >;
 /**
- * Device-visible data model containing replicated fields and tables.
+ * The replicated tables, collaborative fields included: what a replicated function's `ctx`
+ * reads. A helper shared by replicated and plain Convex functions is typed on it (often a `Pick`
+ * of the tables it reads), so either `ctx` passes for it.
  *
  * @typeParam Schema The embedded schema definition.
  */
@@ -310,7 +327,7 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
     return v.id(name);
   }
 
-  /** The hosted schema's JSON, as Convex reads it at deploy. */
+  /** The hosted schema's JSON, as Convex reads it at deploy: the projection {@link tables} names. */
   export(): string {
     const hosted = defineSchema(this.tables, { schemaValidation: this.schemaValidation });
     return exportDefinition<string>(hosted);
@@ -446,13 +463,27 @@ function layout(schema: EmbeddedSchema): SchemaLayout {
 const tableMark = new Annotated<EmbeddedTablePlacement>("convex-embedded:table");
 
 /**
- * Defines a Convex schema with replicated and device-local table placement.
+ * Defines a Convex schema with replicated and device-local table placement, as Convex's
+ * `defineSchema`: export it as `convex/schema.ts`'s default, and Convex deploys its hosted
+ * projection (local tables dropped, replicated tables reduced to their plain fields) while the
+ * bundler lays out the device's store from the whole of it. A table declared with Convex's own
+ * `defineTable` is hosted-only: replicated functions cannot read it. See `/guide/functions`.
  *
  * @typeParam Tables The application table definitions.
  * @param tables Table definitions created with {@link replicatedTable}, {@link localTable}, or
  * ordinary hosted Convex tables.
- * @param options Standard Convex schema options.
+ * @param options Convex's `defineSchema` options.
  * @returns The schema consumed by embedded platform clients and component configuration.
+ * @example
+ * ```ts
+ * const schema = defineEmbeddedSchema({
+ *   meta: replicatedTable({
+ *     documentId: v.id("documents"),
+ *     likes: e.count(),
+ *     tags: e.set(v.string()),
+ *   }).index("by_documentId", ["documentId"]),
+ * });
+ * ```
  */
 export function defineEmbeddedSchema<Tables extends GenericSchema>(
   tables: Tables,

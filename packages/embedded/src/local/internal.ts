@@ -15,19 +15,57 @@ import type { LocalBuilder } from "./types";
 
 /**
  * The builders for functions that execute only in the device runtime. Each takes a Convex-style
- * definition and returns the registration the generated device manifest carries.
+ * definition and returns the registration the generated device manifest carries. The generated
+ * `convex/embedded.generated.ts` exports one as `local`; its functions live in the directories
+ * the bundler's `local` option names, outside `convex/`, are never deployed, and run online or
+ * offline. A client calls a public one by its import: `client.mutation(toggle, args)`. See
+ * `/guide/functions`.
  *
  * @typeParam DataModel The device data model of the application schema.
  */
 export class Local<DataModel extends GenericDataModel = GenericDataModel> {
+  /** A query over local and replicated tables, answered from the store. */
   readonly query: LocalBuilder<"query", DataModel, "public"> = (definition) =>
     registration("query", "public", definition);
+  /**
+   * A mutation that writes local tables and reads replicated ones, resolving once committed to the
+   * store. Bound by no Convex transaction limit. Its `ctx.scheduler` schedules local functions only,
+   * with the mutation's commit; any other is `EMBEDDED_INVALID_ARGUMENT`.
+   */
   readonly mutation: LocalBuilder<"mutation", DataModel, "public"> = (definition) =>
     registration("mutation", "public", definition);
+  /** {@link Local.mutation}, reached only by other local functions and the scheduler. */
   readonly internalMutation: LocalBuilder<"mutation", DataModel, "internal"> = (definition) =>
     registration("mutation", "internal", definition);
+  /**
+   * An action with Convex's action context on the device, online or offline: for `fetch` from the
+   * device, its own secrets, its network. Each `runQuery` and `runMutation` is its own
+   * transaction, and a replicated mutation it runs replicates as a client's does. `ctx.storage`
+   * works offline; `ctx.runAction` is refused `EMBEDDED_UNSUPPORTED`. Its scheduled jobs take
+   * effect at once, whatever its outcome.
+   *
+   * @example
+   * ```ts
+   * export const attach = local.action({
+   *   args: {
+   *     bytes: v.bytes(),
+   *     contentType: v.string(),
+   *     documentId: v.id("documents"),
+   *     name: v.string(),
+   *     token: v.string(),
+   *   },
+   *   returns: v.string(),
+   *   handler: async (ctx, { bytes, contentType, documentId, name, token }) => {
+   *     const storageId = await ctx.storage.store(new Blob([bytes], { type: contentType }));
+   *     // ...
+   *     return token;
+   *   },
+   * });
+   * ```
+   */
   readonly action: LocalBuilder<"action", DataModel, "public"> = (definition) =>
     registration("action", "public", definition);
+  /** {@link Local.action}, reached only through the scheduler. */
   readonly internalAction: LocalBuilder<"action", DataModel, "internal"> = (definition) =>
     registration("action", "internal", definition);
 

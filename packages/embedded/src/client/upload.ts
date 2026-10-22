@@ -18,10 +18,15 @@ export type ConvexEmbeddedUploadFetch = (
 
 /**
  * The application's transport boundary for uploads: a local upload URL is fulfilled through the
- * client, every other request is forwarded to the global fetch.
+ * client, every other request is forwarded to the global fetch. A replicated mutation's
+ * `ctx.storage.generateUploadUrl()` answers a device-local URL on the device, online or offline;
+ * POST the file to it as Convex's upload flow does, and its `{ storageId }` names the file at once.
+ * The device uploads it to the deployment before any write naming it is pushed. See
+ * `/features/files`.
  *
  * @remarks `fetch` is bound to its instance, so hand it to any API that takes a fetch function. It
- * never throws for a recognized upload request; a failure is encoded as an HTTP response.
+ * never throws for a recognized upload request; a failure is encoded as an HTTP response: `405`
+ * for a method other than POST, `404` with `{ error }` when the client could not store the file.
  */
 export class UploadFetch {
   private readonly forward = globalThis.fetch.bind(globalThis);
@@ -29,6 +34,7 @@ export class UploadFetch {
   /** @param client The open client that resolves local upload URLs. */
   constructor(private readonly client: EmbeddedClient) {}
 
+  /** The fetch function: `200` with `{ storageId }` for a stored local upload. */
   readonly fetch: ConvexEmbeddedUploadFetch = async (input, init) => {
     if (UploadToken.decode(input) === undefined) return this.forward(input, init);
     const request = new Request(input, init);

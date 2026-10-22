@@ -33,8 +33,9 @@ convexEmbedded { root.set(rootProject.layout.projectDirectory.dir("..")) }
 `name` the pack's name (default `convex-embedded`). The task runs `node` 24 or later, bundles the
 device functions and compiles them with the packer the package carries, into the app's assets.
 
-`EmbeddedStore.open(context, path, name)` names the store's path (under the app's files unless
-absolute) and the pack; the client places the pack once, off the calling thread, when it opens
+`EmbeddedStore.open(context, path, name)` names the store's path (default `embedded.store`, under
+the app's files' `convex-embedded` directory unless absolute) and the pack (default
+`convex-embedded`); the client places the pack once, off the calling thread, when it opens
 the store. A `ConvexClient` opens the default store of the application's context; another store
 goes through its client factory:
 `ConvexClient(url) { url, id, sub -> MobileConvexClient(url, id, sub, EmbeddedStore.open(context, "other.store")) }`.

@@ -30,6 +30,9 @@ export type Revision<
  * Called from a replicated function, each runs on a device as on the deployment, and a restore
  * replays as the ordinary replicated mutation that called it.
  *
+ * Each refuses an `id` of another table with a `ConvexError` whose `data.code` is
+ * `EMBEDDED_INVALID_ARGUMENT`. See `/features/revisions`.
+ *
  * @typeParam DataModel The replicated data model of the application schema.
  * @typeParam Table The table whose rows' revisions this reads and writes.
  */
@@ -45,6 +48,9 @@ export class Revisions<
   /**
    * Retains the row's values as they stand, collaborative ones as a read renders them, under the
    * content address of that state: a state of the row already retained is that revision.
+   *
+   * @throws A `ConvexError` with `data.code` `EMBEDDED_INVALID_ARGUMENT` when `id` names no row of
+   * this table.
    */
   async create(
     ctx: EmbeddedMutationCtx<DataModel>,
@@ -96,7 +102,12 @@ export class Revisions<
 
   /**
    * Writes a retained revision's values back over the row with `ctx.db.patch` (or deletes it),
-   * keeping the row as it stood as a `displaced` revision.
+   * keeping the row as it stood as a `displaced` revision. A plain field the revision leaves out is
+   * cleared; a collaborative one is written as a new edit against the field as it stands, so what
+   * landed since stays where the revision does not touch it.
+   *
+   * @throws A `ConvexError` with `data.code` `EMBEDDED_INVALID_ARGUMENT` when `id` names no row of
+   * this table.
    */
   async restore(
     ctx: EmbeddedMutationCtx<DataModel>,
@@ -133,7 +144,7 @@ export class Revisions<
     return { ...revision, rowId: id };
   }
 
-  /** Deletes a retained revision; the active one stays. */
+  /** Deletes a retained revision; the active one stays. Nothing else removes a revision. */
   async remove(
     ctx: EmbeddedMutationCtx<DataModel>,
     id: GenericId<Table>,

@@ -6,12 +6,20 @@ import Foundation
 
 /// A client API for interacting with a Convex backend.
 ///
-/// Handles marshalling of data between calling code and the
-/// [convex-mobile](https://github.com/get-convex/convex-mobile) and
-/// [convex-rs](https://github.com/get-convex/convex-rs) native libraries.
+/// The same types and calls as convex-swift's `ConvexClient`, over this device's store: a
+/// replicated query or mutation and a device-only function run on the device, online or offline,
+/// and every other function runs on the deployment over the one replication socket. The store
+/// opens, and replication starts, on the first call.
 ///
 /// Consumers of this client should use Swift's ``Decodable``  protocol for handling data received from the
 /// Convex backend.
+///
+/// ```swift
+/// let client = ConvexClient(deploymentUrl: "https://<deployment>.convex.cloud")
+///
+/// let documents = client.subscribe(to: "documents:list", with: ["paginationOpts": opts], yielding: Page.self)
+/// try await client.mutation("meta:updateLikes", with: ["id": id, "delta": 1])
+/// ```
 public class ConvexClient {
   let ffiClient: MobileConvexClientProtocol
   fileprivate let webSocketStateAdapter = WebSocketStateAdapter()
@@ -19,7 +27,9 @@ public class ConvexClient {
   /// Creates a new instance of ``ConvexClient``.
   ///
   /// - Parameters:
-  ///   - deploymentUrl: The Convex backend URL to connect to; find it in the [dashboard](https://dashboard.convex.dev) Settings for your project
+  ///   - deploymentUrl: The Convex backend URL to connect to; find it in the [dashboard](https://dashboard.convex.dev) Settings for your project.
+  ///     An empty URL is a device with no deployment: only its device-only functions run, and every
+  ///     other call fails `EMBEDDED_OFFLINE`.
   ///   - store: Where this device keeps its store, and the application whose functions it runs
   public init(deploymentUrl: String, store: EmbeddedStore = .default) {
     self.ffiClient = MobileConvexClient(
@@ -36,6 +46,12 @@ public class ConvexClient {
   ///
   /// The upstream Convex subscription will be canceled if whatever is subscribed to returned publisher
   /// stops listening.
+  ///
+  /// Online, the first value is the deployment's copy of what the query reads, and nothing is
+  /// published until it lands on the device; offline, values come from the device's store. A
+  /// handler's `ConvexError` fails the publisher with ``ClientError/ConvexError(data:)`` and any other
+  /// failure, coded ones included, with ``ClientError/ServerError(msg:)``; a failure to start the
+  /// subscription, or a value that is not a `T`, is ``ClientError/InternalError(msg:)``.
   ///
   /// - Parameters:
   ///   - name: A value in "module:query_name"  format that will be used when calling the backend
@@ -87,6 +103,17 @@ public class ConvexClient {
   ///
   /// For mutations that don't return a value, prefer calling the version of this method that doesn't return a value.
   ///
+  /// A replicated or device-only mutation returns once its rows are committed to the store's file,
+  /// online or offline (it survives a power cut once a later ``flush()`` or ``close()`` returns); the
+  /// deployment runs a replicated one again when it syncs. A plain Convex mutation waits in memory
+  /// for the deployment's answer and is not kept across a restart.
+  ///
+  /// - Throws: ``ClientError/ConvexError(data:)`` for a handler's `ConvexError`,
+  ///   ``ClientError/EmbeddedError(msg:code:refusal:)`` for a coded failure (such as
+  ///   `EMBEDDED_INADMISSIBLE` with refusal `limitExceeded`, `EMBEDDED_FIELD_PENDING`,
+  ///   `EMBEDDED_OFFLINE` or `EMBEDDED_CLOSED`), ``ClientError/ServerError(msg:)`` for any other
+  ///   error a handler threw, and a `DecodingError` when the result is not a `T`.
+  ///
   /// - Parameters:
   ///   - name: A value in "module:mutation_name"  format that will be used when calling the backend
   ///   - args: An optional ``Dictionary`` of arguments to be sent to the backend mutation function
@@ -99,6 +126,8 @@ public class ConvexClient {
   /// Executes the mutation with the given `name` and `args` without returning a result.
   ///
   /// For mutations that return a value, prefer calling the version of this method that returns a ``Decodable`` value.
+  ///
+  /// Returns and throws as the returning `mutation(_:with:)` does.
   ///
   /// - Parameters:
   ///   - name: A value in "module:mutation_name"  format that will be used when calling the backend
@@ -113,6 +142,11 @@ public class ConvexClient {
   ///
   /// For actions that don't return a value, prefer calling the version of this method that doesn't return a value.
   ///
+  /// A device-only action runs on the device, online or offline. A Convex action runs on the
+  /// deployment once and is never queued: it fails ``ClientError/EmbeddedError(msg:code:refusal:)``
+  /// with code `EMBEDDED_OFFLINE` when the deployment cannot be reached. Other failures are thrown
+  /// as the returning `mutation(_:with:)` throws them.
+  ///
   /// - Parameters:
   ///   - name: A value in "module:mutation_name"  format that will be used when calling the backend
   ///   - args: An optional ``Dictionary`` of arguments to be sent to the backend mutation function
@@ -125,6 +159,8 @@ public class ConvexClient {
   /// Executes the action with the given `name` and `args` without returning a result.
   ///
   /// For actions that return a value, prefer calling the version of this method that returns a ``Decodable`` value.
+  ///
+  /// Runs and throws as the returning `action(_:with:)` does.
   ///
   /// - Parameters:
   ///   - name: A value in "module:mutation_name"  format that will be used when calling the backend
@@ -154,16 +190,26 @@ public class ConvexClient {
 
   typealias RemoteCall = (String, [String: String]) async throws -> String
 
-  /// Returns once every write this client made is durable on the device.
+  /// Returns once every write committed before the call is durable on the device, surviving a
+  /// power cut.
+  ///
+  /// Not in convex-swift. Opens the store if no call has yet.
   public func flush() async throws {
     try await ffiClient.flush()
   }
 
   /// Closes the device's store once every write is durable, and ends its replication.
+  ///
+  /// Not in convex-swift. Every call still waiting fails `EMBEDDED_CLOSED`, and every subscription
+  /// stops publishing, without completing. A call made after `close` opens the store again.
   public func close() async throws {
     try await ffiClient.close()
   }
 
+  /// Publishes the state of the replication session's WebSocket each time it changes.
+  ///
+  /// Nothing is published until the store opens on the client's first call, and a new subscriber
+  /// hears only the changes after it subscribes. A client with no deployment never connects.
   public func watchWebSocketState() -> AnyPublisher<WebSocketState, Never> {
     return webSocketStateAdapter.newPublisher()
   }
@@ -383,6 +429,7 @@ public class ConvexClientWithAuth<T>: ConvexClient {
   /// - Parameters:
   ///   - deploymentUrl: The Convex backend URL to connect to; find it in the [dashboard](https://dashboard.convex.dev) Settings for your project
   ///   - authProvider: An instance that will handle the actual authentication duties.
+  ///     The device keeps each user's rows and writes apart: a call runs as the identity set before it.
   ///   - store: Where this device keeps its store, and the application whose functions it runs
   public init(
     deploymentUrl: String, authProvider: any AuthProvider<T>, store: EmbeddedStore = .default

@@ -7,6 +7,7 @@
 
 import Foundation
 
+/// Decodes a Convex `Int64` (`{"$integer": ...}`) into a Swift integer.
 @propertyWrapper
 public struct ConvexInt<IntegerType: FixedWidthInteger>: Decodable, Equatable {
   public var wrappedValue: IntegerType
@@ -29,6 +30,7 @@ public struct ConvexInt<IntegerType: FixedWidthInteger>: Decodable, Equatable {
   }
 }
 
+/// Decodes an optional Convex `Int64`, nil when its key is absent or null.
 @propertyWrapper
 public struct OptionalConvexInt<IntegerType: FixedWidthInteger>: Decodable, Equatable {
   public var wrappedValue: IntegerType?
@@ -52,6 +54,8 @@ public struct OptionalConvexInt<IntegerType: FixedWidthInteger>: Decodable, Equa
   }
 }
 
+/// Decodes a Convex `Float64`, including NaN and the infinities Convex JSON writes as
+/// `{"$float": ...}`.
 @propertyWrapper
 public struct ConvexFloat<FloatingPointType: BinaryFloatingPoint & Decodable>: Decodable, Equatable
 {
@@ -79,6 +83,7 @@ public struct ConvexFloat<FloatingPointType: BinaryFloatingPoint & Decodable>: D
   }
 }
 
+/// Decodes an optional Convex `Float64`, nil when its key is absent or null.
 @propertyWrapper
 public struct OptionalConvexFloat<FloatingPointType: BinaryFloatingPoint & Decodable>: Decodable,
   Equatable

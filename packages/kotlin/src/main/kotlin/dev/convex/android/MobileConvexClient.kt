@@ -28,6 +28,11 @@ import kotlinx.coroutines.withContext
  * device-only functions.
  *
  * The store opens on the first call, as the deployment's client connects on its first.
+ *
+ * @param clientId the `Convex-Client` header the replication socket sends
+ * @param webSocketStateSubscriber told of each change of the replication socket's state, from the
+ *   first call on
+ * @param store the store to open; by default the application's own
  */
 class MobileConvexClient(
     private val deploymentUrl: String,
@@ -67,15 +72,28 @@ class MobileConvexClient(
         return opened
     }
 
+    /** Runs the query [name] once, on the device or the deployment where it is placed. */
     override suspend fun query(name: String, args: Map<String, String>): String =
         run(CallKind.Query, name, args)
 
+    /**
+     * Runs the mutation [name]: a replicated or device-only one answers once committed to the
+     * store's file, online or offline; a plain Convex one once the deployment answers.
+     */
     override suspend fun mutation(name: String, args: Map<String, String>): String =
         run(CallKind.Mutation, name, args)
 
+    /**
+     * Runs the action [name]: a device-only one on the device, a Convex one on the deployment, once,
+     * failing `EMBEDDED_OFFLINE` when it cannot be reached.
+     */
     override suspend fun action(name: String, args: Map<String, String>): String =
         run(CallKind.Action, name, args)
 
+    /**
+     * Holds the query [name] for [subscriber]: online, its first result is the deployment's copy,
+     * and nothing is delivered until it lands; offline, results come from the store.
+     */
     override suspend fun subscribe(
         name: String,
         args: Map<String, String>,
@@ -106,10 +124,18 @@ class MobileConvexClient(
         }
     }
 
+    /**
+     * Authenticates every call made after it with [token], or as no one when it is null; the device
+     * keeps each identity's rows and writes apart.
+     */
     override suspend fun setAuth(token: String?) {
         install(token?.let { held -> TokenSource { held } })
     }
 
+    /**
+     * Authenticates every call made after it with the tokens [provider] fetches, asked again with
+     * `forceRefresh` when the deployment needs a fresh one, or as no one when it is null.
+     */
     override suspend fun setAuthCallback(provider: AuthTokenProvider?) {
         install(provider?.let { held -> TokenSource { refresh -> held.fetchToken(refresh) } })
     }
@@ -123,6 +149,7 @@ class MobileConvexClient(
         }
     }
 
+    /** Returns once every write committed before it is durable on the device, surviving a power cut. */
     override suspend fun flush() {
         val device = opened()
         try {
@@ -132,6 +159,10 @@ class MobileConvexClient(
         }
     }
 
+    /**
+     * Closes the store once every write is durable and ends replication; every call still waiting
+     * fails `EMBEDDED_CLOSED`. A later call opens the store again.
+     */
     override suspend fun close() {
         val device = opening.withLock { device.also { device = null } } ?: return
         monitor?.stop()

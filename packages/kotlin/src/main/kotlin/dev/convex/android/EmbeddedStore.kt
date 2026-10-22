@@ -11,6 +11,7 @@ import java.io.File
  * client places under the app's files once, off the calling thread, when it opens the store.
  */
 class EmbeddedStore internal constructor(
+    /** The store's absolute path. */
     val path: String,
     internal val assets: AssetManager,
     internal val pack: String,
@@ -20,7 +21,11 @@ class EmbeddedStore internal constructor(
         private const val NAME = "convex-embedded"
         private const val STORE = "embedded.store"
 
-        /** The store at `path` under the app's files, running the application in its assets named `name`. */
+        /**
+         * The store at [path] under the app's `files/convex-embedded` directory (or [path] itself when
+         * absolute), running the application in its assets named [name]. Creates the store's parent
+         * directory.
+         */
         fun open(context: Context, path: String = STORE, name: String = NAME): EmbeddedStore {
             val files = File(context.filesDir, NAME)
             val requested = File(path)

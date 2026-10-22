@@ -218,13 +218,26 @@ class Metro {
 }
 
 /**
- * Adds embedded registry resolution to a Metro configuration.
+ * Adds embedded registry resolution to a Metro configuration: writes the generated files every
+ * adapter writes (`convex/embedded.generated.ts`, `convex/embeddedTransport/`, and
+ * `convex/embeddedSearch.ts` when needed), compiles the device pack, and serves it from the
+ * development server. `react-native bundle` and `expo export:embed` must name where the app
+ * carries its resources (`--assets-dest` on iOS). Restart Metro after changing the schema or the
+ * device function graph. See `/platform/native`.
  *
  * @typeParam Config Concrete Metro configuration shape.
  * @param config Existing Metro configuration.
  * @param options Embedded schema and source-location settings.
  * @returns The configuration with its resolver extended for generated embedded modules.
- * @throws {Error} When a generated local source falls outside the admitted graph.
+ * @throws {@link EmbeddedError} `EMBEDDED_DEFINITION` when the application cannot be built for
+ * the device, or a bundling command names no place for the pack.
+ * @example
+ * ```ts
+ * export default withConvexEmbedded(getDefaultConfig(import.meta.dirname), {
+ *   local: "local",
+ *   schema,
+ * });
+ * ```
  */
 export async function withConvexEmbedded<Config extends MetroConfigShape>(
   config: Config,

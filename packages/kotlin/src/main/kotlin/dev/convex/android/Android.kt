@@ -16,6 +16,7 @@ internal object EmbeddedContext {
     lateinit var application: Context
 }
 
+/** Hands [EmbeddedContext] the application's context; the library's manifest declares it, and an app never calls it. */
 class EmbeddedContextProvider : ContentProvider() {
     override fun onCreate(): Boolean {
         EmbeddedContext.application = requireNotNull(context).applicationContext

@@ -22,13 +22,21 @@ type VitePlugin = {
 };
 
 /**
- * Creates the Vite plugins required by an embedded browser application.
+ * Creates the Vite plugins required by an embedded browser application: they write the generated
+ * files beside the schema, compile the device pack, bundle the store's worker and, in a build,
+ * emit the app-shell service worker the client registers. See `/platform/browser`.
  *
  * @param options Embedded schema and source-location settings.
  * @returns Vite plugins for generation and worker resolution.
  * @remarks
  * Install the returned array in the main Vite config; the config plugin hands the same graph
  * plugin to any worker graph Vite creates for the client runtime, so both share one scan.
+ * @example
+ * ```ts
+ * export default defineConfig({
+ *   plugins: [convexEmbedded({ schema })],
+ * });
+ * ```
  */
 export function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin[] {
   // unplugin's Vite output is a Vite plugin; it declares its own copy of the plugin type.

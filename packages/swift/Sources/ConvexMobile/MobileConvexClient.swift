@@ -9,6 +9,12 @@ import Foundation
 public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Sendable {
   private let opening: Opening
 
+  /// A client of the store `store` names, replicating with `deploymentUrl`.
+  ///
+  /// - Parameters:
+  ///   - clientId: The `Convex-Client` header the replication socket sends.
+  ///   - webSocketStateSubscriber: Told of each change of the replication socket's state, from the
+  ///     first call on.
   public init(
     deploymentUrl: String, clientId: String, webSocketStateSubscriber: WebSocketStateSubscriber?,
     store: EmbeddedStore = .default
@@ -18,18 +24,25 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
       subscriber: webSocketStateSubscriber, store: store)
   }
 
+  /// Runs the query `name` once, on the device or the deployment where it is placed.
   public func query(name: String, args: [String: String]) async throws -> String {
     try await run(.query, name, args)
   }
 
+  /// Runs the mutation `name`: a replicated or device-only one answers once committed to the
+  /// store's file, online or offline; a plain Convex one once the deployment answers.
   public func mutation(name: String, args: [String: String]) async throws -> String {
     try await run(.mutation, name, args)
   }
 
+  /// Runs the action `name`: a device-only one on the device, a Convex one on the deployment, once,
+  /// failing `EMBEDDED_OFFLINE` when it cannot be reached.
   public func action(name: String, args: [String: String]) async throws -> String {
     try await run(.action, name, args)
   }
 
+  /// Holds the query `name` for `subscriber`: online, its first result is the deployment's copy, and
+  /// nothing is delivered until it lands; offline, results come from the store.
   public func subscribe(name: String, args: [String: String], subscriber: QuerySubscriber)
     async throws -> SubscriptionHandle
   {
@@ -45,14 +58,19 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     }
   }
 
+  /// Authenticates every call made after it with `token`, or as no one when it is nil; the device
+  /// keeps each identity's rows and writes apart.
   public func setAuth(token: String?) async throws {
     try await install(token.map { held in { _ in held } })
   }
 
+  /// Authenticates every call made after it with the tokens `provider` fetches, asked again with
+  /// `forceRefresh` when the deployment needs a fresh one, or as no one when it is nil.
   public func setAuthCallback(provider: AuthTokenProvider?) async throws {
     try await install(provider.map { held in { refresh in try await held.fetchToken(forceRefresh: refresh) } })
   }
 
+  /// Returns once every write committed before it is durable on the device, surviving a power cut.
   public func flush() async throws {
     let device = try await opening.device()
     do {
@@ -62,6 +80,8 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     }
   }
 
+  /// Closes the store once every write is durable and ends replication; every call still waiting
+  /// fails `EMBEDDED_CLOSED`. A later call opens the store again.
   public func close() async throws {
     await opening.close()
   }

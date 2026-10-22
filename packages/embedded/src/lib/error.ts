@@ -60,7 +60,9 @@ export const EMBEDDED_ERROR_CODES = {
 } as const;
 
 /**
- * A stable machine-readable code carried by an {@link EmbeddedError}.
+ * A stable machine-readable code carried by an {@link EmbeddedError}, and by the `data.code` of the
+ * `ConvexError` the deployment throws for the same failure. Each code's meaning is listed at
+ * `/reference/errors`.
  *
  * @remarks Persist or branch on the code, not on an error message.
  * @public
@@ -91,13 +93,16 @@ export const EMBEDDED_CONNECTION_ERROR_CODES = [
 ] as const;
 
 /**
- * An error raised by Convex Embedded with a machine-readable {@link EmbeddedErrorCode}.
+ * An error raised by Convex Embedded with a machine-readable {@link EmbeddedErrorCode}. An
+ * application's own error is rethrown as its handler threw it, never wrapped in one.
  *
  * @extends Error
- * @remarks Inspect {@link code} for recovery decisions; `message` is diagnostic text.
+ * @remarks Inspect {@link code} for recovery decisions; `message` is diagnostic text. Its `name`
+ * is `"ConvexEmbeddedError"`.
  * @public
  */
 export class EmbeddedError extends Error {
+  /** The failure's stable code; branch on it, never on `message`. */
   readonly code: EmbeddedErrorCode;
   /**
    * The bound an `EMBEDDED_INADMISSIBLE` write crossed, or why an `EMBEDDED_INVALID_ARGUMENT` read

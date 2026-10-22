@@ -84,7 +84,9 @@ export class Bundle {
   readonly moduleGraphHash: string;
   /** The schema file plus every source a device entrypoint reaches, as a host watches them. */
   readonly files: ReadonlySet<string>;
+  /** The checked-in generated files; `write()` writes them beside the schema. */
   readonly generated: Generated;
+  /** The virtual modules a platform entry imports. */
   readonly virtual: Virtual;
   #pack: Packed | undefined;
 
@@ -131,9 +133,9 @@ export class Bundle {
   /**
    * Discovers the project's schema and function modules and evaluates their registrations.
    *
-   * @throws If the schema or embedded entrypoint cannot be found, a module fails to evaluate,
-   * two source files produce the same module ID, or a device module reaches a remote or
-   * Node-only module.
+   * @throws `EMBEDDED_DEFINITION` if the schema or embedded entrypoint cannot be found, a module
+   * fails to evaluate, two source files produce the same module ID, or a device module reaches a
+   * remote or Node-only module.
    */
   static async open(project: Project): Promise<Bundle> {
     await exists(project.schemaPath, `Could not find Convex schema at ${project.schemaPath}`);

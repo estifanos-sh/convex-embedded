@@ -141,15 +141,49 @@ export interface Registrar {
 
 /**
  * The builders for functions that can execute on a device as well as on the deployment. Each
- * takes a Convex definition and returns the registered function to export.
+ * takes a Convex definition and returns the registered function to export, as Convex's `query`
+ * and `mutation` do; its `ctx.db` reaches the replicated tables only. See `/guide/functions`.
  *
  * @typeParam DataModel The replicated data model of the application schema.
  */
 export class Replicated<DataModel extends GenericDataModel> {
+  /**
+   * A query that runs on the device against the rows it holds, and on the deployment. Online, a
+   * device's answer waits for the deployment's copy of what it reads; offline the store answers.
+   * Paginated queries read as Convex's on either side.
+   *
+   * @example
+   * ```ts
+   * export const get = replicated.query({
+   *   args: { id: v.id("documents") },
+   *   returns: v.union(v.null(), v.object({ likes: v.number(), tags: v.array(v.string()) })),
+   *   handler: async (ctx, args) => {
+   *     const meta = await ctx.db
+   *       .query("meta")
+   *       .withIndex("by_documentId", (q) => q.eq("documentId", args.id))
+   *       .first();
+   *     return meta === null ? null : { likes: meta.likes, tags: [...meta.tags].sort() };
+   *   },
+   * });
+   * ```
+   */
   readonly query: Builder<EmbeddedQueryCtx<DataModel>, "query", "public"> = (definition) =>
     this.registrar.query(queryGeneric, this.installation, definition);
+  /**
+   * A mutation that commits on the device, online or offline, and that the deployment runs again
+   * on what it holds; that run is the truth. The device's run sees the clock and random draws the
+   * deployment's replays (`Date.now()`, `new Date()`, `Math.random`, `crypto`). A run the handler
+   * throws on settles `EMBEDDED_REJECTED`, one past a Convex limit or a record's bound
+   * `EMBEDDED_INADMISSIBLE`; neither writes on the deployment, and the device keeps its version as a
+   * `rejected` revision. Its `ctx.scheduler` schedules any function, hosted ones included, from the
+   * deployment's run.
+   */
   readonly mutation: Builder<EmbeddedMutationCtx<DataModel>, "mutation", "public"> = (definition) =>
     this.registrar.mutation(mutationGeneric, this.installation, definition);
+  /**
+   * An internal replicated mutation: the deployment runs it when another function or the
+   * scheduler calls it, writing replicated tables as a device's replay does.
+   */
   readonly internalMutation: Builder<EmbeddedMutationCtx<DataModel>, "mutation", "internal"> = (
     definition,
   ) => this.registrar.mutation(internalMutationGeneric, this.installation, definition);

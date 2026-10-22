@@ -23,17 +23,30 @@ const DEFAULT_PATH = "embedded.store";
 export interface ConvexEmbeddedClientOptions extends BaseConvexClientOptions {
   /** The application's `@opentelemetry/api` module; every diagnostic span is mirrored into it. */
   otel?: OpenTelemetry;
-  /** Database path. @defaultValue `"embedded.store"` */
+  /**
+   * The store's path: an absolute path, or one relative to `ConvexEmbedded/` in Application
+   * Support on iOS and `convex-embedded/` in `filesDir` on Android. The device pack is placed beside
+   * it as `<path>.pack`. @defaultValue `"embedded.store"`
+   */
   path?: string;
   /** Hosted Convex deployment URL. Omit it to keep all work on this device. */
   url?: string;
 }
 
 /**
- * React Native client backed by the device-local native storage module.
+ * React Native client backed by the device-local native storage module: Convex's
+ * `ConvexReactClient` surface, whose store and runtime run in the native core. The Metro adapter
+ * (`/metro`) supplies the functions.
  *
- * @remarks Open one client per application identity so local setup metadata and durable state use
- * the same database path.
+ * @remarks Open one client per store path: two clients over one path contend for one store. See
+ * `/platform/native`.
+ * @example
+ * ```ts
+ * export const client = new ConvexEmbeddedClient({
+ *   path: "embedded-demo.store",
+ *   url: deploymentUrl,
+ * });
+ * ```
  * @public
  */
 export class ConvexEmbeddedClient extends ProcessClient {
@@ -41,7 +54,8 @@ export class ConvexEmbeddedClient extends ProcessClient {
    * Creates a React Native client without opening its store.
    *
    * @param options Database path and optional hosted replication settings.
-   * @throws If `path` is empty or contains a NUL character.
+   * @throws {@link EmbeddedError} `EMBEDDED_INVALID_ARGUMENT` when `path` is empty or contains a NUL
+   * character; `EMBEDDED_UNSUPPORTED` for a Convex option the device cannot honour.
    */
   constructor(options: ConvexEmbeddedClientOptions = {}) {
     const path = options.path ?? DEFAULT_PATH;

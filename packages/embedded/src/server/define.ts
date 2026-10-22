@@ -15,12 +15,16 @@ export type MergeFields = ReadonlyMap<string, ReadonlyMap<string, MergeField>>;
  * Application bindings required to expose an embedded Convex surface.
  *
  * @typeParam Schema The placement-aware schema used by the app.
- * @remarks
- * `manifest` restricts device execution to functions discovered by the bundler.
  */
 export type DefineEmbeddedOptions<Schema extends EmbeddedSchema> = {
+  /** The installed component: `components.embedded`, after `app.use(embedded)` in `convex.config.ts`. */
   component: EmbeddedComponent;
+  /**
+   * `embeddedManifest` from the generated `convex/embedded.generated.ts`: the functions the
+   * bundler found a device may run, and so the only ones a device's write replays through.
+   */
   manifest?: FunctionManifest;
+  /** The schema {@link defineEmbeddedSchema} returned, as `convex/schema.ts` exports it. */
   schema: Schema;
 };
 
@@ -32,9 +36,17 @@ export type DefineEmbeddedOptions<Schema extends EmbeddedSchema> = {
  * @typeParam Schema The schema supplied to {@link defineEmbedded}.
  */
 export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Surface<Schema> {
+  /** The hosted endpoint a replica reads through; export it from `convex/embedded.ts` as `pull`. */
   readonly pull: Pull["query"];
+  /**
+   * The hosted endpoint a replica pushes its writes and files through; export it from
+   * `convex/embedded.ts` as `push`.
+   */
   readonly push: Push["mutation"];
-  /** The hosted endpoint a replica opens, re-runs and closes the pages it holds through. */
+  /**
+   * The hosted endpoint a replica opens, re-runs and closes the pages it holds through; export it
+   * from `convex/embedded.ts` as `page`.
+   */
   readonly page: Page["mutation"];
   constructor(options: DefineEmbeddedOptions<Schema>) {
     const installation = new Installation(options);
@@ -51,16 +63,25 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
 }
 
 /**
- * Creates the replicated and synchronization functions for an embedded app. A plain Convex
- * function is hosted.
+ * Creates the replicated and synchronization functions for an embedded app, in
+ * `convex/embedded.ts`. A plain Convex function is hosted. The device-only builders, `local`, are
+ * exported by the generated `convex/embedded.generated.ts` instead. See `/guide/functions`.
  *
  * @typeParam Schema The placement-aware application schema.
  * @param options Component, schema, and optional function manifest bindings.
- * @returns Builders for application functions plus the pull, push, and page endpoints.
+ * @returns Builders for application functions plus the pull, push, and page endpoints, which the
+ * module must export under those names.
  * @example
  * ```ts
- * const embedded = defineEmbedded({ component, schema, manifest });
- * export const { pull, push, replicated } = embedded;
+ * const embedded = defineEmbedded({
+ *   component: components.embedded,
+ *   manifest: embeddedManifest,
+ *   schema,
+ * });
+ *
+ * export const { page, push, pull } = embedded;
+ *
+ * export const { replicated, revisions } = embedded;
  * ```
  */
 export function defineEmbedded<Schema extends EmbeddedSchema>(

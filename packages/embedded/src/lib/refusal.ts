@@ -7,7 +7,7 @@
  */
 export const ADMISSION_CODES = ["limitExceeded"] as const;
 
-/** @public */
+/** The bound an `EMBEDDED_INADMISSIBLE` write crossed: `limitExceeded`. @public */
 export type AdmissionCode = (typeof ADMISSION_CODES)[number];
 
 /**
@@ -23,5 +23,5 @@ export const CAPABILITY_CODES = [
   "capabilityStale",
 ] as const;
 
-/** @public */
+/** Why an `EMBEDDED_INVALID_ARGUMENT` sequenced read refused its capability. @public */
 export type CapabilityCode = (typeof CAPABILITY_CODES)[number];

@@ -3,10 +3,11 @@ import { ThreadClient, type ConvexEmbeddedClientOptions } from "../node/client";
 export type { ConvexEmbeddedClientOptions };
 
 /**
- * Bun client backed by the native storage artifact, which its store's worker thread loads.
+ * Bun client backed by the native storage artifact, which its store's worker thread loads. It
+ * takes the Node client's options and behaves as it does.
  *
- * @remarks One instance owns its local store until {@link close} resolves. Call `open()` before
- * running functions.
+ * @remarks One instance owns its local store until {@link close} resolves. `open()`, or the first
+ * call, starts the worker thread. See `/platform/node`.
  * @public
  */
 export class ConvexEmbeddedClient extends ThreadClient {

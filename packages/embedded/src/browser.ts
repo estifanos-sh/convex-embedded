@@ -6,19 +6,29 @@ import { Shell } from "./browser/shell";
 import { handle } from "./client/handle";
 
 /**
- * A browser client backed by the dedicated-worker OPFS runtime.
+ * A browser client backed by the dedicated-worker OPFS runtime: Convex's `ConvexReactClient`,
+ * whose calls run on the device and replicate with the deployment at `url`.
  *
  * @extends EmbeddedClient
  * @remarks The page realm coordinates lifecycle and exposes the client API while the worker owns
- * durable storage and merge execution. Constructing it registers the app shell's service worker
- * the bundler plugin emitted, so the app loads with no network once it has loaded once.
+ * durable storage and merge execution; the tabs of an origin share one store through it. The
+ * bundler adapter (`/vite` or `/unplugin`) supplies the functions and the worker, so the module
+ * must be built by it. Constructing it registers the app shell's service worker the adapter
+ * emitted, so the app loads with no network once it has loaded once. See `/platform/browser`.
+ * @example
+ * ```ts
+ * export const client = new ConvexEmbeddedClient({ url: import.meta.env.VITE_CONVEX_URL });
+ * ```
  * @public
  */
 export class ConvexEmbeddedClient extends BrowserClient {
   /**
-   * Creates a browser client without opening its worker or OPFS store.
+   * Creates a browser client without opening its worker or OPFS store; `open()` or the first call
+   * does.
    *
-   * @param options Browser storage and optional hosted replication settings.
+   * @param options Convex's client options and the optional deployment `url`.
+   * @throws {@link EmbeddedError} `EMBEDDED_DEFINITION` when the module was not built by the
+   * bundler adapter; `EMBEDDED_UNSUPPORTED` for a Convex option the device cannot honour.
    */
   constructor(options: ConvexEmbeddedClientOptions = {}) {
     const bundle = BundleIdentity.decode(embeddedIdentity);

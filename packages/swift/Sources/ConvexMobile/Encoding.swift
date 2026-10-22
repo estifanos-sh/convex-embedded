@@ -7,7 +7,12 @@
 
 import Foundation
 
+/// A value a client call takes as an argument, written as Convex JSON.
+///
+/// An integer is a Convex `Int64` (`{"$integer": ...}`), a `Float` or `Double` a Convex `Float64`
+/// (NaN and the infinities as `{"$float": ...}`), and dictionaries and arrays nest.
 public protocol ConvexEncodable {
+  /// The value's Convex JSON text.
   func convexEncode() throws -> String
 }
 

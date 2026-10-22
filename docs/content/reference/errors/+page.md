@@ -45,7 +45,7 @@ function OlderStoreNotice(): ReactElement {
 | `EMBEDDED_OFFLINE`              | a hosted call with no deployment configured, or a hosted action the deployment cannot be reached for                                                    |
 | `EMBEDDED_DEPENDENCY_FAILED`    | a hosted call names a local id no pending write will ever map to the deployment                                                                         |
 | `EMBEDDED_HOSTED_INDETERMINATE` | the client closed after a socket took a hosted mutation or action and before its answer; the deployment may have run it                                 |
-| `EMBEDDED_CLOSED`               | a call after `close()` on every host, or a hosted query the close ended                                                                                 |
+| `EMBEDDED_CLOSED`               | a call after `close()` on every host (a browser, Node, Bun or React Native `flush()` answers `EMBEDDED_STORE_ENDED`), or a hosted query the close ended |
 | `EMBEDDED_NOT_OPEN`             | a browser, Node or Bun call before the client's worker started (iOS, Android and React Native open with the client, so have no such call)               |
 | `EMBEDDED_STORE_INCOMPATIBLE`   | the store holds an outbox of unsent writes this version cannot read; `reset()` it                                                                       |
 | `EMBEDDED_COMMIT_INDETERMINATE` | a durable sync failed; the commit may or may not have landed, and the reopened store decides                                                            |

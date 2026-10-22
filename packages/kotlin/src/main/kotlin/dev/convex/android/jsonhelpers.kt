@@ -74,6 +74,7 @@ private fun ByteArray.toLong(): Long = ByteBuffer.allocate(java.lang.Long.BYTES)
 private fun Double.toByteArray(): ByteArray = ByteBuffer.allocate(java.lang.Double.BYTES).apply { order(ByteOrder.LITTLE_ENDIAN); putDouble(this@toByteArray) }.array()
 private fun ByteArray.toDouble() : Double = ByteBuffer.allocate(java.lang.Double.BYTES).apply { order(ByteOrder.LITTLE_ENDIAN); put(this@toDouble); flip() }.getDouble()
 
+/** Reads a Convex `Int64` (`{"$integer": ...}`) as a [Long]; a plain JSON number passes through. */
 object Int64ToLongDecoder : JsonTransformingSerializer<Long>(Long.serializer()) {
     override fun transformDeserialize(element: JsonElement): JsonElement {
         if (element is JsonObject) {
@@ -85,6 +86,7 @@ object Int64ToLongDecoder : JsonTransformingSerializer<Long>(Long.serializer()) 
 }
 
 
+/** Reads a Convex `Int64` as an [Int], truncated to 32 bits; a plain JSON number passes through. */
 object Int64ToIntDecoder : JsonTransformingSerializer<Int>(Int.serializer()) {
     override fun transformDeserialize(element: JsonElement): JsonElement {
         if (element is JsonObject) {
@@ -95,6 +97,7 @@ object Int64ToIntDecoder : JsonTransformingSerializer<Int>(Int.serializer()) {
     }
 }
 
+/** Reads a Convex `Float64`, NaN and the infinities (`{"$float": ...}`) included, as a [Double]. */
 object Float64ToDoubleDecoder : JsonTransformingSerializer<Double>(Double.serializer()) {
     override fun transformDeserialize(element: JsonElement): JsonElement {
         if (element is JsonObject) {
@@ -105,6 +108,7 @@ object Float64ToDoubleDecoder : JsonTransformingSerializer<Double>(Double.serial
     }
 }
 
+/** Reads a Convex `Float64` as a [Float]. */
 object Float64ToFloatDecoder : JsonTransformingSerializer<Float>(Float.serializer()) {
     override fun transformDeserialize(element: JsonElement): JsonElement {
         if (element is JsonObject) {

@@ -35,20 +35,41 @@ internal val jsonApi = Json {
         }
 }
 
+/** A [Long] read from a Convex `Int64` (`{"$integer": ...}`). */
 typealias Int64 = @Serializable(Int64ToLongDecoder::class) Long
+/** A [Double] read from a Convex `Float64`, NaN and the infinities included. */
 typealias Float64 = @Serializable(Float64ToDoubleDecoder::class) Double
+/** An [Int] read from a Convex `Int64`, truncated to 32 bits. */
 typealias Int32 = @Serializable(Int64ToIntDecoder::class) Int
+/** A [Float] read from a Convex `Float64`. */
 typealias Float32 = @Serializable(Float64ToFloatDecoder::class) Float
+/** Marks an [Int], [Long], [Float] or [Double] property to be read from Convex's JSON encoding of numbers. */
 typealias ConvexNum = Contextual
 
 /**
  * A client API for interacting with a Convex backend.
  *
- * Handles marshalling of data between calling code and the [convex-mobile]() and
- * [convex-rs](https://github.com/get-convex/convex-rs) native libraries.
+ * The same types and calls as Convex's Android `ConvexClient`, over this device's store: a
+ * replicated query or mutation and a device-only function run on the device, online or offline,
+ * and every other function runs on the deployment over the one replication socket. The store
+ * opens, and replication starts, on the first call. The client opens the default [EmbeddedStore]
+ * of the application's context; another store goes through [ffiClientFactory].
  *
  * Consumers of this client should use Kotlin's JSON serialization to handle data sent to/from the
  * Convex backend.
+ *
+ * ```kotlin
+ * val client = ConvexClient("https://<deployment>.convex.cloud")
+ *
+ * client.subscribe<Page>("documents:list", mapOf("paginationOpts" to opts)).collect { result -> }
+ * client.mutation("meta:updateLikes", mapOf("id" to id, "delta" to 1))
+ * ```
+ *
+ * @param deploymentUrl the deployment's URL; an empty one is a device with no deployment, where
+ *   only device-only functions run and every other call fails `EMBEDDED_OFFLINE`
+ * @param ffiClientFactory makes the client calls are marshalled to; pass
+ *   `{ url, id, sub -> MobileConvexClient(url, id, sub, EmbeddedStore.open(context, "other.store")) }`
+ *   for another store
  */
 open class ConvexClient(
     deploymentUrl: String,
@@ -73,6 +94,9 @@ open class ConvexClient(
      * A [Flow] of [WebSocketState].
      *
      * Will change states as the underlying state of the WebSocket connection to Convex changes.
+     *
+     * Starts at [WebSocketState.CONNECTING] and moves only once the store opens on the first call;
+     * a client with no deployment never connects.
      */
     val webSocketStateFlow: StateFlow<WebSocketState> = _webSocketStateFlow.asStateFlow()
 
@@ -85,6 +109,11 @@ open class ConvexClient(
      *
      * The upstream Convex subscription will be canceled if whatever is subscribed to the [Flow]
      * stops listening.
+     *
+     * Online, the first result is the deployment's copy of what the query reads, and nothing is
+     * emitted until it lands on the device; offline, results come from the device's store. A coded
+     * failure arrives as a [ServerError] whose [ServerError.code] is null: a subscription carries
+     * only its message.
      *
      * @param T result data type that will be decoded from JSON
      */
@@ -135,7 +164,15 @@ open class ConvexClient(
      * For actions that don't return a value, prefer calling the version of this method that doesn't
      * require a return type parameter.
      *
+     * A device-only action runs on the device, online or offline. A Convex action runs on the
+     * deployment once and is never queued: it fails a [ServerError] with [ServerError.code]
+     * `EMBEDDED_OFFLINE` when the deployment cannot be reached.
+     *
      * @param T data type that will be decoded from JSON and returned
+     * @throws ConvexError for a `ConvexError` the handler threw
+     * @throws ServerError for any other error, with [ServerError.code] and [ServerError.refusal]
+     *   for a coded one
+     * @throws InternalError when the result cannot be decoded as [T]
      */
     suspend inline fun <reified T> action(name: String, args: Map<String, Any?>? = null): T {
         try {
@@ -176,7 +213,17 @@ open class ConvexClient(
      * For actions that don't return a value, prefer calling the version of this method that doesn't
      * require a return type parameter.
      *
+     * A replicated or device-only mutation returns once its rows are committed to the store's file,
+     * online or offline (it survives a power cut once a later [flush] or [close] returns); the
+     * deployment runs a replicated one again when it syncs. A plain Convex mutation waits in memory
+     * for the deployment's answer and is not kept across a restart.
+     *
      * @param T data type that will be decoded from JSON and returned
+     * @throws ConvexError for a `ConvexError` the handler threw
+     * @throws ServerError for any other error, with [ServerError.code] and [ServerError.refusal]
+     *   for a coded one (such as `EMBEDDED_INADMISSIBLE` with refusal `limitExceeded`,
+     *   `EMBEDDED_FIELD_PENDING`, `EMBEDDED_OFFLINE` or `EMBEDDED_CLOSED`)
+     * @throws InternalError when the result cannot be decoded as [T]
      */
     suspend inline fun <reified T> mutation(name: String, args: Map<String, Any?>? = null): T {
         try {
@@ -210,15 +257,22 @@ open class ConvexClient(
     }
 
     /**
-     * Returns once every write this client made before the call is durable on this device.
+     * Returns once every write committed before the call is durable on this device, surviving a
+     * power cut.
+     *
+     * Not in Convex's client. Opens the store if no call has yet; a failure is thrown as the
+     * [ClientException] it is, not converted to a [ServerError].
      */
     suspend fun flush() {
         ffiClient.flush()
     }
 
     /**
-     * Closes the store this client opened and stops its subscriptions. A closed client is not
-     * used again.
+     * Closes the store this client opened once every write is durable, ends replication and stops
+     * its subscriptions, which emit nothing more without completing.
+     *
+     * Not in Convex's client. Every call still waiting fails with [ServerError.code]
+     * `EMBEDDED_CLOSED`; a call made after it opens the store again.
      */
     suspend fun close() {
         ffiClient.close()
@@ -241,6 +295,8 @@ class ConvexClientWithAuth<T>(
 
     /**
      * A [Flow] of [AuthState] that represents the authentication state of this client instance.
+     *
+     * The device keeps each user's rows and writes apart: a call runs as the identity set before it.
      */
     val authState: StateFlow<AuthState<T>> = _authState
 
