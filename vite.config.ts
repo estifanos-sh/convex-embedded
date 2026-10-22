@@ -176,7 +176,10 @@ export default defineConfig({
         command: "ast-grep test --skip-snapshot-tests && ast-grep scan && node tools/citations.ts",
       },
       // The external trees the crates compile (`tools/sources.ts`); the build scripts never download.
-      sources: { command: "node tools/build.ts sources" },
+      sources: {
+        command: "node tools/build.ts sources",
+        cache: { env: ["CONVEX_EMBEDDED_SOURCES"] },
+      },
       lint: { command: "vp check" },
       generated: { command: "node tools/generate.ts --check" },
       rustfmt: { command: "cargo fmt --check" },
@@ -184,11 +187,13 @@ export default defineConfig({
       // runs ours beside them (`bench/run.ts --race merge`); no shipped crate may depend on them.
       engines: {
         dependsOn: ["sources"],
+        cache: { env: ["CONVEX_EMBEDDED_SOURCES"] },
         command:
           "! cargo tree --workspace --exclude bench --all-features -e normal,build --prefix none | grep -E '^(automerge|diamond-types|loro|yrs) '",
       },
       clippy: {
         dependsOn: ["sources"],
+        cache: { env: ["CONVEX_EMBEDDED_SOURCES"] },
         command: [
           "cargo clippy --workspace --all-targets --locked -- -D warnings",
           "cargo clippy --workspace --all-targets --locked --all-features -- -D warnings",

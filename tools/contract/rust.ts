@@ -737,12 +737,12 @@ export class Rust {
     const arms = Rust.grouped(
       variants.map(([name, fields]): string => {
         const variant = pascal(name);
-        if (name === "settle") return "Peek::Settle { call: input.u32()? }";
+        if (name === "settle") return "Err(Unread::Settle { call: input.u32()? })";
         if (decoded.has(name)) {
-          return `Peek::Performed(Self::${variant}${this.literal(fields, "read")})`;
+          return `Ok(Self::${variant}${this.literal(fields, "read")})`;
         }
         const skips = fields.map(([, e]) => `                ${this.skip(e)}\n`).join("");
-        return `{\n${skips}                Peek::Passed\n            }`;
+        return `{\n${skips}                Err(Unread::Passed)\n            }`;
       }),
     );
     const skippers = this.binding.shapes
@@ -755,15 +755,14 @@ export class Rust {
       })
       .join("\n");
     return (
-      "\n/// One effect of a turn as a native host's loop reads it.\n" +
+      "\n/// An effect of a turn a native host's loop did not decode.\n" +
       "#[derive(Debug)]\n" +
-      '#[expect(clippy::large_enum_variant, reason = "a host loop reads one effect at a time, on its stack: boxing it would allocate per effect")]\n' +
-      `pub enum Peek {\n    /// A settlement, read as far as its call; its answer follows.\n    Settle { call: u32 },\n` +
-      `    /// An effect the loop answers or a platform performs, decoded.\n    Performed(${effect.name}),\n` +
+      `pub enum Unread {\n    /// A settlement, read as far as its call; its answer follows.\n    Settle { call: u32 },\n` +
       "    /// Any other effect, its bytes read past.\n    Passed,\n}\n\n" +
       `impl ${effect.name} {\n` +
-      "    /// Reads one effect, deciding from its tag how much of it to decode.\n" +
-      "    pub fn peek(input: &mut Reader<'_>) -> Result<Peek, Refusal> {\n" +
+      "    /// Reads one effect, deciding from its tag how much of it to decode: an effect the loop\n" +
+      "    /// answers or a platform performs is decoded, any other left unread.\n" +
+      `    pub fn peek(input: &mut Reader<'_>) -> Result<Result<${effect.name}, Unread>, Refusal> {\n` +
       `        Ok(match input.tag(${variants.length})? {\n${arms}        })\n    }\n}\n\n${skippers}`
     );
   }

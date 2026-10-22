@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use binding::{CoreAnswer, CoreEffect, Failure, Peek, Reader, Reply};
+use binding::{CoreAnswer, CoreEffect, Failure, Reader, Reply, Unread};
 
 /// What performs a platform's IO and delivers its application's effects. The loop calls it on its
 /// own thread, in order, with each turn's effects but the two it answers itself: `taken`, which
@@ -64,17 +64,17 @@ impl Turn {
     ) -> Result<(), binding::Refusal> {
         let at = input.clone();
         let effect = match CoreEffect::peek(input)? {
-            Peek::Performed(effect) => effect,
-            Peek::Settle { call: 0 } => {
+            Ok(effect) => effect,
+            Err(Unread::Settle { call: 0 }) => {
                 *input = at;
                 CoreEffect::decode(input)?
             }
-            Peek::Settle { .. } => {
+            Err(Unread::Settle { .. }) => {
                 CoreAnswer::skip(input)?;
                 self.passed = true;
                 return Ok(());
             }
-            Peek::Passed => {
+            Err(Unread::Passed) => {
                 self.passed = true;
                 return Ok(());
             }

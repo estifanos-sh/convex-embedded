@@ -5,6 +5,7 @@
  * largest document a table could hold.
  */
 import type { Id, MutationCtx } from "../../src/component/server";
+import { Ends } from "../../src/component/ends";
 import { Fan } from "../../src/component/fan";
 import { Deployment } from "./deployment";
 
@@ -15,7 +16,7 @@ export class MeterCost {
     const topic = new Uint8Array(32).fill(7).buffer;
     const bound = new Uint8Array(4).buffer;
     await deployment.run("fill", async (ctx: MutationCtx) => {
-      const range = await ctx.db.insert("ranges", { topic, lo: bound, hi: bound });
+      const range = await new Ends(ctx).lower({ topic, lo: bound, hi: bound }, null);
       for (let at = 0; at < count; at++)
         await ctx.db.insert("holders", {
           topic,

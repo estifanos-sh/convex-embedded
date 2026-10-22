@@ -3220,75 +3220,70 @@ impl CoreEffect {
     }
 }
 
-/// One effect of a turn as a native host's loop reads it.
+/// An effect of a turn a native host's loop did not decode.
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a host loop reads one effect at a time, on its stack: boxing it would allocate per effect"
-)]
-pub enum Peek {
+pub enum Unread {
     /// A settlement, read as far as its call; its answer follows.
     Settle { call: u32 },
-    /// An effect the loop answers or a platform performs, decoded.
-    Performed(CoreEffect),
     /// Any other effect, its bytes read past.
     Passed,
 }
 
 impl CoreEffect {
-    /// Reads one effect, deciding from its tag how much of it to decode.
-    pub fn peek(input: &mut Reader<'_>) -> Result<Peek, Refusal> {
+    /// Reads one effect, deciding from its tag how much of it to decode: an effect the loop
+    /// answers or a platform performs is decoded, any other left unread.
+    pub fn peek(input: &mut Reader<'_>) -> Result<Result<CoreEffect, Unread>, Refusal> {
         Ok(match input.tag(21)? {
-            0 => Peek::Settle { call: input.u32()? },
-            1 => Peek::Performed(Self::Connect {
+            0 => Err(Unread::Settle { call: input.u32()? }),
+            1 => Ok(Self::Connect {
                 socket: input.u32()?,
                 url: input.str()?,
                 convex_client_header: input.str()?,
             }),
-            2 => Peek::Performed(Self::Send {
+            2 => Ok(Self::Send {
                 socket: input.u32()?,
                 message: input.str()?,
             }),
-            3 => Peek::Performed(Self::Taken {
+            3 => Ok(Self::Taken {
                 socket: input.u32()?,
             }),
-            4 => Peek::Performed(Self::Close {
+            4 => Ok(Self::Close {
                 socket: input.u32()?,
             }),
-            5 => Peek::Performed(Self::Auth {
+            5 => Ok(Self::Auth {
                 op: input.u32()?,
                 provider: input.u32()?,
                 force_refresh_token: input.bool()?,
             }),
-            6 => Peek::Performed(Self::Upload {
+            6 => Ok(Self::Upload {
                 op: input.u32()?,
                 upload: Upload::decode(input)?,
             }),
-            7 => Peek::Performed(Self::Download {
+            7 => Ok(Self::Download {
                 op: input.u32()?,
                 url: input.str()?,
                 chunk: input.u32()?,
             }),
-            8 => Peek::Performed(Self::Cancel { op: input.u32()? }),
+            8 => Ok(Self::Cancel { op: input.u32()? }),
             9 => {
                 input.u32()?;
                 input.bool()?;
-                Peek::Passed
+                Err(Unread::Passed)
             }
             10 => {
                 if input.bool()? {
                     input.u32()?;
                 }
-                Peek::Passed
+                Err(Unread::Passed)
             }
             11 | 13 => {
                 input.slice()?;
-                Peek::Passed
+                Err(Unread::Passed)
             }
             14 => {
                 input.slice()?;
                 input.slice()?;
-                Peek::Passed
+                Err(Unread::Passed)
             }
             15 => {
                 input.u32()?;
@@ -3304,28 +3299,28 @@ impl CoreEffect {
                         WatchEdit::skip(input)?;
                     }
                 }
-                Peek::Passed
+                Err(Unread::Passed)
             }
-            16 => Peek::Performed(Self::Fetch {
+            16 => Ok(Self::Fetch {
                 op: input.u32()?,
                 request: FetchRequest::decode(input)?,
             }),
             17 => {
                 Tick::skip(input)?;
-                Peek::Passed
+                Err(Unread::Passed)
             }
             18 => {
                 Status::skip(input)?;
-                Peek::Passed
+                Err(Unread::Passed)
             }
             19 => {
                 input.slice()?;
                 input.u32()?;
-                Peek::Passed
+                Err(Unread::Passed)
             }
             _ => {
                 Failure::skip(input)?;
-                Peek::Passed
+                Err(Unread::Passed)
             }
         })
     }
