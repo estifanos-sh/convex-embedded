@@ -115,10 +115,17 @@ fn pages(writer: Writer) {
         println!("pages.v2 refused");
         return;
     };
+    text.reclaim(Writer::replica("reclaimed"), Writer::replica("successor"));
     let Ok(roots) = text.persist(&mut memory, &mut v2::Hashes::default()) else {
         println!("pages.v2 refused");
         return;
     };
+    let tops = roots.encode();
+    line("roots", &tops);
+    match sequence::v2::Roots::decode(&tops) {
+        Ok(read) => line("roots.read", &read.encode()),
+        Err(_) => println!("roots.read refused"),
+    }
     let top = |item: Option<&v2::Item>| match item.map(|item| &item.node) {
         Some(v2::Node::Page(key)) => Some(key.clone()),
         _ => None,
@@ -644,65 +651,6 @@ pub(crate) fn run() {
     match Edits::decode_resolved(&Edits::resolved_bytes(&resolved)) {
         Ok(read) => line("edits.resolved", &Edits::resolved_bytes(&read)),
         Err(_) => println!("edits.resolved refused"),
-    }
-    // A snapshot's tops: an order top by its key, summary and tags, and a view top page's item.
-    let roots = {
-        let key = |level: u8| {
-            let mut out = value::Writer::new();
-            out.byte(0);
-            out.u32(0);
-            out.byte(level);
-            out.bytes(&id(1).bytes());
-            out.u64(7);
-            out.finish()
-        };
-        let mut out = value::Writer::new();
-        out.byte(1);
-        out.raw(&key(2));
-        for count in [3, 2, 3, 5] {
-            out.u64(count);
-        }
-        out.u32(1);
-        out.u64(0);
-        out.u64(0);
-        out.u64(0);
-        out.u64(0);
-        out.byte(0);
-        out.byte(0);
-        out.u64(4);
-        out.i64(-1);
-        out.byte(1);
-        out.byte(1);
-        out.raw(&key(1));
-        out.u64(30);
-        out.byte(0);
-        out.byte(1);
-        out.raw(&[6; 32]);
-        out.byte(2);
-        out.u64(2);
-        out.u64(1);
-        // A rich text's mark view: its top a leaf, with the value it renders beside its bytes.
-        out.byte(1);
-        out.byte(0);
-        out.bytes(&key(0));
-        out.u64(1);
-        out.bytes(&[0x0A, 1, 2]);
-        out.byte(1);
-        out.bytes(&Value::Boolean(true).encode());
-        out.byte(0);
-        out.byte(0);
-        out.u64(1);
-        out.u64(1);
-        // The field's reclaims: one writer retired to its successor.
-        out.count(1);
-        out.raw(&Writer::replica("reclaimed").0);
-        out.raw(&Writer::replica("successor").0);
-        out.finish()
-    };
-    line("roots", &roots);
-    match sequence::v2::Roots::decode(&roots) {
-        Ok(read) => line("roots.read", &read.encode()),
-        Err(_) => println!("roots.read refused"),
     }
     pages(writer);
     logged(writer);

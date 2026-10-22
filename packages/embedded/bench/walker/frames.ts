@@ -122,7 +122,11 @@ function pages(writer: Writer, line: (name: string, bytes: Uint8Array) => void):
   });
   const memory = new Pages();
   memory.stamp(1);
+  text.reclaim(Writer.replica("reclaimed"), Writer.replica("successor"));
   const roots = text.persist(memory, new Hashes());
+  const tops = encodeRoots(roots);
+  line("roots", tops);
+  line("roots.read", encodeRoots(decodeRoots(tops)));
   const top = (item: Item | undefined): Spot | undefined =>
     item?.node.kind === "page" ? item.node.key : undefined;
   const trees: (readonly [string, Spot | undefined])[] = [
@@ -465,57 +469,6 @@ export async function frames(): Promise<string[]> {
     ),
   );
   line("edits.resolved", resolvedBytes(decodeResolved(resolvedBytes(resolved))));
-  // A snapshot's tops: an order top by its key, summary and tags, and a view top page's item.
-  const key = (level: number) =>
-    Bytes.encode((out) => {
-      out.byte(0);
-      out.u32(0);
-      out.byte(level);
-      out.bytes(id(1).bytes);
-      out.count(7);
-    });
-  const roots = Bytes.encode((out) => {
-    out.byte(1);
-    out.raw(key(2));
-    for (const count of [3, 2, 3, 5]) out.count(count);
-    out.u32(1);
-    out.count(0);
-    out.count(0);
-    out.count(0);
-    out.count(0);
-    out.byte(0);
-    out.byte(0);
-    out.count(4);
-    out.i64(-1);
-    out.byte(1);
-    out.byte(1);
-    out.raw(key(1));
-    out.count(30);
-    out.byte(0);
-    out.byte(1);
-    out.raw(new Uint8Array(32).fill(6));
-    out.byte(2);
-    out.count(2);
-    out.count(1);
-    // A rich text's mark view: its top a leaf, with the value it renders beside its bytes.
-    out.byte(1);
-    out.byte(0);
-    out.bytes(key(0));
-    out.count(1);
-    out.bytes(Uint8Array.of(0x0a, 1, 2));
-    out.byte(1);
-    out.bytes(Values.encode(true));
-    out.byte(0);
-    out.byte(0);
-    out.count(1);
-    out.count(1);
-    // The field's reclaims: one writer retired to its successor.
-    out.count(1);
-    out.raw(Writer.replica("reclaimed").bytes);
-    out.raw(Writer.replica("successor").bytes);
-  });
-  line("roots", roots);
-  line("roots.read", encodeRoots(decodeRoots(roots)));
   pages(writer, line);
   logged(writer, line);
   const answers: Answer[] = [
