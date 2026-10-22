@@ -632,10 +632,10 @@ impl Rejection {
                 "error",
                 value::Value::String(Self::Rejected.code().to_owned()),
             ),
-            ("data", data.clone()),
+            ("data", value::Value::Null),
         ]);
-        super::DocumentSize::refusal(super::DocumentSize::fields(
-            &receipt,
+        super::DocumentSize::refusal(super::DocumentSize::sized(
+            receipt.size() - value::Value::Null.size() + data.size(),
             value::Limits::SHORTEST_ID,
         ))
     }

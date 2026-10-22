@@ -582,6 +582,48 @@ fn settled(dir: &Path, n: usize) -> Result<u64, String> {
     Ok(usage.blocks)
 }
 
+/// The bytes allocated by the turn that settles one push whose answer is a rejection carrying
+/// `data` bytes of `ConvexError` data.
+fn rejecting(dir: &Path, data: usize) -> Result<u64, String> {
+    let (store, entropy) = crowded(dir, &format!("reject-{data}"), 1, true)?;
+    let (mut driver, socket) = linked(store, entropy)?;
+    let (request, pins) =
+        requested(&driver.effects()).ok_or("the driver sent no push for its mutation")?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Frame {
+            socket,
+            text: &response(request, "", pins),
+        },
+    );
+    let (request, _) = requested(&driver.effects()).ok_or("the driver did not send it again")?;
+    let text = response(request, &refusal(data), 0);
+    let (usage, ()) = HEAP.measure(|| {
+        driver.input(
+            value::Time::ZERO,
+            Input::Frame {
+                socket,
+                text: &text,
+            },
+        );
+    });
+    let failed = driver
+        .effects()
+        .iter()
+        .any(|effect| matches!(effect, Effect::Tick(tick) if tick.push_failed == 1));
+    if !failed {
+        return Err("the push was not rejected".to_owned());
+    }
+    Ok(usage.allocated)
+}
+
+fn refusal(data: usize) -> String {
+    format!(
+        r#"{{"outcome":"rejected","readyThrough":0,"rows":[],"error":{{"code":"EMBEDDED_REJECTED","reason":"no","data":"{}"}}}}"#,
+        "x".repeat(data)
+    )
+}
+
 /// The allocations of the turn that connects while `n` pushed mutations are queued, the first
 /// sendable and every later one naming a row no hosted id maps yet: the call carries one.
 fn dispatched(dir: &Path, n: usize) -> Result<u64, String> {
@@ -1476,6 +1518,16 @@ fn followed(dir: &Path, n: usize) -> Result<bool, String> {
         as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
         "<= 2x",
         large <= 2 * small.max(1),
+    );
+    let (small, large) = (rejecting(dir, 16 << 10)?, rejecting(dir, 160 << 10)?);
+    held &= report(
+        "push: a rejected answer's data",
+        "allocated bytes",
+        16 << 10,
+        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
+        "<= 2.5 a byte of data added",
+        (large - small) * 2 <= 5 * ((160 << 10) - (16 << 10)),
     );
     let (small, large) = (dispatched(dir, n)?, dispatched(dir, 10 * n)?);
     held &= report(
