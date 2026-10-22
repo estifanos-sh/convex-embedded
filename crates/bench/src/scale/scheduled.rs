@@ -14,6 +14,10 @@
 //! - A replicated query of the deployment's own table is refused `EMBEDDED_UNSUPPORTED` in the
 //!   deployment's words, not as an unknown table.
 //!
+//! A query call is the first answer of a watch (docs/laws/pages.md): online it waits for its page,
+//! which lands only once no push is on the wire, so the job's state before its push is read with
+//! the socket closed, from the store.
+//!
 //! Counted: records pushed and the schedule ordinals each carried, and the allocations of `defer`
 //! beside those of `plain`, the same insert without the schedule, each with the session attached.
 
@@ -36,7 +40,8 @@ struct Pushed {
 }
 
 /// The deployment the gate plays: a record is answered applied, each insert and schedule mapped
-/// to an id of its own, unless its arguments name the run `refused`.
+/// to an id of its own, unless its arguments name the run `refused`; a query's page discloses no
+/// row, so what the device holds answers it.
 #[derive(Default)]
 struct Played {
     socket: u32,
@@ -109,6 +114,12 @@ impl Played {
             let mut updates = Vec::new();
             for add in frame["modifications"].as_array().into_iter().flatten() {
                 let request = &add["args"][0]["request"];
+                if add["type"] == "Add" && request["kind"] == "open" {
+                    updates.push(format!(
+                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"pages":[{{"base":0,"members":[],"changes":[],"merge":[],"files":[],"result":null,"resultRows":[],"resultFields":[],"resultHash":"r"}}],"registration":{{"at":0}}}},"logLines":[]}}"#,
+                        add["queryId"].as_u64().unwrap_or(0),
+                    ));
+                }
                 if add["type"] == "Add" && request["kind"] == "identity" {
                     updates.push(format!(
                         r#"{{"type":"QueryUpdated","queryId":{},"value":{{"contractId":{},"identityKey":"","identity":null,"deployment":{{"name":"d","region":null,"class":"s"}}}},"logLines":[]}}"#,
@@ -120,6 +131,21 @@ impl Played {
             return Ok(vec![self.transition(to, &updates)]);
         }
         let request = &frame["args"][0]["request"];
+        let page = match request["kind"].as_str() {
+            Some("hold") => Some(r#"{"held":[{"pageId":"page"}]}"#.to_owned()),
+            Some("close") => Some(format!(
+                r#"{{"pages":[{{"pageId":{},"closed":true}}]}}"#,
+                request["pageId"]
+            )),
+            _ => None,
+        };
+        if let Some(result) = page.filter(|_| frame["type"] == "Mutation") {
+            return Ok(vec![format!(
+                r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{result},"ts":"{}","logLines":[]}}"#,
+                frame["requestId"].as_u64().unwrap_or(0),
+                super::driver::timestamp(self.version),
+            )]);
+        }
         let Some(records) = request["records"]
             .as_array()
             .filter(|_| frame["type"] == "Mutation")
@@ -214,6 +240,10 @@ fn called(driven: &mut Driven, kind: CallKind, name: &str, args: &Value) -> Resu
         call,
         request: request(kind, name, args),
     }])?;
+    answered(driven, call, name)
+}
+
+fn answered(driven: &mut Driven, call: u32, name: &str) -> Result<Value, String> {
     match driven.settled(call) {
         Some(CoreAnswer::Returned { value }) => {
             Value::decode(&value).map_err(|_| format!("{name} returned no value"))
@@ -227,14 +257,25 @@ fn called(driven: &mut Driven, kind: CallKind, name: &str, args: &Value) -> Resu
     }
 }
 
+/// What the query `name` answered once the played deployment answered its page, or its failure's
+/// code and message.
+fn queried(
+    (driven, played): (&mut Driven, &mut Played),
+    name: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Call {
+        call,
+        request: request(CallKind::Query, name, args),
+    }])?;
+    played.exchange(driven)?;
+    answered(driven, call, name)
+}
+
 /// The job the run's row names and the state the device holds it in, as `deferred:read` answers.
-fn read(driven: &mut Driven, run: &str) -> Result<(String, String), String> {
-    let read = called(
-        driven,
-        CallKind::Query,
-        "deferred:read",
-        &args(&[("run", text(run))]),
-    )?;
+fn read(on: (&mut Driven, &mut Played), run: &str) -> Result<(String, String), String> {
+    let read = queried(on, "deferred:read", &args(&[("run", text(run))]))?;
     let field = |name: &str| {
         read.get(name)
             .and_then(Value::as_str)
@@ -244,13 +285,8 @@ fn read(driven: &mut Driven, run: &str) -> Result<(String, String), String> {
     Ok((field("job")?, field("state")?))
 }
 
-fn state(driven: &mut Driven, job: &str) -> Result<String, String> {
-    let state = called(
-        driven,
-        CallKind::Query,
-        "deferred:state",
-        &args(&[("job", text(job))]),
-    )?;
+fn state(on: (&mut Driven, &mut Played), job: &str) -> Result<String, String> {
+    let state = queried(on, "deferred:state", &args(&[("job", text(job))]))?;
     Ok(state.as_str().unwrap_or("absent").to_owned())
 }
 
@@ -312,9 +348,15 @@ impl Gate {
         let (plain, _) = measured(driven, "deferred:plain", "plain")?;
         let (deferred, job) = measured(driven, "deferred:defer", "a")?;
         let job = job.as_str().unwrap_or("").to_owned();
-        let (named, held) = read(driven, "a")?;
+        // The socket closes before the push reaches the deployment.
+        driven.wire.clear();
+        driven.drive(vec![CoreInput::Closed {
+            socket: self.played.socket,
+            reason: "the gate reads the job before its push".to_owned(),
+        }])?;
+        let (named, held) = read((&mut self.driven, &mut self.played), "a")?;
         let misnamed = called(
-            driven,
+            &mut self.driven,
             CallKind::Mutation,
             "deferred:defer",
             &args(&[("run", text("typo")), ("misnamed", Value::Boolean(true))]),
@@ -340,6 +382,8 @@ impl Gate {
     }
 
     fn applied(&mut self, job: &str) -> Result<Pushes, String> {
+        self.driven.step += 60_000;
+        self.driven.drive(Vec::new())?;
         self.played.exchange(&mut self.driven)?;
         let answered = &self.played.pushed;
         let defers: Vec<&Pushed> = answered
@@ -359,8 +403,8 @@ impl Gate {
                 .cloned()
                 .unwrap_or_default(),
         };
-        let settled = state(&mut self.driven, job)?;
-        let through = state(&mut self.driven, &pushes.hosted)?;
+        let settled = state((&mut self.driven, &mut self.played), job)?;
+        let through = state((&mut self.driven, &mut self.played), &pushes.hosted)?;
         let Pushes {
             records,
             ordinals,
@@ -393,7 +437,7 @@ impl Gate {
             "deferred:cancel",
             &args(&[("job", text(job))]),
         )?;
-        let canceled = state(&mut self.driven, job)?;
+        let canceled = state((&mut self.driven, &mut self.played), job)?;
         self.played.exchange(&mut self.driven)?;
         let named: Vec<String> = self
             .played
@@ -413,9 +457,8 @@ impl Gate {
 
     /// A replicated query of the deployment's own table is refused as the deployment refuses it.
     fn hosted_table(&mut self) {
-        let read = called(
-            &mut self.driven,
-            CallKind::Query,
+        let read = queried(
+            (&mut self.driven, &mut self.played),
             "deferred:logged",
             &Value::Object(Object::new()),
         );
@@ -435,7 +478,7 @@ impl Gate {
         )?;
         let refused = refused.as_str().unwrap_or("").to_owned();
         self.played.exchange(&mut self.driven)?;
-        let failed = state(&mut self.driven, &refused)?;
+        let failed = state((&mut self.driven, &mut self.played), &refused)?;
         self.report(
             failed == "failed",
             format!("a refused record's job reads {failed}"),
