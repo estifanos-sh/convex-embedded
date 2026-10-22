@@ -47,4 +47,5 @@ protocols, and tool configuration keep their native spelling.
   `crates/runtime` (QuickJS-ng, the engine the handlers run in).
 - A device's pack (`crates/pack`) is its installed immutable bytes by name: `pack.read(name)`
   answers a `Lease`, whose drop releases the bytes; a `Manifest` names each entry's digest
-  (`Manifest::decode`, `manifest.digest`).
+  (`Manifest::decode`, `manifest.digest`), which the developer's key signs and a key verifies
+  (`manifest.sign`, `manifest.verify`).
