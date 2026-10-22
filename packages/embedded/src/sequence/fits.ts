@@ -73,9 +73,9 @@ export class Fits {
     }
   }
 
-  /** Refuses a plain text `written` past the document bound, as `check` refuses it. */
-  static text(written: string): void {
-    if (Fits.#quoted(written) > LIMITS.documentBytes)
+  /** Refuses a plain text whose JSON is `json` bytes long past the document bound, as `check` does. */
+  static text(json: number): void {
+    if (json > LIMITS.documentBytes)
       refuse(`a field's value is more than ${LIMITS.documentBytes} bytes of JSON`);
   }
 
@@ -123,28 +123,36 @@ export class Fits {
     return 2 + Fits.#quoted(tag) + 1 + Math.ceil(len / 3) * 4 + 2;
   }
 
-  /**
-   * A string's length as JSON: its UTF-8 bytes, its quotes, and each escape, counted from its code
-   * units; a lone surrogate is the six-character escape a well-formed stringify writes.
-   */
+  /** A string's length as JSON: its quotes and each code unit's (`unit`). */
   static #quoted(text: string): number {
-    let bytes = text.length + 2;
+    let bytes = 2;
+    let before = NaN;
+    let unit = text.charCodeAt(0);
     for (let at = 0; at < text.length; at += 1) {
-      const unit = text.charCodeAt(at);
-      if (unit >= 0x20 && unit < 0x80) {
-        if (unit === 0x22 || unit === 0x5c) bytes += 1;
-      } else if (unit < 0x20) {
-        bytes +=
-          unit === 0x08 || unit === 0x09 || unit === 0x0a || unit === 0x0c || unit === 0x0d ? 1 : 5;
-      } else if (unit < 0x800) bytes += 1;
-      else if (unit >= 0xd800 && unit <= 0xdfff) {
-        const next = text.charCodeAt(at + 1);
-        if (unit <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
-          bytes += 2;
-          at += 1;
-        } else bytes += 5;
-      } else bytes += 2;
+      const after = at + 1 < text.length ? text.charCodeAt(at + 1) : NaN;
+      bytes += Fits.unit(unit, before, after);
+      before = unit;
+      unit = after;
     }
     return bytes;
+  }
+
+  /**
+   * What code unit `unit` adds to its string's JSON, between the units `before` and `after` (`NaN`
+   * at an end): its UTF-8 bytes or its escape; a surrogate pair is four bytes, two a unit, and a
+   * lone surrogate the six-character escape a well-formed stringify writes. Summed over any cut of
+   * a string, it is the string's JSON but its quotes, so a scan reading the string in pieces
+   * measures it as it goes.
+   */
+  static unit(unit: number, before: number, after: number): number {
+    if (unit >= 0x20 && unit < 0x80) return unit === 0x22 || unit === 0x5c ? 2 : 1;
+    if (unit < 0x20)
+      return unit === 0x08 || unit === 0x09 || unit === 0x0a || unit === 0x0c || unit === 0x0d
+        ? 2
+        : 6;
+    if (unit < 0x800) return 2;
+    if (unit >= 0xd800 && unit <= 0xdbff) return after >= 0xdc00 && after <= 0xdfff ? 2 : 6;
+    if (unit >= 0xdc00 && unit <= 0xdfff) return before >= 0xd800 && before <= 0xdbff ? 2 : 6;
+    return 3;
   }
 }

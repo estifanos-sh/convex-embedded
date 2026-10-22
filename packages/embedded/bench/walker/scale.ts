@@ -19,6 +19,7 @@ import { QueueCost } from "./queue";
 import { RowsCost } from "./rows";
 import { SlotsCost } from "./slots";
 import { Race } from "./v2";
+import { WriteCost } from "./writes";
 
 interface Gate {
   readonly item: string;
@@ -240,6 +241,46 @@ export class Scale {
         n: 500,
         small: ListCost.members(500),
         large: ListCost.members(5_000),
+      },
+      {
+        item: "Q15",
+        name: "tree clones",
+        unit: "elements stepped",
+        n: 600,
+        small: ListCost.trees(600),
+        large: ListCost.trees(6_000),
+      },
+      {
+        item: "Q16",
+        name: "containers",
+        unit: "sibling slots read a page asked for",
+        n: 600,
+        small: ListCost.containers(600),
+        large: ListCost.containers(6_000),
+      },
+      {
+        item: "Q3",
+        name: "text compile",
+        unit: "code units read per 100 scalars",
+        n: 20_000,
+        small: WriteCost.compile(20_000),
+        large: WriteCost.compile(200_000),
+      },
+      {
+        item: "Q3",
+        name: "text write",
+        unit: "code units read per 100 scalars",
+        n: 20_000,
+        small: WriteCost.device(20_000),
+        large: WriteCost.device(200_000),
+      },
+      {
+        item: "Q7",
+        name: "assigns",
+        unit: "key comparisons past the bounds check's",
+        n: 100,
+        small: WriteCost.assigns(100),
+        large: WriteCost.assigns(1_000),
       },
       {
         item: "Q9",

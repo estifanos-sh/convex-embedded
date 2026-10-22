@@ -24,7 +24,7 @@ use crate::digest::{Digest, Grammar};
 use crate::error::{Error, Miss};
 use crate::id::{Id, Writer, ID};
 use crate::op::Change;
-use crate::shared::{btree, Map as _, Slab as _, Slots, Sorted, ARC};
+use crate::shared::{Map as _, Slab as _, Slots, Sorted, ARC};
 
 use super::aliases::Aliases;
 use super::codec::{self, Writers};
@@ -368,9 +368,9 @@ pub struct List {
     /// Each run of placement keys, by its first: its length and the list holding it.
     keys: Sorted<Id, (u32, Option<Id>)>,
     /// Items whose leaf must be rebuilt before a root is read.
-    stale: BTreeSet<Id>,
+    stale: Sorted<Id, ()>,
     /// Sibling lists changed since they were last written.
-    unsaved: BTreeSet<Option<Id>>,
+    unsaved: Sorted<Option<Id>, ()>,
     /// The field's reclaims, which every sibling list's order reads its authors through.
     aliases: Aliases,
 }
@@ -404,7 +404,8 @@ impl List {
             + self.history.heap()
             + self.holding.heap()
             + self.keys.heap()
-            + btree::<Option<Id>, ()>(self.stale.len() + self.unsaved.len())
+            + self.stale.heap()
+            + self.unsaved.heap()
             + self.aliases.heap()
     }
 
@@ -419,8 +420,8 @@ impl List {
             history: Sorted::default(),
             holding: Sorted::default(),
             keys: Sorted::default(),
-            stale: BTreeSet::new(),
-            unsaved: BTreeSet::new(),
+            stale: Sorted::default(),
+            unsaved: Sorted::default(),
             aliases: Aliases::default(),
         };
         list.sibling(None);
@@ -465,7 +466,7 @@ impl List {
     /// The slot of the sibling list under `parent`, made when the list holds none, and marked
     /// changed.
     fn made(&mut self, parent: Option<Id>) -> usize {
-        self.unsaved.insert(parent);
+        self.unsaved.insert(parent, ());
         if let Some(slot) = self.slot(parent) {
             slot
         } else {
@@ -682,7 +683,7 @@ impl List {
 
     /// An item's map changed: its leaf names the map's root.
     pub fn touch(&mut self, item: &Id) {
-        self.stale.insert(*item);
+        self.stale.insert(*item, ());
     }
 
     /// Forgets the digests its pages claimed and every leaf they hold, so the next root rebuilds
@@ -699,7 +700,9 @@ impl List {
                 }
             });
         }
-        self.stale.extend(items);
+        for item in items {
+            self.stale.insert(item, ());
+        }
     }
 
     /// Whether `item`'s newest placement carries a retraction's flag of its own.
@@ -710,7 +713,7 @@ impl List {
     /// A list's view changed: its parent node's leaf holds the list's tree.
     fn touched(&mut self, parent: Option<Id>) {
         if let (true, Some(node)) = (self.tree, parent) {
-            self.stale.insert(node);
+            self.stale.insert(node, ());
         }
     }
 
@@ -732,7 +735,9 @@ impl List {
             })
             .collect();
         self.sibling(parent).view.replace(rank, rank, leaves)?;
-        self.stale.extend(items.iter().copied());
+        for item in items {
+            self.stale.insert(*item, ());
+        }
         self.touched(parent);
         Ok(())
     }
@@ -1543,7 +1548,7 @@ impl List {
             here |= sibling.view.unshare(gone);
             if here {
                 let parent = sibling.parent;
-                self.unsaved.insert(parent);
+                self.unsaved.insert(parent, ());
                 changed = true;
             }
         }
@@ -1652,7 +1657,7 @@ impl List {
     /// Every item whose leaf a root rebuilds: the stale ones, and in a tree every node above
     /// one, whose leaf holds its children's tree.
     pub fn stale(&self) -> Result<Vec<Id>, Error> {
-        let mut out: Vec<Id> = self.stale.iter().copied().collect();
+        let mut out: Vec<Id> = self.stale.all().map(|(item, ())| *item).collect();
         if self.tree {
             let mut seen: HashSet<Id> = out.iter().copied().collect();
             let mut at = 0;
@@ -1692,7 +1697,7 @@ impl List {
         hashes: &mut Hashes,
     ) -> Result<[u8; 32], Error> {
         let mut heap = BinaryHeap::new();
-        for item in std::mem::take(&mut self.stale) {
+        for &(item, ()) in std::mem::take(&mut self.stale).all() {
             let depth = if self.tree { self.depth(&item)? } else { 0 };
             heap.push((depth, item));
         }
@@ -1749,7 +1754,7 @@ impl List {
     pub fn reclaim(&mut self, from: Writer, to: Writer) {
         for slot in 0..self.lists.len() {
             self.lists[slot].lane().reclaim(from, to);
-            self.unsaved.insert(self.lists[slot].parent);
+            self.unsaved.insert(self.lists[slot].parent, ());
         }
         for at in self.filed(Some(from)) {
             self.holding.insert((to, at), ());
@@ -1826,7 +1831,7 @@ impl List {
                 from = next;
                 if let Some((first, len)) = ready {
                     if self.purge(&first, len)? {
-                        self.unsaved.insert(parent);
+                        self.unsaved.insert(parent, ());
                         purged = true;
                     } else {
                         from = next + u64::from(len);
@@ -1869,7 +1874,7 @@ impl List {
                     .is_some_and(|mark| mark.seq <= pin);
             if reached {
                 gone += self.lists[slot].lane().expire(writer, pin)?;
-                self.unsaved.insert(self.lists[slot].parent);
+                self.unsaved.insert(self.lists[slot].parent, ());
             }
             if !Self::kept(&self.lists[slot], writer) {
                 self.holding.remove(&(writer, at), &(writer, at));
@@ -1889,7 +1894,7 @@ impl List {
         next: &mut u32,
     ) -> Result<Vec<Persisted>, Error> {
         let mut out = Vec::new();
-        for parent in std::mem::take(&mut self.unsaved) {
+        for &(parent, ()) in std::mem::take(&mut self.unsaved).all() {
             let Some(slot) = self.slot(parent) else {
                 continue;
             };
@@ -1983,7 +1988,7 @@ impl List {
             inline: held,
             pages,
         };
-        self.unsaved.remove(&parent);
+        self.unsaved.remove(&parent, &parent);
         let slot = if let Some(slot) = self.slot(parent) {
             self.lists[slot] = sibling;
             slot

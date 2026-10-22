@@ -38,6 +38,7 @@ import type { Content, ListEdit, ListOp } from "./ops";
 import { type Range, Resolve } from "./resolve";
 import { Run } from "./run";
 import { Slots } from "./slots";
+import { Sorted } from "../sorted";
 import { Starts } from "../starts";
 import { type Key, type Locator, type Nodes, type Page, Pages, type Position } from "./store";
 import { Lazy } from "./summary";
@@ -179,9 +180,11 @@ export class List {
   #keys = new Slots<Keyed>();
   #keyed = new Ids();
   /** Items whose leaf must be rebuilt before a root is read. */
-  #stale = new Map<string, Id>();
-  /** Sibling lists changed since they were last written, by their parent's key ("" for none). */
-  #unsaved = new Map<string, Id | undefined>();
+  #stale = new Sorted<Id>(lists);
+  /** Sibling lists changed since they were last written, by their parent (none for the root). */
+  #unsaved = new Sorted<Id | undefined>(lists);
+  /** Each written sibling list's slot, by its pages' container. */
+  #containers = new Starts();
   /** What the sibling lists this list may change in place carry as their owner. */
   #owner: object = {};
   /** The field's reclaims, which every sibling list's order reads its authors through. */
@@ -196,6 +199,7 @@ export class List {
     this.#lists.push(
       new Sibling(undefined, new Order(container), new View(container), this.#owner),
     );
+    if (container !== UNWRITTEN) this.#containers.set(container, 0);
   }
 
   /** The same list, its tables shared until either changes them. */
@@ -212,15 +216,16 @@ export class List {
     );
     out.#keys = this.#keys.clone();
     out.#keyed = this.#keyed.clone();
-    out.#stale = new Map(this.#stale);
-    out.#unsaved = new Map(this.#unsaved);
+    out.#stale = this.#stale.clone();
+    out.#unsaved = this.#unsaved.clone();
+    out.#containers = this.#containers.clone();
     out.#aliases = this.#aliases;
     this.#owner = {};
     return out;
   }
 
   #unsave(parent: Id | undefined): void {
-    this.#unsaved.set(parent?.key ?? "", parent);
+    this.#unsaved.add(parent);
   }
 
   /**
@@ -461,7 +466,7 @@ export class List {
 
   /** An item's map changed: its leaf names the map's root. */
   touch(item: Id): void {
-    this.#stale.set(item.key, item);
+    this.#stale.add(item);
   }
 
   /** Whether `item`'s newest placement carries a retraction's flag of its own. */
@@ -471,7 +476,7 @@ export class List {
 
   /** A list's view changed: its parent node's leaf holds the list's tree. */
   #touched(parent: Id | undefined): void {
-    if (this.tree && parent !== undefined) this.#stale.set(parent.key, parent);
+    if (this.tree && parent !== undefined) this.#stale.add(parent);
   }
 
   /** Show `items` from visible rank `rank` of list `parent`, a plain one's leaves holding `values`. */
@@ -483,7 +488,7 @@ export class List {
   ): void {
     const leaves = items.map((item, at) => pending(item, this.plain ? values[at] : undefined));
     this.#sibling(parent).view.replace(rank, rank, leaves);
-    for (const item of items) this.#stale.set(item.key, item);
+    for (const item of items) this.#stale.add(item);
     this.#touched(parent);
   }
 
@@ -998,7 +1003,7 @@ export class List {
    * leaf holds its children's tree.
    */
   stale(): Id[] {
-    const out = [...this.#stale.values()].sort(Id.compare);
+    const out = this.#stale.values();
     if (this.tree) {
       const seen = new Set(out.map((item) => item.key));
       for (let at = 0; at < out.length; at++) {
@@ -1035,7 +1040,7 @@ export class List {
     const tag = this.tree ? 0x04 : 0x03;
     const heap = new Heap<readonly [number, Id]>((a, b) => a[0] - b[0] || Id.compare(a[1], b[1]));
     for (const item of this.#stale.values()) heap.push([this.tree ? this.#depth(item) : 0, item]);
-    this.#stale = new Map();
+    this.#stale = new Sorted<Id>(lists);
     const done = new Set<string>();
     for (;;) {
       const top = heap.pop();
@@ -1208,8 +1213,8 @@ export class List {
     hashes: Hashes,
     next: { next: number },
   ): (readonly [Id | undefined, Roots, Inline | undefined])[] {
-    const unsaved = [...this.#unsaved.values()].sort(lists);
-    this.#unsaved = new Map();
+    const unsaved = this.#unsaved.values();
+    this.#unsaved = new Sorted<Id | undefined>(lists);
     const out: (readonly [Id | undefined, Roots, Inline | undefined])[] = [];
     for (const parent of unsaved) {
       const slot = this.#slot(parent);
@@ -1218,6 +1223,7 @@ export class List {
       if (sibling.order.container === UNWRITTEN) {
         sibling.order.container = next.next;
         sibling.view.container = next.next;
+        this.#containers.set(next.next, slot);
         next.next += 1;
       }
       const [roots, inline] = Inline.persist(nodes, sibling.inline, sibling, (into) => ({
@@ -1281,13 +1287,17 @@ export class List {
     sibling.overrides = overrides;
     sibling.marks = marks;
     sibling.inline = inline !== undefined;
-    this.#unsaved.delete(parent?.key ?? "");
+    this.#unsaved.delete(parent);
     let slot = this.#slot(parent);
-    if (slot !== undefined) this.#lists.set(slot, sibling);
-    else {
+    if (slot !== undefined) {
+      const old = this.#lists.get(slot).order.container;
+      if (old !== UNWRITTEN) this.#containers.unfile(old, old);
+      this.#lists.set(slot, sibling);
+    } else {
       slot = this.#lists.push(sibling);
       if (parent !== undefined) this.#siblings.set(parent, slot);
     }
+    this.#containers.set(container, slot);
     this.#note(slot, undefined);
     for (const writer of [...overrides.writers(), ...marks.writers()]) this.#hold(slot, writer);
   }
@@ -1308,11 +1318,11 @@ export class List {
   }
 
   #container(container: number): Sibling | undefined {
-    for (let slot = 0; slot < this.#lists.length; slot++) {
-      const sibling = this.#lists.get(slot);
-      if (sibling.order.container === container) return sibling;
-    }
-    return undefined;
+    const slot =
+      this.#containers.below(container) === container
+        ? this.#containers.floor(container)
+        : undefined;
+    return slot === undefined ? undefined : this.#lists.get(slot);
   }
 
   /** Visit the values plain list `parent` renders, in order, as its leaves hold them. */

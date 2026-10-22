@@ -27,6 +27,8 @@
 //!   anything, never every one, so the order reads summed over every sibling list stay flat.
 //! - `assigns` (Q7): the edits a one-field write authors against a map of `n` plain fields, in
 //!   allocations.
+//! - `tree clones` (Q15): a tree of `n` nodes, none persisted, cloned and placed into once, in
+//!   allocations and bytes: a clone shares the items it must rebuild and the lists it must write.
 //! - `members` (Q8): the edits one more member authors against a set of `n`, in allocations.
 //! - `settle` (Q9): a record moving `k` items of a list of plain values, each retracted since or
 //!   moved since by another writer, and the laws its placements leave: linear in `k`.
@@ -430,6 +432,66 @@ fn sweeps(n: u64) -> Result<Cost, String> {
         reads: reads(&field)? - before,
         blocks: usage.blocks,
         bytes: 0,
+        steps: 0,
+    })
+}
+
+/// A tree of `n` nodes each holding a child, none persisted, cloned and one more node placed on
+/// the clone: what the clone and the placement allocate, which the items changed since the last
+/// persist (each a leaf to rebuild, each list unsaved) must not add to.
+fn trees(n: u64) -> Result<Cost, String> {
+    let kind = Kind::Tree(Box::new(Kind::Map(Vec::new())));
+    let mut field = Field::new(&kind).map_err(fail)?;
+    let node = Value::Object(Object::new());
+    let mut last: Option<Id> = None;
+    for at in 0..n {
+        let (parent, child) = (2 * at, 2 * at + 1);
+        place(
+            &mut field,
+            parent + 1,
+            parent,
+            &edit(
+                Vec::new(),
+                ListEdit::Place {
+                    parent: None,
+                    left: last,
+                    values: vec![node.clone()],
+                },
+            ),
+        )?;
+        place(
+            &mut field,
+            child + 1,
+            child,
+            &edit(
+                Vec::new(),
+                ListEdit::Place {
+                    parent: Some(id(parent)),
+                    left: None,
+                    values: vec![node.clone()],
+                },
+            ),
+        )?;
+        last = Some(id(parent));
+    }
+    let more = edit(
+        Vec::new(),
+        ListEdit::Place {
+            parent: None,
+            left: last,
+            values: vec![node],
+        },
+    );
+    let (usage, placed) = HEAP.measure(|| {
+        let mut copy = field.clone();
+        place(&mut copy, 2 * n + 1, 2 * n, &more)?;
+        Ok::<Field, String>(copy)
+    });
+    drop(placed?);
+    Ok(Cost {
+        reads: 0,
+        blocks: usage.blocks,
+        bytes: usage.allocated,
         steps: 0,
     })
 }
@@ -973,6 +1035,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         encode_lines(100_000),
         line("Q6", "sweeps", 600, sweeps(600)?, sweeps(6_000)?),
         line("Q7", "assigns", 100, assigns(100)?, assigns(1_000)?),
+        line("Q15", "tree clones", 600, trees(600)?, trees(6_000)?),
         line("Q8", "members", 500, members(500)?, members(5_000)?),
         linear("Q9", "settle", 1_000, settles(1_000)?, settles(10_000)?),
         linear("M1", "overlaps", 50, overlaps(50)?, overlaps(500)?),

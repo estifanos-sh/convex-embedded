@@ -20,7 +20,7 @@ import { Key } from "./key";
 import { type Change, child, type Edit, minted, type Path } from "./op";
 import { type Kind, Schema } from "./schema";
 import { advance, scalars, type Text } from "./text/delta";
-import { type Fields, Values } from "./values";
+import { Values } from "./values";
 import { Members } from "./v2/keyed";
 import type { Text as Sequence } from "./v2/text";
 import type { Leaf } from "./v2/view";
@@ -317,18 +317,18 @@ class Layouts {
   }
 }
 
+/** Whether `key` names a plain field of an item of `item`: not `_id`, `children` or a nested key. */
+const plainKey = (item: Kind | undefined, key: string): boolean =>
+  key !== "_id" &&
+  key !== "children" &&
+  (item === undefined || Schema.field(item, key) === undefined);
+
 /** An item's plain fields: its value but `_id`, `children` and the keys its kind declares nested. */
 function plain(item: Kind | undefined, value: Value): Value {
   const fields = Values.object(value);
   const out: { [key: string]: Value } = {};
   if (fields === undefined) return out;
-  for (const [key, held] of Values.entries(fields))
-    if (
-      key !== "_id" &&
-      key !== "children" &&
-      (item === undefined || Schema.field(item, key) === undefined)
-    )
-      out[key] = held;
+  for (const [key, held] of Values.entries(fields)) if (plainKey(item, key)) out[key] = held;
   return out;
 }
 
@@ -357,12 +357,12 @@ function before(text: string, end: number): readonly [number, number] {
   return [low, 1];
 }
 
-/** The scalars `text` holds. */
-function count(text: string): number {
+/** The scalars `text` holds in `from..to`, a span that splits no surrogate pair. */
+function count(text: string, from: number, to: number): number {
   let out = 0;
-  for (let at = 0; at < text.length; at++) {
+  for (let at = from; at < to; at++) {
     const code = text.charCodeAt(at);
-    if (code >= HIGH && code < LOW && at + 1 < text.length) {
+    if (code >= HIGH && code < LOW && at + 1 < to) {
       const next = text.charCodeAt(at + 1);
       if (next >= LOW && next <= 0xdfff) at++;
     }
@@ -371,10 +371,14 @@ function count(text: string): number {
   return out;
 }
 
+const leading = (unit: number): boolean => unit >= HIGH && unit < LOW;
+const trailing = (unit: number): boolean => unit >= LOW && unit <= 0xdfff;
+
 /**
  * A text's base against its written value: their lengths in scalars, the scalars they share at
  * either end, and the written window between, as UTF-16 offsets into the written text. Read off
- * the two strings as they stand, so the write law copies neither. `diff.rs` `Trim` is the same.
+ * the two strings as they stand, so the write law copies neither, each shared end read once and
+ * only the windows counted. `diff.rs` `Trim` is the same.
  */
 class Trim {
   private constructor(
@@ -387,11 +391,10 @@ class Trim {
   ) {}
 
   static of(this: void, base: string, written: string): Trim {
-    const old = count(base);
-    const fresh = count(written);
     let prefix = 0;
+    let at = 0;
     let from = 0;
-    for (let at = 0; at < base.length && from < written.length;) {
+    while (at < base.length && from < written.length) {
       const held = base.codePointAt(at) ?? 0;
       if (held !== written.codePointAt(from)) break;
       const width = held > 0xffff ? 2 : 1;
@@ -399,10 +402,10 @@ class Trim {
       from += width;
       prefix++;
     }
-    const room = Math.min(old, fresh) - prefix;
     let suffix = 0;
+    let end = base.length;
     let to = written.length;
-    for (let end = base.length; suffix < room;) {
+    while (end > at && to > from) {
       const [held, width] = before(base, end);
       const [wrote, size] = before(written, to);
       if (held !== wrote) break;
@@ -410,7 +413,15 @@ class Trim {
       to -= size;
       suffix++;
     }
-    return new Trim(old, fresh, prefix, suffix, from, to);
+    const shared = prefix + suffix;
+    return new Trim(
+      shared + count(base, at, end),
+      shared + count(written, from, to),
+      prefix,
+      suffix,
+      from,
+      to,
+    );
   }
 
   /** The window between the shared ends: one delete, then one insert, at the prefix's rank. */
@@ -420,6 +431,107 @@ class Trim {
     if (removed > 0) changes.push({ kind: "delete", rank: this.prefix, len: removed });
     if (this.to > this.from)
       changes.push({ kind: "insert", rank: this.prefix, text: written.slice(this.from, this.to) });
+    return changes;
+  }
+}
+
+/**
+ * A text's base against its written value by UTF-16 units, as the deployment's compile reads them:
+ * the units they share at either end, stepped back off a split surrogate pair; the scalars before
+ * the window, in the base's window, in the written window and after it; and the written text's JSON
+ * length (`Fits`). Each shared end is read once, the JSON measured as it is, and only the windows
+ * counted.
+ */
+class Hunk {
+  private constructor(
+    readonly prefix: number,
+    readonly suffix: number,
+    readonly rank: number,
+    readonly removed: number,
+    readonly inserted: number,
+    readonly after: number,
+    readonly json: number,
+  ) {}
+
+  static of(this: void, base: string, written: string): Hunk {
+    let json = 2;
+    let prefix = 0;
+    let rank = 0;
+    let previous = NaN;
+    let ahead = NaN;
+    let unit = written.length > 0 ? written.charCodeAt(0) : NaN;
+    while (prefix < base.length && prefix < written.length && base.charCodeAt(prefix) === unit) {
+      const next = prefix + 1 < written.length ? written.charCodeAt(prefix + 1) : NaN;
+      json += Fits.unit(unit, previous, next);
+      if (!(trailing(unit) && leading(previous))) rank++;
+      ahead = previous;
+      previous = unit;
+      unit = next;
+      prefix++;
+    }
+    if (prefix > 0 && leading(previous)) {
+      json -= Fits.unit(previous, ahead, unit);
+      rank--;
+      prefix--;
+      unit = previous;
+      previous = ahead;
+    }
+    let suffix = 0;
+    let after = 0;
+    let following = NaN;
+    let behind = NaN;
+    let last = written.length > prefix ? written.charCodeAt(written.length - 1) : NaN;
+    while (
+      suffix < base.length - prefix &&
+      suffix < written.length - prefix &&
+      base.charCodeAt(base.length - 1 - suffix) === last
+    ) {
+      const at = written.length - 2 - suffix;
+      const next = at >= 0 ? written.charCodeAt(at) : NaN;
+      json += Fits.unit(last, next, following);
+      if (!(trailing(last) && leading(next))) after++;
+      behind = following;
+      following = last;
+      last = next;
+      suffix++;
+    }
+    if (suffix > 0 && trailing(following)) {
+      json -= Fits.unit(following, last, behind);
+      if (!leading(last)) after--;
+      suffix--;
+      last = following;
+      following = behind;
+    }
+    const to = written.length - suffix;
+    let inserted = 0;
+    for (let at = prefix, prior = previous, held = unit; at < to; at++) {
+      const next = at + 1 < to ? written.charCodeAt(at + 1) : following;
+      json += Fits.unit(held, prior, next);
+      if (!(trailing(held) && leading(prior) && at > prefix)) inserted++;
+      prior = held;
+      held = next;
+    }
+    return new Hunk(
+      prefix,
+      suffix,
+      rank,
+      scalars(base, prefix, base.length - suffix),
+      inserted,
+      after,
+      json,
+    );
+  }
+
+  /** One delete of the base's window, then one insert of the written one, at the prefix's rank. */
+  changes(written: string): Text[] {
+    const changes: Text[] = [];
+    if (this.removed > 0) changes.push({ kind: "delete", rank: this.rank, len: this.removed });
+    if (written.length - this.suffix > this.prefix)
+      changes.push({
+        kind: "insert",
+        rank: this.rank,
+        text: written.slice(this.prefix, written.length - this.suffix),
+      });
     return changes;
   }
 }
@@ -539,39 +651,14 @@ export class Diff {
   }
 
   /**
-   * A text field's write against its base: the changes at its root. It compares UTF-16 units and
-   * steps back off a split surrogate pair, so it allocates only the window.
+   * A text field's write against its base: the changes at its root, or `limitExceeded` for a text
+   * past the document bound (`Fits`). It compares UTF-16 units and steps back off a split surrogate
+   * pair, so it allocates only the window.
    */
   static textChanges(base: string, written: string): Text[] {
-    let prefix = 0;
-    while (
-      prefix < base.length &&
-      prefix < written.length &&
-      base.charCodeAt(prefix) === written.charCodeAt(prefix)
-    )
-      prefix++;
-    if (prefix > 0) {
-      const code = base.charCodeAt(prefix - 1);
-      if (code >= HIGH && code < LOW) prefix--;
-    }
-    let suffix = 0;
-    while (
-      suffix < base.length - prefix &&
-      suffix < written.length - prefix &&
-      base.charCodeAt(base.length - 1 - suffix) === written.charCodeAt(written.length - 1 - suffix)
-    )
-      suffix++;
-    if (suffix > 0) {
-      const code = base.charCodeAt(base.length - suffix);
-      if (code >= LOW && code <= 0xdfff) suffix--;
-    }
-    const rank = scalars(base, 0, prefix);
-    const removed = scalars(base, prefix, base.length - suffix);
-    const changes: Text[] = [];
-    if (removed > 0) changes.push({ kind: "delete", rank, len: removed });
-    if (written.length - suffix > prefix)
-      changes.push({ kind: "insert", rank, text: written.slice(prefix, written.length - suffix) });
-    return changes;
+    const hunk = Hunk.of(base, written);
+    Fits.text(hunk.json);
+    return hunk.changes(written);
   }
 
   /**
@@ -597,16 +684,12 @@ export class Diff {
     if (Values.object(written) === undefined)
       throw new EmbeddedInvalidArgumentError("a rich text's value is { text, marks }");
     const text = Values.text(Values.get(written, "text"));
-    const hunk = Diff.textChanges(base.text, text);
-    const changes: Change[] = [...hunk];
-    const old = count(base.text);
-    const fresh = count(text);
-    const prefix = hunk[0]?.rank ?? old;
-    const removed = hunk.reduce(
-      (sum, change) => sum + (change.kind === "delete" ? change.len : 0),
-      0,
-    );
-    const suffix = old - prefix - removed;
+    const hunk = Hunk.of(base.text, text);
+    const changes: Change[] = hunk.changes(text);
+    const old = hunk.rank + hunk.removed + hunk.after;
+    const fresh = hunk.rank + hunk.inserted + hunk.after;
+    const prefix = changes.length > 0 ? hunk.rank : old;
+    const suffix = old - prefix - hunk.removed;
     const held = base.marks.map(({ from, to, key, value }): Rendered => [from, to, key, value]);
     for (const [from, to, key, value] of Diff.#marked([old, fresh, prefix, suffix], held, written))
       changes.push({ kind: "mark", from, to, key, value, covers: [] });
@@ -803,16 +886,20 @@ export class Diff {
     const base = this.base;
     if (!fresh) {
       const held = base.map(path);
-      const wrote: Fields = Values.object(plain(kind, written)) ?? {};
-      const keys = [...new Set([...held.keys(), ...Object.keys(wrote)])].sort(Values.compare);
-      for (const key of keys) {
-        const before = held.get(key);
-        const after = wrote[key];
-        if (after !== undefined && !Values.equal(before, after))
-          this.#push(path, { kind: "assign", key, value: after });
-        else if (before !== undefined && after === undefined)
-          this.#push(path, { kind: "unset", key });
+      const fields = Values.object(written) ?? {};
+      const wrote = (key: string): Value | undefined =>
+        Object.hasOwn(fields, key) && plainKey(kind, key) ? fields[key] : undefined;
+      const changed: (readonly [string, Change])[] = [];
+      for (const key in fields) {
+        const after = wrote(key);
+        if (after !== undefined && !Values.equal(held.get(key), after))
+          changed.push([key, { kind: "assign", key, value: after }]);
       }
+      for (const [key, before] of held)
+        if (before !== undefined && wrote(key) === undefined)
+          changed.push([key, { kind: "unset", key }]);
+      changed.sort(([a], [b]) => Values.compare(a, b));
+      for (const [, change] of changed) this.#push(path, change);
     }
     for (const [key] of kind.fields) {
       const at = child(path, { key });

@@ -24,7 +24,7 @@ export class Values {
    * Text in UTF-8 byte order, which is code point order, as Rust orders `str`. UTF-16 code units
    * order the same except where a surrogate meets a unit from U+E000 up.
    */
-  static compare(left: string, right: string): number {
+  static compare(this: void, left: string, right: string): number {
     const length = Math.min(left.length, right.length);
     for (let index = 0; index < length; index++) {
       const a = left.charCodeAt(index);

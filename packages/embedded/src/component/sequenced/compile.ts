@@ -4,7 +4,6 @@ import { EmbeddedError, EmbeddedInadmissibleError, EmbeddedInvariantError } from
 import { LIMITS } from "../../lib/limits";
 import { record } from "../../lib/record";
 import { Diff } from "../../sequence/diff";
-import { Fits } from "../../sequence/fits";
 import { Writer } from "../../sequence/id";
 import {
   type Change,
@@ -329,7 +328,6 @@ export class Compile {
             code: "EMBEDDED_INVALID_ARGUMENT",
             message: `a text field ${field} was written a value that is not a string`,
           });
-        Fits.text(written);
         return Diff.textChanges(text, written);
       }
       return Diff.richChanges({ text, marks: rendered }, written);
