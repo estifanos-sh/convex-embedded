@@ -1757,12 +1757,101 @@ impl Field {
         }
     }
 
-    /// The value the field renders: a whole-value read.
+    /// The value the field renders: a whole-value read. A list item an open left in the
+    /// directory renders from its entries there, never restored.
     pub fn value(&self) -> Result<Value, Error> {
-        if self.unread.is_some() {
-            return Err(Error::mismatch("a render of a field not restored whole"));
-        }
         self.render(0, 0, 0)
+    }
+
+    /// What the container at directory key `key`, of schema position `at`, renders read off its
+    /// entry and those under it, as `render` renders it restored: none for an entry the directory
+    /// does not hold, or a cell never assigned. Only a container standing in its entries (a map's
+    /// or set's leaves, a count, a cell) waits there, so no other kind is met.
+    fn entered(
+        &self,
+        key: &mut Vec<u8>,
+        at: u32,
+        depth: usize,
+        room: usize,
+    ) -> Result<Option<Value>, Error> {
+        let (index, held) = super::keyed::find(&self.directory, key, super::keyed::whole)?;
+        let entry = match self.directory.leaf(index)? {
+            Some((_, entry)) if held => entry,
+            _ => return Ok(None),
+        };
+        let shape = self.shapes.get(at);
+        let Some((&CONTAINER, [tag, rest @ ..])) = entry.data().and_then(<[u8]>::split_first)
+        else {
+            return Err(Error::mismatch("a waiting item's entry of no container"));
+        };
+        if *tag != shape.kind.tag() {
+            return Err(Error::mismatch("a directory entry of another kind"));
+        }
+        let mut reader = value::Reader::new(rest);
+        let mut leaves = || -> Result<Vec<super::view::Leaf>, Error> {
+            if reader.byte()? != LEAVES {
+                return Err(Error::mismatch("a waiting item's container in rows"));
+            }
+            let (_, items) = View::entered(&mut reader)?;
+            Ok(items
+                .into_iter()
+                .filter_map(|item| match item.node {
+                    super::view::Node::Leaf(leaf) => Some(leaf),
+                    super::view::Node::Page(_) => None,
+                })
+                .collect())
+        };
+        Ok(Some(match &shape.kind {
+            Kind::Map(_) => {
+                Self::fits(depth, 1)?;
+                let mut plain = Object::new();
+                for leaf in leaves()? {
+                    Map::plain_of(&shape.nested, &leaf, &mut plain)?;
+                }
+                for (_, value) in &plain {
+                    Self::fits(depth + 1, value.nesting())?;
+                }
+                let mut out = Object::with_capacity(plain.len() + shape.nested.len() + room);
+                for (key, value) in plain.entries() {
+                    out.insert(Arc::clone(key), value.clone());
+                }
+                let base = key.len();
+                for ((name, _), child) in shape.nested.iter().zip(&*shape.children) {
+                    // A key step as `entry` spells it.
+                    key.push(0);
+                    value::Writer::varint(key, u64::try_from(name.len()).unwrap_or(u64::MAX));
+                    key.extend_from_slice(name.as_bytes());
+                    let value = self.entered(key, *child, depth + 1, 0)?;
+                    key.truncate(base);
+                    if let Some(value) = value {
+                        out.insert(Arc::clone(name), value);
+                    }
+                }
+                Value::Object(out)
+            }
+            Kind::Set => {
+                let mut members = Vec::new();
+                for leaf in leaves()? {
+                    members.extend(Set::member(&leaf)?);
+                }
+                let members = Value::Array(members);
+                Self::fits(depth, members.nesting())?;
+                members
+            }
+            Kind::Count => Value::Float64(reader.f64()?),
+            Kind::Cell => match reader.option(&mut |reader| Value::read(reader))? {
+                Some(value) => {
+                    Self::fits(depth, value.nesting())?;
+                    value
+                }
+                None => return Ok(None),
+            },
+            _ => {
+                return Err(Error::mismatch(
+                    "a waiting item's container that holds pages",
+                ))
+            }
+        }))
     }
 
     /// Whether a value of nesting `nesting` fits at `depth`: a render that crosses Convex's bound
@@ -1814,8 +1903,9 @@ impl Field {
                 Self::fits(depth, 1)?;
                 let items = list.items(None);
                 let mut out = Vec::with_capacity(items.len());
+                let mut prefix = None;
                 for item in &items {
-                    out.push(self.rendered(handle, item, depth + 1, 1)?);
+                    out.push(self.rendered(handle, item, (depth + 1, 1), &mut prefix)?);
                 }
                 Value::Array(out)
             }
@@ -1844,12 +1934,39 @@ impl Field {
     }
 
     /// A list item or tree node as it renders at `depth`: its map and its `_id`, with `room`
-    /// for the fields its list adds besides.
-    fn rendered(&self, handle: u32, item: &Id, depth: usize, room: usize) -> Result<Value, Error> {
-        let child = self
-            .item(handle, item)?
-            .ok_or_else(|| Error::mismatch("an item with no container"))?;
-        let mut value = self.render(child, depth, room)?;
+    /// for the fields its list adds besides. An item waiting in the directory renders from its
+    /// entries, keyed under `prefix`, its list's directory key, spelled once a list's render
+    /// meets one.
+    fn rendered(
+        &self,
+        handle: u32,
+        item: &Id,
+        (depth, room): (usize, usize),
+        prefix: &mut Option<Vec<u8>>,
+    ) -> Result<Value, Error> {
+        let mut value = match self.item(handle, item) {
+            Ok(Some(child)) => self.render(child, depth, room)?,
+            Ok(None) => return Err(Error::mismatch("an item with no container")),
+            Err(Error::Unreached(_, Miss::Entry(_))) => {
+                let key = prefix.get_or_insert_with(|| {
+                    let mut key = value::Writer::new();
+                    Self::entry(&self.path(handle), &mut key);
+                    key.finish()
+                });
+                let base = key.len();
+                key.push(1);
+                key.extend_from_slice(&item.bytes());
+                let at = self
+                    .shapes
+                    .get(self.held(handle).shape)
+                    .item
+                    .ok_or_else(|| Error::mismatch("a list whose items have no shape"))?;
+                let value = self.entered(key, at, depth, room);
+                key.truncate(base);
+                value?.ok_or_else(|| Error::mismatch("a waiting item with no entry"))?
+            }
+            Err(error) => return Err(error),
+        };
         if let Value::Object(fields) = &mut value {
             fields.insert(Arc::clone(&self.shapes.id), Value::String(item.text()));
         }
@@ -1872,7 +1989,7 @@ impl Field {
             if !seen.insert(item) {
                 continue;
             }
-            let mut node = self.rendered(handle, &item, depth, 2)?;
+            let mut node = self.rendered(handle, &item, (depth, 2), &mut None)?;
             Self::fits(depth + 1, 1)?;
             let children = self.forest(handle, list, Some(item), seen, depth + 2)?;
             if let Value::Object(fields) = &mut node {

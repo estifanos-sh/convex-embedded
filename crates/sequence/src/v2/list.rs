@@ -787,8 +787,9 @@ impl List {
         placing: &Placing,
         op: &mut u32,
     ) -> Result<Placed, Error> {
-        let carried = match content {
-            Arrival::Item(item, value) => self.carry(item, value)?,
+        let carried = match &content {
+            Arrival::Item(item, value, None) => self.carry(*item, *value)?,
+            Arrival::Item(_, _, Some(leaf)) => leaf.data().map(Value::decode).transpose()?,
             Arrival::Values(_) => None,
         };
         self.sibling(parent);
@@ -799,13 +800,13 @@ impl List {
         let tag = Tag::new(placing.seq, *op);
         *op += 1;
         let canon = placement.cursor.as_ref().map(Spot::id);
-        let len = match content {
+        let len = match &content {
             Arrival::Values(values) => u32::try_from(values.len()).unwrap_or(u32::MAX),
             Arrival::Item(..) => 1,
         };
         let mut run = Run::new(first, len, canon, placement.depth, tag);
-        if let Arrival::Item(item, _) = content {
-            run.extra().item = Some(item);
+        if let Arrival::Item(item, ..) = &content {
+            run.extra().item = Some(*item);
         }
         sibling.lane().insert(&placement, run, left, placing)?;
         if placing.own {
@@ -823,10 +824,16 @@ impl List {
                     .map(|(item, value)| (*item, Content::Value(value.clone())))
                     .collect()
             }
-            Arrival::Item(item, _) => {
+            Arrival::Item(item, _, leaf) => {
                 self.link(&item, &first)?;
-                let mut value = std::iter::once(carried.as_ref());
-                self.show(parent, placement.rank, &[item], &mut value)?;
+                if let Some(leaf) = leaf {
+                    let rank = placement.rank;
+                    self.sibling(parent).view.replace(rank, rank, vec![leaf])?;
+                    self.touched(parent);
+                } else {
+                    let mut value = std::iter::once(carried.as_ref());
+                    self.show(parent, placement.rank, &[item], &mut value)?;
+                }
                 vec![(first, Content::Item(item, carried))]
             }
         };
@@ -902,7 +909,8 @@ impl List {
         Ok((left, other))
     }
 
-    /// The step of a move that takes `item` from `leaves`: its op, when `leaves` still renders.
+    /// The step of a move that takes `item` from `leaves`: its op and the leaf it took, when
+    /// `leaves` still renders.
     fn leave(
         &mut self,
         item: &Id,
@@ -910,8 +918,8 @@ impl List {
         placing: &Placing,
         op: &mut u32,
         settle: &mut Settle,
-    ) -> Result<Option<Placed>, Error> {
-        let (_, spot) = self.spot(leaves)?;
+    ) -> Result<Option<(Placed, Leaf)>, Error> {
+        let (parent, spot) = self.spot(leaves)?;
         if Self::item(&spot) != *item {
             return Err(Error::mismatch("a move from a placement of another item"));
         }
@@ -926,9 +934,11 @@ impl List {
         if !spot.run.visible() {
             return Ok(None);
         }
+        let leaf = self.held(parent)?.view.leaf(spot.visible)?;
         let tag = Tag::new(placing.seq, *op);
         *op += 1;
-        self.unplace(leaves, (false, false), tag)
+        let placed = self.unplace(leaves, (false, false), tag)?;
+        Ok(placed.zip(leaf.map(|(_, leaf)| leaf)))
     }
 
     /// A retraction's range, expanded at this list into its intervals, each taken out with its
@@ -1186,15 +1196,15 @@ impl List {
                 value,
             } => {
                 let key = mint.take(1);
-                let mut out: Vec<Placed> = self
-                    .leave(item, leaves, placing, op, settle)?
-                    .into_iter()
-                    .collect();
+                let (mut out, leaf) = match self.leave(item, leaves, placing, op, settle)? {
+                    Some((placed, leaf)) => (vec![placed], Some(leaf)),
+                    None => (Vec::new(), None),
+                };
                 out.push(self.arrive(
                     *parent,
                     *left,
                     key,
-                    Arrival::Item(*item, value.as_ref()),
+                    Arrival::Item(*item, value.as_ref(), leaf),
                     placing,
                     op,
                 )?);
@@ -1259,13 +1269,15 @@ impl List {
                 } else {
                     None
                 };
-                self.leave(id, &leaves, placing, op, settle)?;
+                let leaf = self
+                    .leave(id, &leaves, placing, op, settle)?
+                    .map(|(_, leaf)| leaf);
                 let left = self.gap(*to, u64::from(*rank), placing)?;
                 self.arrive(
                     *to,
                     left,
                     key,
-                    Arrival::Item(*id, value.as_ref()),
+                    Arrival::Item(*id, value.as_ref(), leaf),
                     placing,
                     op,
                 )?;
@@ -2099,9 +2111,9 @@ fn found<T>(outcome: Result<T, Error>) -> Result<Option<T>, Error> {
     }
 }
 
-/// What a placement places: fresh items' values, or an existing item.
-#[derive(Clone, Copy)]
+/// What a placement places: fresh items' values, or an existing item, with the leaf it rendered
+/// where a move took it, which renders it unchanged where it lands.
 enum Arrival<'a> {
     Values(&'a [Value]),
-    Item(Id, Option<&'a Value>),
+    Item(Id, Option<&'a Value>, Option<Leaf>),
 }

@@ -1738,17 +1738,24 @@ impl View {
     }
 
     /// The tree an entry holds as its leaves (`write_leaves`), its pages written nowhere.
-    pub fn read_leaves(
-        container: u32,
-        tree: Tree,
-        reader: &mut value::Reader<'_>,
-    ) -> Result<Self, Error> {
+    /// The digest and leaves a directory entry holds, read into no view: what `read_leaves`
+    /// builds a view of, and what a render of a container standing in its entry walks.
+    pub fn entered(reader: &mut value::Reader<'_>) -> Result<(Option<[u8; 32]>, Vec<Item>), Error> {
         let digest = reader.option(&mut |reader| {
             let mut digest = [0u8; 32];
             digest.copy_from_slice(reader.take(32)?);
             Ok(digest)
         })?;
-        let slots: Vec<Slot> = ViewPage::read_leaves(reader)?
+        Ok((digest, ViewPage::read_leaves(reader)?))
+    }
+
+    pub fn read_leaves(
+        container: u32,
+        tree: Tree,
+        reader: &mut value::Reader<'_>,
+    ) -> Result<Self, Error> {
+        let (digest, items) = Self::entered(reader)?;
+        let slots: Vec<Slot> = items
             .into_iter()
             .filter_map(|item| match item.node {
                 Node::Leaf(leaf) => Some(Slot::leaf(leaf, item.lvl, tree)),

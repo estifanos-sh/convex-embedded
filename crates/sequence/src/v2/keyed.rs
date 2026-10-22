@@ -255,10 +255,8 @@ impl Map {
     }
 
     /// Where nested key `key` stands in `nested`.
-    fn place(&self, key: &str) -> Option<usize> {
-        self.nested
-            .binary_search_by(|(held, _)| (**held).cmp(key))
-            .ok()
+    fn place(nested: &[(Arc<str>, u8)], key: &str) -> Option<usize> {
+        nested.binary_search_by(|(held, _)| (**held).cmp(key)).ok()
     }
 
     /// The nested key at `index` changed: its leaf names its container's root.
@@ -280,7 +278,7 @@ impl Map {
     /// Plain key `key` set to `value` (unset for none) by the fold at `claim`, or by an entry
     /// (`claim` 0), which leaves a slot a fold claimed.
     fn set(&mut self, key: &str, value: Option<Value>, claim: u64) -> Result<(), Error> {
-        if self.place(key).is_some() {
+        if Self::place(&self.nested, key).is_some() {
             return Err(Error::mismatch("an op a map does not take"));
         }
         let name = named(key);
@@ -390,7 +388,7 @@ impl Map {
         let mut plain = Object::new();
         map.view.each(&mut |held| {
             if read.is_ok() {
-                read = map.plain_of(held, &mut plain);
+                read = Self::plain_of(&map.nested, held, &mut plain);
             }
         });
         read?;
@@ -398,11 +396,16 @@ impl Map {
         Ok(map)
     }
 
-    /// A persisted leaf's plain key and value into `plain`; a nested key's leaf holds none.
-    fn plain_of(&self, held: &Leaf, plain: &mut Object) -> Result<(), Error> {
+    /// A persisted leaf's plain key and value into `plain`, for a map whose nested keys are
+    /// `nested`; a nested key's leaf holds none.
+    pub fn plain_of(
+        nested: &[(Arc<str>, u8)],
+        held: &Leaf,
+        plain: &mut Object,
+    ) -> Result<(), Error> {
         let key = std::str::from_utf8(spelled(held.key()))
             .map_err(|_| Error::mismatch("a map leaf whose key is not UTF-8"))?;
-        if self.place(key).is_some() {
+        if Self::place(nested, key).is_some() {
             return Ok(());
         }
         let data = held
@@ -460,14 +463,20 @@ impl Set {
     pub fn members(&self) -> Result<Vec<Value>, Error> {
         let mut out = Vec::new();
         for leaf in self.view.all() {
-            let data = leaf
-                .data()
-                .ok_or_else(|| Error::mismatch("a set leaf with no member"))?;
-            if let (_, Some(member)) = claimed(data) {
-                out.push(Value::decode(member)?);
-            }
+            out.extend(Self::member(&leaf)?);
         }
         Ok(out)
+    }
+
+    /// The member a leaf holds: none once a fold claimed its removal.
+    pub fn member(leaf: &Leaf) -> Result<Option<Value>, Error> {
+        let data = leaf
+            .data()
+            .ok_or_else(|| Error::mismatch("a set leaf with no member"))?;
+        match claimed(data) {
+            (_, Some(member)) => Ok(Some(Value::decode(member)?)),
+            (_, None) => Ok(None),
+        }
     }
 
     /// The leaves holding a member, in order: a removal a fold claimed holds none.
