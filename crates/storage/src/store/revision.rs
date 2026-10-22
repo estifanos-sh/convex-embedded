@@ -494,7 +494,7 @@ impl Txn<'_> {
             return Ok(None);
         };
         let archive_id = write.map_or_else(
-            || super::snapshot::archive_rev_id(&current.frontier),
+            || super::snapshot::archive_rev_id(&current.snapshot),
             |write| super::snapshot::refused_rev_id(write, table, local_id),
         );
         self.rev_checkpoint_write(
@@ -504,7 +504,6 @@ impl Txn<'_> {
                     row: current.key.row,
                 },
                 snapshot: current.snapshot,
-                frontier: current.frontier,
                 lifecycle: crate::types::RevLifecycle::Archived {
                     parent: current.key.rev_id,
                 },

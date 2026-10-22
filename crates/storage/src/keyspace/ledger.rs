@@ -32,11 +32,11 @@ struct Stored {
 
 #[cold]
 #[inline(never)]
-fn status_corrupt(got: &str) -> StorageError {
+fn status_corrupt(got: i64) -> StorageError {
     StorageError::Decode {
         expected: "mutation status",
         index: 1,
-        got: got.to_owned(),
+        got: got.to_string(),
     }
 }
 
@@ -49,7 +49,7 @@ fn held(what: &str) -> StorageError {
 impl MutationRow<'_> {
     fn encode(&self) -> Vec<u8> {
         Record::default()
-            .text(self.status.as_str())
+            .int(self.status.ordinal())
             .text(self.owner)
             .opt_value(self.result)
             .opt_text(self.error)
@@ -61,7 +61,7 @@ impl MutationRow<'_> {
 impl Stored {
     fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
         let mut values = Values::new(bytes);
-        let status = values.text_ref()?;
+        let status = values.int()?;
         let status = MutationStatus::decode(status).ok_or_else(|| status_corrupt(status))?;
         Ok(Self {
             status,

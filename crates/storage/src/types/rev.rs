@@ -16,8 +16,6 @@ pub(crate) struct RevKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RevState {
     pub(crate) key: RevKey,
-    /// Content address of `snapshot`, as `sha256:<hex>` bytes.
-    pub(crate) frontier: Vec<u8>,
     /// The rev's complete projected row state (`store::snapshot::projection_to_state`). Self-contained: a rev
     /// is read from this alone.
     pub(crate) snapshot: Vec<u8>,
@@ -36,23 +34,6 @@ pub(crate) enum RevLifecycle {
 }
 
 impl RevLifecycle {
-    #[must_use]
-    pub(crate) fn as_str(&self) -> &'static str {
-        match self {
-            RevLifecycle::Current => "current",
-            RevLifecycle::Archived { .. } => "archived",
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn decode(value: &str, parent: Option<String>) -> Option<Self> {
-        match (value, parent) {
-            ("current", None) => Some(Self::Current),
-            ("archived", Some(parent)) => Some(Self::Archived { parent }),
-            _ => None,
-        }
-    }
-
     #[must_use]
     pub(crate) fn parent(&self) -> Option<&str> {
         match self {

@@ -708,7 +708,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                             },
                             rev_id: format!("rev:{n}"),
                         },
-                        frontier: b"sha256:frontier".to_vec(),
                         snapshot: vec![1, 2, 3],
                         lifecycle,
                         updated_time: 2,

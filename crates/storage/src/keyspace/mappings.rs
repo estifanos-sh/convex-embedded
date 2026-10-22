@@ -25,12 +25,11 @@ fn decode(
 ) -> Result<(IdMapping, Option<&[u8]>), StorageError> {
     let mut values = Values::new(bytes);
     let convex_id = values.opt_packed()?;
-    let state = values.text()?;
-    let mapping = IdMappingContent::decode(&state, convex_id).ok_or(StorageError::Decode {
-        expected: "id mapping state",
-        index: 3,
-        got: state,
-    })?;
+    let mapping = match (values.flag()?, convex_id) {
+        (true, convex_id) => IdMappingContent::Deleted { convex_id },
+        (false, Some(convex_id)) => IdMappingContent::Mapped { convex_id },
+        (false, None) => IdMappingContent::Local,
+    };
     let mapping = IdMapping {
         table,
         local_id,
@@ -44,7 +43,7 @@ fn decode(
 fn encode(mapping: &IdMapping, head: Option<&[u8]>) -> Vec<u8> {
     Record::default()
         .opt_packed(mapping.convex_id())
-        .text(mapping.mapping.as_str())
+        .flag(matches!(mapping.mapping, IdMappingContent::Deleted { .. }))
         .int(mapping.created_time)
         .int(mapping.updated_time)
         .opt_bytes(head)

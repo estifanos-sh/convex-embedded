@@ -234,25 +234,26 @@ pub enum MutationStatus {
 }
 
 impl MutationStatus {
+    /// The status as the store keeps it, one byte.
     #[must_use]
-    pub(crate) fn as_str(self) -> &'static str {
+    pub(crate) const fn ordinal(self) -> i64 {
         match self {
-            Self::Accepted => "accepted",
-            Self::Committed => "committed",
-            Self::Failed => "failed",
-            Self::Rejected => "rejected",
-            Self::Sent => "sent",
+            Self::Accepted => 0,
+            Self::Committed => 1,
+            Self::Failed => 2,
+            Self::Rejected => 3,
+            Self::Sent => 4,
         }
     }
 
     #[must_use]
-    pub(crate) fn decode(value: &str) -> Option<Self> {
-        match value {
-            "accepted" => Some(Self::Accepted),
-            "committed" => Some(Self::Committed),
-            "failed" => Some(Self::Failed),
-            "rejected" => Some(Self::Rejected),
-            "sent" => Some(Self::Sent),
+    pub(crate) const fn decode(ordinal: i64) -> Option<Self> {
+        match ordinal {
+            0 => Some(Self::Accepted),
+            1 => Some(Self::Committed),
+            2 => Some(Self::Failed),
+            3 => Some(Self::Rejected),
+            4 => Some(Self::Sent),
             _ => None,
         }
     }

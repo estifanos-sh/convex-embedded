@@ -590,25 +590,6 @@ pub enum RowChangeOp {
     Delete,
 }
 
-impl RowChangeOp {
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Write => "write",
-            Self::Delete => "delete",
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn decode(value: &str) -> Option<Self> {
-        match value {
-            "write" => Some(Self::Write),
-            "delete" => Some(Self::Delete),
-            _ => None,
-        }
-    }
-}
-
 /// Durable mapping between a locally-created id and the eventual Convex server id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdMapping {

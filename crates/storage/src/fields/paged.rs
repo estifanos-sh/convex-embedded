@@ -37,7 +37,8 @@ pub(crate) const OVERLAY: u64 = 1 << 52;
 /// A field's pages as one operation reads and writes them: rows of `[FieldOrder]` and
 /// `[FieldView]` under the field's generation, each at its page's key. What the operation writes
 /// is readable at once and staged with its other writes. A row the trees stop reaching is listed
-/// in `[FieldGone]` under the version that stopped it, never deleted in the step that stopped it,
+/// in `[FieldGone]` under the version that stopped it (its generation and key, the field's prefix
+/// left to the reader), never deleted in the step that stopped it,
 /// so the meta the store last committed reaches only stored rows; the next step deletes what the
 /// steps before it listed (`reclaim`).
 ///
@@ -164,7 +165,8 @@ impl<'a, 'k> Paged<'a, 'k> {
             row.extend_from_slice(&u32::try_from(at).unwrap_or(u32::MAX).to_be_bytes());
             let mut out = Bytes::new();
             out.byte(0);
-            out.bytes(&self.prefix.page(self.generation, key));
+            out.u32(self.generation);
+            key.write(&mut out);
             self.writes.put(row, out.finish());
         }
         self.writes.append(staged);
@@ -215,7 +217,8 @@ impl<'a, 'k> Paged<'a, 'k> {
                 let mut reader = Reader::new(bytes);
                 let read = (|| -> Result<(), Refusal> {
                     if reader.tag(2)? == 0 {
-                        staged.delete(reader.bytes()?);
+                        let generation = reader.u32()?;
+                        staged.delete(prefix.page(generation, &Key::read(&mut reader)?));
                     } else {
                         let lower = reader.bytes()?;
                         staged.range(lower, reader.bytes()?);

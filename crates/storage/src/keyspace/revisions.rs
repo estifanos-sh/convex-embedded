@@ -32,20 +32,10 @@ pub(crate) struct Base {
     pub(crate) projection_hash: Option<String>,
 }
 
-#[cold]
-#[inline(never)]
-fn undecodable(expected: &'static str, got: &str) -> StorageError {
-    StorageError::Decode {
-        expected,
-        index: 0,
-        got: got.to_owned(),
-    }
-}
-
 impl Dirty {
     fn encode(&self) -> Vec<u8> {
         Record::default()
-            .text(self.op.as_str())
+            .flag(matches!(self.op, RowChangeOp::Delete))
             .int(self.first_commit_seq)
             .int(self.updated_commit_seq)
             .int(self.created_time)
@@ -58,8 +48,11 @@ impl Dirty {
 
     fn decode(row: RowKey, bytes: &[u8]) -> Result<Self, StorageError> {
         let mut values = Values::new(bytes);
-        let op = values.text_ref()?;
-        let op = RowChangeOp::decode(op).ok_or_else(|| undecodable("dirty head operation", op))?;
+        let op = if values.flag()? {
+            RowChangeOp::Delete
+        } else {
+            RowChangeOp::Write
+        };
         Ok(Self {
             row,
             op,
@@ -89,8 +82,6 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let record = Record::default()
             .bytes(&state.snapshot)
-            .bytes(&state.frontier)
-            .text(state.lifecycle.as_str())
             .opt_text(state.lifecycle.parent())
             .int(now_ms);
         let key = self.rev_key(identity, &state.key)?.into_bytes();
@@ -108,15 +99,16 @@ impl Keys<'_> {
         };
         let mut values = Values::new(&bytes);
         let snapshot = values.bytes()?.to_vec();
-        let frontier = values.bytes()?.to_vec();
-        let lifecycle = values.text()?;
-        let lifecycle_state = RevLifecycle::decode(&lifecycle, values.opt_text()?)
-            .ok_or_else(|| undecodable("revision lifecycle", &lifecycle))?;
+        let lifecycle =
+            values
+                .opt_text()?
+                .map_or(RevLifecycle::Current, |parent| RevLifecycle::Archived {
+                    parent,
+                });
         Ok(Some(RevState {
             key: key.clone(),
             snapshot,
-            frontier,
-            lifecycle: lifecycle_state,
+            lifecycle,
             updated_time: values.int()?,
         }))
     }

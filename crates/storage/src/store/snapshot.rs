@@ -48,11 +48,6 @@ pub(crate) fn projection_to_state(
     }
     let snapshot = Value::Object(root).encode();
     Ok(RevState {
-        frontier: format!(
-            "sha256:{}",
-            value::Hex::encode(&value::Domain::SNAPSHOT.hash(&snapshot))
-        )
-        .into_bytes(),
         key: crate::types::RevKey {
             rev_id: "main".to_owned(),
             row: row.clone(),
@@ -155,11 +150,12 @@ pub(crate) fn rev_doc_read(
     Ok(Some(Value::Object(row)))
 }
 
-/// Rev id for an archived copy of a rev's state (a reset loser): content-addressed, so re-deriving
-/// from the same state yields the same id and distinct states get distinct ids.
-pub(crate) fn archive_rev_id(frontier: &[u8]) -> String {
+/// Rev id for an archived copy of a rev's state (a reset loser): content-addressed by its
+/// snapshot's frontier, so re-deriving from the same state yields the same id and distinct states
+/// get distinct ids.
+pub(crate) fn archive_rev_id(snapshot: &[u8]) -> String {
     let mut hasher = value::Hasher::new(value::Domain::ARCHIVE);
-    hasher.bytes(frontier);
+    hasher.bytes(&value::Domain::SNAPSHOT.hash(snapshot));
     archived(&hasher.finish())
 }
 

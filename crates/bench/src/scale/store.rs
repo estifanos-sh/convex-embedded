@@ -62,6 +62,9 @@
 //! - `held row` (B4, B8): one page holding `n` rows, its retained result splicing each in, counted
 //!   in the bytes the store holds a row once it lands: a row's document, its id mapping and head,
 //!   its page membership and its place in the result, so a row costs the same at any `n`.
+//! - `pending row` (B7): `n` rows one offline mutation inserted, counted in the bytes the store
+//!   holds a row once its push is queued: the row, its pending head and revision and its share of
+//!   the push, each state a flag and each digest raw, so a row costs the same at any `n`.
 //! - `place` (10): where a pending record writes a field, with `n` records pending.
 //! - `fields` (14): one mutation writing `n` fields (each as it holds it, so the record stays
 //!   within its command bound), a field's share.
@@ -1318,6 +1321,16 @@ pub(super) fn convex_id(at: usize) -> String {
     out
 }
 
+/// The bytes the store holds for each of `n` rows one offline mutation inserted, its push queued:
+/// the row, its pending head and revision, its place in the queued push.
+fn pending_row(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let store = open_notes(dir, &format!("scale-pending-row-{n}"))?;
+    let before = held(&store)?;
+    mutate(&store, "offline", n, true)?;
+    let n = u64::try_from(n).unwrap_or(u64::MAX);
+    Ok(held(&store)?.saturating_sub(before) / n)
+}
+
 /// The bytes the store holds for each of `n` rows one held page lands, its retained result
 /// splicing each row in as a paginated query's page does.
 fn holding(dir: &Path, n: usize) -> Result<u64, StorageError> {
@@ -1667,7 +1680,7 @@ fn queues(dir: &Path) -> Result<bool, StorageError> {
 }
 
 /// The gates of what the store holds: a keystroke queued offline, and a row a held page lands.
-fn bytes(dir: &Path) -> Result<bool, StorageError> {
+pub(crate) fn bytes(dir: &Path) -> Result<bool, StorageError> {
     let mut flat = keystrokes(dir)?;
     flat &= super::flat(
         "B4",
@@ -1676,6 +1689,14 @@ fn bytes(dir: &Path) -> Result<bool, StorageError> {
         1_000,
         holding(dir, 1_000)?,
         holding(dir, 10_000)?,
+    );
+    flat &= super::flat(
+        "B7",
+        "pending row",
+        "bytes held a row",
+        1_000,
+        pending_row(dir, 1_000)?,
+        pending_row(dir, 10_000)?,
     );
     Ok(flat)
 }
