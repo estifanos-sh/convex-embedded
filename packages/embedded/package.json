@@ -1,6 +1,6 @@
 {
   "name": "@estifanos-sh/convex-embedded",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "description": "Embedded runtime and Convex server wrapper for local-first Convex apps.",
   "keywords": [
     "convex",
