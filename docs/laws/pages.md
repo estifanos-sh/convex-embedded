@@ -9,7 +9,10 @@ once the deployment's copy of what it reads has landed, and is loading (`undefin
 no event has yet said the deployment is out of reach, and offline only once its replication reports
 `offline`, `error` or `closed`. While it is offline, it answers from the store, which is then the
 device's whole truth. A query with no hosted subscription (local-only) answers from the store as
-ever. So no application renders, or saves against, an answer the store holds only part of online, however its
+ever. A query call answers as Convex's client does, with the first answer of a watch the core
+opens for it (`crates/kernel/src/dispatch.rs`, `first_answer`), so online it too loads until the
+deployment's copy lands, a row the device never held as much as any other, never answering from
+what the store holds of it. So no application renders, or saves against, an answer the store holds only part of online, however its
 queries subscribe, drop and subscribe again. So a list read as `usePaginatedQuery` reads one, its pages in order up to the
 first still loading (`LoadingMore`), is a gapless prefix of the deployment's order while
 connected and of the store's while offline, and a connectivity flip moves it between the two,

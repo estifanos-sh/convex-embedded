@@ -112,31 +112,18 @@ impl Core {
         {
             return self.hosted_action(call, request);
         }
-        let hosted = self
-            .handlers
-            .as_ref()
-            .is_some_and(|handlers| handlers.hosted(&request.name));
-        match request.kind {
-            CallKind::Mutation if hosted => return self.hosted_mutation(call, request),
-            CallKind::Query if hosted => return self.first_answer(call, request),
-            _ => {}
+        if request.kind == CallKind::Query {
+            return self.first_answer(call, request);
         }
-        let mut advanced =
-            self.start_call(now, call, &request, identity, partition, Pins::default());
-        // A field the device holds only as a manifest loads while the deployment is reachable:
-        // the query answers once it lands, as a watch of it does; offline it is refused
-        // (docs/laws/disclosure.md).
-        if request.kind == CallKind::Query && self.watches.online() {
-            if let Some(at) = advanced
-                .settled
-                .iter()
-                .position(|settled| settled.call == call && pending(&settled.ran.done))
-            {
-                advanced.settled.remove(at);
-                self.absorb(now, advanced);
-                return self.first_answer(call, request);
-            }
+        if request.kind == CallKind::Mutation
+            && self
+                .handlers
+                .as_ref()
+                .is_some_and(|handlers| handlers.hosted(&request.name))
+        {
+            return self.hosted_mutation(call, request);
         }
+        let advanced = self.start_call(now, call, &request, identity, partition, Pins::default());
         self.absorb(now, advanced);
     }
 
@@ -148,8 +135,9 @@ impl Core {
 
     /// Answers the query call `call` with the first answer of a watch of it the core opens for
     /// itself, as Convex's client answers a query with its subscription's first result: the
-    /// deployment's for one of its own queries, and, for the device's, once every field it reads
-    /// has landed.
+    /// deployment's for one of its own queries; for a replicated one, online, once the
+    /// deployment's copy of what it reads has landed, a row the device never held included, and
+    /// offline the store's (docs/laws/pages.md).
     fn first_answer(&mut self, call: u32, request: CallRequest) {
         self.next_first = self.next_first.wrapping_add(1) & !FIRST;
         let watch = FIRST | self.next_first;
@@ -483,16 +471,6 @@ fn not_object() -> CoreAnswer {
             "EMBEDDED_INVALID_ARGUMENT",
             "The arguments to a Convex function must be an object.",
         ),
-    }
-}
-
-/// Whether a run was refused for a field the device holds only as a manifest.
-fn pending(done: &Done) -> bool {
-    match done {
-        Done::Threw(failure) | Done::Failed(failure) => {
-            failure.code.as_deref() == Some("EMBEDDED_FIELD_PENDING")
-        }
-        Done::Returned(_) | Done::Rejected { .. } => false,
     }
 }
 

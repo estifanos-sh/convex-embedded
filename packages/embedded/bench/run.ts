@@ -105,6 +105,7 @@ const CHECKS = [
   "nested",
   "ceiling",
   "unread",
+  "signin",
   "reclaim",
   "held",
   "watch",

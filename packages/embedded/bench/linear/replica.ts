@@ -89,6 +89,11 @@ export class Replica implements ReplicaPort {
     return this.client().mutation(reference, args);
   }
 
+  /** Signs the device in mid-session, as an application's `setAuth` after open does. */
+  auth(token: () => Promise<string>, changed: (signedIn: boolean) => void): void {
+    this.client().setAuth(token, changed);
+  }
+
   /** Runs a device-only action of the bench's application. */
   action<Action extends PublicLocalAction>(
     reference: Action,

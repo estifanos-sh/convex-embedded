@@ -143,8 +143,9 @@ unplace's target), and applies only where they hold, so no op lands by position 
   while its store stands in the partition of the identity it was made as: a call waits, and a
   watch neither runs nor answers, until it does. The core orders the calls (`crates/kernel/src/calls.rs`):
   a write, and anything that moves the store, is an exclusive call, which runs alone in the order it
-  arrived, the grant checking the partition again; a query is a shared call, which the core runs to
-  its end in the exchange that serves it, so no move lands under it. The core itself notices where the store
+  arrived, the grant checking the partition again; a query call is answered by the first answer of a
+  watch the core opens for it, which neither runs nor answers outside its identity's partition,
+  so no move lands under it. The core itself notices where the store
   stands, comparing the partition it holds with the one it last judged at every exchange, so a call
   is never granted against a partition the core has not judged: a move, whoever made it (a
   negotiation, a provider that names no one), judges every installed provider again (admitted when
