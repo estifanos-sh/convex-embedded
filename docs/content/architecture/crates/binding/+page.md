@@ -24,8 +24,10 @@ exports, the mobile C ABI and JNI.
 - **`types`**: records and unions over the scalars `bool`, `u32`, `i64`, `f64`, `str`, `bytes`,
   `json`, `value` and the rest, with list, map and optional modifiers.
 - **`core`**: the exchange: `CoreInput` (what a host gives the core: calls, watches, frames, socket
-  and transfer completions, auth tokens, the network's state, the pack to install), `CoreEffect`
-  (what the core releases: connect, send, close, auth, upload, download, fetch, publish, settle)
+  and transfer completions, auth tokens, the network's state, the pack to install, and the
+  workers of a storage scope: attach, ack, gone, heard), `CoreEffect` (what the core releases:
+  connect, send, close, auth, upload, download, fetch, publish, settle; attend and deposed for
+  the scope's workers)
   and `CoreAnswer` (how a call settles: committed, returned, threw, rejected, failed).
 - **`performer`**: the effects a native platform performs itself and the completions it posts
   back, generated into `crates/mobile/src/performer.rs` and the C header.

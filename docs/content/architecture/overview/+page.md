@@ -8,7 +8,8 @@ a durable store on that device, and replicates what they write with the applicat
 deployment. This page describes the system as a whole: what runs where, which crate or directory
 owns each part, and the path of one mutation and one query through it. The pages under
 Architecture describe each part in more depth. For how an application uses the package, see the
-platform pages ([browser](/platform/browser), [React Native](/platform/native),
+[quickstart](/start/quickstart), the platform pages ([browser](/platform/browser),
+[React Native](/platform/native), [iOS](/platform/ios), [Android](/platform/android),
 [Node and Bun](/platform/node)) and the [guarantees](/features/guarantees).
 
 ## The parts
@@ -137,12 +138,12 @@ events into inputs. All behaviour is in the core; a host opens sockets, performs
 reads files, asks the application for an auth token, and delivers answers to the application's
 code.
 
-| Host             | Where the core runs                                                  | Built from                                                               |
-| ---------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Browser          | a dedicated worker, the WASM module over OPFS; one leader per origin | `crates/node` (wasm32), `src/browser`, `src/worker`                      |
-| Node and Bun     | a worker thread, the N-API addon over files                          | `crates/node`, `src/node`, `src/bun`, `src/worker`                       |
-| React Native     | the mobile library's host thread, under a C++ TurboModule            | `crates/mobile`, `crates/host`, `src/native`, `cpp/`, `ios/`, `android/` |
-| Swift and Kotlin | the mobile library's host thread, under the Convex SDK's API         | `crates/mobile`, `crates/host`, `packages/swift`, `packages/kotlin`      |
+| Host             | Where the core runs                                                                                                  | Built from                                                               |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Browser          | a dedicated worker, the WASM module over OPFS; one leading worker per origin, whose core judges every tab's requests | `crates/node` (wasm32), `src/browser`, `src/worker`                      |
+| Node and Bun     | a worker thread, the N-API addon over files                                                                          | `crates/node`, `src/node`, `src/bun`, `src/worker`                       |
+| React Native     | the mobile library's host thread, under a C++ TurboModule                                                            | `crates/mobile`, `crates/host`, `src/native`, `cpp/`, `ios/`, `android/` |
+| Swift and Kotlin | the mobile library's host thread, under the Convex SDK's API                                                         | `crates/mobile`, `crates/host`, `packages/swift`, `packages/kotlin`      |
 
 In the browser and in Node, the JavaScript loop (`packages/embedded/src/storage/loop.ts`) calls
 the core synchronously on the thread that opened it, and its performer answers the effects. On

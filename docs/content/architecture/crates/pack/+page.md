@@ -30,11 +30,11 @@ items from it synchronously, at their first use.
 
 ## Sections
 
-| Section | Holds                                                                           | Read by             |
-| ------- | ------------------------------------------------------------------------------- | ------------------- |
-| `app`   | the application's module bytecode, its entry, its function registry, its schema | `runtime`, `kernel` |
-| `shim`  | the runtime's JavaScript (Convex's globals and `ctx`), as bytecode              | `runtime`           |
-| `icu`   | Convex's ICU data items                                                         | `icu`               |
+| Section | Holds                                                                                       | Read by             |
+| ------- | ------------------------------------------------------------------------------------------- | ------------------- |
+| `app`   | the application's module bytecode, its entry, its function registry, its schema             | `runtime`, `kernel` |
+| `shim`  | the runtime's JavaScript (Convex's globals and `ctx`), as bytecode                          | `runtime`           |
+| `icu`   | Convex's ICU data (`dist/icu/icu.dat`), placed like every section as one content-named file | `icu`               |
 
 ## Invariants
 
@@ -53,3 +53,5 @@ items from it synchronously, at their first use.
 - Natively a lease is a range of a memory map, so only the pages touched are read; resident
   memory is what the engine and ICU actually used.
 - A section is hashed once, when placed.
+- The `icu` section is the largest: Convex's whole ICU data, about 10.8 MB, of which a device reads
+  only the items `Intl` touches.

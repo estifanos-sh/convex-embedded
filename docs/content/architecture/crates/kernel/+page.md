@@ -32,22 +32,23 @@ threads and sleeping. The host advances it and nothing else does.
 
 ## Main types
 
-| Type                    | Role                                                                                          |
-| ----------------------- | --------------------------------------------------------------------------------------------- |
-| `Core`, `Step`          | the core and what it owes after a turn                                                        |
-| `Handlers`              | opens the pack, runs queries, mutations and actions, finishes a mutation into the store       |
-| `Session`               | the core's half of the runtime port: `ctx.db`, ids, files, scheduling, nested calls           |
-| `Meter`                 | Convex's transaction limits, for replicated runs only                                         |
-| `Calls`                 | the call gate: serve, wait for a provider, refuse offline                                     |
-| `Identity`              | auth providers, their tokens, and which identity partition is current                         |
-| `Watches`, `Readers`    | each watch's read set, and the index from rows and index ranges to the watches that read them |
-| `Fan`                   | one watch per provider and request, shared by every subscriber                                |
-| `Outbox`                | the effect queue: answers, publications and settlements leave in order                        |
-| `Hosted`                | the deployment's own functions, called over the session                                       |
-| `Replication`, `Client` | the driver's supervisor, and the driver wrapped for the core                                  |
-| `Schedule`              | scheduled jobs and their fenced runs                                                          |
-| `Setup`                 | the schema migration of a newly installed pack, in bounded units                              |
-| `Journal`               | the inputs a reopened store is asked again                                                    |
+| Type                    | Role                                                                                                             |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `Core`, `Step`          | the core and what it owes after a turn                                                                           |
+| `Handlers`              | opens the pack, runs queries, mutations and actions, finishes a mutation into the store                          |
+| `Session`               | the core's half of the runtime port: `ctx.db`, ids, files, scheduling, nested calls                              |
+| `Meter`                 | Convex's transaction limits, for replicated runs only                                                            |
+| `Calls`                 | the call gate: serve, wait for a provider, refuse offline                                                        |
+| `Identity`              | auth providers, their tokens, and which identity partition is current                                            |
+| `Scope`                 | the workers of a browser or Node storage scope as the leader's core sees them: terms, carried requests, receipts |
+| `Watches`, `Readers`    | each watch's read set, and the index from rows and index ranges to the watches that read them                    |
+| `Fan`                   | one watch per provider and request, shared by every subscriber                                                   |
+| `Outbox`                | the effect queue: answers, publications and settlements leave in order                                           |
+| `Hosted`                | the deployment's own functions, called over the session                                                          |
+| `Replication`, `Client` | the driver's supervisor, and the driver wrapped for the core                                                     |
+| `Schedule`              | scheduled jobs and their fenced runs                                                                             |
+| `Setup`                 | the schema migration of a newly installed pack, in bounded units                                                 |
+| `Journal`               | the inputs a reopened store is asked again                                                                       |
 
 ## A mutation
 
@@ -68,6 +69,18 @@ replicated query's answer is the deployment's retained copy, loading until that 
 the local run is the answer. The outbox publishes the answer with the edits from the previous one
 (`edits.rs`). A query call (not a watch) is answered by a short-lived watch the core owns.
 
+## Workers and terms
+
+In the browser and in Node, several workers can share one store: every tab's worker, or a thread's.
+The host only carries messages; every decision is the leader's core's, in `scope.rs`. A worker
+that attaches (`CoreInput::Attach`) brings every request its page has not settled, each marked
+with whether it reached a term before; the core judges each one's fate (run it, answer it from
+its receipt, report it done, or settle it indeterminate) and keeps as receipts only the answers a
+worker still awaits, until that worker acknowledges them (`Ack`) or ends (`Gone`). When the core
+hears of a newer or conflicting term (`Heard`), it deposes itself (`CoreEffect::Deposed`); it asks
+the host to tell it when a worker ends (`Attend`). Nothing in it waits: a worker's end and a
+lock's release arrive as inputs (Tabs, `docs/laws/tabs.md`).
+
 ## Invariants
 
 - **Order of answers**: one FIFO, and a commit's settlement leaves after the publications it
@@ -82,6 +95,8 @@ the local run is the answer. The outbox publishes the answer with the edits from
 - **A store instance that ends is reopened on its path**, and the journal asks it again
   (Settlement and durability).
 - **A close waits for every upload POST's receipt** (Files, "Durable").
+- **One term leads a scope**, its fence above every term its workers heard, and a carried
+  request's fate is decided once, by the leader's core (Tabs).
 - **Time comes from the host**: the core's only clocks are the three the Principles name; it
   computes the store's next deadline and the host wakes it there.
 

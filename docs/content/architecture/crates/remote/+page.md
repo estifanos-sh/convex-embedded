@@ -17,23 +17,23 @@ answers with. It owns no socket, keeps no timer, holds no thread, lock or channe
 
 ## Main types
 
-| Type                     | Role                                                                                                       |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| `RemoteDriver`           | `open`, `input(now, Input)`, `effects()`, `wake`, `connected`                                              |
-| `Input`                  | a command, a socket's connection, frame or close, a token, an upload or download completion, the network   |
-| `Effect`                 | connect, send, receive (one frame of credit), close, auth, upload, download, cancel, and the turn's tick   |
-| `Command`                | pull (push and re-run what is owed), identity, authenticate, scope, action, mutation, subscribe, close     |
-| `Operations`             | the in-flight round trips by op id, one waiter per lane; it outlives a driver and owns the reconnect clock |
-| `Session`                | the link, the token and its confirmation, the session id, request numbering, close and silence             |
-| `PushLane`, `Settlement` | queued records out as batches; one record's answer applied in one store transaction                        |
-| `RowsLane`               | the deployment's copies of replicated queries: open, re-run, hold, watch, close, the inbox                 |
-| `Feeds`                  | one feed per collaborative field a held page discloses, and snapshot installs                              |
-| `Uploads`, `Downloads`   | file transfers, which the host performs as HTTP                                                            |
-| `Hosted`                 | the application's own deployment queries, mutations and actions on the same socket                         |
-| `Reconnect`, `Silence`   | two of the three clocks                                                                                    |
-| `Store`                  | the store, fenced to the session's identity partition                                                      |
-| `Claims`                 | which auth provider holds the session (used by the core)                                                   |
-| `RemoteError`            | the crate's error, with its lexicon code                                                                   |
+| Type                     | Role                                                                                                                                           |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RemoteDriver`           | `open`, `input(now, Input)`, `effects()`, `wake`, `connected`                                                                                  |
+| `Input`                  | a command, a socket's connection, frame or close, a token, an upload or download completion, the network                                       |
+| `Effect`                 | connect, send, receive (one frame of credit), close, auth, upload, download, cancel, and the turn's tick                                       |
+| `Command`                | pull (push and re-run what is owed), identity, authenticate, scope, action, mutation, subscribe, close                                         |
+| `Operations`             | the in-flight round trips by op id, one waiter per lane; it outlives a driver and owns the reconnect clock                                     |
+| `Session`                | the link, the token and its confirmation, the session id, request numbering, close and silence                                                 |
+| `PushLane`, `Settlement` | queued records out as batches; one record's answer applied in one store transaction                                                            |
+| `RowsLane`               | the deployment's copies of replicated queries: open, re-run, hold, watch, close, the inbox                                                     |
+| `Feeds`                  | one feed per collaborative field a held page discloses, and snapshot installs                                                                  |
+| `Uploads`, `Downloads`   | file transfers, which the host performs as HTTP                                                                                                |
+| `Hosted`                 | the application's own deployment queries, mutations and actions on the same socket                                                             |
+| `Reconnect`, `Silence`   | two of the three clocks                                                                                                                        |
+| `Store`                  | the store, fenced to the session's identity partition                                                                                          |
+| `Claims`                 | which auth provider holds the session: ranked by whether its source is fresh or its identity served, then by the latest set (used by the core) |
+| `RemoteError`            | the crate's error, with its lexicon code                                                                                                       |
 
 ## The endpoints
 
@@ -95,3 +95,7 @@ core combines them.
 - What grows with data: held pages, one watch subscription per held page, one feed subscription
   per disclosed field.
 - Push arguments are written as JSON once, from borrowed values.
+- `Claims` keeps an ordered index of the providers that can hold the session, by rank then by
+  the stamp of their latest source, so finding the holder or moving one claim costs a logarithm of
+  the claims; the latest set of the highest rank holds the session, never the lowest provider
+  number, so after a failover the latest carried source wins (Identity and lifecycle).

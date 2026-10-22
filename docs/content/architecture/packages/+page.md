@@ -48,17 +48,20 @@ only for mutations the deployment runs, as Convex's do.
 one timer at the core's next deadline; `Performer` decodes each turn's effects and performs them.
 `Artifact` loads the addon or module and checks both contract identities first.
 
-**`worker/`.** What the browser's worker and the Node worker thread share: `Leader`, which numbers
-auth providers, subscribes watches, runs calls for every runner it admits and keeps their
-receipts; `WorkerRemote`, the socket and transfers; and `PortRunner`, the page's side of the port.
+**`worker/`.** What the browser's worker and the Node worker thread share: `Leader`, which hands
+the core each runner's attach and the requests it carries, subscribes its watches and relays its
+calls (the core numbers providers, judges each carried request and keeps the receipts, in
+`crates/kernel/src/scope.rs`); `WorkerRemote`, the socket and transfers; and `PortRunner`, the page's side of the port.
 
 **`browser/`.** The page spawns a dedicated worker per tab (`proxy.ts`) and the page holding the
 store's Web Lock compiles the WASM program. `coordinator/` elects one leader per origin over
 `BroadcastChannel`s, fenced by terms: the leader's worker opens the store (`runtime.ts` boots the
 module over OPFS's sync access handles, places the pack, and opens the core); every other tab's
 worker is a follower whose requests it forwards, so one core watch per query serves every tab.
-When the leader's tab closes, its locks free, the next page in line promotes, and followers replay
-their watches and unsent requests (the Tabs law, `docs/laws/tabs.md`). `shell.ts` is the offline
+When the leader's tab closes, its locks free, the next page in line promotes, and followers carry
+their watches and unsettled requests to the new term, whose core decides each request's fate
+(the Tabs law, `docs/laws/tabs.md`). The workers are pipes: which term stands, and what becomes
+of a request carried across one, is decided in the leader's core, not here. `shell.ts` is the offline
 shell's service worker.
 
 **`node/`, `bun/`.** `ThreadClient` on the main thread starts a worker thread, whose `Thread`
