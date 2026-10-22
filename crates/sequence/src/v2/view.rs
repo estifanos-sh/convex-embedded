@@ -28,18 +28,23 @@ const FAN: usize = 32;
 
 /// A leaf: its key (which names it and draws its level), its weight (scalars or items) and its
 /// bytes in the grammar, and what it renders that its bytes hold only as a digest (a mark's
-/// value, an item's slot), kept beside them and never hashed. All of it is one buffer, the bytes
-/// first, then the key unless the bytes hold it, then the data, so a member held in the key, the
-/// bytes and the data exists once.
+/// value, an item's slot), kept beside them and never hashed. All of it is one run of a buffer,
+/// the bytes, the key where the bytes do not hold it, and the data, so a member held in the key,
+/// the bytes and the data exists once.
 #[derive(Clone, Debug)]
 pub struct Leaf {
     buf: Arc<[u8]>,
     pub weight: u64,
+    at: u32,
     key_at: u32,
     key_len: u32,
     bytes_len: u32,
-    data_at: Option<u32>,
+    /// Where the data starts, `NO_DATA` for none; it ends at `end`.
+    data_at: u32,
+    end: u32,
 }
+
+const NO_DATA: u32 = u32::MAX;
 
 /// Where a grammar puts a leaf's key within its bytes: at their start (a directory entry), after
 /// their tag (a map key's), after a tag and a length (a set member's).
@@ -74,13 +79,16 @@ impl Leaf {
             back.copy_from_slice(tail);
             rest.copy_from_slice(data_bytes);
         }
+        let end = narrow(buf.len());
         Self {
             buf,
             weight,
+            at: 0,
             key_at: narrow(head.len()),
             key_len: narrow(len),
             bytes_len: narrow(if shared { size } else { head.len() }),
-            data_at: data.map(|_| narrow(size)),
+            data_at: data.map_or(NO_DATA, |_| narrow(size)),
+            end,
         }
     }
 
@@ -123,12 +131,13 @@ impl Leaf {
 
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
-        &self.buf[..self.bytes_len as usize]
+        let at = self.at as usize;
+        &self.buf[at..at + self.bytes_len as usize]
     }
 
     #[must_use]
     pub fn data(&self) -> Option<&[u8]> {
-        self.data_at.map(|at| &self.buf[at as usize..])
+        (self.data_at != NO_DATA).then(|| &self.buf[self.data_at as usize..self.end as usize])
     }
 
     /// The leaf with `data` in place of its own.
@@ -547,6 +556,9 @@ pub struct Mark {
 }
 
 /// What a stab keeps, and what it found.
+/// A visitor of each key and data a directory entry's leaves hold.
+pub type Entered<'a> = dyn FnMut(&[u8], Option<&[u8]>) -> Result<(), Error> + 'a;
+
 type Stabbed<'a> = (
     &'a mut dyn FnMut(&Leaf) -> bool,
     &'a mut Vec<(u64, u64, Leaf)>,
@@ -1737,25 +1749,30 @@ impl View {
         ViewPage::write_leaves(out, &leaves);
     }
 
-    /// The tree an entry holds as its leaves (`write_leaves`), its pages written nowhere.
-    /// The digest and leaves a directory entry holds, read into no view: what `read_leaves`
-    /// builds a view of, and what a render of a container standing in its entry walks.
-    pub fn entered(reader: &mut value::Reader<'_>) -> Result<(Option<[u8; 32]>, Vec<Item>), Error> {
-        let digest = reader.option(&mut |reader| {
-            let mut digest = [0u8; 32];
-            digest.copy_from_slice(reader.take(32)?);
-            Ok(digest)
-        })?;
-        Ok((digest, ViewPage::read_leaves(reader)?))
+    /// Each key and data of the leaves a directory entry holds, in order, read into no view
+    /// and no leaf: what a render of a container standing in its entry walks.
+    pub fn entered(reader: &mut value::Reader<'_>, each: &mut Entered<'_>) -> Result<(), Error> {
+        reader.option(&mut |reader| reader.take(32).map(drop))?;
+        let count = reader.count()?;
+        let mut visit = Visit::new(reader, count)?;
+        for _ in 0..count {
+            visit.next(reader, each)?;
+        }
+        Ok(())
     }
 
+    /// The tree an entry holds as its leaves (`write_leaves`), its pages written nowhere.
     pub fn read_leaves(
         container: u32,
         tree: Tree,
         reader: &mut value::Reader<'_>,
     ) -> Result<Self, Error> {
-        let (digest, items) = Self::entered(reader)?;
-        let slots: Vec<Slot> = items
+        let digest = reader.option(&mut |reader| {
+            let mut digest = [0u8; 32];
+            digest.copy_from_slice(reader.take(32)?);
+            Ok(digest)
+        })?;
+        let slots: Vec<Slot> = ViewPage::read_leaves(reader)?
             .into_iter()
             .filter_map(|item| match item.node {
                 Node::Leaf(leaf) => Some(Slot::leaf(leaf, item.lvl, tree)),
@@ -2559,12 +2576,8 @@ impl ViewPage {
     /// The leaves `write_leaves` packed, as items.
     pub fn read_leaves(reader: &mut value::Reader<'_>) -> Result<Vec<Item>, value::Refusal> {
         let count = reader.count()?;
-        let mut items: Vec<Item> = Vec::with_capacity(count.min(256));
-        let mut scratch = Vec::new();
-        for _ in 0..count {
-            let item = Self::unpack(reader, &items, &mut scratch)?;
-            items.push(item);
-        }
+        let mut items = Vec::with_capacity(count.min(reader.rest().len()));
+        unpack(reader, count, &mut items)?;
         Ok(items)
     }
 
@@ -2574,18 +2587,26 @@ impl ViewPage {
         let packed = reader.tag(2)? == 1;
         let count = reader.count()?;
         let mut blocks = Vec::with_capacity(count.min(256));
+        if packed {
+            let mut items = Vec::new();
+            for _ in 0..count {
+                let held = reader.count()?;
+                blocks.push(held);
+                unpack(&mut reader, held, &mut items)?;
+            }
+            reader.finish()?;
+            return Ok(Self {
+                position,
+                items,
+                blocks,
+            });
+        }
         let mut items: Vec<Item> = Vec::new();
-        let mut scratch = Vec::new();
         for _ in 0..count {
             let held = reader.count()?;
             blocks.push(held);
             for _ in 0..held {
-                let item = if packed {
-                    Self::unpack(&mut reader, &items, &mut scratch)?
-                } else {
-                    Item::read(&mut reader)?
-                };
-                items.push(item);
+                items.push(Item::read(&mut reader)?);
             }
         }
         reader.finish()?;
@@ -2595,76 +2616,281 @@ impl ViewPage {
             blocks,
         })
     }
+}
 
-    /// One packed leaf, its key and bytes built in `scratch` (reused across a page's leaves), so
-    /// the leaf's own buffer is its one allocation.
-    fn unpack(
-        reader: &mut value::Reader<'_>,
-        before: &[Item],
-        scratch: &mut Vec<u8>,
-    ) -> Result<Item, value::Refusal> {
+/// One packed leaf as its page spells it: its key's prefix shared with the leaf `back` before
+/// it and the rest, its bytes (after their tag where the key is the leaf's), its data, and its
+/// level. `place` lays it out.
+struct Parts<'a> {
+    at: usize,
+    head: u8,
+    shared: usize,
+    suffix: &'a [u8],
+    weight: u64,
+    tag: u8,
+    bytes: &'a [u8],
+    data: Option<&'a [u8]>,
+    lvl: u8,
+}
+
+/// Where a packed leaf's pieces fall in the buffer `Parts::place` writes it into.
+struct Placed {
+    at: u32,
+    key_at: u32,
+    key_len: u32,
+    bytes_len: u32,
+    data_at: u32,
+    end: u32,
+}
+
+impl<'a> Parts<'a> {
+    fn read(reader: &mut value::Reader<'a>, seen: usize) -> Result<Self, value::Refusal> {
         let at = reader.at();
         let head = reader.byte()?;
         let back = usize::from(head & 0x0f);
-        if back > WINDOW || back > before.len() || (head & VALUED != 0 && head & DATA == 0) {
+        if back > WINDOW || back > seen || (head & VALUED != 0 && head & DATA == 0) {
             return Err(reader.refusal_at(at, "a packed leaf's head"));
         }
-        scratch.clear();
-        if back > 0 {
-            let Node::Leaf(other) = &before[before.len() - back].node else {
-                return Err(reader.refusal_at(at, "a packed leaf's key"));
-            };
-            let shared = usize::try_from(reader.u64()?)
-                .ok()
-                .filter(|shared| *shared <= other.key().len())
-                .ok_or_else(|| reader.refusal_at(at, "a packed leaf's key"))?;
-            scratch.extend_from_slice(&other.key()[..shared]);
-        }
-        scratch.extend_from_slice(reader.slice()?);
-        let key = scratch.len();
-        let weight = reader.u64()?;
-        let keyed = if head & KEYED == 0 {
-            scratch.extend_from_slice(reader.slice()?);
-            None
+        let shared = if back > 0 {
+            usize::try_from(reader.u64()?)
+                .map_err(|_| reader.refusal_at(at, "a packed leaf's key"))?
         } else {
-            let first = reader.byte()?;
-            scratch.push(first);
-            scratch.extend_from_within(..key);
-            scratch.extend_from_slice(reader.slice()?);
-            Some(first)
+            0
         };
+        let suffix = reader.slice()?;
+        let weight = reader.u64()?;
+        let tag = if head & KEYED != 0 { reader.byte()? } else { 0 };
+        let bytes = reader.slice()?;
         let data = if head & DATA == 0 {
             None
         } else {
             Some(reader.slice()?)
         };
-        if let (true, Some(data)) = (head & VALUED != 0, data) {
-            scratch.extend_from_slice(&Domain::VISIBLE_VALUE.hash(data));
+        Ok(Self {
+            at,
+            head,
+            shared,
+            suffix,
+            weight,
+            tag,
+            bytes,
+            data,
+            lvl: reader.byte()?,
+        })
+    }
+
+    fn back(&self) -> usize {
+        usize::from(self.head & 0x0f)
+    }
+
+    /// The digest its bytes end with in place of a visible value's data.
+    fn hash(&self) -> Option<value::Digest> {
+        match (self.head & VALUED != 0, self.data) {
+            (true, Some(data)) => Some(Domain::VISIBLE_VALUE.hash(data)),
+            _ => None,
         }
-        let (name, bytes) = scratch.split_at(key);
-        let leaf = match keyed {
-            // The bytes hold the key right after their tag, so the leaf shares it.
-            Some(_) => Leaf::built(
-                bytes.get(..1).unwrap_or_default(),
-                key,
-                &mut |out| out.copy_from_slice(name),
-                bytes.get(1 + key..).unwrap_or_default(),
-                true,
-                weight,
-                data,
-            ),
-            None => Leaf::new(name, bytes, weight, data),
+    }
+
+    /// The bytes it lays out to, its key being `prefix` then its suffix: a key the bytes hold
+    /// (`KEY_AT`, as `Leaf::new`) is not kept again beside them.
+    fn size(&self, prefix: &[u8], hash: &[u8]) -> (usize, Option<usize>) {
+        let key = prefix.len() + self.suffix.len();
+        let rest = self.bytes.len() + hash.len() + self.data.map_or(0, <[u8]>::len);
+        if self.head & KEYED != 0 {
+            return (1 + key + rest, None);
+        }
+        let held = KEY_AT
+            .iter()
+            .copied()
+            .find(|&within| self.holds(prefix, hash, within));
+        (if held.is_some() { rest } else { key + rest }, held)
+    }
+
+    fn holds(&self, prefix: &[u8], hash: &[u8], within: usize) -> bool {
+        let key = prefix.len() + self.suffix.len();
+        self.bytes.len() + hash.len() >= within + key
+            && self
+                .bytes
+                .iter()
+                .chain(hash)
+                .skip(within)
+                .take(key)
+                .eq(prefix.iter().chain(self.suffix))
+    }
+
+    /// It laid out into `out`, which `size` sized, `held` where its bytes hold its key.
+    fn place(&self, prefix: &[u8], hash: &[u8], held: Option<usize>, out: &mut [u8]) -> Placed {
+        let key_len = prefix.len() + self.suffix.len();
+        let data = self.data.unwrap_or_default();
+        let mut end = 0;
+        let mut put = |piece: &[u8]| {
+            if let Some(room) = out.get_mut(end..end + piece.len()) {
+                room.copy_from_slice(piece);
+            }
+            end += piece.len();
+            end
+        };
+        let (at, key_at) = if self.head & KEYED != 0 {
+            put(&[self.tag]);
+            put(prefix);
+            put(self.suffix);
+            (0, 1)
+        } else if let Some(within) = held {
+            (0, within)
+        } else {
+            put(prefix);
+            put(self.suffix);
+            (key_len, 0)
+        };
+        put(self.bytes);
+        let bytes_end = put(hash);
+        let end = put(data);
+        let data_at = if self.data.is_some() {
+            narrow(bytes_end)
+        } else {
+            NO_DATA
+        };
+        Placed {
+            at: narrow(at),
+            key_at: narrow(key_at),
+            key_len: narrow(key_len),
+            bytes_len: narrow(bytes_end - at),
+            data_at,
+            end: narrow(end),
+        }
+    }
+
+    /// It as an item, `prior` the key of the leaf it shares a prefix with: its bytes, key and
+    /// data in one allocation of their own.
+    fn item(&self, reader: &value::Reader<'_>, prior: &[u8]) -> Result<Item, value::Refusal> {
+        let prefix = prior
+            .get(..self.shared)
+            .ok_or_else(|| reader.refusal_at(self.at, "a packed leaf's key"))?;
+        let hash = self.hash();
+        let hash = hash.as_ref().map_or(&[][..], |hash| &hash[..]);
+        let (size, held) = self.size(prefix, hash);
+        let mut buf: Arc<[u8]> = std::iter::repeat_n(0, size).collect();
+        let placed = match Arc::get_mut(&mut buf) {
+            Some(out) => self.place(prefix, hash, held, out),
+            None => return Err(reader.refusal_at(self.at, "a packed leaf")),
         };
         Ok(Item {
-            node: Node::Leaf(leaf),
+            node: Node::Leaf(Leaf {
+                buf,
+                weight: self.weight,
+                at: placed.at,
+                key_at: placed.key_at,
+                key_len: placed.key_len,
+                bytes_len: placed.bytes_len,
+                data_at: placed.data_at,
+                end: placed.end,
+            }),
             digest: None,
-            lvl: reader.byte()?,
-            weight,
+            lvl: self.lvl,
+            weight: self.weight,
             leaves: 1,
             bytes: 0,
             first: None,
             reach: 0,
         })
+    }
+}
+
+/// `count` packed leaves read as items onto `items`, a key's shared prefix read from the item
+/// it names.
+fn unpack(
+    reader: &mut value::Reader<'_>,
+    count: usize,
+    items: &mut Vec<Item>,
+) -> Result<(), value::Refusal> {
+    for _ in 0..count {
+        let parts = Parts::read(reader, items.len())?;
+        let prior = match items
+            .len()
+            .checked_sub(parts.back())
+            .and_then(|at| items.get(at))
+        {
+            Some(Item {
+                node: Node::Leaf(leaf),
+                ..
+            }) if parts.back() > 0 => leaf.key(),
+            _ => &[],
+        };
+        let item = parts.item(reader, prior)?;
+        items.push(item);
+    }
+    Ok(())
+}
+
+/// A page's packed leaves visited where they are decoded, into one buffer of what they decode to
+/// at most, read ahead: a key's shared prefix is read back from the buffer itself.
+struct Visit {
+    buf: Vec<u8>,
+    len: usize,
+    keys: [(usize, usize); WINDOW],
+    seen: usize,
+}
+
+impl Visit {
+    fn new(reader: &value::Reader<'_>, count: usize) -> Result<Self, value::Refusal> {
+        let mut ahead = reader.clone();
+        let (mut keys, mut bytes) = ([0usize; WINDOW], 0usize);
+        for seen in 0..count {
+            let parts = Parts::read(&mut ahead, seen)?;
+            let key = parts.shared + parts.suffix.len();
+            if parts.back() > 0 && parts.shared > keys[(seen - parts.back()) % WINDOW] {
+                return Err(ahead.refusal_at(parts.at, "a packed leaf's key"));
+            }
+            keys[seen % WINDOW] = key;
+            bytes += 1
+                + key
+                + parts.bytes.len()
+                + parts.data.map_or(0, <[u8]>::len)
+                + if parts.head & VALUED != 0 {
+                    size_of::<value::Digest>()
+                } else {
+                    0
+                };
+        }
+        Ok(Self {
+            buf: vec![0; bytes],
+            len: 0,
+            keys: [(0, 0); WINDOW],
+            seen: 0,
+        })
+    }
+
+    fn next(
+        &mut self,
+        reader: &mut value::Reader<'_>,
+        each: &mut Entered<'_>,
+    ) -> Result<(), Error> {
+        let parts = Parts::read(reader, self.seen)?;
+        let (written, rest) = self.buf.split_at_mut(self.len);
+        let prefix = if parts.back() > 0 {
+            let (from, len) = self.keys[(self.seen - parts.back()) % WINDOW];
+            written
+                .get(from..from + len)
+                .and_then(|key| key.get(..parts.shared))
+                .ok_or_else(|| reader.refusal_at(parts.at, "a packed leaf's key"))?
+        } else {
+            &[]
+        };
+        let hash = parts.hash();
+        let hash = hash.as_ref().map_or(&[][..], |hash| &hash[..]);
+        let (size, held) = parts.size(prefix, hash);
+        let out = rest
+            .get_mut(..size)
+            .ok_or_else(|| reader.refusal_at(parts.at, "a packed leaf"))?;
+        let placed = parts.place(prefix, hash, held, out);
+        let base = self.len;
+        let key = base + placed.key_at as usize..base + (placed.key_at + placed.key_len) as usize;
+        self.keys[self.seen % WINDOW] = (key.start, key.end - key.start);
+        self.seen += 1;
+        self.len += size;
+        let data = (placed.data_at != NO_DATA)
+            .then(|| &self.buf[base + placed.data_at as usize..base + placed.end as usize]);
+        each(&self.buf[key], data)
     }
 }
 

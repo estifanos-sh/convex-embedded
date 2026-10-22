@@ -31,7 +31,7 @@ use super::shapes::{Shapes, NONE};
 use super::store::{Key, Nodes, Tree, BUDGET};
 use super::tag::Tag;
 use super::text::{Placed, Placing, Roots, Text};
-use super::view::{Hashes, View};
+use super::view::{Entered, Hashes, View};
 
 /// A container's content.
 #[derive(Clone, Debug)]
@@ -1788,26 +1788,17 @@ impl Field {
             return Err(Error::mismatch("a directory entry of another kind"));
         }
         let mut reader = value::Reader::new(rest);
-        let mut leaves = || -> Result<Vec<super::view::Leaf>, Error> {
+        let mut leaves = |each: &mut Entered<'_>| {
             if reader.byte()? != LEAVES {
                 return Err(Error::mismatch("a waiting item's container in rows"));
             }
-            let (_, items) = View::entered(&mut reader)?;
-            Ok(items
-                .into_iter()
-                .filter_map(|item| match item.node {
-                    super::view::Node::Leaf(leaf) => Some(leaf),
-                    super::view::Node::Page(_) => None,
-                })
-                .collect())
+            View::entered(&mut reader, each)
         };
         Ok(Some(match &shape.kind {
             Kind::Map(_) => {
                 Self::fits(depth, 1)?;
                 let mut plain = Object::new();
-                for leaf in leaves()? {
-                    Map::plain_of(&shape.nested, &leaf, &mut plain)?;
-                }
+                leaves(&mut |key, data| Map::plain_of(&shape.nested, (key, data), &mut plain))?;
                 for (_, value) in &plain {
                     Self::fits(depth + 1, value.nesting())?;
                 }
@@ -1831,9 +1822,10 @@ impl Field {
             }
             Kind::Set => {
                 let mut members = Vec::new();
-                for leaf in leaves()? {
-                    members.extend(Set::member(&leaf)?);
-                }
+                leaves(&mut |_, data| {
+                    members.extend(Set::member(data)?);
+                    Ok(())
+                })?;
                 let members = Value::Array(members);
                 Self::fits(depth, members.nesting())?;
                 members

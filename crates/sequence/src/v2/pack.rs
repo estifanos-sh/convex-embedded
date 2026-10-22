@@ -62,19 +62,23 @@ impl Pack {
     /// `leaves`, each its runs, as one stored page's packed body.
     pub fn write(out: &mut Bytes, leaves: &[Vec<Run>]) {
         let held: Vec<&[Run]> = leaves.iter().map(Vec::as_slice).collect();
-        Self::body(out, &held);
+        Self::default().body(out, &held);
     }
 
-    /// The encoded size of `runs` packed as a page of their own.
-    #[must_use]
-    pub fn size(runs: &[Run]) -> u64 {
+    /// The encoded size of `runs` packed as a page of their own, spelled against this pack's
+    /// tables emptied first: a persist measures leaf after leaf in one pack.
+    pub fn size(&mut self, runs: &[Run]) -> u64 {
+        self.writers.clear();
+        self.index.clear();
+        self.clocks.clear();
+        self.before = None;
         let mut out = Bytes::measure();
-        Self::body(&mut out, &[runs]);
+        self.body(&mut out, &[runs]);
         u64::try_from(out.size()).unwrap_or(u64::MAX)
     }
 
-    fn body(out: &mut Bytes, leaves: &[&[Run]]) {
-        let mut pack = Self::default();
+    fn body(&mut self, out: &mut Bytes, leaves: &[&[Run]]) {
+        let pack = self;
         for run in leaves.iter().copied().flatten() {
             pack.name(run);
         }

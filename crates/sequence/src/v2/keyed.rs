@@ -388,7 +388,7 @@ impl Map {
         let mut plain = Object::new();
         map.view.each(&mut |held| {
             if read.is_ok() {
-                read = Self::plain_of(&map.nested, held, &mut plain);
+                read = Self::plain_of(&map.nested, (held.key(), held.data()), &mut plain);
             }
         });
         read?;
@@ -400,17 +400,15 @@ impl Map {
     /// `nested`; a nested key's leaf holds none.
     pub fn plain_of(
         nested: &[(Arc<str>, u8)],
-        held: &Leaf,
+        (key, data): (&[u8], Option<&[u8]>),
         plain: &mut Object,
     ) -> Result<(), Error> {
-        let key = std::str::from_utf8(spelled(held.key()))
+        let key = std::str::from_utf8(spelled(key))
             .map_err(|_| Error::mismatch("a map leaf whose key is not UTF-8"))?;
         if Self::place(nested, key).is_some() {
             return Ok(());
         }
-        let data = held
-            .data()
-            .ok_or_else(|| Error::mismatch("a map leaf with no value"))?;
+        let data = data.ok_or_else(|| Error::mismatch("a map leaf with no value"))?;
         if let (_, Some(value)) = claimed(data) {
             plain.insert(key, Value::decode(value)?);
         }
@@ -463,16 +461,14 @@ impl Set {
     pub fn members(&self) -> Result<Vec<Value>, Error> {
         let mut out = Vec::new();
         for leaf in self.view.all() {
-            out.extend(Self::member(&leaf)?);
+            out.extend(Self::member(leaf.data())?);
         }
         Ok(out)
     }
 
-    /// The member a leaf holds: none once a fold claimed its removal.
-    pub fn member(leaf: &Leaf) -> Result<Option<Value>, Error> {
-        let data = leaf
-            .data()
-            .ok_or_else(|| Error::mismatch("a set leaf with no member"))?;
+    /// The member a leaf holding `data` holds: none once a fold claimed its removal.
+    pub fn member(data: Option<&[u8]>) -> Result<Option<Value>, Error> {
+        let data = data.ok_or_else(|| Error::mismatch("a set leaf with no member"))?;
         match claimed(data) {
             (_, Some(member)) => Ok(Some(Value::decode(member)?)),
             (_, None) => Ok(None),

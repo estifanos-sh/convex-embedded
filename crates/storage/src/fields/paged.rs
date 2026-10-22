@@ -285,17 +285,23 @@ impl Nodes for Paged<'_, '_> {
         changed: bool,
     ) -> Result<(), sequence::Error> {
         let base = self.prefix.runs(self.half(), container);
+        // Each row and value is built at its exact size: the store keeps them as boxed slices,
+        // which a buffer with room to spare is copied into again.
         let row = |id: &Id| {
-            let mut key = base.clone();
-            key.extend_from_slice(&id.bytes());
+            let id = id.bytes();
+            let mut key = Vec::with_capacity(base.len() + id.len());
+            key.extend_from_slice(&base);
+            key.extend_from_slice(&id);
             key
         };
+        let (leaf, parent) = (leaf.bytes(), parent.bytes());
         for (first, len) in runs {
             let last = first.add(len.saturating_sub(1));
-            let mut out = Bytes::new();
+            let mut out =
+                Bytes::with_capacity(Bytes::width(last.clock) + leaf.len() + parent.len());
             out.u64(last.clock);
-            out.raw(&leaf.bytes());
-            out.raw(&parent.bytes());
+            out.raw(&leaf);
+            out.raw(&parent);
             self.writes.put(row(first), out.finish());
             if changed && *len > 1 {
                 self.writes.range(row(&first.add(1)), row(&last.add(1)));

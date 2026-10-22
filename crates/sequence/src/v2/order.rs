@@ -881,6 +881,7 @@ impl Order {
             return 0;
         }
         let mut total = 0;
+        let mut pack = Pack::default();
         let mut stack = vec![self.tree.root()];
         while let Some(handle) = stack.pop() {
             if total > limit {
@@ -889,7 +890,7 @@ impl Order {
             let branch = self.tree.node(handle);
             if branch.leaves {
                 for leaf in branch.children {
-                    total += self.bytes(*leaf);
+                    total += self.bytes(*leaf, &mut pack);
                 }
             } else {
                 stack.extend_from_slice(branch.children);
@@ -918,13 +919,13 @@ impl Order {
         Ok(())
     }
 
-    /// A leaf's encoded size: its last page's while it has not changed.
-    fn bytes(&self, leaf: u32) -> u64 {
+    /// A leaf's encoded size: its last page's while it has not changed, else measured in `pack`.
+    fn bytes(&self, leaf: u32, pack: &mut Pack) -> u64 {
         let slot = Slot::Leaf(leaf);
         if let (false, Some(stored)) = (self.tree.dirty(slot), self.stored(slot)) {
             return stored.bytes;
         }
-        Pack::size(self.tree.leaf(leaf))
+        pack.size(self.tree.leaf(leaf))
     }
 
     /// A node's leaves in stored pages: consecutive leaves, each page as many as fit `BUDGET`
@@ -934,8 +935,9 @@ impl Order {
         let mut out = Vec::new();
         let mut open: Vec<u32> = Vec::new();
         let mut bytes = 0;
+        let mut pack = Pack::default();
         for &leaf in leaves {
-            let size = self.bytes(leaf);
+            let size = self.bytes(leaf, &mut pack);
             if !open.is_empty() && bytes + size > BUDGET {
                 out.push(self.close(std::mem::take(&mut open), under));
                 bytes = 0;
@@ -1108,12 +1110,13 @@ impl Order {
         let mut body = Vec::with_capacity(leaves.len());
         let mut anchors = Vec::with_capacity(leaves.len());
         let mut sizes = Vec::with_capacity(leaves.len());
+        let mut pack = Pack::default();
         for leaf in leaves {
             let own = self
                 .anchor(Slot::Leaf(*leaf))
                 .ok_or_else(|| Error::mismatch("an order leaf with no item to anchor on"))?;
             anchors.push(own);
-            sizes.push(self.bytes(*leaf));
+            sizes.push(self.bytes(*leaf, &mut pack));
             body.push(self.tree.leaf(*leaf).to_vec());
         }
         let anchor = *anchors
