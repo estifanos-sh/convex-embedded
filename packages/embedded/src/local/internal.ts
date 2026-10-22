@@ -103,6 +103,7 @@ function registration<
   };
 }
 
+/** The `local` receiver whose builders define the device-only functions over `schema`. */
 export function defineLocal<Schema extends EmbeddedSchema>(
   schema: Schema,
 ): Local<DeviceDataModel<Schema>> {

@@ -27,8 +27,9 @@ export class ConvexEmbeddedClient extends BrowserClient {
    * does.
    *
    * @param options Convex's client options and the optional deployment `url`.
-   * @throws {@link EmbeddedError} `EMBEDDED_DEFINITION` when the module was not built by the
-   * bundler adapter; `EMBEDDED_UNSUPPORTED` for a Convex option the device cannot honour.
+   * @throws {@link EmbeddedError} `EMBEDDED_DEFINITION` when the bundle identity is malformed, and
+   * from `open()` or the first call when the worker cannot load the adapter's module;
+   * `EMBEDDED_UNSUPPORTED` for a Convex option the device cannot honour.
    */
   constructor(options: ConvexEmbeddedClientOptions = {}) {
     const bundle = BundleIdentity.decode(embeddedIdentity);

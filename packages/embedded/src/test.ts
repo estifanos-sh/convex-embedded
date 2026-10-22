@@ -37,4 +37,5 @@ export function register(t: TestConvex, name: string = "embedded"): ComponentApi
   return t.registerComponent<ComponentApi>(name, schema, modules);
 }
 
+/** `register`, the component's `schema` and its function `modules`, for a test that wires the component itself. */
 export default { register, schema, modules };

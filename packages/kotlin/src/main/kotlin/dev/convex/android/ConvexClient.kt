@@ -47,8 +47,12 @@ typealias ConvexNum = Contextual
 /**
  * A client API for interacting with a Convex backend.
  *
- * The same types and calls as Convex's Android `ConvexClient`, over this device's store: a
- * replicated query or mutation and a device-only function run on the device, online or offline,
+ * Convex's Android `ConvexClient` calls, over this device's store, plus `flush()` and `close()`,
+ * [ServerError.code] and [ServerError.refusal] for a coded failure, [ClientException.EmbeddedException],
+ * and [EmbeddedStore] (named through [ffiClientFactory] and [MobileConvexClient]'s `store`
+ * parameter).
+ *
+ * A replicated query or mutation and a device-only function run on the device, online or offline,
  * and every other function runs on the deployment over the one replication socket. The store
  * opens, and replication starts, on the first call. The client opens the default [EmbeddedStore]
  * of the application's context; another store goes through [ffiClientFactory].
@@ -60,7 +64,7 @@ typealias ConvexNum = Contextual
  * val client = ConvexClient("https://<deployment>.convex.cloud")
  *
  * client.subscribe<Page>("documents:list", mapOf("paginationOpts" to opts)).collect { result -> }
- * client.mutation("meta:updateLikes", mapOf("id" to id, "delta" to 1))
+ * client.mutation("meta:updateLikes", mapOf("id" to id, "delta" to 1.0))
  * ```
  *
  * @param deploymentUrl the deployment's URL; an empty one is a device with no deployment, where
@@ -110,8 +114,7 @@ open class ConvexClient(
      *
      * Online, the first result is the deployment's copy of what the query reads, and nothing is
      * emitted until it lands on the device; offline, results come from the device's store. A coded
-     * failure arrives as a [ServerError] whose [ServerError.code] is null: a subscription carries
-     * only its message.
+     * failure arrives as a [ServerError] carrying its [ServerError.code] and [ServerError.refusal].
      *
      * @param T result data type that will be decoded from JSON
      */

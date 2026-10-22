@@ -38,9 +38,7 @@ internal interface TypedSubscriber {
 /** The argument [SubscriptionHandle]'s constructor takes, kept from the official SDK's generated bindings. */
 object NoPointer
 
-/** The shape of [SubscriptionHandle]. */
 interface SubscriptionHandleInterface {
-    /** Ends the subscription. */
     fun cancel()
 }
 
@@ -87,13 +85,10 @@ sealed class ClientException : Exception() {
  * Each `args` value is the Convex JSON text of one argument; a failure is a [ClientException].
  */
 interface MobileConvexClientInterface {
-    /** Runs the action [name] and answers its result's Convex JSON text. */
     suspend fun action(name: String, args: Map<String, String>): String
 
-    /** Runs the mutation [name] and answers its result's Convex JSON text. */
     suspend fun mutation(name: String, args: Map<String, String>): String
 
-    /** Runs the query [name] once and answers its result's Convex JSON text. */
     suspend fun query(name: String, args: Map<String, String>): String
 
     /** Authenticates later calls with [token], or as no one when it is null. */

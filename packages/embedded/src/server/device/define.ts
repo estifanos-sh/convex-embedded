@@ -15,6 +15,10 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
   }
 }
 
+/**
+ * The device build's `defineEmbedded`, which the bundler substitutes for the application's own
+ * (`./server`) in the bundle a device runs; the options are the same.
+ */
 export function defineEmbedded<Schema extends EmbeddedSchema>(
   options: DefineEmbeddedOptions<Schema>,
 ): Embedded<Schema> {

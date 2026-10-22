@@ -6,8 +6,11 @@ import Foundation
 
 /// A client API for interacting with a Convex backend.
 ///
-/// The same types and calls as convex-swift's `ConvexClient`, over this device's store: a
-/// replicated query or mutation and a device-only function run on the device, online or offline,
+/// convex-swift's `ConvexClient` calls, over this device's store, plus `flush()` and `close()`, the
+/// `store` parameter of `init(deploymentUrl:store:)` (and of ``MobileConvexClient``), ``EmbeddedStore``,
+/// and ``ClientError/EmbeddedError(msg:code:refusal:)`` for a coded failure.
+///
+/// A replicated query or mutation and a device-only function run on the device, online or offline,
 /// and every other function runs on the deployment over the one replication socket. The store
 /// opens, and replication starts, on the first call.
 ///
@@ -18,7 +21,7 @@ import Foundation
 /// let client = ConvexClient(deploymentUrl: "https://<deployment>.convex.cloud")
 ///
 /// let documents = client.subscribe(to: "documents:list", with: ["paginationOpts": opts], yielding: Page.self)
-/// try await client.mutation("meta:updateLikes", with: ["id": id, "delta": 1])
+/// try await client.mutation("meta:updateLikes", with: ["id": id, "delta": 1.0])
 /// ```
 public class ConvexClient {
   let ffiClient: MobileConvexClientProtocol

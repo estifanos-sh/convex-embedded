@@ -11,6 +11,7 @@
  */
 import { EmbeddedError } from "@estifanos-sh/convex-embedded/bun";
 
+/** The loaded Bun addon, an opaque module the Bun worker hands to the store binding. */
 export const native: unknown = requirePlatformAddon();
 
 function requirePlatformAddon(): unknown {

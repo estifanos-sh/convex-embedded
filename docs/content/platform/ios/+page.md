@@ -6,8 +6,9 @@ description: The Convex Swift client's API over the device's own store, for nati
 # iOS (Swift)
 
 `ConvexMobile`, the Swift package in `packages/swift` (iOS 15 or later), is Convex's Swift client
-(`convex-swift`) with the same types and calls, over the device's store: code written against
-`convex-swift` compiles against it unchanged. Replicated queries and mutations run on the device,
+(`convex-swift`) with its calls over the device's store, plus `flush()` and `close()`, the `store`
+parameter of the initializer, `EmbeddedStore`, and `ClientError.EmbeddedError` for a failure that
+carries an error code: code written against `convex-swift` compiles against it unchanged. Replicated queries and mutations run on the device,
 online or offline, and every other function on the deployment. The package links the core as
 `ConvexEmbedded.xcframework`.
 

@@ -6,7 +6,10 @@ description: The Convex Android client's API over the device's own store, for na
 # Android (Kotlin)
 
 The Android library in `packages/kotlin` (package `dev.convex.android`, minimum SDK 26) is Convex's
-Android client with the same types and calls, over the device's store. Replicated queries and
+Android client with its calls over the device's store, plus `flush()` and `close()`,
+`ServerError.code` and `ServerError.refusal` for a failure that carries an error code,
+`ClientException.EmbeddedException`, and `EmbeddedStore`, which `MobileConvexClient` takes as its
+`store` parameter. Replicated queries and
 mutations run on the device, online or offline, and every other function on the deployment.
 
 Neither the library nor the Gradle plugin is in the npm package: work from a checkout of the

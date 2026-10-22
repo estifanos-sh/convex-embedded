@@ -53,9 +53,7 @@ public protocol QuerySubscriber: AnyObject {
   func onUpdate(value: String)
 }
 
-/// The shape of ``SubscriptionHandle``.
 public protocol SubscriptionHandleProtocol: AnyObject {
-  /// Ends the subscription.
   func cancel()
 }
 
@@ -83,13 +81,10 @@ public protocol WebSocketStateSubscriber: AnyObject {
 ///
 /// Each `args` value is the Convex JSON text of one argument.
 public protocol MobileConvexClientProtocol: AnyObject {
-  /// Runs the action `name` and answers its result's Convex JSON text.
   func action(name: String, args: [String: String]) async throws -> String
 
-  /// Runs the mutation `name` and answers its result's Convex JSON text.
   func mutation(name: String, args: [String: String]) async throws -> String
 
-  /// Runs the query `name` once and answers its result's Convex JSON text.
   func query(name: String, args: [String: String]) async throws -> String
 
   /// Authenticates later calls with `token`, or as no one when it is nil.
