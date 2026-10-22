@@ -417,7 +417,7 @@ impl Composite {
                     Ok(_) => {
                         replay.field = placed;
                         if at == wanted {
-                            image = Self::rendered(&replay.field)?;
+                            image = Self::rendered(&mut replay.field, &pages)?;
                         }
                     }
                     Err(sequence::Error::Mismatch(_)) => {}
@@ -521,6 +521,8 @@ impl Composite {
         for _ in 0..2 {
             self.ready((keys, prefix))?;
             let root = self.root((keys, prefix))?;
+            let reader = self.reader(keys, prefix);
+            self.overlay.read(&reader).map_err(engine)?;
             out.push((self.overlay.value().map_err(engine)?, root));
             self.fold(writer);
         }
@@ -539,6 +541,8 @@ impl Composite {
         (keys, prefix): (&Keys<'_>, &Prefix),
     ) -> Result<Value, StorageError> {
         self.ready((keys, prefix))?;
+        let reader = self.reader(keys, prefix);
+        self.overlay.read(&reader).map_err(engine)?;
         self.overlay.value().map_err(engine)
     }
 
@@ -547,6 +551,8 @@ impl Composite {
         (keys, prefix): (&Keys<'_>, &Prefix),
     ) -> Result<Value, StorageError> {
         self.unread((keys, prefix))?;
+        let pages = self.pages(keys, prefix);
+        self.canonical.read(&pages).map_err(engine)?;
         self.canonical.value().map_err(engine)
     }
 
@@ -756,7 +762,9 @@ impl Composite {
         let mut lacking: Vec<u64> = lacking.into_iter().collect();
         if let Some(tip) = self.tip.filter(|tip| lacking.last() == Some(tip)) {
             lacking.pop();
-            self.shown.insert(tip, Self::rendered(&self.overlay)?);
+            let reader = self.reader(keys, prefix);
+            self.shown
+                .insert(tip, Self::rendered(&mut self.overlay, &reader)?);
         }
         let rendered = self.showed((keys, prefix), writer, &lacking)?;
         self.shown.extend(lacking.into_iter().zip(rendered));
@@ -766,7 +774,8 @@ impl Composite {
     /// What `field` renders, none when its render crosses Convex's nesting bound, which merges of
     /// writes each within it can reach: no revision can hold such an after-image, so it stays in
     /// memory alone and its record readable.
-    fn rendered(field: &Field) -> Result<Option<Value>, StorageError> {
+    fn rendered(field: &mut Field, nodes: &dyn Nodes) -> Result<Option<Value>, StorageError> {
+        field.read(nodes).map_err(engine)?;
         match field.value() {
             Ok(value) => Ok(Some(value)),
             Err(sequence::Error::Limit(_)) => Ok(None),

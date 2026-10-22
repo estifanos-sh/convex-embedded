@@ -38,6 +38,7 @@ use super::ops::OpForm;
 use super::order::{Order, Spot};
 use super::resolve::{Interval, Range, Resolve};
 use super::run::Run;
+use super::store::Tree;
 use super::tag::Tag;
 use super::text::{Lists, Mark, Placed, Placing, Roots};
 use super::view::{Data, Hashes, Leaf, View};
@@ -273,10 +274,17 @@ pub struct Sibling {
     /// The pages its entry held when restored, its order read from them where a walk steps
     /// (`Order::lazy`) until a persist reads the rest.
     pages: Option<Arc<Inline>>,
+    /// Whether its view was opened at its top from rows (`View::lazy`) and not since read whole:
+    /// a walk reads the pages it steps into.
+    partial: bool,
 }
 
 impl super::inline::Trees for Sibling {
     fn content(&mut self, limit: u64) -> Result<u64, Error> {
+        // A view read in part stands in rows, as it was opened from, as an order read in part does.
+        if self.partial {
+            return Ok(u64::MAX);
+        }
         let total = self.order.content(limit);
         if total > limit {
             return Ok(total);
@@ -304,6 +312,7 @@ impl Sibling {
             marks: Held::default(),
             inline: false,
             pages: None,
+            partial: false,
         }
     }
 
@@ -1966,7 +1975,13 @@ impl List {
         };
         order.aliases = roots.aliases.clone();
         self.aliases = roots.aliases.clone();
-        let view = View::open(container, nodes, roots.view.as_ref())?;
+        // A view in rows is read where a walk steps; one in the entry is read with it.
+        let partial = lazy.is_some() && !held && roots.view.is_some();
+        let view = if partial {
+            View::lazy(container, Tree::View, nodes, roots.view.as_ref())?
+        } else {
+            View::open(container, nodes, roots.view.as_ref())?
+        };
         let (overrides, marks) = match lazy {
             Some(lists) => lists,
             None => Lane::indexed(&order)?,
@@ -1994,6 +2009,7 @@ impl List {
             marks,
             inline: held,
             pages,
+            partial,
         };
         self.unsaved.remove(&parent, &parent);
         let slot = if let Some(slot) = self.slot(parent) {
@@ -2013,11 +2029,23 @@ impl List {
         Ok(())
     }
 
-    /// The order trees read in part, by their page containers.
+    /// The sibling lists whose order or view is read in part, by their page containers.
     pub fn lazy(&self) -> impl Iterator<Item = u32> + '_ {
         self.siblings()
-            .filter(|sibling| !sibling.order.complete())
+            .filter(|sibling| !sibling.order.complete() || sibling.partial)
             .map(|sibling| sibling.order.container)
+    }
+
+    /// Read every view page not read yet: a whole-value read renders every item.
+    pub fn read(&mut self, nodes: &dyn super::store::Nodes) -> Result<(), Error> {
+        for slot in 0..self.lists.len() {
+            let sibling = &mut self.lists[slot];
+            if sibling.partial {
+                sibling.view.read(nodes)?;
+                sibling.partial = false;
+            }
+        }
+        Ok(())
     }
 
     /// Read in what `miss` names in the order of page container `container`

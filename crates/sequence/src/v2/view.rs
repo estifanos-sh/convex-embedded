@@ -352,10 +352,11 @@ impl Row {
         }
         let page = nodes.read(&self.key)?;
         let page = page.view()?;
+        let whole = [page.items.len()];
         let counts = if page.blocks.is_empty() {
-            vec![page.items.len()]
+            &whole[..]
         } else {
-            page.blocks.clone()
+            &page.blocks[..]
         };
         if counts.len() != self.pages.len() {
             return Err(Error::mismatch(
@@ -364,7 +365,7 @@ impl Row {
         }
         let mut blocks = Vec::with_capacity(counts.len());
         let mut from = 0;
-        for (nth, count) in counts.into_iter().enumerate() {
+        for (nth, &count) in counts.iter().enumerate() {
             let items = page
                 .items
                 .get(from..from + count)
@@ -2275,10 +2276,11 @@ impl View {
                 }
                 Node::Page(key) => key,
             };
-            let named = items[at..]
+            let group = items[at..]
                 .iter()
                 .take_while(|named| matches!(&named.node, Node::Page(other) if other == key))
-                .collect::<Vec<_>>();
+                .count();
+            let named = &items[at..at + group];
             let row = Arc::new(Row {
                 key: key.clone(),
                 pages: named
@@ -2349,10 +2351,11 @@ impl View {
                 .count();
             let page = nodes.read(key)?;
             let page = page.view()?;
+            let whole = [page.items.len()];
             let blocks = if page.blocks.is_empty() {
-                vec![page.items.len()]
+                &whole[..]
             } else {
-                page.blocks.clone()
+                &page.blocks[..]
             };
             if blocks.len() != group {
                 return Err(Error::mismatch(
@@ -2360,7 +2363,7 @@ impl View {
                 ));
             }
             let mut from = 0;
-            for (count, named) in blocks.into_iter().zip(&items[at..at + group]) {
+            for (&count, named) in blocks.iter().zip(&items[at..at + group]) {
                 let to = from + count;
                 let held = page
                     .items

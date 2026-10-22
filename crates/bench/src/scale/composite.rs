@@ -528,6 +528,89 @@ fn apply(
     })
 }
 
+/// What one edit costs a field of `n` items, opened cold: a list of items (another writer's,
+/// placed in records of 200) the device holds canonical, then another writer's edit of the middle
+/// item answered.
+fn opened(dir: &Path, name: &str, kind: &Kind, n: usize) -> Result<Applied, StorageError> {
+    let mut bench = Bench::open(dir, &format!("scale-composite-open-{name}-{n}"), kind)?;
+    // Each item carries 48 bytes besides its number, so at both sizes the list's pages are rows
+    // rather than its directory entry's and the two measure the same shape.
+    let item = |at: usize| {
+        Value::Object(Object::from([
+            ("n", number(at)),
+            ("s", Value::String(format!("{at:048}"))),
+        ]))
+    };
+    let mut held = 0;
+    while held < n {
+        let to = (held + 200).min(n);
+        bench.theirs(&|value| {
+            let mut items = items(value);
+            items.extend((held..to).map(item));
+            Value::Array(items)
+        })?;
+        held = to;
+    }
+    while usize::try_from(bench.store().fields().seq(&bench.field)?).unwrap_or(usize::MAX)
+        < bench.log.len()
+    {
+        match bench.feed(32)? {
+            Fed::Applied { .. } => {}
+            fed => return Err(StorageError::Invariant(format!("a feed: {fed:?}"))),
+        }
+    }
+    bench.theirs(&|value| {
+        let mut items = items(value);
+        if let Some(Value::Object(fields)) = items.get_mut(n / 2) {
+            fields.insert("n", number(n + 1));
+        }
+        Value::Array(items)
+    })?;
+    let fields = bench.store().fields();
+    let (entries, heads) = bench.page(32)?;
+    let maintenance = bench.store().maintenance();
+    let before = maintenance.pages();
+    let (usage, fed) = HEAP.measure(|| fields.answer(&bench.field, entries, &heads));
+    let after = maintenance.pages();
+    match fed? {
+        Fed::Applied { .. } => {}
+        fed => {
+            return Err(StorageError::Invariant(format!(
+                "the edit's answer: {fed:?}"
+            )))
+        }
+    }
+    Ok(Applied {
+        blocks: usage.blocks,
+        peak: usage.peak,
+        pages: after.0 + after.1 - before.0 - before.1,
+        read: 0,
+    })
+}
+
+/// The open-cost gates: one edit's answer on a field of `n` and `10n` items, opened cold.
+fn open_cost(dir: &Path) -> Result<bool, StorageError> {
+    let mut pass = true;
+    let kinds = [
+        (
+            "list of maps",
+            Kind::List(Box::new(Kind::Map(vec![("n".to_owned(), Kind::Count)]))),
+        ),
+        ("list", Kind::List(Box::new(Kind::Value))),
+    ];
+    for (name, kind) in kinds {
+        let small = opened(dir, name, &kind, 800)?;
+        let large = opened(dir, name, &kind, 8_000)?;
+        let gate = format!("{name} open edit");
+        pass &= super::flat(2, &gate, "allocations", 800, small.blocks, large.blocks);
+        let peak = format!("{gate} peak");
+        pass &= super::flat(2, &peak, "peak bytes", 800, small.peak, large.peak);
+        let pages = format!("{gate} pages");
+        pass &= super::flat(2, &pages, "pages read", 800, small.pages, large.pages);
+    }
+    Ok(pass)
+}
+
 #[derive(Default)]
 struct Tally {
     checks: u64,
@@ -709,5 +792,6 @@ pub(super) fn run(dir: &Path, reverse: bool) -> Result<bool, StorageError> {
         }
         pass &= tally.report(&format!("overlay parity {} remote", shape.name));
     }
+    pass &= open_cost(dir)?;
     Ok(pass)
 }

@@ -1,7 +1,7 @@
 use sequence::v2::{
     EditForm, Hashes, Interval, OpForm, Placing, Range, Tag, TextEdit, TextOp, Under,
 };
-use sequence::{v2, Edit, Id, Kind, Record, Step, Writer};
+use sequence::{v2, Diff, Edit, Id, Kind, Record, Step, Writer};
 use value::{Object, Value};
 
 use super::engine;
@@ -104,7 +104,30 @@ impl Samples {
         }
     }
 
+    /// What a field keeps beside its tops, from a list whose item holds a text: the item's
+    /// directory key among those an open restores.
+    fn lists() -> Result<Vec<u8>, StorageError> {
+        let kind = Kind::List(Box::new(Kind::Map(vec![("body".to_owned(), Kind::Text)])));
+        let mut field = v2::Field::new(&kind).map_err(engine)?;
+        let item = Value::Object(Object::from([("body", Value::String("b".to_owned()))]));
+        let writer = Writer::replica("replica");
+        let changes = Diff::edits(&field, &Value::Array(vec![item]), writer, 1).map_err(engine)?;
+        let placing = Placing {
+            writer,
+            base: 0,
+            pin: 0,
+            seq: 1,
+            own: true,
+            names: false,
+        };
+        field
+            .resolve(changes, &placing, &mut v2::Mint::new(writer, 1))
+            .map_err(engine)?;
+        Ok(field.lists())
+    }
+
     fn metas(keys: &mut Keys<'_>) -> Result<(), StorageError> {
+        let lists = Self::lists()?;
         for (at, kind) in Self::kinds().into_iter().enumerate() {
             let field = format!("field{at}");
             let prefix = Self::prefix(keys, &field)?;
@@ -117,7 +140,7 @@ impl Samples {
                 meta.generation = 2;
                 meta.version = 5;
                 meta.tops = vec![1, 2, 3];
-                meta.lists = vec![0, 0];
+                meta.lists.clone_from(&lists);
                 meta.checkpoint = 4;
                 meta.logged = 40;
                 meta.cost = 900;
@@ -125,7 +148,7 @@ impl Samples {
                     version: 5,
                     stamp: 2,
                     tops: vec![4, 5, 6],
-                    lists: vec![0, 0],
+                    lists: lists.clone(),
                     through: 9,
                 });
                 meta.past = 12;
