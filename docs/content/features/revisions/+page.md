@@ -57,5 +57,8 @@ Every helper takes `ctx` first and the row's `Id<table>`:
 threw. A write whose collaborative part the deployment ran differently is kept the same way, with
 no code. They read offline and reactively, and a page of a query that lists them discloses them.
 
-Each helper throws a `ConvexError` whose `data.code` is `EMBEDDED_INVALID_ARGUMENT` for a missing
-row or revision, or an id of another table. All of them work offline.
+Every helper throws a `ConvexError` whose `data.code` is `EMBEDDED_INVALID_ARGUMENT` for an id of
+another table. Beyond that: `create` and `restore` throw it for a missing row, `restore` also for a
+missing revision, and `get` returns `null` for a missing row or revision, `list` an empty page for
+a missing row, and `remove` returns `null` for an unknown revision (it throws for the active one).
+All of them work offline.

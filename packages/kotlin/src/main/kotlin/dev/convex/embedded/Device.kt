@@ -298,7 +298,7 @@ internal class Device private constructor(
   /**
    * Closes the store once every write is durable and releases everything the host holds. The core
    * settles the calls in flight before its close completes; whatever is still waiting after it is
-   * refused `EMBEDDED_CLOSED`.
+   * refused `EMBEDDED_CLOSED`. Throws the failure of the store's last sync, after releasing everything.
    */
   suspend fun close() {
     val closing = withContext(host) {
@@ -307,15 +307,18 @@ internal class Device private constructor(
       true
     }
     if (!closing) return
-    Native.closed(handle)
-    withContext(host) {
-      if (state is State.Closing) state = State.Closed(null)
-      transfers.abort()
-      sockets.closeAll()
-      for (answered in answers.values) answered.completeExceptionally(StoreFailure(ENDED))
-      answers.clear()
+    try {
+      Native.closed(handle)
+    } finally {
+      withContext(NonCancellable + host) {
+        if (state is State.Closing) state = State.Closed(null)
+        transfers.abort()
+        sockets.closeAll()
+        for (answered in answers.values) answered.completeExceptionally(StoreFailure(ENDED))
+        answers.clear()
+      }
+      release()
     }
-    release()
   }
 
   private fun release() {

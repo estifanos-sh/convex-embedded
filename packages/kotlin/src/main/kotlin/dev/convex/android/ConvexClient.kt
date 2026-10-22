@@ -107,7 +107,8 @@ open class ConvexClient(
      * [Flow] of [Result]s containing [T].
      *
      * If there is an error generating [T], the [Result] will contain either a [ConvexError] (for
-     * application specific errors) or a [ServerError].
+     * application specific errors) or a [ServerError]. A value that cannot be decoded as [T] is not
+     * a [Result]: it cancels the [Flow] with that exception as its cause, as Convex's client does.
      *
      * The upstream Convex subscription will be canceled if whatever is subscribed to the [Flow]
      * stops listening.

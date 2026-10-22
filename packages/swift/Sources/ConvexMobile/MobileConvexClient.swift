@@ -87,7 +87,11 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
   /// Closes the store once every write is durable and ends replication; the store settles every
   /// call in flight as it closes, and a later call fails `EMBEDDED_CLOSED`.
   public func close() async throws {
-    await opening.close()
+    do {
+      try await opening.close()
+    } catch {
+      throw Self.failure(error)
+    }
   }
 
   private func install(_ source: TokenSource?) async throws {
@@ -234,12 +238,12 @@ private actor Opening {
     }
   }
 
-  func close() async {
+  func close() async throws {
     closed = true
     guard let opening = opened else { return }
     opened = nil
     guard let device = try? await opening.value else { return }
-    await device.close()
+    try await device.close()
   }
 }
 

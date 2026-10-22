@@ -208,6 +208,9 @@ public class ConvexClient {
   /// Not in convex-swift. The store settles every call in flight as it closes (a hosted call a
   /// socket already took fails `EMBEDDED_HOSTED_INDETERMINATE`), and every subscription stops
   /// publishing, without completing. A call made after `close` fails `EMBEDDED_CLOSED`.
+  ///
+  /// - Throws: ``ClientError/EmbeddedError(msg:code:refusal:)`` when the store's last sync failed;
+  ///   the store is closed all the same.
   public func close() async throws {
     try await ffiClient.close()
   }
@@ -228,9 +231,7 @@ public enum AuthState<T> {
   ///
   /// Contains authentication data from the associated ``AuthProvider``.
   case authenticated(T)
-  /// Represents an unauthenticated user.
   case unauthenticated
-  /// Represents an ongoing authentication attempt.
   case loading
 }
 
@@ -326,7 +327,6 @@ private final class AuthSession<T>: @unchecked Sendable {
     operations.finish()
   }
 
-  /// Queues publishing ``AuthState/loading`` at the start of a login attempt.
   func beginLogin() {
     operations.yield { [authPublisher] current in
       authPublisher.send(.loading)
@@ -334,7 +334,6 @@ private final class AuthSession<T>: @unchecked Sendable {
     }
   }
 
-  /// Queues publishing ``AuthState/unauthenticated`` after a failed login attempt.
   func loginFailed() {
     operations.yield { [authPublisher] current in
       authPublisher.send(.unauthenticated)

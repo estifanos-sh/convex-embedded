@@ -37,11 +37,12 @@ export class UploadFetch {
   /** The fetch function: `200` with `{ storageId }` for a stored local upload. */
   readonly fetch: ConvexEmbeddedUploadFetch = async (input, init) => {
     if (UploadToken.decode(input) === undefined) return this.forward(input, init);
-    const request = new Request(input, init);
-    if (request.method.toUpperCase() !== "POST") {
+    const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+    if (method.toUpperCase() !== "POST") {
       return json({ error: "Embedded upload URLs only accept POST." }, 405);
     }
     try {
+      const request = new Request(input, init);
       const contentType = request.headers.get("content-type") ?? "";
       // A Blob body is taken as it is, never read into memory; a Blob built of a Blob shares its
       // bytes, where one built of an ArrayBuffer copies them.

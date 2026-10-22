@@ -9,9 +9,9 @@ Every error the package throws is an `EmbeddedError` with a stable `code`; the d
 `ConvexError` whose `data.code` is the same code. Branch on the code, never on the message. An
 application's own error is rethrown as its handler threw it, and a `ConvexError` its handler threw
 on the deployment keeps its `data`, as Convex keeps it. On iOS a coded failure of a call or
-`flush()` is `ClientError.EmbeddedError(msg:code:refusal:)`, and a subscription reports it as
-`ClientError.ServerError(msg:)`, its message alone; on Android it is a `ServerError` carrying `code`
-and `refusal`, from a call, `flush()` or a subscription alike.
+`flush()` or `close()` is `ClientError.EmbeddedError(msg:code:refusal:)`, and a subscription
+fails with it too; on Android it is a `ServerError` carrying `code` and `refusal`, from a call,
+`flush()`, `close()` or a subscription alike.
 
 The demo's error boundary branches on the code of a store that failed to open and offers to reset
 it:

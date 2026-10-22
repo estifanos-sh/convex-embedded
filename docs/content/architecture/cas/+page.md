@@ -6,8 +6,10 @@ description: How a write a device made offline is decided by the deployment, as 
 Every replicated write in Convex Embedded is decided by one rule. A device runs the write at once
 against what it holds; later, the deployment runs the same handler again on what it holds, and
 that run decides. Where the deployment's run writes what the device's run wrote, the device's write
-goes in as authored; where it writes something else, the deployment's result stands and the
-device keeps its own version as a revision. This page calls that rule the CAS model, after
+goes in as authored; where it writes something else, the deployment's result stands. A write the
+deployment refuses is kept on its device as a revision, and so is a write whose collaborative
+fields the deployment ran differently, but a plain field the deployment's run overwrote is not
+archived. This page calls that rule the CAS model, after
 compare-and-swap: compare what the write expected with what is there now; swap if they agree;
 otherwise the authority's answer stands, and nothing is lost.
 

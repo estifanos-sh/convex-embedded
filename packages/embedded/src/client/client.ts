@@ -612,8 +612,7 @@ export class EmbeddedClient implements QuerySource {
   /**
    * Makes every write the client committed before the call durable: the store's log is synced,
    * in the browser by the tab that leads the store, so a power cut after it resolves drops none
-   * of them. A store with nothing appended since its last sync syncs nothing, and one running in
-   * memory (`durable: false`) resolves at once.
+   * of them. A store with nothing appended since its last sync syncs nothing.
    *
    * @returns Resolves once those writes are synced.
    * @throws {@link EmbeddedError} `EMBEDDED_COMMIT_INDETERMINATE` when the sync fails, which ends

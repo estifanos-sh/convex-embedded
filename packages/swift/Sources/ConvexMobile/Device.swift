@@ -84,7 +84,7 @@ final class Device: CorePerformer, @unchecked Sendable {
       device.placed = try await placing
       try await device.start()
     } catch {
-      await device.close()
+      try? await device.close()
       throw error
     }
     return device
@@ -254,8 +254,8 @@ final class Device: CorePerformer, @unchecked Sendable {
 
   /// Closes the store once every write is durable and releases everything the host holds. The
   /// core settles every call in flight as it closes; one still unanswered once it closed fails
-  /// `EMBEDDED_CLOSED`.
-  func close() async {
+  /// `EMBEDDED_CLOSED`. Throws the failure of the store's last sync, after releasing everything.
+  func close() async throws {
     let closing: Core? = await withCheckedContinuation { continuation in
       queue.async {
         guard case .open = self.state else { return continuation.resume(returning: nil) }
@@ -267,11 +267,8 @@ final class Device: CorePerformer, @unchecked Sendable {
       }
     }
     guard let closing else { return }
-    await withCheckedContinuation { continuation in
-      closing.close { error in
-        if let error { Self.log.error("\(String(describing: error), privacy: .public)") }
-        continuation.resume()
-      }
+    let failure: Error? = await withCheckedContinuation { continuation in
+      closing.close { continuation.resume(returning: $0) }
     }
     await withCheckedContinuation { continuation in
       queue.async {
@@ -281,6 +278,7 @@ final class Device: CorePerformer, @unchecked Sendable {
         continuation.resume()
       }
     }
+    if let failure { throw failure }
   }
 
   // MARK: CorePerformer, called on the core's thread

@@ -170,7 +170,11 @@ class MobileConvexClient(
         } ?: return
         monitor?.stop()
         monitor = null
-        device.close()
+        try {
+            device.close()
+        } catch (error: StoreFailure) {
+            throw internal(error.failure)
+        }
     }
 
     private suspend fun run(kind: CallKind, name: String, args: Map<String, String>): String {
