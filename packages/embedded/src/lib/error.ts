@@ -99,11 +99,10 @@ export const EMBEDDED_CONNECTION_ERROR_CODES = [
  *
  * @extends Error
  * @remarks Inspect {@link code} for recovery decisions; `message` is diagnostic text. Its `name`
- * is `"ConvexEmbeddedError"`.
+ * is `"ConvexEmbeddedError"` unless a subclass overrides it.
  * @public
  */
 export class EmbeddedError extends Error {
-  /** The failure's stable code; branch on it, never on `message`. */
   readonly code: EmbeddedErrorCode;
   /**
    * The bound an `EMBEDDED_INADMISSIBLE` write crossed, or why an `EMBEDDED_INVALID_ARGUMENT` read

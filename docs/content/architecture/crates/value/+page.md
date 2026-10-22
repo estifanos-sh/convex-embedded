@@ -68,7 +68,7 @@ TypeScript both reproduce. Everything else is hand-written. See
 - **Limits are declared once.** Convex's limits and the protocol's bounds come from one
   declaration, generated into Rust and TypeScript (Contracts; Identity and lifecycle, "Bounds").
 - **Time and entropy enter through the host.** Every core call takes one `Time`; the core reads no
-  clock and draws no randomness of its own (Shape, `docs/laws/shape.md`).
+  clock and draws no randomness of its own beyond an action's crypto (Shape, `docs/laws/shape.md`).
 - **`commitTs`.** A `CommitTs` placeholder is resolved in place to the commit's timestamp
   (`docs/laws/commit-timestamps.md`).
 

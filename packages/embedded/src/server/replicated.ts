@@ -175,7 +175,7 @@ export class Replicated<DataModel extends GenericDataModel> {
    * deployment's replays (`Date.now()`, `new Date()`, `Math.random`, `crypto`). A run the handler
    * throws on settles `EMBEDDED_REJECTED`, one past a Convex limit or a record's bound
    * `EMBEDDED_INADMISSIBLE`; neither writes on the deployment, and the device keeps its version as a
-   * `rejected` revision. Its `ctx.scheduler` schedules any function, hosted ones included, from the
+   * `rejected` revision. Its `ctx.scheduler` schedules a hosted function (a local one is refused `EMBEDDED_INVALID_ARGUMENT`), from the
    * deployment's run.
    */
   readonly mutation: Builder<EmbeddedMutationCtx<DataModel>, "mutation", "public"> = (definition) =>

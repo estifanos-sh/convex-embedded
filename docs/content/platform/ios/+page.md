@@ -11,13 +11,19 @@ description: The Convex Swift client's API over the device's own store, for nati
 online or offline, and every other function on the deployment. The package links the core as
 `ConvexEmbedded.xcframework`.
 
+Neither the Swift package nor the pack compiler script is in the npm package: work from a checkout
+of the repository. Build the core once with `node tools/build.ts mobile ios`, which writes
+`ConvexEmbedded.xcframework` under `packages/embedded/native/apple`, then add `packages/swift` to the
+app as a local Swift package (Xcode's Add Package Dependencies, Add Local, or a
+`.package(path:)` entry) and link its `ConvexMobile` product.
+
 ```swift
 import ConvexMobile
 
 let client = ConvexClient(deploymentUrl: "https://<deployment>.convex.cloud")
 
 let documents = client.subscribe(to: "documents:list", with: ["paginationOpts": opts], yielding: Page.self)
-try await client.mutation("meta:updateLikes", with: ["id": id, "delta": 1])
+try await client.mutation("meta:updateLikes", with: ["id": id, "delta": 1.0])
 ```
 
 `ConvexClientWithAuth` takes an `AuthProvider` and publishes its `AuthState`, as in `convex-swift`;

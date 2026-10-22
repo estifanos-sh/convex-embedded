@@ -65,8 +65,8 @@ worker. A build without `compile` embeds nothing.
 
 The package carries its native addons inside itself, under `dist/native/<target>`, and the worker
 loads the one for the current operating system and architecture: macOS on Apple silicon (Intel
-Macs are not supported), Linux x64 and arm64 (glibc), and Windows x64. There are no per-platform
-packages. Set `CONVEX_EMBEDDED_NATIVE` to an absolute `.node` path to use a source-built artifact.
+Macs are not supported) is the only shipped addon; Linux x64 carries the pack compiler alone.
+There are no per-platform packages. Set `CONVEX_EMBEDDED_NATIVE` to an absolute `.node` path to use a source-built artifact.
 `CONVEX_EMBEDDED_NATIVE_TRACE=1` prints resolution diagnostics.
 
 The bundler compiles an application's handlers into a bytecode pack with the pack compiler the

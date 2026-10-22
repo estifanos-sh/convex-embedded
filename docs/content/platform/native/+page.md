@@ -34,7 +34,7 @@ export default withConvexEmbedded(getDefaultConfig(import.meta.dirname), {
 });
 ```
 
-An Expo app takes `getDefaultConfig` from `expo/metro-config.js` instead. Importing
+An Expo app takes `getDefaultConfig` from `expo/metro-config` instead. Importing
 `./convex/schema.ts` by its extension needs `allowImportingTsExtensions` in the app's
 `tsconfig.json`. The adapter takes the Vite adapter's options and `root`.
 
@@ -50,7 +50,7 @@ import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
 
 const client = new ConvexEmbeddedClient({
   path: "app.store",
-  url: process.env.CONVEX_URL,
+  url: process.env.EXPO_PUBLIC_CONVEX_URL,
 });
 await client.open();
 ```

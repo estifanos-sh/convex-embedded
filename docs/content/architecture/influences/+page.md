@@ -45,16 +45,15 @@ source below.
 
 ## Storage engines
 
-| Source                                | Taken                                                                                   | Changed                                                                                | Where                                     |
-| ------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | ----------------------------------------- |
-| LevelDB                               | the memtable contract (one writer, lock-free readers); a read pins an immutable version | the memtable's nodes live in an arena of atomic words, without `unsafe`                | [lsm](/architecture/crates/lsm)           |
-| LevelDB and RocksDB                   | compaction holds its own lock and takes the commit lock only to publish                 | maintenance is a counted state machine the host steps, never a background thread       | [lsm](/architecture/crates/lsm)           |
-| TigerBeetle, `src/lsm/compaction.zig` | compaction paced as work remaining over room remaining, recalculated every commit       | paced by log bytes toward a backlog rather than by beats                               | [lsm](/architecture/crates/lsm)           |
-| RocksDB's queue guidance              | a queue remembers its first key, so pops never step over deletion markers               | the front is a record written in the same transaction as each push and pop             | [storage](/architecture/crates/storage)   |
-| WiscKey (FAST 2016)                   | large values kept only as their place in the log                                        | reversed: on OPFS it made recent reads touch a file; file bytes live in arenas instead | [lsm](/architecture/crates/lsm)           |
-| SQLite's `opfs-sahpool` VFS           | a pool of OPFS sync access handles opened once, files reused by name                    | the pool serves an LSM's logs and segments, 48 files                                   | [lsm](/architecture/crates/lsm)           |
-| FoundationDB's tuple layer            | an order-preserving tuple encoding for keys                                             | keys are typed per keyspace, with a fixed-order record codec                           | [storage](/architecture/crates/storage)   |
-| Turso (SQLite)                        | the device store's first engine                                                         | replaced by `crates/lsm` and typed keyspaces in 2026-09                                | [design history](/architecture/decisions) |
+| Source                                | Taken                                                                                   | Changed                                                                                | Where                                   |
+| ------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------- |
+| LevelDB                               | the memtable contract (one writer, lock-free readers); a read pins an immutable version | the memtable's nodes live in an arena of atomic words, without `unsafe`                | [lsm](/architecture/crates/lsm)         |
+| LevelDB and RocksDB                   | compaction holds its own lock and takes the commit lock only to publish                 | maintenance is a counted state machine the host steps, never a background thread       | [lsm](/architecture/crates/lsm)         |
+| TigerBeetle, `src/lsm/compaction.zig` | compaction paced as work remaining over room remaining, recalculated every commit       | paced by log bytes toward a backlog rather than by beats                               | [lsm](/architecture/crates/lsm)         |
+| RocksDB's queue guidance              | a queue remembers its first key, so pops never step over deletion markers               | the front is a record written in the same transaction as each push and pop             | [storage](/architecture/crates/storage) |
+| WiscKey (FAST 2016)                   | large values kept only as their place in the log                                        | reversed: on OPFS it made recent reads touch a file; file bytes live in arenas instead | [lsm](/architecture/crates/lsm)         |
+| SQLite's `opfs-sahpool` VFS           | a pool of OPFS sync access handles opened once, files reused by name                    | the pool serves an LSM's logs and segments, 48 files                                   | [lsm](/architecture/crates/lsm)         |
+| FoundationDB's tuple layer            | an order-preserving tuple encoding for keys                                             | keys are typed per keyspace, with a fixed-order record codec                           | [storage](/architecture/crates/storage) |
 
 ## Data structures
 
@@ -62,7 +61,7 @@ source below.
 | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Skip list (Pugh, 1990)                                               | the memtable, `crates/lsm/src/memtable.rs`                                                                                                       |
 | Blocked Bloom filter (Bloom, 1970; Putze, Sanders and Singler, 2007) | one per segment, every probe in one 64-byte line, `crates/lsm/src/filter.rs`                                                                     |
-| CLOCK replacement (Corbató, 1969)                                    | the block cache, `crates/lsm/src/cache.rs`                                                                                                       |
+| CLOCK replacement (Corbató, 1968)                                    | the block cache, `crates/lsm/src/cache.rs`                                                                                                       |
 | Treap (Seidel and Aragon, 1996)                                      | memtable range deletions (`crates/lsm/src/ranged.rs`); index ranges a watch read, as an interval tree (`crates/kernel/src/watches/intervals.rs`) |
 | Counted B+ tree (Comer, 1979)                                        | a field's order tree, its rope and its marks, `crates/sequence/src/tree.rs`                                                                      |
 | Rope (Boehm, Atkinson and Plass, 1995)                               | a text's visible scalars, `crates/sequence/src/v2/rope.rs`                                                                                       |
@@ -98,7 +97,7 @@ sources the code names):
 - W. Pugh, [Skip Lists: A Probabilistic Alternative to Balanced Trees](https://doi.org/10.1145/78973.78977), CACM 33(6), 1990.
 - B. H. Bloom, [Space/Time Trade-offs in Hash Coding with Allowable Errors](https://doi.org/10.1145/362686.362692), CACM 13(7), 1970.
 - F. Putze, P. Sanders, J. Singler, [Cache-, Hash- and Space-Efficient Bloom Filters](https://doi.org/10.1007/978-3-540-72845-0_9), WEA 2007.
-- F. J. Corbató, [A Paging Experiment with the Multics System](https://multicians.org/paging-experiment.pdf), 1969.
+- F. J. Corbató, [A Paging Experiment with the Multics System](https://multicians.org/paging-experiment.pdf), MIT Project MAC report, 1968.
 - R. Seidel, C. R. Aragon, [Randomized Search Trees](https://doi.org/10.1007/BF01940876), Algorithmica 16, 1996.
 - M. Weidner, M. Kleppmann, [The Art of the Fugue: Minimizing Interleaving in Collaborative Text Editing](https://arxiv.org/abs/2305.00583), IEEE TPDS 36(11), 2025.
 - J. Gentle, M. Kleppmann, [Collaborative Text Editing with Eg-walker: Better, Faster, Smaller](https://arxiv.org/abs/2409.14252), EuroSys 2025.
@@ -116,7 +115,8 @@ Concurrency control (each compared in [the CAS model](/architecture/cas)):
 
 Projects and design documents:
 
-- [LevelDB implementation notes](https://github.com/google/leveldb/blob/main/doc/impl.md);
+- LevelDB: [skip list thread safety](https://github.com/google/leveldb/blob/main/db/skiplist.h) and the
+  [implementation notes](https://github.com/google/leveldb/blob/main/doc/impl.md);
   RocksDB, [Universal Compaction](https://github.com/facebook/rocksdb/wiki/Universal-Compaction)
   and [Implement Queue Service Using RocksDB](https://github.com/facebook/rocksdb/wiki/Implement-Queue-Service-Using-RocksDB).
 - TigerBeetle, [`src/lsm/compaction.zig`](https://github.com/tigerbeetle/tigerbeetle/blob/main/src/lsm/compaction.zig).
@@ -129,4 +129,4 @@ Projects and design documents:
 - [Getting started with embedding V8](https://v8.dev/docs/embed).
 - [ICU](https://icu.unicode.org/) and [ICU Data](https://unicode-org.github.io/icu/userguide/icu_data/); [`deno_core_icudata`](https://crates.io/crates/deno_core_icudata); [temporal_rs](https://github.com/boa-dev/temporal).
 - [WASI](https://wasi.dev/), [wasi-sdk](https://github.com/WebAssembly/wasi-sdk); MDN, [Origin private file system](https://developer.mozilla.org/en-US/docs/Web/API/File_System_API/Origin_private_file_system) and [FileSystemSyncAccessHandle](https://developer.mozilla.org/en-US/docs/Web/API/FileSystemSyncAccessHandle).
-- Convex: [`BaseConvexClient`](https://github.com/get-convex/convex-js/blob/main/src/browser/sync/client.ts), [`WebSocketManager`](https://github.com/get-convex/convex-js/blob/main/src/browser/sync/web_socket_manager.ts), [convex-backend](https://github.com/convex/convex-backend), and [How Convex Works](https://stack.convex.dev/how-convex-works).
+- Convex: [`BaseConvexClient`](https://github.com/convex/convex-js/blob/main/src/browser/sync/client.ts), [`WebSocketManager`](https://github.com/convex/convex-js/blob/main/src/browser/sync/web_socket_manager.ts), [convex-backend](https://github.com/convex/convex-backend), and [How Convex Works](https://stack.convex.dev/how-convex-works).

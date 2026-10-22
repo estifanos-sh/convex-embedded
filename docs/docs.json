@@ -210,7 +210,7 @@
         },
         {
           "title": "heap and bench",
-          "slug": "/architecture/crates/measurement"
+          "slug": "/architecture/crates/heap-and-bench"
         }
       ]
     }

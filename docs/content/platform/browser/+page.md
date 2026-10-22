@@ -31,8 +31,9 @@ Commit them, and never edit them by hand. The adapter reads `convex/_generated`,
 The adapter takes `schema` (the default export of `convex/schema.ts`), `local` (the device-only
 function directories), and `convexDir`, `schemaPath` and `generatedPath`, which override their
 conventional paths. `generatedPath` is relative to `convexDir`; the adapter refuses a path inside
-`_generated/`, which Convex's code generator empties of every file it did not write. The same
-adapter is `convexEmbeddedUnplugin.vite` in `/unplugin`.
+`_generated/`, which Convex's code generator empties of every file it did not write. `convexEmbeddedUnplugin.vite` in `/unplugin` is the bare
+unplugin output without the worker format, worker chunk, function allowance and SSR externals
+this adapter adds, so a Vite application uses `/vite`.
 
 ```ts
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
@@ -59,6 +60,9 @@ OPFS provides durable storage, and the store needs it. A browser context that ca
 (no OPFS, an insecure context, blocked site data, a private window) refuses the client with
 `EMBEDDED_UNSUPPORTED`, whose message names OPFS and the check that failed; the `runtime.open`
 span carries the check as `storage_check`.
+
+The store is the OPFS file `embedded-<id>.store`, where `<id>` is the origin's storage id: the value
+of the `convex-embedded.storageId` key in `localStorage`, or `origin` when it holds none.
 
 `EmbeddedDevtools.open(client)` from `/devtools` mounts a panel of the client's spans, connection
 and store.

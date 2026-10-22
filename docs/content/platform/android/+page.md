@@ -9,11 +9,16 @@ The Android library in `packages/kotlin` (package `dev.convex.android`, minimum 
 Android client with the same types and calls, over the device's store. Replicated queries and
 mutations run on the device, online or offline, and every other function on the deployment.
 
+Neither the library nor the Gradle plugin is in the npm package: work from a checkout of the
+repository. Build the core once with `node tools/build.ts mobile android`, which writes the JNI
+libraries under `packages/embedded/native/android`, then include `packages/kotlin` in the app's
+`settings.gradle.kts` as a composite build or project and depend on it from the app module.
+
 ```kotlin
 val client = ConvexClient("https://<deployment>.convex.cloud")
 
 client.subscribe<Page>("documents:list", mapOf("paginationOpts" to opts)).collect { result -> }
-client.mutation("meta:updateLikes", mapOf("id" to id, "delta" to 1))
+client.mutation("meta:updateLikes", mapOf("id" to id, "delta" to 1.0))
 ```
 
 `ConvexClientWithAuth` takes an `AuthProvider` and exposes its `authState`, as in Convex's client;

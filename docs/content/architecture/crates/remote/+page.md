@@ -128,8 +128,8 @@ core combines them.
 ## Further reading
 
 - [Sans-I/O protocol libraries](https://sans-io.readthedocs.io/): the pattern the driver follows.
-- Convex's client: [`BaseConvexClient`](https://github.com/get-convex/convex-js/blob/main/src/browser/sync/client.ts)
-  and [`WebSocketManager`](https://github.com/get-convex/convex-js/blob/main/src/browser/sync/web_socket_manager.ts),
+- Convex's client: [`BaseConvexClient`](https://github.com/convex/convex-js/blob/main/src/browser/sync/client.ts)
+  and [`WebSocketManager`](https://github.com/convex/convex-js/blob/main/src/browser/sync/web_socket_manager.ts),
   the reference for every wait and clock here.
 - convex-backend's [`knobs.rs`](https://github.com/convex/convex-backend/blob/main/crates/common/src/knobs.rs),
   where `SYNC_MAX_SEND_TRANSITION_COUNT` bounds the transitions a sync worker queues.

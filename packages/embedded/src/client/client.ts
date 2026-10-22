@@ -424,7 +424,8 @@ export class EmbeddedClient implements QuerySource {
    * Convex limit or a record's bound (nothing is written); `EMBEDDED_FIELD_PENDING` when it writes a
    * collaborative field not yet on the device; `EMBEDDED_OFFLINE` for a plain Convex mutation on a
    * client with no `url`; `EMBEDDED_HOSTED_INDETERMINATE` when the client closes after a socket
-   * took a plain Convex mutation and before its answer; `EMBEDDED_CLOSED` after `close()`.
+   * took a plain Convex mutation and before its answer; `EMBEDDED_CLOSED` after `close()`, or when it
+   * closes before one was sent.
    */
   mutation<Mutation extends Ref<"mutation">>(
     mutation: Mutation,
@@ -495,7 +496,8 @@ export class EmbeddedClient implements QuerySource {
    * queued.
    * @throws {@link EmbeddedError} `EMBEDDED_OFFLINE` when a hosted action has no deployment, or none
    * reachable, to run on; `EMBEDDED_HOSTED_INDETERMINATE` when the client closes after a socket took
-   * it and before its answer; `EMBEDDED_CLOSED` after `close()`.
+   * it and before its answer; `EMBEDDED_CLOSED` after `close()`, or when it closes
+   * before one was sent.
    */
   action<Action extends Ref<"action">>(
     action: Action,
@@ -595,9 +597,9 @@ export class EmbeddedClient implements QuerySource {
   /**
    * Closes the local runtime, replication transport, field handles, and active watchers. Mutations
    * already accepted commit first, and the store is synced as by {@link EmbeddedClient.flush}; a
-   * plain Convex mutation or action still awaiting the deployment rejects
-   * `EMBEDDED_HOSTED_INDETERMINATE`. Every call after it, `flush()` included, throws
-   * `EMBEDDED_CLOSED`.
+   * plain Convex mutation or action a socket took and the deployment has not answered rejects
+   * `EMBEDDED_HOSTED_INDETERMINATE`; one not yet sent rejects `EMBEDDED_CLOSED`. Every call after
+   * it, `flush()` included, throws `EMBEDDED_CLOSED`.
    *
    * @returns Resolves after owned runtime resources have stopped, or rejects with the failure that
    * kept one from stopping cleanly, such as a store's failed shutdown sync. Repeated calls share

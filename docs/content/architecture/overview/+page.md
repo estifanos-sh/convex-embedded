@@ -99,8 +99,8 @@ read, an id lookup, a file chunk), and `Core::exchange` takes a turn: the inputs
 store maintenance, and back out the effects the turn released (open a socket, send a frame,
 publish an answer, settle a call) and whether the core owes more work. An idle core names the
 one instant its host's single timer should wake it at. The core never reads a clock, opens a
-socket or waits: time arrives with every call as a `value::Time`, entropy once at open, and
-every wait ends on an input.
+socket or waits: time arrives with every call as a `value::Time`, entropy once at open (an action's
+crypto draws the operating system's), and every wait ends on an input.
 
 **Handlers.** `crates/runtime` is QuickJS-ng, kept warm over the installed pack. A handler's
 `ctx.db` reads and writes reach the core synchronously through a two-phase port

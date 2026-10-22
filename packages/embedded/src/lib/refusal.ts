@@ -7,7 +7,6 @@
  */
 export const ADMISSION_CODES = ["limitExceeded"] as const;
 
-/** The bound an `EMBEDDED_INADMISSIBLE` write crossed: `limitExceeded`. @public */
 export type AdmissionCode = (typeof ADMISSION_CODES)[number];
 
 /**

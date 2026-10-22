@@ -144,7 +144,7 @@ export class Revisions<
     return { ...revision, rowId: id };
   }
 
-  /** Deletes a retained revision; the active one stays. Nothing else removes a revision. */
+  /** Deletes a retained revision; removing the active one throws `EMBEDDED_INVALID_ARGUMENT`, an unknown id returns null. Nothing else removes a revision. */
   async remove(
     ctx: EmbeddedMutationCtx<DataModel>,
     id: GenericId<Table>,

@@ -474,6 +474,8 @@ const tableMark = new Annotated<EmbeddedTablePlacement>("convex-embedded:table")
  * ordinary hosted Convex tables.
  * @param options Convex's `defineSchema` options.
  * @returns The schema consumed by embedded platform clients and component configuration.
+ * @throws {@link EmbeddedError} `EMBEDDED_DEFINITION` for an index over a collaborative field or
+ * under a reserved name.
  * @example
  * ```ts
  * const schema = defineEmbeddedSchema({

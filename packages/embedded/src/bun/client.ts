@@ -15,6 +15,8 @@ export class ConvexEmbeddedClient extends ThreadClient {
    * Starts nothing: `open()` starts the store's worker thread.
    *
    * @param options The application's generated module, the store, and optional hosted replication.
+   * @throws {@link EmbeddedError} `EMBEDDED_UNSUPPORTED` for a Convex option the device cannot
+   * honour.
    */
   constructor(options: ConvexEmbeddedClientOptions) {
     super(options, new URL("./bun/worker.mjs", import.meta.url));

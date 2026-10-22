@@ -48,7 +48,7 @@ or named above is never edited by hand.
 | ----------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **wire**    | the device artifact and the deployment                | the endpoints' surface and validators, limits, digests, the `sequence` and `remote` wire types, frame bytes                                       |
 | **storage** | the package's JavaScript and the addon or WASM module | the binding and push declarations, limits, digests, `binding`, `kernel`, `node`, `storage`, `value`, and `storage/{call,native,loop,artifact}.ts` |
-| **host**    | the React Native module and the host library          | the binding and push declarations, `host` with its ABIs, the TurboModule's spec and `native/`'s runtime, handle and store                         |
+| **host**    | the React Native module and the host library          | the binding and push declarations, `host` with its ABIs, the TurboModule's spec and `native/`'s runtime and handle                                |
 | **browser** | tabs and workers coordinating one store               | the coordinator's and the worker's protocols and runtime identity                                                                                 |
 | **runtime** | a pack's bytecode and the QuickJS engine              | `runtime` and `pack`, the shim's engine and port modules, and the bytecode itself                                                                 |
 
@@ -68,7 +68,7 @@ frame bytes or the bytecode changes, and never for a comment or formatting.
 - **Storage.** `Artifact.decode` compares the artifact's `bindingContractId` and `contractId` with
   the package's before using it, and refuses with `EMBEDDED_RUNTIME`.
 - **Mobile.** `MobileRuntime.open` (React Native) compares the bridge, wire and storage
-  identities; Swift's `Core.compatible` and Kotlin's `Device.open` do the same.
+  identities; Swift's `Core.admit` and Kotlin's `Device.open` do the same.
 - **Browser.** Every coordination frame is stamped with the browser identity; a tab running a
   different build fails with `EMBEDDED_RUNTIME`.
 - **Runtime.** A pack's manifest begins with the engine's digest; `pack::Manifest::decode` refuses

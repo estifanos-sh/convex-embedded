@@ -55,4 +55,5 @@ own hooks read and write through it.
 - Reference: [errors](docs/content/reference/errors/+page.md) and
   [exports](docs/content/reference/exports/+page.md).
 
-The protocol's normative laws, for contributors, are in [`docs/laws`](docs/laws/index.md).
+How it is built is in the [architecture](docs/content/architecture/overview/+page.md); the
+protocol's normative laws, for contributors, are in [`docs/laws`](docs/laws/index.md).

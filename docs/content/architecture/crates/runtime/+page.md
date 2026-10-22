@@ -35,11 +35,12 @@ JavaScriptCore, and what we changed in it, is told on [design history](/architec
 
 | Item                    | Role                                                                                           |
 | ----------------------- | ---------------------------------------------------------------------------------------------- |
-| `Engine`                | one QuickJS runtime and context: `open(pack, now, seed)`, `run`, `complete`, `functions`       |
+| `Engine`                | one QuickJS runtime and context: `open(pack, now, seed)`, `run`, `complete`                    |
 | `Port`                  | the core's side of a run: `read`, `write`, `effect`, `finish`                                  |
 | `Run`, `RunId`, `Kind`  | what to run (a query, mutation or action), its arguments, time, seed and whether it is bounded |
 | `Outcome`               | `Returned`, `Threw`, `Exceeded`                                                                |
-| `Effect`, `Answer`      | a parked effect and its completion                                                             |
+| `Effect`, `Answer`      | a parked effect, and the result of a `read` or `write` (bytes or `Rejected`)                   |
+| `functions`             | a pack's recorded functions (`runtime::functions(pack)`; `Engine::functions` is crate-private) |
 | `APP`, `SHIM`, `ENGINE` | the pack's section names, and the engine's digest a pack must name                             |
 | `Compiler`              | the bytecode compiler (`compile` feature only; the shipped engine has no parser)               |
 

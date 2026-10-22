@@ -12,7 +12,8 @@ app (an Expo app) in `native/`.
 
 ```sh
 npm install @estifanos-sh/convex-embedded convex
-npm install --save-dev vite typescript
+npm install react react-dom
+npm install --save-dev vite typescript @vitejs/plugin-react @types/react @types/react-dom
 ```
 
 **1. Create a deployment.** In an empty project, let Convex create its `convex/` directory and a
@@ -214,7 +215,12 @@ lives beside its functions, so it names their directories:
       }),
 ```
 
-[Browser and Vite](/platform/browser) lists the options and what the build writes.
+Add `react()` from `@vitejs/plugin-react` to the same `plugins` array. [Browser and Vite](/platform/browser)
+lists the options and what the build writes.
+
+An application of your own also needs the page that mounts it: an `index.html` with
+`<div id="app"></div>` and `<script type="module" src="/src/main.tsx"></script>`, and a `src/main.tsx`
+that renders the app under `ConvexProvider` (below).
 
 **8. Open a client.** The demo opens one for the page in `web/src/lib/client.ts` (its `Session`
 signs the demo's users in):
@@ -296,7 +302,7 @@ through Convex's `api`.
 **9. Generate, deploy and run**, in this order:
 
 ```sh
-npx vite build   # writes convex/embedded.generated.ts and convex/embeddedTransport/
+npx vite build   # writes convex/embedded.generated.ts, convex/embeddedSearch.ts and convex/embeddedTransport/
 npx convex dev   # pushes the schema and functions; keep it running
 npx vite         # in a second terminal; open the URL it prints
 ```

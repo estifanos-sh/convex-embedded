@@ -1,8 +1,8 @@
 //! The one counting allocator: what a measured build allocates, holds and peaks at. It is linked
-//! only into artifacts built with a `heap` feature, which are never packed; memory is reported,
-//! never gated.
+//! into the `heap` builds of the Node addon and the browser module and into the bench, none of
+//! which is packed; memory is reported, never gated.
 //!
-//! Architecture: `docs/content/architecture/crates/measurement/+page.md`.
+//! Architecture: `docs/content/architecture/crates/heap-and-bench/+page.md`.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

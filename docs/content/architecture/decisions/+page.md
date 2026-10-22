@@ -162,7 +162,7 @@ took in the engine spike. Recording each function's metadata at build time too t
 11.71 to 11.18 ms. The cost moves to the build machine.
 
 **The pack compiler.** The bundler runs the `pack` binary, the runtime crate built with its
-`compile` feature (`node tools/build.ts runtime`), so the compiler is the same engine the device
+`compile` feature (`node tools/build.ts packer`), so the compiler is the same engine the device
 runs, with its parser. Because a project's CI may be Linux, `node tools/build.ts linux` builds the
 linux-x64-gnu compiler in Docker (`tools/linux.Dockerfile`, Debian bookworm, glibc 2.36); it writes
 packs byte-identical to the macOS compiler's. The bundler refuses a stale compiler.
