@@ -44,7 +44,7 @@ use super::order::Order;
 use super::resolve::{Interval, Range};
 use super::store::Nodes;
 use super::store::Tree;
-use super::view::{Leaf, View};
+use super::view::{Data, Leaf, View};
 
 /// Where a leaf's key starts in its bytes: after its tag, its two scalars and its length.
 const KEYED: usize = 9 + 2 * ID;
@@ -287,11 +287,10 @@ impl Marks {
                 .raw(&held.claim.to_be_bytes())
                 .byte(u8::from(held.value.is_some()));
         }
-        let data = held.value.as_ref().map(|value| value.encode());
-        if let Some(data) = &data {
-            bytes.raw(&Values::hash(data));
+        if let Some(value) = &held.value {
+            bytes.raw(&Values::digest(value));
         }
-        Leaf::new(&name.0, &bytes.0, 0, data.as_deref())
+        Leaf::new(&name.0, &bytes.0, 0, held.value.as_deref().map(Data::value))
     }
 
     /// The stretch leaf `leaf` holds, starting at visible rank `start`.

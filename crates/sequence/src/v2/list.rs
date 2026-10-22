@@ -40,7 +40,7 @@ use super::resolve::{Interval, Range, Resolve};
 use super::run::Run;
 use super::tag::Tag;
 use super::text::{Lists, Mark, Placed, Placing, Roots};
-use super::view::{Hashes, Leaf, View};
+use super::view::{Data, Hashes, Leaf, View};
 
 /// A list or tree edit as a record carries it.
 #[derive(Clone, Debug, PartialEq)]
@@ -319,7 +319,8 @@ impl Sibling {
 /// Where a moved item stood at the head before its move: its list and the item before it there.
 pub type Left = Option<(Option<Id>, Option<Id>)>;
 
-/// Fresh items a placement made, with their values.
+/// Fresh items a placement made, with their values: none for a plain list, whose items make no
+/// container and whose values its leaves hold.
 pub type Fresh = Vec<(Id, Value)>;
 
 /// What a record's edits leave for the laws: the items it placed (fresh and moved), those a
@@ -377,8 +378,8 @@ pub struct List {
 
 /// An item's leaf before its slot is known, holding a plain item's value encoded: rebuilt, as
 /// every stale leaf, when a root is read.
-fn pending(item: &Id, value: Option<&[u8]>) -> Leaf {
-    Leaf::new(&item.bytes()[..], &[], 1, value)
+fn pending(item: &Id, value: Option<&Value>) -> Leaf {
+    Leaf::new(&item.bytes()[..], &[], 1, value.map(Data::value))
 }
 
 impl List {
@@ -731,7 +732,7 @@ impl List {
             .iter()
             .map(|item| {
                 let value = values.next().flatten().filter(|_| plain);
-                pending(item, value.map(Value::encode).as_deref())
+                pending(item, value)
             })
             .collect();
         self.sibling(parent).view.replace(rank, rank, leaves)?;
@@ -1185,11 +1186,17 @@ impl List {
                 let first = mint.take(u32::try_from(values.len()).unwrap_or(u32::MAX));
                 let placed =
                     self.arrive(*parent, *left, first, Arrival::Values(values), placing, op)?;
-                let fresh: Fresh = (0u32..)
-                    .zip(values)
-                    .map(|(offset, value)| (first.add(offset), value.clone()))
-                    .collect();
-                settle.placed.extend(fresh.iter().map(|(item, _)| *item));
+                settle
+                    .placed
+                    .extend((0u32..).zip(values).map(|(offset, _)| first.add(offset)));
+                let fresh: Fresh = if self.plain {
+                    Vec::new()
+                } else {
+                    (0u32..)
+                        .zip(values)
+                        .map(|(offset, value)| (first.add(offset), value.clone()))
+                        .collect()
+                };
                 Ok((vec![placed], fresh))
             }
             ListEdit::Retract(range) => Ok((self.retract(range, placing, op, settle)?, Vec::new())),
@@ -1641,7 +1648,7 @@ impl List {
                     });
                     self.show(parent, rank, &placed, &mut values)?;
                     for (offset, (_, content)) in (0..len).zip(run) {
-                        if let Content::Value(value) = content {
+                        if let (false, Content::Value(value)) = (self.plain, content) {
                             fresh.push((key.add(offset), value.clone()));
                         }
                     }
@@ -1732,7 +1739,7 @@ impl List {
                 };
                 bytes.raw(&children);
             }
-            let leaf = Leaf::new(&item.bytes()[..], &bytes.0, 1, data);
+            let leaf = Leaf::new(&item.bytes()[..], &bytes.0, 1, data.map(Data::bytes));
             self.sibling(parent)
                 .view
                 .replace(spot.visible, spot.visible + 1, vec![leaf])?;

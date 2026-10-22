@@ -3,7 +3,7 @@
 //! digested as the visible digest names a value (`val(v) = H(value, encode(v))`).
 //! `packages/embedded/src/sequence/values.ts` is the same.
 
-use value::{Domain, Object, Value};
+use value::{Domain, Hasher, Object, Value};
 
 pub struct Values;
 
@@ -64,10 +64,12 @@ impl Values {
         }
     }
 
-    /// `val(v) = H(value, encode(v))`.
+    /// `val(v) = H(value, encode(v))`, the encoding fed to the hash as it is written.
     #[must_use]
     pub fn digest(value: &Value) -> [u8; 32] {
-        Self::hash(&value.encode())
+        let mut hasher = Hasher::new(Domain::VISIBLE_VALUE);
+        hasher.value(value);
+        hasher.finish()
     }
 
     /// `val(v)` of a value already encoded.

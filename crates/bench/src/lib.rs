@@ -25,7 +25,7 @@ pub struct V2 {
     mint: Mint,
     seq: u64,
     /// The last record's bytes, its buffer kept from one patch to the next.
-    record: value::Writer,
+    record: value::Writer<'static>,
 }
 
 impl Default for V2 {

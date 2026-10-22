@@ -38,6 +38,9 @@
 //!   key that steps over the others' stretches shows.
 //! - `reopened` (M2): that text persisted, opened again and typed into inside every stretch:
 //!   within `n log n` too.
+//! - `leaves` (Q10): a value of `n` and `10n` bytes written by a mark, a set add, a map assign, a
+//!   list insert, a tree node's placement (`cycle`) and a record's size check, in the copies of its
+//!   encoding each allocates and peaks at: a leaf encodes a value once, into its own buffer.
 #![expect(
     clippy::cast_precision_loss,
     reason = "a measurement harness: its sizes and counts stay far below 2^52"
@@ -945,10 +948,27 @@ fn encode_lines(n: u64) -> Vec<String> {
     )]
 }
 
-/// A value of `n` bytes written into a leaf by a mark, a set, a map and the size check of a
-/// record's write: the bytes the allocator was asked for in each, and the encoding's. A set
-/// member is also its own key, which the leaf names and the tree searches by.
-fn leaves(n: u64) -> Result<Vec<(&'static str, u64, u64)>, String> {
+/// A list of `kind` holding nothing, then the allocator's work placing one item of `value` in it.
+fn inserted(kind: &Kind, value: Value) -> Result<heap::Usage, String> {
+    let mut field = Field::new(kind).map_err(fail)?;
+    let edits = edit(
+        Vec::new(),
+        ListEdit::Place {
+            parent: None,
+            left: None,
+            values: vec![value],
+        },
+    );
+    let (usage, done) = HEAP.measure(|| place(&mut field, 1, 0, &edits));
+    done?;
+    Ok(usage)
+}
+
+/// A value of `n` bytes written into a leaf by a mark, a set, a map, a list, a tree (the kinds
+/// harness's `cycle`) and the size check of a record's write: what the allocator did in each, and
+/// the encoding's size. A set member is also its own key, which the leaf names and the tree
+/// searches by.
+fn leaves(n: u64) -> Result<Vec<(&'static str, heap::Usage, u64)>, String> {
     let value = Value::Bytes(vec![7; usize::try_from(n).unwrap_or(0)]);
     let size = value.encode().len() as u64;
     let mut text = Text::rich(0);
@@ -972,8 +992,16 @@ fn leaves(n: u64) -> Result<Vec<(&'static str, u64, u64)>, String> {
     let (member, done) = HEAP.measure(|| set.apply(&added, 0));
     done.map_err(fail)?;
     let mut map = Map::new(0, std::sync::Arc::from([])).map_err(fail)?;
-    let (assigned, done) = HEAP.measure(|| map.assign("k", value));
+    let input = value.clone();
+    let (assigned, done) = HEAP.measure(|| map.assign("k", input));
     done.map_err(fail)?;
+    let item = inserted(&Kind::List(Box::new(Kind::Value)), value.clone())?;
+    let mut node = Object::new();
+    node.insert("v", value);
+    let cycle = inserted(
+        &Kind::Tree(Box::new(Kind::Map(Vec::new()))),
+        Value::Object(node),
+    )?;
     let edits = [Edit {
         path: Vec::new(),
         form: EditForm::Keyed(added),
@@ -981,45 +1009,55 @@ fn leaves(n: u64) -> Result<Vec<(&'static str, u64, u64)>, String> {
     let (checked, done) = HEAP.measure(|| Logged::check(false, &edits));
     done.map_err(fail)?;
     Ok(vec![
-        ("mark", marked.allocated, size),
-        ("set add", member.allocated, size),
-        ("map assign", assigned.allocated, size),
-        ("size check", checked.allocated, size),
+        ("mark", marked, size),
+        ("set add", member, size),
+        ("map assign", assigned, size),
+        ("list insert", item, size),
+        ("cycle", cycle, size),
+        ("size check", checked, size),
     ])
 }
 
-/// What a leaf holds beside its value, which no value's size scales.
-const SLACK: u64 = 1024;
-
+/// A leaf's copies of its value at `n` and `10n` bytes: what an operation allocates and peaks at
+/// more for the larger value, over its encoding's growth, so what holds no value (the view's
+/// pages, the order's runs) counts nowhere. Its allocations stay the same at both sizes.
 fn leaf_lines(n: u64) -> Result<Vec<String>, String> {
     let (small, large) = (leaves(n)?, leaves(10 * n)?);
-    Ok(small
-        .into_iter()
-        .zip(large)
-        .map(|((name, small, small_size), (_, large, large_size))| {
-            let times = match name {
-                "size check" => 0,
-                "set add" => 3,
-                "map assign" => 2,
-                _ => 4,
-            };
-            let bound = if times == 0 {
-                "0".to_owned()
-            } else {
-                format!("<= {times}x the encoding + {SLACK}")
-            };
-            let ok = small <= times * small_size + SLACK && large <= times * large_size + SLACK;
-            super::gate(
+    let mut out = Vec::new();
+    for ((name, small, small_size), (_, large, large_size)) in small.into_iter().zip(large) {
+        let copies = match name {
+            "size check" => 0,
+            "map assign" => 1,
+            "cycle" => 3,
+            _ => 2,
+        };
+        let grown = large_size.saturating_sub(small_size);
+        let bound = format!("<= {copies}x the encoding's growth");
+        for (unit, at, at10) in [
+            ("bytes allocated", small.allocated, large.allocated),
+            ("peak bytes", small.peak, large.peak),
+        ] {
+            out.push(super::gate(
                 "Q10",
                 name,
-                "bytes allocated",
+                unit,
                 (n, 10 * n),
-                (small, large),
+                (at, at10),
                 &bound,
-                ok,
-            )
-        })
-        .collect())
+                at10.saturating_sub(at) <= copies * grown,
+            ));
+        }
+        out.push(super::gate(
+            "Q10",
+            name,
+            "allocations",
+            (n, 10 * n),
+            (small.blocks, large.blocks),
+            "equal",
+            small.blocks == large.blocks,
+        ));
+    }
+    Ok(out)
 }
 
 pub(crate) fn run() -> Result<Vec<String>, String> {
@@ -1040,7 +1078,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         linear("Q9", "settle", 1_000, settles(1_000)?, settles(10_000)?),
         linear("M1", "overlaps", 50, overlaps(50)?, overlaps(500)?),
         linear("M2", "reopened", 50, reopened(50)?, reopened(500)?),
-        leaf_lines(10_000)?,
+        leaf_lines(1_000)?,
     ]
     .concat())
 }

@@ -44,12 +44,20 @@ export interface Leaf {
 /** A value digest's bytes. */
 const DIGEST = 32;
 
+/**
+ * Where a grammar puts a leaf's key within its bytes, as Rust's `KEY_AT`: after their tag (a map
+ * key's), after a tag and a length (a set member's), at their start (a directory entry).
+ */
+const KEY_AT = [1, 5, 0] as const;
+
 const invariantLeaf = (): never => {
   throw new EmbeddedInvariantError("sequence: a packed run that holds a page");
 };
 
 /** A leaf as a page's row holds it. */
 export class Row implements Leaf {
+  /** Its key, a view of its bytes where they hold it, so a key is not kept twice. */
+  readonly key: Uint8Array;
   #level: number | undefined;
   #bytes: Uint8Array | undefined;
   /**
@@ -60,15 +68,29 @@ export class Row implements Leaf {
   #trimmed: boolean | undefined;
 
   constructor(
-    readonly key: Uint8Array,
+    key: Uint8Array,
     readonly weight: number,
     bytes: Uint8Array,
     readonly data: Uint8Array | undefined,
     /** Its key's level, when a page that held it said so. */
     level?: number,
   ) {
+    this.key = Row.#within(key, bytes);
     this.#bytes = bytes;
     this.#level = level;
+  }
+
+  /** `key` as a view of `bytes` where they hold it, or `key` itself. */
+  static #within(key: Uint8Array, bytes: Uint8Array): Uint8Array {
+    for (const at of KEY_AT) {
+      const end = at + key.length;
+      if (end > bytes.length) continue;
+      let held = true;
+      for (let index = 0; held && index < key.length; index++)
+        held = bytes[at + index] === key[index];
+      if (held) return bytes.subarray(at, end);
+    }
+    return key;
   }
 
   /** A row a packed page holds without its data's value digest, which ends its bytes. */

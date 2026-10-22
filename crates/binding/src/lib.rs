@@ -160,7 +160,7 @@ pub struct Reply;
 impl Reply {
     /// A reply that answers, its answer of `answer` bytes still to be written.
     #[must_use]
-    pub fn ok(answer: usize) -> Writer {
+    pub fn ok(answer: usize) -> Writer<'static> {
         let mut out = Writer::with_capacity(1 + answer + FRAME);
         out.byte(OK);
         out
@@ -169,7 +169,7 @@ impl Reply {
     /// A reply that answers what `size` measured, its parts' pieces moved in: the browser module
     /// hands them over where they lie, and a native host, which joins them, keeps room for them.
     #[must_use]
-    pub fn sized(size: &Writer) -> Writer {
+    pub fn sized(size: &Writer<'_>) -> Writer<'static> {
         let whole = if cfg!(target_family = "wasm") {
             size.inline() + room(size.parted())
         } else {

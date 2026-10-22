@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use value::Domain;
+use value::{Domain, Value};
 
 use crate::digest::Digest;
 use crate::error::{Error, Miss};
@@ -54,6 +54,49 @@ fn narrow(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
 }
 
+/// What a leaf renders beside its bytes, written straight into its buffer: `head`, then a value's
+/// encoding, so a value is encoded once, where its leaf keeps it.
+#[derive(Clone, Copy)]
+pub struct Data<'a> {
+    pub head: &'a [u8],
+    pub value: Option<&'a Value>,
+}
+
+impl<'a> Data<'a> {
+    #[must_use]
+    pub const fn bytes(bytes: &'a [u8]) -> Self {
+        Self {
+            head: bytes,
+            value: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn value(value: &'a Value) -> Self {
+        Self {
+            head: &[],
+            value: Some(value),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.head.len()
+            + self.value.map_or(0, |value| {
+                let mut measured = value::Writer::measure();
+                value.write(&mut measured);
+                measured.size()
+            })
+    }
+
+    fn write(&self, out: &mut [u8]) {
+        let (head, rest) = out.split_at_mut(self.head.len());
+        head.copy_from_slice(self.head);
+        if let Some(value) = self.value {
+            value.write(&mut value::Writer::filling(rest));
+        }
+    }
+}
+
 impl Leaf {
     /// A leaf of `head`, a key of `len` bytes `fill` writes, `tail` and `data`, in one buffer; its
     /// bytes are all of them but the data, or, unshared, `head` alone.
@@ -65,11 +108,11 @@ impl Leaf {
         tail: &[u8],
         shared: bool,
         weight: u64,
-        data: Option<&[u8]>,
+        data: Option<Data<'_>>,
     ) -> Self {
         let size = head.len() + len + tail.len();
-        let data_bytes = data.unwrap_or_default();
-        let mut buf: Arc<[u8]> = std::iter::repeat_n(0, size + data_bytes.len()).collect();
+        let data_len = data.as_ref().map_or(0, Data::len);
+        let mut buf: Arc<[u8]> = std::iter::repeat_n(0, size + data_len).collect();
         if let Some(out) = Arc::get_mut(&mut buf) {
             let (front, rest) = out.split_at_mut(head.len());
             front.copy_from_slice(head);
@@ -77,7 +120,9 @@ impl Leaf {
             fill(key);
             let (back, rest) = rest.split_at_mut(tail.len());
             back.copy_from_slice(tail);
-            rest.copy_from_slice(data_bytes);
+            if let Some(data) = &data {
+                data.write(rest);
+            }
         }
         let end = narrow(buf.len());
         Self {
@@ -99,14 +144,14 @@ impl Leaf {
         len: usize,
         fill: &mut dyn FnMut(&mut [u8]),
         tail: &[u8],
-        data: Option<&[u8]>,
+        data: Option<Data<'_>>,
     ) -> Self {
         Self::built(head, len, fill, tail, true, 1, data)
     }
 
     /// A leaf of `key`, `bytes` and `data`, the key shared with the bytes where they hold it.
     #[must_use]
-    pub fn new(key: &[u8], bytes: &[u8], weight: u64, data: Option<&[u8]>) -> Self {
+    pub fn new(key: &[u8], bytes: &[u8], weight: u64, data: Option<Data<'_>>) -> Self {
         let fill = &mut |out: &mut [u8]| out.copy_from_slice(key);
         for at in KEY_AT {
             if bytes.get(at..).is_some_and(|rest| rest.starts_with(key)) {
@@ -143,7 +188,7 @@ impl Leaf {
     /// The leaf with `data` in place of its own.
     #[must_use]
     pub fn with_data(&self, data: Option<&[u8]>) -> Self {
-        Self::new(self.key(), self.bytes(), self.weight, data)
+        Self::new(self.key(), self.bytes(), self.weight, data.map(Data::bytes))
     }
 }
 
@@ -2404,7 +2449,11 @@ impl Item {
                 } else {
                     None
                 };
-                (Node::Leaf(Leaf::new(key, bytes, weight, data)), 0, None)
+                (
+                    Node::Leaf(Leaf::new(key, bytes, weight, data.map(Data::bytes))),
+                    0,
+                    None,
+                )
             }
             _ => (
                 Node::Page(Key::read(reader)?),

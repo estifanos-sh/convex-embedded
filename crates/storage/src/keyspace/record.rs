@@ -44,7 +44,7 @@ const fn digest(generated: &str) -> u64 {
 
 /// A record being written, column by column.
 #[derive(Default)]
-pub(crate) struct Record(value::Writer);
+pub(crate) struct Record(value::Writer<'static>);
 
 impl Record {
     /// A record whose columns take about `bytes`: a record carrying a large payload is sized for

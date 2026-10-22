@@ -7,12 +7,14 @@ use crate::{Message, Parts};
 /// The encoder of the call protocol: one buffer every value appends to, or, made by
 /// [`Writer::measure`], only the count of the bytes it would hold, so an encoding can be sized
 /// exactly before it is written, or, made by `Writer::hashing`, a hash fed the bytes as they are
-/// written, so a digest never builds the encoding first.
+/// written, so a digest never builds the encoding first, or, made by [`Writer::filling`], a buffer
+/// the caller sized, so an encoding lands in its one home without a buffer of its own first.
 #[derive(Debug, Default)]
-pub struct Writer {
+pub struct Writer<'a> {
     bytes: Vec<u8>,
     measured: Option<usize>,
     hashed: Option<Sha256>,
+    filled: Option<(&'a mut [u8], usize)>,
     /// Where among the bytes the pieces stand ([`Message`]).
     place: usize,
     pieces: Vec<Vec<u8>>,
@@ -20,7 +22,7 @@ pub struct Writer {
     parted: (usize, usize),
 }
 
-impl Writer {
+impl<'a> Writer<'a> {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -59,6 +61,16 @@ impl Writer {
     pub fn measure() -> Self {
         Self {
             measured: Some(0),
+            ..Self::default()
+        }
+    }
+
+    /// A writer that writes into `out`, front to back: what it is given past `out`'s end is
+    /// dropped, so `out` is sized by a [`Self::measure`] first.
+    #[must_use]
+    pub fn filling(out: &'a mut [u8]) -> Self {
+        Self {
+            filled: Some((out, 0)),
             ..Self::default()
         }
     }
@@ -150,6 +162,12 @@ impl Writer {
             hash.update(bytes);
         } else if let Some(measured) = &mut self.measured {
             *measured += bytes.len();
+        } else if let Some((out, at)) = &mut self.filled {
+            let end = *at + bytes.len();
+            if let Some(room) = out.get_mut(*at..end) {
+                room.copy_from_slice(bytes);
+            }
+            *at = end;
         } else {
             self.bytes.extend_from_slice(bytes);
         }
@@ -164,7 +182,11 @@ impl Writer {
     }
 
     pub fn u64(&mut self, value: u64) {
-        if let Some(hash) = &mut self.hashed {
+        if let Some(measured) = &mut self.measured {
+            *measured += Self::width(value);
+        } else if self.hashed.is_none() && self.filled.is_none() {
+            Self::varint(&mut self.bytes, value);
+        } else {
             let mut spelled = [0u8; 10];
             let mut width = 0;
             let mut rest = value;
@@ -177,11 +199,7 @@ impl Writer {
                     break;
                 }
             }
-            hash.update(&spelled[..width]);
-        } else if let Some(measured) = &mut self.measured {
-            *measured += Self::width(value);
-        } else {
-            Self::varint(&mut self.bytes, value);
+            self.extend(&spelled[..width]);
         }
     }
 

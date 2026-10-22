@@ -14,7 +14,7 @@ use crate::journal::REPLAYED;
 
 #[derive(Default)]
 pub struct Outbox {
-    released: Writer,
+    released: Writer<'static>,
     /// Each watch that owes an answer, with the commit sequence of the first change it owes one
     /// for.
     owed: BTreeMap<u32, u64>,

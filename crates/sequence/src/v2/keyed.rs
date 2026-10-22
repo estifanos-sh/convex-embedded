@@ -9,7 +9,6 @@
 //! leaves: an entry, sequenced before every fold, leaves a claimed slot as the fold set it, and the
 //! record's own entry releases its claim.
 
-use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -21,7 +20,7 @@ use crate::key::Key;
 use crate::shared::ARC;
 use crate::values::Values;
 
-use super::view::{Hashes, Leaf, View};
+use super::view::{Data, Hashes, Leaf, View};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum KeyedEdit {
@@ -178,17 +177,24 @@ fn claimed(data: &[u8]) -> (u64, Option<&[u8]>) {
     }
 }
 
-/// The data of a slot holding `value` (none once unset), claimed by `claim` when it is a fold's.
-fn data(encoded: Option<&[u8]>, claim: u64) -> Option<Cow<'_, [u8]>> {
-    if claim == 0 {
-        return encoded.map(Cow::Borrowed);
+/// A slot's claim as its data spells it before its value: `CLAIMED ‖ u64(claim)` for a fold's,
+/// nothing for an entry's.
+struct Claim([u8; 9], usize);
+
+impl Claim {
+    fn new(claim: u64) -> Self {
+        let mut head = [CLAIMED; 9];
+        head[1..].copy_from_slice(&claim.to_be_bytes());
+        Self(head, if claim == 0 { 0 } else { head.len() })
     }
-    let mut out = vec![CLAIMED];
-    out.extend_from_slice(&claim.to_be_bytes());
-    if let Some(encoded) = encoded {
-        out.extend_from_slice(encoded);
+
+    /// The data of a slot holding `value` (none once unset), under this claim.
+    fn data<'a>(&'a self, value: Option<&'a Value>) -> Option<Data<'a>> {
+        (value.is_some() || self.1 > 0).then(|| Data {
+            head: &self.0[..self.1],
+            value,
+        })
     }
-    Some(Cow::Owned(out))
 }
 
 /// The claim of the leaf at `at`, when the view holds one there.
@@ -202,7 +208,7 @@ fn claim(view: &View, at: u64, held: bool) -> Result<u64, Error> {
         .unwrap_or(0))
 }
 
-pub(super) fn leaf(name: &[u8], bytes: &[u8], data: Option<&[u8]>) -> Leaf {
+pub(super) fn leaf(name: &[u8], bytes: &[u8], data: Option<Data<'_>>) -> Leaf {
     Leaf::new(name, bytes, 1, data)
 }
 
@@ -286,13 +292,13 @@ impl Map {
         if claim == 0 && self::claim(&self.view, at, held)? > 0 {
             return Ok(());
         }
+        let claimed = Claim::new(claim);
         let leaves = match (&value, claim) {
             (None, 0) => Vec::new(),
-            (None, _) => vec![leaf(&name, &[], data(None, claim).as_deref())],
+            (None, _) => vec![leaf(&name, &[], claimed.data(None))],
             (Some(value), _) => {
-                let encoded = value.encode();
-                let slot = Self::slot(key, &encoded);
-                vec![leaf(&name, &slot, data(Some(&encoded), claim).as_deref())]
+                let slot = Self::slot(key, value);
+                vec![leaf(&name, &slot, claimed.data(Some(value)))]
             }
         };
         if held || !leaves.is_empty() {
@@ -320,22 +326,21 @@ impl Map {
         let value = self.plain.get(key).cloned();
         let leaves = match &value {
             Some(value) => {
-                let encoded = value.encode();
-                let slot = Self::slot(key, &encoded);
-                vec![leaf(&name, &slot, Some(&encoded))]
+                let slot = Self::slot(key, value);
+                vec![leaf(&name, &slot, Some(Data::value(value)))]
             }
             None => Vec::new(),
         };
         self.view.replace(at, at + 1, leaves)
     }
 
-    fn slot(key: &str, encoded: &[u8]) -> Vec<u8> {
+    fn slot(key: &str, value: &Value) -> Vec<u8> {
         let mut bytes = Grammar::default();
         bytes
             .byte(0x05)
             .lp(key.as_bytes())
             .byte(0)
-            .raw(&Values::hash(encoded));
+            .raw(&Values::digest(value));
         bytes.0
     }
 
@@ -495,15 +500,14 @@ impl Set {
 
     /// The leaf member `value` stands as, its key written into the leaf where it is searched by.
     fn added(value: &Value, claim: u64) -> Leaf {
-        let encoded = value.encode();
         let len = Key::len(value);
         let [a, b, c, d] = u32::try_from(len).unwrap_or(u32::MAX).to_be_bytes();
         Leaf::filled(
             &[0x06, a, b, c, d],
             len,
             &mut |out| Key::fill(value, out),
-            &Values::hash(&encoded),
-            data(Some(&encoded), claim).as_deref(),
+            &Values::digest(value),
+            Claim::new(claim).data(Some(value)),
         )
     }
 
@@ -511,7 +515,7 @@ impl Set {
     fn removed(key: &[u8], claim: u64) -> Vec<Leaf> {
         match claim {
             0 => Vec::new(),
-            _ => vec![leaf(key, &[], data(None, claim).as_deref())],
+            _ => vec![leaf(key, &[], Claim::new(claim).data(None))],
         }
     }
 
