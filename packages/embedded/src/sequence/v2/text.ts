@@ -259,11 +259,12 @@ class Chars implements Leaf {
   }
 }
 
-/** A version's tops as persisted: the order's, the view's and a rich text's mark view's. */
+/** A version's tops as persisted: the order's, the view's, and a rich text's mark view's and starts'. */
 export interface Roots {
   readonly order: Child | undefined;
   readonly view: Item | undefined;
   readonly marks: Item | undefined;
+  readonly starts: Item | undefined;
   /** The field's reclaims (`Aliases`), which every author in its order is read through. */
   readonly aliases: Aliases;
 }
@@ -464,6 +465,7 @@ export class Text {
     let total = this.order.content(limit);
     if (total <= limit) total += this.view.content(limit - total);
     if (total <= limit && this.rich !== undefined) total += this.rich.view.content(limit - total);
+    if (total <= limit && this.rich !== undefined) total += this.rich.starts.content(limit - total);
     return total;
   }
 
@@ -472,6 +474,7 @@ export class Text {
     this.order.forget(into);
     this.view.forget(into);
     this.rich?.view.forget(into);
+    this.rich?.starts.forget(into);
   }
 
   /** Write the order's and the view's nodes changed since as pages: the version's tops. */
@@ -480,6 +483,7 @@ export class Text {
       order: this.order.persist(nodes),
       view: this.view.persist(nodes, hashes),
       marks: this.rich?.view.persist(nodes, hashes),
+      starts: this.rich?.starts.persist(nodes, hashes),
       aliases: this.order.aliases,
     };
   }
@@ -551,7 +555,11 @@ export class Text {
     text.view = View.open(container, roots.view);
     text.overrides = new Held(OVERRIDE, overrides);
     text.marks = new Held(MARK, marks);
-    if (rich) text.rich = Marks.open(View.open(container, roots.marks, "marks"));
+    if (rich)
+      text.rich = Marks.open(
+        View.open(container, roots.marks, "marks"),
+        View.open(container, roots.starts, "starts"),
+      );
     return text;
   }
 
@@ -559,6 +567,7 @@ export class Text {
   load(page: Page, key: Key): void {
     if (page.tree === "order") this.order.load(page, key);
     else if (key.position.tree === "marks") this.rich?.view.load(page, key);
+    else if (key.position.tree === "starts") this.rich?.starts.load(page, key);
     else this.#view.load(page, key);
   }
 
@@ -595,6 +604,7 @@ export class Text {
   knows(position: Position): boolean {
     if (position.tree === "order") return this.order.knows(position);
     if (position.tree === "marks") return this.rich?.view.knows(position) ?? false;
+    if (position.tree === "starts") return this.rich?.starts.knows(position) ?? false;
     return this.#view.knows(position);
   }
 
@@ -653,7 +663,7 @@ export class Text {
   /** Take out the items from `low` through `high`, two reads of this version. */
   #delete(low: Spot, high: Spot, tag: Tag): readonly [number, number] {
     const [from, to] = Lane.ranks(low, high);
-    const left = this.rich?.removing(from, to);
+    const left = this.rich?.removing(this.order, from, to);
     new Lane(this).take(low, high, tag, false);
     if (left !== undefined) this.rich?.removed(this.order, left);
     this.#splice(from, to - from, undefined);

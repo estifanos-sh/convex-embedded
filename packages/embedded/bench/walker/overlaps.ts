@@ -63,7 +63,7 @@ export class OverlapCost {
     cost.#marks(n);
     const text = cost.#text.clone();
     const rich = text.rich;
-    if (rich !== undefined) text.rich = Marks.open(rich.view);
+    if (rich !== undefined) text.rich = Marks.open(rich.view, rich.starts);
     return OverlapCost.#work(text, () => cost.#type(text, { kind: "insert", rank: n, text: "b" }));
   }
 }

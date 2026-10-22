@@ -62,7 +62,13 @@ export class Writes extends Fields {
       dropped: 0,
     };
     if (kind === undefined || Texts.of(kind) !== undefined) {
-      const empty = { order: undefined, view: undefined, marks: undefined, aliases: Aliases.empty };
+      const empty = {
+        order: undefined,
+        view: undefined,
+        marks: undefined,
+        starts: undefined,
+        aliases: Aliases.empty,
+      };
       await this.db.insert("heads", {
         ...head,
         ...(kind === undefined ? {} : { kind }),

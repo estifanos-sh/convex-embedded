@@ -1291,7 +1291,7 @@ impl Composite {
                 v2::Tree::Order => {
                     v2::Page::Order(v2::OrderPage::decode(rest).map_err(|it| refused(&it))?)
                 }
-                v2::Tree::View | v2::Tree::Marks | v2::Tree::Directory => {
+                v2::Tree::View | v2::Tree::Marks | v2::Tree::Directory | v2::Tree::Starts => {
                     v2::Page::View(v2::ViewPage::decode(rest).map_err(|it| refused(&it))?)
                 }
             };

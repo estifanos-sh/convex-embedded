@@ -132,20 +132,21 @@ impl Track for Mark {
     }
 }
 
-/// A version's tops as persisted: the order's, the view's and a rich text's mark view's, and the
-/// field's reclaims.
+/// A version's tops as persisted: the order's, the view's, a rich text's mark view's and starts',
+/// and the field's reclaims.
 #[derive(Clone, Debug, Default)]
 pub struct Roots {
     pub order: Option<Child>,
     pub view: Option<Item>,
     pub marks: Option<Item>,
+    pub starts: Option<Item>,
     /// The field's reclaims (`Aliases`), which every author in its order is read through.
     pub aliases: Aliases,
 }
 
 impl Roots {
-    /// `opt(key summary lazy) opt(item) opt(item) aliases`: what a snapshot's last page names its
-    /// pages by.
+    /// `opt(key summary lazy) opt(item) opt(item) opt(item) aliases`: what a snapshot's last page
+    /// names its pages by.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = value::Writer::new();
@@ -156,6 +157,7 @@ impl Roots {
         });
         out.option(self.view.as_ref(), &mut |out, top| top.write(out));
         out.option(self.marks.as_ref(), &mut |out, top| top.write(out));
+        out.option(self.starts.as_ref(), &mut |out, top| top.write(out));
         self.aliases.write(&mut out);
         out.finish()
     }
@@ -179,11 +181,13 @@ impl Roots {
         })?;
         let view = reader.option(&mut |reader| Item::read(reader))?;
         let marks = reader.option(&mut |reader| Item::read(reader))?;
+        let starts = reader.option(&mut |reader| Item::read(reader))?;
         let aliases = Aliases::read(reader)?;
         Ok(Self {
             order,
             view,
             marks,
+            starts,
             aliases,
         })
     }
@@ -570,6 +574,10 @@ impl Text {
                 Some(rich) => rich.view.persist(nodes, hashes)?,
                 None => None,
             },
+            starts: match &mut self.rich {
+                Some(rich) => rich.starts.persist(nodes, hashes)?,
+                None => None,
+            },
             aliases: self.order.aliases.clone(),
         })
     }
@@ -581,6 +589,7 @@ impl Text {
         changed |= self.view.unshare(gone);
         if let Some(rich) = &mut self.rich {
             changed |= rich.view.unshare(gone);
+            changed |= rich.starts.unshare(gone);
         }
         changed
     }
@@ -598,7 +607,8 @@ impl Text {
         text.order.load(nodes)?;
         if rich {
             let view = View::open_of(container, Tree::Marks, nodes, roots.marks.as_ref())?;
-            text.rich = Some(Marks::open(view, true));
+            let starts = View::open_of(container, Tree::Starts, nodes, roots.starts.as_ref())?;
+            text.rich = Some(Marks::open(view, starts, true));
         }
         Ok(text)
     }
@@ -647,7 +657,8 @@ impl Text {
         let (overrides, marks) = lists;
         let rich = if rich {
             let view = View::lazy(container, Tree::Marks, nodes, roots.marks.as_ref())?;
-            Some(Marks::open(view, false))
+            let starts = View::lazy(container, Tree::Starts, nodes, roots.starts.as_ref())?;
+            Some(Marks::open(view, starts, false))
         } else {
             None
         };
@@ -961,7 +972,7 @@ impl Text {
     fn delete(&mut self, low: &Spot, high: &Spot, tag: Tag) -> Result<(u64, u64), Error> {
         let (from, to) = Lane::ranks(low, high)?;
         let left = match &mut self.rich {
-            Some(rich) => rich.removing(from, to)?,
+            Some(rich) => rich.removing(&self.order, from, to)?,
             None => Vec::new(),
         };
         self.lane().take(low, high, tag, false)?;
@@ -1377,6 +1388,9 @@ impl super::inline::Trees for Text {
         if let (true, Some(rich)) = (total <= limit, &self.rich) {
             total += rich.view.content(limit - total)?;
         }
+        if let (true, Some(rich)) = (total <= limit, &self.rich) {
+            total += rich.starts.content(limit - total)?;
+        }
         Ok(total)
     }
 
@@ -1386,7 +1400,9 @@ impl super::inline::Trees for Text {
         self.view
             .forget(into.as_mut().map(|into| &mut **into as &mut dyn Nodes))?;
         if let Some(rich) = &mut self.rich {
-            rich.view.forget(into)?;
+            rich.view
+                .forget(into.as_mut().map(|into| &mut **into as &mut dyn Nodes))?;
+            rich.starts.forget(into)?;
         }
         Ok(())
     }

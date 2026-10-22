@@ -396,6 +396,13 @@ export class ViewPage {
   }
 }
 
+/** Leaves `from..to` of a view and the leaves that replace them (`View.rewrite`). */
+export interface Rewrite {
+  readonly from: number;
+  readonly to: number;
+  readonly leaves: readonly Leaf[];
+}
+
 /** How a view's leaves differ from an earlier view's (`View.changes`), in the earlier one's. */
 export type Changed =
   | {
@@ -744,8 +751,9 @@ export class View {
     let before: number | undefined;
     for (;;) {
       for (const slot of block.items) {
+        if (at >= to) break;
         const held = slot.held;
-        if (at >= from && at < to && !(held instanceof Block)) {
+        if (at >= from && !(held instanceof Block)) {
           before ??= weight;
           out.push(held);
         }
@@ -759,6 +767,27 @@ export class View {
       weight = this.#weight;
     }
     return before ?? weight;
+  }
+
+  /**
+   * The leaves from `from` on, in order, until `each` answers false: each page entered at the leaf
+   * it starts from, none ahead of it stepped onto.
+   */
+  walk(from: number, each: (leaf: Leaf) => boolean): void {
+    let at = from;
+    while (at < this.leaves) {
+      const block = this.#pageAt(0, at);
+      const skip = at - this.#start;
+      if (skip >= block.items.length)
+        throw new EmbeddedInvariantError("sequence: view pages that do not tile their level");
+      for (let item = skip; item < block.items.length; item += 1) {
+        const held = block.items[item]?.held;
+        if (held === undefined || held instanceof Block)
+          throw new EmbeddedInvariantError("sequence: a leaf page holding a page");
+        if (!each(held)) return;
+        at += 1;
+      }
+    }
   }
 
   /**
@@ -826,6 +855,59 @@ export class View {
     this.#took = block;
     this.#start = start;
     return slots;
+  }
+
+  /**
+   * Apply `edits`, each leaves `from..to` replaced by its own, in order and apart: the edits that
+   * meet one level-0 page are one replace of the leaves from the first of them to the last, so each
+   * page is rewritten once however many of them it takes. Answers the leaves they took out, in
+   * order.
+   */
+  rewrite(edits: readonly Rewrite[]): Leaf[] {
+    const groups: Rewrite[][] = [];
+    let end = 0;
+    for (const edit of edits) {
+      const { from, to } = edit;
+      const group = groups.at(-1);
+      if (group === undefined || from > end) {
+        groups.push([edit]);
+        end = this.#ends(from);
+      } else group.push(edit);
+      end = Math.max(end, this.#ends(Math.max(to - 1, from)));
+    }
+    const taken: Leaf[][] = [];
+    for (const group of groups.reverse()) {
+      const from = group[0]?.from ?? 0;
+      const to = group.reduce((high, edit) => Math.max(high, edit.to), from);
+      const held: Leaf[] = [];
+      if (to > from) this.walk(from, (leaf) => held.push(leaf) < to - from);
+      const out: Leaf[] = [];
+      const took: Leaf[] = [];
+      let cursor = from;
+      const next = (): Leaf => {
+        const leaf = held[cursor - from];
+        if (leaf === undefined)
+          throw new EmbeddedInvariantError("sequence: a view short of its leaves");
+        cursor += 1;
+        return leaf;
+      };
+      for (const edit of group) {
+        while (cursor < edit.from) out.push(next());
+        while (cursor < edit.to) took.push(next());
+        out.push(...edit.leaves);
+      }
+      while (cursor < to) out.push(next());
+      this.replace(from, to, out);
+      taken.push(took);
+    }
+    return taken.reverse().flat();
+  }
+
+  /** The index past the last leaf of the level-0 page holding leaf `leaf`: none past an empty view. */
+  #ends(leaf: number): number {
+    if (!(this.#top?.held instanceof Block)) return 0;
+    const block = this.#pageAt(0, leaf);
+    return this.#start + block.items.length;
   }
 
   /**

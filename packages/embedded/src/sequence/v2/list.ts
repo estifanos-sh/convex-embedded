@@ -1113,6 +1113,7 @@ export class List {
         order: sibling.order.persist(into),
         view: sibling.view.persist(into, hashes),
         marks: undefined,
+        starts: undefined,
         aliases: this.#aliases,
       }));
       sibling.inline = inline !== undefined;

@@ -127,41 +127,50 @@ fn pages(writer: Writer) {
         ("order", roots.order.as_ref().map(|child| child.key.clone())),
         ("view", top(roots.view.as_ref())),
         ("marks", top(roots.marks.as_ref())),
+        ("starts", top(roots.starts.as_ref())),
     ];
     for (tree, key) in trees {
-        let mut stack: Vec<v2::Key> = key.into_iter().collect();
-        let mut at = 0;
-        while let Some(key) = stack.pop() {
-            let Ok(page) = v2::Nodes::read(&memory, &key) else {
-                println!("page.{tree} refused");
-                return;
-            };
-            line(&format!("page.{tree}.{at}"), &page.encode());
-            at += 1;
-            // A group's pages share its key, which their parent names once a page.
-            let mut push = |child: &v2::Key| {
-                if stack.last() != Some(child) {
-                    stack.push(child.clone());
-                }
-            };
-            match &*page {
-                v2::Page::Order(order) => {
-                    if let v2::Body::Branch(children) = &order.body {
-                        for child in children.iter().rev() {
-                            push(&child.key);
-                        }
+        if !walk(&memory, tree, key) {
+            return;
+        }
+    }
+}
+
+/// Lines `tree`'s pages from `key` top down; false once a page refuses to read.
+fn walk(memory: &v2::Memory, tree: &str, key: Option<v2::Key>) -> bool {
+    let mut stack: Vec<v2::Key> = key.into_iter().collect();
+    let mut at = 0;
+    while let Some(key) = stack.pop() {
+        let Ok(page) = v2::Nodes::read(memory, &key) else {
+            println!("page.{tree} refused");
+            return false;
+        };
+        line(&format!("page.{tree}.{at}"), &page.encode());
+        at += 1;
+        // A group's pages share its key, which their parent names once a page.
+        let mut push = |child: &v2::Key| {
+            if stack.last() != Some(child) {
+                stack.push(child.clone());
+            }
+        };
+        match &*page {
+            v2::Page::Order(order) => {
+                if let v2::Body::Branch(children) = &order.body {
+                    for child in children.iter().rev() {
+                        push(&child.key);
                     }
                 }
-                v2::Page::View(view) => {
-                    for item in view.items.iter().rev() {
-                        if let v2::Node::Page(child) = &item.node {
-                            push(child);
-                        }
+            }
+            v2::Page::View(view) => {
+                for item in view.items.iter().rev() {
+                    if let v2::Node::Page(child) = &item.node {
+                        push(child);
                     }
                 }
             }
         }
     }
+    true
 }
 
 /// One write of `value` onto `field` as a device authors it: its changes against the field,

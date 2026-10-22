@@ -1883,6 +1883,7 @@ impl List {
                     order: sibling.order.persist(into)?,
                     view: sibling.view.persist(into, hashes)?,
                     marks: None,
+                    starts: None,
                     aliases: aliases.clone(),
                 })
             })?;

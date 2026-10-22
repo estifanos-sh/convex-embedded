@@ -23,6 +23,8 @@ export const RICH = 0x02;
 export const MARK = 0x0a;
 /** A rich text's mark an unsequenced record claims, held only by a device's overlay. */
 export const CLAIM = 0x0b;
+/** A rich text's stretch's first scalar under its key, in the starts its marks are found by. */
+export const START = 0x0c;
 
 /** A leaf's or a page's bytes, framed as the grammar frames them. */
 export class Grammar {

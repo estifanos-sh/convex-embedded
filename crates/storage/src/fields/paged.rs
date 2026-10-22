@@ -254,7 +254,7 @@ impl Nodes for Paged<'_, '_> {
         self.keys.pages.read(key.position.tree, bytes.len());
         let page = match key.position.tree {
             Tree::Order => Page::Order(OrderPage::decode(&bytes).map_err(|it| refused(&it))?),
-            Tree::View | Tree::Marks | Tree::Directory => {
+            Tree::View | Tree::Marks | Tree::Directory | Tree::Starts => {
                 Page::View(ViewPage::decode(&bytes).map_err(|it| refused(&it))?)
             }
         };

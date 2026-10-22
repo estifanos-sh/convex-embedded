@@ -31,7 +31,9 @@
 //! - `settle` (Q9): a record moving `k` items of a list of plain values, each retracted since or
 //!   moved since by another writer, and the laws its placements leave: linear in `k`.
 //! - `overlaps` (M1): `n` stretches under `n` keys over a rich text, each overlapping every
-//!   other, assigned one by one: within `n log n`, never a pass over what each scalar renders.
+//!   other, assigned one by one: within `n log n`, never a pass over what each scalar renders,
+//!   counted in the items the mark view's and the starts' walks step onto too, so a lookup of one
+//!   key that steps over the others' stretches shows.
 //! - `reopened` (M2): that text persisted, opened again and typed into inside every stretch:
 //!   within `n log n` too.
 #![expect(
@@ -559,10 +561,18 @@ fn overlapping(n: u64) -> Result<Text, String> {
     Ok(text)
 }
 
+/// The items a rich text's mark view and starts stepped onto so far.
+fn stepped(text: &Text) -> u64 {
+    text.rich
+        .as_ref()
+        .map_or(0, |rich| rich.view.steps() + rich.starts.steps())
+}
+
 /// The `n` overlapping stretches assigned one by one, summed.
 fn overlaps(n: u64) -> Result<Cost, String> {
     let mut text = overlapping(n)?;
     let before = text.order.reads();
+    let steps = stepped(&text);
     let (usage, marked) = HEAP.measure(|| {
         for key in 0..n {
             mark(
@@ -580,7 +590,7 @@ fn overlaps(n: u64) -> Result<Cost, String> {
         reads: text.order.reads() - before,
         blocks: usage.blocks,
         bytes: 0,
-        steps: 0,
+        steps: stepped(&text) - steps,
     })
 }
 
@@ -606,13 +616,14 @@ fn reopened(n: u64) -> Result<Cost, String> {
     let (usage, typed) = HEAP.measure(|| {
         let mut opened = Text::open(0, &memory, &roots, lists, true).map_err(fail)?;
         insert(&mut opened, n, 10 * n, 2)?;
-        Ok::<u64, String>(opened.order.reads())
+        Ok::<(u64, u64), String>((opened.order.reads(), stepped(&opened)))
     });
+    let (reads, steps) = typed?;
     Ok(Cost {
-        reads: typed?,
+        reads,
         blocks: usage.blocks,
         bytes: 0,
-        steps: 0,
+        steps,
     })
 }
 
@@ -679,6 +690,7 @@ fn linear(item: &str, name: &str, n: u64, small: Cost, large: Cost) -> Vec<Strin
     [
         ("order reads", small.reads, large.reads),
         ("allocations", small.blocks, large.blocks),
+        ("view steps", small.steps, large.steps),
     ]
     .into_iter()
     .filter(|(_, at, at10)| *at > 0 || *at10 > 0)

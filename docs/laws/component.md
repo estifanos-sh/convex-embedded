@@ -7,7 +7,7 @@ Nothing is added to an app table's schema.
 
 - A collaborative field's head lives in the component (`heads`, `component/sequenced/fields.ts`):
   its kind and seq, the row and name it renders under, its version's tops (a text's `roots`: the
-  order's, the view's, a rich text's mark view's, and the field's aliases; any other kind's `tops`,
+  order's, the view's, a rich text's mark view's and starts', and the field's aliases; any other kind's `tops`,
   `Field.persist`: its directory's top and the next page container, and beside them its `lists`,
   `Field.lists`: the reclaims it took and each history container's overrides and
   own-authored-delete marks by its order's page container) and how many stored pages a `B` at its

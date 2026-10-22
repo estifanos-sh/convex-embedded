@@ -9,6 +9,7 @@
 //! are taken when a root is read, each new page hashed once, and `persist` writes the pages made
 //! since as rows.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -413,6 +414,23 @@ struct Grouping {
     read: FxHashSet<Key>,
 }
 
+/// The items a view's walks step onto: a relaxed load and store, never a lock, so a view stays
+/// `Sync`.
+#[derive(Debug, Default)]
+struct Steps(AtomicU64);
+
+impl Steps {
+    fn add(&self, count: u64) {
+        self.0.fetch_add(count, Ordering::Relaxed);
+    }
+}
+
+impl Clone for Steps {
+    fn clone(&self) -> Self {
+        Self(AtomicU64::new(self.0.load(Ordering::Relaxed)))
+    }
+}
+
 /// One container's view tree, by the item naming its top page.
 #[derive(Clone, Debug, Default)]
 pub struct View {
@@ -430,6 +448,8 @@ pub struct View {
     /// Pages not read standing in rows another version retired, which the next persist reads
     /// and writes again (`unshare`).
     forgotten: Vec<Stub>,
+    /// Items a stab, a placement, a search or a span stepped onto so far.
+    steps: Steps,
 }
 
 impl Slot {
@@ -554,7 +574,14 @@ impl View {
             loose: Vec::new(),
             cut: Vec::new(),
             forgotten: Vec::new(),
+            steps: Steps(AtomicU64::new(0)),
         }
+    }
+
+    /// Items a stab, a placement, a search or a span stepped onto so far.
+    #[must_use]
+    pub fn steps(&self) -> u64 {
+        self.steps.0.load(Ordering::Relaxed)
     }
 
     /// What an edit of its leaves changes, so [`Self::restore`] undoes it: an edit copies the
@@ -714,7 +741,11 @@ impl View {
         let mut before = None;
         loop {
             for slot in &block.slots {
-                if at >= from && at < to {
+                if at >= to {
+                    break;
+                }
+                self.steps.add(1);
+                if at >= from {
                     if let Held::Leaf(leaf) = &slot.held {
                         before.get_or_insert(weight);
                         out.push(leaf.clone());
@@ -734,6 +765,35 @@ impl View {
             weight = held;
         }
         Ok((before.unwrap_or(weight), out))
+    }
+
+    /// The leaves from `from` on, in order, until `each` answers false: each page entered at the
+    /// leaf it starts from, none ahead of it stepped onto.
+    pub fn walk(
+        &self,
+        from: u64,
+        each: &mut dyn FnMut(&Leaf) -> Result<bool, Error>,
+    ) -> Result<(), Error> {
+        let mut at = from;
+        while at < self.leaves() {
+            let (block, start, _) = self.page_at(0, at)?;
+            let rest = usize::try_from(at - start)
+                .ok()
+                .and_then(|skip| block.slots.get(skip..))
+                .filter(|rest| !rest.is_empty())
+                .ok_or_else(|| Error::mismatch("view pages that do not tile their level"))?;
+            for slot in rest {
+                self.steps.add(1);
+                let Held::Leaf(leaf) = &slot.held else {
+                    return Err(Error::mismatch("a leaf page holding a page"));
+                };
+                if !each(leaf)? {
+                    return Ok(());
+                }
+                at += 1;
+            }
+        }
+        Ok(())
     }
 
     /// The level-`level` page holding leaf `leaf` (the last page for the leaf past the end), the
@@ -810,6 +870,108 @@ impl View {
             }
         }
         Ok((slots, id))
+    }
+
+    /// The index of the first leaf `before` is false for, `before` being true for every leaf ahead
+    /// of those it is false for: one descent, each page's items told apart by their first leaf's
+    /// key, so it reads one page a level.
+    pub fn search(
+        &self,
+        before: &mut dyn FnMut(&[u8]) -> Result<bool, Error>,
+    ) -> Result<u64, Error> {
+        let Some(mut slot) = self.top.as_ref() else {
+            return Ok(0);
+        };
+        let mut index = 0;
+        loop {
+            if let Held::Leaf(leaf) = &slot.held {
+                self.steps.add(1);
+                return Ok(if before(leaf.key())? {
+                    index + 1
+                } else {
+                    index
+                });
+            }
+            let slots = &slot.page(self.container)?.slots;
+            let (mut low, mut high) = (0, slots.len());
+            while low < high {
+                let middle = low + (high - low) / 2;
+                self.steps.add(1);
+                if before(&slots[middle].first())? {
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            if low == 0 {
+                return Ok(index);
+            }
+            index += slots[..low - 1]
+                .iter()
+                .map(|child| child.leaves)
+                .sum::<u64>();
+            slot = &slots[low - 1];
+        }
+    }
+
+    /// Apply `edits`, each leaves `from..to` replaced by its leaf if any, in order and apart: the
+    /// edits that meet one level-0 page are one replace of the leaves from the first of them to
+    /// the last, so each page is rewritten once however many of them it takes. Answers the leaves
+    /// they took out.
+    pub fn rewrite(
+        &mut self,
+        mut edits: Vec<(u64, u64, Option<Leaf>)>,
+    ) -> Result<Vec<Leaf>, Error> {
+        let mut groups: Vec<usize> = Vec::new();
+        let mut end = 0;
+        for (at, (from, to, _)) in edits.iter().enumerate() {
+            if groups.is_empty() || *from > end {
+                groups.push(at);
+                end = self.ends(*from)?;
+            }
+            end = end.max(self.ends(to.saturating_sub(1).max(*from))?);
+        }
+        let mut took = Vec::new();
+        for &first in groups.iter().rev() {
+            let from = edits.get(first).map_or(0, |edit| edit.0);
+            let to = edits[first..].iter().fold(from, |to, edit| to.max(edit.1));
+            let mut left = to - from;
+            let mut held = Vec::with_capacity(usize::try_from(left).unwrap_or_default());
+            if left > 0 {
+                self.walk(from, &mut |leaf| {
+                    held.push(leaf.clone());
+                    left -= 1;
+                    Ok(left > 0)
+                })?;
+            }
+            let mut held = held.into_iter();
+            let mut out = Vec::with_capacity(held.len() + edits.len() - first);
+            let mut cursor = from;
+            for (start, end, leaf) in edits.drain(first..) {
+                while cursor < start {
+                    out.extend(held.next());
+                    cursor += 1;
+                }
+                while cursor < end {
+                    took.extend(held.next());
+                    cursor += 1;
+                }
+                out.extend(leaf);
+            }
+            out.extend(held);
+            self.replace(from, to, out)?;
+        }
+        Ok(took)
+    }
+
+    /// The index past the last leaf of the level-0 page holding leaf `leaf`: none past an empty
+    /// view.
+    fn ends(&self, leaf: u64) -> Result<u64, Error> {
+        if self.top.as_ref().is_none_or(|top| top.level().is_none()) {
+            return Ok(0);
+        }
+        let (block, start, _) = self.page_at(0, leaf)?;
+        Ok(start + u64::try_from(block.slots.len()).unwrap_or(u64::MAX))
     }
 
     /// Replace leaves `from..to` by `leaves`. Nothing is hashed here: the pages it makes carry
@@ -1210,6 +1372,7 @@ impl View {
         (low, high): (u64, u64),
         out: &mut Stabbed<'_>,
     ) -> Result<(), Error> {
+        self.steps.add(1);
         if before >= high || before + slot.reach <= low {
             return Ok(());
         }
@@ -1257,6 +1420,7 @@ impl View {
         let scalar = key.get(..ID);
         let mut index = 0;
         for slot in slots {
+            self.steps.add(1);
             let last = before + slot.weight;
             if last >= start {
                 if let Held::Leaf(leaf) = &slot.held {

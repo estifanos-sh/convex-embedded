@@ -20,6 +20,8 @@ pub(crate) const RICH: u8 = 0x02;
 pub(crate) const MARK: u8 = 0x0A;
 /// A rich text's mark an unsequenced record claims, held only by a device's overlay.
 pub(crate) const CLAIM: u8 = 0x0B;
+/// A rich text's stretch's first scalar under its key, in the starts its marks are found by.
+pub(crate) const START: u8 = 0x0C;
 
 /// A leaf's or a page's bytes, framed as the grammar frames them.
 #[derive(Default)]

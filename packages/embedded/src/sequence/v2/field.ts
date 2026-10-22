@@ -111,6 +111,7 @@ const tops = (roots: Roots): PageKey[] => {
   if (roots.order !== undefined) out.push(roots.order.key);
   if (roots.view?.node.kind === "page") out.push(roots.view.node.key);
   if (roots.marks?.node.kind === "page") out.push(roots.marks.node.key);
+  if (roots.starts?.node.kind === "page") out.push(roots.starts.node.key);
   return out;
 };
 
@@ -986,7 +987,13 @@ export class Field implements Base {
     const lazy = this.#lazy;
     const next = { next: Math.max(this.#next, lazy?.next ?? 0) };
     const view = (item: Item | undefined): Uint8Array =>
-      encodeRoots({ order: undefined, view: item, marks: undefined, aliases: Aliases.empty });
+      encodeRoots({
+        order: undefined,
+        view: item,
+        marks: undefined,
+        starts: undefined,
+        aliases: Aliases.empty,
+      });
     const changed = this.#changed.keys();
     this.#changed = new Starts();
     for (const handle of changed) {

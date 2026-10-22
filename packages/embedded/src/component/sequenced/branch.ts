@@ -219,7 +219,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
    * The text whose version is `roots`, its pages read through `store`, with its overrides and
    * marks: its view pages (and a rich text's marks) read whole, a level at a time, and its order
    * unloaded but for the pages past the version `ids` reads at (a fold's own), which no `ids` row
-   * names; every other order page is read as a step asks for it.
+   * names; every other order page, and a rich text's starts, is read as a step asks for it.
    */
   static async open<D extends QueryCtx["db"]>(
     this: void,
@@ -232,7 +232,9 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
   ): Promise<Descent<D>> {
     const text = Text.open(0, roots, [...held.overrides], [...held.marks], rich, ids);
     let level = Store.tops(roots).filter(
-      (key) => key.position.tree !== "order" || key.version > ids.version,
+      (key) =>
+        key.position.tree !== "starts" &&
+        (key.position.tree !== "order" || key.version > ids.version),
     );
     while (level.length > 0) {
       const pages = await Promise.all(level.map((key) => store.fetch(key)));

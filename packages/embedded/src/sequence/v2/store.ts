@@ -14,10 +14,13 @@ import { Codec } from "./codec";
 import type { OrderPage } from "./order";
 import type { ViewPage } from "./view";
 
-/** A page's tree: a container's order, its view, a rich text's mark view, or a field's directory. */
-export type Tree = "order" | "view" | "marks" | "directory";
+/**
+ * A page's tree: a container's order, its view, a rich text's mark view, a field's directory, or a
+ * rich text's starts (the mark view's stretches by key, `v2/marks.ts`).
+ */
+export type Tree = "order" | "view" | "marks" | "directory" | "starts";
 
-const TREES: readonly Tree[] = ["order", "view", "marks", "directory"];
+const TREES: readonly Tree[] = ["order", "view", "marks", "directory", "starts"];
 
 /**
  * A node's place: its tree, its container (a handle the field numbers its containers by), its
@@ -49,7 +52,7 @@ export class Position {
   }
 
   static read(reader: Reader): Position {
-    const tree = TREES[reader.tag(4)] as Tree;
+    const tree = TREES[reader.tag(5)] as Tree;
     const container = reader.u32();
     const level = reader.byte();
     return new Position(tree, container, level, reader.bytes().slice());

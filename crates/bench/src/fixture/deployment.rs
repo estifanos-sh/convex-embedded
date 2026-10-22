@@ -511,6 +511,13 @@ impl Deployment {
         {
             keys.push(key.clone());
         }
+        if let Some(v2::Item {
+            node: v2::Node::Page(key),
+            ..
+        }) = &roots.starts
+        {
+            keys.push(key.clone());
+        }
         while let Some(key) = keys.pop() {
             let Ok(page) = self.memory.read(&key) else {
                 self.counts.fail("a snapshot page".to_owned());

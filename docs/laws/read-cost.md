@@ -33,9 +33,16 @@ leaves are ordered by the rank their stretch starts at, each weighing how far pa
 before it its own starts, and each item carries how far the stretches under it reach. A change
 finds the stretches it meets by one stab of the view, which descends only into items that reach
 it, and moves the first stretch past it by rewriting that one leaf's weight, so a keystroke costs
-O(log M + stretches meeting it) mark pages, never every mark or every key, and reads no order page
-to rank a mark; a render reads the mark view whole and places each stretch by the weights before
-it. A composite's texts' views are read whole. The deployment opens a field of another kind
+O(log M + stretches meeting it) mark pages, never every mark or every key; a render reads the mark
+view whole and places each stretch by the weights before it. Beside it the starts, a second view
+tree its pages persist, hold one leaf a stretch, ordered by key and then by the rank of the
+stretch's first scalar, which the order ranks where a descent compares it: an assignment finds its
+own key's stretches by one descent of the starts, never stepping over another key's stretch. The
+starts hold no rank, so an insert or a removal moves none of their leaves; a keystroke that cuts
+stretches adds one leaf each for their right halves, placed by one descent that ranks the first
+scalars of that key's stretches it compares against, and the edits that meet one starts page
+rewrite it once. The starts are a function of the mark view, one leaf for each of its stretches'
+(key, first scalar), so a text's root digest, which names its value, does not hash them. A composite's texts' views are read whole. The deployment opens a field of another kind
 in part too ("App tables and the component"): a batch reads the directory entries, view and order
 pages its records touch and the paths above them, a `B` its directory and views whole and its
 orders where its steps reach, and a compile what its `B`'s frame does not carry. The overlay's pages are written again as the

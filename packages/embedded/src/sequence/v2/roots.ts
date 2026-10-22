@@ -1,7 +1,7 @@
 /**
  * A version's tops as a snapshot's opening names them:
- * `opt(key summary lazy) opt(item) opt(item) aliases`, the order's, the view's and a rich text's
- * mark view's, each item as a view page holds it (`Item.write`), and the field's reclaims
+ * `opt(key summary lazy) opt(item) opt(item) opt(item) aliases`, the order's, the view's, and a
+ * rich text's mark view's and starts', each item as a view page holds it (`Item.write`), and the field's reclaims
  * (`Aliases.write`). A device opens the version from the snapshot's pages by these.
  * `crates/sequence/src/v2/text.rs` `Roots` is the same.
  */
@@ -24,6 +24,7 @@ export function encodeRoots(roots: Roots): Uint8Array {
     });
     Codec.option(out, roots.view, (top) => top.write(out));
     Codec.option(out, roots.marks, (top) => top.write(out));
+    Codec.option(out, roots.starts, (top) => top.write(out));
     roots.aliases.write(out);
   });
 }
@@ -42,6 +43,7 @@ export function readRoots(reader: Reader): Roots {
   );
   const view = Codec.readOption(reader, () => Item.read(reader));
   const marks = Codec.readOption(reader, () => Item.read(reader));
+  const starts = Codec.readOption(reader, () => Item.read(reader));
   const aliases = Aliases.read(reader);
-  return { order, view, marks, aliases };
+  return { order, view, marks, starts, aliases };
 }

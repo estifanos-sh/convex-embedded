@@ -1123,6 +1123,7 @@ impl Field {
                 order: None,
                 view: item,
                 marks: None,
+                starts: None,
                 aliases: Aliases::default(),
             };
             let held = node.inline;

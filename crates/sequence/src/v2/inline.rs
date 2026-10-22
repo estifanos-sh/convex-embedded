@@ -136,7 +136,7 @@ impl Nodes for Inline {
         }
         let page = Arc::new(match key.position.tree {
             Tree::Order => Page::Order(OrderPage::decode(&held.bytes)?),
-            Tree::View | Tree::Marks | Tree::Directory => {
+            Tree::View | Tree::Marks | Tree::Directory | Tree::Starts => {
                 Page::View(ViewPage::decode(&held.bytes)?)
             }
         });

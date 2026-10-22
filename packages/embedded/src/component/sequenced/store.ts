@@ -163,6 +163,7 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     if (roots.order !== undefined) out.push(roots.order.key);
     if (roots.view?.node.kind === "page") out.push(roots.view.node.key);
     if (roots.marks?.node.kind === "page") out.push(roots.marks.node.key);
+    if (roots.starts?.node.kind === "page") out.push(roots.starts.node.key);
     return out;
   }
 

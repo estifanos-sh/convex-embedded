@@ -14,6 +14,13 @@
  * adds or takes out, and lands the stretches it leaves at their (rank, key) place.
  * `crates/sequence/src/v2/marks.rs` writes the same leaves in the same order.
  *
+ * An assignment finds its own key's stretches by the starts, a second view tree of one leaf a
+ * stretch, `0x0C ‖ lp(key) ‖ scalar(first)` keyed `lp(key) ‖ scalar(first)`, ordered by key and
+ * then by the rank of the stretch's first scalar, read off the order: a stab of the mark view would
+ * step over every other key's stretch reaching into its range. It holds no rank, so an insert or a
+ * removal moves none of its leaves; only a stretch whose first scalar changes moves its leaf, and
+ * a stretch an insert cuts in two adds its right half's.
+ *
  * A fold of an unsequenced record (placed at `FOLD` or past it) assigns with a claim, its fold seq,
  * beside each key, `0x0B ‖ scalar(first) ‖ scalar(last) ‖ u64(len) ‖ lp(key) ‖ u64(claim) ‖
  * opt(value)`, a retraction too, and an entry's assignment leaves a claimed scalar as the record set
@@ -24,8 +31,8 @@ import type { Value } from "convex/values";
 import type { Hasher } from "../../lib/digest";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Reader } from "../../lib/reader";
-import { CLAIM, Digest, Grammar, MARK as LEAF } from "../digest";
-import { ID } from "../id";
+import { CLAIM, Digest, Grammar, MARK as LEAF, START } from "../digest";
+import { ID, Id } from "../id";
 import { Values } from "../values";
 import type { Order } from "./order";
 import { Assigned } from "./assigned";
@@ -35,11 +42,16 @@ import { View } from "./view";
 /** Where a leaf's key starts in its bytes: after its tag, its two scalars and its length. */
 const KEYED = 9 + 2 * ID;
 
-/** A stretch: visible ranks `from..to` holding `held` under its key. */
+/**
+ * A stretch: visible ranks `from..to` holding `held` under its key, with its first and last
+ * scalars where a stretch it was cut from already named them.
+ */
 interface Stretch {
   readonly from: number;
   readonly to: number;
   readonly held: Assigned;
+  readonly first?: Id | undefined;
+  readonly last?: Id | undefined;
 }
 
 /** A stretch a change meets: its leaf's index in the view, its key and its ranks. */
@@ -52,8 +64,20 @@ interface Found {
 /** A key's stretches an insert cuts, or a removal leaves, to land once the order holds the change. */
 export type Landing = (readonly [string, readonly Stretch[]])[];
 
-/** A segment of a key's marks as a change rewrites it: ranks `from..to` and what it holds, if anything. */
-type Piece = [number, number, Assigned | undefined];
+/**
+ * A segment of a key's marks as a change rewrites it: ranks `from..to`, what it holds, if anything,
+ * and its first and last scalars where known.
+ */
+type Piece = [number, number, Assigned | undefined, Id | undefined, Id | undefined];
+
+/** A stretch's leaf as it lands: where it starts, its key, and its first scalar, new to the starts or not. */
+interface Landed {
+  readonly start: number;
+  readonly leaf: Leaf;
+  readonly key: string;
+  readonly first: Id;
+  readonly fresh: boolean;
+}
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -82,19 +106,22 @@ class Marked implements Leaf {
 
 /** A text's marks: the mark view over their stretches, read where a change lands. */
 export class Marks {
-  constructor(public view: View) {}
+  constructor(
+    public view: View,
+    public starts: View,
+  ) {}
 
   static empty(this: void, container: number): Marks {
-    return new Marks(View.of(container, "marks"));
+    return new Marks(View.of(container, "marks"), View.of(container, "starts"));
   }
 
   clone(): Marks {
-    return new Marks(this.view.clone());
+    return new Marks(this.view.clone(), this.starts.clone());
   }
 
-  /** The marks a version's mark view holds: nothing is read until a change or a render. */
-  static open(this: void, view: View): Marks {
-    return new Marks(view);
+  /** The marks a version's mark view and starts hold: nothing is read until a change or a render. */
+  static open(this: void, view: View, starts: View): Marks {
+    return new Marks(view, starts);
   }
 
   /** The key a leaf names. */
@@ -131,15 +158,8 @@ export class Marks {
     return new Assigned(value, claim);
   }
 
-  /** `key`'s leaf for `stretch`, weighing `weight`. */
-  static #leaf(this: void, order: Order, key: string, stretch: Stretch, weight = 0): Marked {
-    const at = (rank: number) => {
-      const spot = order.seekVisible(rank);
-      if (spot === undefined) throw new EmbeddedInvariantError("sequence: a stretch past the text");
-      return spot.id;
-    };
-    const first = at(stretch.from);
-    const last = at(stretch.to - 1);
+  /** `key`'s leaf for `stretch`, from scalar `first` to `last`, weighing `weight`. */
+  static #leaf(this: void, key: string, stretch: Stretch, first: Id, last: Id, weight = 0): Marked {
     const len = new Uint8Array(8);
     new DataView(len.buffer).setBigUint64(0, BigInt(stretch.to - stretch.from));
     const name = Values.utf8(key);
@@ -172,28 +192,140 @@ export class Marks {
     return new Marked(leaf.key, weight, leaf.bytes, leaf.data);
   }
 
-  /**
-   * The stretches meeting visible ranks `low..high`, `key`'s alone when given, in the view's order:
-   * one stab of it, which decodes only the leaves it keeps.
-   */
-  #meeting(low: number, high: number, key?: string): Found[] {
-    const name = key === undefined ? undefined : new Grammar().lp(Values.utf8(key)).bytes;
-    const keep = (leaf: Leaf): boolean =>
-      name === undefined || Values.bytes(leaf.key.subarray(ID), name) === 0;
-    return this.view.stab(low, high, keep).map(([index, start, leaf]) => ({
-      index,
-      key: Marks.#key(leaf),
-      stretch: {
-        from: start,
-        to: start + View.extent("marks", leaf),
-        held: Marks.#held(leaf),
-      },
-    }));
+  /** The stretch leaf `leaf` holds, starting at visible rank `start`. */
+  static #stretch(this: void, start: number, leaf: Leaf): Stretch {
+    const scalar = (at: number): Id => {
+      const id = Id.decode(leaf.bytes.subarray(at, at + ID));
+      if (id === undefined)
+        throw new EmbeddedInvariantError("sequence: a mark leaf with no scalars");
+      return id;
+    };
+    return {
+      from: start,
+      to: start + View.extent("marks", leaf),
+      held: Marks.#held(leaf),
+      first: scalar(1),
+      last: scalar(1 + ID),
+    };
   }
 
-  /** `key`'s stretches meeting visible ranks `low..high`, in rank order. */
-  #touching(key: string, low: number, high: number): Found[] {
-    return this.#meeting(low, high, key);
+  /** The stretches of every key meeting visible ranks `low..high`, in the view's order: one stab of it. */
+  #meeting(low: number, high: number): Found[] {
+    return this.view
+      .stab(low, high, () => true)
+      .map(([index, start, leaf]) => ({
+        index,
+        key: Marks.#key(leaf),
+        stretch: Marks.#stretch(start, leaf),
+      }));
+  }
+
+  /** The visible rank of the first scalar a starts leaf's key ends with. */
+  static #rank(this: void, order: Order, entry: Uint8Array): number {
+    const id = Id.decode(entry.subarray(entry.length - ID));
+    const spot = id === undefined ? undefined : order.locate(id);
+    if (spot === undefined)
+      throw new EmbeddedInvariantError("sequence: a mark start not in the text");
+    return spot.visible;
+  }
+
+  /**
+   * The index in the starts of the first leaf at or past `name` (`lp(key)`) starting at `rank`: one
+   * descent, ranking only the first scalars of `name`'s own leaves it compares against.
+   */
+  #seek(order: Order, name: Uint8Array, rank: number): number {
+    return this.starts.search((entry) => {
+      const named = Values.bytes(entry.subarray(0, entry.length - ID), name);
+      return named === 0 ? Marks.#rank(order, entry) < rank : named < 0;
+    });
+  }
+
+  /**
+   * `key`'s stretches meeting visible ranks `low..high`, in rank order: its starts from the one
+   * before `low`, each read off the mark view where it starts, so no other key's stretch is read.
+   */
+  #touching(order: Order, key: string, low: number, high: number): Found[] {
+    const name = new Grammar().lp(Values.utf8(key)).bytes;
+    const out: Found[] = [];
+    const from = this.#seek(order, name, low);
+    let at = Math.max(from - 1, 0);
+    this.starts.walk(at, ({ key: entry }) => {
+      const index = at;
+      at += 1;
+      if (Values.bytes(entry.subarray(0, entry.length - ID), name) !== 0) return index < from;
+      const start = Marks.#rank(order, entry);
+      if (start >= high) return false;
+      const placed = this.view.place(
+        start,
+        new Grammar().raw(entry.subarray(entry.length - ID)).raw(name).bytes,
+      );
+      const held = this.#at(placed);
+      if (held === undefined || held[0] + held[1].weight !== start)
+        throw new EmbeddedInvariantError("sequence: a mark start the mark view does not hold");
+      const stretch = Marks.#stretch(start, held[1]);
+      if (stretch.to > low) out.push({ index: placed, key, stretch });
+      return true;
+    });
+    return out;
+  }
+
+  /** `key` and scalar `first` as one string. */
+  static #named(this: void, key: string, first: Id): string {
+    return `${first.writer.hex}:${first.clock}:${key}`;
+  }
+
+  /** `key`'s starts leaf for first scalar `first`. */
+  static #entry(this: void, key: string, first: Id): Marked {
+    const name = new Grammar().lp(Values.utf8(key)).id(first).bytes;
+    return new Marked(name, 0, new Grammar().byte(START).raw(name).bytes, undefined);
+  }
+
+  /**
+   * The starts after a change: the leaves of `lifted` stretches no stretch of `kept` still starts
+   * on leave, and those of `landed` stretches starting on a scalar none started on come in. Each is
+   * found by one descent while the order ranks the scalars it names, and they are spliced in at
+   * once (`View.rewrite`).
+   */
+  #restart(order: Order, lifted: readonly Found[], kept: Landing, landed: readonly Landed[]): void {
+    const carried = new Set<string>();
+    for (const [key, stretches] of kept)
+      for (const { first } of stretches)
+        if (first !== undefined) carried.add(Marks.#named(key, first));
+    const edits: { from: number; to: number; leaves: Leaf[]; rank: number }[] = [];
+    const gone: Uint8Array[] = [];
+    for (const { key, stretch } of lifted) {
+      const first = stretch.first;
+      if (first === undefined || carried.has(Marks.#named(key, first))) continue;
+      const at = this.#seek(order, new Grammar().lp(Values.utf8(key)).bytes, stretch.from);
+      edits.push({ from: at, to: at + 1, leaves: [], rank: stretch.from });
+      gone.push(Marks.#entry(key, first).key);
+    }
+    for (const { start, key, first, fresh } of landed) {
+      if (!fresh) continue;
+      const at = this.#seek(order, new Grammar().lp(Values.utf8(key)).bytes, start);
+      edits.push({ from: at, to: at, leaves: [Marks.#entry(key, first)], rank: start });
+    }
+    if (edits.length === 0) return;
+    edits.sort((x, y) => {
+      if (x.from !== y.from || x.to !== y.to) return x.from - y.from || x.to - y.to;
+      const p = x.leaves[0]?.key;
+      const q = y.leaves[0]?.key;
+      if (p === undefined || q === undefined) return 0;
+      return (
+        Values.bytes(p.subarray(0, p.length - ID), q.subarray(0, q.length - ID)) || x.rank - y.rank
+      );
+    });
+    const took = this.starts
+      .rewrite(edits)
+      .map((leaf) => leaf.key)
+      .sort((a, b) => Values.bytes(a, b));
+    gone.sort((a, b) => Values.bytes(a, b));
+    const matches = (key: Uint8Array, at: number): boolean => {
+      const other = gone[at];
+      return other !== undefined && Values.bytes(key, other) === 0;
+    };
+    if (took.length !== gone.length || !took.every(matches))
+      throw new EmbeddedInvariantError("sequence: a mark start the starts do not hold");
   }
 
   /** Leaf `at` and the weight before it, none past the last. */
@@ -245,13 +377,13 @@ export class Marks {
    * at its (rank, key) place: each run of neighbouring changes is one replace, the last first, so a
    * stretch landing where one left rewrites its pages once.
    */
-  #change(lifted: readonly Found[], landed: readonly (readonly [number, Leaf])[]): void {
+  #change(lifted: readonly Found[], landed: readonly Landed[]): void {
     const edits: [number, number, (readonly [number, Leaf])[]][] = lifted.map((found) => [
       found.index,
       found.index + 1,
       [],
     ]);
-    for (const [start, leaf] of landed) {
+    for (const { start, leaf } of landed) {
       const at = this.view.place(start, leaf.key);
       edits.push([at, at, [[start, leaf]]]);
     }
@@ -299,29 +431,46 @@ export class Marks {
     for (const piece of pieces) {
       if (piece[1] <= piece[0]) continue;
       const last = joined.at(-1);
-      if (last !== undefined && last[1] === piece[0] && same(last[2], piece[2])) last[1] = piece[1];
-      else joined.push([...piece]);
+      if (last !== undefined && last[1] === piece[0] && same(last[2], piece[2])) {
+        last[1] = piece[1];
+        last[4] = piece[4];
+      } else joined.push([...piece]);
     }
     const out: Stretch[] = [];
-    for (const [from, to, held] of joined) if (held !== undefined) out.push({ from, to, held });
+    for (const [from, to, held, first, last] of joined)
+      if (held !== undefined) out.push({ from, to, held, first, last });
     return out;
   }
 
-  /** The leaves of `landing`'s stretches, each with the rank it starts at. */
-  static #leaves(this: void, order: Order, landing: Landing): [number, Leaf][] {
-    const out: [number, Leaf][] = [];
+  /**
+   * The leaves of `landing`'s stretches, each with the rank it starts at: an end scalar no stretch
+   * named is read off the order, once a rank.
+   */
+  static #leaves(this: void, order: Order, landing: Landing): Landed[] {
+    const read = new Map<number, Id>();
+    const at = (rank: number): Id => {
+      let id = read.get(rank);
+      if (id === undefined) {
+        id = order.seekVisible(rank)?.id;
+        if (id === undefined) throw new EmbeddedInvariantError("sequence: a stretch past the text");
+        read.set(rank, id);
+      }
+      return id;
+    };
+    const out: Landed[] = [];
     for (const [key, stretches] of landing)
-      for (const stretch of stretches) out.push([stretch.from, Marks.#leaf(order, key, stretch)]);
+      for (const stretch of stretches) {
+        const first = stretch.first ?? at(stretch.from);
+        const last = stretch.last ?? at(stretch.to - 1);
+        out.push({
+          start: stretch.from,
+          leaf: Marks.#leaf(key, stretch, first, last),
+          key,
+          first,
+          fresh: stretch.first === undefined,
+        });
+      }
     return out;
-  }
-
-  /** `key`'s stretches meeting visible ranks `from..to`, each cut to them. */
-  #within(key: string, from: number, to: number): Stretch[] {
-    return this.#touching(key, from, to).map(({ stretch }) => ({
-      from: Math.max(stretch.from, from),
-      to: Math.min(stretch.to, to),
-      held: stretch.held,
-    }));
   }
 
   /**
@@ -344,11 +493,13 @@ export class Marks {
     const halves: Landing = cut.map(([key, stretches]) => [
       key,
       stretches.flatMap((stretch) => [
-        { from: stretch.from, to: rank, held: stretch.held },
-        { from: rank + len, to: stretch.to + len, held: stretch.held },
+        { from: stretch.from, to: rank, held: stretch.held, first: stretch.first },
+        { from: rank + len, to: stretch.to + len, held: stretch.held, last: stretch.last },
       ]),
     ]);
-    this.#change([], Marks.#leaves(order, halves));
+    const landed = Marks.#leaves(order, halves);
+    this.#change([], landed);
+    this.#restart(order, [], [], landed);
   }
 
   /**
@@ -356,7 +507,7 @@ export class Marks {
    * leave the view, and those past them move back. Answers what is left of those that left, for
    * `removed` to land.
    */
-  removing(from: number, to: number): Landing {
+  removing(order: Order, from: number, to: number): Landing {
     const gone = to - from;
     const found = this.#meeting(Math.max(from - 1, 0), to + 1);
     this.#change(found, []);
@@ -368,16 +519,34 @@ export class Marks {
         pieces = [];
         keyed.set(key, pieces);
       }
-      pieces.push([stretch.from, Math.min(stretch.to, from), stretch.held]);
+      pieces.push([
+        stretch.from,
+        Math.min(stretch.to, from),
+        stretch.held,
+        stretch.first,
+        stretch.to <= from ? stretch.last : undefined,
+      ]);
       if (stretch.to > to)
-        pieces.push([Math.max(stretch.from, to) - gone, stretch.to - gone, stretch.held]);
+        pieces.push([
+          Math.max(stretch.from, to) - gone,
+          stretch.to - gone,
+          stretch.held,
+          stretch.from >= to ? stretch.first : undefined,
+          stretch.last,
+        ]);
     }
-    return [...keyed].map(([key, pieces]) => [key, Marks.#stretches(pieces)] as const);
+    const left: Landing = [...keyed].map(
+      ([key, pieces]) => [key, Marks.#stretches(pieces)] as const,
+    );
+    this.#restart(order, found, left, []);
+    return left;
   }
 
   /** Visible ranks taken out, the order already without them: `left` lands. */
   removed(order: Order, left: Landing): void {
-    this.#change([], Marks.#leaves(order, left));
+    const landed = Marks.#leaves(order, left);
+    this.#change([], landed);
+    this.#restart(order, [], [], landed);
   }
 
   /**
@@ -397,33 +566,67 @@ export class Marks {
       return;
     }
     const held = value === undefined ? undefined : new Assigned(value, 0);
-    for (const [low, high] of this.#unclaimed(from, to, key))
-      this.#set(order, low, high, key, held);
+    let touched: Found[] | undefined = this.#touching(order, key, Math.max(from - 1, 0), to + 1);
+    for (const [low, high] of Marks.#unclaimed(touched, from, to)) {
+      this.#set(order, low, high, key, held, touched);
+      touched = undefined;
+    }
   }
 
-  /** The parts of visible ranks `from..to` where no claim stands under `key`. */
-  #unclaimed(from: number, to: number, key: string): [number, number][] {
+  /** The parts of visible ranks `from..to` where no claim of `touched` stands. */
+  static #unclaimed(
+    this: void,
+    touched: readonly Found[],
+    from: number,
+    to: number,
+  ): [number, number][] {
     const out: [number, number][] = [];
     let at = from;
-    for (const stretch of this.#within(key, from, to)) {
-      if (stretch.held.claim === 0) continue;
+    for (const { stretch } of touched) {
+      if (stretch.held.claim === 0 || stretch.to <= from || stretch.from >= to) continue;
       if (stretch.from > at) out.push([at, stretch.from]);
-      at = stretch.to;
+      at = Math.min(stretch.to, to);
     }
     if (at < to) out.push([at, to]);
     return out;
   }
 
-  /** Visible ranks `from..to` of `order` hold `held` under `key` (nothing when none). */
-  #set(order: Order, from: number, to: number, key: string, held: Assigned | undefined): void {
+  /**
+   * Visible ranks `from..to` of `order` hold `held` under `key` (nothing when none), `touched` the
+   * stretches of `key` meeting them or beside them, when already found: those it finds past them
+   * land again as they were.
+   */
+  #set(
+    order: Order,
+    from: number,
+    to: number,
+    key: string,
+    held: Assigned | undefined,
+    found?: readonly Found[],
+  ): void {
     if (from >= to) return;
-    const touched = this.#touching(key, Math.max(from - 1, 0), to + 1);
-    const pieces: Piece[] = [[from, to, held]];
+    const touched = found ?? this.#touching(order, key, Math.max(from - 1, 0), to + 1);
+    const pieces: Piece[] = [[from, to, held, undefined, undefined]];
     for (const { stretch } of touched) {
-      pieces.push([stretch.from, Math.min(stretch.to, from), stretch.held]);
-      pieces.push([Math.max(stretch.from, to), stretch.to, stretch.held]);
+      pieces.push([
+        stretch.from,
+        Math.min(stretch.to, from),
+        stretch.held,
+        stretch.first,
+        stretch.to <= from ? stretch.last : undefined,
+      ]);
+      pieces.push([
+        Math.max(stretch.from, to),
+        stretch.to,
+        stretch.held,
+        stretch.from >= to ? stretch.first : undefined,
+        stretch.last,
+      ]);
     }
-    this.#change(touched, Marks.#leaves(order, [[key, Marks.#stretches(pieces)]]));
+    const landing: Landing = [[key, Marks.#stretches(pieces)]];
+    const landed = Marks.#leaves(order, landing);
+    this.#change(touched, landed);
+    this.#restart(order, touched, landing, landed);
   }
 
   /**

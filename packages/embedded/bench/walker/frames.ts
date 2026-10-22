@@ -128,6 +128,7 @@ function pages(writer: Writer, line: (name: string, bytes: Uint8Array) => void):
     ["order", roots.order?.key],
     ["view", top(roots.view)],
     ["marks", top(roots.marks)],
+    ["starts", top(roots.starts)],
   ];
   for (const [tree, key] of trees) {
     const stack: Spot[] = key === undefined ? [] : [key];
