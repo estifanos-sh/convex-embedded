@@ -9,6 +9,31 @@ endpoints. It is a state machine: the core gives it an `Input` and drains the `E
 answers with. It owns no socket, keeps no timer, holds no thread, lock or channel, and runs
 `async` nowhere; every wait is a state that a named input ends.
 
+## The idea
+
+A replication client has to talk to a network, keep state across reconnects, and react to
+timers, and the usual way to write one is around an async runtime: a task per socket, a timeout
+per request, a channel between them. That shape puts the protocol's decisions inside whatever
+executor the host provides, so it differs between the browser, Node, iOS and Android, and its
+behaviour depends on how loaded each one is.
+
+The driver takes the other classic shape, the **sans-I/O** protocol implementation: the protocol
+is a pure state machine that consumes events (bytes received, a connection opened or closed, a
+completion) and emits actions (send these bytes, open a socket, wake me at this instant), and the
+host does the I/O. `crates/remote` became this in the lane that made the driver synchronous
+(`RemoteDriver::input` replacing its async loop); the host loop and the core follow the same rule
+(Shape, `docs/laws/shape.md`). What we added to the pattern is Principle 3: every wait in the
+state machine is a state that one named input ends, and only three clocks exist, each one of
+Convex's own.
+
+The protocol itself is Convex's. The messages are the ones `convex/browser`'s `BaseConvexClient`
+sends, and the reconnect behaviour is `WebSocketManager`'s: the first backoff chosen by how the
+socket closed (`nextBackoff`), doubling to a cap, reset only after the session has synced past
+its last reconnect (`hasSyncedPastLastReconnect`). A paused socket during a token change follows
+convex-js's `AuthenticationManager`. Inbound backpressure leans on the deployment's own bound,
+convex-backend's `SYNC_MAX_SEND_TRANSITION_COUNT`: a device that reads slowly gets fewer, coarser
+transitions and loses nothing (Settlement and durability, `docs/laws/settlement.md`).
+
 ## Where it sits
 
 - **Depends on:** `storage`, `sequence`, `value`.
@@ -99,3 +124,15 @@ core combines them.
   the stamp of their latest source, so finding the holder or moving one claim costs a logarithm of
   the claims; the latest set of the highest rank holds the session, never the lowest provider
   number, so after a failover the latest carried source wins (Identity and lifecycle).
+
+## Further reading
+
+- [Sans-I/O protocol libraries](https://sans-io.readthedocs.io/): the pattern the driver follows.
+- Convex's client: [`BaseConvexClient`](https://github.com/get-convex/convex-js/blob/main/src/browser/sync/client.ts)
+  and [`WebSocketManager`](https://github.com/get-convex/convex-js/blob/main/src/browser/sync/web_socket_manager.ts),
+  the reference for every wait and clock here.
+- convex-backend's [`knobs.rs`](https://github.com/convex/convex-backend/blob/main/crates/common/src/knobs.rs),
+  where `SYNC_MAX_SEND_TRANSITION_COUNT` bounds the transitions a sync worker queues.
+- [How Convex works](https://stack.convex.dev/how-convex-works): the sync protocol from the
+  deployment's side.
+- [Influences](/architecture/influences) maps every outside design to where it shows up here.

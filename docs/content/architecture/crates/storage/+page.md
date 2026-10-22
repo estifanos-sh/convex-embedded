@@ -11,6 +11,28 @@ things sit beside the engine: file bytes, in two append-only arenas, and the rep
 yet sent, in a two-file outbox whose format is frozen for good. The crate does no networking:
 `crates/remote` drives replication through it, and `crates/kernel` runs handlers against it.
 
+## The idea
+
+The store is a document database built on an ordered key-value engine, the way most modern
+databases layer a data model over a key-value core. Every kind of state is a **keyspace**: a key
+prefix with a typed key and a fixed-order record codec, so a table's rows, each index, search
+postings, field pages and queues are all ranges of one sorted key space. Keys use an
+order-preserving tuple encoding, as FoundationDB's tuple layer does, so the engine's byte order is
+the index's order and an index scan is one range read. There is no SQL: the store had one, and
+the queries Convex functions run need ranges, not a planner (see [design history](/architecture/decisions)).
+
+Two things deliberately sit beside the engine rather than in it. File bytes go to append-only
+arenas, written before the commit that names them and cleaned by copying the live records out of
+a sealed arena, so large values never pass through the engine's log and merges. And the writes a
+device has not yet sent go to the outbox, a small write-ahead file whose format is frozen for good
+(Contracts, "The outbox"), so a later build that cannot read the store can still replay them.
+
+A queue in an ordered store has a classic trap: popping from the front leaves deletion markers
+that every later read of the front steps over, until a merge drops them, so K pops cost O(K²).
+Each queue here keeps its front, the first key it holds, in a record written with each push and
+pop, and every read starts there (`keyspace/fronts.rs`), as RocksDB's queue guidance keeps each
+queue's first sequence id. A pop steps 3 entries at 2k, 20k and 200k entries.
+
 ## Where it sits
 
 - **Depends on:** `lsm`, `sequence` (the field engine), `value`; `pack` in the browser build, where
@@ -112,3 +134,12 @@ is a refusal, never a deletion.
   arena cleaning shares them.
 - **What grows:** the engine's levels, the arenas (at most about twice the live file bytes), the
   outbox (at most about twice the live calls), and the in-memory name ordinals.
+
+## Further reading
+
+- FoundationDB, [Data Modeling](https://apple.github.io/foundationdb/data-modeling.html): the
+  tuple layer's order-preserving key encoding.
+- RocksDB, [Implement Queue Service Using RocksDB](https://github.com/facebook/rocksdb/wiki/Implement-Queue-Service-Using-RocksDB):
+  why a queue remembers its first sequence id instead of iterating over tombstones.
+- [The lsm crate](/architecture/crates/lsm), and [design history](/architecture/decisions) for
+  why the store is built on it.

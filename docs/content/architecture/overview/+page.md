@@ -212,3 +212,11 @@ coordination, and the runtime's bytecode) is derived from declarations and compi
 [contracts and generated code](/architecture/contracts). The
 [TypeScript package](/architecture/packages) page maps each directory of `packages/embedded/src`
 onto the crates, and each crate has a page of its own under Crates.
+
+## Why it is built this way
+
+[Design history](/architecture/decisions) tells why the store is its own log-structured engine
+rather than the SQLite-based store it replaced, why handlers run in QuickJS-ng, and why a device
+runs a pack compiled ahead of time, with the numbers each decision was made on.
+[Influences](/architecture/influences) maps the databases, papers and Convex sources the design
+draws from to the places they show up.

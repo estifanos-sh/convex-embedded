@@ -8,6 +8,21 @@ generated call is written with, the Convex `Value` every document, argument and 
 boundary as, the system's one hash, the host's reading of time, and the device's entropy. Its only
 dependency is `sha2`.
 
+## The idea
+
+Everything the system stores, sends, compares or hashes is a Convex value, so the codec decides
+three things at once: how big each crossing is, whether two copies of a value are the same, and
+whether a digest computed on the device matches one computed on the deployment. The crate's answer
+is a **canonical encoding**: a value has exactly one byte form (minimal varints, object keys in
+ascending order, no trailing bytes), and the reader refuses every other. With one form, equality
+of values is equality of bytes, and a hash of the bytes is a hash of the value, so the hasher can
+run while encoding instead of after. Convex's own value model (its types, its document size rule,
+its 1,024-field bound) is the specification; the encoding is ours.
+
+Hashing is **domain-separated**: every digest names a registered domain, framed with its parts'
+lengths, so a digest of one kind can never be confused with another's. The domains are declared
+once and generated into Rust and TypeScript, which must reproduce the same fixtures.
+
 ## Where it sits
 
 - **Depends on:** nothing in the workspace.
@@ -67,3 +82,9 @@ TypeScript both reproduce. Everything else is hand-written. See
 - `Reader` refuses a count larger than the bytes left before it reserves anything, so a hostile
   length costs nothing.
 - `Object` inserts shift a vector, bounded by Convex's 1,024 fields.
+
+## Further reading
+
+- [Convex data types](https://docs.convex.dev/database/types): the value model this crate encodes.
+- [Contracts and generated code](/architecture/contracts): how limits and domains are declared once.
+- [Influences](/architecture/influences).

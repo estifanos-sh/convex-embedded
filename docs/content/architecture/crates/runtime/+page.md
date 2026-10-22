@@ -9,6 +9,21 @@ pack's bytecode once into a warm `Engine`, and is the engine's half of the handl
 engine runs inside the core on every host: the browser's WASM module, the Node and Bun addon, and
 the host library. No host runs a handler in its own JavaScript realm.
 
+## The idea
+
+A Convex function is JavaScript that a deployment runs in V8 isolates, with Convex's own
+globals, a seeded `Math.random`, a clock the runtime controls, and no way to reach the network
+from a query or mutation. To run the same function on a device and get the same
+answer, the device needs an engine it can embed in the core on every host, including inside a
+WebAssembly module in the browser, and make deterministic in the same places Convex does.
+
+The engine is QuickJS-ng, the maintained fork of Fabrice Bellard's QuickJS: a small interpreter
+written in C, with no JIT, that compiles JavaScript to bytecode and can run that bytecode without
+its parser. The runtime keeps one engine warm per store and gives each run a fresh `ctx`, rather
+than an isolate per run; Convex's runtime remains the specification, and the compatibility gate
+compares the two row by row (Engine, `docs/laws/engine.md`). Why QuickJS-ng and not V8, Hermes or
+JavaScriptCore, and what we changed in it, is told on [design history](/architecture/decisions).
+
 ## Where it sits
 
 - **Depends on:** `pack`, `icu`, `value`, `temporal_rs`, RustCrypto crates, `encoding_rs`, `url`
@@ -72,3 +87,14 @@ The JavaScript half (Convex's globals and `ctx` inside the engine) is
 - Each port crossing encodes its argument into a reused encoder and builds its answer directly as
   JavaScript values: O(argument + answer).
 - `Engine::memory` walks the whole heap and is for measurement only.
+
+## Further reading
+
+- [QuickJS](https://bellard.org/quickjs/), Fabrice Bellard's engine, and
+  [QuickJS-ng](https://github.com/quickjs-ng/quickjs) with its [documentation](https://quickjs-ng.github.io/quickjs/).
+- [Getting started with embedding V8](https://v8.dev/docs/embed): isolates and contexts, the
+  model Convex's runtime is built on.
+- [How Convex works](https://stack.convex.dev/how-convex-works): how a deployment runs a function.
+- [temporal_rs](https://github.com/boa-dev/temporal), the `Temporal` implementation the runtime
+  binds, as V8 binds it through `temporal_capi`.
+- [Design history](/architecture/decisions) and [influences](/architecture/influences).

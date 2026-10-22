@@ -8,6 +8,22 @@ engine. A pack is a `Manifest` and its sections, each one file in one container 
 named by its digest. The bundler writes it; a host places its files; the runtime and ICU read
 items from it synchronously, at their first use.
 
+## The idea
+
+An engine that parses JavaScript at startup pays for the parser twice: in the bytes it ships and
+in the milliseconds each launch spends turning source into bytecode. QuickJS can serialize the
+bytecode it compiles and load it back without parsing, so the parse can move to build time, where
+the bundler runs. The pack is the result: everything a device's engine reads, compiled ahead of
+time, in files named by their digests, beside a manifest that names the engine they were compiled
+for. The engine's bytecode format is not stable across builds and QuickJS reads bytecode without
+checking it, so a pack that names another engine is refused before anything is read.
+
+The container is borrowed rather than invented: ICU's common-data format (`.dat`), a table of
+named items with their offsets, which ICU already reads in place from a memory map. Every section
+uses it, so one reader serves the application's bytecode, the shim and ICU's own data. How the
+pack compiler is built and why bytecode is compiled ahead of time is told on
+[design history](/architecture/decisions).
+
 ## Where it sits
 
 - **Depends on:** `sha2`; `libc` on Unix for memory mapping.
@@ -55,3 +71,10 @@ items from it synchronously, at their first use.
 - A section is hashed once, when placed.
 - The `icu` section is the largest: Convex's whole ICU data, about 10.8 MB, of which a device reads
   only the items `Intl` touches.
+
+## Further reading
+
+- [QuickJS-ng](https://quickjs-ng.github.io/quickjs/): the engine whose bytecode the pack holds.
+- [ICU Data](https://unicode-org.github.io/icu/userguide/icu_data/): ICU's `.dat` packaging, the
+  container format every section uses.
+- [Design history](/architecture/decisions).

@@ -11,6 +11,17 @@ turn carrying the core's inputs and effects (`Core::exchange`). There is no host
 JavaScript loop in `packages/embedded/src/storage/loop.ts` is the loop, and its performer answers
 the effects.
 
+## The idea
+
+The JavaScript hosts reach the same core as the native ones, compiled two ways. In Node and Bun it
+is an N-API addon; in the browser it is a WebAssembly module built for WASI (`wasm32-wasip1`) as a
+reactor, a module that exports functions to call rather than a program with a `main`. The
+browser's durable files are the Origin Private File System's synchronous access handles, which a
+dedicated worker may open and read and write at an offset without awaiting, so the store's file
+interface stays synchronous and the core runs unchanged. The worker opens every handle before the
+module starts, and the module's file calls are imports over those handles
+(`crates/storage/src/opfs.rs`).
+
 ## Where it sits
 
 - **Depends on:** `kernel`, `binding`, `storage`, `pack`; `napi` for the addon; `heap` with the
@@ -48,3 +59,11 @@ the OPFS handles the worker opened (`crates/storage/src/opfs.rs`), and ICU is a 
 - `core_exchange` reads its inputs in place from a block the worker keeps in the module's memory.
 - An addon call with a `tail` joins request and tail into one buffer: one extra copy.
 - Opening a store finds a free slot by a scan over open stores.
+
+## Further reading
+
+- [WASI](https://wasi.dev/) and [wasi-sdk](https://github.com/WebAssembly/wasi-sdk), the target
+  and toolchain the browser module and its C sources are built with.
+- MDN, [Origin private file system](https://developer.mozilla.org/en-US/docs/Web/API/File_System_API/Origin_private_file_system):
+  the sync access handles the browser's store files are.
+- The [browser](/platform/browser) and [Node and Bun](/platform/node) platform pages.

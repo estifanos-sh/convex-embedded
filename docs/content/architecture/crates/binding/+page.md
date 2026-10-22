@@ -9,6 +9,16 @@ its operation number and the conversions between the wire types and the store's 
 own. Every transport carries its bytes unchanged: the Node and Bun addon, the browser module's
 exports, the host's C ABI and JNI.
 
+## The idea
+
+Five languages call the core (Rust, TypeScript, Swift, Kotlin and the React Native module's
+C++), and a call table written by hand in each would drift. The binding is an interface
+definition compiled to every side: one declaration names each type and operation, and the
+generator writes the Rust, TypeScript, Swift and Kotlin codecs from it. The bytes are the
+`value` crate's binary codec, so a call costs one strict decode, and the contract identities
+digest the declaration and the compiled surfaces, so two sides built from different declarations
+refuse each other rather than misread each other.
+
 ## Where it sits
 
 - **Depends on:** `value`, `storage`, `remote`.
@@ -66,3 +76,8 @@ exports, the host's C ABI and JNI.
 - The read operation reuses one answers vector across calls.
 - Conversions to the store's and driver's types allocate owned strings and vectors per field;
   `Tick::from` builds a set of table names per tick.
+
+## Further reading
+
+- [Contracts and generated code](/architecture/contracts).
+- [The value crate](/architecture/crates/value), whose codec every call is written in.

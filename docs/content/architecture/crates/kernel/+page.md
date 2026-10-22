@@ -12,6 +12,27 @@ that replays a host's requests into a reopened store.
 One thread owns a `Core`: it is not `Sync`, and its clippy configuration bans mutexes, channels,
 threads and sleeping. The host advances it and nothing else does.
 
+## The idea
+
+A Convex deployment is a reactive database: every query function records what it read (its read
+set), every commit is checked against the read sets of live subscriptions, and only the queries a
+write reaches run again. The kernel brings that model onto the device. Each watch keeps the read
+set its last run recorded (`handlers/tracker.rs`), `Readers` indexes those sets by row and by index
+range, and a commit reruns only the watches it reaches, publishing the edits between the old and
+new answers. Like the deployment, it runs a mutation as one serial transaction against one
+store, so no handler sees another's partial writes.
+
+The second idea is ownership by one thread. Rather than locks around shared state, the core is
+not `Sync`, and its clippy configuration bans mutexes, channels, threads and sleeping: the host
+hands it a turn's inputs and takes the effects back, the sans-I/O shape `crates/remote` also has.
+That makes every host drive the same code the same way, and it makes a turn's outcome a function
+of its inputs, its time and its entropy alone (Shape, `docs/laws/shape.md`).
+
+Index ranges a watch read sit in an interval tree built as a treap ordered by lower end, each
+node keeping the highest upper end beneath it (`watches/intervals.rs`), so a written key finds the
+watches whose ranges hold it in O(log readers + hits). Its priorities are the readers' ids mixed,
+so the tree's shape is a function of its contents.
+
 ## Where it sits
 
 - **Depends on:** `storage`, `remote`, `runtime`, `pack`, `binding`, `value`.
@@ -46,7 +67,7 @@ threads and sleeping. The host advances it and nothing else does.
 | `Outbox`                | the effect queue: answers, publications and settlements leave in order                                           |
 | `Hosted`                | the deployment's own functions, called over the session                                                          |
 | `Replication`, `Client` | the driver's supervisor, and the driver wrapped for the core                                                     |
-| `Schedule`              | scheduled jobs and their fenced runs                                                                             |
+| `Schedule`              | scheduled jobs and their fenced runs; a replicated mutation's job for a hosted function is held, never leased    |
 | `Setup`                 | the schema migration of a newly installed pack, in bounded units                                                 |
 | `Journal`               | the inputs a reopened store is asked again                                                                       |
 
@@ -107,5 +128,19 @@ lock's release arrive as inputs (Tabs, `docs/laws/tabs.md`).
 - **Settlement order:** owed watches and held answers are ordered maps, O(log watches).
 - **Publish:** the edits are O(size of both answers); each subscriber is named once.
 - **Sleeping actions and upload URLs** are kept in time order, so waking costs the due ones.
+- **Scheduling a hosted function** from a replicated mutation checks the name against the pack's
+  list of hosted functions, stages the job with the record, and leaves it pending for the replay to
+  schedule: 668 allocations a call against 539 for a plain one (+129: the staged job, its meter
+  check, the job row and the envelope ordinal, split not measured).
 - **Re-reading on an identity change** is O(watches).
 - Query rows cost what the store's executor touches (`crates/storage`).
+
+## Further reading
+
+- [How Convex works](https://stack.convex.dev/how-convex-works): read sets, subscriptions and
+  serial transactions on the deployment, which the core reproduces on the device.
+- Seidel and Aragon, [Randomized Search Trees](https://doi.org/10.1007/BF01940876) (1996): the
+  treap under the index-range interval tree.
+- [Sans-I/O protocol libraries](https://sans-io.readthedocs.io/): the input-and-effect shape of
+  `Core::exchange`.
+- [Design history](/architecture/decisions) and [influences](/architecture/influences).

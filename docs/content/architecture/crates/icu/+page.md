@@ -9,6 +9,17 @@ over the ICU data Convex's runtime hands V8, which the build pins by digest. It 
 JavaScript: each service takes resolved options and answers plain values, and the runtime's
 natives (`crates/runtime/src/native/intl`) adapt them.
 
+## The idea
+
+`Intl` answers depend on two things: the library that formats, collates and segments, and the
+locale data it reads. Convex's V8 uses ICU4C over the ICU data file V8 ships, so a device that
+used its host's `Intl` (Hermes's, Safari's) would format a date or sort a list differently from
+the deployment. The crate removes that difference at its root: the same library, ICU4C, over the
+same data file, byte for byte, pinned by digest. It calls ICU4C's C API at the places V8's
+`src/objects/js-*.cc` calls its C++ API, so an option resolves the way V8 resolves it. The one
+change to ICU is how it finds its data: a patch to `udata.cpp` makes it read each item from the
+pack, so a device holds only the items its `Intl` calls touch.
+
 ## Where it sits
 
 - **Depends on:** `pack` (the data is the pack's `icu` section); `timezone_provider` and
@@ -47,3 +58,11 @@ The Engine law's "Intl" section (`docs/laws/engine.md`) governs this crate:
 - A formatter is built once per locale and options and kept by its service; a cache hit
   allocates nothing. The caches grow with the distinct locale and option pairs an application
   uses.
+
+## Further reading
+
+- [ICU](https://icu.unicode.org/), the International Components for Unicode, and its
+  [data packaging](https://unicode-org.github.io/icu/userguide/icu_data/).
+- [`deno_core_icudata`](https://crates.io/crates/deno_core_icudata): the ICU data file the build
+  pins, the one Convex's runtime hands V8.
+- [temporal_rs](https://github.com/boa-dev/temporal): the time zone rules `Temporal` computes with.

@@ -8,6 +8,57 @@ transactions, a checksummed commit log, immutable sorted segments and a two-slot
 abstract file interface. It knows nothing of documents, Convex or replication; `crates/storage`
 gives its keys meaning.
 
+## The idea
+
+A device store is written in small transactions (a mutation's rows, a settlement, a keystroke's
+pages) and read in two ways: point reads by key, and ordered scans of a range (an index, a
+table's creation order, a queue). A B-tree updates pages in place, which costs a random write and
+a page rewrite per small change. A **log-structured merge tree** turns every write into an
+append: a commit goes to a sequential log and an in-memory sorted table (the memtable), and
+background work later folds the memtable into immutable sorted files and merges those files
+together, so writes are sequential and reads consult a few sorted runs, newest first. The design
+descends from O'Neil, Cheng, Gawlick and O'Neil's LSM-tree paper and from log-structured file
+systems; LevelDB and RocksDB made it the common embedded engine.
+
+What `crates/lsm` keeps from that lineage, and where it says so:
+
+- **The memtable contract and version pinning of LevelDB.** One writer, readers on any thread
+  without a lock; a read pins an immutable version (memtables plus segment list) by cloning one
+  `Arc`, as LevelDB pins its version (`memtable.rs`; Settlement and durability). The memtable is
+  a skip list, Pugh's structure, in an arena of chunks that never move, written without `unsafe`.
+- **LevelDB's and RocksDB's compaction discipline**: maintenance holds its own lock and takes the
+  commit lock only to publish, so a commit waits on a publish at most and a read on neither lock.
+- **TigerBeetle's compaction pacing.** Each commit accrues the share of owed work that its bytes
+  take of the room left before the log reaches its backlog, recalculated at every commit as
+  TigerBeetle's `src/lsm/compaction.zig` paces compaction (values remaining over beats remaining).
+  Before this, maintenance was paced by constants and its debt saturated; with it, a step's p99
+  went from 3.4 ms to 63 µs.
+- **A blocked Bloom filter** per segment: every probe of a key falls in one 64-byte cache line.
+  A present key reads 0.94 blocks instead of 1.93, and an absent one 0.05 instead of 1.26.
+- **A CLOCK cache** for blocks, the classic one-hand approximation of LRU: 200 point reads after a
+  48 MB scan read no file (133 before).
+
+What it changes:
+
+- **Tiering, not levelling.** A merge takes the newest run once it weighs half the next older
+  segment, so every segment weighs more than twice all newer ones together, and a store keeps
+  about log₃(bytes / backlog) + 1 segments. Levelled compaction rewrites a byte many more times;
+  the tier rule writes each byte about once a level.
+- **Counted, never timed.** No background thread: maintenance is a state machine whose steps the
+  host runs between turns, each bounded by `STEP`, and owed by commits (Principle 3).
+- **XXH64, not CRC32C**, for frame and block checksums: a browser has no CRC instruction, and
+  over 8 MiB CRC32C took 3.9 ms against XXH64's 1.0 ms.
+- **Values stay in the memtable.** The engine once kept values of 1 KiB or more only as their
+  place in the log, WiscKey's key-value separation; measured on OPFS, every read of a recent value
+  then read a file, and values went back into the memtable (`a2d2f077346d`). File bytes are kept
+  apart instead, in the store's arenas.
+- **Barriers, not full syncs, for maintenance** on Apple platforms: `F_BARRIERFSYNC` orders a
+  segment before the manifest that names it at 0.7–1.2 ms against 4.0–5.3 ms for `F_FULLFSYNC`,
+  which a durability fence still uses.
+
+Why the device store is this engine at all, and not the SQLite-based store it replaced, is told on
+[design history](/architecture/decisions).
+
 ## Where it sits
 
 - **Depends on:** `value`, only for its varint helpers (`Lax`, `Writer::varint`); `libc` on Apple
@@ -65,7 +116,9 @@ consecutive frames, and cuts the rest.
 
 Natively the store opens a `PoolIo` over 48 files beside the store's path. In the browser,
 `crates/storage/src/opfs.rs` implements `File` over the OPFS sync access handles the worker opened
-before the module started, again as a pool; there `order` is a full sync. A `:memory:` path uses
+before the module started, again as a pool; there `order` is a full sync. The pool is the design of SQLite's
+`opfs-sahpool` VFS: every handle is opened once, up front, so every read and write after that is
+synchronous, and files are reused by name rather than created and deleted. A `:memory:` path uses
 `MemoryIo`. The store's options are smaller on the browser, iOS and Android (4 MiB of backlog,
 8 MiB of cache) than on desktop (8 MiB and 32 MiB).
 
@@ -92,3 +145,26 @@ power-cut table) governs this crate:
   ordered set, and memtable range deletions live in a treap.
 - **Resident memory:** each segment's block index and filter (`Engine::resident`), the memtables
   up to `backlog`, and the cache.
+
+## Further reading
+
+- P. O'Neil, E. Cheng, D. Gawlick, E. O'Neil, [The Log-Structured Merge-Tree (LSM-Tree)](https://doi.org/10.1007/s002360050048),
+  Acta Informatica, 1996.
+- M. Rosenblum, J. Ousterhout, [The Design and Implementation of a Log-Structured File System](https://doi.org/10.1145/146941.146943),
+  ACM TOCS, 1992.
+- [LevelDB implementation notes](https://github.com/google/leveldb/blob/main/doc/impl.md): the
+  log, memtable, levels and version files.
+- [RocksDB: Universal Compaction](https://github.com/facebook/rocksdb/wiki/Universal-Compaction),
+  the tiered strategy the tier rule resembles.
+- TigerBeetle, [`src/lsm/compaction.zig`](https://github.com/tigerbeetle/tigerbeetle/blob/main/src/lsm/compaction.zig):
+  compaction paced across beats.
+- L. Lu et al., [WiscKey: Separating Keys from Values in SSD-conscious Storage](https://www.usenix.org/conference/fast16/technical-sessions/presentation/lu),
+  FAST 2016: tried here and reversed.
+- W. Pugh, [Skip Lists: A Probabilistic Alternative to Balanced Trees](https://doi.org/10.1145/78973.78977), CACM, 1990.
+- B. Bloom, [Space/Time Trade-offs in Hash Coding with Allowable Errors](https://doi.org/10.1145/362686.362692), CACM, 1970;
+  F. Putze, P. Sanders, J. Singler, [Cache-, Hash- and Space-Efficient Bloom Filters](https://doi.org/10.1007/978-3-540-72845-0_9), 2007.
+- R. Seidel, C. Aragon, [Randomized Search Trees](https://doi.org/10.1007/BF01940876), 1996: the
+  treap that holds memtable range deletions.
+- SQLite, [Persistent Storage Options](https://sqlite.org/wasm/doc/trunk/persistence.md): the
+  `opfs-sahpool` VFS the browser's file pool follows.
+- [xxHash specification](https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md).

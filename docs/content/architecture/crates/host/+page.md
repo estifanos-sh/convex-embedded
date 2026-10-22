@@ -19,6 +19,20 @@ The browser and Node do not use it: there the JavaScript loop
 (`packages/embedded/src/storage/loop.ts`) calls the core synchronously on the thread that opened
 it.
 
+## The idea
+
+The native platforms each have their own threads, run loops and socket APIs, and none of that
+should leak into the core. The host crate is the classic event loop, reduced to what the core
+needs: one serial thread per store, one inbox every event arrives through, and one timer set to
+the instant the core names. It is the I/O half of the sans-I/O split whose protocol half is
+`crates/kernel` and `crates/remote`. Backpressure on inbound frames is the socket's own: a reader
+thread hands the core one frame and waits until the core takes it, so unread frames wait in the
+TCP window rather than in memory.
+
+The crate is cut by interface, not by platform: the C ABI and JNI are modules behind features of
+the same crate, because what differs between iOS and Android is how they call the loop, not the
+loop.
+
 ## Where it sits
 
 - **Depends on:** `kernel`, `binding`, `storage`, `pack`; `value` with an ABI; `jni` with `abi-jni`.
@@ -113,3 +127,11 @@ late transfer) is refused as closed rather than reaching another store.
 - `cem_rows_walk` reads rows in place: its allocations scale with the page, not the rows (the
   bench's `scale rows` gate).
 - JNI chunk reads reuse the caller's direct buffer when it fits.
+
+## Further reading
+
+- [Sans-I/O protocol libraries](https://sans-io.readthedocs.io/): the split between the core and
+  this loop.
+- The platform pages: [iOS](/platform/ios), [Android](/platform/android),
+  [React Native](/platform/native).
+- [Influences](/architecture/influences).
