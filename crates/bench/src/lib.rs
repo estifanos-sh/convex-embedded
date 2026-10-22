@@ -1,8 +1,8 @@
-//! The bench's library, never shipped: [`V2`], an editing trace replayed through the v2 engine
-//! (`crates/sequence`) as the deployment sequences a device's text records, each patch a record
-//! resolved at the head and placed there (a patch's update is the record's resolved edits; a save
-//! is the field's text); and, built for the browser, the merge race's and the LSM bench's C ABIs
-//! (`wasm.rs`). The measures themselves are the binary's (`main.rs`).
+//! Every Rust bench and gate, never shipped. The library holds [`V2`], an editing trace replayed
+//! through the v2 engine (`crates/sequence`) as the deployment sequences a device's text records,
+//! each patch a record resolved at the head and placed there (a patch's update is the record's
+//! resolved edits; a save is the field's text); and, built for the browser, the merge race's and
+//! the LSM bench's C ABIs (`wasm.rs`). The measures themselves are the binary's (`main.rs`).
 //!
 //! Architecture: `docs/content/architecture/crates/measurement/+page.md`.
 #![expect(

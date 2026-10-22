@@ -1,4 +1,4 @@
-//! A log-structured key-value engine.
+//! A log-structured key-value engine, the store's.
 //!
 //! A commit appends one checksummed frame to the log; a durable commit or `flush` syncs it.
 //! Maintenance folds the frozen memtable, in bounded steps, into a new immutable sorted segment

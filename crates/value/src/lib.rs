@@ -1,4 +1,4 @@
-//! The binary codec and the Convex value every boundary crosses.
+//! The binary codec and the Convex `Value` every boundary crosses.
 //!
 //! The codec runtime every generated call is written with, and the Convex [`Value`] every document,
 //! row, argument and result crosses a boundary as, kept in one representation inside the system.

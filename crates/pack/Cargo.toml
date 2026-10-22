@@ -1,13 +1,12 @@
 [package]
 name = "pack"
+description = "A device's pack: the immutable bytes its build installed beside the engine, and the manifest naming them"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
-publish = false
-description = "The host port for a device's installed immutable bytes, and the manifest naming them"
-
-[lints]
-workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [lib]
 doctest = false
@@ -17,3 +16,6 @@ sha2 = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+
+[lints]
+workspace = true

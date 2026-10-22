@@ -3,7 +3,7 @@
 //! reads it. The shim implements V8's object model and argument reading
 //! (`src/objects/js-temporal-objects.cc`); each native computes what V8 asks `temporal_capi`
 //! for, and a `temporal_rs` error reaches the application as V8 words it,
-//! "Temporal error: <message>".
+//! `"Temporal error: <message>"`.
 
 mod held;
 mod ops;

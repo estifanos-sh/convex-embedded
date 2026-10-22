@@ -1,13 +1,15 @@
 [package]
 name = "heap"
+description = "The one counting allocator, never shipped: what a measured build allocates, holds and peaks at"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
-publish = false
-description = "The counting allocator a measured, never-packed artifact links"
-
-[lints]
-workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [lib]
 doctest = false
+
+[lints]
+workspace = true

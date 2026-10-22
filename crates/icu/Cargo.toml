@@ -1,14 +1,13 @@
 [package]
 name = "icu"
+description = "ICU4C 77.1 over the ICU data Convex's runtime hands V8, read an item at a time from a device's pack"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
-publish = false
-description = "ICU4C 77.1 over Convex's ICU data, read an item at a time from a device's installed files"
+repository.workspace = true
+publish.workspace = true
 links = "icu4c"
-
-[lints]
-workspace = true
 
 [lib]
 doctest = false
@@ -23,3 +22,6 @@ zoneinfo64 = { workspace = true }
 cc = { workspace = true }
 deno_core_icudata = { workspace = true }
 sha2 = { workspace = true }
+
+[lints]
+workspace = true

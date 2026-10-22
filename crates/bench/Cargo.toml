@@ -1,36 +1,30 @@
 [package]
 name = "bench"
+description = "Every Rust bench and gate, never shipped: the scale gates, the merge race and parity, the memory rows, the browser bench module, the compatibility gate's engine runner and the contract derivations, driven by `packages/embedded/bench/run.ts` and `tools/`"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
-publish = false
-description = "Every Rust bench and gate, never shipped: the scale gates, the merge trace race and engine parity, the memory rows, the browser bench module, the compatibility gate's engine runner and the contract derivations, driven by `packages/embedded/bench/run.ts` and `tools/`"
-
-[lints]
-workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [lib]
-doctest = false
 # The browser benches load the race replay and the LSM's C ABI as one WASM module.
 crate-type = ["rlib", "cdylib"]
+doctest = false
 
 [features]
+# The core over an application's pack: the device scale gates (`scale/device.rs`).
+device = ["dep:binding", "dep:host", "dep:kernel", "kernel/bench", "dep:pack", "dep:runtime"]
 # The engines the merge race runs ours beside; only that race links them.
 rivals = ["dep:automerge", "dep:diamond-types", "dep:jumprope", "dep:loro", "dep:yrs"]
 # QuickJS-ng's engine: the compatibility gate's runner and the bytecode contract derivation.
 runtime = ["dep:pack", "dep:runtime", "runtime/compile"]
-# The core over an application's pack: the device scale gates (`scale/device.rs`).
-device = ["dep:binding", "dep:host", "dep:kernel", "kernel/bench", "dep:pack", "dep:runtime"]
 
 [dependencies]
 lsm = { workspace = true }
 sequence = { workspace = true }
 value = { workspace = true }
-
-# `sequence`'s jumprope seeds its skip lists from getrandom 0.2, which a wasm32-unknown-unknown
-# module reaches only through a custom backend: the page's `crypto.getRandomValues`.
-[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-getrandom02 = { workspace = true, features = ["custom"] }
 
 # The parity driver also runs as `wasm32-wasip1` under Node's WASI, where the store's OPFS imports
 # have no host: only the engine's measures build there.
@@ -41,13 +35,16 @@ serde_json = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 automerge = { workspace = true, optional = true }
 binding = { workspace = true, optional = true }
-kernel = { workspace = true, optional = true }
 diamond-types = { workspace = true, optional = true }
 host = { workspace = true, optional = true }
 jumprope = { workspace = true, optional = true }
+kernel = { workspace = true, optional = true }
 loro = { workspace = true, optional = true }
 pack = { workspace = true, optional = true }
 remote = { workspace = true }
 runtime = { workspace = true, optional = true }
 storage = { workspace = true, features = ["parity"] }
 yrs = { workspace = true, optional = true }
+
+[lints]
+workspace = true

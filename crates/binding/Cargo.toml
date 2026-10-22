@@ -1,12 +1,12 @@
 [package]
 name = "binding"
+description = "The call protocol every host speaks to the core: one generated binary encoding of the storage port's receiver table"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
-description = "The call protocol every host speaks to the core: one generated binary encoding of the storage port's receiver table"
-
-[lints]
-workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [lib]
 doctest = false
@@ -15,3 +15,6 @@ doctest = false
 remote = { workspace = true }
 storage = { workspace = true }
 value = { workspace = true }
+
+[lints]
+workspace = true

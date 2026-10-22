@@ -237,7 +237,7 @@ impl ColValue {
         Self::decode_key_in(bytes, None)
     }
 
-    /// Inverse of [`Self::write_key_in`] for a column whose text is keyed as `ids` says.
+    /// Inverse of `write_key_in` for a column whose text is keyed as `ids` says.
     #[must_use]
     pub fn decode_key_in(bytes: &[u8], ids: Option<&str>) -> Option<ColValue> {
         if let (Some(table), Some(&(MINTED | ABOVE))) = (ids, bytes.first()) {
@@ -313,7 +313,7 @@ enum Placed {
 }
 
 /// A user-declared, extracted index column. Mirrors the TS `ColumnDef`. Index columns store the
-/// order-preserving key from [`ColValue::write_key_in`] as bytes, so any value type sorts
+/// order-preserving key from `ColValue::write_key_in` as bytes, so any value type sorts
 /// correctly; the store reads from the table's validator whether a column's values are ids of one
 /// table, whose minted ids its keys pack.
 #[derive(Debug, Clone)]

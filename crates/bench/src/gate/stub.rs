@@ -73,19 +73,19 @@ pub(crate) struct Traced {
     pub(crate) answer: Result<Value, String>,
 }
 
+type Rows = HashMap<String, (String, Object)>;
+type Tables = HashMap<String, Vec<String>>;
+
 #[derive(Default)]
 pub(crate) struct Stub {
-    rows: HashMap<String, (String, Object)>,
-    tables: HashMap<String, Vec<String>>,
+    rows: Rows,
+    tables: Tables,
     /// Each index's fields, by `table.index`.
     pub(crate) indexes: HashMap<String, Vec<FieldPath>>,
     streams: HashMap<u64, Vec<Value>>,
     /// The rows and tables as each open nested call found them, which a nested mutation that
     /// throws restores.
-    savepoints: Vec<(
-        HashMap<String, (String, Object)>,
-        HashMap<String, Vec<String>>,
-    )>,
+    savepoints: Vec<(Rows, Tables)>,
     next: u64,
     answer: Vec<u8>,
     failure: String,

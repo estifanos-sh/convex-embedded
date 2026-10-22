@@ -257,7 +257,7 @@ open class ConvexClient(
     }
 
     /**
-     * Returns once every write committed before the call is durable on this device, surviving a
+     * Returns once every write committed before the call is durable on the device, surviving a
      * power cut.
      *
      * Not in Convex's client. Opens the store if no call has yet; a failure is thrown as the
@@ -268,11 +268,11 @@ open class ConvexClient(
     }
 
     /**
-     * Closes the store this client opened once every write is durable, ends replication and stops
-     * its subscriptions, which emit nothing more without completing.
+     * Closes the device's store once every write is durable, and ends its replication.
      *
      * Not in Convex's client. Every call still waiting fails with [ServerError.code]
-     * `EMBEDDED_CLOSED`; a call made after it opens the store again.
+     * `EMBEDDED_CLOSED`, and every subscription stops emitting, without completing. A call made
+     * after `close` opens the store again.
      */
     suspend fun close() {
         ffiClient.close()

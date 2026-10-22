@@ -1,7 +1,7 @@
 use std::fmt;
 
 /// Every failure of the engine itself, each with its lexicon code (`docs/laws/errors.md`). What an
-/// application's handler throws is not one: it settles its run as [`crate::Settled::Threw`].
+/// application's handler throws is not one: it settles its run as [`crate::Outcome::Threw`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScriptError {
     /// Bytes that are not a pack this engine reads: another format, or another `runtime` contract.

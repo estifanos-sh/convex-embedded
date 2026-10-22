@@ -1,7 +1,6 @@
 //! The browser race's entry: a C ABI over one field. Text crosses as UTF-8 in buffers the page
 //! allocates; a save or a text lands in one result buffer the page reads through `race_result`.
-//! Every call answers a length or byte count, or -1 when the field refused. The page supplies the
-//! entropy a rope seeds its skip list from as the import `env.race_entropy`.
+//! Every call answers a length or byte count, or -1 when the field refused.
 
 use std::cell::RefCell;
 
@@ -11,24 +10,6 @@ thread_local! {
     static FIELD: RefCell<Option<V2>> = const { RefCell::new(None) };
     static RESULT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
-
-#[link(wasm_import_module = "env")]
-unsafe extern "C" {
-    /// Fills `length` bytes at `pointer` from `crypto.getRandomValues`.
-    fn race_entropy(pointer: *mut u8, length: usize);
-}
-
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "getrandom's custom backend has its signature"
-)]
-fn entropy(bytes: &mut [u8]) -> Result<(), getrandom02::Error> {
-    // SAFETY: `bytes` is valid for its length, which is all the page writes.
-    unsafe { race_entropy(bytes.as_mut_ptr(), bytes.len()) };
-    Ok(())
-}
-
-getrandom02::register_custom_getrandom!(entropy);
 
 /// # Safety
 /// `pointer` is valid for `length` bytes.

@@ -60,7 +60,7 @@ const CAUSE_MESSAGE_MAX: usize = 512;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteMutationCause {
     pub code: Option<String>,
-    /// Bounded by [`CAUSE_MESSAGE_MAX`] at construction.
+    /// Bounded by `CAUSE_MESSAGE_MAX` at construction.
     pub message: String,
 }
 

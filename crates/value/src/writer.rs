@@ -6,7 +6,7 @@ use crate::{Message, Parts};
 
 /// The encoder of the call protocol: one buffer every value appends to, or, made by
 /// [`Writer::measure`], only the count of the bytes it would hold, so an encoding can be sized
-/// exactly before it is written, or, made by [`Writer::hashing`], a hash fed the bytes as they are
+/// exactly before it is written, or, made by `Writer::hashing`, a hash fed the bytes as they are
 /// written, so a digest never builds the encoding first.
 #[derive(Debug, Default)]
 pub struct Writer {

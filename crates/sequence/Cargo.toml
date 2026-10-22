@@ -1,18 +1,19 @@
 [package]
 name = "sequence"
+description = "The sequenced protocol's engine: Eg-walker's replay, model A's write law, compile and merge for every collaborative kind, canonical entries by visible rank, and the visible digest, held line for line to `packages/embedded/src/sequence`"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
-publish = false
-description = "The sequenced protocol's engine: Eg-walker's replay, model A's write law, compile and merge for every collaborative kind, canonical entries by visible rank, and the visible digest, held line for line to `packages/embedded/src/sequence`"
-
-[lints]
-workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [lib]
 doctest = false
 
 [dependencies]
 rustc-hash = { workspace = true }
-
 value = { workspace = true }
+
+[lints]
+workspace = true

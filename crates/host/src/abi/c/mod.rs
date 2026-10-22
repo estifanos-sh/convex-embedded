@@ -138,7 +138,7 @@ impl Opened {
     }
 }
 
-/// Open a store without waiting: the core's own thread opens it and answers through
+/// Opens a store without waiting: the core's own thread opens it and answers through
 /// `settle(context, handle, error)` exactly once. The store's effects go to `performer`, copied
 /// before this returns, whose `release` is called once the store has closed or failed to open.
 ///
@@ -192,7 +192,7 @@ pub unsafe extern "C" fn cem_open_path(
     .ok();
 }
 
-/// Delete the store at `path` without waiting, refused while any store holds it open. A thread
+/// Deletes the store at `path` without waiting, refused while any store holds it open. A thread
 /// the library owns answers through `settle(context, error)` exactly once; `error` is empty on
 /// success and holds a UTF-8 error otherwise.
 ///
@@ -273,7 +273,7 @@ impl Placing {
     }
 }
 
-/// Place an application's pack in the directory `dir` without waiting, each section verified as
+/// Places an application's pack in the directory `dir` without waiting, each section verified as
 /// it is copied, once: the build put its files in `origin`, those `files` renames (`count` of them)
 /// under names of their own and every other under its name in the packer's output, a directory, or on Android with a non-null `assets`, an `AAssetManager *`, a
 /// directory of the package's assets (the root when empty). A thread the library owns answers through
@@ -368,7 +368,7 @@ unsafe fn built(origin: String, assets: *mut c_void) -> Box<dyn pack::Origin + S
     Box::new(pack::Directory::new(origin))
 }
 
-/// Close a store without waiting: the core thread's last act answers through
+/// Closes the store without waiting: the core thread's last act answers through
 /// `settle(context, error)` exactly once, after the store has released its files; `error` is empty
 /// on success and holds a UTF-8 error otherwise.
 ///
@@ -381,7 +381,7 @@ pub unsafe extern "C" fn cem_close(handle: u64, context: *mut c_void, settle: Ce
     catch_unwind(AssertUnwindSafe(move || Host::find(handle).close(stopped))).ok();
 }
 
-/// Dispatch one encoded call without waiting on its reply. The core owns its run and answers
+/// Dispatches one encoded call without waiting on its reply. The core owns its run and answers
 /// through `settle(context, reply)` exactly once; a call that cannot be queued answers here.
 ///
 /// # Safety
@@ -412,7 +412,7 @@ pub unsafe extern "C" fn cem_call(
     .ok();
 }
 
-/// Queue the inputs `bytes` encodes, each a `CoreInput` in turn, for the core's next turn.
+/// Queues the inputs `bytes` encodes, each a `CoreInput` in turn, for the core's next turn.
 ///
 /// On failure this writes a UTF-8 error into `error` when it is non-null.
 ///
@@ -433,9 +433,9 @@ pub unsafe extern "C" fn cem_give(
     });
 }
 
-/// Hand the replication driver one UTF-8 frame of `socket`, waiting until it took it on its credit,
-/// and answer whether it still reads frames. Only the socket's own receive thread calls it, never
-/// the core's owning thread.
+/// Hands the replication driver one UTF-8 frame of `socket`, waiting until it took it on its
+/// credit, and answers whether it still reads frames. Only the socket's own receive thread calls
+/// it, never the core's owning thread.
 ///
 /// On failure this returns `false` and writes a UTF-8 error into `error` when it is non-null.
 ///
@@ -462,7 +462,7 @@ pub unsafe extern "C" fn cem_frame(
     .unwrap_or(false)
 }
 
-/// Write the `size` bytes the transfer `op` reads to `path`, answering whether the store held them
+/// Writes the `size` bytes the transfer `op` reads to `path`, answering whether the store held them
 /// all.
 ///
 /// On failure this returns `false` and writes a UTF-8 error into `error` when it is non-null.
@@ -523,7 +523,7 @@ pub unsafe extern "C" fn cem_transfer_chunk(
     CemBuffer::from_vec(out)
 }
 
-/// Append one piece a transfer the module streams to the stage the transfer `op` fills.
+/// Appends one piece a transfer the module streams to the stage the transfer `op` fills.
 /// The returned UTF-8 buffer is empty on success and contains an error otherwise, as it does
 /// once `op` is no longer outstanding.
 ///
@@ -602,7 +602,7 @@ pub unsafe extern "C" fn cem_json_write(
     })
 }
 
-/// Release a buffer returned by this library.
+/// Releases a buffer returned by this library.
 ///
 /// # Safety
 ///
@@ -773,7 +773,7 @@ impl Sink for &CemRowSink {
     }
 }
 
-/// Walk a page's rows into `sink`, answering whether every row was walked.
+/// Walks a page's rows into `sink`, answering whether every row was walked.
 ///
 /// On failure this returns `false` and writes a UTF-8 error into `error` when it is non-null.
 ///

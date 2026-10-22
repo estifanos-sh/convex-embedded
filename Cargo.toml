@@ -1,26 +1,31 @@
 [workspace]
 resolver = "2"
 members = [
-  "crates/storage",
-  "crates/remote",
-  "crates/node",
-  "crates/host",
-  "crates/lsm",
-  "crates/binding",
-  "crates/kernel",
-  "crates/value",
-  "crates/heap",
   "crates/bench",
-  "crates/sequence",
-  "crates/runtime",
+  "crates/binding",
+  "crates/heap",
+  "crates/host",
   "crates/icu",
+  "crates/kernel",
+  "crates/lsm",
+  "crates/node",
   "crates/pack",
+  "crates/remote",
+  "crates/runtime",
+  "crates/sequence",
+  "crates/storage",
+  "crates/value",
 ]
 
+# Every crate inherits these; nothing is published to crates.io (the npm package and the mobile
+# libraries ship the built artifacts).
 [workspace.package]
 version = "0.0.0"
 edition = "2021"
+rust-version = "1.101"
 license = "MIT"
+repository = "https://github.com/estifanos-sh/convex-embedded"
+publish = false
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
@@ -96,56 +101,57 @@ missing_panics_doc = "allow"
 # The one source of dependency versions (pnpm-workspace.yaml's catalog is the other half); a
 # crate names `workspace = true` and adds only its features.
 [workspace.dependencies]
-# The engines `bench/run.ts --race merge` races, linked only by `crates/bench`'s `rivals` feature.
-automerge = "0.12"
+binding = { path = "crates/binding" }
+heap = { path = "crates/heap" }
+# Renamed from its library, `convex_embedded_host`, the name the platforms link.
+host = { path = "crates/host", package = "host" }
+icu = { path = "crates/icu" }
+kernel = { path = "crates/kernel" }
+lsm = { path = "crates/lsm" }
+pack = { path = "crates/pack" }
+remote = { path = "crates/remote" }
+runtime = { path = "crates/runtime" }
+sequence = { path = "crates/sequence" }
+storage = { path = "crates/storage" }
+value = { path = "crates/value" }
+
 base64 = "0.23"
 # The runtime's `atob` and `btoa`: the base64 release Convex's runtime decodes with, whose
 # forgiving padding and error texts `atob` shows.
 base64-13 = { version = "0.13", package = "base64" }
-binding = { path = "crates/binding" }
 cbindgen = { version = "0.29", default-features = false }
 cc = { version = "1.7", features = ["parallel"] }
 # Convex's ICU data: the `icudtl.dat` Convex's runtime hands V8 (ICU 77, Chromium's filter, tz
 # 2025b), which `crates/icu` splits into the files a device installs.
 deno_core_icudata = "=0.77.0"
-kernel = { path = "crates/kernel" }
-diamond-types = "1"
 # The runtime's `TextDecoder` and `TextEncoder`, the crate Convex's runtime decodes with.
 encoding_rs = "0.8.35"
-value = { path = "crates/value" }
-sequence = { path = "crates/sequence" }
 futures-util = "0.3"
-getrandom02 = { version = "0.2", package = "getrandom" }
 getrandom04 = { version = "0.4", package = "getrandom" }
-host = { path = "crates/host", package = "host" }
-heap = { path = "crates/heap" }
-icu = { path = "crates/icu" }
-pack = { path = "crates/pack" }
-runtime = { path = "crates/runtime" }
+jni = { version = "0.22", default-features = false }
 libc = "0.2"
 # The runtime's `URL` and content types, the crates Convex's runtime parses them with.
 mime = "0.3.17"
 # `Request` and `Response` bodies read as multipart form data, parsed as Convex parses them.
 multer = "3.1.0"
-jni = { version = "0.22", default-features = false }
-jumprope = "1"
-loro = "1"
-lsm = { path = "crates/lsm" }
 napi = "3"
 napi-build = "2"
 napi-derive = "3"
-remote = { path = "crates/remote" }
 rustc-hash = "2"
-# The runtime's `Temporal`: the release Convex's V8 computes it with (`temporal_capi` 0.2.6),
-# over the `zoneinfo64` time zone data ICU4C ships, which the pack installs (`crates/icu`).
-temporal_rs = { version = "=0.2.6", default-features = false }
-timezone_provider = { version = "=0.2.6", default-features = false, features = ["zoneinfo64"] }
-zoneinfo64 = "=0.3.0"
 serde = "1"
 # Objects keep their keys in the order they were written: a row's fields reach the application in
 # the order the deployment sent them, followed by `_id` and `_creationTime`.
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"
+# The runtime's `Temporal`: the release Convex's V8 computes it with (`temporal_capi` 0.2.6),
+# over the `zoneinfo64` time zone data ICU4C ships, which the pack installs (`crates/icu`).
+temporal_rs = { version = "=0.2.6", default-features = false }
+thiserror = "2"
+timezone_provider = { version = "=0.2.6", default-features = false, features = ["zoneinfo64"] }
+url = "2.5.8"
+uuid = "1.26"
+zoneinfo64 = "=0.3.0"
+
 # The runtime's Web Crypto (`crates/runtime/src/native/crypto`): RustCrypto's algorithms, each
 # computing what Convex's runtime computes with aws-lc for the same `crypto.subtle` call.
 aes = "0.9"
@@ -181,19 +187,21 @@ p521 = { version = "0.14", default-features = false, features = [
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 pkcs8 = { version = "0.11", features = ["alloc"] }
 rand_core = "0.10"
-sec1 = { version = "0.8", default-features = false, features = ["der"] }
 rsa = { version = "0.10.0-rc.19", default-features = false, features = [
   "std",
   "encoding",
   "hazmat",
 ] }
+sec1 = { version = "0.8", default-features = false, features = ["der"] }
 sha1 = "0.11"
 spki = { version = "0.8", features = ["alloc"] }
 x25519-dalek = { version = "3", default-features = false, features = ["static_secrets"] }
-storage = { path = "crates/storage" }
-thiserror = "2"
-url = "2.5.8"
-uuid = "1.26"
+
+# The engines `bench/run.ts --race merge` races, linked only by `crates/bench`'s `rivals` feature.
+automerge = "0.12"
+diamond-types = "1"
+jumprope = "1"
+loro = "1"
 yrs = "0.28"
 
 [profile.release]

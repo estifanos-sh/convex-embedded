@@ -1,12 +1,12 @@
 [package]
 name = "remote"
+description = "The replication driver: a sans-IO state machine speaking Convex's sync protocol over the local store"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
-description = "The replication driver: a sans-IO state machine speaking Convex's sync protocol over the local store"
-
-[lints]
-workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [lib]
 doctest = false
@@ -18,3 +18,6 @@ storage = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
 value = { workspace = true }
+
+[lints]
+workspace = true

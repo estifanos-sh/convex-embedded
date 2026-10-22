@@ -1,16 +1,18 @@
 [package]
 name = "value"
+description = "The binary codec and the Convex `Value` every boundary crosses"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
-description = "The binary codec and the Convex Value every boundary crosses"
-
-[lints]
-workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [lib]
 doctest = false
 
-
 [dependencies]
 sha2 = { workspace = true }
+
+[lints]
+workspace = true

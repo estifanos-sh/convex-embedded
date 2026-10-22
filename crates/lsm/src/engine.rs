@@ -535,7 +535,7 @@ impl Engine {
     /// Appends the batch as one frame; a durable commit returns only once the frame is synced.
     /// A commit does no maintenance, unless its log is past its backlog while that log's fold or
     /// the step that freezes it is still owed: then it pays at once its share of that fold against
-    /// the room left before the logs an open replays reach [`REPLAYED`] backlogs.
+    /// the room left before the logs an open replays reach `REPLAYED` backlogs.
     pub fn commit(&self, batch: Batch, durable: bool) -> Result<(), Error> {
         let Some(budget) = self.append(batch, durable)? else {
             return Ok(());

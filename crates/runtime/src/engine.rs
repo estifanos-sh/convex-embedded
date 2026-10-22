@@ -32,7 +32,7 @@ const NEVER: &str = "Returned promise will never resolve";
 /// One runtime and one context, warm for the engine's life: [`Engine::open`] evaluates the shim, and
 /// an application module evaluates once, at the first call of one of its functions, as Convex
 /// loads only the called function's module, and keeps its state for every call after
-/// ([`module`]). A run reads only the clock and the seed the core hands it: `Date`,
+/// (`module`). A run reads only the clock and the seed the core hands it: `Date`,
 /// `Math.random`, `performance.now` and `crypto.getRandomValues` are the engine's own.
 pub struct Engine {
     runtime: NonNull<JSRuntime>,

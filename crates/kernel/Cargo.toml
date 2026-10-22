@@ -1,28 +1,31 @@
 [package]
 name = "kernel"
+description = "The core: the store, its replication client and the handlers that run an application's functions"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
-description = "The core: the store, its replication client and the handlers that run an application's functions, advanced by a host's inputs"
-
-[lints]
-workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [lib]
 doctest = false
 
 [features]
-heap = ["runtime/heap"]
 # The entry points only `crates/bench` drives (`Core::crash`); never shipped.
 bench = []
+heap = ["runtime/heap"]
 
 [dependencies]
 base64 = { workspace = true }
 binding = { workspace = true }
 pack = { workspace = true }
 remote = { workspace = true }
-rustc-hash = { workspace = true }
 runtime = { workspace = true }
+rustc-hash = { workspace = true }
+serde_json = { workspace = true }
 storage = { workspace = true }
 value = { workspace = true }
-serde_json = { workspace = true }
+
+[lints]
+workspace = true

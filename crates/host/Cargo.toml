@@ -1,12 +1,12 @@
 [package]
 name = "host"
+description = "The one host loop every native platform drives its core with, and the C and JNI ABIs iOS and Android call it through"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
-description = "The one host loop every native platform drives its core with, and the C and JNI ABIs platforms call it through"
-
-[lints]
-workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [lib]
 name = "convex_embedded_host"
@@ -20,9 +20,9 @@ abi-jni = ["abi-c", "dep:jni"]
 
 [dependencies]
 binding = { workspace = true }
-kernel = { workspace = true }
 getrandom04 = { workspace = true }
 jni = { workspace = true, optional = true }
+kernel = { workspace = true }
 pack = { workspace = true }
 storage = { workspace = true }
 thiserror = { workspace = true, optional = true }
@@ -30,3 +30,6 @@ value = { workspace = true, optional = true }
 
 [build-dependencies]
 cbindgen = { workspace = true, optional = true }
+
+[lints]
+workspace = true

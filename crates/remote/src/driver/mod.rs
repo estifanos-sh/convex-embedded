@@ -1,7 +1,7 @@
 //! The replication driver as a state machine (docs/laws/settlement.md, "Replication"): every wait
 //! is a named state its input ends, and every call does bounded work and returns. A host hands it
 //! [`Input`]s and performs the [`Effect`]s it answers with; the driver touches no socket, holds no
-//! timer, and waits on nothing but the store ([`crate::store::Store`]).
+//! timer, and waits on nothing but the store (`Store`, `store.rs`).
 //!
 //! The waits, each with the input that ends it:
 //! - `Deployment`: a round trip (a page request, a snapshot request, a push, an upload's
@@ -9,13 +9,13 @@
 //!   answer carries. The sync client keeps every query and unanswered mutation across connections
 //!   and sends them again on each new one, as Convex's client does, so such a wait always names a
 //!   live request and ends on the `Frame` answering it.
-//! - `Connecting` ([`session::Link::Connecting`]): `Connected` or `Closed`.
-//! - `Token` ([`session::Link::Token`], an identity call's token): `Token`.
+//! - `Connecting` (`Link::Connecting`, `session.rs`): `Connected` or `Closed`.
+//! - `Token` (`Link::Token`, `session.rs`, an identity call's token): `Token`.
 //! - `Retrying`: the link after a failure, a push the deployment failed untyped, a refused page or
 //!   failed entry, a transfer walk that failed, an identity read that failed: the reconnect clock
-//!   ([`clock::Reconnect`]) or `Network(true)`. Its failures start over once everything that
+//!   (`clock::Reconnect`) or `Network(true)`. Its failures start over once everything that
 //!   failed has succeeded.
-//! - `Unreachable` ([`session::Down::Unreachable`]): `Network(true)`.
+//! - `Unreachable` (`Down::Unreachable`, `session.rs`): `Network(true)`.
 //!
 //! The clocks are the driver's own arithmetic over the time each call hands it: the host wakes it
 //! at [`RemoteDriver::wake`] and it fires what came due ([`RemoteDriver::due`]).

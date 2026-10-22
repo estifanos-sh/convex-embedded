@@ -1,4 +1,5 @@
-//! The runtime: QuickJS-ng, the one engine that runs an application's handlers.
+//! The runtime: QuickJS-ng, the one engine that runs an application's handlers, and its pack
+//! compiler (the `pack` binary, behind `compile`).
 //!
 //! QuickJS-ng (fetched and patched by `tools/sources.ts`) runs them inside the core on every
 //! host: an application's modules as the [`APP`] section of a pack and the shim's as its [`SHIM`]

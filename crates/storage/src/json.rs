@@ -178,7 +178,7 @@ impl<'de> Visitor<'de> for Seed {
     }
 }
 
-/// The length of `value`'s Convex JSON, as [`write`] writes it.
+/// The length of `value`'s Convex JSON, as [`write()`] writes it.
 #[must_use]
 pub fn size(value: &Value) -> usize {
     node_size(value)
@@ -249,7 +249,7 @@ pub fn write(value: &Value, out: &mut String) {
     }
 }
 
-/// Appends `text` as a JSON string, as [`write`] writes a string value.
+/// Appends `text` as a JSON string, as [`write()`] writes a string value.
 pub fn write_text(text: &str, out: &mut String) {
     string(out, text);
 }
@@ -298,7 +298,7 @@ fn string(out: &mut String, text: &str) {
     out.push('"');
 }
 
-/// The length of a double as [`write`] writes it: a JSON number, or `{"$float":…}` where JSON
+/// The length of a double as [`write()`] writes it: a JSON number, or `{"$float":…}` where JSON
 /// has none.
 fn float_size(value: f64) -> usize {
     let mut counter = Counter(0);

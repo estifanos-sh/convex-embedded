@@ -1,12 +1,12 @@
 [package]
 name = "node"
+description = "The core as the Node and Bun addon and the browser module"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
-description = "The core as the Node and Bun addon and the browser WASM module"
-
-[lints]
-workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -19,8 +19,8 @@ heap = ["dep:heap", "kernel/heap"]
 
 [dependencies]
 binding = { workspace = true }
-kernel = { workspace = true }
 heap = { workspace = true, optional = true }
+kernel = { workspace = true }
 pack = { workspace = true }
 storage = { workspace = true }
 
@@ -31,3 +31,6 @@ napi-derive = { workspace = true }
 
 [build-dependencies]
 napi-build = { workspace = true }
+
+[lints]
+workspace = true

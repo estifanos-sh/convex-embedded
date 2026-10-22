@@ -163,7 +163,6 @@ dependencies = [
  "automerge",
  "binding",
  "diamond-types",
- "getrandom 0.2.17",
  "heap",
  "host",
  "jumprope",
