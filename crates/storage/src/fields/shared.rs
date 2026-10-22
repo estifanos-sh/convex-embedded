@@ -1040,9 +1040,15 @@ impl Shared {
         self.shed(keys, prefix, paged.retired())?;
         self.meta.tops = roots.encode();
         self.meta.lists = self.canonical.lists();
+        // A field's first checkpoint writes every page it holds, which no later checkpoint
+        // does: weighing the log against it would let the log grow with the whole value.
+        self.meta.cost = if self.meta.checkpoint == 0 {
+            0
+        } else {
+            paged.weight()
+        };
         self.meta.checkpoint = self.meta.version;
         self.meta.logged = 0;
-        self.meta.cost = paged.weight();
         self.retired.extend(paged.retired().iter().cloned());
         let retained = self.retained((keys, prefix))?;
         Step::clear(prefix, staged, retained.unwrap_or(self.meta.version));
@@ -1073,19 +1079,21 @@ impl Shared {
     }
 
     /// One answer page's step: logged past the checkpoint while the steps since it weigh less
-    /// than it did, else written as the next checkpoint.
+    /// than it did, else written as the next checkpoint. A step weighs its bytes and the page
+    /// bytes its answer `read` replaying the steps before it and projecting, which every later
+    /// open reads again until a checkpoint.
     fn step(
         &mut self,
         keys: &Keys<'_>,
         prefix: &Prefix,
         staged: &mut Writes,
-        step: &Step,
+        (step, read): (&Step, u64),
     ) -> Result<(), StorageError> {
         if self.meta.logged >= self.meta.cost {
             return self.persist(keys, prefix, staged);
         }
         self.meta.version += 1;
-        self.meta.logged += step.put(prefix, staged, self.meta.version);
+        self.meta.logged += step.put(prefix, staged, self.meta.version) + read;
         Ok(())
     }
 
@@ -1106,8 +1114,7 @@ impl Shared {
         entries: &[Entry],
         heads: &BTreeMap<u64, Own>,
     ) -> Result<Fed, StorageError> {
-        let mut own = Vec::new();
-        let mut root = None;
+        let (read, mut own, mut root) = (keys.pages.bytes(), Vec::new(), None);
         self.caught((keys, prefix))?;
         if author.is_some() && self.records.count() > 0 {
             self.ready((keys, prefix))?;
@@ -1196,7 +1203,7 @@ impl Shared {
         }
         let reader = self.reader(keys, prefix);
         step.pin = self.raise((&pages, &reader), author)?;
-        self.step(keys, prefix, staged, &step)?;
+        self.step(keys, prefix, staged, (&step, keys.pages.bytes() - read))?;
         self.prune((keys, prefix, staged))?;
         let moved = match shown {
             Some(shown) => {

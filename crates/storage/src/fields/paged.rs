@@ -251,7 +251,7 @@ impl Nodes for Paged<'_, '_> {
             .read(&self.row(key))
             .map_err(|error| failed(&error))?
             .ok_or_else(|| missing(key))?;
-        self.keys.pages.read(key.position.tree);
+        self.keys.pages.read(key.position.tree, bytes.len());
         let page = match key.position.tree {
             Tree::Order => Page::Order(OrderPage::decode(&bytes).map_err(|it| refused(&it))?),
             Tree::View | Tree::Marks | Tree::Directory => {

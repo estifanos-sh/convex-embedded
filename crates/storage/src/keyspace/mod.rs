@@ -45,21 +45,31 @@ pub(crate) fn engine(error: lsm::Error) -> StorageError {
     }
 }
 
-/// The field pages the store's operations decoded so far, of order trees and of the rest: a
-/// relaxed count, never a lock.
+/// The field pages the store's operations decoded so far, of order trees and of the rest, and
+/// the bytes they took: a relaxed count, never a lock.
 #[derive(Default)]
 pub(crate) struct Pages {
     order: std::sync::atomic::AtomicU64,
     view: std::sync::atomic::AtomicU64,
+    bytes: std::sync::atomic::AtomicU64,
 }
 
 impl Pages {
-    pub(crate) fn read(&self, tree: sequence::v2::Tree) {
+    pub(crate) fn read(&self, tree: sequence::v2::Tree, bytes: usize) {
         let held = match tree {
             sequence::v2::Tree::Order => &self.order,
             _ => &self.view,
         };
         held.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.bytes.fetch_add(
+            u64::try_from(bytes).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    /// The bytes of every page read so far.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The order pages and the other pages read so far.

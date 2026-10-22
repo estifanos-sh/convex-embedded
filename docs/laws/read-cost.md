@@ -46,7 +46,13 @@ answer page moves the overlay as it moves the canonical version, entry by entry:
 entry is applied to both, and the replica's own placed record lands where its fold already stands,
 taking the entry's tags ("Conflicts", Positions), so an answer costs its entries and a logarithmic
 factor, never the `n` records; the kept overlay it moved is written again in the same step, past
-every canonical page that step's checkpoint retired. What takes a record out of the overlay other
+every canonical page that step's checkpoint retired. The canonical version's own steps are logged
+past its checkpoint the same way: each weighs its bytes and the page bytes its answer read
+replaying the steps before it and projecting, which every later open reads again, and the next
+checkpoint is written once the steps weigh as much as the last checkpoint wrote. A field's first
+checkpoint writes every page and sets no weight, so the step after it is a checkpoint and the log
+never grows with the whole value. The first step after a field's first checkpoint so writes a
+checkpoint of its own, once per field. What takes a record out of the overlay other
 than by its own entry (a Head, a refusal, a reclaim, a snapshot), and an entry the overlay cannot
 take where a fold stands (another writer's move of an item a pending record placed, a count it
 would carry past 2^53, an own entry whose tags its fold does not hold), folds the pending records on again
