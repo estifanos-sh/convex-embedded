@@ -156,17 +156,26 @@ export const actionTimers = actionGeneric({
   args: {},
   handler: async () => {
     const log: string[] = [];
-    setTimeout(() => log.push("t20"), 20);
+    let finish = (): void => {};
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
     setTimeout(() => log.push("t0"), 0);
     setTimeout(() => log.push("t0b"), 0);
     const id = setInterval(() => {
       log.push("i");
-      if (log.filter((x) => x === "i").length === 3) clearInterval(id);
+      if (log.filter((x) => x === "i").length === 3) {
+        clearInterval(id);
+        setTimeout(() => {
+          log.push("t20");
+          finish();
+        }, 20);
+      }
     }, 5);
     const cleared = setTimeout(() => log.push("never"), 1);
     clearTimeout(cleared);
     void Promise.resolve().then(() => log.push("micro"));
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await finished;
     return answer([log, typeof id]);
   },
 });

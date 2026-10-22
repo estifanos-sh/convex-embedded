@@ -73,18 +73,19 @@ pub(crate) struct Traced {
     pub(crate) answer: Result<Value, String>,
 }
 
-struct Stream {
-    rows: Vec<Value>,
-    at: usize,
-}
-
 #[derive(Default)]
 pub(crate) struct Stub {
     rows: HashMap<String, (String, Object)>,
     tables: HashMap<String, Vec<String>>,
     /// Each index's fields, by `table.index`.
     pub(crate) indexes: HashMap<String, Vec<FieldPath>>,
-    streams: HashMap<u64, Stream>,
+    streams: HashMap<u64, Vec<Value>>,
+    /// The rows and tables as each open nested call found them, which a nested mutation that
+    /// throws restores.
+    savepoints: Vec<(
+        HashMap<String, (String, Object)>,
+        HashMap<String, Vec<String>>,
+    )>,
     next: u64,
     answer: Vec<u8>,
     failure: String,
@@ -323,13 +324,13 @@ impl Stub {
         Ok(match op {
             op::GET => {
                 let id = string(argument, "id").ok_or("get names an id")?;
-                self.row(id).unwrap_or(Value::Null)
+                object(vec![("row", self.row(id).unwrap_or(Value::Null))])
             }
             op::STREAM => {
                 let query = field(argument, "query").ok_or("a stream names its query")?;
                 let rows = self.run_query(query)?;
                 self.next += 1;
-                self.streams.insert(self.next, Stream { rows, at: 0 });
+                self.streams.insert(self.next, rows);
                 #[expect(clippy::cast_precision_loss, reason = "a stream counter is small")]
                 Value::Float64(self.next as f64)
             }
@@ -340,17 +341,11 @@ impl Stub {
                     self.streams.remove(&stream);
                     return Ok(Value::Null);
                 }
-                let stream = self.streams.get_mut(&stream).ok_or("no such stream")?;
-                match stream.rows.get(stream.at) {
-                    Some(row) => {
-                        stream.at += 1;
-                        object(vec![
-                            ("value", row.clone()),
-                            ("done", Value::Boolean(false)),
-                        ])
-                    }
-                    None => object(vec![("value", Value::Null), ("done", Value::Boolean(true))]),
-                }
+                let rows = self.streams.remove(&stream).ok_or("no such stream")?;
+                object(vec![
+                    ("rows", Value::Array(rows)),
+                    ("done", Value::Boolean(true)),
+                ])
             }
             op::PAGE => {
                 if self.paged {
@@ -387,9 +382,7 @@ impl Stub {
                     _ => Value::Null,
                 }
             }
-            op::IDENTITY | op::FILE_URL | op::FILE_METADATA | op::ENVIRONMENT | op::REWIND => {
-                Value::Null
-            }
+            op::IDENTITY | op::FILE_URL | op::FILE_METADATA | op::ENVIRONMENT => Value::Null,
             op::FUNCTION_METADATA => object(vec![
                 ("name", text(&self.function)),
                 ("componentPath", text("")),
@@ -397,17 +390,31 @@ impl Stub {
             op::TRANSACTION_METRICS | op::REQUEST_METADATA => object(vec![]),
             op::DEPLOYMENT_METADATA => object(vec![("name", text("device"))]),
             op::SNAPSHOT => Value::Int64(0),
-            op::NEST => object(vec![
-                (
-                    "name",
-                    field(argument, "name").cloned().unwrap_or(Value::Null),
-                ),
-                (
-                    "args",
-                    field(argument, "args").cloned().unwrap_or(Value::Null),
-                ),
-            ]),
-            op::UNNEST => field(argument, "result").cloned().unwrap_or(Value::Null),
+            op::NEST => {
+                self.savepoints
+                    .push((self.rows.clone(), self.tables.clone()));
+                object(vec![
+                    (
+                        "name",
+                        field(argument, "name").cloned().unwrap_or(Value::Null),
+                    ),
+                    (
+                        "args",
+                        field(argument, "args").cloned().unwrap_or(Value::Null),
+                    ),
+                ])
+            }
+            op::UNNEST => {
+                self.savepoints.pop();
+                field(argument, "result").cloned().unwrap_or(Value::Null)
+            }
+            op::REWIND => {
+                if let Some((rows, tables)) = self.savepoints.pop() {
+                    self.rows = rows;
+                    self.tables = tables;
+                }
+                Value::Null
+            }
             op::LOG => {
                 // Convex keeps a function's first 255 lines and then one line saying the rest
                 // were dropped.

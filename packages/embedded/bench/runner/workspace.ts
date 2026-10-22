@@ -101,6 +101,29 @@ export class Workspace {
     return ran.stdout ?? "";
   }
 
+  /** `read` without holding the process: the program's standard output once it exits. */
+  capture(
+    program: string,
+    args: readonly string[],
+    env: Record<string, string> = {},
+    check = true,
+  ): Promise<string> {
+    return new Promise((done, fail) => {
+      const child = spawn(program, args, {
+        cwd: this.root,
+        env: this.environment(env),
+        stdio: ["ignore", "pipe", "inherit"],
+      });
+      const chunks: Buffer[] = [];
+      child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
+      child.once("error", fail);
+      child.once("exit", (code, signal) => {
+        if (code === 0 || !check) done(Buffer.concat(chunks).toString("utf8"));
+        else fail(new Error(`${program} ${args.join(" ")} exited ${code ?? signal}`));
+      });
+    });
+  }
+
   /** A program's standard output and exit code, its standard error passed through. */
   outcome(program: string, args: readonly string[]): { output: string; code: number } {
     const ran = spawnSync(program, args, {

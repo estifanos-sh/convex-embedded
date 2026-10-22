@@ -803,7 +803,11 @@ const backendRace = async (
  * generated history as records of `writers` devices with `k` in flight, then each configuration
  * types the generated histories into a rich text, marking spans as it goes.
  */
-const engineParity = (runner: string, named: readonly string[], prefix: string): void => {
+const engineParity = async (
+  runner: string,
+  named: readonly string[],
+  prefix: string,
+): Promise<void> => {
   const harness = join(workspace.target, "release/bench");
   const wasm = join(workspace.target, "wasm32-wasip1/release/bench.wasm");
   const histories = join(workspace.scratch, "histories");
@@ -836,15 +840,19 @@ const engineParity = (runner: string, named: readonly string[], prefix: string):
     })),
   ];
   const failures: string[] = [];
-  for (const { name, flags: given, traced } of configurations) {
-    const paths = [...(traced ? named : []), ...generated];
-    const outputs = [
-      workspace.read(harness, ["merge", "parity", ...given, ...paths]),
-      workspace.read("node", ["--no-warnings", runner, "wasi", wasm, ...given, ...paths]),
-      workspace.read("node", [runner, ...given, ...paths]),
-    ];
-    writeFileSync(at(prefix, `engine.${given.slice(1).join(".")}.jsonl`), outputs.join(""));
-    const engine = new Engine(name, outputs);
+  const ran = await Promise.all(
+    configurations.map(async ({ name, flags: given, traced }) => {
+      const paths = [...(traced ? named : []), ...generated];
+      const outputs = await Promise.all([
+        workspace.capture(harness, ["merge", "parity", ...given, ...paths]),
+        workspace.capture("node", ["--no-warnings", runner, "wasi", wasm, ...given, ...paths]),
+        workspace.capture("node", [runner, ...given, ...paths]),
+      ]);
+      writeFileSync(at(prefix, `engine.${given.slice(1).join(".")}.jsonl`), outputs.join(""));
+      return { name, engine: new Engine(name, outputs) };
+    }),
+  );
+  for (const { name, engine } of ran) {
     console.log(engine.table(histories).text);
     failures.push(...engine.failures.map((trace) => `${name}: ${trace}`));
   }
@@ -855,7 +863,7 @@ const engineParity = (runner: string, named: readonly string[], prefix: string):
  * Hold model A's kinds ports to one trace over concurrent histories: every line both ports print
  * must match, every device must converge on the deployment's root and no check may fail.
  */
-const kindsParity = (runner: string, prefix: string): void => {
+const kindsParity = async (runner: string, prefix: string): Promise<void> => {
   const harness = join(workspace.target, "release/bench");
   const histories = join(workspace.scratch, "kinds");
   mkdirSync(histories, { recursive: true });
@@ -877,8 +885,10 @@ const kindsParity = (runner: string, prefix: string): void => {
       return history;
     }),
   );
-  const rust = workspace.read(harness, ["merge", "kinds", "run", ...paths], { check: false });
-  const typescript = workspace.read("node", [runner, "kinds", "run", ...paths], { check: false });
+  const [rust, typescript] = await Promise.all([
+    workspace.capture(harness, ["merge", "kinds", "run", ...paths], {}, false),
+    workspace.capture("node", [runner, "kinds", "run", ...paths], {}, false),
+  ]);
   writeFileSync(at(prefix, "kinds.txt"), rust);
   const kinds = new Kinds(rust, typescript);
   console.log(kinds.table().text);
@@ -891,12 +901,28 @@ const kindsParity = (runner: string, prefix: string): void => {
  * Head'ed record retracted, which a later record of its writer moved across a reclaim, took no
  * value on a list opened from its pages until the move carried it.
  */
-const composites = (runner: string): void => {
-  const output = workspace.read(
+const composites = async (runner: string): Promise<void> => {
+  const seeds = Kinds.HISTORIES.map(([seed]) => String(seed));
+  const histories = Kinds.SCHEMAS.filter((schema) => schema !== "text" && schema !== "rich").map(
+    (schema) =>
+      workspace.capture("node", [
+        "--no-warnings",
+        runner,
+        "v2",
+        "kinds3",
+        schema,
+        "4",
+        "250",
+        "3",
+        ...seeds,
+      ]),
+  );
+  const reclaimed = workspace.capture(
     "node",
     ["--no-warnings", runner, "v2", "kinds3", "ids", "3", "60", "2", "1", "4", "7"],
-    { env: workspace.environment({ EMBEDDED_DIVERGE: "3", EMBEDDED_RECLAIM: "4" }) },
+    { EMBEDDED_DIVERGE: "3", EMBEDDED_RECLAIM: "4" },
   );
+  const output = (await Promise.all([...histories, reclaimed])).join("");
   const failures = output
     .split("\n")
     .filter((line) => line.trim() !== "")
@@ -928,9 +954,9 @@ const mergeRace = async (prefix: string): Promise<void> => {
   });
   const runner = join(workspace.package, "node_modules/.cache/walker-build/walker.mjs");
   await workspace.cargo("-p", "bench", "--release", "--bin", "bench", "--target", "wasm32-wasip1");
-  engineParity(runner, named, prefix);
-  kindsParity(runner, prefix);
-  composites(runner);
+  await engineParity(runner, named, prefix);
+  await kindsParity(runner, prefix);
+  await composites(runner);
   if (browsers.length > 0) {
     await workspace.build("bench");
   }
