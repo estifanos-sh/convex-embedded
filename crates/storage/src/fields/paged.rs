@@ -1,5 +1,5 @@
 use std::ops::Bound;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rustc_hash::FxHashMap;
 use sequence::v2::{Key, Nodes, OrderPage, Page, Position, Tree, ViewPage};
@@ -52,9 +52,35 @@ pub(crate) struct Paged<'a, 'k> {
     generation: u32,
     overlay: bool,
     version: u64,
-    fresh: FxHashMap<Key, Arc<Page>>,
+    fresh: FxHashMap<Key, Arc<Fresh>>,
     gone: Vec<Key>,
     pub(crate) writes: Writes,
+}
+
+/// A page written in this operation, held as its bytes and decoded only if read back: a persist
+/// of a list writes pages of its runs that the operation seldom reads again.
+pub(crate) struct Fresh {
+    bytes: Box<[u8]>,
+    page: OnceLock<Arc<Page>>,
+}
+
+impl Fresh {
+    fn page(&self, tree: Tree) -> Result<Arc<Page>, sequence::Error> {
+        if let Some(page) = self.page.get() {
+            return Ok(Arc::clone(page));
+        }
+        let page = decode(tree, &self.bytes)?;
+        Ok(Arc::clone(self.page.get_or_init(|| page)))
+    }
+}
+
+fn decode(tree: Tree, bytes: &[u8]) -> Result<Arc<Page>, sequence::Error> {
+    Ok(Arc::new(match tree {
+        Tree::Order => Page::Order(OrderPage::decode(bytes).map_err(|it| refused(&it))?),
+        Tree::View | Tree::Marks | Tree::Directory | Tree::Starts => {
+            Page::View(ViewPage::decode(bytes).map_err(|it| refused(&it))?)
+        }
+    }))
 }
 
 impl<'a, 'k> Paged<'a, 'k> {
@@ -123,17 +149,27 @@ impl<'a, 'k> Paged<'a, 'k> {
 
     /// Writes `page`, read from a snapshot, at its own key.
     pub(crate) fn put(&mut self, key: Key, page: Page) {
-        self.writes.put(self.row(&key), page.encode());
-        self.fresh.insert(key, Arc::new(page));
+        let bytes = page.encode();
+        self.keep(key, bytes, OnceLock::from(Arc::new(page)));
+    }
+
+    /// Writes `bytes` at `key`, readable at once.
+    fn keep(&mut self, key: Key, bytes: Vec<u8>, page: OnceLock<Arc<Page>>) {
+        let fresh = Fresh {
+            bytes: bytes.as_slice().into(),
+            page,
+        };
+        self.writes.put(self.row(&key), bytes);
+        self.fresh.insert(key, Arc::new(fresh));
     }
 
     /// The pages this persist wrote, which the operation's stores do not hold until it commits.
-    pub(crate) fn written(&self) -> FxHashMap<Key, Arc<Page>> {
+    pub(crate) fn written(&self) -> FxHashMap<Key, Arc<Fresh>> {
         self.fresh.clone()
     }
 
     /// Reads `pages`, another persist's of this operation, as its own.
-    pub(crate) fn reading(&mut self, pages: &FxHashMap<Key, Arc<Page>>) {
+    pub(crate) fn reading(&mut self, pages: &FxHashMap<Key, Arc<Fresh>>) {
         self.fresh.extend(
             pages
                 .iter()
@@ -246,8 +282,8 @@ impl<'a, 'k> Paged<'a, 'k> {
 
 impl Nodes for Paged<'_, '_> {
     fn read(&self, key: &Key) -> Result<Arc<Page>, sequence::Error> {
-        if let Some(page) = self.fresh.get(key) {
-            return Ok(Arc::clone(page));
+        if let Some(fresh) = self.fresh.get(key) {
+            return fresh.page(key.position.tree);
         }
         let bytes = self
             .keys
@@ -255,13 +291,7 @@ impl Nodes for Paged<'_, '_> {
             .map_err(|error| failed(&error))?
             .ok_or_else(|| missing(key))?;
         self.keys.pages.read(key.position.tree, bytes.len());
-        let page = match key.position.tree {
-            Tree::Order => Page::Order(OrderPage::decode(&bytes).map_err(|it| refused(&it))?),
-            Tree::View | Tree::Marks | Tree::Directory | Tree::Starts => {
-                Page::View(ViewPage::decode(&bytes).map_err(|it| refused(&it))?)
-            }
-        };
-        Ok(Arc::new(page))
+        decode(key.position.tree, &bytes)
     }
 
     fn write(&mut self, page: Page) -> Result<Key, sequence::Error> {
@@ -273,7 +303,7 @@ impl Nodes for Paged<'_, '_> {
             position,
             version: self.version,
         };
-        self.put(key.clone(), page);
+        self.keep(key.clone(), page.encode(), OnceLock::new());
         Ok(key)
     }
 

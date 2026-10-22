@@ -58,7 +58,7 @@ pub use mint::Mint;
 pub use ops::{Edit, EditForm, Op, OpForm};
 pub use order::{Body, Child, Order, OrderPage, Spot};
 pub use resolve::{Interval, Range, Resolve};
-pub use run::{Extra, Run};
+pub use run::{Branch, Extra, Run};
 pub use store::{Key, Memory, Nodes, Page, Position, Tree};
 pub use summary::{Lazy, Summary};
 pub use tag::{Tag, Under};

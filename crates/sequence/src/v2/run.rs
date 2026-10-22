@@ -15,24 +15,79 @@ use crate::id::{Id, Writer};
 
 use super::tag::{Tag, Under};
 
+/// What a move's placement carries, and behind a box of its own what fewer runs carry: a list's
+/// moves, every run of a list an app reorders, hold their item and links alone.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Extra {
     /// The item a move's placement places; absent when the placement is keyed by its item.
     pub item: Option<Id>,
-    pub under: Option<Under>,
-    /// With `under`: the floor of the record that placed the run, which its override stands on.
-    pub pin: u64,
-    pub retracted: Option<Tag>,
-    /// Per writer, the seq of a placed record of that writer that deleted the run
-    /// (docs/laws/conflicts.md, Branches).
-    pub authored: Vec<(Writer, u64)>,
-    /// The writer whose branch placed the run as its own when its items are another writer's:
-    /// a Head written for that writer's record, minted under the record's Head writer.
-    pub owner: Option<Writer>,
     /// A list or tree placement's successor: the item's next placement, in placement order.
     pub next: Option<Id>,
     /// On an item's first placement, once it has others: its newest placement.
     pub latest: Option<Id>,
+    branch: Option<Box<Branch>>,
+}
+
+/// A run's place on the branches (docs/laws/conflicts.md, Branches): an override, a retraction,
+/// own-authored-delete marks, a Head's owner.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Branch {
+    pub under: Option<Under>,
+    /// With `under`: the floor of the record that placed the run, which its override stands on.
+    pub pin: u64,
+    pub retracted: Option<Tag>,
+    /// Per writer, the seq of a placed record of that writer that deleted the run.
+    pub authored: Vec<(Writer, u64)>,
+    /// The writer whose branch placed the run as its own when its items are another writer's:
+    /// a Head written for that writer's record, minted under the record's Head writer.
+    pub owner: Option<Writer>,
+}
+
+impl Extra {
+    #[must_use]
+    pub fn with(item: Option<Id>, next: Option<Id>, latest: Option<Id>, branch: Branch) -> Self {
+        Self {
+            item,
+            next,
+            latest,
+            branch: (branch != Branch::default()).then(|| Box::new(branch)),
+        }
+    }
+
+    #[must_use]
+    pub fn under(&self) -> Option<Under> {
+        self.branch.as_ref().and_then(|branch| branch.under)
+    }
+
+    #[must_use]
+    pub fn pin(&self) -> u64 {
+        self.branch.as_ref().map_or(0, |branch| branch.pin)
+    }
+
+    #[must_use]
+    pub fn retracted(&self) -> Option<Tag> {
+        self.branch.as_ref().and_then(|branch| branch.retracted)
+    }
+
+    #[must_use]
+    pub fn authored(&self) -> &[(Writer, u64)] {
+        self.branch.as_ref().map_or(&[], |branch| &branch.authored)
+    }
+
+    #[must_use]
+    pub fn owner(&self) -> Option<Writer> {
+        self.branch.as_ref().and_then(|branch| branch.owner)
+    }
+
+    /// The branch fields, made when first written.
+    pub fn branch(&mut self) -> &mut Branch {
+        self.branch.get_or_insert_default()
+    }
+
+    /// The branch fields, when it holds any.
+    pub fn branched(&mut self) -> Option<&mut Branch> {
+        self.branch.as_deref_mut()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,23 +180,23 @@ impl Run {
     pub fn author(&self) -> Writer {
         self.extra
             .as_ref()
-            .and_then(|extra| extra.owner)
+            .and_then(|extra| extra.owner())
             .unwrap_or(self.first.writer)
     }
 
     #[must_use]
     pub fn under(&self) -> Option<Under> {
-        self.extra.as_ref().and_then(|extra| extra.under)
+        self.extra.as_ref().and_then(|extra| extra.under())
     }
 
     #[must_use]
     pub fn retracted(&self) -> Option<Tag> {
-        self.extra.as_ref().and_then(|extra| extra.retracted)
+        self.extra.as_ref().and_then(|extra| extra.retracted())
     }
 
     #[must_use]
     pub fn authored(&self) -> &[(Writer, u64)] {
-        self.extra.as_ref().map_or(&[], |extra| &extra.authored)
+        self.extra.as_ref().map_or(&[], |extra| extra.authored())
     }
 
     #[must_use]
@@ -155,13 +210,19 @@ impl Run {
         Arc::make_mut(self.extra.get_or_insert_with(Arc::default))
     }
 
-    /// Drop the box once it holds nothing.
+    /// Drop each box once it holds nothing.
     pub fn settle(&mut self) {
-        if self
-            .extra
+        let Some(extra) = &mut self.extra else {
+            return;
+        };
+        if extra
+            .branch
             .as_deref()
-            .is_some_and(|extra| *extra == Extra::default())
+            .is_some_and(|branch| *branch == Branch::default())
         {
+            Arc::make_mut(extra).branch = None;
+        }
+        if **extra == Extra::default() {
             self.extra = None;
         }
     }
@@ -182,16 +243,17 @@ impl Run {
         tail.dropped = self.dropped;
         tail.named = self.named;
         if let Some(extra) = &self.extra {
-            tail.extra = Some(Arc::new(Extra {
-                item: extra.item.map(|item| item.add(at)),
-                under: None,
-                pin: 0,
-                retracted: extra.retracted,
-                authored: extra.authored.clone(),
-                owner: extra.owner,
-                next: None,
-                latest: None,
-            }));
+            tail.extra = Some(Arc::new(Extra::with(
+                extra.item.map(|item| item.add(at)),
+                None,
+                None,
+                Branch {
+                    retracted: extra.retracted(),
+                    authored: extra.authored().to_vec(),
+                    owner: extra.owner(),
+                    ..Branch::default()
+                },
+            )));
             tail.settle();
         }
         self.len = at;
@@ -313,7 +375,7 @@ impl Run {
             })
             && next.extra.as_ref().is_none_or(|extra| {
                 extra.item.is_none()
-                    && extra.under.is_none()
+                    && extra.under().is_none()
                     && extra.next.is_none()
                     && extra.latest.is_none()
             })

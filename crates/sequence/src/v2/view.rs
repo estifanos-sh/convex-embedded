@@ -10,7 +10,7 @@
 //! since as rows.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use value::{Domain, Value};
@@ -400,13 +400,15 @@ struct Slot {
 }
 
 /// A page in memory: its level, the key of its first leaf (its position's anchor), its items,
-/// and the stored page that holds it, none before it is written.
+/// and the stored page that holds it, none before it is written. The stored page sits behind an
+/// `RwLock`, not a `Mutex`: on Apple hosts a `Mutex` boxes a pthread mutex at its first lock, an
+/// allocation for every page an edit makes.
 #[derive(Debug)]
 struct Block {
     level: u8,
     anchor: Span,
     slots: Vec<Slot>,
-    stored: Mutex<Option<Stored>>,
+    stored: RwLock<Option<Stored>>,
 }
 
 /// The stored page a page was last written in: its key (its own, or a level-0 page's group's),
@@ -424,7 +426,7 @@ impl Clone for Block {
             level: self.level,
             anchor: self.anchor.clone(),
             slots: self.slots.clone(),
-            stored: Mutex::new(self.stored()),
+            stored: RwLock::new(self.stored()),
         }
     }
 }
@@ -435,19 +437,19 @@ impl Block {
             level,
             anchor,
             slots,
-            stored: Mutex::new(stored),
+            stored: RwLock::new(stored),
         }
     }
 
     fn stored(&self) -> Option<Stored> {
         self.stored
-            .lock()
+            .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
     fn keep(&self, stored: Stored) {
-        *self.stored.lock().unwrap_or_else(PoisonError::into_inner) = Some(stored);
+        *self.stored.write().unwrap_or_else(PoisonError::into_inner) = Some(stored);
     }
 }
 
@@ -1080,25 +1082,18 @@ impl View {
                 self.top = None;
                 return Ok(());
             }
-            let mut sizes = Vec::new();
-            let mut open = 0;
-            for slot in &region {
-                open += 1;
-                if slot.lvl > level {
-                    sizes.push(open);
-                    open = 0;
-                }
-            }
-            let closed = sizes.len();
-            if open > 0 {
-                sizes.push(open);
-            }
+            let closed = region.iter().filter(|slot| slot.lvl > level).count();
             // Each page takes its items into a vector of its own size: a page cut off the front
             // of the region would keep the region's whole capacity, and a level of them would
             // hold the square of its items.
-            let mut pages = Vec::with_capacity(sizes.len());
+            let mut pages = Vec::with_capacity(closed + 1);
             let mut items = region.into_iter();
-            for size in sizes {
+            while !items.as_slice().is_empty() {
+                let size = items
+                    .as_slice()
+                    .iter()
+                    .position(|slot| slot.lvl > level)
+                    .map_or_else(|| items.len(), |at| at + 1);
                 pages.push(Self::page(level, items.by_ref().take(size).collect()));
             }
             if whole && closed == 0 {

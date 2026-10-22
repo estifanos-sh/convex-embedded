@@ -176,9 +176,9 @@ impl Samples {
         // An override's branch of the run's codec, with the floor it stands on.
         text.order
             .update(0, 1, &mut |run| {
-                let extra = run.extra();
-                extra.under = Some(Under::Start);
-                extra.pin = 1;
+                let branch = run.extra().branch();
+                branch.under = Some(Under::Start);
+                branch.pin = 1;
             })
             .map_err(engine)?;
         let mut paged = Paged::new(keys, &prefix, 1);

@@ -332,12 +332,13 @@ impl Order {
             chain[last].2 = Some((key, page));
             chain.push((above.level, anchor_of(&above)?, None));
         };
-        for (level, anchor, read) in chain[..=lowest].iter().rev() {
-            let Some(slot) = self.stubbed(*level, *anchor) else {
+        chain.truncate(lowest + 1);
+        for (level, anchor, read) in chain.into_iter().rev() {
+            let Some(slot) = self.stubbed(level, anchor) else {
                 return self.load(nodes);
             };
             match read {
-                Some((key, page)) if self.stored(slot).is_some_and(|it| it.key == *key) => {
+                Some((key, page)) if self.stored(slot).is_some_and(|it| it.key == key) => {
                     self.fill_from(slot, page)?;
                 }
                 _ => self.fill(nodes, slot)?,
@@ -356,11 +357,12 @@ impl Order {
             .stored(slot)
             .map(|stored| stored.key.clone())
             .ok_or_else(|| Error::mismatch("an order stub with no page"))?;
-        self.fill_from(slot, &*nodes.read(&key)?)
+        self.fill_from(slot, nodes.read(&key)?)
     }
 
-    /// Read stub `slot` in from `page`, the page its stored key names.
-    fn fill_from(&mut self, slot: Slot, page: &Page) -> Result<(), Error> {
+    /// Read stub `slot` in from `page`, the page its stored key names: a leaf's runs are moved out
+    /// of it, copied only from a page another holder still shares.
+    fn fill_from(&mut self, slot: Slot, page: Arc<Page>) -> Result<(), Error> {
         if !self.tree.stub(slot) {
             return Ok(());
         }
@@ -368,10 +370,9 @@ impl Order {
             .stored(slot)
             .cloned()
             .ok_or_else(|| Error::mismatch("an order stub with no page"))?;
-        let page = page.order()?;
-        match (slot, &page.body) {
+        let level = page.order()?.position.level;
+        match (slot, &page.order()?.body) {
             (Slot::Node(node), Body::Branch(children)) => {
-                let level = page.position.level;
                 let leaves = level == 1;
                 let sums: Vec<(Summary, Lazy)> = children
                     .iter()
@@ -419,41 +420,60 @@ impl Order {
                     at += group;
                 }
             }
-            (Slot::Leaf(leaf), Body::Leaf(units)) => {
-                if units.len() != stored.group {
-                    return Err(Error::mismatch(
-                        "a group page that its parent names otherwise",
-                    ));
-                }
-                let parent = self.tree.parent(slot);
-                let beside: Vec<u32> = self
-                    .tree
-                    .node(parent)
-                    .children
-                    .iter()
-                    .copied()
-                    .filter(|other| *other != leaf)
-                    .collect();
-                for handle in std::iter::once(leaf).chain(beside) {
-                    let held = Slot::Leaf(handle);
-                    if !self.tree.stub(held) {
-                        continue;
-                    }
-                    let Some(own) = self
-                        .stored(held)
-                        .filter(|own| own.key == stored.key)
-                        .cloned()
-                    else {
-                        continue;
-                    };
-                    let runs = units
-                        .get(own.nth)
-                        .ok_or_else(|| Error::mismatch("a leaf past its group's page"))?;
-                    self.tree.fill_leaf(handle, runs.clone());
-                    self.unstub(0, own.anchor);
-                }
+            (Slot::Leaf(leaf), Body::Leaf(_)) => {
+                let Page::Order(OrderPage {
+                    body: Body::Leaf(units),
+                    ..
+                }) = Arc::unwrap_or_clone(page)
+                else {
+                    return Err(Error::mismatch("an order page of the other kind"));
+                };
+                self.fill_group(leaf, &stored, units)?;
             }
             _ => return Err(Error::mismatch("an order page of the other kind")),
+        }
+        Ok(())
+    }
+
+    /// Fill leaf `leaf` and every stub beside it that the same group page holds, moving each
+    /// one's runs out of `units`.
+    fn fill_group(
+        &mut self,
+        leaf: u32,
+        stored: &Stored,
+        mut units: Vec<Vec<Run>>,
+    ) -> Result<(), Error> {
+        if units.len() != stored.group {
+            return Err(Error::mismatch(
+                "a group page that its parent names otherwise",
+            ));
+        }
+        let parent = self.tree.parent(Slot::Leaf(leaf));
+        let beside: Vec<u32> = self
+            .tree
+            .node(parent)
+            .children
+            .iter()
+            .copied()
+            .filter(|other| *other != leaf)
+            .collect();
+        for handle in std::iter::once(leaf).chain(beside) {
+            let held = Slot::Leaf(handle);
+            if !self.tree.stub(held) {
+                continue;
+            }
+            let Some(own) = self
+                .stored(held)
+                .filter(|own| own.key == stored.key)
+                .cloned()
+            else {
+                continue;
+            };
+            let runs = units
+                .get_mut(own.nth)
+                .ok_or_else(|| Error::mismatch("a leaf past its group's page"))?;
+            self.tree.fill_leaf(handle, std::mem::take(runs));
+            self.unstub(0, own.anchor);
         }
         Ok(())
     }

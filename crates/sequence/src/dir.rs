@@ -3,7 +3,7 @@
 //! it holds. A clone costs one count; a write copies the nodes on the path to what it changes while
 //! another clone still holds them (`Arc::make_mut`), so it costs a logarithm of the sequence, never
 //! the sequence. A node a removal leaves thin is kept: the tree is never taller than the most it
-//! ever held needs.
+//! ever held needs. An empty one holds no node, so a sequence never written costs nothing.
 
 use std::sync::Arc;
 
@@ -19,16 +19,13 @@ enum Node<C> {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Dir<C> {
-    root: Arc<Node<C>>,
+    root: Option<Arc<Node<C>>>,
     len: usize,
 }
 
 impl<C> Default for Dir<C> {
     fn default() -> Self {
-        Self {
-            root: Arc::new(Node::Leaf(Vec::new())),
-            len: 0,
-        }
+        Self { root: None, len: 0 }
     }
 }
 
@@ -40,6 +37,9 @@ impl<C: Clone> Dir<C> {
     /// The heap the directory holds beside what its elements own: its nodes, the elements in
     /// them and the pointers that name the nodes a branch holds.
     pub(crate) fn heap(&self) -> usize {
+        if self.root.is_none() {
+            return 0;
+        }
         let leaves = self.len.div_ceil(FAN).max(1);
         let branches = if leaves > 1 {
             1 + (leaves - 1) / FAN
@@ -62,7 +62,9 @@ impl<C: Clone> Dir<C> {
 
     /// Element `index`; past the end it panics, as a slice's index does.
     pub(crate) fn at(&self, mut index: usize) -> &C {
-        let mut node = &*self.root;
+        let Some(mut node) = self.root.as_deref() else {
+            return &[][index];
+        };
         loop {
             match node {
                 Node::Leaf(items) => return &items[index],
@@ -80,7 +82,7 @@ impl<C: Clone> Dir<C> {
 
     /// Element `index` to change, the path to it copied first where a clone still holds it.
     pub(crate) fn at_mut(&mut self, index: usize) -> &mut C {
-        Self::slot(Arc::make_mut(&mut self.root), index)
+        Self::slot(Arc::make_mut(self.root.get_or_insert_default()), index)
     }
 
     fn slot(node: &mut Node<C>, mut index: usize) -> &mut C {
@@ -105,9 +107,10 @@ impl<C: Clone> Dir<C> {
     pub(crate) fn insert(&mut self, index: usize, value: C) {
         let index = index.min(self.len);
         self.len += 1;
-        if let Some(right) = Self::put(Arc::make_mut(&mut self.root), index, value) {
-            let left = std::mem::take(&mut self.root);
-            self.root = Arc::new(Node::Branch(vec![(self.len - right.0, left), right]));
+        let root = self.root.get_or_insert_default();
+        if let Some(right) = Self::put(Arc::make_mut(root), index, value) {
+            let left = std::mem::take(root);
+            *root = Arc::new(Node::Branch(vec![(self.len - right.0, left), right]));
         }
     }
 
@@ -150,16 +153,17 @@ impl<C: Clone> Dir<C> {
         if index >= self.len {
             return None;
         }
-        let out = Self::take(Arc::make_mut(&mut self.root), index);
+        let root = self.root.as_mut()?;
+        let out = Self::take(Arc::make_mut(root), index);
         self.len -= 1;
-        if self.len == 0 {
-            self.root = Arc::default();
-        }
-        while let Node::Branch(children) = &*self.root {
+        while let Node::Branch(children) = &**root {
             let [(_, only)] = children.as_slice() else {
                 break;
             };
-            self.root = Arc::clone(only);
+            *root = Arc::clone(only);
+        }
+        if self.len == 0 {
+            self.root = None;
         }
         Some(out)
     }
@@ -185,7 +189,9 @@ impl<C: Clone> Dir<C> {
 
     /// The number of leading elements `holds` accepts, of a sequence it accepts a prefix of.
     pub(crate) fn partition_point(&self, holds: &dyn Fn(&C) -> bool) -> usize {
-        let mut node = &*self.root;
+        let Some(mut node) = self.root.as_deref() else {
+            return 0;
+        };
         let mut before = 0;
         loop {
             match node {
@@ -218,7 +224,9 @@ impl<C: Clone> Dir<C> {
     /// Every element, in order.
     pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = &C> + '_ {
         let mut leaves = Vec::new();
-        Self::leaves(&self.root, &mut leaves);
+        if let Some(root) = &self.root {
+            Self::leaves(root, &mut leaves);
+        }
         leaves.into_iter().flat_map(|leaf| leaf.iter())
     }
 

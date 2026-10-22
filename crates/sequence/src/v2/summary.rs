@@ -165,7 +165,7 @@ impl Lazy {
             run.deleted = oldest(run.deleted, self.delete);
         }
         if self.retract.is_some() && run.retracted() < self.retract {
-            run.extra().retracted = self.retract;
+            run.extra().branch().retracted = self.retract;
         }
         run.named = run.named.max(self.named);
         run.depth = shifted(run.depth, self.shift);

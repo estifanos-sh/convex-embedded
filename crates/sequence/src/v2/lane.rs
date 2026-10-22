@@ -50,7 +50,7 @@ impl Lane<'_> {
                     first: run.first,
                     under,
                     placed: run.placed,
-                    pin: run.extra.as_ref().map_or(0, |extra| extra.pin),
+                    pin: run.extra.as_ref().map_or(0, |extra| extra.pin()),
                 });
             }
             for (writer, seq) in run.authored() {
@@ -99,12 +99,13 @@ impl Lane<'_> {
         let first = run.first;
         let tag = run.placed;
         if placing.own && first.writer != placing.writer {
-            run.extra().owner = Some(placing.writer);
+            run.extra().branch().owner = Some(placing.writer);
         }
         if placing.own && placement.pred != canon {
             let under = placement.pred.map_or(Under::Start, Under::After);
-            run.extra().under = Some(under);
-            run.extra().pin = placing.pin;
+            let branch = run.extra().branch();
+            branch.under = Some(under);
+            branch.pin = placing.pin;
             self.overrides.push(Override {
                 writer: placing.writer,
                 first,
@@ -213,7 +214,7 @@ impl Lane<'_> {
             let seq = placing.seq;
             for (from, to) in &passed {
                 self.order.update(*from, *to, &mut |run| {
-                    run.extra().authored.push((writer, seq));
+                    run.extra().branch().authored.push((writer, seq));
                 })?;
             }
             self.marks.push(Mark {

@@ -94,20 +94,21 @@ fn pages(writer: Writer) {
         }
     }
     let owned = text.order.update(0, 1, &mut |run| {
-        let extra = run.extra();
-        extra.under = Some(v2::Under::After(id(9)));
-        extra.pin = 7;
-        extra.owner = Some(Writer::deployment());
-        extra.authored.push((writer, 3));
+        let branch = run.extra().branch();
+        branch.under = Some(v2::Under::After(id(9)));
+        branch.pin = 7;
+        branch.owner = Some(Writer::deployment());
+        branch.authored.push((writer, 3));
     });
     let moved = text.order.update(5, 6, &mut |run| {
         let extra = run.extra();
-        extra.under = Some(v2::Under::Start);
-        extra.pin = 3;
         extra.item = Some(id(30));
         extra.next = Some(id(31));
         extra.latest = Some(id(32));
-        extra.retracted = Some(v2::Tag::new(5, 1));
+        let branch = extra.branch();
+        branch.under = Some(v2::Under::Start);
+        branch.pin = 3;
+        branch.retracted = Some(v2::Tag::new(5, 1));
     });
     let mut memory = v2::Memory::new();
     memory.stamp(1);

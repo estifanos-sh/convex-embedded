@@ -98,9 +98,13 @@ impl Lane<'_> {
         for held in &overrides {
             if let Some(spot) = self.order.locate(&held.first)? {
                 self.order.update(spot.total, spot.total + 1, &mut |run| {
-                    if let Some(extra) = run.extra.as_mut().map(Arc::make_mut) {
-                        extra.under = None;
-                        extra.pin = 0;
+                    if let Some(branch) = run
+                        .extra
+                        .as_mut()
+                        .and_then(|extra| Arc::make_mut(extra).branched())
+                    {
+                        branch.under = None;
+                        branch.pin = 0;
                     }
                     run.settle();
                 })?;
@@ -113,8 +117,12 @@ impl Lane<'_> {
             if let (Some(low), Some(high)) = (low, high) {
                 let aliases = self.order.aliases.clone();
                 self.order.update(low.total, high.total + 1, &mut |run| {
-                    if let Some(extra) = run.extra.as_mut().map(Arc::make_mut) {
-                        extra.authored.retain(|(author, seq)| {
+                    if let Some(branch) = run
+                        .extra
+                        .as_mut()
+                        .and_then(|extra| Arc::make_mut(extra).branched())
+                    {
+                        branch.authored.retain(|(author, seq)| {
                             aliases.of(*author) != mark.writer || *seq != mark.seq
                         });
                     }

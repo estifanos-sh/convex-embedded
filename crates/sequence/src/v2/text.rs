@@ -787,7 +787,7 @@ impl Text {
                 let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
                 let mut run = Run::new(*first, len, *left, depth, tag);
                 if let Some(owner) = owner.filter(|owner| *owner != first.writer) {
-                    run.extra().owner = Some(owner);
+                    run.extra().branch().owner = Some(owner);
                 }
                 let cut = match &mut self.rich {
                     Some(rich) => rich.inserting(rank)?,
@@ -880,8 +880,12 @@ impl Text {
             let aliases = self.order.aliases.clone();
             self.order
                 .update(low.total, high.total + 1, &mut |run: &mut Run| {
-                    if let Some(extra) = run.extra.as_mut().map(Arc::make_mut) {
-                        for authored in &mut extra.authored {
+                    if let Some(branch) = run
+                        .extra
+                        .as_mut()
+                        .and_then(|extra| Arc::make_mut(extra).branched())
+                    {
+                        for authored in &mut branch.authored {
                             if aliases.of(authored.0) == writer && authored.1 == fold {
                                 authored.1 = seq;
                             }

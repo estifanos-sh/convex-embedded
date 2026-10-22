@@ -119,8 +119,13 @@ impl<T: Clone> Slab<T> for Slots<T> {
             + self.chunks.heap()
     }
 
+    /// In place where no clone holds the element, else behind a count of its own.
     fn set(&mut self, index: usize, value: T) {
-        Arc::make_mut(self.chunks.at_mut(index / CHUNK))[index % CHUNK] = Arc::new(value);
+        let slot = &mut Arc::make_mut(self.chunks.at_mut(index / CHUNK))[index % CHUNK];
+        match Arc::get_mut(slot) {
+            Some(held) => *held = value,
+            None => *slot = Arc::new(value),
+        }
     }
 
     fn push(&mut self, value: T) -> usize {

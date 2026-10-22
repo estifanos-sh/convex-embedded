@@ -25,7 +25,7 @@ use value::{Reader, Refusal, Writer as Bytes};
 use crate::id::{Id, Writer, SAFE, WRITER};
 
 use super::order::Child;
-use super::run::{Extra, Run};
+use super::run::{Branch, Extra, Run};
 use super::store::{Key, Position, Span, Tree};
 use super::summary::{Lazy, Summary};
 use super::tag::{Tag, Under};
@@ -285,13 +285,13 @@ impl Pack {
             for id in [extra.item, extra.next, extra.latest].into_iter().flatten() {
                 self.add(id.writer);
             }
-            if let Some(Under::After(id)) = extra.under {
+            if let Some(Under::After(id)) = extra.under() {
                 self.add(id.writer);
             }
-            for (writer, _) in &extra.authored {
+            for (writer, _) in extra.authored() {
                 self.add(*writer);
             }
-            if let Some(owner) = extra.owner {
+            if let Some(owner) = extra.owner() {
                 self.add(owner);
             }
         }
@@ -385,7 +385,7 @@ impl Pack {
 
     fn extra(&self, out: &mut Bytes, extra: &Extra, seq: u64) {
         out.option(extra.item.as_ref(), &mut |out, id| self.id(out, id));
-        out.option(extra.under.as_ref(), &mut |out, under| {
+        out.option(extra.under().as_ref(), &mut |out, under| {
             match under {
                 Under::Start => out.byte(0),
                 Under::After(id) => {
@@ -393,18 +393,18 @@ impl Pack {
                     self.id(out, id);
                 }
             }
-            out.u64(extra.pin);
+            out.u64(extra.pin());
         });
-        out.option(extra.retracted.as_ref(), &mut |out, held| {
+        out.option(extra.retracted().as_ref(), &mut |out, held| {
             out.i64(delta(held.seq, seq));
             out.u32(held.op);
         });
-        out.count(extra.authored.len());
-        for (writer, at) in &extra.authored {
+        out.count(extra.authored().len());
+        for (writer, at) in extra.authored() {
             out.u64(self.writer(*writer));
             out.i64(delta(*at, seq));
         }
-        out.option(extra.owner.as_ref(), &mut |out, owner| {
+        out.option(extra.owner().as_ref(), &mut |out, owner| {
             out.u64(self.writer(*owner));
         });
         out.option(extra.next.as_ref(), &mut |out, id| self.id(out, id));
@@ -522,15 +522,19 @@ impl Pack {
             authored.push((writer, Self::sum(reader, seq)?));
         }
         let owner = reader.option(&mut |reader| Ok(self.writers[self.read_writer(reader)?]))?;
-        Ok(Extra {
+        let next = reader.option(&mut |reader| self.read_id(reader))?;
+        let latest = reader.option(&mut |reader| self.read_id(reader))?;
+        Ok(Extra::with(
             item,
-            under,
-            pin,
-            retracted,
-            authored,
-            owner,
-            next: reader.option(&mut |reader| self.read_id(reader))?,
-            latest: reader.option(&mut |reader| self.read_id(reader))?,
-        })
+            next,
+            latest,
+            Branch {
+                under,
+                pin,
+                retracted,
+                authored,
+                owner,
+            },
+        ))
     }
 }

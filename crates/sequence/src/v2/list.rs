@@ -1453,7 +1453,7 @@ impl List {
                         spot.total + 1,
                         &mut |run: &mut Run| {
                             if retract {
-                                run.extra().retracted = Some(tag);
+                                run.extra().branch().retracted = Some(tag);
                             } else {
                                 run.deleted = Some(tag);
                             }
@@ -1482,8 +1482,12 @@ impl List {
                 sibling
                     .order
                     .update(low.total, high.total + 1, &mut |run: &mut Run| {
-                        if let Some(extra) = run.extra.as_mut().map(Arc::make_mut) {
-                            for authored in &mut extra.authored {
+                        if let Some(branch) = run
+                            .extra
+                            .as_mut()
+                            .and_then(|extra| Arc::make_mut(extra).branched())
+                        {
+                            for authored in &mut branch.authored {
                                 if aliases.of(authored.0) == writer && authored.1 == fold {
                                     authored.1 = seq;
                                 }
@@ -1547,7 +1551,7 @@ impl List {
         }
         for (from, to) in stretches {
             order.update(from, to, &mut |run: &mut Run| {
-                run.extra().retracted = Some(tag);
+                run.extra().branch().retracted = Some(tag);
                 run.settle();
             })?;
         }
@@ -1621,7 +1625,7 @@ impl List {
             let depth = cursor.as_ref().map_or(0, |spot| spot.depth() + 1);
             let mut run = Run::new(*key, len, cursor.as_ref().map(Spot::id), depth, tag);
             if let Some(owner) = owner.filter(|owner| *owner != key.writer) {
-                run.extra().owner = Some(owner);
+                run.extra().branch().owner = Some(owner);
             }
             if let Content::Item(item, _) = content {
                 run.extra().item = Some(*item);

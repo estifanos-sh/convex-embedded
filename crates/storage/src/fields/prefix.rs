@@ -53,19 +53,24 @@ impl Prefix {
 
     /// The rows of every version of the node at `position` in `generation`.
     pub(crate) fn position(&self, generation: u32, position: &Position) -> Vec<u8> {
-        let mut out = value::Writer::new();
-        position.write(&mut out);
-        let mut row = self.pages(position.tree, generation);
-        row.extend_from_slice(&out.finish());
-        row
+        self.row(position.tree, generation, &|out| position.write(out))
     }
 
     /// The row of page `key` in `generation`.
     pub(crate) fn page(&self, generation: u32, key: &Key) -> Vec<u8> {
-        let mut out = value::Writer::new();
-        key.write(&mut out);
-        let mut row = self.pages(key.position.tree, generation);
-        row.extend_from_slice(&out.finish());
+        self.row(key.position.tree, generation, &|out| key.write(out))
+    }
+
+    /// The pages of `tree` in `generation` then what `write` spells, built at its exact size.
+    fn row(&self, tree: Tree, generation: u32, write: &dyn Fn(&mut value::Writer<'_>)) -> Vec<u8> {
+        let mut measured = value::Writer::measure();
+        write(&mut measured);
+        let head = self.tree(tree);
+        let at = head.len() + size_of::<u32>();
+        let mut row = vec![0; at + measured.size()];
+        row[..head.len()].copy_from_slice(head);
+        row[head.len()..at].copy_from_slice(&generation.to_be_bytes());
+        write(&mut value::Writer::filling(&mut row[at..]));
         row
     }
 

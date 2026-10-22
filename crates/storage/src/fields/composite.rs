@@ -12,13 +12,13 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use sequence::v2::{Field, Hashes, Key, Mint, Nodes, Page, Placing, Tag, FOLD};
+use sequence::v2::{Field, Hashes, Key, Mint, Nodes, Placing, Tag, FOLD};
 use sequence::{v2, Diff, Entry, Kind, Own, Writer};
 use value::Value;
 
 use super::engine;
 use super::meta::{Drawn, Meta, Pending};
-use super::paged::Paged;
+use super::paged::{Fresh, Paged};
 use super::prefix::Prefix;
 use super::records::Records;
 use super::renames::Renames;
@@ -83,7 +83,7 @@ pub(crate) struct Composite {
     replay: Option<Replay>,
     /// The canonical pages this operation's checkpoint wrote: an overlay drawn in the same
     /// operation reads those it shares from here, since the store holds them only once it commits.
-    written: FxHashMap<Key, Arc<Page>>,
+    written: FxHashMap<Key, Arc<Fresh>>,
     /// The canonical version's rows this operation's checkpoint retired: the overlay drawn now
     /// stops reading them, since the next step deletes them.
     retired: FxHashSet<Key>,
