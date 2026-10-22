@@ -367,10 +367,6 @@ pub struct List {
     holding: Sorted<(Writer, u32), ()>,
     /// Each run of placement keys, by its first: its length and the list holding it.
     keys: Sorted<Id, (u32, Option<Id>)>,
-    /// A plain list's values, each item's slot by item, kept for the item's life, encoded: the
-    /// bytes its leaf holds as `data`, shared with it.
-    values: Slots<Arc<[u8]>>,
-    slots: Sorted<Id, u32>,
     /// Items whose leaf must be rebuilt before a root is read.
     stale: BTreeSet<Id>,
     /// Sibling lists changed since they were last written.
@@ -379,15 +375,17 @@ pub struct List {
     aliases: Aliases,
 }
 
-/// An item's leaf before its slot is known: rebuilt, as every stale leaf, when a root is read.
-fn pending(item: &Id) -> Leaf {
-    Leaf::new(&item.bytes()[..], &[], 1, None)
+/// An item's leaf before its slot is known, holding a plain item's value encoded: rebuilt, as
+/// every stale leaf, when a root is read.
+fn pending(item: &Id, value: Option<&[u8]>) -> Leaf {
+    Leaf::new(&item.bytes()[..], &[], 1, value)
 }
 
 impl List {
     /// The heap the list holds beside its own size: its sibling lists with their orders, views
     /// and held entries, the tables that find them and the items in them, and a plain list's
-    /// values. An item's leaf names it and holds its slot's bytes, and a plain value's too.
+    /// values. An item's leaf names it and holds its slot's bytes, and a plain value's too: the
+    /// one place a plain list holds its values.
     #[must_use]
     pub fn heap(&self) -> usize {
         let leaf = ARC + ID + 1 + ID + 32;
@@ -400,18 +398,12 @@ impl List {
                     + sibling.marks.heap()
             })
             .sum();
-        let values: usize = (0..self.values.len())
-            .map(|slot| self.values[slot].len())
-            .sum();
         self.lists.heap()
             + siblings
             + self.siblings.heap()
             + self.history.heap()
             + self.holding.heap()
             + self.keys.heap()
-            + self.values.heap()
-            + values
-            + self.slots.heap()
             + btree::<Option<Id>, ()>(self.stale.len() + self.unsaved.len())
             + self.aliases.heap()
     }
@@ -427,8 +419,6 @@ impl List {
             history: Sorted::default(),
             holding: Sorted::default(),
             keys: Sorted::default(),
-            values: Slots::default(),
-            slots: Sorted::default(),
             stale: BTreeSet::new(),
             unsaved: BTreeSet::new(),
             aliases: Aliases::default(),
@@ -543,41 +533,42 @@ impl List {
         self.slot(parent).map(|slot| &self.lists[slot])
     }
 
-    /// A plain list item's value, decoded from the bytes it is held as.
-    pub fn value(&self, item: &Id) -> Result<Option<Value>, Error> {
-        self.encoded(item)
-            .map(|bytes| Value::decode(bytes).map_err(Error::from))
+    /// The value of the plain item rendering at visible rank `rank` of list `parent`, decoded
+    /// from its leaf, which alone holds it.
+    fn shown(&self, parent: Option<Id>, rank: u64) -> Result<Option<Value>, Error> {
+        let leaf = self.held(parent)?.view.leaf(rank)?;
+        leaf.and_then(|(_, leaf)| leaf.data().map(Value::decode))
             .transpose()
+            .map_err(Error::from)
     }
 
-    /// A plain list item's value as it is held: its encoding.
-    fn encoded(&self, item: &Id) -> Option<&Arc<[u8]>> {
-        self.slots
-            .below(item)
-            .filter(|(held, _)| held == item)
-            .map(|(_, slot)| &self.values[slot as usize])
+    /// A plain item's value where its newest placement renders.
+    fn value(&self, item: &Id) -> Result<Option<Value>, Error> {
+        let (parent, spot) = self.tail(item)?;
+        if !spot.run.visible() {
+            return Ok(None);
+        }
+        self.shown(parent, spot.visible)
     }
 
-    fn keep(&mut self, item: Id, value: Arc<[u8]>) {
-        let slot = self.values.push(value);
-        self.slots
-            .insert(item, u32::try_from(slot).unwrap_or(u32::MAX));
-    }
-
-    /// A plain item a placement places again, and the value it carries: a list opened from its
-    /// pages holds the values of the items its view renders alone, so an item retracted there
-    /// and moved by a record that saw it takes its value from the move.
-    fn carry(&mut self, item: Id, value: Option<&Value>) -> Result<Option<Value>, Error> {
+    /// A plain item a placement places again, and the value it carries: its leaf left the view
+    /// when the move took it, so it is the move's (each record that moves a plain item carries
+    /// it), or else the value of its placement that still renders.
+    fn carry(&self, item: Id, value: Option<&Value>) -> Result<Option<Value>, Error> {
         if !self.plain {
             return Ok(None);
         }
-        if let Some(held) = self.value(&item)? {
-            return Ok(Some(held));
+        match value {
+            Some(value) => Ok(Some(value.clone())),
+            None => self.value(&item),
         }
-        if let Some(value) = value {
-            self.keep(item, Arc::from(value.encode()));
+    }
+
+    /// Each value plain list `parent` renders, in order, as its leaves hold them.
+    pub fn values(&self, parent: Option<Id>, each: &mut dyn FnMut(Option<&[u8]>)) {
+        if let Some(sibling) = self.list(parent) {
+            sibling.view.each(&mut |leaf| each(leaf.data()));
         }
-        Ok(value.cloned())
     }
 
     /// Placement `key`, where it stands, and its list.
@@ -723,8 +714,23 @@ impl List {
         }
     }
 
-    fn show(&mut self, parent: Option<Id>, rank: u64, items: &[Id]) -> Result<(), Error> {
-        let leaves = items.iter().map(pending).collect();
+    /// Show `items` from visible rank `rank` of list `parent`, a plain one's leaves holding the
+    /// values `values` encodes.
+    fn show(
+        &mut self,
+        parent: Option<Id>,
+        rank: u64,
+        items: &[Id],
+        values: &mut dyn Iterator<Item = Option<&Value>>,
+    ) -> Result<(), Error> {
+        let plain = self.plain;
+        let leaves = items
+            .iter()
+            .map(|item| {
+                let value = values.next().flatten().filter(|_| plain);
+                pending(item, value.map(Value::encode).as_deref())
+            })
+            .collect();
         self.sibling(parent).view.replace(rank, rank, leaves)?;
         self.stale.extend(items.iter().copied());
         self.touched(parent);
@@ -781,6 +787,10 @@ impl List {
         placing: &Placing,
         op: &mut u32,
     ) -> Result<Placed, Error> {
+        let carried = match content {
+            Arrival::Item(item, value) => self.carry(item, value)?,
+            Arrival::Values(_) => None,
+        };
         self.sibling(parent);
         let origin = self.origin(parent, left.as_ref())?;
         let sibling = self.sibling(parent);
@@ -803,28 +813,23 @@ impl List {
             self.note(slot, Some(placing.writer));
         }
         self.index(first, len, parent);
-        let (items, op) = match content {
+        let op = match content {
             Arrival::Values(values) => {
                 let items: Vec<Id> = (0..len).map(|offset| first.add(offset)).collect();
-                if self.plain {
-                    for (item, value) in items.iter().zip(values) {
-                        self.keep(*item, Arc::from(value.encode()));
-                    }
-                }
-                let placed = items
+                self.show(parent, placement.rank, &items, &mut values.iter().map(Some))?;
+                items
                     .iter()
                     .zip(values)
                     .map(|(item, value)| (*item, Content::Value(value.clone())))
-                    .collect();
-                (items, placed)
+                    .collect()
             }
-            Arrival::Item(item, value) => {
-                let value = self.carry(item, value)?;
+            Arrival::Item(item, _) => {
                 self.link(&item, &first)?;
-                (vec![item], vec![(first, Content::Item(item, value))])
+                let mut value = std::iter::once(carried.as_ref());
+                self.show(parent, placement.rank, &[item], &mut value)?;
+                vec![(first, Content::Item(item, carried))]
             }
         };
-        self.show(parent, placement.rank, &items)?;
         Ok(Placed {
             scanned: placement.scanned,
             op: OpForm::List(ListOp::Place {
@@ -1132,7 +1137,7 @@ impl List {
             .insert_after(cursor.as_ref(), run)?;
         self.index(revert, 1, back);
         self.link(item, &revert)?;
-        self.show(back, rank, &[*item])?;
+        self.show(back, rank, &[*item], &mut std::iter::empty())?;
         out.push(Placed {
             scanned: 0,
             op: OpForm::List(ListOp::Place {
@@ -1249,9 +1254,13 @@ impl List {
                 }
                 let leaves = spot.id();
                 let key = mint.take(1);
+                let value = if self.plain {
+                    self.shown(*from, u64::from(*at))?
+                } else {
+                    None
+                };
                 self.leave(id, &leaves, placing, op, settle)?;
                 let left = self.gap(*to, u64::from(*rank), placing)?;
-                let value = if self.plain { self.value(id)? } else { None };
                 self.arrive(
                     *to,
                     left,
@@ -1556,11 +1565,13 @@ impl List {
         let mut at = 0;
         while at < items.len() {
             let (key, content) = &items[at];
-            if let Content::Item(item, _) = content {
+            let mut carried = None;
+            if let Content::Item(item, value) = content {
                 if self.tail(item)?.1.tag().seq >= FOLD {
                     // A fold moved it since, which keeps its newest placement: the fold's.
                     return Err(Error::mismatch("a placement of an item a fold moved"));
                 }
+                carried = self.carry(*item, value.as_ref())?;
             }
             let mut len = 1u32;
             if let Content::Value(_) = content {
@@ -1598,26 +1609,27 @@ impl List {
                 )?;
             }
             self.index(*key, len, parent);
-            let placed: Vec<Id> = match content {
-                Content::Item(item, value) => {
-                    self.carry(*item, value.as_ref())?;
+            match content {
+                Content::Item(item, _) => {
                     self.link(item, key)?;
-                    vec![*item]
+                    let mut value = std::iter::once(carried.as_ref());
+                    self.show(parent, rank, &[*item], &mut value)?;
                 }
                 Content::Value(_) => {
                     let placed: Vec<Id> = (0..len).map(|offset| key.add(offset)).collect();
-                    for (offset, (item, content)) in (0..len).zip(&items[at..]) {
+                    let run = items.get(at..at + len as usize).unwrap_or_default();
+                    let mut values = run.iter().map(|(_, content)| match content {
+                        Content::Value(value) => Some(value),
+                        Content::Item(..) => None,
+                    });
+                    self.show(parent, rank, &placed, &mut values)?;
+                    for (offset, (_, content)) in (0..len).zip(run) {
                         if let Content::Value(value) = content {
-                            if self.plain {
-                                self.keep(*item, Arc::from(value.encode()));
-                            }
                             fresh.push((key.add(offset), value.clone()));
                         }
                     }
-                    placed
                 }
-            };
-            self.show(parent, rank, &placed)?;
+            }
             let last = key.add(len - 1);
             cursor = self.sibling(parent).order.locate(&last)?;
             at += len as usize;
@@ -1681,15 +1693,17 @@ impl List {
             if !spot.run.visible() {
                 continue;
             }
-            let data = self
-                .plain
-                .then(|| self.encoded(&item).map(Arc::clone))
-                .flatten();
+            let held = if self.plain {
+                self.held(parent)?.view.leaf(spot.visible)?
+            } else {
+                None
+            };
+            let data = held.as_ref().and_then(|(_, leaf)| leaf.data());
             let mut bytes = Grammar::default();
             bytes.byte(if self.tree { 0x04 } else { 0x03 }).id(&item);
             if let Some(slot) = slots.get(&item) {
                 bytes.raw(slot);
-            } else if let Some(data) = &data {
+            } else if let Some(data) = data {
                 bytes.byte(0).raw(&Domain::VISIBLE_VALUE.hash(data));
             } else {
                 bytes.byte(0).value(&Value::Null);
@@ -1701,7 +1715,7 @@ impl List {
                 };
                 bytes.raw(&children);
             }
-            let leaf = Leaf::new(&item.bytes()[..], &bytes.0, 1, data.as_deref());
+            let leaf = Leaf::new(&item.bytes()[..], &bytes.0, 1, data);
             self.sibling(parent)
                 .view
                 .replace(spot.visible, spot.visible + 1, vec![leaf])?;
@@ -1894,7 +1908,7 @@ impl List {
     }
 
     /// A sibling list a persisted version holds, under `parent`: a tree's runs filed by key, its
-    /// writers' overrides and marks, and a plain list's values off its leaves; its pages are
+    /// writers' overrides and marks; a plain list's values stay in its leaves; its pages are
     /// `inline`'s while its directory entry holds them. Given its overrides and marks as the
     /// store kept them (`lists`), a list's order whose pages are rows is read only where a walk
     /// steps (`Order::lazy`, `Field::reach`); else it is read whole and they are read off its
@@ -1937,17 +1951,6 @@ impl List {
             for run in order.runs()? {
                 self.keys.insert(run.first, (run.len, parent));
             }
-        }
-        if self.plain {
-            let mut kept = Ok(());
-            view.each(&mut |leaf| {
-                let held = Id::decode(leaf.key()).zip(leaf.data());
-                match held {
-                    Some((item, data)) => self.keep(item, Arc::from(data)),
-                    None => kept = Err(Error::mismatch("a plain list leaf with no id or value")),
-                }
-            });
-            kept?;
         }
         let writers: BTreeSet<Writer> = overrides
             .iter()

@@ -1791,11 +1791,14 @@ impl Field {
             Container::List(list) if list.plain => {
                 let mut out = Vec::with_capacity(list.count(None));
                 let mut decoded = Ok(());
-                list.each(None, &mut |item| match list.value(&item) {
-                    Ok(value) => out.push(value.unwrap_or(Value::Null)),
-                    Err(error) => decoded = Err(error),
-                });
-                decoded?;
+                list.values(
+                    None,
+                    &mut |data| match data.map(Value::decode).transpose() {
+                        Ok(value) => out.push(value.unwrap_or(Value::Null)),
+                        Err(error) => decoded = Err(error),
+                    },
+                );
+                decoded.map_err(Error::from)?;
                 plain(Value::Array(out))?
             }
             Container::List(list) if list.tree => {
@@ -1985,10 +1988,14 @@ impl crate::diff::Base for Field {
         }
     }
 
-    fn value(&self, path: &[Step], item: &Id) -> Option<Value> {
-        match self.handle(path).map(|handle| &self.held(handle).body) {
-            Ok(Container::List(list)) => list.value(item).ok().flatten(),
-            _ => None,
+    fn values(&self, path: &[Step], each: &mut dyn FnMut(Value)) {
+        if let Ok(Container::List(list)) = self.handle(path).map(|handle| &self.held(handle).body) {
+            list.values(None, &mut |data| {
+                each(
+                    data.and_then(|data| Value::decode(data).ok())
+                        .unwrap_or(Value::Null),
+                );
+            });
         }
     }
 

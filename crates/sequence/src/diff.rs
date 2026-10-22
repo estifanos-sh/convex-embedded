@@ -193,8 +193,8 @@ pub trait Base {
     fn map(&self, path: &[Step]) -> Cow<'_, Object>;
     /// The items a list holds under `parent` (`None`: the list, or a tree's root), in order.
     fn list(&self, path: &[Step], parent: Option<&Id>, each: &mut dyn FnMut(Id));
-    /// A plain-value list's item's value.
-    fn value(&self, path: &[Step], item: &Id) -> Option<Value>;
+    /// The values a plain-value list renders, in the order `list` gives its items.
+    fn values(&self, path: &[Step], each: &mut dyn FnMut(Value));
     /// Whether the container at `path` renders `written`, told without building anything:
     /// `false` whenever it cannot tell cheaply, since then the law runs and finds the answer.
     fn same(&self, path: &[Step], written: &Value) -> bool;
@@ -994,13 +994,12 @@ impl<'a> Diff<'a> {
         let mut nodes: Vec<Node<'v>> = Vec::with_capacity(items.len());
         if kind.plain() {
             let mut held: FxHashMap<Vec<u8>, VecDeque<u32>> = FxHashMap::default();
-            for item in lists.of(NONE) {
-                let value = lists
-                    .id(*item)
-                    .and_then(|id| self.base.value(path, &id))
-                    .unwrap_or(Value::Null);
-                held.entry(Key::of(&value)).or_default().push_back(*item);
-            }
+            let mut base = lists.of(NONE).iter();
+            self.base.values(path, &mut |value| {
+                if let Some(item) = base.next() {
+                    held.entry(Key::of(&value)).or_default().push_back(*item);
+                }
+            });
             for value in items {
                 let id = held
                     .get_mut(&Key::of(value))

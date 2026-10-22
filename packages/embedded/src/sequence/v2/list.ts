@@ -19,6 +19,8 @@
 import type { Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
+import { Hasher } from "../../lib/digest";
+import { Domain } from "../../lib/domain";
 import { Digest, Grammar } from "../digest";
 import { Heap } from "../heap";
 import { Id, Writer } from "../id";
@@ -128,8 +130,12 @@ export class Sibling {
   }
 }
 
-/** An item's leaf before its slot is known: rebuilt, as every stale leaf, when a root is read. */
-const pending = (item: Id): Leaf => new Row(item.bytes, 1, new Uint8Array(0), undefined);
+/**
+ * An item's leaf before its slot is known, holding a plain item's value encoded: rebuilt, as every
+ * stale leaf, when a root is read.
+ */
+const pending = (item: Id, value: Value | undefined): Leaf =>
+  new Row(item.bytes, 1, new Uint8Array(0), value === undefined ? undefined : Values.encode(value));
 
 const same = (a: Id | undefined, b: Id | undefined): boolean =>
   a === undefined ? b === undefined : a.equals(b);
@@ -160,9 +166,6 @@ export class List {
   /** Each run of placement keys, found by its first. */
   #keys = new Slots<Keyed>();
   #keyed = new Ids();
-  /** A plain list's values, each found by its item, kept for the item's life. */
-  #values = new Slots<readonly [Id, Value]>();
-  #valued = new Ids();
   /** Items whose leaf must be rebuilt before a root is read. */
   #stale = new Map<string, Id>();
   /** Sibling lists changed since they were last written, by their parent's key ("" for none). */
@@ -190,8 +193,6 @@ export class List {
     out.#siblings = this.#siblings.clone();
     out.#keys = this.#keys.clone();
     out.#keyed = this.#keyed.clone();
-    out.#values = this.#values.clone();
-    out.#valued = this.#valued.clone();
     out.#stale = new Map(this.#stale);
     out.#unsaved = new Map(this.#unsaved);
     out.#aliases = this.#aliases;
@@ -262,28 +263,31 @@ export class List {
     return slot === undefined ? undefined : this.#lists.get(slot);
   }
 
-  /** A plain list item's value. */
-  value(item: Id): Value | undefined {
-    const at = this.#valued.floor(item);
-    const held = at === undefined ? undefined : this.#values.get(at);
-    return held !== undefined && held[0].equals(item) ? held[1] : undefined;
+  /**
+   * The value of the plain item rendering at visible rank `rank` of list `parent`, decoded from its
+   * leaf, which alone holds it.
+   */
+  #shown(parent: Id | undefined, rank: number): Value | undefined {
+    const out: Leaf[] = [];
+    this.#held(parent).view.span(rank, rank + 1, out);
+    const data = out[0]?.data;
+    return data === undefined ? undefined : Values.decode(data);
   }
 
-  #keep(item: Id, value: Value): void {
-    this.#valued.set(item, this.#values.push([item, value]));
+  /** A plain list item's value where its newest placement renders. */
+  value(item: Id): Value | undefined {
+    const [parent, spot] = this.#tail(item);
+    return spot.run.visible ? this.#shown(parent, spot.visible) : undefined;
   }
 
   /**
-   * A plain item a placement places again, and the value it carries: a list opened from its pages
-   * holds the values of the items its view renders alone, so an item retracted there and moved
-   * by a record that saw it takes its value from the move.
+   * A plain item a placement places again, and the value it carries: its leaf left the view when
+   * the move took it, so it is the move's (each record that moves a plain item carries it), or
+   * else the value of its placement that still renders.
    */
   #carry(content: { readonly item: Id; readonly value: Value | undefined }): Value | undefined {
     if (!this.plain) return undefined;
-    const held = this.value(content.item);
-    if (held !== undefined || content.value === undefined) return held;
-    this.#keep(content.item, content.value);
-    return content.value;
+    return content.value !== undefined ? content.value : this.value(content.item);
   }
 
   /** File a run of placement keys under the list holding it: a tree's, whose lists `holder` tells apart. */
@@ -415,8 +419,15 @@ export class List {
     if (this.tree && parent !== undefined) this.#stale.set(parent.key, parent);
   }
 
-  #show(parent: Id | undefined, rank: number, items: readonly Id[]): void {
-    this.#sibling(parent).view.replace(rank, rank, items.map(pending));
+  /** Show `items` from visible rank `rank` of list `parent`, a plain one's leaves holding `values`. */
+  #show(
+    parent: Id | undefined,
+    rank: number,
+    items: readonly Id[],
+    values: readonly (Value | undefined)[],
+  ): void {
+    const leaves = items.map((item, at) => pending(item, this.plain ? values[at] : undefined));
+    this.#sibling(parent).view.replace(rank, rank, leaves);
     for (const item of items) this.#stale.set(item.key, item);
     this.#touched(parent);
   }
@@ -461,6 +472,7 @@ export class List {
     placing: Placing,
     op: { next: number },
   ): Placed {
+    const carried = content.kind === "item" ? this.#carry(content) : undefined;
     this.#sibling(parent);
     const origin = this.#origin(parent, left);
     const lane = this.#sibling(parent).lane();
@@ -474,23 +486,21 @@ export class List {
     if (content.kind === "item") run.held().item = content.item;
     lane.insert(placement, run, left, placing);
     this.#file(first, len, parent);
-    let items: Id[];
     let placed: (readonly [Id, Content])[];
     if (content.kind === "values") {
-      items = [];
+      const items: Id[] = [];
       placed = [];
       content.values.forEach((value, offset) => {
         const item = first.add(offset);
         items.push(item);
-        if (this.plain) this.#keep(item, value);
         placed.push([item, { kind: "value", value }]);
       });
+      this.#show(parent, placement.rank, items, content.values);
     } else {
       this.#link(content.item, first);
-      items = [content.item];
-      placed = [[first, { kind: "item", item: content.item, value: this.#carry(content) }]];
+      placed = [[first, { kind: "item", item: content.item, value: carried }]];
+      this.#show(parent, placement.rank, [content.item], [carried]);
     }
-    this.#show(parent, placement.rank, items);
     return {
       op: { kind: "list", op: { kind: "place", parent, left: canon, items: placed } },
       rank: placement.rank,
@@ -710,7 +720,7 @@ export class List {
     this.#sibling(back).order.insertAfter(cursor, run);
     this.#file(revert, 1, back);
     this.#link(item, revert);
-    this.#show(back, rank, [item]);
+    this.#show(back, rank, [item], []);
     out.push({
       op: {
         kind: "list",
@@ -801,9 +811,9 @@ export class List {
         throw new EmbeddedInvalidArgumentError("a move of an item not at its rank");
       const leaves = spot.id;
       const key = mint.take(1);
+      const value = this.plain ? this.#shown(change.from, change.at) : undefined;
       this.#leave(change.id, leaves, placing, op, settle);
       const left = this.#gap(change.to, change.rank, placing);
-      const value = this.plain ? this.value(change.id) : undefined;
       this.#arrive(change.to, left, key, { kind: "item", item: change.id, value }, placing, op);
       settle.placed.push(change.id);
       return [{ kind: "move", item: change.id, leaves, parent: change.to, left, value }, []];
@@ -877,6 +887,7 @@ export class List {
         }
       const rank = cursor === undefined ? 0 : cursor.visible + 1;
       const depth = cursor === undefined ? 0 : cursor.depth + 1;
+      const carried = content.kind === "item" ? this.#carry(content) : undefined;
       const run = new Run(key, len, cursor?.id, depth, tag);
       if (owner !== undefined && !owner.equals(key.writer)) run.held().owner = owner;
       if (content.kind === "item") run.held().item = content.item;
@@ -887,24 +898,21 @@ export class List {
       // rises to the placement, as the sequencer's raise did (docs/laws/retention.md).
       if (named !== undefined) order.tag(named, named + 1, new Lazy(undefined, undefined, tag.seq));
       this.#file(key, len, parent);
-      let placed: Id[];
       if (content.kind === "item") {
-        this.#carry(content);
         this.#link(content.item, key);
-        placed = [content.item];
+        this.#show(parent, rank, [content.item], [carried]);
       } else {
-        placed = [];
+        const placed: Id[] = [];
+        const values: (Value | undefined)[] = [];
         for (let offset = 0; offset < len; offset++) {
           const item = key.add(offset);
           placed.push(item);
           const held = (items[at + offset] as readonly [Id, Content])[1];
-          if (held.kind === "value") {
-            if (this.plain) this.#keep(item, held.value);
-            fresh.push([item, held.value]);
-          }
+          values.push(held.kind === "value" ? held.value : undefined);
+          if (held.kind === "value") fresh.push([item, held.value]);
         }
+        this.#show(parent, rank, placed, values);
       }
-      this.#show(parent, rank, placed);
       cursor = this.#sibling(parent).order.locate(key.add(len - 1));
       at += len;
     }
@@ -964,17 +972,21 @@ export class List {
       if (!this.holds(item)) continue;
       const [parent, spot] = this.#tail(item);
       if (!spot.run.visible) continue;
+      const held: Leaf[] = [];
+      if (this.plain) this.#held(parent).view.span(spot.visible, spot.visible + 1, held);
+      const data = held[0]?.data;
       const bytes = new Grammar().byte(tag).id(item);
       const slot = slots.get(item.key);
       if (slot !== undefined) bytes.raw(slot);
-      else bytes.byte(0).value(this.value(item) ?? null);
+      else if (data !== undefined)
+        bytes.byte(0).raw(new Hasher(Domain.VISIBLE_VALUE).fixed(data).finish());
+      else bytes.byte(0).value(null);
       if (this.tree) {
         const children = this.list(item);
         bytes.raw(children === undefined ? Digest.tree(undefined) : children.view.digest(hashes));
       }
-      const value = this.plain ? this.value(item) : undefined;
       this.#sibling(parent).view.replace(spot.visible, spot.visible + 1, [
-        new Row(item.bytes, 1, bytes.bytes, value === undefined ? undefined : Values.encode(value)),
+        new Row(item.bytes, 1, bytes.bytes, data),
       ]);
       if (this.tree && parent !== undefined && !done.has(parent.key))
         heap.push([Math.max(depth - 1, 0), parent]);
@@ -1124,10 +1136,10 @@ export class List {
 
   /**
    * A sibling list a persisted version holds, under `parent`: a tree's runs filed by key, its
-   * writers' overrides and marks, and a plain list's values off its leaves; its pages are
+   * writers' overrides and marks; a plain list's values stay in its leaves; its pages are
    * `inline`'s while its directory entry holds them. Given its overrides and marks as the store
    * kept them (`lists`), a list's trees whose pages are rows are read only where a walk steps
-   * (`Order.open`, `View.open`; a plain list's view whole, for its values), `locator` placing the
+   * (`Order.open`, `View.open`; a plain list's view whole, for the values its leaves hold), `locator` placing the
    * ids no loaded leaf holds, from the pages `nodes` holds read already; else they are read whole
    * and the overrides and marks read off its runs.
    */
@@ -1166,15 +1178,6 @@ export class List {
         ? Lane.indexed(order)
         : [new Held(OVERRIDE, lazy[0]), new Held(MARK, lazy[1])];
     if (this.tree) for (const run of order.runs()) this.#file(run.first, run.len, parent);
-    if (this.plain)
-      for (const leaf of view.all()) {
-        const item = Id.decode(leaf.key);
-        if (item === undefined)
-          throw new EmbeddedInvariantError("sequence: a list leaf keyed by no id");
-        if (leaf.data === undefined)
-          throw new EmbeddedInvariantError("sequence: a plain list leaf with no value");
-        this.#keep(item, Values.decode(leaf.data));
-      }
     const sibling = new Sibling(parent, order, view, this.#owner);
     sibling.overrides = overrides;
     sibling.marks = marks;
@@ -1209,6 +1212,13 @@ export class List {
       if (sibling.order.container === container) return sibling;
     }
     return undefined;
+  }
+
+  /** Visit the values plain list `parent` renders, in order, as its leaves hold them. */
+  values(parent: Id | undefined, visit: (value: Value) => void): void {
+    this.list(parent)?.view.each((leaf) =>
+      visit(leaf.data === undefined ? null : Values.decode(leaf.data)),
+    );
   }
 
   /** Visit the items list `parent` renders, in order, building nothing. */

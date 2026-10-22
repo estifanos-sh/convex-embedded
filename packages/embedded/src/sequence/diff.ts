@@ -50,8 +50,8 @@ export interface Base {
   map(path: Path): ReadonlyMap<string, Value>;
   /** Visit the items a list holds under `parent` (none: the list, or a tree's root), in order. */
   each(path: Path, parent: Id | undefined, visit: (item: Id) => void): void;
-  /** A plain-value list's item's value. */
-  item(path: Path, item: Id): Value | undefined;
+  /** Visit the values a plain-value list renders, in the order `each` gives its items. */
+  values(path: Path, visit: (value: Value) => void): void;
   /**
    * Whether the container at `path` renders `written`, told without building anything: false
    * whenever it cannot tell cheaply, since then the law runs and finds the answer.
@@ -850,13 +850,17 @@ export class Diff {
     const nodes: Node[] = [];
     if (Schema.plain(kind)) {
       const held = new Map<string, number[]>();
-      for (const item of lists.of(NONE)) {
-        const id = lists.id(item);
-        const key = Key.text((id === undefined ? undefined : this.base.item(path, id)) ?? null);
+      const base = lists.of(NONE);
+      let at = 0;
+      this.base.values(path, (value) => {
+        const item = base[at];
+        at += 1;
+        if (item === undefined) return;
+        const key = Key.text(value);
         const queue = held.get(key);
         if (queue === undefined) held.set(key, [item]);
         else queue.push(item);
-      }
+      });
       // Each queue reversed once, so taking its next occurrence is a pop.
       for (const queue of held.values()) queue.reverse();
       for (const value of written)

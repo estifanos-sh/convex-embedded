@@ -1578,7 +1578,11 @@ export class Field implements Base {
         return plain(body.text.value());
       case "list": {
         const list = body.list;
-        if (list.plain) return plain(list.items(undefined).map((item) => list.value(item) ?? null));
+        if (list.plain) {
+          const out: Value[] = [];
+          list.values(undefined, (value) => out.push(value));
+          return plain(out);
+        }
         fits(depth, 1);
         if (list.tree) return this.#forest(handle, list, undefined, new Set(), depth + 1);
         return list.items(undefined).map((item) => this.#rendered(handle, item, depth + 1));
@@ -1709,7 +1713,8 @@ export class Field implements Base {
   ): string {
     const item = Id.decode(leaf.key);
     if (item === undefined) return invariant("a list leaf keyed by no id");
-    if (list.plain) return encoded(depth, list.value(item) ?? null);
+    if (list.plain)
+      return encoded(depth, leaf.data === undefined ? null : Values.decode(leaf.data));
     const at = this.#item(handle, item);
     if (at === undefined) return invariant("an item with no container");
     if (this.#held(at).body.kind !== "map") return this.#json(at, depth);
@@ -1972,9 +1977,9 @@ export class Field implements Base {
     if (body?.kind === "list") body.list.each(parent, visit);
   }
 
-  item(path: Path, item: Id): Value | undefined {
+  values(path: Path, visit: (value: Value) => void): void {
     const body = this.#read(path);
-    return body?.kind === "list" ? body.list.value(item) : undefined;
+    if (body?.kind === "list") body.list.values(undefined, visit);
   }
 
   same(path: Path, written: Value): boolean {
