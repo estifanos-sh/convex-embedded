@@ -56,10 +56,12 @@ const GATE = "crates/runtime/gate/convex";
 /** Modules the gate measures with rather than compares (the engine bench's functions). */
 const UNCOMPARED = new Set(["bench"]);
 /**
- * Rows the device refuses by design: they draw or derive secrets inside an action, which the
- * deployment alone runs, so there is no device answer to compare.
+ * Rows with no device answer to compare: they draw or derive secrets inside an action, which the
+ * deployment alone runs, or bound a local function's transaction, which the device's meter never
+ * does (`docs/laws/identity.md`, Bounds).
  */
-const DEPLOYMENT_ONLY = /(?:InAction|^crypto_secret:generate(?:Secret|Wrapping))$/;
+const DEPLOYMENT_ONLY =
+  /(?:InAction|^crypto_secret:generate(?:Secret|Wrapping)|^database:nestedBound)$/;
 /** Convex's text for a handler whose promise nothing can settle (the engine's `NEVER`). */
 const NEVER = "Returned promise will never resolve";
 

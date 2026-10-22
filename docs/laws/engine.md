@@ -89,15 +89,24 @@ build `EMBEDDED_DEFINITION` with that text, and a device that meets one fails th
 
 ## No WebAssembly
 
-A device runs no WebAssembly. This is one of the two deliberate divergences from Convex's
-runtime (the other is the environment, below), by the owner's decision: `WebAssembly` is absent from a device's globals, as in a plain QuickJS, and
+A device runs no WebAssembly. This is one of the deliberate divergences from Convex's
+runtime (the others are the environment, below, and the local function's unbounded transaction, `identity.md` Bounds), by the owner's decision: `WebAssembly` is absent from a device's globals, as in a plain QuickJS, and
 the device pack (`src/bundler/device.ts`) refuses at build time, `EMBEDDED_DEFINITION`, an
 application whose device graph imports a `.wasm` file or reads the `WebAssembly` global, before
 it writes anything. A function that needs WebAssembly belongs in an action or on the deployment.
 
+## No code generation from strings
+
+A device's context has no eval intrinsic (`context`, `crates/runtime/src/engine.rs`), the effect of
+V8's `--disallow-code-generation-from-strings` in Convex's isolate: `eval`, indirect `eval` and the
+`Function`, `AsyncFunction` and `GeneratorFunction` constructors throw
+`EvalError: Code generation from strings disallowed for this context`, in every function a device
+runs, and `typeof eval` stays `"function"`. The pack compiler compiles module source ahead of time in
+a context of its own, so a pack still carries bytecode.
+
 ## No environment variables
 
-A device holds none of the deployment's environment variables, the second deliberate divergence:
+A device holds none of the deployment's environment variables, another deliberate divergence:
 a deployment's secrets never ship to a device. `process.env` checks a name as Convex does
 (`src/runtime/globals/process.ts`, with Convex's text for a name it refuses) and reads every valid
 one as `undefined` (`op::ENVIRONMENT`, `crates/kernel/src/handlers/session.rs`), on the device

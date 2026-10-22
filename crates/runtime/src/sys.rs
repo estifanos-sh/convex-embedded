@@ -254,7 +254,6 @@ unsafe extern "C" {
     pub(crate) fn JS_NewContext(rt: *mut JSRuntime) -> *mut JSContext;
     pub(crate) fn JS_FreeContext(ctx: *mut JSContext);
     pub(crate) fn JS_AddIntrinsicBaseObjects(ctx: *mut JSContext) -> c_int;
-    pub(crate) fn JS_AddIntrinsicEval(ctx: *mut JSContext) -> c_int;
     pub(crate) fn JS_AddIntrinsicDate(ctx: *mut JSContext) -> c_int;
     pub(crate) fn JS_AddIntrinsicRegExp(ctx: *mut JSContext) -> c_int;
     pub(crate) fn JS_AddIntrinsicJSON(ctx: *mut JSContext) -> c_int;

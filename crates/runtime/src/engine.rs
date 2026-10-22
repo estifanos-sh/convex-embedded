@@ -1289,9 +1289,10 @@ fn runtime() -> *mut JSRuntime {
     }
 }
 
-/// A context with every intrinsic `JS_NewContext` adds but `performance` and the native `WeakRef`
-/// and `FinalizationRegistry` (the shim installs Convex's, which never let go of their targets),
-/// and with `DOMException`.
+/// A context with every intrinsic `JS_NewContext` adds but `performance`, the native `WeakRef` and
+/// `FinalizationRegistry` (the shim installs Convex's, which never let go of their targets) and
+/// eval, whose absence makes `eval` and the `Function` constructors throw the `EvalError` V8's
+/// `--disallow-code-generation-from-strings` does; with `DOMException`.
 unsafe fn context(rt: *mut JSRuntime) -> *mut JSContext {
     // SAFETY: `rt` is live; each intrinsic is added to the context just made.
     unsafe {
@@ -1300,7 +1301,6 @@ unsafe fn context(rt: *mut JSRuntime) -> *mut JSContext {
             return ctx;
         }
         let failed = sys::JS_AddIntrinsicBaseObjects(ctx) != 0
-            || sys::JS_AddIntrinsicEval(ctx) != 0
             || sys::JS_AddIntrinsicDate(ctx) != 0
             || sys::JS_AddIntrinsicRegExp(ctx) != 0
             || sys::JS_AddIntrinsicJSON(ctx) != 0
