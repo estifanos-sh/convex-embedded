@@ -50,6 +50,15 @@ How Rust turns source into bytes decides the size; this is advice for writing it
 - Errors and panics. One concrete error type per crate; no `anyhow` in shipped code. Error
   construction is `#[cold]` and `#[inline(never)]`, so failure paths stay out of the fast path.
   Formatting (`format!`, `Debug`) never runs on a success path.
+- Store blocks. The LSM's segment blocks are not compressed; their keys share prefixes, which
+  saves a quarter of the key bytes. Measured 2026-10-22 (lane `lsmblock`) on stores seeded
+  through the store's receivers (20,000 Linear issues with prose fields, a typed text, a list and
+  a document field): LZ4 per 4 KiB block takes the data blocks from 60.5 MB to 42.8 MB (0.71; the
+  Linear store 0.73, 4,333 to 3,176 bytes a block), deflate 0.57. Every block a miss reads would
+  then decompress whole (about 16 times the checksum work a read does now) and every byte a merge
+  writes compress (about 86 times), for 27% fewer bytes read and stored, so the work per operation
+  grows. The net wall effect against read IO was not measured; the question reopens only with a
+  production-shaped A/B through the bench.
 - Dependencies. A crate earns its bytes. The host already provides sockets, HTTP, TLS, timers and
   randomness, so no runtime, TLS stack or HTTP client ships where the host provides one.
 
