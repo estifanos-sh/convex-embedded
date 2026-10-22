@@ -29,6 +29,10 @@
 //!   acknowledgement of the first has been answered: the allocations to take every page up and
 //!   acknowledge it grow with the pages (at most 20x for 10x), the pages waiting on their
 //!   acknowledgements being looked at again only when it is sent, never on every turn.
+//! - `ack`: one watched page of `n` rows answering again with one row changed: its
+//!   acknowledgement's frame is the same bytes whatever `n` is (docs/laws/pages.md: an `ack` costs
+//!   what the answer changed), and the turn that takes the answer up and sends it grows at most
+//!   linearly, with the members the answer names and the page write holds.
 //! - `dispatch`: the turn that sends a push while `n` mutations with large arguments are queued,
 //!   and while each queued mutation wrote a row of `d` bytes: the bytes allocated grow with what
 //!   the call carries (Convex's argument bound cuts it), never with what else is queued, and not
@@ -897,7 +901,10 @@ struct Deployment {
     /// The session's `embedded:pull identity` read, once it asks.
     identity: Option<u64>,
     acks: usize,
+    /// The bytes of the last acknowledgement's frame.
+    acked: usize,
     blocks: u64,
+    allocated: u64,
 }
 
 impl Deployment {
@@ -912,6 +919,7 @@ impl Deployment {
             );
         });
         self.blocks += usage.blocks;
+        self.allocated += usage.allocated;
     }
 
     fn transition(&mut self, query_set: u32, updates: &[(u64, String)]) {
@@ -1002,6 +1010,7 @@ impl Deployment {
                     }
                     Some("ack") => {
                         self.acks += 1;
+                        self.acked = frame.to_string().len();
                         r#"{"pages":[]}"#.to_owned()
                     }
                     _ => "{}".to_owned(),
@@ -1048,6 +1057,50 @@ fn burst(dir: &Path, n: usize) -> Result<u64, String> {
         ));
     }
     Ok(deployment.blocks)
+}
+
+/// One watched page of `n` rows whose watch answers again with one row changed: the bytes of the
+/// acknowledgement that answer sends, and the driver's allocations and bytes allocated over the
+/// turns that take it up and send it.
+fn acked(dir: &Path, n: usize) -> Result<(usize, u64, u64), String> {
+    let mut deployment = watching(dir, &format!("acks-{n}"), 1, None)?;
+    let (query, id) = deployment
+        .watching
+        .first()
+        .cloned()
+        .ok_or("no page is watched")?;
+    let members = (0..n)
+        .map(|at| format!(r#"{{"table":"notes","rowId":"r{at}"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let answer = |changed: usize, hash: &str| {
+        let changes = (0..changed)
+            .map(|at| {
+                format!(
+                    r#"{{"op":"put","table":"notes","rowId":"r{at}","plainHash":"{hash}{at}","fields":{{"body":"{hash}"}}}}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            r#"{{"pageId":"{id}","members":[{members}],"changes":[{changes}],"merge":[],"files":[]}}"#
+        )
+    };
+    let query_set = deployment.version.0;
+    deployment.transition(query_set, &[(query, answer(n, "g"))]);
+    deployment.drain()?;
+    let whole = deployment.acks;
+    deployment.blocks = 0;
+    deployment.allocated = 0;
+    deployment.transition(query_set, &[(query, answer(1, "k"))]);
+    deployment.drain()?;
+    if whole != 1 || deployment.acks != 2 {
+        return Err(format!(
+            "{} of 2 changed answers were acknowledged",
+            deployment.acks
+        ));
+    }
+    Ok((deployment.acked, deployment.blocks, deployment.allocated))
 }
 
 /// The changed pages taken up while `n` held pages all change during an in-place authentication:
@@ -1373,7 +1426,9 @@ fn watching(
         watching: Vec::new(),
         identity: None,
         acks: 0,
+        acked: 0,
         blocks: 0,
+        allocated: 0,
     };
     deployment.drain()?;
     if deployment.watching.len() != n {
@@ -1384,6 +1439,7 @@ fn watching(
     }
     deployment.acks = 0;
     deployment.blocks = 0;
+    deployment.allocated = 0;
     Ok(deployment)
 }
 
@@ -1644,17 +1700,38 @@ fn answer(n: usize) -> Result<(u64, u64), String> {
     Ok((received.blocks, taken.blocks))
 }
 
-/// The gate of a burst of changed watched pages.
+/// The gates of a burst of changed watched pages, and of one page's acknowledgement.
 fn watched(dir: &Path) -> Result<bool, String> {
     let (small, large) = (burst(dir, 200)?, burst(dir, 2_000)?);
-    Ok(super::linear(
+    let mut held = super::linear(
         "L2",
         "watch burst: a changed page",
         "allocations",
         200,
         small,
         large,
-    ))
+    );
+    let (bytes, blocks, allocated) = acked(dir, 100)?;
+    let (bytes_m, blocks_m, allocated_m) = acked(dir, 1_000)?;
+    held &= report(
+        "ack: one changed row",
+        "frame bytes",
+        100,
+        as_i64(bytes),
+        as_i64(bytes_m),
+        "equal",
+        bytes == bytes_m,
+    );
+    held &= super::linear("L2", "ack: the turn", "allocations", 100, blocks, blocks_m);
+    held &= super::linear(
+        "L2",
+        "ack: the turn",
+        "bytes allocated",
+        100,
+        allocated,
+        allocated_m,
+    );
+    Ok(held)
 }
 
 /// The gates of an in-place authentication: no held page taken up before the identity read

@@ -126,8 +126,10 @@ and which answers the page's rows against the members the deployment holds for i
 longer returns, and a whole document only for a row whose hash differs), or `split` when the page no
 longer fits one page. Those members are what the device last told the deployment it holds: once the
 store holds an answer that carried a body or dropped a row, the device sends `embedded:page` `ack`
-with the page's members, each with the hash of the body the answer carried, and the deployment
-makes them the page's members, so the watch's next answer carries only what changed after. The
+with what that answer changed: each row whose body it carried, with that body's hash, and each row
+it no longer returns. The deployment applies them to the members the answer was made against, so
+the watch's next answer carries only what changed after, and an `ack` costs what the answer
+changed, never the page. The
 device takes up no later answer of that page until the `ack` is answered and the watch has run
 again after it: an answer made against members older than the store's would leave out a row that
 changed back, and the device would keep the version it holds. The device reads a page it opens, and re-runs one its watch answered `split`,

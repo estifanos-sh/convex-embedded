@@ -87,13 +87,12 @@ export const acknowledge = mutation({
   args: {
     ...scopeValidator,
     pageId: v.id("pages"),
-    members: v.array(
-      v.object({ table: v.string(), rowId: v.string(), hash: v.optional(v.string()) }),
-    ),
+    changed: v.array(v.object({ table: v.string(), rowId: v.string(), hash: v.string() })),
+    removed: v.array(v.object({ table: v.string(), rowId: v.string() })),
   },
   returns: v.null(),
-  handler: async (ctx, { pageId, members, ...scope }) => {
-    await new Pages(ctx).acknowledge(scope, pageId, members);
+  handler: async (ctx, { pageId, changed, removed, ...scope }) => {
+    await new Pages(ctx).acknowledge(scope, pageId, changed, removed);
     return null;
   },
 });

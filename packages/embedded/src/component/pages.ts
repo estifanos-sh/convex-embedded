@@ -366,27 +366,29 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * Sets a page's members to the rows a replica took up of it, each with the hash of the body it
-   * took or, when it took none, the hash the page held. A watched page's next answer is made
-   * against these, so it carries only the rows that changed since. A page the replica does not
+   * Applies what a replica took up of a page's answer to the members the answer was made against:
+   * each `changed` row takes the hash of the body it carried, and each `removed` row leaves. The
+   * replica takes up no later answer of the page until this is answered and the watch has run
+   * after it, so the members it applies to are the ones the answer was made against, and the
+   * page's next answer carries only the rows that changed since. A page the replica does not
    * hold is already closed.
    */
   async acknowledge(
     this: Pages<MutationCtx>,
     scope: Scope,
     id: Id<"pages">,
-    taken: readonly { table: string; rowId: string; hash?: string | undefined }[],
+    changed: readonly { table: string; rowId: string; hash: string }[],
+    removed: readonly { table: string; rowId: string }[],
   ): Promise<void> {
     const page = await this.#owned(scope, id);
     if (page === null) return;
-    const held = new Map(
+    const members = new Map(
       page.members.map((member) => [`${member.table}\u0000${member.id}`, member]),
     );
-    const members = taken.flatMap(({ table, rowId, hash }) => {
-      const known = hash ?? held.get(`${table}\u0000${rowId}`)?.hash;
-      return known === undefined ? [] : [{ table, id: rowId, hash: known }];
-    });
-    await this.ctx.db.patch("pages", id, { members });
+    for (const { table, rowId } of removed) members.delete(`${table}\u0000${rowId}`);
+    for (const { table, rowId, hash } of changed)
+      members.set(`${table}\u0000${rowId}`, { table, id: rowId, hash });
+    await this.ctx.db.patch("pages", id, { members: [...members.values()] });
   }
 
   /** Deletes a page; its prune pass deletes its holders. A page the replica does not hold is already closed. */

@@ -14,9 +14,7 @@ use super::{
     RemoteSubscription,
 };
 use crate::{
-    page::{
-        AckMember, Answered, Inbox, PageAnswer, PageRead, PageRequest, Watch, Watched, PAGE_BATCH,
-    },
+    page::{Answered, Inbox, PageAnswer, PageRead, PageRequest, Taken, Watch, Watched, PAGE_BATCH},
     protocol, pull,
     push::ReplicaId,
     sync::{FunctionResult, QueryId, SubscriberId, Timestamp, Value},
@@ -479,13 +477,13 @@ pub(crate) struct RowsLane {
     parked: BTreeSet<String>,
     fenced: BTreeSet<(Timestamp, String)>,
     seen: u64,
-    /// The rows of each watch answer whose write is staged, by page and the write's generation:
-    /// acknowledged to the deployment only once the store holds them.
-    staged: BTreeMap<(String, u64), Vec<AckMember>>,
-    /// The rows the store holds of each watched page that the deployment has not been told. The
+    /// What each watch answer whose write is staged changed, by page and the write's
+    /// generation: acknowledged to the deployment only once the store holds it.
+    staged: BTreeMap<(String, u64), Taken>,
+    /// What the store took up of each watched page that the deployment has not been told. The
     /// page's watch is not taken up while it stands here: an answer made before the deployment
-    /// learns of them would leave out a row that changed back.
-    acks: BTreeMap<String, Vec<AckMember>>,
+    /// learns of it would leave out a row that changed back.
+    acks: BTreeMap<String, Taken>,
     /// Pages to release on the deployment: listed by the inbox but unknown here, dropped because
     /// the store could not hold what they answered, or whose entry left the scope.
     closing: BTreeSet<String>,
@@ -1594,12 +1592,12 @@ impl RowsLane {
         if let Some(fault) = fault {
             return Err(fault);
         }
-        while let Some((page_id, members)) = self.acks.pop_first() {
+        while let Some((page_id, taken)) = self.acks.pop_first() {
             self.unpark(&page_id);
             if self.pages.contains_key(&page_id) {
                 let request = PageRequest::Ack {
                     page_id: page_id.clone(),
-                    members,
+                    taken,
                 };
                 self.request(session, &request, Then::Ack { page_id })?;
                 return Ok(None);
@@ -2202,10 +2200,11 @@ impl RowsLane {
         Ok(())
     }
 
-    /// The rows each watch answer in `watched` brought the store, as the deployment is told of
-    /// them: every member of the page, with the hash of the body the answer carried. An answer
-    /// that changed nothing the deployment holds is not told.
-    fn taken(watched: &[(PageAnswer, HeldPage)]) -> Vec<(String, Vec<AckMember>)> {
+    /// What each watch answer in `watched` changed of the members the deployment answered it
+    /// against: the rows whose body it carried, with that body's hash, and the rows it dropped.
+    /// The deployment applies it to those members, so it costs what changed, never the page. An
+    /// answer that changed nothing the deployment holds is not told.
+    fn taken(watched: &[(PageAnswer, HeldPage)]) -> Vec<(String, Taken)> {
         watched
             .iter()
             .filter_map(|(answer, _)| {
@@ -2217,75 +2216,57 @@ impl RowsLane {
                 else {
                     return None;
                 };
-                if page.changes.is_empty() && *removed == 0 {
+                if page.changes.is_empty() && removed.is_empty() {
                     return None;
                 }
-                let hashes: BTreeMap<(&str, &str), &str> = page
-                    .changes
-                    .iter()
-                    .map(|change| {
-                        (
-                            (change.row.table.as_str(), change.row.id.as_str()),
-                            change.plain_hash.as_str(),
-                        )
-                    })
-                    .collect();
-                let members = page
-                    .members
-                    .iter()
-                    .map(|member| AckMember {
-                        table: member.table.clone(),
-                        row_id: member.id.clone(),
-                        hash: hashes
-                            .get(&(member.table.as_str(), member.id.as_str()))
-                            .map(|hash| (*hash).to_owned()),
-                    })
-                    .collect();
-                Some((page_id.clone(), members))
+                let taken = Taken {
+                    changed: page
+                        .changes
+                        .iter()
+                        .map(|change| {
+                            (
+                                (change.row.table.clone(), change.row.id.clone()),
+                                change.plain_hash.clone(),
+                            )
+                        })
+                        .collect(),
+                    removed: removed
+                        .iter()
+                        .map(|row| (row.table.clone(), row.id.clone()))
+                        .collect(),
+                };
+                Some((page_id.clone(), taken))
             })
             .collect()
     }
 
-    /// Files each page's rows under the write `apply` staged for it, which sends them once it
-    /// lands.
-    fn stage_acks(&mut self, taken: Vec<(String, Vec<AckMember>)>) {
-        for (page_id, members) in taken {
+    /// Files what each page's answer changed under the write `apply` staged for it, which sends
+    /// it once it lands.
+    fn stage_acks(&mut self, taken: Vec<(String, Taken)>) {
+        for (page_id, taken) in taken {
             let generation = self
                 .pages
                 .get(&page_id)
                 .and_then(|page| page.fresh.as_ref())
                 .and_then(|fresh| fresh.generation);
             if let Some(generation) = generation {
-                self.staged.insert((page_id, generation), members);
+                self.staged.insert((page_id, generation), taken);
             }
         }
     }
 
-    /// The write staged as `generation` for `page_id` landed: its rows are owed to the
-    /// deployment, after those of an earlier write it has not been told of yet.
+    /// The write staged as `generation` for `page_id` landed: what it took up is owed to the
+    /// deployment, after what an earlier write it has not been told of yet took.
     fn told(&mut self, page_id: &str, generation: u64) {
-        let Some(members) = self.staged.remove(&(page_id.to_owned(), generation)) else {
+        let Some(taken) = self.staged.remove(&(page_id.to_owned(), generation)) else {
             return;
         };
-        let earlier: BTreeMap<(String, String), String> = self
-            .acks
-            .remove(page_id)
-            .into_iter()
-            .flatten()
-            .filter_map(|member| Some(((member.table, member.row_id), member.hash?)))
-            .collect();
-        let members = members
-            .into_iter()
-            .map(|mut member| {
-                if member.hash.is_none() {
-                    member.hash = earlier
-                        .get(&(member.table.clone(), member.row_id.clone()))
-                        .cloned();
-                }
-                member
-            })
-            .collect();
-        self.acks.insert(page_id.to_owned(), members);
+        match self.acks.get_mut(page_id) {
+            Some(earlier) => earlier.then(taken),
+            None => {
+                self.acks.insert(page_id.to_owned(), taken);
+            }
+        }
     }
 
     /// Lets go of the rows owed to the deployment for `page_id`: the page was read whole again or

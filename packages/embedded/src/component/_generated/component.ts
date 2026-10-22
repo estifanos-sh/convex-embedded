@@ -447,10 +447,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          changed: Array<{ hash: string; rowId: string; table: string }>;
           epoch: number;
           identity?: string;
-          members: Array<{ hash?: string; rowId: string; table: string }>;
           pageId: string;
+          removed: Array<{ rowId: string; table: string }>;
           replicaId: string;
         },
         null,

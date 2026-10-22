@@ -1,10 +1,12 @@
 //! The row-sync wire: the replica's inbox of dirty pages, and the `embedded:page` requests that
 //! open, re-run and close the pages it holds.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::{
     codec::{Number, Object},
     fields::Fields,
-    pull::PullPage,
+    pull::{PullMember, PullPage},
     push::RuntimeWireIdentity,
     sync::Value,
     ConvexArgs, RemoteError, RemoteResult,
@@ -108,11 +110,11 @@ pub enum PageRequest {
     Watch {
         page_id: String,
     },
-    /// The rows a watching replica took up from one page's answer, which the deployment answers
+    /// What a watching replica took up from one page's answer, which the deployment answers
     /// later reads of the page against.
     Ack {
         page_id: String,
-        members: Vec<AckMember>,
+        taken: Taken,
     },
     /// Holds what a watching replica's read answered, under the registration it named.
     Hold {
@@ -124,12 +126,41 @@ pub enum PageRequest {
     },
 }
 
-/// A row of a page the replica took up: its hash when the answer carried its body.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AckMember {
-    pub table: String,
-    pub row_id: String,
-    pub hash: Option<String>,
+/// What the store took up of one page's answer, against the members the deployment answered it
+/// against: each row whose body the answer carried, by table and id, with that body's hash, and
+/// each row the answer no longer returns. It costs what the answer changed, never the page.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Taken {
+    pub changed: BTreeMap<(String, String), String>,
+    pub removed: BTreeSet<(String, String)>,
+}
+
+impl Taken {
+    /// `later`, taken after this, applied over it.
+    pub fn then(&mut self, later: Self) {
+        for key in later.removed {
+            self.changed.remove(&key);
+            self.removed.insert(key);
+        }
+        for (key, hash) in later.changed {
+            self.removed.remove(&key);
+            self.changed.insert(key, hash);
+        }
+    }
+
+    fn rows<'a>(rows: impl Iterator<Item = (&'a (String, String), Option<&'a str>)>) -> Value {
+        Value::Array(
+            rows.map(|((table, row_id), hash)| {
+                let row = Object::default().text("table", table).text("rowId", row_id);
+                match hash {
+                    Some(hash) => row.text("hash", hash),
+                    None => row,
+                }
+                .finish()
+            })
+            .collect(),
+        )
+    }
 }
 
 impl PageRequest {
@@ -191,23 +222,22 @@ impl PageRequest {
                     "watch"
                 }
             }
-            Self::Ack { page_id, members } => {
-                let members = members
-                    .iter()
-                    .map(|member| {
-                        let row = Object::default()
-                            .text("table", &member.table)
-                            .text("rowId", &member.row_id);
-                        match &member.hash {
-                            Some(hash) => row.text("hash", hash),
-                            None => row,
-                        }
-                        .finish()
-                    })
-                    .collect();
+            Self::Ack { page_id, taken } => {
                 request = request
                     .text("pageId", page_id)
-                    .value("members", Value::Array(members));
+                    .value(
+                        "changed",
+                        Taken::rows(
+                            taken
+                                .changed
+                                .iter()
+                                .map(|(key, hash)| (key, Some(hash.as_str()))),
+                        ),
+                    )
+                    .value(
+                        "removed",
+                        Taken::rows(taken.removed.iter().map(|key| (key, None))),
+                    );
                 "ack"
             }
             Self::Hold { registration } => {
@@ -348,8 +378,8 @@ pub enum PageAnswer {
     Rows {
         page_id: String,
         page: PullPage,
-        /// How many rows the page held that this answer no longer returns.
-        removed: usize,
+        /// The rows the page held that this answer no longer returns.
+        removed: Vec<PullMember>,
     },
     /// A split's remainder, held dirty with nothing registered yet; the inbox lists it.
     Pending { page_id: String },
@@ -402,8 +432,9 @@ impl PageAnswer {
             .map(Answered::Pages)
     }
 
-    /// One page's answer. Its `removed` members and `continueCursor` are the deployment's to
-    /// keep: the device reads a page's rows from its members and its own cursor.
+    /// One page's answer. Its `continueCursor` is the deployment's to keep: the device reads a
+    /// page's rows from its members and its own cursor, and names its `removed` rows only back
+    /// in its `ack`.
     fn decode_one(value: Value) -> RemoteResult<Self> {
         let mut fields = Fields::open(value, "embedded:page answer")?;
         let page_id = fields.string("pageId")?;
@@ -417,10 +448,11 @@ impl PageAnswer {
             fields.only(&["closed"])?;
             return Ok(Self::Closed { page_id });
         }
-        let removed = match fields.present("removed") {
-            Some(Value::Array(removed)) => removed.len(),
-            _ => 0,
-        };
+        let removed = fields
+            .present("removed")
+            .map(PullMember::decode_all)
+            .transpose()?
+            .unwrap_or_default();
         if let Some(refused) = fields.optional("refused") {
             let Value::String(refused) = refused else {
                 return Err(RemoteError::protocol("embedded:page refusal must be text"));
