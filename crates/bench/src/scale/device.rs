@@ -59,6 +59,15 @@ const ICU: &str = concat!(
     "/../../packages/embedded/dist/icu/icu.dat"
 );
 
+pub(super) fn place(pack: &str, to: &Path) -> Result<kernel::Placed, String> {
+    let icu = pack::Section::new("icu", runtime::ICU, 0).ok_or("no icu section")?;
+    let origin = pack::Renamed {
+        files: vec![(icu.file(), ICU.to_owned())],
+        rest: Box::new(pack::Directory::new(pack)),
+    };
+    kernel::place(&origin, &to.to_string_lossy()).map_err(|failure| failure.message)
+}
+
 pub(super) const WALL_MS: f64 = 1_792_238_400_000.0;
 
 pub(super) struct Driven {
@@ -102,13 +111,7 @@ impl Driven {
     ) -> Result<Self, String> {
         std::fs::remove_dir_all(path).ok();
         std::fs::create_dir_all(path).map_err(|error| error.to_string())?;
-        let icu = pack::Section::new("icu", runtime::ICU, 0).ok_or("no icu section")?;
-        let origin = pack::Renamed {
-            files: vec![(icu.file(), ICU.to_owned())],
-            rest: Box::new(pack::Directory::new(pack)),
-        };
-        let placed = kernel::place(&origin, &path.join("pack").to_string_lossy())
-            .map_err(|failure| failure.message)?;
+        let placed = place(pack, &path.join("pack"))?;
         let db = path.join("device.db").to_string_lossy().into_owned();
         // The store laid out for the pack's schema before the core opens it, as a host does.
         {

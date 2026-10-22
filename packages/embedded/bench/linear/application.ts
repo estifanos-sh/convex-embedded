@@ -24,6 +24,7 @@ export function benchApplication(): Application {
       localModules,
       manifest: embeddedManifest,
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
+      icu: data,
       root: join(dir, pack.root),
       storeSchema: runtimeStoreSchema,
     },

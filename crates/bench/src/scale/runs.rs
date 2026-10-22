@@ -111,11 +111,7 @@ fn completions(root: &str, n: u64) -> Result<u64, String> {
 }
 
 pub(super) fn run(pack: &str, dir: &Path, n: u64) -> Result<bool, String> {
-    let placed = kernel::place(
-        &pack::Directory::new(pack),
-        &dir.join("runs").to_string_lossy(),
-    )
-    .map_err(|failure| failure.message)?;
+    let placed = super::device::place(pack, &dir.join("runs"))?;
     let (small, large) = (queries(&placed.root, n)?, queries(&placed.root, 10 * n)?);
     let mut pass = super::flat(
         "D10",
