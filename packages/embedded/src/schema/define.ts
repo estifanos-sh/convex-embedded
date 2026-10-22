@@ -30,6 +30,7 @@ import type {
   GenericId,
   ObjectType,
   OptionalProperty,
+  Validator,
   ValidatorJSON,
   VId,
   VObject,
@@ -46,11 +47,24 @@ export interface EmbeddedTableValidator<Placement extends EmbeddedTablePlacement
 }
 
 type EmbeddedFields = Record<string, GenericValidator>;
+/** A document validator, as Convex's `defineTable` takes one: an object, or a union of objects. */
+type EmbeddedDocument = Validator<Record<string, unknown>, "required", string>;
 type PlacedTable<
   Fields extends EmbeddedFields,
   Placement extends EmbeddedTablePlacement,
 > = TableDefinition<VObject<ObjectType<Fields>, Fields> & EmbeddedTableValidator<Placement>>;
 
+/**
+ * Declares a table replicated between the device and hosted Convex.
+ *
+ * @typeParam DocumentSchema The table's document validator: an object, or a union of objects, as
+ * Convex's `defineTable` takes. A union table declares no collaborative field.
+ * @param documentSchema The table's document validator.
+ * @returns A replicated table definition accepted by {@link defineEmbeddedSchema}.
+ */
+export function replicatedTable<DocumentSchema extends EmbeddedDocument>(
+  documentSchema: DocumentSchema,
+): TableDefinition<DocumentSchema & EmbeddedTableValidator<"replicated">>;
 /**
  * Declares a table replicated between the device and hosted Convex.
  *
@@ -60,10 +74,24 @@ type PlacedTable<
  */
 export function replicatedTable<DocumentSchema extends EmbeddedFields>(
   documentSchema: DocumentSchema,
-): PlacedTable<DocumentSchema, "replicated"> {
-  return EmbeddedSchema.mark(defineTable(documentSchema), "replicated");
+): PlacedTable<DocumentSchema, "replicated">;
+export function replicatedTable(
+  documentSchema: EmbeddedDocument | EmbeddedFields,
+): TableDefinition<GenericValidator & EmbeddedTableValidator<"replicated">> {
+  return EmbeddedSchema.mark(defineTable(documentValidator(documentSchema)), "replicated");
 }
 
+/**
+ * Declares a table stored only on the device.
+ *
+ * @typeParam DocumentSchema The table's document validator: an object, or a union of objects, as
+ * Convex's `defineTable` takes.
+ * @param documentSchema The table's document validator.
+ * @returns A device-local table definition accepted by {@link defineEmbeddedSchema}.
+ */
+export function localTable<DocumentSchema extends EmbeddedDocument>(
+  documentSchema: DocumentSchema,
+): TableDefinition<DocumentSchema & EmbeddedTableValidator<"local">>;
 /**
  * Declares a table stored only on the device.
  *
@@ -73,21 +101,20 @@ export function replicatedTable<DocumentSchema extends EmbeddedFields>(
  */
 export function localTable<DocumentSchema extends EmbeddedFields>(
   documentSchema: DocumentSchema,
-): PlacedTable<DocumentSchema, "local"> {
-  return EmbeddedSchema.mark(defineTable(documentSchema), "local");
+): PlacedTable<DocumentSchema, "local">;
+export function localTable(
+  documentSchema: EmbeddedDocument | EmbeddedFields,
+): TableDefinition<GenericValidator & EmbeddedTableValidator<"local">> {
+  return EmbeddedSchema.mark(defineTable(documentValidator(documentSchema)), "local");
+}
+
+/** A field map's object validator, as Convex's `defineTable` builds one; a validator as given. */
+function documentValidator(document: EmbeddedDocument | EmbeddedFields): GenericValidator {
+  return convexValidator(document) ? document : v.object(document);
 }
 
 type SourceTableTypes<Schema> = Schema extends EmbeddedSchema<infer Tables> ? Tables : never;
 type IsCollaborative<Value> = Value extends EmbeddedMergeValidator ? true : false;
-type TableFields<Table> =
-  Table extends TableDefinition<
-    VObject<unknown, infer Fields, OptionalProperty, string>,
-    GenericTableIndexes,
-    GenericTableSearchIndexes,
-    GenericTableVectorIndexes
-  >
-    ? Fields
-    : never;
 type TablePlacementType<Table> =
   Table extends TableDefinition<
     infer Document,
@@ -104,20 +131,26 @@ type ServerFields<Fields extends EmbeddedFields> = {
     Field in keyof Fields as IsCollaborative<Fields[Field]> extends true ? never : Field
   ]: Fields[Field];
 };
-type ProjectTable<Table, Fields extends EmbeddedFields> =
+/** A replicated table's hosted projection: an object's server fields, a union as declared. */
+type ProjectTable<Table> =
   Table extends TableDefinition<
-    GenericValidator,
+    VObject<unknown, infer Fields extends EmbeddedFields, OptionalProperty, string>,
     infer Indexes,
     infer SearchIndexes,
     infer VectorIndexes
   >
-    ? TableDefinition<VObject<ObjectType<Fields>, Fields>, Indexes, SearchIndexes, VectorIndexes>
-    : never;
+    ? TableDefinition<
+        VObject<ObjectType<ServerFields<Fields>>, ServerFields<Fields>>,
+        Indexes,
+        SearchIndexes,
+        VectorIndexes
+      >
+    : Table;
 type HostedTables<Tables extends GenericSchema> = {
   [
     Name in keyof Tables as TablePlacementType<Tables[Name]> extends "local" ? never : Name
   ]: TablePlacementType<Tables[Name]> extends "replicated"
-    ? ProjectTable<Tables[Name], ServerFields<TableFields<Tables[Name]>>>
+    ? ProjectTable<Tables[Name]>
     : Tables[Name];
 };
 type ReplicatedTables<Tables extends GenericSchema> = {
@@ -238,9 +271,17 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
     table: TableDefinition<V>,
     placement: Placement,
   ): TableDefinition<V & EmbeddedTableValidator<Placement>> {
-    const fields = objectFields(table, placement === "local" ? "localTable" : "replicatedTable");
-    for (const [field, validator] of Object.entries(fields)) {
+    const helper = placement === "local" ? "localTable" : "replicatedTable";
+    const union = table.validator.kind === "union";
+    for (const [field, validator] of documentFields(table.validator, helper)) {
       const meta = fieldMeta.decode(validator);
+      // A collaborative field's state is keyed by its path in every row of its table; a union
+      // member's field is absent from the rows of every other member.
+      if (union && (meta !== undefined || nestedShape.decode(validator) !== undefined)) {
+        throw new EmbeddedDefinitionError(
+          `${helper} field ${field} is declared inside a union: a union table holds plain fields only`,
+        );
+      }
       if (placement === "local" && meta !== undefined) {
         throw new EmbeddedDefinitionError(`localTable field ${field} cannot use an e.* annotation`);
       }
@@ -531,9 +572,9 @@ function projectTableForServer(
   table: TableDefinition,
   exported: ExportedTableDefinition,
 ): TableDefinition {
-  const fields = objectFields(table, name);
   const searched = new Set(exported.searchIndexes.map(({ searchField }) => searchField));
-  let result: TableDefinition = defineTable(serverFields(fields, searched));
+  const fields = tryObjectFields(table) ?? {};
+  let result: TableDefinition = defineTable(hostedValidator(table.validator, searched));
   for (const index of exportedIndexes(exported)) {
     for (const field of index.paths) {
       const meta = fieldMeta.decode(fields[root(field)]);
@@ -550,9 +591,19 @@ function projectTableForServer(
   }
   const staged = stagedValidator(table);
   if (staged === undefined) return result;
-  if (staged.kind !== "object")
+  if (staged.kind !== "object" && mergeFieldsForValidator(table.validator).length > 0)
     throw new EmbeddedDefinitionError(`${name} must stage an object field map`);
-  return result.staged(v.object(serverFields(staged.fields, searched)));
+  return result.staged(hostedValidator(staged, searched));
+}
+
+/** A replicated table's validator as its hosted row holds it; a union declares no collaborative field. */
+function hostedValidator(
+  validator: GenericValidator,
+  searched: ReadonlySet<string>,
+): GenericValidator {
+  return validator.kind === "object"
+    ? v.object(serverFields(validator.fields, searched))
+    : validator;
 }
 
 /** A replicated table's fields as its hosted row holds them. */
@@ -590,11 +641,15 @@ function convexValidator(value: unknown): value is GenericValidator {
   );
 }
 
-function objectFields(table: TableDefinition, name: string): Record<string, GenericValidator> {
-  const fields = tryObjectFields(table);
-  if (fields === undefined)
-    throw new EmbeddedDefinitionError(`${name} must use an object field map`);
-  return fields;
+/** Every field a document validator declares, each union member's in turn. */
+function documentFields(
+  validator: GenericValidator,
+  helper: string,
+): Array<[string, GenericValidator]> {
+  if (validator.kind === "object") return Object.entries(validator.fields);
+  if (validator.kind === "union")
+    return validator.members.flatMap((member) => documentFields(member, helper));
+  throw new EmbeddedDefinitionError(`${helper} must declare an object or a union of objects`);
 }
 
 function tryObjectFields(table: TableDefinition): Record<string, GenericValidator> | undefined {

@@ -16,6 +16,7 @@ import { FilesCheck } from "./files";
 import { HeldCheck } from "./held";
 import { WatchCheck } from "./watch";
 import { LargeCheck } from "./large";
+import { UnionsCheck } from "./unions";
 import { linearSizes } from "./linear/sizes";
 import { NestedCheck } from "./nested";
 import { CeilingCheck } from "./ceiling";
@@ -202,7 +203,7 @@ const SPECS: Record<string, Spec> = {
   offline: { devices: 2, notes: 1, into: one, drain: true, network: true },
   restart: { devices: 2, notes: 1, into: one, restart: true },
   failover: { devices: 2, notes: 1, into: one, failover: FAILOVER },
-  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`, `nested.ts`, `unread.ts`, `held.ts`, `collect.ts`): the rest of this file
+  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`, `nested.ts`, `unread.ts`, `held.ts`, `collect.ts`, `unions.ts`): the rest of this file
   // never reads them.
   search: { devices: 3, notes: 0, into: one },
   files: { devices: 3, notes: 0, into: one },
@@ -217,6 +218,7 @@ const SPECS: Record<string, Spec> = {
   watch: { devices: 1, notes: 0, into: one },
   collect: { devices: 1, notes: 0, into: one },
   large: { devices: 1, notes: 0, into: one },
+  unions: { devices: 1, notes: 0, into: one },
 };
 const spec: Spec | undefined =
   spread === null
@@ -398,6 +400,8 @@ if (workload === "search") {
   await new HeldCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "large") {
   await new LargeCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "unions") {
+  await new UnionsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "collect") {
   await new CollectCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (role === undefined) await parent();

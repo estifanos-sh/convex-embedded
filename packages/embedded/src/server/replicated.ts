@@ -5,7 +5,9 @@ import {
   type ArgsArrayForOptionalValidator,
   type ArgsArrayToObject,
   type DefaultArgsForOptionalValidator,
+  type DocumentByName,
   type FunctionVisibility,
+  type GenericDatabaseReader,
   type GenericDatabaseWriter,
   type GenericDataModel,
   type GenericMutationCtx,
@@ -15,22 +17,73 @@ import {
   type RegisteredMutation,
   type RegisteredQuery,
   type ReturnValueForOptionalValidator,
+  type TableNamesInDataModel,
+  type WithoutSystemFields,
 } from "convex/server";
-import type { GenericValidator, PropertyValidators } from "convex/values";
+import type { GenericId, GenericValidator, PropertyValidators } from "convex/values";
 
 import type { Installation } from "./installation";
 import type { MutationDefinition } from "./mutation";
 import type { QueryDefinition } from "./query";
 
+type TableName<DataModel extends GenericDataModel> = TableNamesInDataModel<DataModel>;
+
+/**
+ * Convex's reader and writer take a table name as a type parameter, and TypeScript relates two
+ * generic methods without checking the parameter's constraint: a database over the replicated
+ * tables would pass for one over every table, so a hosted-only table would type-check in a
+ * replicated function and refuse at run time. `Name & TableName<DataModel>` keeps a name to the
+ * model's tables wherever one context is related to another; every other method stays Convex's, so
+ * a helper generic over a table name reads as it does in Convex.
+ */
+interface Bound<DataModel extends GenericDataModel> {
+  normalizeId<Name extends TableName<DataModel>>(
+    tableName: Name & TableName<DataModel>,
+    id: string,
+  ): GenericId<Name> | null;
+}
+
+interface Inserts<DataModel extends GenericDataModel> {
+  insert<Name extends TableName<DataModel>>(
+    table: Name & TableName<DataModel>,
+    value: WithoutSystemFields<DocumentByName<DataModel, Name>>,
+  ): Promise<GenericId<Name>>;
+}
+
+type Reader<DataModel extends GenericDataModel> = Omit<
+  GenericDatabaseReader<DataModel>,
+  keyof Bound<DataModel>
+> &
+  Bound<DataModel>;
+
+type Writer<DataModel extends GenericDataModel> = Omit<
+  GenericDatabaseWriter<DataModel>,
+  keyof Bound<DataModel> | keyof Inserts<DataModel>
+> &
+  Bound<DataModel> &
+  Inserts<DataModel>;
+
+/**
+ * A replicated mutation's context: Convex's, its database bound to the replicated tables. A hosted
+ * mutation's context is assignable to it, so one helper typed on it serves both.
+ */
 export type EmbeddedMutationCtx<DataModel extends GenericDataModel> = Omit<
   GenericMutationCtx<DataModel>,
   "db"
 > & {
-  db: GenericDatabaseWriter<DataModel>;
+  db: Writer<DataModel>;
 };
 
-/** A replicated query's context: Convex's. */
-export type EmbeddedQueryCtx<DataModel extends GenericDataModel> = GenericQueryCtx<DataModel>;
+/**
+ * A replicated query's context: Convex's, its database bound to the replicated tables. A hosted
+ * query's or mutation's context is assignable to it, so one helper typed on it serves both.
+ */
+export type EmbeddedQueryCtx<DataModel extends GenericDataModel> = Omit<
+  GenericQueryCtx<DataModel>,
+  "db"
+> & {
+  db: Reader<DataModel>;
+};
 
 /** A replicated mutation's context as the deployment builds it, whatever the data model. */
 export type MutationCtx = Omit<GenericMutationCtx<GenericDataModel>, "db"> & {

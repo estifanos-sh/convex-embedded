@@ -19,6 +19,7 @@
     "packages/embedded/src/contract/push.ts",
     "packages/embedded/src/contract/limits.ts",
     "packages/embedded/src/contract/digest.ts",
+    "packages/embedded/src/server/contexts.check.ts",
     "scripts/**/*.ts",
     "packages/kotlin/gradle/pack.ts",
     "packages/embedded/bench/run.ts",

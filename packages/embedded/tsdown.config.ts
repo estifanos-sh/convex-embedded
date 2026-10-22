@@ -32,6 +32,7 @@ const entry = {
   "node/worker": "src/node/worker.ts",
   schema: "src/schema.ts",
   server: "src/server.ts",
+  test: "src/test.ts",
   unplugin: "src/unplugin.ts",
   values: "src/values.ts",
   vite: "src/vite.ts",

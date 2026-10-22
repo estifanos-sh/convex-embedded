@@ -1,4 +1,9 @@
-import type { QueryCtx } from "../_generated/server";
+import type { ReplicatedDataModel } from "@estifanos-sh/convex-embedded/schema";
+import type { EmbeddedQueryCtx } from "@estifanos-sh/convex-embedded/server";
+
+import type schema from "../schema";
+
+type QueryCtx = EmbeddedQueryCtx<Pick<ReplicatedDataModel<typeof schema>, "attachments">>;
 
 export async function attachmentByToken(db: Pick<QueryCtx["db"], "query">, token: string) {
   return await db

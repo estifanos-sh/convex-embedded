@@ -112,6 +112,22 @@ export default defineEmbeddedSchema({
   }).index("by_run", ["run"]),
   // What the hosted job `deferred:defer` schedules writes: the deployment's alone.
   deferredLog: defineTable({ run: v.string() }),
+  // The `unions` check's rows (`bench/unions.ts`): a table declared by a union of objects, as a
+  // ledger's entries are, an index on a field only one member declares and one on an id.
+  entries: replicatedTable(
+    v.union(
+      v.object({
+        run: v.string(),
+        kind: v.literal("posted"),
+        amount: v.number(),
+        note: v.optional(v.id("notes")),
+      }),
+      v.object({ run: v.string(), kind: v.literal("voided"), reason: v.string() }),
+    ),
+  )
+    .index("by_run", ["run"])
+    .index("by_amount", ["amount"])
+    .index("by_note", ["note"]),
   // One row holding every kind, which `kinds` edits as `crates/bench/src/merge/apps.rs` mixes them.
   kinds: replicatedTable({
     run: v.string(),

@@ -114,8 +114,24 @@ impl Data {
 
     /// The table whose ids the validator `document` types the field at the dotted `path` as:
     /// an id of one table, alone or beside null. A missing field keys as undefined, so an
-    /// optional one is typed as its value is.
+    /// optional one is typed as its value is. A union document types it as its members do
+    /// together, a member that declares no such field adding nothing.
     pub(crate) fn ids(document: &Value, path: &str) -> Option<Arc<str>> {
+        let mut table = None;
+        if document.get("type").and_then(Value::as_str) == Some("union") {
+            for member in document.get("value")?.as_array()? {
+                if let Some(field) = Self::declared(member, path) {
+                    Self::typed(field, &mut table)?;
+                }
+            }
+        } else {
+            Self::typed(Self::declared(document, path)?, &mut table)?;
+        }
+        table.map(Arc::from)
+    }
+
+    /// The validator of the field at the dotted `path` of the object `document` declares.
+    fn declared<'a>(document: &'a Value, path: &str) -> Option<&'a Value> {
         let mut validator = document;
         for name in path.split('.') {
             if validator.get("type").and_then(Value::as_str) != Some("object") {
@@ -123,11 +139,16 @@ impl Data {
             }
             validator = validator.get("value")?.get(name)?.get("fieldType")?;
         }
+        Some(validator)
+    }
+
+    /// Folds into `table` the table whose ids the field validator `validator` types; `None` when
+    /// it types anything but ids of that one table and null.
+    fn typed<'a>(validator: &'a Value, table: &mut Option<&'a str>) -> Option<()> {
         let members = match validator.get("type").and_then(Value::as_str)? {
             "union" => validator.get("value")?.as_array()?,
             _ => std::slice::from_ref(validator),
         };
-        let mut table = None;
         for member in members {
             match member.get("type").and_then(Value::as_str)? {
                 "null" => {}
@@ -136,12 +157,12 @@ impl Data {
                     if table.is_some_and(|held| held != named) {
                         return None;
                     }
-                    table = Some(named);
+                    *table = Some(named);
                 }
                 _ => return None,
             }
         }
-        table.map(Arc::from)
+        Some(())
     }
 
     /// The table whose ids the schema types the declared column `at`'s values as.

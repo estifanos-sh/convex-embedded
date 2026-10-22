@@ -16,9 +16,39 @@ Convex's `defineSchema` options. Each table says where its rows live:
 | `localTable(fields)`           | on this device only                               | `local.*`                                                               |
 | `defineTable(fields)` (Convex) | on the deployment only                            | plain Convex functions                                                  |
 
+Each takes what Convex's `defineTable` takes: a field map, or a document validator, an object or
+a union of objects (`replicatedTable(v.union(v.object({ kind: v.literal("posted"), ... }), ...))`),
+whose rows are the union, validated as Convex validates them, on the device as on the deployment.
+An index may name a field only some members declare. A union table holds plain fields only: a
+collaborative field (`e.text()` and the rest) is merged at its path in every row of its table, so
+one inside a union member is refused `EMBEDDED_DEFINITION` when the schema is defined.
+
 Indexes and search indexes work on replicated and local tables, on the device as on the
 deployment; a staged or vector index is the deployment's alone. A replicated function that reads a
-table which is not replicated fails `EMBEDDED_UNSUPPORTED`.
+table which is not replicated fails `EMBEDDED_UNSUPPORTED`, and is refused by the type checker:
+a replicated function's `ctx` names only the replicated tables.
+
+## Shared helpers
+
+A replicated function's `ctx` is `EmbeddedQueryCtx` or `EmbeddedMutationCtx` over the schema's
+`ReplicatedDataModel`. A helper that both a replicated function and a plain Convex one call is
+typed on the replicated tables it reads, and a plain function's `ctx` passes for it. A hosted row
+holds no collaborative field, so such a helper reads one only from a replicated `ctx`. A helper typed
+on the deployment's whole data model (`QueryCtx` from `_generated/server`) refuses a replicated
+`ctx`, whose functions cannot reach a hosted-only table.
+
+<!-- sample: demos/notes/convex/lib/attachments.ts -->
+
+```ts
+type QueryCtx = EmbeddedQueryCtx<Pick<ReplicatedDataModel<typeof schema>, "attachments">>;
+
+export async function attachmentByToken(db: Pick<QueryCtx["db"], "query">, token: string) {
+  return await db
+    .query("attachments")
+    .withIndex("by_token", (query) => query.eq("token", token))
+    .unique();
+}
+```
 
 ## Builders
 
