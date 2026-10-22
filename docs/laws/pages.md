@@ -122,9 +122,12 @@ feed from the hold's seq.
 
 A device keeps each page it holds current by watching it: `embedded:pull`'s `watch` of the page is
 a Convex query subscription, which Convex runs again at a snapshot whenever what it read changes,
-and which answers the page's rows against the members the deployment holds for it (the rows it no
-longer returns, and a whole document only for a row whose hash differs), or `split` when the page no
-longer fits one page. Those members are what the device last told the deployment it holds: once the
+and which answers the page's rows against the members the deployment holds for it: only what changed
+of them, a whole document for each row whose hash differs (a member from then on) and the rows it no
+longer returns, never the members it leaves alone, so an answer costs what changed, never the page;
+or `split` when the page no longer fits one page. The device applies that change to the membership
+it holds in the page's own write, reading only the rows the answer names, so the page appears whole
+when the write lands, never in part. An open or a re-run reads the page whole and names every member. Those members are what the device last told the deployment it holds: once the
 store holds an answer that carried a body or dropped a row, the device sends `embedded:page` `ack`
 with what that answer changed: each row whose body it carried, with that body's hash, and each row
 it no longer returns. The deployment applies them to the members the answer was made against, so

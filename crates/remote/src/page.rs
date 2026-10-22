@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     codec::{Number, Object},
     fields::Fields,
-    pull::{PullMember, PullPage},
+    pull::{PullMember, PullMembers, PullPage},
     push::RuntimeWireIdentity,
     sync::Value,
     ConvexArgs, RemoteError, RemoteResult,
@@ -320,9 +320,9 @@ impl PageRead {
                         "pageId".to_owned(),
                         slot.get("pageId").cloned().unwrap_or(Value::Null),
                     );
-                    PageAnswer::decode_one(Value::Object(answer))
+                    PageAnswer::decode_one(Value::Object(answer), false)
                 }
-                (_, slot) => PageAnswer::decode_one(slot),
+                (_, slot) => PageAnswer::decode_one(slot, false),
             })
             .collect::<RemoteResult<_>>()
             .map(Answered::Pages)
@@ -367,20 +367,16 @@ impl Watch {
             fields.only(&["split", "pageId"])?;
             return Ok(Watched::Split);
         }
-        PageAnswer::decode_one(value).map(|answer| Watched::Page(Box::new(answer)))
+        PageAnswer::decode_one(value, true).map(|answer| Watched::Page(Box::new(answer)))
     }
 }
 
 /// What the deployment answered for one page of an `embedded:page` request.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PageAnswer {
-    /// Its rows: every member named, full documents only for the rows whose hash changed.
-    Rows {
-        page_id: String,
-        page: PullPage,
-        /// The rows the page held that this answer no longer returns.
-        removed: Vec<PullMember>,
-    },
+    /// Its rows: its members (every one, or what a watch changed of them), full documents only
+    /// for the rows whose hash changed.
+    Rows { page_id: String, page: PullPage },
     /// A split's remainder, held dirty with nothing registered yet; the inbox lists it.
     Pending { page_id: String },
     /// The replica no longer holds the page.
@@ -427,15 +423,16 @@ impl PageAnswer {
         fields.only(&[])?;
         pages
             .into_iter()
-            .map(Self::decode_one)
+            .map(|page| Self::decode_one(page, false))
             .collect::<RemoteResult<_>>()
             .map(Answered::Pages)
     }
 
-    /// One page's answer. Its `continueCursor` is the deployment's to keep: the device reads a
-    /// page's rows from its members and its own cursor, and names its `removed` rows only back
-    /// in its `ack`.
-    fn decode_one(value: Value) -> RemoteResult<Self> {
+    /// One page's answer: a `watch`'s names the rows it changed and `removed` against the members
+    /// the device last acknowledged, an open's or a re-run's every member. Its `continueCursor`
+    /// is the deployment's to keep: the device reads a page's rows from its members and its own
+    /// cursor.
+    fn decode_one(value: Value, watch: bool) -> RemoteResult<Self> {
         let mut fields = Fields::open(value, "embedded:page answer")?;
         let page_id = fields.string("pageId")?;
         let flag =
@@ -448,11 +445,7 @@ impl PageAnswer {
             fields.only(&["closed"])?;
             return Ok(Self::Closed { page_id });
         }
-        let removed = fields
-            .present("removed")
-            .map(PullMember::decode_all)
-            .transpose()?
-            .unwrap_or_default();
+        let removed = fields.present("removed");
         if let Some(refused) = fields.optional("refused") {
             let Value::String(refused) = refused else {
                 return Err(RemoteError::protocol("embedded:page refusal must be text"));
@@ -476,11 +469,14 @@ impl PageAnswer {
             });
         }
         fields.present("continueCursor");
-        let page = PullPage::fields(fields)?;
-        Ok(Self::Rows {
-            page_id,
-            page,
-            removed,
-        })
+        let members = if watch {
+            PullMembers::Changed {
+                removed: removed.map_or_else(|| Ok(Vec::new()), PullMember::decode_all)?,
+            }
+        } else {
+            PullMembers::Whole(PullMember::decode_all(fields.required("members")?)?)
+        };
+        let page = PullPage::fields(fields, members)?;
+        Ok(Self::Rows { page_id, page })
     }
 }

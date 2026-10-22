@@ -131,28 +131,33 @@ export const epochValidator = v.object({ kind: v.literal("epoch"), epoch: v.numb
 
 const rowValidator = v.object({ table: v.string(), rowId: v.string() });
 
+const closedValidator = v.object({ pageId: v.string(), closed: v.literal(true) });
+
+/**
+ * The handler threw: the page holds no rows, and what it read before the throw stays held. An
+ * Embedded error keeps its `code` and `refusal`, an application's `ConvexError` its `data` as
+ * Convex JSON text, and `refused` its text.
+ */
+const refusedValidator = v.object({
+  pageId: v.string(),
+  refused: v.string(),
+  code: v.optional(v.string()),
+  refusal: v.optional(v.string()),
+  data: v.optional(v.string()),
+  removed: v.array(rowValidator),
+});
+
+/** An open's or a re-run's page: every row it holds is a member. */
 export const pageResultValidator = v.union(
   v.object({ pageId: v.string(), pending: v.literal(true) }),
   v.object({
     pageId: v.string(),
+    members: v.array(rowValidator),
     ...pageRowsValidator.fields,
-    removed: v.array(rowValidator),
     continueCursor: v.union(v.string(), v.null()),
   }),
-  v.object({ pageId: v.string(), closed: v.literal(true) }),
-  /**
-   * The handler threw: the page holds no rows, and what it read before the throw stays held. An
-   * Embedded error keeps its `code` and `refusal`, an application's `ConvexError` its `data` as
-   * Convex JSON text, and `refused` its text.
-   */
-  v.object({
-    pageId: v.string(),
-    refused: v.string(),
-    code: v.optional(v.string()),
-    refusal: v.optional(v.string()),
-    data: v.optional(v.string()),
-    removed: v.array(rowValidator),
-  }),
+  closedValidator,
+  refusedValidator,
 );
 
 /** A replica's watch of one page it holds, which Convex keeps current as a subscription. */
@@ -163,11 +168,20 @@ export const watchRequestValidator = v.object({
 });
 
 /**
- * A watch's answer: the page's rows, or that it was closed, refused, or no longer fits one page
- * (`split`), which the replica re-runs through `embedded:page` to tile.
+ * A watch's answer: what changed of the members the replica last acknowledged (the rows whose
+ * hash differs, carried whole, and the rows it no longer returns), or that the page was closed,
+ * refused, or no longer fits one page (`split`), which the replica re-runs through
+ * `embedded:page` to tile. It costs what changed, never the page.
  */
 export const watchedValidator = v.union(
-  pageResultValidator,
+  v.object({
+    pageId: v.string(),
+    ...pageRowsValidator.fields,
+    removed: v.array(rowValidator),
+    continueCursor: v.union(v.string(), v.null()),
+  }),
+  closedValidator,
+  refusedValidator,
   v.object({ pageId: v.string(), split: v.literal(true) }),
   epochValidator,
 );
@@ -443,7 +457,11 @@ export class Page {
           ? { pageId, pending: true }
           : run.refused !== undefined
             ? { pageId, ...Page.refused(run.refused), removed: left }
-            : await this.answer(ctx, runtime, pageId, run, input.members, prior, left),
+            : {
+                pageId,
+                members: run.rows.map(({ table, rowId }) => ({ table, rowId })),
+                ...(await this.answer(ctx, runtime, run, input.members, prior)),
+              },
       );
     }
     return results;
@@ -784,7 +802,11 @@ export class Page {
     if (run.continueCursor !== page.endCursor && page.endCursor !== null) {
       return { pageId, split: true };
     }
-    return await this.answer(ctx, request.runtime, pageId, run, input.members, prior, removed);
+    return {
+      pageId,
+      ...(await this.answer(ctx, request.runtime, run, input.members, prior)),
+      removed,
+    };
   }
 
   /** The span a held page covers. */
@@ -1011,20 +1033,18 @@ export class Page {
   }
 
   /**
-   * The page's rows as the replica receives them: every member named, full documents only for
-   * the rows whose hash differs from what the page held, and every collaborative row's merge
-   * manifest. A member's hash leaves its merge fields out, and a merge group moves only the
-   * manifest, so a page re-run by one sends it whether or not the row's plain fields changed.
+   * The page's rows as the replica receives them: full documents only for the rows whose hash
+   * differs from what the page held, and every collaborative row's merge manifest. A member's
+   * hash leaves its merge fields out, and a merge group moves only the manifest, so a page re-run
+   * by one sends it whether or not the row's plain fields changed.
    */
   private async answer(
     ctx: Reader,
     runtime: PageRequest["runtime"],
-    pageId: string,
     run: Run,
     members: readonly Member[],
     prior: ReadonlyMap<string, Member>,
-    removed: Array<{ table: string; rowId: string }>,
-  ): Promise<PageResult> {
+  ) {
     // A member's hash is the row's plain hash, so a changed row is sent with the one it has.
     const changed = run.rows.flatMap((row, index) => {
       const plainHash = members[index]?.hash;
@@ -1035,14 +1055,12 @@ export class Page {
     });
     const live = await completeQueryRows(runtime, run.rows, run.result, changed);
     return {
-      pageId,
       ...live,
       files: await this.files(
         ctx,
         run.rows,
         changed.map(({ row }) => row),
       ),
-      removed,
       continueCursor: run.continueCursor,
     };
   }

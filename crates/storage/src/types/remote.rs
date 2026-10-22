@@ -91,9 +91,10 @@ pub struct ResultEntry {
     pub rows: Vec<ResultRow>,
     /// Where each collaborative value goes in the skeleton.
     pub fields: Vec<ResultField>,
-    /// Every row the page holds, in table and id order. The store holds them once, as the page's
-    /// membership, and the part only whether it holds them, so a part read back carries none.
-    pub members: Vec<RemoteMember>,
+    /// The subscription of the page whose part this is, when that page answered rows: the part
+    /// holds the page's members, which the store holds once, as the page's membership, and the
+    /// part only whether it holds them, so a part read back names none.
+    pub page: Option<String>,
     /// A digest of the skeleton and the rows it splices in.
     pub skeleton_hash: Digest,
 }
@@ -136,22 +137,19 @@ pub(crate) struct StoredPart {
 }
 
 impl ResultEntry {
-    pub(crate) fn record(&self, mut record: Record) -> Record {
-        let members = self
-            .members
-            .iter()
-            .map(|member| (member.table.as_str(), member.server_document_id.as_str()))
-            .collect::<FxHashSet<_>>();
+    /// The part's record, `held` saying of each row it splices in, in order, whether its page
+    /// holds it.
+    pub(crate) fn record(&self, mut record: Record, held: &[bool]) -> Record {
         record = record
-            .flag(!self.members.is_empty())
+            .flag(self.page.is_some())
             .value(&self.skeleton)
             .count(self.rows.len());
-        for row in &self.rows {
+        for (at, row) in self.rows.iter().enumerate() {
             record = record
                 .text(&row.path)
                 .text(&row.table)
                 .packed(&row.row_id)
-                .flag(!members.contains(&(row.table.as_str(), row.row_id.as_str())));
+                .flag(!held.get(at).copied().unwrap_or(false));
         }
         record = record.count(self.fields.len());
         for field in &self.fields {
@@ -171,17 +169,18 @@ impl ResultEntry {
         Values::new(bytes).flag()
     }
 
-    /// The rows the part splices in that its page does not hold: what the store indexes under
-    /// the part, since the page's membership holds the rest.
-    pub(crate) fn unheld(&self) -> FxHashSet<RemoteMember> {
-        let members = self.members.iter().collect::<FxHashSet<_>>();
+    /// The rows the part splices in that its page does not hold (`held`, as [`Self::record`]
+    /// takes it): what the store indexes under the part, since the page's membership holds the
+    /// rest.
+    pub(crate) fn unheld(&self, held: &[bool]) -> FxHashSet<RemoteMember> {
         self.rows
             .iter()
-            .map(|row| RemoteMember {
+            .enumerate()
+            .filter(|(at, _)| !held.get(*at).copied().unwrap_or(false))
+            .map(|(_, row)| RemoteMember {
                 table: row.table.clone(),
                 server_document_id: row.row_id.clone(),
             })
-            .filter(|row| !members.contains(row))
             .collect()
     }
 
@@ -260,7 +259,7 @@ impl ResultEntry {
             skeleton: first.skeleton,
             rows: first.rows,
             fields: first.fields,
-            members: Vec::new(),
+            page: None,
             skeleton_hash: hash.finish(),
         })
     }
@@ -330,7 +329,7 @@ impl ResultEntry {
             skeleton,
             rows,
             fields,
-            members: Vec::new(),
+            page: None,
             skeleton_hash: values
                 .bytes()?
                 .try_into()
@@ -343,7 +342,8 @@ impl ResultEntry {
         Ok(StoredPart { entry, unheld })
     }
 
-    /// Every row the result names: those it splices in and those its page holds.
+    /// Every row the result splices in. The rows its page holds are the page's membership,
+    /// which holds them apart from the part.
     pub(crate) fn disclosed(&self) -> FxHashSet<RemoteMember> {
         self.rows
             .iter()
@@ -351,17 +351,27 @@ impl ResultEntry {
                 table: row.table.clone(),
                 server_document_id: row.row_id.clone(),
             })
-            .chain(self.members.iter().cloned())
             .collect()
     }
 }
 
-/// One indivisible page write: its projections, its complete membership and its retained result
-/// commit together or not at all.
+/// The rows a page write names its page as holding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Membership {
+    /// An open or a re-run, which reads the page whole: every row it holds.
+    Whole(Vec<RemoteMember>),
+    /// A watch's answer, made against the members the device last acknowledged
+    /// (docs/laws/pages.md): every row the write carries is a member, these rows are not any
+    /// longer, and every other member stays.
+    Changed { removed: Vec<RemoteMember> },
+}
+
+/// One indivisible page write: its projections, its membership and its retained result commit
+/// together or not at all.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemotePageWrite {
     pub subscription: String,
-    pub members: Vec<RemoteMember>,
+    pub members: Membership,
     pub projections: Vec<AuthoritativeRow>,
     /// The files the page's rows name, as the deployment answered them.
     pub files: Vec<super::RemoteFile>,

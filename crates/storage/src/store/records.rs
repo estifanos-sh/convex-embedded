@@ -289,7 +289,7 @@ fn result() -> ResultEntry {
             seq: 3,
             at: "/text".to_owned(),
         }],
-        members: vec![member("hosted")],
+        page: Some("subscription".to_owned()),
         skeleton_hash: [9; 32],
     }
 }
@@ -745,7 +745,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 IDENTITY,
                 &entry,
                 entry
-                    .record(crate::keyspace::record::Record::default())
+                    .record(crate::keyspace::record::Record::default(), &[false])
                     .into_bytes(),
                 &[5; 32],
             )?;

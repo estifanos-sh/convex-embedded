@@ -139,11 +139,12 @@ impl End {
 }
 
 /// One page's part of its query's result, as the write staged last for the query carries it:
-/// its position, its own result (`None` drops its part), and the rows it holds.
+/// its position, its own result (`None` drops its part), and the subscription of the page, when
+/// it answered rows, whose membership holds them.
 struct Part {
     position: String,
     result: Option<pull::PullResult>,
-    members: Vec<storage::RemoteMember>,
+    page: Option<String>,
 }
 
 /// A page's result the store's record does not hold yet, and the generation of the write that
@@ -2208,12 +2209,10 @@ impl RowsLane {
         watched
             .iter()
             .filter_map(|(answer, _)| {
-                let PageAnswer::Rows {
-                    page_id,
-                    page,
-                    removed,
-                } = answer
-                else {
+                let PageAnswer::Rows { page_id, page } = answer else {
+                    return None;
+                };
+                let pull::PullMembers::Changed { removed } = &page.members else {
                     return None;
                 };
                 if page.changes.is_empty() && removed.is_empty() {
@@ -2347,7 +2346,7 @@ impl RowsLane {
                 rows: Vec::new(),
                 fields: Vec::new(),
             },
-            Vec::new(),
+            None,
         );
         let (write, _, fields) = PullLane::prepare_page(session, page, &key, vec![part]);
         pulls.writes.stage_last(PendingRemoteWrite {
@@ -2443,14 +2442,11 @@ impl RowsLane {
             parts.entry(scope.clone()).or_default().push(Part {
                 position: held.position.clone(),
                 result: held.fresh.as_mut().and_then(|fresh| fresh.result.take()),
-                members: page
-                    .members
-                    .iter()
-                    .map(|member| storage::RemoteMember {
-                        table: member.table.clone(),
-                        server_document_id: member.id.clone(),
-                    })
-                    .collect(),
+                page: match &page.members {
+                    pull::PullMembers::Whole(members) => !members.is_empty(),
+                    pull::PullMembers::Changed { .. } => true,
+                }
+                .then(|| Self::key(page_id)),
             });
         }
         self.supersede(pulls);
@@ -2475,7 +2471,7 @@ impl RowsLane {
 
     fn empty() -> pull::PullPage {
         pull::PullPage {
-            members: Vec::new(),
+            members: pull::PullMembers::Whole(Vec::new()),
             changes: Vec::new(),
             merge: Vec::new(),
             files: Vec::new(),
@@ -2533,7 +2529,7 @@ impl RowsLane {
             for Part {
                 position,
                 result,
-                members,
+                page,
             } in carried
             {
                 // A pending page's part holds no page, so its query's result does not join until
@@ -2543,7 +2539,7 @@ impl RowsLane {
                     rows: Vec::new(),
                     fields: Vec::new(),
                 });
-                results.push(PullLane::result_part(descriptor, position, result, members));
+                results.push(PullLane::result_part(descriptor, position, result, page));
             }
         }
         if held.fresh.is_none() {

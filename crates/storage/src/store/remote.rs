@@ -12,7 +12,7 @@ use std::borrow::Cow;
 
 use value::Value;
 
-use crate::types::{HeldRow, RecordOrder};
+use crate::types::{HeldRow, Membership, RecordOrder};
 
 /// What the retained result owning a subscription still discloses: the rows it keeps, the rows
 /// its previous version disclosed and this one no longer does, and its key.
@@ -1054,7 +1054,7 @@ impl Txn<'_> {
     pub(super) fn membership_snapshot_write(
         &self,
         subscription: &str,
-        members: Option<&[RemoteMember]>,
+        members: Option<(&Membership, &[(String, String)])>,
         disclosure: &ResultDisclosure<'_>,
         projection: &mut AuthoritativeApplyResult,
     ) -> Result<(usize, Vec<RemoteMember>), StorageError> {
@@ -1065,30 +1065,57 @@ impl Txn<'_> {
         } = disclosure;
         let identity = self.identity_key.read();
         let (mut entered, mut exited) = (Vec::new(), Vec::new());
-        if let Some(members) = members {
-            let incoming = members.iter().collect::<FxHashSet<_>>();
-            if incoming.len() != members.len() {
-                return Err(StorageError::Unsatisfiable(
-                    "remote pull membership contains a duplicate row".to_owned(),
-                ));
+        match members {
+            None => {}
+            Some((Membership::Changed { removed }, carried)) => {
+                // Only what the answer changed is read: the members it leaves alone stay.
+                self.driver.keys(&mut |keys| {
+                    for (table, id) in carried {
+                        if !keys.membership_holds(&identity, subscription, table, id)? {
+                            entered.push(RemoteMember {
+                                table: table.clone(),
+                                server_document_id: id.clone(),
+                            });
+                        }
+                    }
+                    for member in removed {
+                        if keys.membership_holds(
+                            &identity,
+                            subscription,
+                            &member.table,
+                            &member.server_document_id,
+                        )? {
+                            exited.push(member.clone());
+                        }
+                    }
+                    Ok(())
+                })?;
             }
-            let stored = self
-                .driver
-                .keys(&mut |keys| keys.memberships(&identity, subscription))?;
-            {
-                let held = stored.iter().collect::<FxHashSet<_>>();
-                entered.extend(
-                    members
-                        .iter()
-                        .filter(|member| !held.contains(member))
-                        .cloned(),
+            Some((Membership::Whole(members), _)) => {
+                let incoming = members.iter().collect::<FxHashSet<_>>();
+                if incoming.len() != members.len() {
+                    return Err(StorageError::Unsatisfiable(
+                        "remote pull membership contains a duplicate row".to_owned(),
+                    ));
+                }
+                let stored = self
+                    .driver
+                    .keys(&mut |keys| keys.memberships(&identity, subscription))?;
+                {
+                    let held = stored.iter().collect::<FxHashSet<_>>();
+                    entered.extend(
+                        members
+                            .iter()
+                            .filter(|member| !held.contains(member))
+                            .cloned(),
+                    );
+                }
+                exited.extend(
+                    stored
+                        .into_iter()
+                        .filter(|member| !incoming.contains(member)),
                 );
             }
-            exited.extend(
-                stored
-                    .into_iter()
-                    .filter(|member| !incoming.contains(member)),
-            );
         }
         for member in &entered {
             self.store().def(&member.table)?;
@@ -1287,12 +1314,31 @@ impl Txn<'_> {
 
     pub(super) fn validate_remote_pull(&self, pull: &RemotePageWrite) -> Result<(), StorageError> {
         let mut members = FxHashSet::default();
-        for member in &pull.members {
+        let named = match &pull.members {
+            Membership::Whole(members) | Membership::Changed { removed: members } => members,
+        };
+        for member in named {
             self.store().replicated_def(&member.table)?;
             if !members.insert((member.table.as_str(), member.server_document_id.as_str())) {
                 return Err(StorageError::Unsatisfiable(
                     "remote pull membership contains a duplicate row".to_owned(),
                 ));
+            }
+        }
+        if let Membership::Changed { .. } = &pull.members {
+            // A watch's answer names as members exactly the rows it carries, and none it removes.
+            let removed = std::mem::take(&mut members);
+            for projection in &pull.projections {
+                let row = (
+                    projection.table.as_str(),
+                    projection.server_document_id.as_str(),
+                );
+                if removed.contains(&row) {
+                    return Err(StorageError::Unsatisfiable(
+                        "remote pull carries a row it removes".to_owned(),
+                    ));
+                }
+                members.insert(row);
             }
         }
 
@@ -1411,7 +1457,7 @@ impl Txn<'_> {
         };
         let (projection_deleted, entered) = self.membership_snapshot_write(
             &pull.subscription,
-            (!pull.kept).then_some(pull.members.as_slice()),
+            (!pull.kept).then_some((&pull.members, carried.as_slice())),
             &disclosure,
             &mut projection,
         )?;

@@ -90,7 +90,7 @@ use std::path::Path;
 
 use storage::{
     AuthoritativeRow, Bound, Budget, ColValue, ColumnDef, EmbeddedStore, Field, FieldAt,
-    FileStoreInput, IndexDef, Order, Plan, Rejection, RemoteMember, RemotePageWrite,
+    FileStoreInput, IndexDef, Membership, Order, Plan, Rejection, RemoteMember, RemotePageWrite,
     RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, ResultEntry, ResultRow,
     RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite, StorageError, StoreSchema,
     TableDef, TablePlacement, Value,
@@ -1183,13 +1183,14 @@ fn known(dir: &Path, fields: usize) -> Result<u64, StorageError> {
     let rows = (1..=KNOWN).map(|at| pulled(at, fields)).collect::<Vec<_>>();
     store.remote().page().write(RemotePageWrite {
         subscription: "s".to_owned(),
-        members: rows
-            .iter()
-            .map(|row| RemoteMember {
-                table: NOTES.to_owned(),
-                server_document_id: row.server_document_id.clone(),
-            })
-            .collect(),
+        members: Membership::Whole(
+            rows.iter()
+                .map(|row| RemoteMember {
+                    table: NOTES.to_owned(),
+                    server_document_id: row.server_document_id.clone(),
+                })
+                .collect(),
+        ),
         projections: rows.clone(),
         files: Vec::new(),
         received_time: 1,
@@ -1245,13 +1246,14 @@ fn rewritten(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let rows = (1..=n).map(|at| pulled(at, 4)).collect::<Vec<_>>();
     store.remote().page().write(RemotePageWrite {
         subscription: "s".to_owned(),
-        members: rows
-            .iter()
-            .map(|row| RemoteMember {
-                table: NOTES.to_owned(),
-                server_document_id: row.server_document_id.clone(),
-            })
-            .collect(),
+        members: Membership::Whole(
+            rows.iter()
+                .map(|row| RemoteMember {
+                    table: NOTES.to_owned(),
+                    server_document_id: row.server_document_id.clone(),
+                })
+                .collect(),
+        ),
         projections: rows.clone(),
         files: Vec::new(),
         received_time: 1,
@@ -1363,6 +1365,7 @@ fn holding(dir: &Path, n: usize) -> Result<u64, StorageError> {
     skeleton.insert("page", Value::Array(vec![Value::Null; n]));
     skeleton.insert("isDone", Value::Boolean(true));
     skeleton.insert("continueCursor", Value::String(String::new()));
+    let subscription = format!("page:{}", "d".repeat(64));
     let result = ResultEntry {
         key: "e".repeat(64),
         position: String::new(),
@@ -1377,13 +1380,13 @@ fn holding(dir: &Path, n: usize) -> Result<u64, StorageError> {
             })
             .collect(),
         fields: Vec::new(),
-        members: members.clone(),
+        page: Some(subscription.clone()),
         skeleton_hash: [0; 32],
     };
     let before = held(&store)?;
     store.remote().page().write(RemotePageWrite {
-        subscription: format!("page:{}", "d".repeat(64)),
-        members,
+        subscription,
+        members: Membership::Whole(members),
         projections: rows,
         files: Vec::new(),
         received_time: 1,

@@ -130,14 +130,21 @@ impl PullLane {
         subscription: &str,
         results: Vec<storage::ResultEntry>,
     ) -> (storage::RemotePageWrite, usize, Vec<pull::PullMerge>) {
-        let members = page
-            .members
-            .into_iter()
-            .map(|member| storage::RemoteMember {
-                table: member.table,
-                server_document_id: member.id,
-            })
-            .collect::<Vec<_>>();
+        let rows = |members: Vec<pull::PullMember>| {
+            members
+                .into_iter()
+                .map(|member| storage::RemoteMember {
+                    table: member.table,
+                    server_document_id: member.id,
+                })
+                .collect()
+        };
+        let members = match page.members {
+            pull::PullMembers::Whole(members) => storage::Membership::Whole(rows(members)),
+            pull::PullMembers::Changed { removed } => storage::Membership::Changed {
+                removed: rows(removed),
+            },
+        };
         let pulled_at = session.clock.now_ms();
         // Every row in this result is authoritative as of the snapshot it was read at; a
         // settlement that committed later carries a later clock and wins in the store.
@@ -181,14 +188,15 @@ impl PullLane {
     }
 
     /// One page's part of the retained result `descriptor` names, at `position` among its
-    /// query's pages: its skeleton, the rows it splices in, and the rows the page holds, with
+    /// query's pages: its skeleton, the rows it splices in, and the page whose membership holds
+    /// its rows (`page`, its subscription), with
     /// `skeleton_hash` covering the skeleton and its rows so a change to the rows alone still
     /// writes. The result is moved into the part, and the hash takes each encoding as it is made.
     pub(crate) fn result_part(
         descriptor: &RemoteSubscription,
         position: String,
         payload: pull::PullResult,
-        mut members: Vec<storage::RemoteMember>,
+        page: Option<String>,
     ) -> storage::ResultEntry {
         let mut hash = value::Hasher::new(value::Domain::SKELETON);
         Self::frame(&mut hash, &payload.skeleton);
@@ -228,14 +236,13 @@ impl PullLane {
                 row_id: row.row_id,
             })
             .collect();
-        members.sort();
         storage::ResultEntry {
             key: descriptor.result_cache_key.clone(),
             position,
             skeleton: payload.skeleton,
             rows,
             fields: payload.fields,
-            members,
+            page,
             skeleton_hash: hash.finish(),
         }
     }

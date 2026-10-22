@@ -29,10 +29,11 @@
 //!   acknowledgement of the first has been answered: the allocations to take every page up and
 //!   acknowledge it grow with the pages (at most 20x for 10x), the pages waiting on their
 //!   acknowledgements being looked at again only when it is sent, never on every turn.
-//! - `ack`: one watched page of `n` rows answering again with one row changed: its
-//!   acknowledgement's frame is the same bytes whatever `n` is (docs/laws/pages.md: an `ack` costs
-//!   what the answer changed), and the turn that takes the answer up and sends it grows at most
-//!   linearly, with the members the answer names and the page write holds.
+//! - `ack` and `answer`: one watched page of `n` rows answering again with one row changed: its
+//!   acknowledgement's frame is the same bytes whatever `n` is, and the turn that takes the
+//!   answer up, writes the page and sends the acknowledgement, and the decoding of the answer
+//!   within it, cost within 1.2x of what they did at `n` (docs/laws/pages.md: an answer and an
+//!   `ack` cost what changed, never the page).
 //! - `dispatch`: the turn that sends a push while `n` mutations with large arguments are queued,
 //!   and while each queued mutation wrote a row of `d` bytes: the bytes allocated grow with what
 //!   the call carries (Convex's argument bound cuts it), never with what else is queued, and not
@@ -57,6 +58,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use remote::page::Watch;
 use remote::sync::{
     FunctionResult, LogLinesMessage, ServerMessage, StateModification, StateVersion, SyncClient,
     Timestamp, UdfPath,
@@ -375,7 +377,7 @@ fn refused(dir: &Path, n: usize) -> Result<u64, String> {
         store.remote().held().write(
             RemotePageWrite {
                 subscription: "s".to_owned(),
-                members: Vec::new(),
+                members: storage::Membership::Whole(Vec::new()),
                 projections: Vec::new(),
                 files: Vec::new(),
                 received_time: 1,
@@ -942,10 +944,15 @@ impl Deployment {
         self.feed(&text);
     }
 
+    /// An open's page, which names its member, or a watch's answer for `page_id`, which names
+    /// only what changed.
     fn page(page_id: Option<&str>, at: usize, hash: &str, body: &str) -> String {
-        let id = page_id.map_or_else(String::new, |id| format!(r#""pageId":"{id}","#));
+        let named = page_id.map_or_else(
+            || format!(r#""members":[{{"table":"notes","rowId":"r{at}"}}],"#),
+            |id| format!(r#""pageId":"{id}","removed":[],"#),
+        );
         format!(
-            r#"{{{id}"members":[{{"table":"notes","rowId":"r{at}"}}],"changes":[{{"op":"put","table":"notes","rowId":"r{at}","plainHash":"{hash}","fields":{{"body":"{body}"}}}}],"merge":[],"files":[]}}"#
+            r#"{{{named}"changes":[{{"op":"put","table":"notes","rowId":"r{at}","plainHash":"{hash}","fields":{{"body":"{body}"}}}}],"merge":[],"files":[]}}"#
         )
     }
 
@@ -1059,20 +1066,24 @@ fn burst(dir: &Path, n: usize) -> Result<u64, String> {
     Ok(deployment.blocks)
 }
 
-/// One watched page of `n` rows whose watch answers again with one row changed: the bytes of the
-/// acknowledgement that answer sends, and the driver's allocations and bytes allocated over the
-/// turns that take it up and send it.
-fn acked(dir: &Path, n: usize) -> Result<(usize, u64, u64), String> {
+/// What one watched page of `n` rows costs when its watch answers again with one row changed.
+struct Acked {
+    /// The bytes of the acknowledgement the answer sends.
+    frame: usize,
+    /// The driver's allocations and bytes allocated over the turns that take the answer up and
+    /// send its acknowledgement.
+    turn: (u64, u64),
+    /// Of those, decoding the transition that carries the answer and the answer itself.
+    decode: (u64, u64),
+}
+
+fn acked(dir: &Path, n: usize) -> Result<Acked, String> {
     let mut deployment = watching(dir, &format!("acks-{n}"), 1, None)?;
     let (query, id) = deployment
         .watching
         .first()
         .cloned()
         .ok_or("no page is watched")?;
-    let members = (0..n)
-        .map(|at| format!(r#"{{"table":"notes","rowId":"r{at}"}}"#))
-        .collect::<Vec<_>>()
-        .join(",");
     let answer = |changed: usize, hash: &str| {
         let changes = (0..changed)
             .map(|at| {
@@ -1082,9 +1093,7 @@ fn acked(dir: &Path, n: usize) -> Result<(usize, u64, u64), String> {
             })
             .collect::<Vec<_>>()
             .join(",");
-        format!(
-            r#"{{"pageId":"{id}","members":[{members}],"changes":[{changes}],"merge":[],"files":[]}}"#
-        )
+        format!(r#"{{"pageId":"{id}","removed":[],"changes":[{changes}],"merge":[],"files":[]}}"#)
     };
     let query_set = deployment.version.0;
     deployment.transition(query_set, &[(query, answer(n, "g"))]);
@@ -1092,7 +1101,27 @@ fn acked(dir: &Path, n: usize) -> Result<(usize, u64, u64), String> {
     let whole = deployment.acks;
     deployment.blocks = 0;
     deployment.allocated = 0;
-    deployment.transition(query_set, &[(query, answer(1, "k"))]);
+    let changed = answer(1, "k");
+    let probe = format!(
+        r#"{{"type":"Transition","startVersion":{{"querySet":0,"identity":0,"ts":"{at}"}},"endVersion":{{"querySet":0,"identity":0,"ts":"{at}"}},"modifications":[{{"type":"QueryUpdated","queryId":{query},"value":{changed},"logLines":[]}}]}}"#,
+        at = timestamp(0)
+    );
+    let (decoded, read) = HEAP.measure(|| {
+        let Ok(ServerMessage::Transition { modifications, .. }) = ServerMessage::decode(&probe)
+        else {
+            return false;
+        };
+        modifications
+            .into_iter()
+            .all(|modification| match modification {
+                StateModification::QueryUpdated { value, .. } => Watch::decode(value).is_ok(),
+                _ => false,
+            })
+    });
+    if !read {
+        return Err("the changed answer does not decode".to_owned());
+    }
+    deployment.transition(query_set, &[(query, changed)]);
     deployment.drain()?;
     if whole != 1 || deployment.acks != 2 {
         return Err(format!(
@@ -1100,7 +1129,11 @@ fn acked(dir: &Path, n: usize) -> Result<(usize, u64, u64), String> {
             deployment.acks
         ));
     }
-    Ok((deployment.acked, deployment.blocks, deployment.allocated))
+    Ok(Acked {
+        frame: deployment.acked,
+        turn: (deployment.blocks, deployment.allocated),
+        decode: (decoded.blocks, decoded.allocated),
+    })
 }
 
 /// The changed pages taken up while `n` held pages all change during an in-place authentication:
@@ -1655,7 +1688,7 @@ fn answer(n: usize) -> Result<(u64, u64), String> {
     let mut client = SyncClient::new();
     let path: UdfPath = "embedded:pull".parse().map_err(|_| "a function path")?;
     let subscriber = client.subscribe(path, Object::new());
-    let members = (0..n)
+    let removed = (0..n)
         .map(|at| {
             let mut member = Object::new();
             member.insert("table", Value::String("notes".to_owned()));
@@ -1665,7 +1698,7 @@ fn answer(n: usize) -> Result<(u64, u64), String> {
         .collect();
     let mut page = Object::new();
     page.insert("pageId", Value::String("page".to_owned()));
-    page.insert("members", Value::Array(members));
+    page.insert("removed", Value::Array(removed));
     page.insert("changes", Value::Array(Vec::new()));
     page.insert("merge", Value::Array(Vec::new()));
     page.insert("files", Value::Array(Vec::new()));
@@ -1711,26 +1744,52 @@ fn watched(dir: &Path) -> Result<bool, String> {
         small,
         large,
     );
-    let (bytes, blocks, allocated) = acked(dir, 100)?;
-    let (bytes_m, blocks_m, allocated_m) = acked(dir, 1_000)?;
+    let (small, large) = (acked(dir, 100)?, acked(dir, 1_000)?);
     held &= report(
         "ack: one changed row",
         "frame bytes",
         100,
-        as_i64(bytes),
-        as_i64(bytes_m),
+        as_i64(small.frame),
+        as_i64(large.frame),
         "equal",
-        bytes == bytes_m,
+        small.frame == large.frame,
     );
-    held &= super::linear("L2", "ack: the turn", "allocations", 100, blocks, blocks_m);
-    held &= super::linear(
-        "L2",
-        "ack: the turn",
-        "bytes allocated",
-        100,
-        allocated,
-        allocated_m,
-    );
+    for (gate, unit, at, at_m) in [
+        (
+            "answer: the turn",
+            "allocations",
+            small.turn.0,
+            large.turn.0,
+        ),
+        (
+            "answer: the turn",
+            "bytes allocated",
+            small.turn.1,
+            large.turn.1,
+        ),
+        (
+            "answer: decoding",
+            "allocations",
+            small.decode.0,
+            large.decode.0,
+        ),
+        (
+            "answer: decoding",
+            "bytes allocated",
+            small.decode.1,
+            large.decode.1,
+        ),
+    ] {
+        held &= report(
+            gate,
+            unit,
+            100,
+            i64::try_from(at).unwrap_or(i64::MAX),
+            i64::try_from(at_m).unwrap_or(i64::MAX),
+            "<= 1.2x",
+            5 * at_m <= 6 * at,
+        );
+    }
     Ok(held)
 }
 

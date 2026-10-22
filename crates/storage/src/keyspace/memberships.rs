@@ -17,12 +17,25 @@ impl Keys<'_> {
         subscription: &str,
         member: &RemoteMember,
     ) -> Result<Key, StorageError> {
+        self.membership_row(
+            identity,
+            subscription,
+            &member.table,
+            &member.server_document_id,
+        )
+    }
+
+    fn membership_row(
+        &self,
+        identity: &str,
+        subscription: &str,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<Key, StorageError> {
         let key = self
             .scoped(Table::Memberships, identity)?
             .packed(subscription);
-        Ok(self
-            .table_named(key, &member.table)?
-            .packed(&member.server_document_id))
+        Ok(self.table_named(key, table)?.packed(server_document_id))
     }
 
     fn membership_row_key(
@@ -69,6 +82,20 @@ impl Keys<'_> {
             .into_bytes();
         self.delete(row);
         Ok(())
+    }
+
+    /// Whether `subscription` holds `table`'s row `server_document_id`.
+    pub(crate) fn membership_holds(
+        &self,
+        identity: &str,
+        subscription: &str,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<bool, StorageError> {
+        let key = self
+            .membership_row(identity, subscription, table, server_document_id)?
+            .into_bytes();
+        self.read_with(&key, &mut |_| {})
     }
 
     /// The rows `subscription` holds, by table and server id.

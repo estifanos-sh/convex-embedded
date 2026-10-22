@@ -29,7 +29,8 @@ impl Txn<'_> {
     /// keeps them until (docs/laws/pages.md).
     pub(crate) fn result_write(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
-        let record = entry.record(Record::default()).into_bytes();
+        let holds = self.result_held(entry)?;
+        let record = entry.record(Record::default(), &holds).into_bytes();
         let digest = value::Domain::RESULT.hash(&record);
         let held = self
             .driver
@@ -39,7 +40,7 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.result_kept(&identity, &entry.key, &entry.position))?;
         let part = entry.part();
         if held == Some(digest) {
-            let after = entry.unheld();
+            let after = entry.unheld(&holds);
             self.driver.keys(&mut |keys| {
                 keys.result_left_delete(&identity, &entry.key, &entry.position)?;
                 for member in &kept {
@@ -60,7 +61,7 @@ impl Txn<'_> {
             None => FxHashSet::default(),
         };
         before.extend(kept.iter().cloned());
-        let after = entry.unheld();
+        let after = entry.unheld(&holds);
         let mut record = Some(record);
         self.driver.keys(&mut |keys| {
             keys.result_write(&identity, entry, record.take().unwrap_or_default(), &digest)?;
@@ -77,6 +78,23 @@ impl Txn<'_> {
             Ok(())
         })?;
         Ok(true)
+    }
+
+    /// Whether the page whose part `entry` is holds each row the part splices in, in order: a
+    /// point read of that page's membership, which its own write, staged ahead of this one or
+    /// earlier in it, has brought up to date.
+    fn result_held(&self, entry: &ResultEntry) -> Result<Vec<bool>, StorageError> {
+        let Some(page) = &entry.page else {
+            return Ok(Vec::new());
+        };
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            entry
+                .rows
+                .iter()
+                .map(|row| keys.membership_holds(&identity, page, &row.table, &row.row_id))
+                .collect()
+        })
     }
 
     /// Every row the part of the result at `key` at `position` discloses as the store holds it:

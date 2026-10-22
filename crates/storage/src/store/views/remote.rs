@@ -7,6 +7,7 @@ use crate::store::{
     RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
     RowHead, RowKey, StorageError, Txn, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
+use crate::types::Membership;
 
 #[cold]
 #[inline(never)]
@@ -57,7 +58,7 @@ impl Subscription<'_> {
                 };
                 let (projection_deleted, _) = txn.membership_snapshot_write(
                     subscription,
-                    Some(&[]),
+                    Some((&Membership::Whole(Vec::new()), &[])),
                     &ResultDisclosure::default(),
                     &mut projection,
                 )?;

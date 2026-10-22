@@ -174,7 +174,6 @@ const pageFileValidator = v.object({
 });
 
 export const pageRowsValidator = v.object({
-  members: v.array(v.object({ table: v.string(), rowId: v.string() })),
   changes: v.array(changeValidator),
   merge: v.array(pullMergeValidator),
   files: v.array(pageFileValidator),
@@ -805,8 +804,8 @@ export function projectRevision(
 }
 
 /**
- * A page's answer for a run's `rows`: every row a member, in run order, and `sent` (each row with
- * its plain hash; every row when absent) as changes and merge manifests.
+ * A page's answer for a run's `rows`: `sent` (each row with its plain hash; every row when absent)
+ * as changes, and the merge manifests. Which rows are the page's members is the caller's to name.
  */
 export async function completeQueryRows(
   runtime: { schemaHash: string; moduleGraphHash: string; contractId: string },
@@ -825,7 +824,6 @@ export async function completeQueryRows(
       })),
     ));
   return {
-    members: rows.map(({ table, rowId }) => ({ table, rowId })),
     ...answerRows(rows, hashed),
     result: skeleton.result,
     resultRows: skeleton.resultRows,

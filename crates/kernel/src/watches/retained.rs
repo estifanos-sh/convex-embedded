@@ -53,8 +53,6 @@ pub(super) struct Reading {
     members: BTreeSet<String>,
     deleted: BTreeSet<String>,
     unmapped: usize,
-    /// The table of each row the page holds, by hosted id.
-    tables: BTreeMap<String, String>,
 }
 
 impl Reading {
@@ -66,11 +64,6 @@ impl Reading {
             members: BTreeSet::new(),
             deleted: BTreeSet::new(),
             unmapped: 0,
-            tables: entry
-                .members
-                .iter()
-                .map(|member| (member.server_document_id.clone(), member.table.clone()))
-                .collect(),
         };
         for row in &entry.rows {
             let key = (row.table.clone(), row.row_id.clone());
@@ -412,7 +405,7 @@ impl<'a> Retained<'a> {
                     [table] => Some((*table).clone()),
                     _ => None,
                 };
-                match self.bound(id, typed.as_deref(), &mut replicated) {
+                match self.bound(id, typed.as_deref()) {
                     Ok(bound) => Ok(bound),
                     Err(Unread::Unattributable) => {
                         unattributable = true;
@@ -433,29 +426,25 @@ impl<'a> Retained<'a> {
             }
             rewritten?;
         }
-        self.localize_ids(root, &mut replicated)
+        self.localize_ids(root)
     }
 
     /// Every `_id` a returned object carries that the returns validator did not type.
-    fn localize_ids(
-        &mut self,
-        value: &mut Value,
-        replicated: &mut BTreeMap<String, bool>,
-    ) -> Result<(), Unread> {
+    fn localize_ids(&mut self, value: &mut Value) -> Result<(), Unread> {
         match value {
             Value::Array(items) => {
                 for item in items {
-                    self.localize_ids(item, replicated)?;
+                    self.localize_ids(item)?;
                 }
             }
             Value::Object(fields) => {
                 if let Some(Value::String(id)) = fields.get("_id") {
-                    if let Some(bound) = self.bound(&id.clone(), None, replicated)? {
+                    if let Some(bound) = self.bound(&id.clone(), None)? {
                         fields.insert("_id", Value::String(bound));
                     }
                 }
                 for (_, field) in fields.iter_mut() {
-                    self.localize_ids(field, replicated)?;
+                    self.localize_ids(field)?;
                 }
             }
             _ => {}
@@ -464,37 +453,17 @@ impl<'a> Retained<'a> {
     }
 
     /// The local id hosted `id` is written as: `None` for an id already the device's.
-    fn bound(
-        &mut self,
-        id: &str,
-        typed: Option<&str>,
-        replicated: &mut BTreeMap<String, bool>,
-    ) -> Result<Option<String>, Unread> {
+    fn bound(&mut self, id: &str, typed: Option<&str>) -> Result<Option<String>, Unread> {
         if owner(id).is_some() {
             return Ok(None);
         }
-        let member = self.reading.tables.get(id).map(String::as_str);
-        let table =
-            typed.or_else(|| member.filter(|member| is_replicated(self.store, replicated, member)));
-        let Some(table) = table else {
-            return Err(match member {
-                None => Unread::Unattributable,
-                Some(member) => invariant(&format!(
-                    "retained result references unmapped id {member}/{id}: storage invariant"
-                ))
-                .into(),
-            });
+        let Some(table) = typed else {
+            return Err(Unread::Unattributable);
         };
         let table = table.to_owned();
         match self.local(&table, id)? {
             Some(local) => Ok(Some(local.id)),
-            None => Err(match member {
-                None => Unread::Unattributable,
-                Some(member) => invariant(&format!(
-                    "retained result references unmapped id {member}/{id}: storage invariant"
-                ))
-                .into(),
-            }),
+            None => Err(Unread::Unattributable),
         }
     }
 }

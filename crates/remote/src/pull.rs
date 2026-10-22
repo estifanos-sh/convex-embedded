@@ -227,10 +227,21 @@ fn result_fields(value: Value) -> RemoteResult<Vec<storage::ResultField>> {
     })
 }
 
+/// The rows a page's answer names as the page's members.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PullMembers {
+    /// An open or a re-run reads the page whole: every row it holds.
+    Whole(Vec<PullMember>),
+    /// A watch answers against the members the device last acknowledged (docs/laws/pages.md):
+    /// each row its changes carry is a member, these rows are not any longer, and every other
+    /// member stays.
+    Changed { removed: Vec<PullMember> },
+}
+
 /// One complete authorized result from the app-defined retained pull query.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullPage {
-    pub members: Vec<PullMember>,
+    pub members: PullMembers,
     pub changes: Vec<PullChange>,
     pub merge: Vec<PullMerge>,
     /// The files the page's rows name, as the deployment answered them where it ran the page.
@@ -242,10 +253,10 @@ pub struct PullPage {
 }
 
 impl PullPage {
-    /// The page the result fields `fields` hold, none of them past a page's own.
-    pub(crate) fn fields(mut fields: Fields) -> RemoteResult<Self> {
+    /// The page the result fields `fields` hold beside its `members`, none of them past a page's
+    /// own.
+    pub(crate) fn fields(mut fields: Fields, members: PullMembers) -> RemoteResult<Self> {
         fields.only(&[
-            "members",
             "changes",
             "merge",
             "files",
@@ -253,7 +264,6 @@ impl PullPage {
             "resultRows",
             "resultFields",
         ])?;
-        let members = PullMember::decode_all(fields.required("members")?)?;
         let changes = each(fields.array("changes")?, PullChange::decode)?;
         let merge = each(fields.array("merge")?, PullMerge::decode)?;
         let files = each(fields.array("files")?, PullFile::decode)?;
