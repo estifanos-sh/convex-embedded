@@ -107,6 +107,10 @@ pub(crate) struct HeldPage {
     /// position order.
     answered: bool,
     end: Option<End>,
+    /// The deployment's digest of the page's part as the store holds it, or will once the writes
+    /// staged for it land: a watch's answer that leaves the part standing is taken up only over
+    /// a part stored under the digest it names.
+    hosted: Option<String>,
     /// The page's newest result while the store's record of the page is older.
     fresh: Option<Fresh>,
 }
@@ -148,10 +152,12 @@ struct Part {
 }
 
 /// A page's result the store's record does not hold yet, and the generation of the write that
-/// carries it once one is staged: that write landing makes the record hold it.
+/// carries it once one is staged: that write landing makes the record hold it. A page whose
+/// answer left its part standing writes no part.
 #[derive(Debug, Clone, PartialEq)]
 struct Fresh {
     result: Option<pull::PullResult>,
+    stands: bool,
     generation: Option<u64>,
 }
 
@@ -172,7 +178,17 @@ impl HeldPage {
             result_key: self.result_key.clone(),
             answered: false,
             end: None,
+            hosted: None,
             fresh: None,
+        }
+    }
+
+    /// The page as a watch's answer that leaves its part standing finds it: its part, and what
+    /// it says, as they are.
+    fn standing(&self) -> Self {
+        Self {
+            fresh: None,
+            ..self.clone()
         }
     }
 
@@ -180,8 +196,19 @@ impl HeldPage {
     fn answer(&mut self, result: Option<pull::PullResult>) {
         self.answered = result.is_some();
         self.end = result.as_ref().and_then(End::of);
+        self.hosted = result.as_ref().and_then(|result| result.hash.clone());
         self.fresh = Some(Fresh {
             result,
+            stands: false,
+            generation: None,
+        });
+    }
+
+    /// The page as a watch's answer that left its part standing leaves it.
+    fn stand(&mut self) {
+        self.fresh = Some(Fresh {
+            result: None,
+            stands: true,
             generation: None,
         });
     }
@@ -883,12 +910,21 @@ impl RowsLane {
         }
         let (held, keys) = session.store.read(|store| {
             let remote = store.remote();
-            Ok((remote.held().list()?, remote.subscription().list()?))
+            let held = remote
+                .held()
+                .list()?
+                .into_iter()
+                .map(|page| {
+                    let hosted = store.result().hosted(&page.result_key, &page.position)?;
+                    Ok((page, hosted))
+                })
+                .collect::<Result<Vec<_>, storage::StorageError>>()?;
+            Ok((held, remote.subscription().list()?))
         })?;
-        if let Some(first) = held.first() {
+        if let Some((first, _)) = held.first() {
             self.epoch = first.epoch;
         }
-        for page in held {
+        for (page, hosted) in held {
             let Some(page_id) = Self::page_id(&page.subscription) else {
                 continue;
             };
@@ -913,6 +949,7 @@ impl RowsLane {
                     cursor,
                     last: page.last,
                 }),
+                hosted,
                 fresh: None,
             };
             self.hold(&page_id, held);
@@ -1545,6 +1582,7 @@ impl RowsLane {
             result_key: subscription.result_cache_key,
             answered: false,
             end: None,
+            hosted: None,
             fresh: None,
         };
         let request = PageRequest::Open {
@@ -2186,11 +2224,22 @@ impl RowsLane {
                     ));
                 }
                 if let Some(held) = self.pages.get(page_id) {
+                    let asked = match answer.standing() {
+                        None => held.asked(),
+                        Some(hash) if held.hosted.as_deref() == Some(hash) => held.standing(),
+                        // The part the answer leaves standing is not the one the store holds (a
+                        // refused answer cleared it, or the store closed before its ack went):
+                        // the page is read whole again.
+                        Some(_) => {
+                            self.backlog.push_back(page_id.to_owned());
+                            watch.taken = Some(latest);
+                            settled.push(watch.subscriber_id);
+                            return Ok(());
+                        }
+                    };
                     // A watch answers as of the newest transition, which nothing has moved
                     // since: the merge history read before staging may move it.
-                    answers
-                        .0
-                        .push((answer.at(session.results_ts), held.asked()));
+                    answers.0.push((answer.at(session.results_ts), asked));
                     answers.1.push((page_id.to_owned(), latest));
                     return Ok(());
                 }
@@ -2201,10 +2250,11 @@ impl RowsLane {
         Ok(())
     }
 
-    /// What each watch answer in `watched` changed of the members the deployment answered it
-    /// against: the rows whose body it carried, with that body's hash, and the rows it dropped.
-    /// The deployment applies it to those members, so it costs what changed, never the page. An
-    /// answer that changed nothing the deployment holds is not told.
+    /// What each watch answer in `watched` changed of the members and the part the deployment
+    /// answered it against: the rows whose body it carried, with that body's hash, the rows it
+    /// dropped, and the digest of the part it carried whole. The deployment applies it to what it
+    /// answered against, so it costs what changed, never the page. An answer that changed nothing
+    /// the deployment holds is not told.
     fn taken(watched: &[(PageAnswer, HeldPage)]) -> Vec<(String, Taken)> {
         watched
             .iter()
@@ -2215,10 +2265,15 @@ impl RowsLane {
                 let pull::PullMembers::Changed { removed } = &page.members else {
                     return None;
                 };
-                if page.changes.is_empty() && removed.is_empty() {
+                let result = match &page.result {
+                    Some(pull::PullPart::Whole(result)) => result.hash.clone(),
+                    _ => None,
+                };
+                if page.changes.is_empty() && removed.is_empty() && result.is_none() {
                     return None;
                 }
                 let taken = Taken {
+                    result,
                     changed: page
                         .changes
                         .iter()
@@ -2345,6 +2400,7 @@ impl RowsLane {
                 skeleton: Value::Null,
                 rows: Vec::new(),
                 fields: Vec::new(),
+                hash: None,
             },
             None,
         );
@@ -2379,7 +2435,11 @@ impl RowsLane {
                     if held.primary() {
                         self.mark(&held.scope, Mark::Refused, false);
                     }
-                    held.answer(page.result.take());
+                    match page.result.take() {
+                        Some(pull::PullPart::Stands(_)) => held.stand(),
+                        Some(pull::PullPart::Whole(result)) => held.answer(Some(result)),
+                        None => held.answer(None),
+                    }
                     Some((page_id, page, false))
                 }
                 PageAnswer::Refused {
@@ -2400,6 +2460,7 @@ impl RowsLane {
                         skeleton: Value::Null,
                         rows: Vec::new(),
                         fields: Vec::new(),
+                        hash: None,
                     }));
                     Some((page_id, Self::empty(), true))
                 }
@@ -2439,6 +2500,9 @@ impl RowsLane {
             let Some(held) = self.pages.get_mut(page_id) else {
                 continue;
             };
+            if held.fresh.as_ref().is_some_and(|fresh| fresh.stands) {
+                continue;
+            }
             parts.entry(scope.clone()).or_default().push(Part {
                 position: held.position.clone(),
                 result: held.fresh.as_mut().and_then(|fresh| fresh.result.take()),
@@ -2538,6 +2602,7 @@ impl RowsLane {
                     skeleton: Value::Null,
                     rows: Vec::new(),
                     fields: Vec::new(),
+                    hash: None,
                 });
                 results.push(PullLane::result_part(descriptor, position, result, page));
             }
@@ -2561,6 +2626,7 @@ impl RowsLane {
         let (mut write, pull_changes, fields) =
             PullLane::prepare_page(session, page, &key, results);
         write.kept = kept;
+        write.stands = held.fresh.as_ref().is_some_and(|fresh| fresh.stands);
         let receipt = WriteQueue::receipt(&mut session.entropy);
         Ok(pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes,

@@ -113,6 +113,22 @@ impl Keys<'_> {
         holds.transpose()
     }
 
+    /// The deployment's digest of the part of the result at `key` at `position`, if the part
+    /// stands and a page answered it.
+    pub(crate) fn result_part_hosted(
+        &mut self,
+        identity: &str,
+        key: &str,
+        position: &str,
+    ) -> Result<Option<String>, StorageError> {
+        let mut hosted = Ok(None);
+        self.read_with(
+            self.result_key(identity, key, position)?.as_bytes(),
+            &mut |bytes| hosted = ResultEntry::hosted_of(bytes),
+        )?;
+        hosted
+    }
+
     fn result_digest_key(
         &self,
         identity: &str,

@@ -1196,6 +1196,7 @@ fn known(dir: &Path, fields: usize) -> Result<u64, StorageError> {
         received_time: 1,
         results: Vec::new(),
         kept: false,
+        stands: false,
         observed: None,
     })?;
     let seq = mutate(&store, "only", 1, true)?;
@@ -1219,7 +1220,7 @@ fn known(dir: &Path, fields: usize) -> Result<u64, StorageError> {
 }
 
 /// The bytes the files of the store at `path` hold: its log, its segments and its outbox.
-fn files(path: &str) -> u64 {
+pub(super) fn files(path: &str) -> u64 {
     std::path::Path::new(path)
         .parent()
         .and_then(|dir| std::fs::read_dir(dir).ok())
@@ -1259,6 +1260,7 @@ fn rewritten(dir: &Path, n: usize) -> Result<u64, StorageError> {
         received_time: 1,
         results: Vec::new(),
         kept: false,
+        stands: false,
         observed: None,
     })?;
     let seq = mutate(&store, "only", 1, true)?;
@@ -1381,6 +1383,7 @@ fn holding(dir: &Path, n: usize) -> Result<u64, StorageError> {
             .collect(),
         fields: Vec::new(),
         page: Some(subscription.clone()),
+        hosted: None,
         skeleton_hash: [0; 32],
     };
     let before = held(&store)?;
@@ -1392,6 +1395,7 @@ fn holding(dir: &Path, n: usize) -> Result<u64, StorageError> {
         received_time: 1,
         results: vec![result],
         kept: false,
+        stands: false,
         observed: None,
     })?;
     let n = u64::try_from(n).unwrap_or(u64::MAX);

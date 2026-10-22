@@ -29,7 +29,7 @@ import {
 } from "convex/values";
 
 import { changeValidator, mergeKindValidator, pullMergeValidator } from "../component/model";
-import { hashDocument, hashValue, omitFields } from "../lib/hash";
+import { hashValue, omitFields } from "../lib/hash";
 import { Domain } from "../lib/domain";
 import { Value } from "../client/value";
 import { currentRuntime } from "../contract/wire";
@@ -177,6 +177,10 @@ export const pageRowsValidator = v.object({
   changes: v.array(changeValidator),
   merge: v.array(pullMergeValidator),
   files: v.array(pageFileValidator),
+});
+
+/** A page's part of its query's result (`resultPart`). */
+export const resultPartValidator = v.object({
   result: v.any(),
   resultRows: v.array(v.object({ path: v.string(), table: v.string(), rowId: v.string() })),
   resultFields: v.array(
@@ -189,6 +193,7 @@ export const pageRowsValidator = v.object({
       at: v.string(),
     }),
   ),
+  resultHash: v.string(),
 });
 
 /**
@@ -804,31 +809,27 @@ export function projectRevision(
 }
 
 /**
- * A page's answer for a run's `rows`: `sent` (each row with its plain hash; every row when absent)
- * as changes, and the merge manifests. Which rows are the page's members is the caller's to name.
+ * A page's answer for a run's `rows`: `sent` (each row with its plain hash) as changes, and the
+ * merge manifests. Which rows are the page's members, and whether its result goes, is the
+ * caller's to name.
  */
-export async function completeQueryRows(
+export function completeQueryRows(
   runtime: { schemaHash: string; moduleGraphHash: string; contractId: string },
   rows: QueryRow[],
-  authored: unknown,
-  sent?: readonly { row: QueryRow; plainHash: string }[],
+  sent: readonly { row: QueryRow; plainHash: string }[],
 ) {
   currentRuntime(runtime);
-  const skeleton = matchResult(authored, rows);
-  const hashed =
-    sent ??
-    (await Promise.all(
-      rows.map(async (row) => ({
-        row,
-        plainHash: hashDocument(row.fields, row.mergeFields),
-      })),
-    ));
-  return {
-    ...answerRows(rows, hashed),
-    result: skeleton.result,
-    resultRows: skeleton.resultRows,
-    resultFields: skeleton.resultFields,
-  };
+  return answerRows(rows, sent);
+}
+
+/**
+ * A run's result as a page part: the skeleton, each row it splices in and each collaborative
+ * value it names, and their digest (`resultHash`), which never covers a row's body: a watch's
+ * answer carries the part only when the digest differs from the one the device last took up.
+ */
+export function resultPart(authored: unknown, rows: QueryRow[]) {
+  const part = matchResult(authored, rows);
+  return { ...part, resultHash: hashValue(Domain.SKELETON, part) };
 }
 
 type ResultRow = { path: string; table: string; rowId: string };

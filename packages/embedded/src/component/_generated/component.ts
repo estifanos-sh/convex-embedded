@@ -453,6 +453,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           pageId: string;
           removed: Array<{ rowId: string; table: string }>;
           replicaId: string;
+          result?: string;
         },
         null,
         Name
@@ -519,6 +520,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             order?: "asc" | "desc";
             query: string;
             replicaId: string;
+            result?: string;
             rows?: number;
           } | null>;
         },
@@ -590,6 +592,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             members: Array<{ hash: string; id: string; table: string }>;
             order?: "asc" | "desc";
             query: string;
+            result?: string;
             rows?: number;
             shapes: Array<{
               fields: Array<string>;

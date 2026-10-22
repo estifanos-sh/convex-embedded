@@ -174,6 +174,7 @@ impl PullLane {
             received_time: pulled_at,
             results,
             kept: false,
+            stands: false,
             observed: session.observed(),
         };
         (write, pull_changes, page.merge)
@@ -243,6 +244,7 @@ impl PullLane {
             rows,
             fields: payload.fields,
             page,
+            hosted: payload.hash,
             skeleton_hash: hash.finish(),
         }
     }

@@ -290,6 +290,7 @@ fn result() -> ResultEntry {
             at: "/text".to_owned(),
         }],
         page: Some("subscription".to_owned()),
+        hosted: Some("digest".to_owned()),
         skeleton_hash: [9; 32],
     }
 }

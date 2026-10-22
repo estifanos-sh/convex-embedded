@@ -168,8 +168,7 @@ impl PullMember {
 
 /// The retained authored-result cache payload of a page: the normalized `result` skeleton
 /// with each matched complete-document subtree encoded as `null` in place, plus the `resultRows`
-/// addresses that splice those subtrees back at reconstruction. Absent means no cache write;
-/// present-but-empty still writes the transformed-scalar cache.
+/// addresses that splice those subtrees back at reconstruction.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullResult {
     pub skeleton: Value,
@@ -177,6 +176,18 @@ pub struct PullResult {
     /// The collaborative values the skeleton names by reference, which the device reads from its
     /// own field store at the seq each names.
     pub fields: Vec<storage::ResultField>,
+    /// The deployment's digest of the part (`resultHash`); none for a part the device stands in
+    /// for a page the deployment has not answered.
+    pub hash: Option<String>,
+}
+
+/// A page's part of its query's result as an answer carries it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PullPart {
+    Whole(PullResult),
+    /// A watch's answer that left the part the device last acknowledged as it is: the digest the
+    /// deployment holds for it, which the part the device holds must be stored under.
+    Stands(String),
 }
 
 /// One `resultRows` address: an RFC 6901 JSON Pointer into the skeleton and the hosted row it
@@ -246,7 +257,7 @@ pub struct PullPage {
     pub merge: Vec<PullMerge>,
     /// The files the page's rows name, as the deployment answered them where it ran the page.
     pub files: Vec<storage::RemoteFile>,
-    pub result: Option<PullResult>,
+    pub result: Option<PullPart>,
     /// The deployment's snapshot these rows were read at, in server milliseconds: the transition
     /// or mutation response that carried them, never one the turn reached afterwards.
     pub read_at: Option<f64>,
@@ -254,7 +265,7 @@ pub struct PullPage {
 
 impl PullPage {
     /// The page the result fields `fields` hold beside its `members`, none of them past a page's
-    /// own.
+    /// own. Only a watch's answer (`members` changed) may leave its part standing.
     pub(crate) fn fields(mut fields: Fields, members: PullMembers) -> RemoteResult<Self> {
         fields.only(&[
             "changes",
@@ -263,29 +274,32 @@ impl PullPage {
             "result",
             "resultRows",
             "resultFields",
+            "resultHash",
         ])?;
         let changes = each(fields.array("changes")?, PullChange::decode)?;
         let merge = each(fields.array("merge")?, PullMerge::decode)?;
         let files = each(fields.array("files")?, PullFile::decode)?;
-        let result = fields.present("result");
-        let rows = fields
-            .optional("resultRows")
-            .map(PullResultRow::decode_all)
-            .transpose()?;
-        let references = fields
-            .optional("resultFields")
-            .map(result_fields)
-            .transpose()?;
+        let hash = fields.string("resultHash")?;
+        let result = match fields.present("result") {
+            Some(skeleton) => PullPart::Whole(PullResult {
+                skeleton,
+                rows: PullResultRow::decode_all(fields.required("resultRows")?)?,
+                fields: result_fields(fields.required("resultFields")?)?,
+                hash: Some(hash),
+            }),
+            None if matches!(members, PullMembers::Changed { .. }) => PullPart::Stands(hash),
+            None => {
+                return Err(RemoteError::protocol(
+                    "an open's or re-run's page carries no result",
+                ))
+            }
+        };
         Ok(Self {
             members,
             changes,
             merge,
             files,
-            result: result.map(|skeleton| PullResult {
-                skeleton,
-                rows: rows.unwrap_or_default(),
-                fields: references.unwrap_or_default(),
-            }),
+            result: Some(result),
             read_at: None,
         })
     }

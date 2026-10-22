@@ -1049,12 +1049,14 @@ impl Txn<'_> {
 
     /// Writes a subscription's membership as `members`, deleting and writing only the members
     /// that left or entered, against the committed membership the store keeps. A page that keeps
-    /// what it holds names none (`None`) and reads none. Answers the members that entered, and
-    /// deletes the projections of rows no result keeps.
+    /// what it holds names none (`None`) and reads none. The page's part keeps the members that
+    /// left until its next write, unless it `stands` unchanged. Answers the members that entered,
+    /// and deletes the projections of rows no result keeps.
     pub(super) fn membership_snapshot_write(
         &self,
         subscription: &str,
         members: Option<(&Membership, &[(String, String)])>,
+        stands: bool,
         disclosure: &ResultDisclosure<'_>,
         projection: &mut AuthoritativeApplyResult,
     ) -> Result<(usize, Vec<RemoteMember>), StorageError> {
@@ -1136,7 +1138,7 @@ impl Txn<'_> {
             }
             Ok(())
         })?;
-        if !exited.is_empty() {
+        if !exited.is_empty() && !stands {
             self.membership_keep(subscription, &exited, replacing)?;
         }
 
@@ -1458,6 +1460,7 @@ impl Txn<'_> {
         let (projection_deleted, entered) = self.membership_snapshot_write(
             &pull.subscription,
             (!pull.kept).then_some((&pull.members, carried.as_slice())),
+            pull.stands,
             &disclosure,
             &mut projection,
         )?;

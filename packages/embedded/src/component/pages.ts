@@ -66,6 +66,11 @@ const pageFields = {
   boundary: v.optional(boundaryValidator),
   members: v.array(memberValidator),
   /**
+   * The digest of the result part the replica last took up (`resultPart`): a watch's answer
+   * carries the part only when its own differs.
+   */
+  result: v.optional(v.string()),
+  /**
    * The collaborative fields its last run read, each its table and name (`memberKey`): what its
    * next run builds before its handler reads, so a run reads no other field's moves.
    */
@@ -367,7 +372,8 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
 
   /**
    * Applies what a replica took up of a page's answer to the members the answer was made against:
-   * each `changed` row takes the hash of the body it carried, and each `removed` row leaves. The
+   * each `changed` row takes the hash of the body it carried, each `removed` row leaves, and a
+   * `result` the answer carried becomes the part the page's next answer is made against. The
    * replica takes up no later answer of the page until this is answered and the watch has run
    * after it, so the members it applies to are the ones the answer was made against, and the
    * page's next answer carries only the rows that changed since. A page the replica does not
@@ -379,6 +385,7 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
     id: Id<"pages">,
     changed: readonly { table: string; rowId: string; hash: string }[],
     removed: readonly { table: string; rowId: string }[],
+    result: string | undefined,
   ): Promise<void> {
     const page = await this.#owned(scope, id);
     if (page === null) return;
@@ -388,7 +395,10 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
     for (const { table, rowId } of removed) members.delete(`${table}\u0000${rowId}`);
     for (const { table, rowId, hash } of changed)
       members.set(`${table}\u0000${rowId}`, { table, id: rowId, hash });
-    await this.ctx.db.patch("pages", id, { members: [...members.values()] });
+    await this.ctx.db.patch("pages", id, {
+      members: [...members.values()],
+      ...(result === undefined ? {} : { result }),
+    });
   }
 
   /** Deletes a page; its prune pass deletes its holders. A page the replica does not hold is already closed. */

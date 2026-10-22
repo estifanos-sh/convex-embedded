@@ -383,6 +383,7 @@ fn refused(dir: &Path, n: usize) -> Result<u64, String> {
                 received_time: 1,
                 results: Vec::new(),
                 kept: false,
+                stands: false,
                 observed: None,
             },
             &RemotePageReceipt {
@@ -945,14 +946,14 @@ impl Deployment {
     }
 
     /// An open's page, which names its member, or a watch's answer for `page_id`, which names
-    /// only what changed.
+    /// only what changed; either carries its result, the one row, whole.
     fn page(page_id: Option<&str>, at: usize, hash: &str, body: &str) -> String {
         let named = page_id.map_or_else(
             || format!(r#""members":[{{"table":"notes","rowId":"r{at}"}}],"#),
             |id| format!(r#""pageId":"{id}","removed":[],"#),
         );
         format!(
-            r#"{{{named}"changes":[{{"op":"put","table":"notes","rowId":"r{at}","plainHash":"{hash}","fields":{{"body":"{body}"}}}}],"merge":[],"files":[]}}"#
+            r#"{{{named}"changes":[{{"op":"put","table":"notes","rowId":"r{at}","plainHash":"{hash}","fields":{{"body":"{body}"}}}}],"merge":[],"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{at}"}}],"resultFields":[],"resultHash":"{hash}{at}"}}"#
         )
     }
 
@@ -1070,38 +1071,62 @@ fn burst(dir: &Path, n: usize) -> Result<u64, String> {
 struct Acked {
     /// The bytes of the acknowledgement the answer sends.
     frame: usize,
+    /// The bytes of the answer's value as the subscription carries it.
+    wire: usize,
     /// The driver's allocations and bytes allocated over the turns that take the answer up and
     /// send its acknowledgement.
     turn: (u64, u64),
     /// Of those, decoding the transition that carries the answer and the answer itself.
     decode: (u64, u64),
+    /// The bytes the store's files grew by over those turns.
+    written: u64,
+}
+
+/// A watch's answer for page `id` as the deployment makes it: the first `changed` rows carried
+/// with bodies `hash`, and the page's result, a list of its `n` rows each spliced in whole: the
+/// part whole while `whole`, else only its digest, as when the part the device last
+/// acknowledged stands.
+fn watch_answer(id: &str, n: usize, changed: usize, hash: &str, whole: bool) -> String {
+    let puts = (0..changed)
+        .map(|at| {
+            format!(
+                r#"{{"op":"put","table":"notes","rowId":"r{at}","plainHash":"{hash}{at}","fields":{{"body":"{hash}"}}}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let digest = format!("{n:064x}");
+    let part = if whole {
+        let skeleton = vec!["null"; n].join(",");
+        let rows = (0..n)
+            .map(|at| format!(r#"{{"path":"/page/{at}","table":"notes","rowId":"r{at}"}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            r#""result":{{"page":[{skeleton}],"isDone":true,"continueCursor":"c"}},"resultRows":[{rows}],"resultFields":[],"resultHash":"{digest}""#
+        )
+    } else {
+        format!(r#""resultHash":"{digest}""#)
+    };
+    format!(r#"{{"pageId":"{id}","removed":[],"changes":[{puts}],"merge":[],"files":[],{part}}}"#)
 }
 
 fn acked(dir: &Path, n: usize) -> Result<Acked, String> {
-    let mut deployment = watching(dir, &format!("acks-{n}"), 1, None)?;
+    let name = format!("acks-{n}");
+    let path = dir.join(&name).join("store").to_string_lossy().into_owned();
+    let mut deployment = watching(dir, &name, 1, None)?;
     let (query, id) = deployment
         .watching
         .first()
         .cloned()
         .ok_or("no page is watched")?;
-    let answer = |changed: usize, hash: &str| {
-        let changes = (0..changed)
-            .map(|at| {
-                format!(
-                    r#"{{"op":"put","table":"notes","rowId":"r{at}","plainHash":"{hash}{at}","fields":{{"body":"{hash}"}}}}"#
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(",");
-        format!(r#"{{"pageId":"{id}","removed":[],"changes":[{changes}],"merge":[],"files":[]}}"#)
-    };
     let query_set = deployment.version.0;
-    deployment.transition(query_set, &[(query, answer(n, "g"))]);
+    deployment.transition(query_set, &[(query, watch_answer(&id, n, n, "g", true))]);
     deployment.drain()?;
     let whole = deployment.acks;
     deployment.blocks = 0;
     deployment.allocated = 0;
-    let changed = answer(1, "k");
+    let changed = watch_answer(&id, n, 1, "k", false);
     let probe = format!(
         r#"{{"type":"Transition","startVersion":{{"querySet":0,"identity":0,"ts":"{at}"}},"endVersion":{{"querySet":0,"identity":0,"ts":"{at}"}},"modifications":[{{"type":"QueryUpdated","queryId":{query},"value":{changed},"logLines":[]}}]}}"#,
         at = timestamp(0)
@@ -1121,8 +1146,10 @@ fn acked(dir: &Path, n: usize) -> Result<Acked, String> {
     if !read {
         return Err("the changed answer does not decode".to_owned());
     }
-    deployment.transition(query_set, &[(query, changed)]);
+    let before = super::store::files(&path);
+    deployment.transition(query_set, &[(query, changed.clone())]);
     deployment.drain()?;
+    let written = super::store::files(&path).saturating_sub(before);
     if whole != 1 || deployment.acks != 2 {
         return Err(format!(
             "{} of 2 changed answers were acknowledged",
@@ -1131,8 +1158,10 @@ fn acked(dir: &Path, n: usize) -> Result<Acked, String> {
     }
     Ok(Acked {
         frame: deployment.acked,
+        wire: changed.len(),
         turn: (deployment.blocks, deployment.allocated),
         decode: (decoded.blocks, decoded.allocated),
+        written,
     })
 }
 
@@ -1702,6 +1731,7 @@ fn answer(n: usize) -> Result<(u64, u64), String> {
     page.insert("changes", Value::Array(Vec::new()));
     page.insert("merge", Value::Array(Vec::new()));
     page.insert("files", Value::Array(Vec::new()));
+    page.insert("resultHash", Value::String("h".to_owned()));
     let end = StateVersion {
         query_set: 1,
         identity: 0,
@@ -1756,6 +1786,12 @@ fn watched(dir: &Path) -> Result<bool, String> {
     );
     for (gate, unit, at, at_m) in [
         (
+            "answer: wire",
+            "bytes",
+            as_u64(small.wire),
+            as_u64(large.wire),
+        ),
+        (
             "answer: the turn",
             "allocations",
             small.turn.0,
@@ -1778,6 +1814,12 @@ fn watched(dir: &Path) -> Result<bool, String> {
             "bytes allocated",
             small.decode.1,
             large.decode.1,
+        ),
+        (
+            "answer: store",
+            "bytes written",
+            small.written,
+            large.written,
         ),
     ] {
         held &= report(
@@ -2136,4 +2178,8 @@ pub(crate) fn run() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn as_u64(value: usize) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
 }

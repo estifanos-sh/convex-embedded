@@ -89,10 +89,11 @@ export const acknowledge = mutation({
     pageId: v.id("pages"),
     changed: v.array(v.object({ table: v.string(), rowId: v.string(), hash: v.string() })),
     removed: v.array(v.object({ table: v.string(), rowId: v.string() })),
+    result: v.optional(v.string()),
   },
   returns: v.null(),
-  handler: async (ctx, { pageId, changed, removed, ...scope }) => {
-    await new Pages(ctx).acknowledge(scope, pageId, changed, removed);
+  handler: async (ctx, { pageId, changed, removed, result, ...scope }) => {
+    await new Pages(ctx).acknowledge(scope, pageId, changed, removed, result);
     return null;
   },
 });

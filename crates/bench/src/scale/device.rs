@@ -886,7 +886,7 @@ impl Played {
             }
         }
         format!(
-            r#"{{"members":[{}],"changes":[{}],"merge":[],"files":[],"result":[{}],"resultRows":[{}]}}"#,
+            r#"{{"members":[{}],"changes":[{}],"merge":[],"files":[],"result":[{}],"resultRows":[{}],"resultFields":[],"resultHash":"r"}}"#,
             members.join(","),
             changes.join(","),
             skeleton.join(","),

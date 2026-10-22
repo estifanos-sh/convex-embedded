@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     codec::{Number, Object},
     fields::Fields,
-    pull::{PullMember, PullMembers, PullPage},
+    pull::{PullMember, PullMembers, PullPage, PullPart},
     push::RuntimeWireIdentity,
     sync::Value,
     ConvexArgs, RemoteError, RemoteResult,
@@ -126,18 +126,23 @@ pub enum PageRequest {
     },
 }
 
-/// What the store took up of one page's answer, against the members the deployment answered it
-/// against: each row whose body the answer carried, by table and id, with that body's hash, and
-/// each row the answer no longer returns. It costs what the answer changed, never the page.
+/// What the store took up of one page's answer, against the members and the result part the
+/// deployment answered it against: each row whose body the answer carried, by table and id, with
+/// that body's hash, each row the answer no longer returns, and the digest of the part it carried
+/// whole. It costs what the answer changed, never the page.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Taken {
     pub changed: BTreeMap<(String, String), String>,
     pub removed: BTreeSet<(String, String)>,
+    pub result: Option<String>,
 }
 
 impl Taken {
     /// `later`, taken after this, applied over it.
     pub fn then(&mut self, later: Self) {
+        if later.result.is_some() {
+            self.result = later.result;
+        }
         for key in later.removed {
             self.changed.remove(&key);
             self.removed.insert(key);
@@ -238,6 +243,9 @@ impl PageRequest {
                         "removed",
                         Taken::rows(taken.removed.iter().map(|key| (key, None))),
                     );
+                if let Some(result) = &taken.result {
+                    request = request.text("result", result);
+                }
                 "ack"
             }
             Self::Hold { registration } => {
@@ -401,6 +409,18 @@ impl PageAnswer {
             page.read_at = snapshot;
         }
         self
+    }
+
+    /// The digest of the part the answer leaves standing, when it carries none.
+    #[must_use]
+    pub fn standing(&self) -> Option<&str> {
+        match self {
+            Self::Rows { page, .. } => match &page.result {
+                Some(PullPart::Stands(hash)) => Some(hash),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     #[must_use]
