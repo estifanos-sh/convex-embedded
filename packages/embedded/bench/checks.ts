@@ -15,6 +15,7 @@ import { CollectCheck } from "./collect";
 import { FilesCheck } from "./files";
 import { HeldCheck } from "./held";
 import { WatchCheck } from "./watch";
+import { DemandCheck } from "./demand";
 import { LargeCheck } from "./large";
 import { UnionsCheck } from "./unions";
 import { linearSizes } from "./linear/sizes";
@@ -221,6 +222,9 @@ const SPECS: Record<string, Spec> = {
   reclaim: { devices: 1, notes: 0, into: one },
   held: { devices: 1, notes: 0, into: one },
   watch: { devices: 1, notes: 0, into: one },
+  demand: { devices: 1, notes: 0, into: one },
+  "overlap-open": { devices: 1, notes: 0, into: one },
+  "overlap-change": { devices: 1, notes: 0, into: one },
   collect: { devices: 1, notes: 0, into: one },
   large: { devices: 1, notes: 0, into: one },
   unions: { devices: 1, notes: 0, into: one },
@@ -403,6 +407,8 @@ if (workload === "search") {
   await new ReclaimCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "watch") {
   await new WatchCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "demand" || workload === "overlap-open" || workload === "overlap-change") {
+  await new DemandCheck({ url, scale, operations, out, stores, settleMs, guardMs }, workload).run();
 } else if (workload === "held") {
   await new HeldCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "large") {

@@ -2,11 +2,11 @@ import { v } from "convex/values";
 
 import { replicated } from "./embedded";
 
-/** `count` rows of `run`, each body `bytes` long. */
+/** `count` rows of `run` from `from` (0 unless named), each body `bytes` long. */
 export const seed = replicated.mutation({
-  args: { run: v.string(), count: v.number(), bytes: v.number() },
-  handler: async (ctx, { run, count, bytes }) => {
-    for (let n = 0; n < count; n += 1)
+  args: { run: v.string(), count: v.number(), bytes: v.number(), from: v.optional(v.number()) },
+  handler: async (ctx, { run, count, bytes, from = 0 }) => {
+    for (let n = from; n < from + count; n += 1)
       await ctx.db.insert("watch", { run, n, body: `${n}:`.padEnd(bytes, "x") });
     return null;
   },
