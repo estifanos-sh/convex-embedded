@@ -86,27 +86,21 @@ impl Txn<'_> {
         self.origin_write(origin.kind(), record_key, origin.encode())
     }
 
+    /// Keeps the row the deployment accepted for `head`'s row while a pending local write stands
+    /// on the row; once none does, the documents hold that row and the record goes.
     pub(super) fn origin_remote_projection_write(
         &self,
         head: &RowHead,
         row: Option<&value::Value>,
     ) -> Result<(), StorageError> {
-        self.origin_remote_projection_payload_write(head, Origin::projection_payload(head, row))
-    }
-
-    /// Keeps the row the deployment accepted for `head`'s row, made into `payload` before the
-    /// row moved, while a pending local write stands on the row; once none does, the documents
-    /// hold that row and the record goes.
-    pub(super) fn origin_remote_projection_payload_write(
-        &self,
-        head: &RowHead,
-        payload: Vec<u8>,
-    ) -> Result<(), StorageError> {
-        let key = origin_key(&[head.table.as_bytes(), head.local_document_id.as_bytes()]);
         if self.row_has_pending_edit(&head.table, &head.local_document_id)? {
-            self.origin_write(OriginKind::RemoteProjection, &key, payload)
+            self.origin_write(
+                OriginKind::RemoteProjection,
+                &origin_key(&[head.table.as_bytes(), head.local_document_id.as_bytes()]),
+                Origin::projection_payload(head, row),
+            )
         } else {
-            self.origin_delete(OriginKind::RemoteProjection, &key)
+            self.origin_base_forget(&head.table, &head.local_document_id)
         }
     }
 
@@ -148,10 +142,16 @@ impl Txn<'_> {
         table: &str,
         local_id: &str,
     ) -> Result<(), StorageError> {
-        self.origin_delete(
-            OriginKind::RemoteProjection,
-            &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
-        )
+        let identity = self.identity_key.read();
+        let key = origin_key(&[table.as_bytes(), local_id.as_bytes()]);
+        self.driver.keys(&mut |keys| {
+            keys.origin_delete_held(
+                keys.generation,
+                &identity,
+                OriginKind::RemoteProjection as i64,
+                &key,
+            )
+        })
     }
 
     /// The row the documents hold for a synced row no pending write stands on, as the deployment

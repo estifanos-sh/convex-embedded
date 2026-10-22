@@ -121,10 +121,10 @@ impl Keys<'_> {
         }))
     }
 
+    /// Deletes the revision `key` when the row holds it.
     pub(crate) fn rev_delete(&mut self, identity: &str, key: &RevKey) -> Result<(), StorageError> {
         let key = self.rev_key(identity, key)?.into_bytes();
-        self.delete(key);
-        Ok(())
+        self.delete_held(key)
     }
 
     fn dirty_key(&self, identity: &str, row: &RowKey) -> Result<Key, StorageError> {

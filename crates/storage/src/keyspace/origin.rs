@@ -110,6 +110,20 @@ impl Keys<'_> {
         Ok(())
     }
 
+    /// [`Self::origin_delete`] of a record that may not be held.
+    pub(crate) fn origin_delete_held(
+        &mut self,
+        generation: i64,
+        identity: &str,
+        kind: i64,
+        record_key: &[u8],
+    ) -> Result<(), StorageError> {
+        let key = self
+            .origin_key(generation, identity, kind, record_key)?
+            .into_bytes();
+        self.delete_held(key)
+    }
+
     /// Deletes every record of `kind` `identity` holds in `generation`.
     pub(crate) fn origin_clear(
         &mut self,

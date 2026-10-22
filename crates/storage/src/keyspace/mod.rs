@@ -181,6 +181,14 @@ impl<'t> Keys<'t> {
         self.txn.delete(key);
     }
 
+    /// Deletes `key` only when it holds a value, so a key never written leaves no tombstone.
+    pub(crate) fn delete_held(&mut self, key: Vec<u8>) -> Result<(), StorageError> {
+        if self.read_with(&key, &mut |_| {})? {
+            self.delete(key);
+        }
+        Ok(())
+    }
+
     pub(crate) fn delete_range(&mut self, lower: Vec<u8>, upper: Vec<u8>) {
         self.txn.delete_range(lower, upper);
     }

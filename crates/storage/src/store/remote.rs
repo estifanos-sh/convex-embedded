@@ -994,28 +994,33 @@ impl Txn<'_> {
             match order {
                 RecordOrder::Stale => {}
                 RecordOrder::Known => {
-                    let current_rev_id = existing
-                        .as_ref()
-                        .map_or_else(|| "main".to_owned(), |state| state.current_rev_id.clone());
-                    self.write_projection_head(
-                        &record,
-                        &local_id,
-                        existing.as_ref(),
-                        current_rev_id,
-                    )?;
+                    // The row is as the store holds it: its head moves only where the record
+                    // moves it, and it keeps the time it was last received.
+                    if let Some(existing) = &existing {
+                        let mut head = Self::projection_head(
+                            &record,
+                            &local_id,
+                            Some(existing),
+                            existing.current_rev_id.clone(),
+                        );
+                        head.updated_time = existing.updated_time;
+                        if head != *existing {
+                            self.remote_doc_write(&head)?;
+                        }
+                    }
+                    self.origin_base_forget(&record.table, &local_id)?;
                     self.clear_current_rev(&record.table, &local_id)?;
                 }
                 RecordOrder::Adopt => {
                     let table = self.store().def(&record.table)?;
-                    // The head and the origin record the row leaves are made before the row moves
-                    // into the commit, and written after it as before: all of it is one store
-                    // transaction, the page's, so their order inside it changes nothing durable.
+                    // The head is made before the row moves into the commit, and written after
+                    // it as before: all of it is one store transaction, the page's, so their
+                    // order inside it changes nothing durable. No pending write stands on the
+                    // row, so the documents hold what the deployment accepted.
                     let deleted = record.row.is_none();
                     let previous = if deleted { None } else { existing.as_ref() };
                     let head =
                         Self::projection_head(&record, &local_id, previous, "main".to_owned());
-                    let origin =
-                        crate::types::Origin::projection_payload(&head, record.row.as_ref());
                     let row = record.to_mut().row.take();
                     committed.push(self.commit(
                         adopt_batch(&table, &record, row, &local_id, &stale_document_ids)?,
@@ -1028,7 +1033,7 @@ impl Txn<'_> {
                         self.rev_delete_current(&record.table, &local_id)?;
                     }
                     self.remote_doc_write(&head)?;
-                    self.origin_remote_projection_payload_write(&head, origin)?;
+                    self.origin_base_forget(&record.table, &local_id)?;
                     self.clear_current_rev(&record.table, &local_id)?;
                     continue;
                 }

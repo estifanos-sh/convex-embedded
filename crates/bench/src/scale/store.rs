@@ -49,6 +49,10 @@
 //! - `pull-known` (S4, S10): a settlement answering 16 rows the replica already holds as they are
 //!   pulled, each of `n` fields, counted in allocations: a known row is probed, not rendered, so
 //!   it is flat in the row.
+//! - `pull written` (S10): a settlement answering `n` rows the replica already holds as they are
+//!   pulled, counted in the bytes the store's files grow: a known row rewrites no head and leaves
+//!   no tombstone of a record it never held, so the settlement writes what its own row costs.
+//!   Alone as `scale settles <dir>` with the other settlement gates.
 //! - `queued per keystroke` (B1): `k` keystrokes typed offline into a small field of one row
 //!   whose document is large, each a replicated mutation the store queues, counted in the bytes
 //!   the store holds a keystroke once they are queued: a queued write holds what it changed, so a
@@ -1210,6 +1214,73 @@ fn known(dir: &Path, fields: usize) -> Result<u64, StorageError> {
     Ok(usage.blocks)
 }
 
+/// The bytes the files of the store at `path` hold: its log, its segments and its outbox.
+fn files(path: &str) -> u64 {
+    std::path::Path::new(path)
+        .parent()
+        .and_then(|dir| std::fs::read_dir(dir).ok())
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.metadata().ok())
+        .filter(std::fs::Metadata::is_file)
+        .map(|meta| meta.len())
+        .sum()
+}
+
+/// The bytes the store writes for a settlement answering `n` rows the replica already holds as
+/// a pull left them, beside the device's own one written row: a known row is probed, never
+/// written again. The answer names no deployment time for them, so the rows a run wrote, which
+/// wait for release at that time (`docs/laws/pages.md`), are not what is counted.
+fn rewritten(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let label = format!("scale-pull-written-{n}");
+    let store = open_notes(dir, &label)?;
+    let path = dir
+        .join(&label)
+        .join("store")
+        .to_string_lossy()
+        .into_owned();
+    let rows = (1..=n).map(|at| pulled(at, 4)).collect::<Vec<_>>();
+    store.remote().page().write(RemotePageWrite {
+        subscription: "s".to_owned(),
+        members: rows
+            .iter()
+            .map(|row| RemoteMember {
+                table: NOTES.to_owned(),
+                server_document_id: row.server_document_id.clone(),
+            })
+            .collect(),
+        projections: rows.clone(),
+        files: Vec::new(),
+        received_time: 1,
+        results: Vec::new(),
+        kept: false,
+        observed: None,
+    })?;
+    let seq = mutate(&store, "only", 1, true)?;
+    let answered = rows
+        .into_iter()
+        .map(|row| AuthoritativeRow {
+            logical_clock: None,
+            ..row
+        })
+        .collect();
+    let before = files(&path);
+    settle(
+        &store,
+        "only",
+        seq,
+        RemoteSettlementOutcome::Applied {
+            ids: Vec::new(),
+            dropped: Vec::new(),
+            schedules: Vec::new(),
+            projections: answered,
+            revisions: std::sync::Arc::from(Vec::new()),
+            committed_at: None,
+        },
+    )?;
+    Ok(files(&path).saturating_sub(before))
+}
+
 /// A deployment's id for the `at`th row of table number 10001 (convex-backend
 /// `crates/value/src/id_v6.rs`): base32 of the table number's varint, sixteen bytes and their
 /// Fletcher-16 checksum, so the store packs it as it packs every id a deployment hands it.
@@ -1610,7 +1681,7 @@ fn bytes(dir: &Path) -> Result<bool, StorageError> {
 }
 
 /// The settlement gates: a refused push, and an answer of rows the replica already holds.
-fn settles(dir: &Path) -> Result<bool, StorageError> {
+pub(crate) fn settles(dir: &Path) -> Result<bool, StorageError> {
     let mut flat = true;
     flat &= super::linear(
         "S8",
@@ -1635,6 +1706,14 @@ fn settles(dir: &Path) -> Result<bool, StorageError> {
         100,
         known(dir, 100)?,
         known(dir, 1_000)?,
+    );
+    flat &= super::flat(
+        "S10",
+        "pull written",
+        "bytes written a settlement",
+        100,
+        rewritten(dir, 100)?,
+        rewritten(dir, 1_000)?,
     );
     Ok(flat)
 }
