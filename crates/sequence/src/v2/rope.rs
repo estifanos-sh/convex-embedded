@@ -5,7 +5,8 @@
 //! A text opened at its top (`Text::paged`) holds its view's subtrees as holes (`view::Part`), each
 //! a range of a subtree's scalars: an edit splits and trims holes without reading them. A
 //! whole-text read (`read`) reads the pages under every hole; a slice steps into the holes it
-//! covers, a page not read failing naming its row (`Miss::Page`), which the text's owner reads
+//! covers and takes the text of only the leaves it reaches, the rest of a page staying a hole, a
+//! page not read failing naming its row (`Miss::Page`), which the text's owner reads
 //! and slices again.
 
 use std::sync::Arc;
@@ -145,9 +146,11 @@ impl Unit for Chunk {
 }
 
 impl Chunk {
-    fn hole(part: view::Part, skip: u64, len: u64) -> Self {
+    /// A hole sharing this chunk's text, which a hole's is: empty, never an allocation of its
+    /// own.
+    fn hole(&self, part: view::Part, skip: u64, len: u64) -> Self {
         Self {
-            text: Arc::default(),
+            text: Arc::clone(&self.text),
             len: u32::try_from(len).unwrap_or(u32::MAX),
             hole: Some(Hole { part, skip }),
         }
@@ -166,10 +169,12 @@ impl Chunk {
 }
 
 /// A piece of a hole read, decoded before the hole leaves: `len` scalars of a leaf, or a part's
-/// scalars `skip..skip + len`.
+/// scalars `skip..skip + len`, or the read hole's own scalars `skip..skip + len` that hold only
+/// leaves the read does not reach.
 enum Fill<'a> {
     Text(&'a str, u64),
     Hole(&'a view::Part, u64, u64),
+    Rest(u64, u64),
 }
 
 #[derive(Clone, Default)]
@@ -214,7 +219,12 @@ impl Rope {
         let mut rope = Self::default();
         if len > 0 {
             let start = rope.tree.start();
-            let _: At = rope.tree.insert(start, Chunk::hole(part, 0, len));
+            let chunk = Chunk {
+                text: Arc::default(),
+                len: u32::try_from(len).unwrap_or(u32::MAX),
+                hole: Some(Hole { part, skip: 0 }),
+            };
+            let _: At = rope.tree.insert(start, chunk);
         }
         rope
     }
@@ -229,16 +239,23 @@ impl Rope {
     pub fn read(&mut self, nodes: &dyn Nodes) -> Result<(), Error> {
         while let Some(found) = self.tree.seek(&|sum| sum.holes, 0) {
             let start = found.before.scalars;
-            self.expand(Some(nodes), found.at, start)?;
+            self.expand(Some(nodes), found.at, start, (0, u64::MAX))?;
         }
         Ok(())
     }
 
     /// The hole at `at`, starting at scalar `start`, read into its pieces in its place: the
-    /// leaves under it as chunks of their text, its pages as holes of their own. Its page is read
-    /// from `nodes` when given, and fails naming its row otherwise.
-    fn expand(&mut self, nodes: Option<&dyn Nodes>, at: At, start: u64) -> Result<(), Error> {
-        let chunk = self.tree.span(at);
+    /// leaves under it holding a scalar of `want` as chunks of their text, each run of the others
+    /// a hole of the same part, its pages as holes of their own. Its page is read from `nodes`
+    /// when given, and fails naming its row otherwise.
+    fn expand(
+        &mut self,
+        nodes: Option<&dyn Nodes>,
+        at: At,
+        start: u64,
+        (first, last): (u64, u64),
+    ) -> Result<(), Error> {
+        let chunk = self.tree.span(at).clone();
         let (Some(hole), len) = (chunk.hole.clone(), u64::from(chunk.len)) else {
             return Ok(());
         };
@@ -252,22 +269,31 @@ impl Rope {
                 view::Piece::Part(_, weight) => *weight,
             };
             let (low, high) = (seen.max(from), (seen + weight).min(to));
+            let place = start + low.saturating_sub(from);
             if low < high {
-                fills.push(match piece {
-                    view::Piece::Leaf(leaf) => {
-                        let text = super::text::scalars(leaf)?;
-                        let byte = |text: &str, at: u64| {
-                            let at = usize::try_from(at).unwrap_or(usize::MAX);
-                            text.char_indices()
-                                .nth(at)
-                                .map_or(text.len(), |(byte, _)| byte)
-                        };
-                        let begin = byte(text, low - seen);
-                        let end = begin + byte(&text[begin..], high - low);
-                        Fill::Text(&text[begin..end], high - low)
+                let wanted = place < last && place + (high - low) > first;
+                if let (view::Piece::Leaf(_), false) = (piece, wanted) {
+                    match fills.last_mut() {
+                        Some(Fill::Rest(skip, len)) if *skip + *len == low => *len += high - low,
+                        _ => fills.push(Fill::Rest(low, high - low)),
                     }
-                    view::Piece::Part(part, _) => Fill::Hole(part, low - seen, high - low),
-                });
+                } else {
+                    fills.push(match piece {
+                        view::Piece::Leaf(leaf) => {
+                            let text = super::text::scalars(leaf)?;
+                            let byte = |text: &str, at: u64| {
+                                let at = usize::try_from(at).unwrap_or(usize::MAX);
+                                text.char_indices()
+                                    .nth(at)
+                                    .map_or(text.len(), |(byte, _)| byte)
+                            };
+                            let begin = byte(text, low - seen);
+                            let end = begin + byte(&text[begin..], high - low);
+                            Fill::Text(&text[begin..end], high - low)
+                        }
+                        view::Piece::Part(part, _) => Fill::Hole(part, low - seen, high - low),
+                    });
+                }
             }
             seen += weight;
             if seen >= to {
@@ -286,7 +312,14 @@ impl Rope {
                 }
                 Fill::Hole(part, skip, len) => {
                     let at = self.before(place);
-                    let _: At = self.tree.insert(at, Chunk::hole(part.clone(), skip, len));
+                    let _: At = self.tree.insert(at, chunk.hole(part.clone(), skip, len));
+                    place += len;
+                }
+                Fill::Rest(skip, len) => {
+                    let at = self.before(place);
+                    let _: At = self
+                        .tree
+                        .insert(at, chunk.hole(hole.part.clone(), skip, len));
                     place += len;
                 }
             }
@@ -303,7 +336,7 @@ impl Rope {
             };
             let start = found.before.scalars;
             if self.tree.span(found.at).hole.is_some() {
-                self.expand(None, found.at, start)?;
+                self.expand(None, found.at, start, (from, to))?;
             } else {
                 at = start + u64::from(self.tree.span(found.at).len);
             }
