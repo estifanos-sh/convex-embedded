@@ -920,7 +920,13 @@ impl Txn<'_> {
         let stored = !fresh && previous.is_none_or(|previous| previous.data_only);
         let merge_only = merge_only && previous.is_none_or(|previous| previous.merge_only);
         let set = sized(&written, &partial);
-        let mut merged = Object::clone(&current);
+        let def = &target.runtime.def;
+        let before = if def.placement != TablePlacement::Device && stored {
+            Some(Columns::of(def, &keys, &current)?)
+        } else {
+            None
+        };
+        let mut merged = current.into_owned();
         for (name, value) in partial {
             merged.insert(name, value);
         }
@@ -950,10 +956,10 @@ impl Txn<'_> {
         if read > target.room.read || size > target.room.written {
             return Ok(answer);
         }
-        let def = &target.runtime.def;
-        let data_only = def.placement != TablePlacement::Device
-            && stored
-            && columns_kept(def, &keys, &current, &merged)?;
+        let data_only = match before {
+            Some(before) => before.kept(def, &merged)?,
+            None => false,
+        };
         if !fresh {
             // A stored row's collaborative values live in its patches alone, each moved there.
             for field in &carried {
@@ -1600,35 +1606,50 @@ fn stage_check(
     Ok((fields, size))
 }
 
-/// Whether a patch naming `keys` leaves every declared column of its row as it stood, so the
-/// store may keep the row's index entries: a write that names no column's top-level field does.
-fn columns_kept(
-    def: &crate::types::TableDef,
-    keys: &[&str],
-    current: &Object,
-    merged: &Object,
-) -> Result<bool, StorageError> {
-    let touched = def.columns.iter().any(|column| {
-        let field = column.field.as_deref().unwrap_or(&column.name);
-        keys.contains(&Data::head(field))
-    });
-    if !touched {
-        return Ok(true);
+/// The indexed columns of a row before a patch: `None` when the patch names none of them, else
+/// each column's encoded value. A row's columns are scalars, so they cost no more than its keys.
+struct Columns(Option<Vec<Option<Vec<u8>>>>);
+
+impl Columns {
+    fn of(def: &crate::types::TableDef, keys: &[&str], row: &Object) -> Result<Self, StorageError> {
+        let touched = def.columns.iter().any(|column| {
+            let field = column.field.as_deref().unwrap_or(&column.name);
+            keys.contains(&Data::head(field))
+        });
+        if !touched {
+            return Ok(Self(None));
+        }
+        def.columns
+            .iter()
+            .map(|column| column_encoded(row, column.field.as_deref().unwrap_or(&column.name)))
+            .collect::<Result<_, _>>()
+            .map(|columns| Self(Some(columns)))
     }
-    for column in &def.columns {
-        let field = column.field.as_deref().unwrap_or(&column.name);
-        let (before, after) = (at_path(current, field), at_path(merged, field));
-        for value in [before, after].into_iter().flatten() {
-            if matches!(value, Value::Array(_) | Value::Object(_) | Value::Bytes(_)) {
-                return Err(StorageError::InvalidArgument(
-                    "indexed column value is not supported: bytes, an array or an object"
-                        .to_owned(),
-                ));
+
+    /// Whether `merged` holds every column as the row held it before.
+    fn kept(self, def: &crate::types::TableDef, merged: &Object) -> Result<bool, StorageError> {
+        let Some(before) = self.0 else {
+            return Ok(true);
+        };
+        for (column, before) in def.columns.iter().zip(before) {
+            let field = column.field.as_deref().unwrap_or(&column.name);
+            if column_encoded(merged, field)? != before {
+                return Ok(false);
             }
         }
-        if before.map(Value::encode) != after.map(Value::encode) {
-            return Ok(false);
-        }
+        Ok(true)
     }
-    Ok(true)
+}
+
+fn column_encoded(row: &Object, field: &str) -> Result<Option<Vec<u8>>, StorageError> {
+    let value = at_path(row, field);
+    if matches!(
+        value,
+        Some(Value::Array(_) | Value::Object(_) | Value::Bytes(_))
+    ) {
+        return Err(StorageError::InvalidArgument(
+            "indexed column value is not supported: bytes, an array or an object".to_owned(),
+        ));
+    }
+    Ok(value.map(Value::encode))
 }

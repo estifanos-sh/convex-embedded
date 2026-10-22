@@ -285,26 +285,9 @@ impl Txn<'_> {
         identity: &str,
         push: &mut Push,
     ) -> Result<(), StorageError> {
-        let at = push.runtime_at;
-        push.runtime = usize::try_from(at)
-            .ok()
-            .and_then(|at| {
-                self.queued_runtimes(generation, identity)
-                    .map(|mut runtimes| (at < runtimes.len()).then(|| runtimes.swap_remove(at)))
-                    .transpose()
-            })
-            .transpose()?
-            .ok_or_else(unheld)?;
+        self.queued_named(generation, identity, push)?;
         let mut unset = std::mem::take(&mut push.unset).into_iter().peekable();
-        let mut images = std::mem::take(&mut push.after_images);
-        // The fingerprint costs the request, not the rows it wrote nor where the store holds its
-        // runtime, so neither the images nor `runtime_at` reach the hash.
-        push.runtime_at = 0;
-        push.logical_fingerprint.clear();
-        push.logical_fingerprint =
-            value::Hex::encode(&value::Domain::FINGERPRINT.hash(&push_encode(push)));
-        push.runtime_at = at;
-        for (at, image) in images.iter_mut().enumerate() {
+        for (at, image) in push.after_images.iter_mut().enumerate() {
             let Image::Value {
                 table,
                 row_id,
@@ -337,7 +320,39 @@ impl Txn<'_> {
             }
             *value = Value::Object(whole);
         }
+        Ok(())
+    }
+
+    /// Names `push`, as `identity`'s partition of `generation` holds it, as it went: its
+    /// runtime's strings and its logical fingerprint. Its images stay what each write changed
+    /// against its row's queued base.
+    pub(super) fn queued_named(
+        &self,
+        generation: i64,
+        identity: &str,
+        push: &mut Push,
+    ) -> Result<(), StorageError> {
+        let at = push.runtime_at;
+        push.runtime = usize::try_from(at)
+            .ok()
+            .and_then(|at| {
+                self.queued_runtimes(generation, identity)
+                    .map(|mut runtimes| (at < runtimes.len()).then(|| runtimes.swap_remove(at)))
+                    .transpose()
+            })
+            .transpose()?
+            .ok_or_else(unheld)?;
+        let images = std::mem::take(&mut push.after_images);
+        let unset = std::mem::take(&mut push.unset);
+        // The fingerprint costs the request, not the rows it wrote nor where the store holds its
+        // runtime, so neither the images nor `runtime_at` reach the hash.
+        push.runtime_at = 0;
+        push.logical_fingerprint.clear();
+        push.logical_fingerprint =
+            value::Hex::encode(&value::Domain::FINGERPRINT.hash(&push_encode(push)));
+        push.runtime_at = at;
         push.after_images = images;
+        push.unset = unset;
         Ok(())
     }
 

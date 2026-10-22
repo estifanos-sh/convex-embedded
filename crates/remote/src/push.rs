@@ -75,9 +75,10 @@ pub struct PushEnvelope {
     /// on, by `fieldRef`, as its commit found them.
     pub bases: Vec<(String, u64)>,
     pub uploads: usize,
-    pub after_images: Vec<RevisionCandidate>,
-    /// The table and local row id of each after image as the queue holds it, which binding to
-    /// hosted ids rewrites in `after_images`; the settlement addresses the device's rows by them.
+    /// Each row the mutation wrote, by table and row id: the call names it by its hosted id.
+    pub written: Vec<(String, String)>,
+    /// The table and local row id of each row it wrote as the queue holds it, which binding to
+    /// hosted ids rewrites in `written`; the settlement addresses the device's rows by them.
     pub local_images: Vec<(String, String)>,
     pub revision_checkpoints: Vec<RevisionCheckpoint>,
 }
@@ -116,11 +117,15 @@ impl PushEnvelope {
                 .into_iter()
                 .map(|read| (read.table, read.row_id))
                 .collect(),
-            after_images: push
+            written: push
                 .after_images
                 .into_iter()
-                .map(RevisionCandidate::decode)
-                .collect::<RemoteResult<_>>()?,
+                .map(
+                    |(Image::Value { table, row_id, .. } | Image::Deleted { table, row_id })| {
+                        (table, row_id)
+                    },
+                )
+                .collect(),
             local_images: Vec::new(),
             revision_checkpoints: push
                 .revision_checkpoints
@@ -155,9 +160,9 @@ impl PushEnvelope {
             .iter()
             .map(|(table, row_id)| (table.as_str(), row_id.as_str()))
             .chain(
-                self.after_images
+                self.written
                     .iter()
-                    .map(|image| (image.table.as_str(), image.row_id.as_str())),
+                    .map(|(table, row_id)| (table.as_str(), row_id.as_str())),
             )
             .collect::<Vec<_>>();
         let mut named: std::collections::BTreeMap<String, u64> =
@@ -443,51 +448,6 @@ impl InsertRef {
             ("ordinal", Json::Owned(ordinal(at))),
             ("table", Json::Text(&self.table)),
         ])
-    }
-}
-
-/// A row the mutation wrote, as its device rendered it after the write: a refused write keeps it
-/// as a revision. The local creation time it records is checked and never sent.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RevisionCandidate {
-    pub table: String,
-    pub row_id: String,
-    pub content: RevisionContent,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum RevisionContent {
-    Value(Value),
-    Deleted,
-}
-
-impl RevisionCandidate {
-    fn decode(image: Image) -> RemoteResult<Self> {
-        Ok(match image {
-            Image::Deleted { table, row_id } => Self {
-                table,
-                row_id,
-                content: RevisionContent::Deleted,
-            },
-            Image::Value {
-                table,
-                row_id,
-                value,
-                creation_time,
-                ..
-            } => {
-                if !(creation_time.is_finite() && creation_time >= 0.0) {
-                    return Err(RemoteError::protocol(
-                        "creationTime must be a finite nonnegative number",
-                    ));
-                }
-                Self {
-                    table,
-                    row_id,
-                    content: RevisionContent::Value(value),
-                }
-            }
-        })
     }
 }
 

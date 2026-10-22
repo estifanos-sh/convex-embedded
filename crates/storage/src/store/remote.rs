@@ -381,6 +381,18 @@ impl Txn<'_> {
         Ok(Some(push))
     }
 
+    /// The push `mutation_id` queued, as it goes on the wire: its runtime and fingerprint named,
+    /// each image left what its write changed against its row's queued base, since the call
+    /// names a written row by its id alone.
+    pub(super) fn queued_push_sent(&self, mutation_id: &str) -> Result<Option<Push>, StorageError> {
+        let Some(mut push) = self.queued_push_held(mutation_id)? else {
+            return Ok(None);
+        };
+        let identity = self.identity_key.read();
+        self.queued_named(self.driver.generation(), &identity, &mut push)?;
+        Ok(Some(push))
+    }
+
     /// The push `mutation_id` queued, as the store holds it: each image what its write changed
     /// against its row's queued base.
     pub(super) fn queued_push_held(&self, mutation_id: &str) -> Result<Option<Push>, StorageError> {

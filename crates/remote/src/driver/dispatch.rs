@@ -868,18 +868,19 @@ impl PushLane {
             record.since = record.since.saturating_sub(base);
             let entry = failed.entry(&envelope, &record, counter);
             let mut bytes = entry.measure();
-            let mut text = String::new();
-            if used + bytes > room {
+            let entry = if used + bytes > room {
                 if !ready.is_empty() {
                     cut = true;
                     break;
                 }
-                let entry = envelope.oversize(&record, frame + used + bytes);
-                bytes = entry.measure();
-                entry.write(&mut text);
+                let oversize = envelope.oversize(&record, frame + used + bytes);
+                bytes = oversize.measure();
+                oversize
             } else {
-                entry.write(&mut text);
-            }
+                entry
+            };
+            let mut text = String::with_capacity(entry.size());
+            entry.write(&mut text);
             used += bytes;
             ready.push(Ready {
                 fields: record
@@ -940,11 +941,7 @@ enum Bound {
 }
 
 fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<Bound> {
-    envelope.local_images = envelope
-        .after_images
-        .iter()
-        .map(|image| (image.table.clone(), image.row_id.clone()))
-        .collect();
+    envelope.local_images.clone_from(&envelope.written);
     if names_upload(store, envelope)? {
         return Ok(Bound::Uploading);
     }
@@ -973,19 +970,16 @@ fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<Boun
     if unresolved {
         return Ok(Bound::Unresolved);
     }
-    let mut after_images = Vec::with_capacity(envelope.after_images.len());
-    for mut candidate in envelope.after_images.drain(..) {
-        if let crate::push::RevisionContent::Value(value) = &mut candidate.content {
-            store.id().hosted().bind(&candidate.table, value)?;
-        }
-        if let Some(hosted) = hosted_id_of(store, &candidate.row_id)? {
-            candidate.row_id = hosted;
-        } else if is_unresolved_local_id(&candidate.row_id) {
+    let mut written = Vec::with_capacity(envelope.written.len());
+    for (table, mut row_id) in envelope.written.drain(..) {
+        if let Some(hosted) = hosted_id_of(store, &row_id)? {
+            row_id = hosted;
+        } else if is_unresolved_local_id(&row_id) {
             continue;
         }
-        after_images.push(candidate);
+        written.push((table, row_id));
     }
-    envelope.after_images = after_images;
+    envelope.written = written;
     Ok(Bound::Ready)
 }
 

@@ -103,15 +103,6 @@ impl Hosted<'_> {
         })
     }
 
-    /// Binds the ids `table`'s validator types in `value` to the hosted ids they map to; whether
-    /// any changed.
-    pub fn bind(&self, table: &str, value: &mut value::Value) -> Result<bool, StorageError> {
-        self.store.read(|txn| {
-            Ident::decode(table)?;
-            txn.hosted_bind(table, value)
-        })
-    }
-
     /// The mapping hosted id `convex_id` of `table` resolves to: its live mapping, else the
     /// deleted one created last.
     pub fn read(&self, table: &str, convex_id: &str) -> Result<Option<IdMapping>, StorageError> {

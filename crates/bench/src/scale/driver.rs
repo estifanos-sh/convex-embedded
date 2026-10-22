@@ -29,6 +29,10 @@
 //!   acknowledgement of the first has been answered: the allocations to take every page up and
 //!   acknowledge it grow with the pages (at most 20x for 10x), the pages waiting on their
 //!   acknowledgements being looked at again only when it is sent, never on every turn.
+//! - `dispatch`: the turn that sends a push while `n` mutations with large arguments are queued,
+//!   and while each queued mutation wrote a row of `d` bytes: the bytes allocated grow with what
+//!   the call carries (Convex's argument bound cuts it), never with what else is queued, and not
+//!   with the rows' size, which the call names only by id.
 //! - `pending`: a pull answered with what remains pending while `n` pushed mutations are queued,
 //!   each with its record unresolved: the entries the store's scans step onto and the allocations
 //!   stay those of one pending mutation, whatever is pending.
@@ -619,6 +623,102 @@ fn dispatched(dir: &Path, n: usize) -> Result<u64, String> {
         return Err("the connecting turn sent no push".to_owned());
     }
     Ok(usage.blocks)
+}
+
+/// The bytes of a pushed mutation's arguments in `dispatch: large envelopes`: a call carries about
+/// fifteen of them within Convex's argument bound.
+const ENVELOPE_ARGS: usize = 1 << 20;
+
+/// The bytes of the row each pushed mutation inserts in `dispatch: a row's size`.
+const ROW_BYTES: usize = 16 << 10;
+
+/// The bytes allocated by the turn that connects while `n` pushed mutations are queued, each with
+/// arguments of `args` bytes and inserting its own row with a plain field of `row` bytes, every
+/// one sendable.
+fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String> {
+    let (store, mut entropy) = store(dir, &format!("carried-{n}-{args}-{row}"))?;
+    (|| {
+        store.migration().prepare(&schema())?;
+        let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
+        store.fields().bind(writer)?;
+        for at in 0..n {
+            let mut call = Object::new();
+            call.insert("blob", Value::String("a".repeat(args)));
+            store.run().start(RunStart {
+                device: false,
+                args: Some(Value::Object(call)),
+                call: None,
+                push: Some(RunPush {
+                    mutation_id: format!("c{at}"),
+                    function: "notes:add".to_owned(),
+                    id_paths: Vec::new(),
+                    schema_hash: "0".repeat(64),
+                    module_graph_hash: "0".repeat(64),
+                }),
+            })?;
+            let mut fields = Object::new();
+            fields.insert("body", Value::String("b".to_owned()));
+            fields.insert("plain", Value::String("p".repeat(row)));
+            store.run().write(
+                &RunWrite::Insert {
+                    table: "notes".to_owned(),
+                    id: format!("notes|{at:032x}"),
+                    root: true,
+                },
+                RunRoom {
+                    read: usize::MAX,
+                    written: usize::MAX,
+                },
+                &Value::Object(fields).encode(),
+            )?;
+            store.run().finish(RunFinish::Returned {
+                result: None,
+                commit_ts: false,
+                effects: RunEffects::default(),
+                changes: false,
+            })?;
+        }
+        Ok::<_, storage::StorageError>(())
+    })()
+    .map_err(|error| error.to_string())?;
+    let mut driver = open(
+        store,
+        value::Entropy::new(entropy.read()),
+        Operations::default(),
+    )?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Call {
+            call: 1,
+            command: Command::Identity,
+        },
+    );
+    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
+    let (usage, ()) = HEAP.measure(|| {
+        driver.input(
+            value::Time::ZERO,
+            Input::Connected {
+                socket,
+                result: Ok(()),
+            },
+        );
+    });
+    let records = driver
+        .effects()
+        .iter()
+        .find_map(|effect| {
+            let Effect::Send { frame, .. } = effect else {
+                return None;
+            };
+            let frame: serde_json::Value = serde_json::from_str(frame).ok()?;
+            Some(frame["args"][0]["request"]["records"].as_array()?.len())
+        })
+        .ok_or("the connecting turn sent no push")?;
+    println!(
+        "driver: dispatch of {n} queued ({args} B arguments, {row} B row): {records} carried, {} B allocated, {} allocations",
+        usage.allocated, usage.blocks
+    );
+    Ok(usage.allocated)
 }
 
 /// The entries stepped onto and the allocations of a pull answered with what remains pending,
@@ -1321,6 +1421,38 @@ fn report(
     holds
 }
 
+/// The gates of a dispatch's large envelopes and of the rows they wrote.
+fn dispatches(dir: &Path) -> Result<bool, String> {
+    let mut held = true;
+    let (small, large) = (
+        carried(dir, 20, ENVELOPE_ARGS, 16)?,
+        carried(dir, 200, ENVELOPE_ARGS, 16)?,
+    );
+    held &= report(
+        "dispatch: large envelopes",
+        "bytes allocated",
+        20,
+        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
+        "<= 2x",
+        large <= 2 * small.max(1),
+    );
+    let (small, large) = (
+        carried(dir, 10, 16, ROW_BYTES)?,
+        carried(dir, 10, 16, 10 * ROW_BYTES)?,
+    );
+    held &= report(
+        "dispatch: a row's size",
+        "bytes allocated",
+        ROW_BYTES,
+        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
+        "<= 2x",
+        large <= 2 * small.max(1),
+    );
+    Ok(held)
+}
+
 /// The gates of followed fields: a frame, a settled push and a pin rise, each beside what the
 /// replica holds otherwise.
 fn followed(dir: &Path, n: usize) -> Result<bool, String> {
@@ -1803,7 +1935,10 @@ fn as_i64(value: usize) -> i64 {
 
 pub(crate) fn run() -> ExitCode {
     let dir = std::env::temp_dir().join(format!("remote-driver-{}", std::process::id()));
-    let ran = held(&dir).and_then(|held| Ok(authenticated(&dir, 100)? && sharing(&dir)? && held));
+    let ran = held(&dir).and_then(|held| {
+        let dispatched = dispatches(&dir)?;
+        Ok(authenticated(&dir, 100)? && sharing(&dir)? && held && dispatched)
+    });
     std::fs::remove_dir_all(&dir).ok();
     match ran {
         Ok(true) => ExitCode::SUCCESS,

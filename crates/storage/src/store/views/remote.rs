@@ -179,7 +179,8 @@ impl HeldPage<'_> {
 
 impl Envelope<'_> {
     /// The queued push after the one `previous` names by its commit sequence and mutation id, or
-    /// the front when it names none.
+    /// the front when it names none, as the push lane sends it: each image what its write changed
+    /// against its row's queued base, never rebuilt whole.
     pub fn after(
         &self,
         previous: Option<(i64, &str)>,
@@ -259,7 +260,7 @@ impl Txn<'_> {
         };
         watermark
             .strip_prefix(REMOTE_PUSH_ENVELOPE_PREFIX)
-            .map(|mutation_id| self.queued_push(mutation_id))
+            .map(|mutation_id| self.queued_push_sent(mutation_id))
             .transpose()?
             .flatten()
             .map(|push| crate::types::QueuedPush { push })
