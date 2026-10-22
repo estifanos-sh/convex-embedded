@@ -14,6 +14,9 @@ use crate::{Digest, Error, Manifest, Verifier};
 /// The manifest's file name in a build's output and in a directory placed from one.
 const MANIFEST: &str = "manifest";
 
+/// The suffix of a manifest named by its digest, as every pack but the bundled one is placed.
+const MANIFESTS: &str = ".manifest";
+
 /// The suffix of a file being written, renamed away once whole and verified.
 const PART: &str = ".part";
 
@@ -166,7 +169,8 @@ impl Install {
 
     /// Places the pack `origin` holds, built for `engine`, and answers its manifest. A section
     /// whose file is placed already is kept; a directory whose manifest is `origin`'s already is
-    /// left as it is. Files the manifest does not name are deleted after it is written.
+    /// left as it is. After the manifest is written, the directory keeps what [`Kept`] keeps of
+    /// the new pack, which is bundled and current, and of the one it replaced.
     ///
     /// # Errors
     /// [`Error::Engine`] for a pack of another engine, [`Error::Missing`] for a file `origin`
@@ -179,7 +183,12 @@ impl Install {
             .read_to_end(&mut bytes)
             .map_err(|_| Error::Missing(MANIFEST.to_owned()))?;
         let manifest = Manifest::decode(&bytes, engine)?;
-        if std::fs::read(self.root()).ok().as_deref() != Some(bytes.as_slice()) {
+        let held = std::fs::read(self.root()).ok();
+        let previous = held
+            .as_deref()
+            .filter(|held| *held != bytes.as_slice())
+            .and_then(|held| Manifest::decode(held, engine).ok());
+        if held.as_deref() != Some(bytes.as_slice()) {
             for section in manifest.sections() {
                 let file = section.file();
                 if !self.holds(&file) {
@@ -192,13 +201,8 @@ impl Install {
             part.write(&bytes)?;
             self.seal(part)?;
         }
-        self.prune(&|file| {
-            file == MANIFEST
-                || manifest
-                    .sections()
-                    .iter()
-                    .any(|section| section.file() == file)
-        });
+        let kept = Kept::new(&manifest, &manifest, previous.as_ref());
+        self.prune(&|file| kept.holds(file));
         Ok(manifest)
     }
 
@@ -215,6 +219,42 @@ impl Install {
                 std::fs::remove_file(entry.path()).ok();
             }
         }
+    }
+}
+
+/// The files a directory of packs keeps when it prunes: the pack the application bundled, which
+/// is the floor a device that never connects runs; the current one; and the one before it, so a
+/// deployment that names it again (a rollback) needs no download (`docs/laws/engine.md`, "Pack").
+/// Each pack keeps its sections and its manifest, the bundled one under `manifest` and every
+/// other under `<digest>.manifest`.
+pub struct Kept {
+    files: Vec<String>,
+}
+
+impl Kept {
+    #[must_use]
+    pub fn new(bundled: &Manifest, current: &Manifest, previous: Option<&Manifest>) -> Self {
+        let mut files = vec![MANIFEST.to_owned()];
+        for manifest in [Some(bundled), Some(current), previous]
+            .into_iter()
+            .flatten()
+        {
+            let mut named = manifest.digest().hex();
+            named.push_str(MANIFESTS);
+            files.push(named);
+            files.extend(manifest.sections().iter().map(crate::Section::file));
+        }
+        files.sort_unstable();
+        files.dedup();
+        Self { files }
+    }
+
+    /// Whether the file `file` of the directory is one a kept pack names.
+    #[must_use]
+    pub fn holds(&self, file: &str) -> bool {
+        self.files
+            .binary_search_by(|kept| kept.as_str().cmp(file))
+            .is_ok()
     }
 }
 

@@ -5,8 +5,8 @@
 //!   (`storage::Samples`), which the layout identity digests;
 //! - `digests`: every registered domain's digest over fixed parts, `name hex` a line
 //!   (`tools/contract/digests.ts`);
-//! - `bytecode`: the bytecode the vendored QuickJS-ng writes for a fixed program
-//!   (`derive/bytecode.rs`, the `runtime` feature).
+//! - `bytecode`: the bytecode the vendored QuickJS-ng writes for a fixed program, and a fixed
+//!   signed manifest's bytes (`derive/bytecode.rs`, the `runtime` feature).
 
 #[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
 mod bytecode;

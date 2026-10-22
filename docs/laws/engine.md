@@ -126,6 +126,37 @@ engine, and a pack whose `icu` section is not the ICU data the engine pins (`icu
 reads anything else, `EMBEDDED_DEFINITION`. A change to the manifest's layout rotates the `runtime`
 contract (`contracts.md`).
 
+A manifest may be signed. A build given the developer's Ed25519 signing key (the bundler plugin's
+option `pack: { signingKey }`, a PKCS #8 PEM read from an environment variable in CI; the same
+option on the unplugin, Vite and Metro adapters) appends the key's public half and its signature
+of every byte before it, the public half included (`Manifest::sign`); a build given none writes a
+manifest that says it is unsigned and carries neither. The bundled pack needs no signature: the
+platform signed the application that carries it (an iOS code signature, a signed APK or bundle, the
+origin a page and its pack come from), and its manifest is what the device trusts. That makes the
+bundled manifest's key the trust root for every other pack: a device switches to a pack it
+downloaded only when `Manifest::verify` accepts it under the key its bundled manifest names, so a
+pack the developer did not sign never reaches QuickJS's unchecked reader. A downloaded manifest
+with no signature, another key's, or bytes that changed since it was signed (a section's digest or
+the signature itself) is refused, `EMBEDDED_DEFINITION`, before any of its sections is fetched; an
+application bundled without a key has no trust root and runs only the pack it bundled. No host has
+an option for any of this; the key travels with the bundle, and changing it takes a store release.
+The packer reads the key's seed from a file it is named, never an argument, and the bundler deletes
+that file when the packer ends. Verifying costs one encoding of the manifest (one allocation of
+its length) and one Ed25519 verification (`bench sign`).
+
+A directory of packs keeps three when it prunes (`pack::Kept`): the pack the application bundled,
+which a device that never connects runs and which is never deleted; the current one; and the one
+before it, so a deployment that names it again needs no download. Each keeps its sections and its
+manifest, the bundled one under `manifest` and every other under `<digest>.manifest`, its digest
+the SHA-256 of the manifest's bytes, signature included; every other file, and a part a process
+ended before sealing it, is deleted. Placing a bundled pack keeps it as bundled and current and the
+pack it replaced as previous.
+
+The build names its pack to the deployment: the generated contract (`embedded.generated.ts`)
+exports `packDigest`, the digest of the manifest compiled from the same sources, which a
+deployment bundles beside `moduleGraphHash`. Only a compile knows it, so a write of the contract
+with no compile keeps the digest it already names.
+
 Every section is one file in one container format, ICU's common data file (`udata.cpp`'s offset
 table), which `Dat` reads and `pack::encode` writes:
 

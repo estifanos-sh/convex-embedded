@@ -12,6 +12,7 @@ publish.workspace = true
 doctest = false
 
 [dependencies]
+ed25519-dalek = { workspace = true }
 sha2 = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]

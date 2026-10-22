@@ -250,9 +250,12 @@ export class Bundle {
     return this.#pack;
   }
 
-  /** Compiles the device pack beside the generated contract, which the registry carries. */
-  async compile(): Promise<this> {
-    this.#pack ??= await Packer.pack(this, this.generated.pack);
+  /**
+   * Compiles the device pack beside the generated contract, which the registry carries, its
+   * manifest signed with `signingKey` when one is given.
+   */
+  async compile(signingKey?: string): Promise<this> {
+    this.#pack ??= await Packer.pack(this, this.generated.pack, signingKey);
     return this;
   }
 

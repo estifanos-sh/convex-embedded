@@ -1,9 +1,11 @@
-//! The bytecode the vendored QuickJS-ng writes for a fixed program, which the `runtime` contract
-//! digests (`tools/contract/surfaces.ts`): QuickJS reads bytecode unchecked, so a change to the
-//! engine's bytecode or its version rotates the contract and no pack built before it is read.
+//! The bytecode the vendored QuickJS-ng writes for a fixed program, and the bytes of a fixed signed
+//! manifest, which the `runtime` contract digests (`tools/contract/surfaces.ts`): QuickJS reads
+//! bytecode unchecked, so a change to the engine's bytecode, its version or the manifest's layout
+//! rotates the contract and no pack built before it is read.
 use std::fmt::Write as _;
 use std::process::ExitCode;
 
+use pack::{Digest, Manifest, Section};
 use runtime::Compiler;
 
 const ENTRY: &str = r#"
@@ -63,8 +65,29 @@ pub(crate) fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let named = ["app", "icu", "shim"]
+        .into_iter()
+        .map(|name| Section::new(name, Digest::of(name.as_bytes()), 1))
+        .collect::<Option<Vec<_>>>();
+    let Some(Ok(mut manifest)) = named.map(|sections| {
+        Manifest::new(
+            Digest::of(b"engine"),
+            Digest::of(b"graph"),
+            Digest::of(b"schema"),
+            sections,
+        )
+    }) else {
+        println!("no fixed manifest");
+        return ExitCode::FAILURE;
+    };
+    manifest.sign(&[7; 32]);
     let mut out = String::new();
     writeln!(out, "{}", Compiler::version()).ok();
+    out.push_str("manifest ");
+    for byte in manifest.encode() {
+        write!(out, "{byte:02x}").ok();
+    }
+    out.push('\n');
     for (name, code) in modules {
         write!(out, "{name} ").ok();
         for byte in code {

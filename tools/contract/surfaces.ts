@@ -3,8 +3,9 @@
 // store's record codecs write for its samples, and the digest of the frames the sequence codec
 // writes for its fixed histories. A byte-format change made alike in both engines keeps every
 // signature and still breaks older deployed peers, so the encoder's output is digested in too; for
-// the same reason the bytecode the vendored QuickJS-ng writes for a fixed program is digested into
-// the `runtime` identity, since QuickJS reads bytecode unchecked.
+// the same reason the bytecode the vendored QuickJS-ng writes for a fixed program, and a fixed
+// signed pack manifest's bytes, are digested into the `runtime` identity, since QuickJS reads
+// bytecode unchecked and the manifest is how a device trusts it.
 import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";

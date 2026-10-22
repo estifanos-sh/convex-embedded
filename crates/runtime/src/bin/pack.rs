@@ -3,7 +3,7 @@
     reason = "a command-line tool reports its failures"
 )]
 
-//! The pack compiler: `pack <out> <entry> <dir> <icu> <graph> <schema> <store>` compiles every
+//! The pack compiler: `pack <out> <entry> <dir> <icu> <graph> <schema> <store> [<key>]` compiles every
 //! `.js` module under `dir`, named by its path relative to `dir` and entered at `entry`, into the
 //! installed pack in the directory `out`: the `app` section (the application's modules, as its
 //! item `schema` the encoded store schema the file `store` holds, and as its item `functions` what
@@ -11,7 +11,9 @@
 //! module under `shim/`), each `<digest>.sec`, and the `manifest` naming them and the `icu`
 //! section (the data file `icu`) with the module graph and schema hashes `graph` and `schema`.
 //! ICU's section is never written to `out`: it is the package's own file, which every host takes
-//! from the package, so no application's tree holds a copy (`docs/laws/engine.md`, "Pack").
+//! from the package, so no application's tree holds a copy (`docs/laws/engine.md`, "Pack"). When
+//! the file `key` is named, it holds the 32-byte seed of the developer's Ed25519 signing key, and
+//! the manifest is signed with it; a file, never an argument, so the secret is in no process list.
 //!
 //! A section already placed whose bytes hash to its digest is kept and the manifest is written
 //! last, through one rename, so a reader of `out` sees the old pack or the new one whole; every
@@ -71,9 +73,22 @@ fn place(out: &Path, name: &str, bytes: &[u8]) -> Result<Section, String> {
 }
 
 fn run(args: &[String]) -> Result<(), String> {
-    let [out, entry, dir, icu, graph, schema, store] = args else {
-        return Err("usage: pack <out> <entry> <dir> <icu> <graph> <schema> <store>".to_owned());
+    let (named, key) = match args {
+        [named @ .., key] if named.len() == 7 => (named, Some(key)),
+        named => (named, None),
     };
+    let [out, entry, dir, icu, graph, schema, store] = named else {
+        return Err(
+            "usage: pack <out> <entry> <dir> <icu> <graph> <schema> <store> [<key>]".to_owned(),
+        );
+    };
+    let secret = key
+        .map(|key| {
+            let bytes = std::fs::read(key).map_err(|error| failed(Path::new(key), &error))?;
+            <[u8; 32]>::try_from(bytes.as_slice())
+                .map_err(|_| format!("{key} is no 32-byte Ed25519 seed"))
+        })
+        .transpose()?;
     let digest = |hex: &str| Digest::decode(hex).ok_or_else(|| format!("{hex} is no digest"));
     let (graph, schema) = (digest(graph)?, digest(schema)?);
     let mut held = Vec::new();
@@ -103,8 +118,11 @@ fn run(args: &[String]) -> Result<(), String> {
         sections.push(place(out, name, bytes)?);
     }
     let named: Vec<String> = sections.iter().skip(1).map(Section::file).collect();
-    let manifest =
+    let mut manifest =
         Manifest::new(ENGINE, graph, schema, sections).map_err(|error| error.to_string())?;
+    if let Some(secret) = &secret {
+        manifest.sign(secret);
+    }
     replace(&out.join(MANIFEST), &manifest.encode())?;
     for placed in std::fs::read_dir(out).map_err(|error| failed(out, &error))? {
         let path = placed.map_err(|error| failed(out, &error))?.path();

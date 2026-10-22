@@ -24,10 +24,10 @@ use std::ops::Deref;
 pub use dat::Mapped;
 pub use dat::{encode, Dat, Memory, Source};
 #[cfg(unix)]
-pub use install::{Directory, Install, Origin, Part, Renamed};
+pub use install::{Directory, Install, Kept, Origin, Part, Renamed};
 #[cfg(unix)]
 pub use manifest::Folder;
-pub use manifest::{Installed, Manifest, Place, Section, Verifier};
+pub use manifest::{Installed, Key, Manifest, Place, Section, Verifier};
 
 use sha2::{Digest as _, Sha256};
 
@@ -212,16 +212,20 @@ pub enum Error {
     Malformed(String),
     /// The directory a host places the pack in refused a write.
     Unwritten(String),
+    /// A manifest the trusted key did not sign: none, another key's, or bytes changed since.
+    Unsigned,
 }
 
 impl Error {
     /// The code a caller sees: an incomplete pack is a bug in the build that made it, never a
-    /// state a function can recover from, and a device that cannot write its files is a storage
-    /// failure (`docs/laws/errors.md`).
+    /// state a function can recover from, a device that cannot write its files is a storage
+    /// failure, and a pack its application's key did not sign is a definition the device refuses
+    /// to run (`docs/laws/errors.md`).
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
             Self::Unwritten(_) => "EMBEDDED_STORAGE",
+            Self::Unsigned => "EMBEDDED_DEFINITION",
             _ => "EMBEDDED_INVARIANT",
         }
     }
@@ -235,6 +239,7 @@ impl fmt::Display for Error {
             Self::Absent(name) => write!(out, "the device's pack holds no item {name}"),
             Self::Malformed(name) => write!(out, "the device's pack has a malformed entry {name}"),
             Self::Unwritten(why) => write!(out, "the device's pack could not be placed: {why}"),
+            Self::Unsigned => out.write_str("the pack is not signed by the application's key"),
         }
     }
 }

@@ -49,6 +49,7 @@ export class Plugin implements Bundler {
   constructor(
     schema: EmbeddedSchema,
     private readonly layout: Layout,
+    private readonly signingKey?: string,
   ) {
     this.project = new Project({ ...layout, analysis: schema.analysis });
   }
@@ -67,7 +68,8 @@ export class Plugin implements Bundler {
     const bundle = Bundle.open(this.project).then(async (opened) => {
       // The device bundle the compile builds imports the contract, which a fresh project lacks.
       await opened.generated.write();
-      await opened.compile();
+      await opened.compile(this.signingKey);
+      await opened.generated.write();
       this.state = { bundle: opened, kind: "ready" };
       return opened;
     });

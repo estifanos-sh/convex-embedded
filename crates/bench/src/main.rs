@@ -6,7 +6,9 @@
 //!   (`merge.rs`);
 //! - `memory`: what a device holds resident and peaks at (`memory.rs`);
 //! - `gate <pack> <icu>`: the compatibility gate's engine runner (`gate.rs`, the `runtime` feature);
-//! - `derive`: the contract derivations `tools/generate.ts` digests (`derive.rs`).
+//! - `derive`: the contract derivations `tools/generate.ts` digests (`derive.rs`);
+//! - `sign`: what verifying a pack's manifest costs and the refusals a changed one meets
+//!   (`sign.rs`, the `sign` feature).
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -22,6 +24,8 @@ mod gate;
 mod memory;
 mod merge;
 mod scale;
+#[cfg(all(feature = "sign", not(target_arch = "wasm32")))]
+mod sign;
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
@@ -41,13 +45,17 @@ fn main() -> ExitCode {
             PathBuf::from,
         )),
         Some((measure, rest)) if measure == "derive" => derive::run(rest),
+        #[cfg(all(feature = "sign", not(target_arch = "wasm32")))]
+        Some((measure, [])) if measure == "sign" => sign::run(),
         #[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
         Some((measure, [pack, icu])) if measure == "gate" => {
             gate::serve(std::path::Path::new(pack), icu);
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!("usage: bench scale | merge | memory [dir] | derive | gate <pack> <icu>");
+            eprintln!(
+                "usage: bench scale | merge | memory [dir] | derive | gate <pack> <icu> | sign"
+            );
             ExitCode::FAILURE
         }
     }

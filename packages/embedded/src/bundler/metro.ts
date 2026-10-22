@@ -31,6 +31,16 @@ export interface ConvexEmbeddedMetroOptions extends Layout {
   root?: string;
   /** Placement-aware Convex schema used to generate the device graph. */
   schema: EmbeddedSchema;
+  /** How the device pack is built. */
+  pack?: {
+    /**
+     * The developer's Ed25519 private key as PKCS #8 PEM, read from an environment variable in
+     * CI. The pack's manifest is signed with it and carries its public half, the key a device
+     * checks every pack it downloads against; a pack built without one is installed only as the
+     * app bundles it.
+     */
+    signingKey?: string;
+  };
 }
 
 interface MetroResolverContext {
@@ -248,7 +258,8 @@ export async function withConvexEmbedded<Config extends MetroConfigShape>(
     new Project({ ...options, analysis: options.schema.analysis, root }),
   );
   await bundle.generated.write();
-  await bundle.compile();
+  await bundle.compile(options.pack?.signingKey);
+  await bundle.generated.write();
   const cache = path.join(root, "node_modules", ".cache", "convex-embedded");
   const metro = await Metro.open(bundle, cache, installedResolver(config.resolver?.resolveRequest));
   const resolveRequest: MetroResolveRequest = (context, moduleName, platform) =>

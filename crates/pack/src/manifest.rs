@@ -12,16 +12,25 @@
 //!   name    1 byte length, then the name (one segment of a `Name`)
 //!   digest  32 bytes  the SHA-256 of the section's file
 //!   size    8 bytes   the file's length
+//! signed    1 byte    0 when nothing follows, 1 when the key and signature do
+//! key      32 bytes   the Ed25519 public key of the developer who built the pack
+//! signature 64 bytes  the key's Ed25519 signature of every byte before it, the key's included
 //! ```
 //!
 //! The engine digest comes first and is the format's version: a reader refuses a manifest of any
 //! other engine before it reads on, since QuickJS reads bytecode unchecked and a change to this
 //! layout rotates the contract (`docs/laws/contracts.md`). A section is verified whole once, when
 //! the host places it; reads never hash.
+//!
+//! The signature is what lets a device run a pack its platform did not sign: a pack downloaded
+//! over the air is switched to only when [`Manifest::verify`] accepts it under the key of the
+//! pack the application bundled, which the platform's signature of the application covers
+//! (`docs/laws/engine.md`, "Pack").
 
 use std::rc::Rc;
 
 use crate::dat::Dat;
+use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use sha2::{Digest as _, Sha256};
 
 use crate::{Digest, Error, Lease, Name, Pack, Source};
@@ -64,13 +73,24 @@ impl Section {
     }
 }
 
-/// What an installed pack holds: the engine and the application it was built for, and each
-/// section's digest and length.
+/// An Ed25519 public key, the half of a developer's signing key a bundled manifest carries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Key(pub [u8; 32]);
+
+/// The key a manifest names and its signature of the bytes before it.
+struct Signed {
+    key: Key,
+    signature: [u8; 64],
+}
+
+/// What an installed pack holds: the engine and the application it was built for, each
+/// section's digest and length, and the developer's signature when the build was given a key.
 pub struct Manifest {
     pub engine: Digest,
     pub graph: Digest,
     pub schema: Digest,
     sections: Vec<Section>,
+    signed: Option<Signed>,
 }
 
 impl Manifest {
@@ -97,12 +117,52 @@ impl Manifest {
             graph,
             schema,
             sections,
+            signed: None,
         })
+    }
+
+    /// Signs the manifest with the Ed25519 signing key whose 32-byte seed is `secret`, naming its
+    /// public half beside the signature.
+    pub fn sign(&mut self, secret: &[u8; 32]) {
+        let signing = SigningKey::from_bytes(secret);
+        let key = Key(signing.verifying_key().to_bytes());
+        self.signed = None;
+        let mut body = self.encode();
+        if let Some(flag) = body.last_mut() {
+            *flag = 1;
+        }
+        body.extend_from_slice(&key.0);
+        let signature = signing.sign(&body).to_bytes();
+        self.signed = Some(Signed { key, signature });
+    }
+
+    /// The public key the manifest is signed with, `None` for a manifest built with no key.
+    #[must_use]
+    pub fn key(&self) -> Option<&Key> {
+        self.signed.as_ref().map(|signed| &signed.key)
+    }
+
+    /// Whether `key` signed the manifest: the one check a pack the platform did not sign passes
+    /// before any of its sections is trusted.
+    ///
+    /// # Errors
+    /// [`Error::Unsigned`] for a manifest with no signature, one signed with another key, or a
+    /// signature that is not the key's over these bytes.
+    pub fn verify(&self, key: &Key) -> Result<(), Error> {
+        let Some(signed) = self.signed.as_ref().filter(|signed| signed.key == *key) else {
+            return Err(unsigned());
+        };
+        let verifying = VerifyingKey::from_bytes(&key.0).map_err(|_| unsigned())?;
+        let mut body = self.encode();
+        body.truncate(body.len().saturating_sub(signed.signature.len()));
+        verifying
+            .verify_strict(&body, &Signature::from_bytes(&signed.signature))
+            .map_err(|_| unsigned())
     }
 
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(97 + self.sections.len() * 50);
+        let mut out = Vec::with_capacity(98 + self.sections.len() * 50 + 96);
         for digest in [&self.engine, &self.graph, &self.schema] {
             out.extend_from_slice(&digest.0);
         }
@@ -113,7 +173,22 @@ impl Manifest {
             out.extend_from_slice(&section.digest.0);
             out.extend_from_slice(&section.size.to_le_bytes());
         }
+        match &self.signed {
+            None => out.push(0),
+            Some(signed) => {
+                out.push(1);
+                out.extend_from_slice(&signed.key.0);
+                out.extend_from_slice(&signed.signature);
+            }
+        }
         out
+    }
+
+    /// The digest of the manifest's bytes, which names the pack: its file beside the sections is
+    /// `<digest>.manifest`.
+    #[must_use]
+    pub fn digest(&self) -> Digest {
+        Digest::of(&self.encode())
     }
 
     /// The manifest `bytes` hold for `engine`.
@@ -145,11 +220,20 @@ impl Manifest {
                 }
                 sections.push(section);
             }
+            let signed = match reader.array()? {
+                [0] => None,
+                [1] => Some(Signed {
+                    key: Key(reader.array()?),
+                    signature: reader.array()?,
+                }),
+                _ => return None,
+            };
             (reader.0.is_empty() && !sections.is_empty()).then_some(Self {
                 engine: *engine,
                 graph,
                 schema,
                 sections,
+                signed,
             })
         };
         read().ok_or_else(malformed)
@@ -177,6 +261,12 @@ impl Manifest {
 #[inline(never)]
 fn malformed() -> Error {
     Error::Malformed("the manifest".to_owned())
+}
+
+#[cold]
+#[inline(never)]
+fn unsigned() -> Error {
+    Error::Unsigned
 }
 
 struct Reader<'a>(&'a [u8]);

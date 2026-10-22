@@ -30,6 +30,16 @@ interface EmitContext {
 export interface ConvexEmbeddedPluginOptions extends Layout {
   /** The default export of `convex/schema.ts`, from `defineEmbeddedSchema`. */
   schema: EmbeddedSchema;
+  /** How the device pack is built. */
+  pack?: {
+    /**
+     * The developer's Ed25519 private key as PKCS #8 PEM, read from an environment variable in
+     * CI. The pack's manifest is signed with it and carries its public half, the key a device
+     * checks every pack it downloads against; a pack built without one is installed only as the
+     * app bundles it.
+     */
+    signingKey?: string;
+  };
 }
 
 /** Bundler adapter methods supported by {@link convexEmbeddedUnplugin}. */
@@ -45,7 +55,7 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions, meta) => 
     );
   }
   const name = "convex-embedded";
-  const plugin = new Plugin(options.schema, options);
+  const plugin = new Plugin(options.schema, options, options.pack?.signingKey);
   const { shell } = plugin;
   const executable = new Executable(plugin);
   const open = () => {

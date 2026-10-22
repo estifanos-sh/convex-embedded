@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createPrivateKey, type KeyObject } from "node:crypto";
 import { copyFile, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -67,6 +67,8 @@ function component(): string {
  */
 export interface Packed {
   readonly dir: string;
+  /** The SHA-256 of the manifest's bytes in hexadecimal, which names the pack. */
+  readonly digest: string;
   /** The manifest's name among `files`: its own digest, so a placed manifest is never stale. */
   readonly root: string;
   /**
@@ -105,8 +107,12 @@ export class Packer {
     );
   }
 
-  /** The pack `bundle` compiles to, written to the directory `dir`. */
-  static async pack(bundle: Bundle, dir: string): Promise<Packed> {
+  /**
+   * The pack `bundle` compiles to, written to the directory `dir`, its manifest signed with
+   * `signingKey` when one is given (`docs/laws/engine.md`, "Pack").
+   */
+  static async pack(bundle: Bundle, dir: string, signingKey?: string): Promise<Packed> {
+    const seed = signingKey === undefined ? undefined : Packer.#seed(signingKey);
     const schema = RuntimeSchema.join(bundle.project.analysis.storeSchema);
     if (schema.hash === undefined)
       throw new EmbeddedDefinitionError("A device pack requires the store schema's hash.");
@@ -129,6 +135,8 @@ export class Packer {
       };
       await new Device(root(), functions, files, plugins, held).write(js);
       await writeFile(path.join(out, "schema"), store);
+      const key = path.join(out, "key");
+      if (seed !== undefined) await writeFile(key, seed, { mode: 0o600 });
       await run(Packer.binary(), [
         dir,
         DEVICE_ENTRY,
@@ -137,6 +145,7 @@ export class Packer {
         bundle.moduleGraphHash,
         schema.hash,
         path.join(out, "schema"),
+        ...(seed === undefined ? [] : [key]),
       ]);
     } finally {
       await rm(out, { force: true, recursive: true });
@@ -146,7 +155,8 @@ export class Packer {
       throw new EmbeddedDefinitionError(
         `The pack compiler (${Packer.binary()}) was built for another engine than this package's; run \`node tools/build.ts packer\` in a checkout to rebuild it.`,
       );
-    const named = `${createHash("sha256").update(manifest).digest("hex")}.manifest`;
+    const digest = createHash("sha256").update(manifest).digest("hex");
+    const named = `${digest}.manifest`;
     const placed: Packed["files"] = {};
     for (const file of await readdir(dir)) {
       if (file.endsWith(".manifest") && file !== named) await rm(path.join(dir, file));
@@ -158,7 +168,28 @@ export class Packer {
     await copyFile(path.join(dir, "manifest"), path.join(dir, named));
     await writeFile(path.join(dir, ".gitignore"), "*\n");
     placed[named] = { file: path.join(dir, named), size: manifest.length };
-    return { dir, root: named, files: placed, icu: { name: ICU_DATA.file, file: data } };
+    return { dir, digest, root: named, files: placed, icu: { name: ICU_DATA.file, file: data } };
+  }
+
+  /** The 32-byte seed of the Ed25519 private key `signingKey` spells as PKCS #8 PEM. */
+  static #seed(this: void, signingKey: string): Uint8Array {
+    const key = Packer.#key(signingKey);
+    const { d } = key.export({ format: "jwk" });
+    if (key.asymmetricKeyType !== "ed25519" || d === undefined)
+      throw new EmbeddedDefinitionError(
+        `The pack's signingKey is a ${key.asymmetricKeyType ?? "secret"} key; packs are signed with Ed25519.`,
+      );
+    return Buffer.from(d, "base64url");
+  }
+
+  static #key(this: void, signingKey: string): KeyObject {
+    try {
+      return createPrivateKey(signingKey);
+    } catch {
+      throw new EmbeddedDefinitionError(
+        "The pack's signingKey is no private key: pass an Ed25519 key as PKCS #8 PEM, as `openssl genpkey -algorithm ed25519` writes it.",
+      );
+    }
   }
 }
 

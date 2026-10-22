@@ -26,6 +26,8 @@ device = [
 ]
 # The engines the merge race runs ours beside; only that race links them.
 rivals = ["dep:automerge", "dep:diamond-types", "dep:jumprope", "dep:loro", "dep:yrs"]
+# A pack manifest's signature: the verify cost and refusal gate (`sign.rs`).
+sign = ["dep:pack"]
 # QuickJS-ng's engine: the compatibility gate's runner and the bytecode contract derivation.
 runtime = ["dep:pack", "dep:runtime", "runtime/compile"]
 
