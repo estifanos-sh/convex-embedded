@@ -53,6 +53,13 @@ and a write the deployment refuses is kept as a `rejected` revision rather than 
 | Rope (Boehm, Atkinson and Plass, 1995)                               | a text's visible scalars, `crates/sequence/src/v2/rope.rs`                                                                                       |
 | XXH64                                                                | frame and block checksums, chosen over CRC32C because a browser has no CRC instruction                                                           |
 
+## Collaborative text
+
+| Source                                                   | Taken                                                                                  | Changed                                                                                        | Where                                     |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| FugueMax (Weidner and Kleppmann, "The Art of the Fugue") | placement from the left origin that keeps concurrent runs from interleaving            | a record names only its left origin; ties go to the deployment log's sequence, not replica ids | [sequence](/architecture/crates/sequence) |
+| Eg-walker (Gentle and Kleppmann)                         | merging a version by replaying the edits since a common version onto the current state | the history is the deployment's linear log, so pending records fold on in counter order        | [sequence](/architecture/crates/sequence) |
+
 ## Engines and platforms
 
 | Source                            | Taken for                                                                                          | Where                                                                                                           |
@@ -78,6 +85,8 @@ sources the code names):
 - F. Putze, P. Sanders, J. Singler, [Cache-, Hash- and Space-Efficient Bloom Filters](https://doi.org/10.1007/978-3-540-72845-0_9), WEA 2007.
 - F. J. Corbató, [A Paging Experiment with the Multics System](https://multicians.org/paging-experiment.pdf), 1969.
 - R. Seidel, C. R. Aragon, [Randomized Search Trees](https://doi.org/10.1007/BF01940876), Algorithmica 16, 1996.
+- M. Weidner, M. Kleppmann, [The Art of the Fugue: Minimizing Interleaving in Collaborative Text Editing](https://arxiv.org/abs/2305.00583), IEEE TPDS 36(11), 2025.
+- J. Gentle, M. Kleppmann, [Collaborative Text Editing with Eg-walker: Better, Faster, Smaller](https://arxiv.org/abs/2409.14252), EuroSys 2025.
 - D. Comer, [The Ubiquitous B-Tree](https://doi.org/10.1145/356770.356776), ACM Computing Surveys 11(2), 1979.
 - H.-J. Boehm, R. Atkinson, M. Plass, [Ropes: an Alternative to Strings](https://doi.org/10.1002/spe.4380251203), Software: Practice and Experience 25(12), 1995.
 
