@@ -136,6 +136,10 @@
           "slug": "/architecture/overview"
         },
         {
+          "title": "The CAS model",
+          "slug": "/architecture/cas"
+        },
+        {
           "title": "The TypeScript package",
           "slug": "/architecture/packages"
         },

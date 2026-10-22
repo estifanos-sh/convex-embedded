@@ -176,7 +176,8 @@ A replicated mutation `notes.add` called on the device:
    for a client. The component's sequencer receives the record, compiles its collaborative-field
    edits against the base the device wrote on (merge, head, or none), and fans the change out to
    every watched page it touched. A handler that throws is refused, and its write becomes a
-   `rejected` revision on the device rather than vanishing.
+   `rejected` revision on the device rather than vanishing. How the deployment's run decides
+   between the device's write and its own is [the CAS model](/architecture/cas).
 6. **Settlement.** The answer arrives as a frame. The driver settles each record in one store
    transaction: device ids are bound to deployment ids, the envelope is deleted, the outbox gets
    a `settled` frame, and a refusal is archived with its code.
@@ -218,5 +219,6 @@ onto the crates, and each crate has a page of its own under Crates.
 [Design history](/architecture/decisions) tells why the store is its own log-structured engine
 rather than the SQLite-based store it replaced, why handlers run in QuickJS-ng, and why a device
 runs a pack compiled ahead of time, with the numbers each decision was made on.
-[Influences](/architecture/influences) maps the databases, papers and Convex sources the design
+[The CAS model](/architecture/cas) explains the one rule every replicated write is decided by,
+and the prior art it rests on. [Influences](/architecture/influences) maps the databases, papers and Convex sources the design
 draws from to the places they show up.

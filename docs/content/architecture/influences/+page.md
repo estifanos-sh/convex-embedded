@@ -28,6 +28,21 @@ it does it Convex's way, and the code names the Convex source it follows.
 Where we differ, the difference is the device's: offline, the store is the device's whole truth,
 and a write the deployment refuses is kept as a `rejected` revision rather than lost.
 
+## Concurrency control
+
+How a device's write is decided, [the CAS model](/architecture/cas), is compare-and-swap at the
+grain of a mutation: the device's run is an optimistic attempt and the deployment's run of the same
+handler, on Convex's own optimistic concurrency control, decides it. That page compares it with each
+source below.
+
+| Source                                                        | Taken                                                                                 | Changed                                                                                         |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Compare-and-swap (Herlihy, 1991)                              | write only if what is there is what was expected                                      | the expectation is a mutation's decision, and the losing write is kept as a revision            |
+| Optimistic concurrency control (Kung and Robinson, 1981)      | run on local copies, validate, then write                                             | validation is the deployment re-running the handler; a failed one is not restarted              |
+| HTTP conditional requests (RFC 9110 §13), DynamoDB conditions | a write conditional on the current state, against the lost update                     | the condition is the application's handler                                                      |
+| Git fast-forward and `--force-with-lease`                     | a ref moves only from the state the pusher based on                                   | collaborative edits name identities, so they land on top of everything since their base         |
+| Bayou (SOSP 1995), Coda disconnected operation (TOCS 1992)    | tentative writes shown at once, replayed and checked at a server that fixes the order | the check and the resolution are one thing, the application's mutation; nothing waits on a user |
+
 ## Storage engines
 
 | Source                                | Taken                                                                                   | Changed                                                                                | Where                                     |
@@ -89,6 +104,15 @@ sources the code names):
 - J. Gentle, M. Kleppmann, [Collaborative Text Editing with Eg-walker: Better, Faster, Smaller](https://arxiv.org/abs/2409.14252), EuroSys 2025.
 - D. Comer, [The Ubiquitous B-Tree](https://doi.org/10.1145/356770.356776), ACM Computing Surveys 11(2), 1979.
 - H.-J. Boehm, R. Atkinson, M. Plass, [Ropes: an Alternative to Strings](https://doi.org/10.1002/spe.4380251203), Software: Practice and Experience 25(12), 1995.
+
+Concurrency control (each compared in [the CAS model](/architecture/cas)):
+
+- M. Herlihy, [Wait-free synchronization](https://doi.org/10.1145/114005.102808), ACM TOPLAS 13(1), 1991.
+- H. T. Kung, J. T. Robinson, [On optimistic methods for concurrency control](https://doi.org/10.1145/319566.319567), ACM TODS 6(2), 1981.
+- [RFC 9110, §13 Conditional Requests](https://www.rfc-editor.org/rfc/rfc9110.html#section-13); Amazon DynamoDB, [Condition expressions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.ConditionExpressions.html); [`git push`](https://git-scm.com/docs/git-push).
+- Convex, [OCC and atomicity](https://docs.convex.dev/database/advanced/occ).
+- D. B. Terry et al., [Managing update conflicts in Bayou, a weakly connected replicated storage system](https://doi.org/10.1145/224056.224070), SOSP 1995.
+- J. J. Kistler, M. Satyanarayanan, [Disconnected operation in the Coda File System](https://doi.org/10.1145/146941.146942), ACM TOCS 10(1), 1992.
 
 Projects and design documents:
 
