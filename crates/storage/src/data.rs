@@ -334,6 +334,18 @@ impl Data {
         Ok(Doc { bytes, stored })
     }
 
+    /// The row `value` stores, with its declared columns' order keys, as a write takes it.
+    pub(crate) fn restored(&self, value: &[u8]) -> Result<Doc, StorageError> {
+        let data = value.get(8..).ok_or_else(decoded_time)?;
+        let mut bytes = Vec::with_capacity(value.len() + 17 * self.columns.len());
+        bytes.extend_from_slice(value);
+        self.cols(&mut self.entries(data)?, &mut bytes)?;
+        Ok(Doc {
+            bytes,
+            stored: value.len(),
+        })
+    }
+
     /// The creation time and declared columns' order keys of the document stored as `value`, its
     /// creation time first: nothing else of it is copied out.
     pub(crate) fn keys(&self, value: &[u8]) -> Result<Doc, StorageError> {

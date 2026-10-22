@@ -35,13 +35,13 @@ pub struct Insert {
 impl Insert {
     pub fn encode(&self, out: &mut Writer) {
         out.str(&self.table);
-        out.str(&self.local_id);
+        out.id(&self.local_id);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
-            local_id: input.str()?,
+            local_id: input.id()?,
         })
     }
 }
@@ -55,13 +55,13 @@ pub struct Read {
 impl Read {
     pub fn encode(&self, out: &mut Writer) {
         out.str(&self.table);
-        out.str(&self.row_id);
+        out.id(&self.row_id);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
-            row_id: input.str()?,
+            row_id: input.id()?,
         })
     }
 }
@@ -116,7 +116,7 @@ impl Image {
             } => {
                 out.u64(0);
                 out.str(table);
-                out.str(row_id);
+                out.id(row_id);
                 Value::write(value, out);
                 out.list(collaborative, &mut |out, v0| {
                     out.str(v0);
@@ -126,7 +126,7 @@ impl Image {
             Self::Deleted { table, row_id } => {
                 out.u64(1);
                 out.str(table);
-                out.str(row_id);
+                out.id(row_id);
             }
         }
     }
@@ -135,14 +135,14 @@ impl Image {
         Ok(match input.tag(2)? {
             0 => Self::Value {
                 table: input.str()?,
-                row_id: input.str()?,
+                row_id: input.id()?,
                 value: Value::read(input)?,
                 collaborative: input.list(&mut |input| input.str())?,
                 creation_time: input.f64()?,
             },
             _ => Self::Deleted {
                 table: input.str()?,
-                row_id: input.str()?,
+                row_id: input.id()?,
             },
         })
     }
@@ -184,7 +184,7 @@ impl Checkpoint {
     pub fn encode(&self, out: &mut Writer) {
         out.str(&self.operation);
         out.str(&self.table);
-        out.str(&self.row_id);
+        out.id(&self.row_id);
         out.option(self.rev_id.as_ref(), &mut |out, v0| {
             out.str(v0);
         });
@@ -200,7 +200,7 @@ impl Checkpoint {
         Ok(Self {
             operation: input.str()?,
             table: input.str()?,
-            row_id: input.str()?,
+            row_id: input.id()?,
             rev_id: input.option(&mut |input| input.str())?,
             revision: input.option(&mut |input| Value::read(input))?,
             id_paths: input.list(&mut |input| input.str())?,

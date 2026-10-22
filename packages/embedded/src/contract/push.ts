@@ -32,20 +32,20 @@ export const PUSH_DECLARATION = {
   root: "Push",
   types: {
     Runtime: { fields: { schemaHash: "str", moduleGraphHash: "str", contractId: "str" } },
-    Insert: { fields: { table: "str", localId: "str" } },
-    Read: { fields: { table: "str", rowId: "str" } },
+    Insert: { fields: { table: "str", localId: "id" } },
+    Read: { fields: { table: "str", rowId: "id" } },
     Base: { fields: { ref: "str", seq: "i64", floor: "i64" } },
     Image: {
       tag: "content",
       variants: {
         value: {
           table: "str",
-          rowId: "str",
+          rowId: "id",
           value: "value",
           collaborative: "str[]",
           creationTime: "f64",
         },
-        deleted: { table: "str", rowId: "str" },
+        deleted: { table: "str", rowId: "id" },
       },
     },
     Unset: { fields: { image: "u32", fields: "str[]" } },
@@ -53,7 +53,7 @@ export const PUSH_DECLARATION = {
       fields: {
         operation: "str",
         table: "str",
-        rowId: "str",
+        rowId: "id",
         revId: "str?",
         revision: "value?",
         idPaths: "str[]",

@@ -656,7 +656,6 @@ impl Txn<'_> {
                         .unwrap_or_default();
                 }
             }
-            self.refs_note_push(&mutation, &push.record)?;
             self.write_push_envelope(push, &result)?;
         } else if !writes.is_empty() {
             return Err(StorageError::Invariant(

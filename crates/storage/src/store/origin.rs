@@ -278,7 +278,8 @@ impl Txn<'_> {
 
     /// Rebuilds `push`, as `identity`'s partition of `generation` holds it, whole: its runtime's
     /// strings, its logical fingerprint, and each image its row's queued base with what its write
-    /// changed. Its mutation id is the one its decode named.
+    /// changed, each id it names of a row or file settled since by its hosted id. Its mutation id
+    /// is the one its decode named.
     pub(super) fn queued_read(
         &self,
         generation: i64,
@@ -320,7 +321,7 @@ impl Txn<'_> {
             }
             *value = Value::Object(whole);
         }
-        Ok(())
+        self.push_named(generation, identity, push)
     }
 
     /// Names `push`, as `identity`'s partition of `generation` holds it, as it went: its

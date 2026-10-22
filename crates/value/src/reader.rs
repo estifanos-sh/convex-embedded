@@ -177,6 +177,26 @@ impl<'a> Reader<'a> {
         self.text().map(str::to_owned)
     }
 
+    /// An id [`Writer::id`] wrote.
+    pub fn id(&mut self) -> Result<String, Refusal> {
+        let start = self.at;
+        let Some(length) = self.u64()?.checked_sub(1) else {
+            let table = self.text()?;
+            let bits = self.take(16)?;
+            let minted = <[u8; 16]>::try_from(bits)
+                .ok()
+                .filter(|_| !table.is_empty() && !table.contains('|'))
+                .map(|bits| crate::Minted { table, bits }.text());
+            return minted.map_or_else(|| self.refuse("a minted id's table"), Ok);
+        };
+        let length = usize::try_from(length).unwrap_or(usize::MAX);
+        let bytes = self.take(length)?;
+        std::str::from_utf8(bytes).map(str::to_owned).or_else(|_| {
+            self.at = start;
+            self.refuse("UTF-8 text")
+        })
+    }
+
     pub fn tag(&mut self, variants: u64) -> Result<u64, Refusal> {
         let tag = self.u64()?;
         if tag < variants {

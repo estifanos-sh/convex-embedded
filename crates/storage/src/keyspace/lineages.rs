@@ -3,6 +3,7 @@
 //! [id]` → the other id of the pair, keyed once by the hosted id and once by the minted id, each
 //! as a document key holds it ([`super::documents::id_field`]), so the two never share a key.
 
+use super::names::Kind;
 use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
@@ -35,7 +36,20 @@ impl Keys<'_> {
         table: &str,
         id: &str,
     ) -> Result<Option<String>, StorageError> {
-        let key = self.rowed(Table::Lineages, identity, table, id)?;
+        self.lineage_read_at(self.generation, identity, table, id)
+    }
+
+    /// [`Self::lineage_read`] in `generation`'s partition `identity`.
+    pub(crate) fn lineage_read_at(
+        &mut self,
+        generation: i64,
+        identity: &str,
+        table: &str,
+        id: &str,
+    ) -> Result<Option<String>, StorageError> {
+        let scoped = Self::table_at(Table::Lineages, generation)
+            .ordinal(self.ordinal(Kind::Identity, identity)?);
+        let key = self.row_named(scoped, table, id)?;
         self.read(key.as_bytes())?
             .map(|bytes| Values::new(&bytes).packed())
             .transpose()

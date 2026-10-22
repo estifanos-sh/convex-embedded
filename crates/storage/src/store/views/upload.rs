@@ -1,7 +1,8 @@
 use super::{scoped, subviews};
+use crate::store::refs::Settled;
 use crate::store::{
-    IdMapping, IdMappingContent, PendingUpload, StorageError, UploadClaim, UploadLeaseWrite,
-    UploadReceipt,
+    CommitResult, IdMapping, IdMappingContent, PendingUpload, StorageError, UploadClaim,
+    UploadLeaseWrite, UploadReceipt,
 };
 
 scoped! { Upload, Lease, Receipt }
@@ -41,14 +42,16 @@ impl Upload<'_> {
         })
     }
 
-    /// Records the hosted id of an upload this stay holds claimed, and deletes the
-    /// upload; answers whether it held it.
+    /// Records the hosted id of an upload this stay holds claimed, deletes the upload and files
+    /// the file under the hosted id, its minted id kept as its lineage (docs/laws/identity.md,
+    /// References); answers the commit that rewrote the rows naming it, or `None` when it held no
+    /// such upload.
     pub fn complete(
         &self,
         local_storage_id: &str,
         convex_id: &str,
         now_ms: i64,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<Option<CommitResult>, StorageError> {
         self.store.read(|txn| {
             if convex_id.is_empty() {
                 return Err(StorageError::Unsatisfiable(
@@ -63,33 +66,44 @@ impl Upload<'_> {
                 let completed = txn
                     .driver
                     .keys(&mut |keys| keys.upload_complete(&identity, local_storage_id, owner))?;
-                if completed {
-                    let deleted = matches!(
-                        existing.as_ref().map(|mapping| &mapping.mapping),
-                        Some(IdMappingContent::Deleted { .. })
-                    );
-                    let convex_id = convex_id.to_owned();
-                    let mapping = IdMapping {
-                        table: "_storage".to_owned(),
-                        local_id: local_storage_id.to_owned(),
-                        mapping: if deleted {
-                            IdMappingContent::Deleted {
-                                convex_id: Some(convex_id),
-                            }
-                        } else {
-                            IdMappingContent::Mapped { convex_id }
-                        },
-                        created_time: existing
-                            .as_ref()
-                            .map_or(now_ms, |mapping| mapping.created_time),
-                        updated_time: now_ms,
-                    };
-                    txn.id_write(&mapping)?;
-                    if deleted {
-                        txn.file_release_here(local_storage_id)?;
-                    }
+                drop(identity);
+                if !completed {
+                    return Ok(None);
                 }
-                Ok(completed)
+                let deleted = matches!(
+                    existing.as_ref().map(|mapping| &mapping.mapping),
+                    Some(IdMappingContent::Deleted { .. })
+                );
+                let mapping = IdMapping {
+                    table: "_storage".to_owned(),
+                    local_id: local_storage_id.to_owned(),
+                    mapping: if deleted {
+                        IdMappingContent::Deleted {
+                            convex_id: Some(convex_id.to_owned()),
+                        }
+                    } else {
+                        IdMappingContent::Mapped {
+                            convex_id: convex_id.to_owned(),
+                        }
+                    },
+                    created_time: existing
+                        .as_ref()
+                        .map_or(now_ms, |mapping| mapping.created_time),
+                    updated_time: now_ms,
+                };
+                txn.id_write(&mapping)?;
+                if deleted {
+                    txn.file_release_here(local_storage_id)?;
+                }
+                txn.rekey(&[Settled {
+                    table: "_storage",
+                    minted: local_storage_id,
+                    hosted: convex_id,
+                }])?
+                .map(Some)
+                .ok_or_else(|| {
+                    StorageError::Invariant("a completed upload maps no file".to_owned())
+                })
             })
         })
     }

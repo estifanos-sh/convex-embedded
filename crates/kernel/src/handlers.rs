@@ -1553,7 +1553,13 @@ impl Handlers {
                 "store() expects a Blob.",
             ));
         };
-        let storage_id = format!("_storage|{}", Hex::encode(&self.entropy.read()[..16]));
+        let mut bits = [0; 16];
+        bits.copy_from_slice(&self.entropy.read()[..16]);
+        let storage_id = value::Minted {
+            table: "_storage",
+            bits,
+        }
+        .text();
         let stage = cx.store.stage().open().map_err(typed)?;
         for piece in bytes.chunks(stage.chunk.max(1)) {
             if let Err(error) = cx.store.stage().append(stage.stage, piece) {

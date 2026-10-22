@@ -65,17 +65,20 @@ impl Txn<'_> {
                 continue;
             }
             // A file this device deleted, or saw the deployment delete, never comes back: ids are
-            // never reused.
-            if self
-                .id_hosted("_storage", &remote.storage_id)?
-                .is_some_and(|mapping| matches!(mapping.mapping, IdMappingContent::Deleted { .. }))
-            {
-                continue;
-            }
-            let Some(local) =
-                self.local_for(&storage, &remote.storage_id, super::id::Alias::Record(now))?
-            else {
-                continue;
+            // never reused. One this device uploaded is filed under its hosted id.
+            let local = match self.id_hosted("_storage", &remote.storage_id)? {
+                Some(mapping) if matches!(mapping.mapping, IdMappingContent::Deleted { .. }) => {
+                    continue;
+                }
+                Some(mapping) => mapping.local_id,
+                None => match self.local_for(
+                    &storage,
+                    &remote.storage_id,
+                    super::id::Alias::Record(now),
+                )? {
+                    Some(local) => local,
+                    None => continue,
+                },
             };
             let identity = self.identity_key.read();
             let held = self

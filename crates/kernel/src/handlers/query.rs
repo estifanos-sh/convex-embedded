@@ -1404,7 +1404,7 @@ impl Session<'_, '_> {
             |held| vec![held],
         ) {
             let local = if super::ids::owner(id).is_some() {
-                id.to_owned()
+                self.env.store.id().filed(id).map_err(typed)?
             } else {
                 match self.mapped(candidate, id)? {
                     Some(local) => local,

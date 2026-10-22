@@ -11,14 +11,18 @@
 //!   rows held (flat); and of a row inserted offline whose collaborative text `k` and `10k` later
 //!   offline mutations wrote, whose field state the settlement files under the hosted id with the
 //!   row (linear).
+//! - `rekey a file`: a file stored offline and `k` and `10k` rows an offline mutation inserted
+//!   naming it, then its upload's completion answering its hosted id: its allocations and engine
+//!   operations (linear), the file and the rows naming it filed and named by the hosted id.
 
 use std::path::Path;
 
 use storage::{
-    AuthoritativeRow, ColumnDef, EmbeddedStore, IndexDef, Membership, MergeFieldDef,
-    MergeFieldKind, RemoteIdMapping, RemoteMember, RemotePageWrite, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite,
-    StorageError, StoreSchema, TableDef, TablePlacement, Value,
+    AuthoritativeRow, ColumnDef, EmbeddedStore, FileStoreInput, IndexDef, Membership,
+    MergeFieldDef, MergeFieldKind, RemoteIdMapping, RemoteMember, RemotePageWrite,
+    RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects, RunFinish, RunPush, RunRoom,
+    RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement, UploadLeaseWrite,
+    Value,
 };
 use value::Object;
 
@@ -28,6 +32,7 @@ use crate::HEAP;
 
 pub(super) const REFS: &str = "refs";
 const TEXTS: &str = "texts";
+const ATTACHMENTS: &str = "attachments";
 
 const ROOM: RunRoom = RunRoom {
     read: usize::MAX,
@@ -101,6 +106,30 @@ pub(super) fn schema() -> StoreSchema {
                         Value::Object(Object::from([(
                             "body".to_owned(),
                             field(typed("string"), false),
+                        )])),
+                    ),
+                ])))),
+                indexes: Vec::new(),
+                search_indexes: Vec::new(),
+            }),
+            std::sync::Arc::new(TableDef {
+                name: ATTACHMENTS.to_owned(),
+                placement: TablePlacement::Replicated,
+                columns: Vec::new(),
+                merge_fields: Vec::new(),
+                document: Some(value::Encoded::from(&Value::Object(Object::from([
+                    ("type".to_owned(), Value::String("object".to_owned())),
+                    (
+                        "value".to_owned(),
+                        Value::Object(Object::from([(
+                            "file".to_owned(),
+                            field(
+                                Value::Object(Object::from([
+                                    ("type".to_owned(), Value::String("id".to_owned())),
+                                    ("tableName".to_owned(), Value::String("_storage".to_owned())),
+                                ])),
+                                false,
+                            ),
                         )])),
                     ),
                 ])))),
@@ -383,6 +412,77 @@ fn rekeyed_text(dir: &Path, edits: usize) -> Result<(u64, u64), StorageError> {
     Ok(measured)
 }
 
+/// The allocations and engine operations of the upload completion that answers the hosted id of
+/// a file stored offline while `k` rows an offline mutation inserted name it.
+fn rekeyed_file(dir: &Path, k: usize) -> Result<(u64, u64), StorageError> {
+    let (store, _) = open(dir, &format!("scale-refs-rekey-file-{k}"))?;
+    let file = crate::fixture::minted("_storage", 0);
+    let stage = store.stage().open()?;
+    store.stage().append(stage.stage, b"file")?;
+    store.file().write(
+        stage.stage,
+        FileStoreInput {
+            storage_id: file.clone(),
+            content_type: None,
+            source: None,
+            sha256: None,
+            created_time: 1,
+            updated_time: 1,
+        },
+    )?;
+    store.upload().lease().write(UploadLeaseWrite::Claimed {
+        now_ms: 1,
+        after: None,
+        posting: std::sync::Arc::from([]),
+    })?;
+    start(&store, "attach")?;
+    let rows: Vec<String> = (0..k)
+        .map(|at| crate::fixture::minted(ATTACHMENTS, at))
+        .collect();
+    for row in &rows {
+        store.run().write(
+            &RunWrite::Insert {
+                table: ATTACHMENTS.to_owned(),
+                id: row.clone(),
+                root: true,
+            },
+            ROOM,
+            &Value::Object(Object::from([(
+                "file".to_owned(),
+                Value::String(file.clone()),
+            )]))
+            .encode(),
+        )?;
+    }
+    finish(&store)?;
+    let hosted = convex_id(1 << 41);
+    let operations = store.maintenance().counters().operations;
+    let (usage, completed) = HEAP.measure(|| store.upload().complete(&file, &hosted, 2));
+    let measured = (
+        usage.blocks,
+        store.maintenance().counters().operations - operations,
+    );
+    let page = store.doc().read(ATTACHMENTS, &rows, None, false)?;
+    let bytes: Vec<u8> = page.rows.pieces().concat();
+    let names = |id: &str| {
+        bytes
+            .windows(id.len())
+            .filter(|at| *at == id.as_bytes())
+            .count()
+    };
+    if completed?.is_none()
+        || store.file().read(&hosted)?.is_none()
+        || store.file().read(&file)?.is_some()
+        || names(&hosted) != k
+        || names(&file) != 0
+    {
+        return Err(StorageError::Invariant(
+            "a settled file is not filed and named by its hosted id".to_owned(),
+        ));
+    }
+    Ok(measured)
+}
+
 /// The allocations and engine operations of the settlement of mutation `insert`, committed at
 /// `seq`, answering the hosted id of `table`'s row `target`.
 fn settled(
@@ -491,6 +591,13 @@ pub(crate) fn run(dir: &Path) -> Result<bool, StorageError> {
         ("engine operations", few.1, many.1),
     ] {
         held &= super::linear("ids", "rekey by field records", unit, 16, at, at_m);
+    }
+    let (few, many) = (rekeyed_file(dir, 16)?, rekeyed_file(dir, 160)?);
+    for (unit, at, at_m) in [
+        ("allocations", few.0, many.0),
+        ("engine operations", few.1, many.1),
+    ] {
+        held &= super::linear("ids", "rekey a file", unit, 16, at, at_m);
     }
     Ok(held)
 }

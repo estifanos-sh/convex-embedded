@@ -1326,7 +1326,7 @@ impl<'a, 'e> Session<'a, 'e> {
     /// id it maps to.
     fn local_file(&self, storage_id: &str) -> Result<String, Fault> {
         if ids::owner(storage_id).is_some() {
-            return Ok(storage_id.to_owned());
+            return self.env.store.id().filed(storage_id).map_err(typed);
         }
         Ok(self
             .env

@@ -1,7 +1,7 @@
-import { Hex } from "../lib/digest";
+import { Minted } from "../lib/minted";
 
 export function localStorageId(): string {
-  return `_storage|${Hex.encode(globalThis.crypto.getRandomValues(new Uint8Array(16)))}`;
+  return Minted.text("_storage", globalThis.crypto.getRandomValues(new Uint8Array(16)));
 }
 
 /** `bytes` as a view a `Blob` takes, copied only when it lies in shared memory. */

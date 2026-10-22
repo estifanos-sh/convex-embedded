@@ -207,7 +207,7 @@ impl Uploads {
                 };
                 match reserved {
                     Ok(Some(Reservation::Bound(storage_id))) => {
-                        self.complete(session, &upload, storage_id, "reserved")?;
+                        self.complete(session, &mut tick, &upload, storage_id, "reserved")?;
                     }
                     Ok(Some(Reservation::Url(upload_url))) => {
                         if let Some(claim) = Self::claimed(session, &upload)? {
@@ -222,7 +222,7 @@ impl Uploads {
                 }
                 self.walk_on(session, &mut tick)?;
             }
-            Step::Binding { upload } => match self.bound(session, &upload, result) {
+            Step::Binding { upload } => match self.bound(session, &mut tick, &upload, result) {
                 Ok(()) => {
                     if next {
                         self.walk_on(session, &mut tick)?;
@@ -302,7 +302,7 @@ impl Uploads {
         while let Some(claimed) = self.claim(session)? {
             match claimed {
                 Claimed::Mapped(upload, storage_id) => {
-                    self.complete(session, &upload, storage_id, "mapped")?;
+                    self.complete(session, tick, &upload, storage_id, "mapped")?;
                 }
                 Claimed::Unsendable(reason) => tick.diagnostic(reason),
                 Claimed::Posted(upload, receipt) => return self.bind(session, upload, &receipt),
@@ -499,9 +499,12 @@ impl Uploads {
         })
     }
 
+    /// Completes `upload` as the file the deployment stored as `storage_id`: the store files it
+    /// under that id, and the rows naming it are named to `tick`.
     fn complete(
         &mut self,
         session: &Session,
+        tick: &mut RemoteTick,
         upload: &PendingUpload,
         storage_id: String,
         what: &str,
@@ -514,7 +517,9 @@ impl Uploads {
                 .upload()
                 .complete(&local_storage_id, &storage_id, now_ms)?)
         })?;
-        if completed {
+        if let Some(commit) = completed {
+            tick.rows_applied += commit.rows.len();
+            tick.committed(&commit);
             Ok(())
         } else {
             Err(RemoteError::Protocol(format!(
@@ -540,12 +545,13 @@ impl Uploads {
     fn bound(
         &mut self,
         session: &Session,
+        tick: &mut RemoteTick,
         upload: &PendingUpload,
         result: FunctionResult,
     ) -> RemoteResult<()> {
         match Self::classify(result)? {
             Answer::Value(bound) => {
-                self.complete(session, upload, Reservation::bound(bound)?, "posted")
+                self.complete(session, tick, upload, Reservation::bound(bound)?, "posted")
             }
             Answer::Refused(error) => {
                 let local_storage_id = upload.local_storage_id.clone();

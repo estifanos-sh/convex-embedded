@@ -205,15 +205,23 @@ unplace's target), and applies only where they hold, so no op lands by position 
   lands as the minted id, so an index, search filter or page over a reference matches by the id
   the row is filed under. Offline ids are ephemeral: the settlement that answers the row's hosted
   id files it under that id in its own transaction (its document, index, order and search entries,
-  mapping and head, pending change, revisions, collaborative fields, accepted and queued bases),
-  keeps the minted id as the row's lineage ("Row lineage"), and rewrites what named the minted id:
-  each write that stores one of a row filed under it still records its row, and each queued push
-  holding one records itself, under `[Refs]`, so the settlement reads exactly those, never a table
-  or the queue. A write that names a minted id whose row is filed under its hosted id stores the
-  hosted id, and a call handed one (`get`, `normalizeId`, a write, any argument at any position)
-  reaches the row by its lineage, so an id an application kept still names its row; an insert that
-  leaves the device unsettled drops its records. A file the device does not hold yet lands as a stable alias,
-  recorded as that hosted id's mapping, and the file adopts it when it arrives. A hosted id names
+  mapping and head, pending change, revisions, collaborative fields, accepted base), keeps the
+  minted id as the row's lineage ("Row lineage"), and rewrites the rows that named the minted id:
+  each write that stores one of a row filed under it still records its row under `[Refs]`, so the
+  settlement reads exactly those, never a table. A file this device stores is minted the same way
+  (`_storage|…`) and is filed under its hosted id, the minted id kept as its lineage, by the
+  transaction that completes its upload, which rewrites the rows its `[Refs]` name likewise. A
+  queued push keeps the ids its mutation ran with, its queued bases under them, and is read through
+  their lineage, so a settlement rewrites no push and a keystroke records nothing. A write that
+  names a minted id whose row or file is filed under its hosted id stores the hosted id, and a call
+  handed one (`get`, `normalizeId`, a write, any argument at any position) reaches it by its
+  lineage, so an id an application kept still names its row; an insert that leaves the device
+  unsettled drops its records. A row whose insert never settles and is never dropped keeps its
+  records while the outbox holds the write that inserts it, which bounds them. The fields a
+  snapshot is being installed into stay resident between its pages; a settlement drops those of the
+  settling row alone, which the deployment holds no row of to install. A file the device does not
+  hold yet lands as a stable alias, recorded as that hosted id's mapping, and the file adopts it
+  when it arrives. A hosted id names
   its table by its number: the device keeps the number of each table a page or settlement carried
   a row of ("Bounds"), so an id a call names without its table finds it, as Convex's does; a
   `v.id` of a table whose number the device has not learned holds any hosted id, which the replay

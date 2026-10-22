@@ -834,12 +834,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 bits: [2; 16],
             }
             .text();
-            for holder in [
-                crate::keyspace::refs::Holder::Row(TABLE.to_owned(), holder),
-                crate::keyspace::refs::Holder::Push("mutation".to_owned()),
-            ] {
-                keys.ref_write(IDENTITY, TABLE, &id, &holder)?;
-            }
+            keys.ref_write(IDENTITY, TABLE, &id, TABLE, &holder)?;
         }
         Table::Lineages => keys.lineage_write(
             IDENTITY,

@@ -941,7 +941,11 @@ enum Bound {
 }
 
 fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<Bound> {
-    envelope.local_images.clone_from(&envelope.written);
+    envelope.local_images = envelope
+        .written
+        .iter()
+        .map(|(table, row_id)| Ok((table.clone(), store.id().filed(row_id)?)))
+        .collect::<RemoteResult<_>>()?;
     if names_upload(store, envelope)? {
         return Ok(Bound::Uploading);
     }

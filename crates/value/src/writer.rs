@@ -254,6 +254,19 @@ impl<'a> Writer<'a> {
         self.bytes(value.as_bytes());
     }
 
+    /// The id `text`: one a device minted as `0`, its table and its sixteen bytes; any other as
+    /// its length plus one and its bytes.
+    pub fn id(&mut self, text: &str) {
+        if let Some(minted) = crate::Minted::decode(text) {
+            self.u64(0);
+            self.str(minted.table);
+            self.extend(&minted.bits);
+        } else {
+            self.count(text.len() + 1);
+            self.extend(text.as_bytes());
+        }
+    }
+
     pub fn bytes(&mut self, value: &[u8]) {
         self.count(value.len());
         self.extend(value);
