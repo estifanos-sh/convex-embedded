@@ -634,7 +634,7 @@ export class EmbeddedClient implements QuerySource {
       replication: { status: "closed" },
       session: IDLE_SESSION,
     });
-    for (const watch of this.watches) watch.stop();
+    for (const watch of this.watches) watch.end();
     // A runner whose open failed was never adopted, so nothing but this close reaches it.
     const { runner } = this.settings;
     return (

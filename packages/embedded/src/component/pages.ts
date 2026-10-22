@@ -9,7 +9,7 @@ import { Flags, type Building } from "./flags";
 import { Holders } from "./holders";
 import { Pass } from "./pass";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
-import { WIRE_INBOX_PAGES } from "../contract/generated";
+import { WIRE_INBOX_PAGES, WIRE_PAGE_ROWS } from "../contract/generated";
 
 const orderValidator = v.union(v.literal("asc"), v.literal("desc"));
 
@@ -49,7 +49,14 @@ export const boundaryValidator = v.object({
   ),
 });
 
-const memberValidator = v.object({ table: v.string(), id: v.string(), hash: v.string() });
+export const memberValidator = v.object({ table: v.string(), id: v.string(), hash: v.string() });
+
+/** A bucket of a page's members, as its `members` row holds it (`Pages`). */
+export const memberBucketValidator = v.object({
+  pageId: v.id("pages"),
+  bucket: v.number(),
+  members: v.array(memberValidator),
+});
 
 const pageFields = {
   query: v.string(),
@@ -64,7 +71,6 @@ const pageFields = {
   rows: v.optional(v.number()),
   /** A device's boundary the page starts past, until a run resolves it to `cursor`. */
   boundary: v.optional(boundaryValidator),
-  members: v.array(memberValidator),
   /**
    * The base its members and result part stand at: one on for each `ack` applied, and as a read
    * writes them, 0 for a page it opens and two past the base it replaces for one it re-runs, a
@@ -90,17 +96,25 @@ export const storedPageValidator = v.object({
   replicaId: v.string(),
   epoch: v.number(),
   ...pageFields,
+  /** How many buckets its members are kept in (`members`), which an ack finds a row's by. */
+  buckets: v.number(),
 });
 
-/** A page as a read answers it, with its dirty flag. */
+/**
+ * A page as a read answers it, with its dirty flag and its members: each row it holds and the
+ * hash of the body the replica last took up of it, kept in buckets of their own (`members`), so an
+ * ack writes the buckets it changed, never the page.
+ */
 export const pageValidator = v.object({
   ...storedPageValidator.fields,
+  members: v.array(memberValidator),
   dirty: v.boolean(),
 });
 
 /** A page as a re-run leaves it, with the holders and shapes its reads name. */
 export const pageInputValidator = v.object({
   ...pageFields,
+  members: v.array(memberValidator),
   dirty: v.boolean(),
   holders: v.array(v.object({ topic: v.bytes(), table: v.string(), lo: v.bytes(), hi: v.bytes() })),
   shapes: v.array(shapeValidator),
@@ -114,7 +128,8 @@ export const scopeValidator = {
 
 export type PageInput = Infer<typeof pageInputValidator>;
 type Scope = { identity?: string; replicaId: string; epoch: number };
-type Page = Doc<"pages"> & { dirty: boolean };
+type Member = Infer<typeof memberValidator>;
+type Page = Doc<"pages"> & { members: Member[]; dirty: boolean };
 type Holder = PageInput["holders"][number];
 
 /** Dirty page ids one inbox read answers. */
@@ -150,7 +165,8 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
       ids.map(async (id) => {
         const page = await this.#owned(scope, id);
         if (page === null) return null;
-        return { ...page, dirty: (await flags.read(id))?.dirty ?? false };
+        const members = (await this.#buckets(id)).flatMap((bucket) => bucket.members);
+        return { ...page, members, dirty: (await flags.read(id))?.dirty ?? false };
       }),
     );
   }
@@ -192,6 +208,66 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
     if (current === null) await this.ctx.db.insert("epochs", { epoch: to });
     else await this.ctx.db.patch("epochs", current._id, { epoch: to });
     return { from, to };
+  }
+
+  /**
+   * Deletes the members of a page that is gone, a slice within `meter`; whether any are left.
+   */
+  async forget(this: Pages<MutationCtx>, meter: Meter, pageId: Id<"pages">): Promise<boolean> {
+    for (;;) {
+      if (await meter.spent()) return true;
+      const bucket = await this.ctx.db
+        .query("members")
+        .withIndex("by_pageid_and_bucket", (q) => q.eq("pageId", pageId))
+        .first();
+      if (bucket === null) return false;
+      await this.ctx.db.delete("members", bucket._id);
+    }
+  }
+
+  /** The member buckets of a page, in bucket order. */
+  async #buckets(pageId: Id<"pages">): Promise<Doc<"members">[]> {
+    return await this.ctx.db
+      .query("members")
+      .withIndex("by_pageid_and_bucket", (q) => q.eq("pageId", pageId))
+      .collect();
+  }
+
+  /**
+   * The bucket of `buckets` a page holds a row's member in: by an FNV-1a hash of its table and id,
+   * so an ack finds it without reading the page's other buckets.
+   */
+  static #bucket(this: void, table: string, id: string, buckets: number): number {
+    let hash = 0x811c9dc5;
+    for (const text of [table, "\u0000", id])
+      for (let at = 0; at < text.length; at += 1)
+        hash = Math.imul(hash ^ text.charCodeAt(at), 0x01000193) >>> 0;
+    return hash % buckets;
+  }
+
+  /**
+   * Writes a page's members in buckets of about `PAGE_ROWS`, the rows of one page piece, so an
+   * ack rewrites about one piece's members for each bucket it touches, never the page. A page it
+   * replaces keeps the bucket rows it reuses.
+   */
+  async #hold(
+    this: Pages<MutationCtx>,
+    pageId: Id<"pages">,
+    members: readonly Member[],
+    buckets: number,
+    replacing: boolean,
+  ): Promise<void> {
+    const filled: Member[][] = Array.from({ length: buckets }, () => []);
+    for (const member of members)
+      filled[Pages.#bucket(member.table, member.id, buckets)]?.push(member);
+    const held = replacing ? await this.#buckets(pageId) : [];
+    for (const [bucket, list] of filled.entries()) {
+      const before = held[bucket];
+      if (before === undefined)
+        await this.ctx.db.insert("members", { pageId, bucket, members: list });
+      else await this.ctx.db.replace("members", before._id, { pageId, bucket, members: list });
+    }
+    for (const gone of held.slice(buckets)) await this.ctx.db.delete("members", gone._id);
   }
 
   async #owned(scope: Scope, id: Id<"pages">): Promise<Doc<"pages"> | null> {
@@ -272,10 +348,11 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
     // device runs it again, alone, in a transaction of its own.
     let registering = true;
     for (const [index, input] of pages.entries()) {
-      const { holders, shapes: read, dirty, ...page } = input;
+      const { holders, shapes: read, dirty, members, ...page } = input;
       if (holders.length > MAX_HOLDERS)
         throw hostedError("EMBEDDED_INVARIANT", "An embedded page holds too many topics.");
-      const document = { ...scope, ...page };
+      const buckets = Math.max(1, Math.ceil(members.length / WIRE_PAGE_ROWS));
+      const document = { ...scope, ...page, buckets };
       const existing =
         index === 0 && replaces !== undefined ? await this.#owned(scope, replaces) : null;
       if (index === 0 && replaces !== undefined && existing === null) {
@@ -290,6 +367,7 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
         id = existing._id;
         await this.ctx.db.replace("pages", id, document);
       }
+      await this.#hold(id, members, buckets, existing !== null);
       const flag = await flags.open({ _id: id, ...scope }, dirty || !registering);
       ids.push(id);
       if (!registering) continue;
@@ -381,7 +459,8 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
    * Applies what a replica took up of a page's answer to the members the answer was made against,
    * which stand at `base`: each `changed` row takes the hash of the body it carried, each
    * `removed` row leaves, a `result` the answer carried becomes the part the page's next answer
-   * is made against, and the base moves on by one, as the replica's store already holds it. The
+   * is made against, and the base moves on by one, as the replica's store already holds it. It
+   * rewrites only the member buckets of the rows it names, never the page's others. The
    * replica takes up no later answer of the page until this is answered and the watch has run
    * after it, so the page's next answer carries only the rows that changed since. A page whose
    * base has moved (a re-run wrote it again) is not the one the answer was made against, and a
@@ -398,20 +477,44 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
   ): Promise<void> {
     const page = await this.#owned(scope, id);
     if (page === null || page.base !== base) return;
-    const members = new Map(
-      page.members.map((member) => [`${member.table}\u0000${member.id}`, member]),
-    );
-    for (const { table, rowId } of removed) members.delete(`${table}\u0000${rowId}`);
+    const touched = new Map<number, { held: Id<"members"> | null; members: Map<string, Member> }>();
+    const bucket = async (table: string, rowId: string) => {
+      const at = Pages.#bucket(table, rowId, page.buckets);
+      let found = touched.get(at);
+      if (found === undefined) {
+        const held = await this.ctx.db
+          .query("members")
+          .withIndex("by_pageid_and_bucket", (q) => q.eq("pageId", id).eq("bucket", at))
+          .unique();
+        found = {
+          held: held?._id ?? null,
+          members: new Map(
+            (held?.members ?? []).map((member) => [`${member.table}\u0000${member.id}`, member]),
+          ),
+        };
+        touched.set(at, found);
+      }
+      return found.members;
+    };
+    for (const { table, rowId } of removed)
+      (await bucket(table, rowId)).delete(`${table}\u0000${rowId}`);
     for (const { table, rowId, hash } of changed)
-      members.set(`${table}\u0000${rowId}`, { table, id: rowId, hash });
+      (await bucket(table, rowId)).set(`${table}\u0000${rowId}`, { table, id: rowId, hash });
+    for (const [at, { held, members }] of touched) {
+      const document = { pageId: id, bucket: at, members: [...members.values()] };
+      if (held === null) await this.ctx.db.insert("members", document);
+      else await this.ctx.db.replace("members", held, document);
+    }
     await this.ctx.db.patch("pages", id, {
       base: base + 1,
-      members: [...members.values()],
       ...(result === undefined ? {} : { result }),
     });
   }
 
-  /** Deletes a page; its prune pass deletes its holders. A page the replica does not hold is already closed. */
+  /**
+   * Deletes a page; its prune pass deletes its holders and members. A page the replica does not
+   * hold is already closed.
+   */
   async delete(this: Pages<MutationCtx>, scope: Scope, id: Id<"pages">): Promise<boolean> {
     const page = await this.#owned(scope, id);
     if (page === null) return false;

@@ -310,6 +310,17 @@ export class QueryWatch {
     });
   }
 
+  /**
+   * Ends delivery as the client closes, leaving the subscription to the runner's close, which ends
+   * it with the store: an unsubscribe would reach the core first as the app dropping the query,
+   * and release its pages (docs/laws/pages.md, Held).
+   */
+  end(): void {
+    this.subscription = undefined;
+    this.generation += 1;
+    this.callbacks.clear();
+  }
+
   /** Ends the subscription; a value that lands afterwards is not delivered. */
   stop(): void {
     const { subscription } = this;

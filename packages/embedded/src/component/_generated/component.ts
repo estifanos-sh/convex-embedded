@@ -487,6 +487,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { epoch: number; pageIds: Array<string> },
         Name
       >;
+      keyed: FunctionReference<"query", "internal", {}, boolean, Name>;
       read: FunctionReference<
         "query",
         "internal",
@@ -509,6 +510,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 { field: string; value: any } | { field: string; missing: true }
               >;
             };
+            buckets: number;
             built?: Array<string>;
             cursor: string | null;
             dirty: boolean;

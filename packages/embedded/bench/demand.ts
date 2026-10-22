@@ -60,6 +60,7 @@ export class DemandCheck {
     const bodies: number[] = [];
     /** Frames received and sent in each stage of the timed part. */
     const stages = new Map<string, { received: number; sent: number }>();
+    const traffic = new Traffic();
     const tally = () => {
       const held = stages.get(stage) ?? { received: 0, sent: 0 };
       stages.set(stage, held);
@@ -70,11 +71,13 @@ export class DemandCheck {
       sent: (text: string) => {
         counts.sent += text.length;
         tally().sent += 1;
+        traffic.sent(stage, text);
       },
       received: (text: string) => {
         counts.frames += 1;
         tally().received += 1;
         counts.received += text.length;
+        traffic.received(stage, text);
         DemandCheck.bodies(JSON.parse(text), (fields) => {
           counts.bodies += 1;
           counts.bodyBytes += JSON.stringify(fields).length;
@@ -83,6 +86,7 @@ export class DemandCheck {
       },
     };
     const device = new Replica(path, url, { taps });
+    stage = "setup";
     await device.open(true);
     const span = (lo: number, hi: number) => ({ run, lo, hi });
     const hold = async (lo: number, hi: number) => {
@@ -101,6 +105,7 @@ export class DemandCheck {
       Object.assign(counts, { frames: 0, received: 0, sent: 0, bodies: 0, bodyBytes: 0 });
       bodies.length = 0;
       stages.clear();
+      stage = "timed";
       started = Date.now();
     };
     if (this.workload === "demand") {
@@ -114,6 +119,7 @@ export class DemandCheck {
       const sentinel = 2 * page + 1;
       await hosted.mutation(bump, { run, n: sentinel, body: changed(sentinel) });
       await shows(2 * page, 3 * page, sentinel, changed(sentinel));
+      await traffic.acked(1);
       await device.idle();
     } else if (this.workload === "overlap-open") {
       await hold(0, page);
@@ -132,6 +138,7 @@ export class DemandCheck {
       const first = Math.floor(page / 4);
       await hosted.mutation(bump, { run, n: first, body: changed(first) });
       await shows(0, page, first, changed(first));
+      await traffic.acked(1);
       await device.idle();
       stage = "reopen";
       await device.close();
@@ -145,6 +152,7 @@ export class DemandCheck {
       await device.open(true);
       device.watch(window, span(0, page), () => {});
       await shows(0, page, n, changed(n));
+      await traffic.acked(1);
       await device.idle();
     } else if (this.workload === "overlap-change") {
       await hold(0, page);
@@ -154,6 +162,7 @@ export class DemandCheck {
       await hosted.mutation(bump, { run, n, body: changed(n) });
       await shows(0, page, n, changed(n));
       await shows(page / 2, page + page / 2, n, changed(n));
+      await traffic.acked(2);
       await device.idle();
     }
     const ended = Date.now();
@@ -169,6 +178,8 @@ export class DemandCheck {
       workload: this.workload,
       ...counts,
       stages: Object.fromEntries(stages),
+      frames: traffic.report(),
+      sequence: traffic.sequence,
       timed: [started / 1000, ended / 1000],
       check: { pass: true, failures: [] },
     };
@@ -192,5 +203,128 @@ export class DemandCheck {
       return;
     }
     for (const item of Object.values(value)) DemandCheck.bodies(item, found);
+  }
+}
+
+/**
+ * Each frame the device sent and received, by stage and kind: a mutation or query by its
+ * `request.kind`, an answer by the kind of what it answers and what it carries, so a page run, an
+ * ack or a hold is told apart by frame type rather than inferred from execution order.
+ */
+class Traffic {
+  private readonly queries = new Map<number, string>();
+  private readonly mutations = new Map<number, string>();
+  private readonly frames = new Map<string, { frames: number; bytes: number }>();
+  /** Every frame past the setup, in order: its stage, direction, kind and bytes. */
+  readonly sequence: string[] = [];
+  /** Acks answered whose transition to their commit has not arrived yet. */
+  private owed = 0;
+  /** Acks answered and followed by their transition, not yet waited for. */
+  private settled = 0;
+  private waiter: { count: number; done: () => void } | undefined;
+
+  /**
+   * Resolves once `count` more acks are answered and the transition to each one's commit has
+   * arrived, which carries any page run the ack's write caused: `idle` does not wait for an ack.
+   */
+  async acked(count: number): Promise<void> {
+    await new Promise<void>((done) => {
+      this.waiter = { count, done };
+      this.settle();
+    });
+  }
+
+  private settle(): void {
+    const waiter = this.waiter;
+    if (waiter === undefined || this.settled < waiter.count) return;
+    this.settled -= waiter.count;
+    this.waiter = undefined;
+    waiter.done();
+  }
+
+  report(): Record<string, { frames: number; bytes: number }> {
+    return Object.fromEntries([...this.frames].sort(([a], [b]) => a.localeCompare(b)));
+  }
+
+  sent(stage: string, text: string): void {
+    const frame: unknown = JSON.parse(text);
+    if (!record(frame)) return;
+    const labels: string[] = [];
+    if (frame.type === "ModifyQuerySet" && Array.isArray(frame.modifications)) {
+      for (const change of frame.modifications) {
+        if (!record(change)) continue;
+        if (change.type === "Add" && typeof change.queryId === "number") {
+          const kind = Traffic.kind(change.udfPath, change.args);
+          this.queries.set(change.queryId, kind);
+          labels.push(`add ${kind}`);
+        } else if (change.type === "Remove" && typeof change.queryId === "number")
+          labels.push(`remove ${this.queries.get(change.queryId) ?? "?"}`);
+      }
+    } else if (frame.type === "Mutation" && typeof frame.requestId === "number") {
+      const kind = Traffic.kind(frame.udfPath, frame.args);
+      this.mutations.set(frame.requestId, kind);
+      labels.push(`mutation ${kind}`);
+    } else labels.push(String(frame.type));
+    this.count(`${stage} > ${labels.join(", ")}`, text.length);
+  }
+
+  received(stage: string, text: string): void {
+    const frame: unknown = JSON.parse(text);
+    if (!record(frame)) return;
+    const labels: string[] = [];
+    if (frame.type === "Transition" && Array.isArray(frame.modifications)) {
+      for (const change of frame.modifications) {
+        if (!record(change) || typeof change.queryId !== "number") continue;
+        const kind = this.queries.get(change.queryId) ?? "?";
+        labels.push(`${String(change.type)} ${kind} ${Traffic.shape(change.value)}`.trim());
+      }
+      if (labels.length === 0) labels.push("transition");
+      if (this.owed > 0) {
+        this.settled += this.owed;
+        this.owed = 0;
+        this.settle();
+      }
+    } else if (frame.type === "MutationResponse" && typeof frame.requestId === "number") {
+      const kind = this.mutations.get(frame.requestId) ?? "?";
+      if (kind.endsWith(" ack")) this.owed += 1;
+      labels.push(`response ${kind} ${Traffic.shape(frame.result)}`.trim());
+    } else labels.push(String(frame.type));
+    this.count(`${stage} < ${labels.join(", ")}`, text.length);
+  }
+
+  private count(label: string, bytes: number): void {
+    if (!label.startsWith("setup ")) this.sequence.push(`${label} (${bytes} B)`);
+    const held = this.frames.get(label) ?? { frames: 0, bytes: 0 };
+    held.frames += 1;
+    held.bytes += bytes;
+    this.frames.set(label, held);
+  }
+
+  private static kind(path: unknown, args: unknown): string {
+    const first: unknown = Array.isArray(args) ? args[0] : undefined;
+    const request = record(first) && record(first.request) ? first.request : first;
+    const kind = record(request) && typeof request.kind === "string" ? request.kind : "";
+    return `${String(path)}${kind === "" ? "" : ` ${kind}`}`;
+  }
+
+  /** What an answer carries: a watch's base, bodies, removals and part, a hold's closed pages. */
+  private static shape(value: unknown): string {
+    if (!record(value)) return "";
+    if (value.split === true) return "split";
+    if (value.closed === true) return "closed";
+    if (value.kind === "epoch") return "epoch";
+    if (Array.isArray(value.held)) {
+      const closed = value.held.filter((slot) => record(slot) && slot.closed === true).length;
+      return `held ${value.held.length - closed} closed ${closed}`;
+    }
+    if (Array.isArray(value.changes)) {
+      const puts = value.changes.filter((change) => record(change) && change.op === "put").length;
+      const removed = Array.isArray(value.removed) ? value.removed.length : 0;
+      const part = typeof value.resultHash === "string" ? " part" : "";
+      return `base ${String(value.base)} puts ${puts} removed ${removed}${part}`;
+    }
+    if (Array.isArray(value.pages)) return `pages ${value.pages.length}`;
+    if (Array.isArray(value.pageIds)) return `inbox ${value.pageIds.length}`;
+    return "";
   }
 }

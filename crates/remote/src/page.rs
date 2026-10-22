@@ -319,9 +319,48 @@ impl PageRead {
         epoch: i64,
     ) -> RemoteResult<ConvexArgs> {
         PageRequest::Hold {
-            registration: self.registration.clone(),
+            registration: self.registered()?,
         }
         .args(runtime, replica_id, epoch)
+    }
+
+    /// The registration with each page's members, which the read leaves out: rebuilt from the
+    /// page's answer, each row its `members` names, with the `plainHash` of the body the answer
+    /// carried for it, if any. The registration names a closed group's one answer and each other
+    /// group's pages in the order the read answered them.
+    fn registered(&self) -> RemoteResult<Value> {
+        let mut registration = self.registration.clone();
+        let Some(Value::Array(groups)) = registration_groups(&mut registration) else {
+            return Err(RemoteError::protocol(
+                "embedded:pull registration names no groups",
+            ));
+        };
+        let mut answers = self.pages.iter();
+        for group in groups {
+            let Value::Object(group) = group else {
+                return Err(RemoteError::protocol(
+                    "embedded:pull registration group is not an object",
+                ));
+            };
+            if group.contains_key("closed") {
+                answers.next();
+                continue;
+            }
+            let Some(Value::Array(pages)) = group.get_mut("pages") else {
+                return Err(RemoteError::protocol(
+                    "embedded:pull registration group names no pages",
+                ));
+            };
+            for page in pages {
+                let (Value::Object(page), Some(answer)) = (page, answers.next()) else {
+                    return Err(RemoteError::protocol(
+                        "embedded:pull registration does not name the pages read",
+                    ));
+                };
+                page.insert("members", members(answer)?);
+            }
+        }
+        Ok(registration)
     }
 
     /// Each page this read answered, named by the registration `held` answered.
@@ -354,6 +393,57 @@ impl PageRead {
             .collect::<RemoteResult<_>>()
             .map(Answered::Pages)
     }
+}
+
+fn registration_groups(registration: &mut Value) -> Option<&mut Value> {
+    match registration {
+        Value::Object(fields) => fields.get_mut("groups"),
+        _ => None,
+    }
+}
+
+/// A registered page's members as its answer names them: each row of its `members`, with the
+/// `plainHash` of the body a `changes` entry carried for it; none for an answer holding no rows.
+fn members(answer: &Value) -> RemoteResult<Value> {
+    let Some(Value::Array(rows)) = answer.get("members") else {
+        return Ok(Value::Array(Vec::new()));
+    };
+    let mut carried = BTreeMap::new();
+    if let Some(Value::Array(changes)) = answer.get("changes") {
+        for change in changes {
+            if let (
+                Some(Value::String(table)),
+                Some(Value::String(row_id)),
+                Some(hash @ Value::String(_)),
+            ) = (
+                change.get("table"),
+                change.get("rowId"),
+                change.get("plainHash"),
+            ) {
+                carried.insert((table.as_str(), row_id.as_str()), hash);
+            }
+        }
+    }
+    rows.iter()
+        .map(|row| {
+            let (Some(table @ Value::String(name)), Some(id @ Value::String(row_id))) =
+                (row.get("table"), row.get("rowId"))
+            else {
+                return Err(RemoteError::protocol(
+                    "embedded:pull page member names no row",
+                ));
+            };
+            let member = Object::default()
+                .value("table", table.clone())
+                .value("id", id.clone());
+            Ok(match carried.get(&(name.as_str(), row_id.as_str())) {
+                Some(&hash) => member.value("hash", hash.clone()),
+                None => member,
+            }
+            .finish())
+        })
+        .collect::<RemoteResult<Vec<_>>>()
+        .map(Value::Array)
 }
 
 /// A replica's watch of one page it holds: an `embedded:pull` subscription the deployment keeps

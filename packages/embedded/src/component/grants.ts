@@ -24,6 +24,11 @@ export class Grants<Ctx extends QueryCtx = QueryCtx> {
     return key === null ? null : Grants.#seal(key.secret, scope, digest);
   }
 
+  /** Whether the deployment has a key, so a read's registration can be granted. */
+  async keyed(): Promise<boolean> {
+    return (await this.ctx.db.query("keys").first()) !== null;
+  }
+
   /** Whether `grant` is the deployment's grant of `digest` under `scope`. */
   async verify(scope: Scope, digest: string, grant: string): Promise<boolean> {
     const key = await this.ctx.db.query("keys").first();

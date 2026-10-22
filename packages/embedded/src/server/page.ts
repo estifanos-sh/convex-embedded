@@ -88,6 +88,22 @@ export const rerunValidator = v.object({
   watch: v.optional(v.boolean()),
 });
 
+const { members: _members, ...registeredFields } = pageInputValidator.fields;
+
+/**
+ * A page a read registers, as `embedded:page` `hold` names it: its record but for its members,
+ * which the replica rebuilds from the page's answer, each row its `members` names and, for a row
+ * whose body the answer carried, that body's `plainHash`. A row the answer left out is held at the
+ * hash the page it replaces holds it at. The read's answer carries no `members`, so each fact goes
+ * down once, in the answer, and up once, in the hold.
+ */
+const registeredValidator = v.object({
+  ...registeredFields,
+  members: v.optional(
+    v.array(v.object({ table: v.string(), id: v.string(), hash: v.optional(v.string()) })),
+  ),
+});
+
 const registrationValidator = v.object({
   scope: v.object({
     identity: v.optional(v.string()),
@@ -99,7 +115,7 @@ const registrationValidator = v.object({
   groups: v.array(
     v.union(
       v.object({ closed: v.string() }),
-      v.object({ replaces: v.optional(v.string()), pages: v.array(pageInputValidator) }),
+      v.object({ replaces: v.optional(v.string()), pages: v.array(registeredValidator) }),
     ),
   ),
 });
@@ -213,6 +229,7 @@ type PageRequest = Infer<typeof pageRequestValidator>;
 type OpenRequest = Infer<typeof openValidator>;
 type RerunRequest = Infer<typeof rerunValidator>;
 type Registration = Infer<typeof registrationValidator>;
+type Registered = Infer<typeof registeredValidator>;
 type PageResult = Infer<typeof pageResultValidator>;
 /** One page a hold registered, in its read's order: its id, or that it closed since the read. */
 const heldValidator = v.union(
@@ -514,14 +531,25 @@ export class Page {
   async read(ctx: Reader, request: OpenRequest | RerunRequest): Promise<Snapshot> {
     const scope = await Page.scope(ctx, request);
     const { rows } = this.installation.component;
+    if (!(await ctx.runQuery(rows.keyed, {}))) {
+      // No registration is granted before the deployment has a key, which the hold this answer
+      // asks for makes: the read runs no page and answers each closed, and the replica opens it
+      // again once the hold is answered.
+      const named = request.kind === "open" ? [""] : request.pageIds;
+      return {
+        pages: named.map((pageId) => ({ pageId, closed: true as const })),
+        registration: { scope, grant: "", groups: named.map((closed) => ({ closed })) },
+      };
+    }
     const groups: Registration["groups"] = [];
     const pages: PageResult[] = [];
     if (request.kind === "open") {
       const epoch = await ctx.runQuery(rows.epoch, {});
       if (epoch !== request.epoch) return { kind: "epoch", epoch };
       const pieces = await this.opened(ctx, scope, request);
-      groups.push({ pages: pieces.map(({ input }) => Page.held(input, true)) });
-      pages.push(...(await this.answers(ctx, request.runtime, pieces, [], new Map(), [])));
+      const answered = await this.answers(ctx, request.runtime, pieces, [], new Map(), []);
+      groups.push({ pages: Page.registered(pieces, answered) });
+      pages.push(...answered);
     } else {
       if (request.pageIds.length > PAGE_BATCH) {
         throw hostedError(
@@ -546,16 +574,41 @@ export class Page {
           page,
           request.bases[index] ?? null,
         );
-        groups.push({
-          replaces: page._id,
-          pages: pieces.map(({ input }) => Page.held(input, true)),
-        });
-        pages.push(...(await this.answers(ctx, request.runtime, pieces, [], prior, removed)));
+        const answered = await this.answers(ctx, request.runtime, pieces, [], prior, removed);
+        groups.push({ replaces: page._id, pages: Page.registered(pieces, answered) });
+        pages.push(...answered);
       }
     }
     const digest = hashValue(Domain.VALUE, { scope, groups });
     const grant = (await ctx.runQuery(rows.sign, { ...scope, digest })) ?? "";
-    return { pages: await Page.carried(ctx, pages), registration: { scope, grant, groups } };
+    const sent = groups.map((group) =>
+      "closed" in group
+        ? group
+        : { ...group, pages: group.pages.map(({ members: _held, ...page }) => page) },
+    );
+    return { pages: await Page.carried(ctx, pages), registration: { scope, grant, groups: sent } };
+  }
+
+  /**
+   * Each piece as the read registers it: its record, its members as the replica rebuilds them
+   * from the piece's answer (`registeredValidator`), and no holder.
+   */
+  private static registered(pieces: ReadonlyArray<Piece>, answered: PageResult[]): Registered[] {
+    return pieces.map(({ input }, index) => {
+      const answer = answered[index];
+      const { members: _read, ...page } = Page.held(input, true);
+      if (answer === undefined || !("members" in answer)) return { ...page, members: [] };
+      const carried = new Map(
+        answer.changes.map((change) => [memberKey(change.table, change.rowId), change.plainHash]),
+      );
+      return {
+        ...page,
+        members: answer.members.map(({ table, rowId }) => {
+          const hash = carried.get(memberKey(table, rowId));
+          return hash === undefined ? { table, id: rowId } : { table, id: rowId, hash };
+        }),
+      };
+    });
   }
 
   /**
@@ -596,19 +649,29 @@ export class Page {
         held.push({ pageId: group.closed, closed: true });
         continue;
       }
+      let prior = new Map<string, Member>();
       if (group.replaces !== undefined) {
         const {
           pages: [replaced],
         } = await ctx.runQuery(rows.read, { ...scope, pageIds: [group.replaces] });
-        if (replaced === null || replaced === undefined) {
+        // The read left out the bodies of rows the page held at its base, which it wrote two past;
+        // a page that moved since holds them at hashes the read never saw.
+        if (
+          replaced === null ||
+          replaced === undefined ||
+          replaced.base + 2 !== group.pages[0]?.base
+        ) {
           for (const _ of group.pages) held.push({ pageId: group.replaces, closed: true });
           continue;
         }
+        prior = new Map(
+          replaced.members.map((member) => [memberKey(member.table, member.id), member]),
+        );
       }
       const ids = await ctx.runMutation(this.installation.component.rows.write, {
         ...scope,
         ...(group.replaces === undefined ? {} : { replaces: group.replaces }),
-        pages: group.pages.map((page) => Page.held(page, true)),
+        pages: group.pages.map((page) => Page.held(Page.hashed(page, prior), true)),
         grant: `${digest}:${index}`,
       });
       for (const [index] of group.pages.entries()) {
@@ -616,6 +679,21 @@ export class Page {
       }
     }
     return held;
+  }
+
+  /** A registered page with each member's hash, from `prior` where its answer carried no body. */
+  private static hashed(page: Registered, prior: ReadonlyMap<string, Member>): PageInput {
+    const members = (page.members ?? []).map(({ table, id, hash }) => {
+      const held = hash ?? prior.get(memberKey(table, id))?.hash;
+      if (held === undefined) {
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          "An embedded page registration names a member with no hash.",
+        );
+      }
+      return { table, id, hash: held };
+    });
+    return { ...page, members };
   }
 
   /**

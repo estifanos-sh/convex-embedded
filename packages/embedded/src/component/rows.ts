@@ -68,6 +68,13 @@ export const sign = query({
   handler: async (ctx, { digest, ...scope }) => await new Grants(ctx).sign(scope, digest),
 });
 
+/** Whether the deployment has a key: before it does, no read's registration is granted. */
+export const keyed = query({
+  args: {},
+  returns: v.boolean(),
+  handler: async (ctx) => await new Grants(ctx).keyed(),
+});
+
 /**
  * Whether `grant` is the deployment's grant of `digest` under the scope; a hold that finds no key
  * makes it, so the registrations read after it are granted.
@@ -156,9 +163,9 @@ export const pass = internalMutation({
 });
 
 /**
- * Deletes a page's holders of generations before its flag's, or all of them once the page is
- * gone, one slice at a time, a holder read only while the meter holds back a whole document;
- * whether any are left.
+ * Deletes a page's holders of generations before its flag's, or all of them and its members once
+ * the page is gone, one slice at a time, a holder read only while the meter holds back a whole
+ * document; whether any are left.
  */
 async function prune(ctx: MutationCtx, pageId: Id<"pages">): Promise<boolean> {
   const meter = new Meter(ctx);
@@ -174,9 +181,10 @@ async function prune(ctx: MutationCtx, pageId: Id<"pages">): Promise<boolean> {
           : q.eq("pageId", pageId).lt("generation", flag.generation),
       )
       .first();
-    if (stale === null) return false;
+    if (stale === null) break;
     await holders.remove(stale);
   }
+  return flag === null && (await new Pages(ctx).forget(meter, pageId));
 }
 
 export const epoch = query({
