@@ -427,11 +427,11 @@ export class Swift {
     return `${header}extension Wire {\n  enum Limits {\n${constants}  }\n}\n`;
   }
 
-  static contract(header: string, ids: { wire: string; storage: string; mobile: string }): string {
+  static contract(header: string, ids: { wire: string; storage: string; host: string }): string {
     return (
       `${header}extension Wire {\n` +
       "  enum Contract {\n" +
-      `    static let bridge = ${ids.mobile}\n` +
+      `    static let bridge = ${ids.host}\n` +
       `    static let wire = ${ids.wire}\n` +
       `    static let storage = ${ids.storage}\n` +
       "  }\n" +

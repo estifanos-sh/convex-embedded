@@ -45,19 +45,21 @@ it; never work around the check.
   the bench (`bench/SPEC.md`) and the compatibility gate (`bench/compat`). Package entrypoints
   are `src/*.ts`.
 - `packages/kotlin`: the Android library (Gradle), the Convex Android SDK's API over the core
-  through JNI (`crates/mobile/src/jni.rs`); `src/main/kotlin/dev/convex/embedded/wire` holds the
+  through JNI (`crates/host/src/abi/jni/mod.rs`); `src/main/kotlin/dev/convex/embedded/wire` holds the
   generated wire types.
 - `packages/swift`: the iOS library (SwiftPM), the Convex Swift SDK's API over the core through
-  the C ABI (`crates/mobile/src/ffi.rs`), which `Sources/ConvexMobile/Core.swift` alone calls;
+  the C ABI (`crates/host/src/abi/c/mod.rs`), which `Sources/ConvexMobile/Core.swift` alone calls;
   `Sources/ConvexMobile/Wire` holds the generated wire types beside their hand-written `Codec.swift`.
 - `crates/`: `value` (the binary codec and Convex `Value`), `lsm` (the storage engine), `storage`
   (the store: keyspaces, views, fields, search, query), `sequence` (the engine's Rust port),
   `remote` (the replication driver), `binding` (the generated call table), `node` (the Node and
   Bun addon and the browser module), `host` (the native host loop: the core's serial thread, its
-  inbox and its one timer), `mobile` (the iOS and Android library's C ABI and JNI over `host`), `kernel` (the core, its handlers), `icu`, `pack` and `runtime` (the QuickJS-ng runtime and its pack compiler; ICU4C and QuickJS-ng are not in the tree: their patches and licenses are, the sources are fetched), `heap` (the counting
+  inbox and its one timer; and the library iOS and Android link, its C ABI (`abi-c`) and JNI
+  (`abi-jni`) each a feature-gated module, `abi::c` and `abi::jni`), `kernel` (the core, its handlers), `icu`, `pack` and `runtime` (the QuickJS-ng runtime and its pack compiler; ICU4C and QuickJS-ng are not in the tree: their patches and licenses are, the sources are fetched), `heap` (the counting
   allocator, never shipped), `bench` (every Rust bench and gate, never shipped: scale gates, the
   merge race and parity, memory rows, the compatibility gate's engine runner, the contract
-  derivations).
+  derivations). Crates are cut by interface, never by platform: an ABI is a feature-gated module
+  of `host`, not a crate of its own.
 - `demos/notes`: one notes app. `convex/` (its backend, which the root `convex.json` names),
   `local/` (device-only functions), `lib/`, `web/` (React and Vite), `native/` (React Native, an Expo app).
 - `tools/`: the multi-command programs, TypeScript run by `node` (`generate.ts`, `build.ts`, `sources.ts`,
@@ -69,8 +71,8 @@ it; never work around the check.
   `lib/domain.ts`, `bundler/contract.ts` and `storage/call.ts`; `packages/kotlin/src/main/kotlin/dev/convex/embedded/wire/Wire.kt`,
   `Limits.kt` and `Contract.kt`; `packages/swift/Sources/ConvexMobile/Wire/Wire.swift`,
   `Limits.swift` and `Contract.swift`; `crates/value/src/limits.rs`,
-  `crates/value/src/domain.rs`, `crates/binding/src/call.rs`, `crates/mobile/src/performer.rs`,
-  `crates/storage/src/keyspace/records.txt`, `crates/mobile/include/convex_embedded_mobile.h`;
+  `crates/value/src/domain.rs`, `crates/binding/src/call.rs`, `crates/host/src/abi/c/performer.rs`,
+  `crates/storage/src/keyspace/records.txt`, `crates/host/include/convex_embedded_host.h`;
   each application's `embedded.generated.ts`, `embeddedSearch.ts` and `embeddedTransport/`
   (`demos/notes/convex/embedded.generated.ts`).
 

@@ -9,7 +9,7 @@ const CREATION_TIME = "_creationTime";
 /** A plan step that places the id or the creation time instead of a shape's field. */
 const PLACE_ID = -1;
 const PLACE_CREATION_TIME = -2;
-/** A native walk's row flag (`crates/mobile/src/rows.rs`): the row holds bytes. */
+/** A native walk's row flag (`crates/binding/src/rows.rs`): the row holds bytes. */
 const BINARY = 1;
 /**
  * What a document adds to its Convex size beside its fields (`DocumentSize`): the object, the
@@ -136,7 +136,7 @@ export class Rows {
   }
 
   /**
-   * The documents a native walk of `bytes` built (`crates/mobile/src/rows.rs`), with each row's
+   * The documents a native walk of `bytes` built (`crates/binding/src/rows.rs`), with each row's
    * mark as four numbers: how deep its objects nest, what holding it costs, its flags, and its
    * Convex size; then every array and object inside them with its own mark, as `decode` marks
    * each one it builds, as eight: those four, then where `bytes` hold its records and its text.

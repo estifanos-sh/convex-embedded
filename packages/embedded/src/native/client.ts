@@ -10,7 +10,7 @@ import native from "../../specs/NativeConvexEmbedded";
 import { MobileCrypto } from "./crypto";
 import { MobileRuntime } from "./runtime";
 
-const DEFAULT_PATH = "convex-embedded.sqlite3";
+const DEFAULT_PATH = "embedded.store";
 
 /**
  * React Native client configuration for the device-local store and optional replication, beside
@@ -23,7 +23,7 @@ const DEFAULT_PATH = "convex-embedded.sqlite3";
 export interface ConvexEmbeddedClientOptions extends BaseConvexClientOptions {
   /** The application's `@opentelemetry/api` module; every diagnostic span is mirrored into it. */
   otel?: OpenTelemetry;
-  /** Database path. @defaultValue `"convex-embedded.sqlite3"` */
+  /** Database path. @defaultValue `"embedded.store"` */
   path?: string;
   /** Hosted Convex deployment URL. Omit it to keep all work on this device. */
   url?: string;

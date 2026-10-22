@@ -4,7 +4,7 @@
 //! package's TypeScript from `BINDING_DECLARATION` (`packages/embedded/src/contract/binding.ts`), so
 //! the two sides cannot drift. A call is its operation's number and its arguments; a reply is a
 //! status byte and the answer or the typed `Failure`. Every transport carries these bytes
-//! unchanged: the Node and Bun addons, the browser's WASM exports, and the mobile bridge.
+//! unchanged: the Node and Bun addons, the browser's WASM exports, and the host's C and JNI ABIs.
 //!
 //! Architecture: `docs/content/architecture/crates/binding/+page.md`.
 
@@ -17,6 +17,7 @@
 )]
 mod call;
 mod remote;
+pub mod rows;
 mod store;
 
 pub use call::*;

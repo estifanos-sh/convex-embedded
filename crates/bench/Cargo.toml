@@ -20,15 +20,7 @@ rivals = ["dep:automerge", "dep:diamond-types", "dep:jumprope", "dep:loro", "dep
 # QuickJS-ng's engine: the compatibility gate's runner and the bytecode contract derivation.
 runtime = ["dep:pack", "dep:runtime", "runtime/compile"]
 # The core over an application's pack: the device scale gates (`scale/device.rs`).
-device = [
-  "dep:binding",
-  "dep:host",
-  "dep:kernel",
-  "kernel/bench",
-  "dep:mobile",
-  "dep:pack",
-  "dep:runtime",
-]
+device = ["dep:binding", "dep:host", "dep:kernel", "kernel/bench", "dep:pack", "dep:runtime"]
 
 [dependencies]
 lsm = { workspace = true }
@@ -50,7 +42,6 @@ serde_json = { workspace = true }
 automerge = { workspace = true, optional = true }
 binding = { workspace = true, optional = true }
 kernel = { workspace = true, optional = true }
-mobile = { workspace = true, optional = true }
 diamond-types = { workspace = true, optional = true }
 host = { workspace = true, optional = true }
 jumprope = { workspace = true, optional = true }

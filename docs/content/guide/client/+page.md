@@ -95,7 +95,7 @@ Each platform's client takes its own options beside Convex's client options:
 | --------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `/browser`      | `url?`; the bundler supplies the functions and the worker                                                            |
 | `/node`, `/bun` | `application` (the generated `convex/embedded.generated.ts`, which the worker thread loads), `path`, `url?`, `otel?` |
-| `/native`       | `path?` (default `"convex-embedded.sqlite3"`), `url?`, `otel?`; the Metro adapter supplies the functions             |
+| `/native`       | `path?` (default `"embedded.store"`), `url?`, `otel?`; the Metro adapter supplies the functions                      |
 
 Omit `url` for a device-only client: hosted calls then fail `EMBEDDED_OFFLINE`. `otel` is your
 `@opentelemetry/api` module; every span is mirrored into its tracer.

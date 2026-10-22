@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <string>
 
-#include "convex_embedded_mobile.h"
+#include "convex_embedded_host.h"
 
 namespace convex_embedded {
 

@@ -13,24 +13,24 @@ to the core and performs its effects. The entrypoints are `src/*.ts` (`browser.t
 
 ## What runs where
 
-| Directory     | Runs                                                                                                   | Over                                                       |
-| ------------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
-| `client`      | the application's thread (`EmbeddedClient`); the core's thread (`CoreRunner`)                          | `kernel`, through the binding                              |
-| `storage`     | wherever the store is: the browser worker, the Node or Bun worker thread, the React Native JS thread   | `node` (addon or module), `binding` via `call.ts`          |
-| `worker`      | the browser's dedicated worker and the Node or Bun worker thread                                       | `storage`                                                  |
-| `browser`     | the page (`BrowserClient`, the worker's proxy, the offline shell) and the worker (`Coordinator`, OPFS) | the WASM module, the ICU module                            |
-| `node`, `bun` | the main thread (`ThreadClient`) and the worker thread (`Thread`)                                      | the N-API addon                                            |
-| `native`      | the React Native JS thread                                                                             | the TurboModule over `mobile` and `host`                   |
-| `runtime`     | inside QuickJS on the device: Convex's globals and `ctx`                                               | `runtime`, compiled into the pack's `shim` section         |
-| `bundler`     | build time, in the application's bundler or Metro                                                      | the `pack` binary                                          |
-| `server`      | the deployment: the builders and the `page`, `push` and `pull` endpoints                               | the component                                              |
-| `component`   | the deployment: the Convex component, its tables and the sequencer                                     | `sequence` (the TypeScript port)                           |
-| `sequence`    | the deployment only: the TypeScript port of the merge engine                                           | held to `crates/sequence` by `--race merge`                |
-| `schema`      | build time and the deployment; field disclosure also in the pack                                       |                                                            |
-| `contract`    | declarations `tools/generate.ts` evaluates; the wire check at run time                                 | generates parts of `binding`, `value`, `mobile`, `storage` |
-| `lib`         | everywhere: the codec, errors, hashing, ids, cursors, `Signal`, time                                   | mirrors `value`                                            |
-| `local`       | the `local.*` builders, at bundle time; their registrations run in the pack                            |                                                            |
-| `devtools`    | the page only: the devtools panel                                                                      |                                                            |
+| Directory     | Runs                                                                                                   | Over                                                     |
+| ------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------- |
+| `client`      | the application's thread (`EmbeddedClient`); the core's thread (`CoreRunner`)                          | `kernel`, through the binding                            |
+| `storage`     | wherever the store is: the browser worker, the Node or Bun worker thread, the React Native JS thread   | `node` (addon or module), `binding` via `call.ts`        |
+| `worker`      | the browser's dedicated worker and the Node or Bun worker thread                                       | `storage`                                                |
+| `browser`     | the page (`BrowserClient`, the worker's proxy, the offline shell) and the worker (`Coordinator`, OPFS) | the WASM module, the ICU module                          |
+| `node`, `bun` | the main thread (`ThreadClient`) and the worker thread (`Thread`)                                      | the N-API addon                                          |
+| `native`      | the React Native JS thread                                                                             | the TurboModule over `host`'s C ABI                      |
+| `runtime`     | inside QuickJS on the device: Convex's globals and `ctx`                                               | `runtime`, compiled into the pack's `shim` section       |
+| `bundler`     | build time, in the application's bundler or Metro                                                      | the `pack` binary                                        |
+| `server`      | the deployment: the builders and the `page`, `push` and `pull` endpoints                               | the component                                            |
+| `component`   | the deployment: the Convex component, its tables and the sequencer                                     | `sequence` (the TypeScript port)                         |
+| `sequence`    | the deployment only: the TypeScript port of the merge engine                                           | held to `crates/sequence` by `--race merge`              |
+| `schema`      | build time and the deployment; field disclosure also in the pack                                       |                                                          |
+| `contract`    | declarations `tools/generate.ts` evaluates; the wire check at run time                                 | generates parts of `binding`, `value`, `host`, `storage` |
+| `lib`         | everywhere: the codec, errors, hashing, ids, cursors, `Signal`, time                                   | mirrors `value`                                          |
+| `local`       | the `local.*` builders, at bundle time; their registrations run in the pack                            |                                                          |
+| `devtools`    | the page only: the devtools panel                                                                      |                                                          |
 
 ## The device side
 
@@ -114,7 +114,7 @@ field disclosure.
 | `storage/call.ts`                     | `binding`                              | generated twins of one declaration                  |
 | `storage/loop.ts`, `performer.ts`     | `kernel` through `node`                | the turn loop and performer around `Core::exchange` |
 | `browser/`                            | `node` (wasm32), `storage/src/opfs.rs` | the module's host and its files                     |
-| `native/`, `cpp/`, `ios/`, `android/` | `mobile`, `host`                       | the TurboModule and platform IO over the C ABI      |
+| `native/`, `cpp/`, `ios/`, `android/` | `host`                                 | the TurboModule and platform IO over the C ABI      |
 | `runtime/`                            | `runtime`                              | the two halves of the engine                        |
 | `bundler/packer.ts`                   | `runtime` (`pack` binary), `pack`      | compiling and naming the pack                       |
 | `sequence/`                           | `sequence`                             | two ports of one engine                             |

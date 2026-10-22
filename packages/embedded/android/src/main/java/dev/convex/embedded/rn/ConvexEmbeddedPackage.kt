@@ -4,7 +4,7 @@ import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.uimanager.ViewManager
-import dev.convex.embedded.mobile.Native
+import dev.convex.embedded.host.Native
 
 /**
  * Where React Native hands a library its `ReactApplicationContext`. The module itself is pure C++

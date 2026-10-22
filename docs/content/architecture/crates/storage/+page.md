@@ -15,7 +15,7 @@ yet sent, in a two-file outbox whose format is frozen for good. The crate does n
 
 - **Depends on:** `lsm`, `sequence` (the field engine), `value`; `pack` in the browser build, where
   the store's OPFS files also serve the pack.
-- **Used by:** `kernel`, `remote`, `binding`, `host`, `mobile`, `node`, `bench`.
+- **Used by:** `kernel`, `remote`, `binding`, `host`, `node`, `bench`.
 
 ## Main types
 

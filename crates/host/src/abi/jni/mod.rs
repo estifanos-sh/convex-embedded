@@ -1,7 +1,6 @@
-#![expect(
-    unreachable_pub,
-    reason = "Android resolves these exported JNI entry points by their stable symbol names"
-)]
+mod android;
+#[cfg(target_os = "android")]
+mod assets;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -17,48 +16,43 @@ use jni::{
 
 use binding::{CoreInput, Failure, Reply};
 
-use host::{Answer, Once, Performer, Settled, Turn};
+pub use android::*;
+#[cfg(target_os = "android")]
+pub(crate) use assets::Assets;
 
-use crate::{
-    close_handle_with, delete_path_with, export_file, frame, give, give_encoded, json_read,
-    json_write, open_path_with, post_bytes, transfer_append, transfer_chunk, BridgeError,
-};
+use super::{json_read, json_write, open, BridgeError};
+use crate::{Answer, Host, Once, Performer, Settled, Turn};
 
+/// Admits this library for a platform whose generated contracts are `bridge`, `wire` and
+/// `storage`; a library built from another package throws its `EMBEDDED_RUNTIME` failure.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_bridgeContractId<'local>(
-    env: EnvUnowned<'local>,
+pub extern "system" fn Java_dev_convex_embedded_host_Native_admit<'local>(
+    mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
-) -> jstring {
-    contract(env, storage::CURRENT_MOBILE_BRIDGE_CONTRACT_ID)
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_wireContractId<'local>(
-    env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-) -> jstring {
-    contract(env, storage::CURRENT_WIRE_CONTRACT_ID)
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_storageBindingContractId<'local>(
-    env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-) -> jstring {
-    contract(env, storage::CURRENT_STORAGE_BINDING_CONTRACT_ID)
-}
-
-fn contract(mut env: EnvUnowned<'_>, id: &str) -> jstring {
-    bridge(&mut env, "contract read", &mut |env| {
-        env.new_string(id)
-            .map(JString::into_raw)
-            .map_err(|error| format!("contract id allocation failed: {error}"))
-    })
+    bridge: JString<'local>,
+    wire: JString<'local>,
+    storage: JString<'local>,
+) {
+    self::bridge(&mut env, "admit", &mut |env| {
+        let read = |value: &JString<'_>, label: &str| {
+            java_string(env, value, label)?
+                .ok_or_else(|| BridgeError::Protocol(format!("{label} must not be null")))
+        };
+        let read = (|| {
+            Ok::<_, BridgeError>((
+                read(&bridge, "bridge")?,
+                read(&wire, "wire")?,
+                read(&storage, "storage")?,
+            ))
+        })()
+        .map_err(|error| error.marker())?;
+        super::admit(&read.0, &read.1, &read.2).map_err(|failure| failure.bridge())
+    });
 }
 
 /// The value encoding of the Convex value the Convex JSON `text` spells.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_jsonRead<'local>(
+pub extern "system" fn Java_dev_convex_embedded_host_Native_jsonRead<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     text: JString<'local>,
@@ -78,7 +72,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_jsonRead<'local>(
 
 /// The Convex JSON text of the value `bytes` encodes.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_jsonWrite<'local>(
+pub extern "system" fn Java_dev_convex_embedded_host_Native_jsonWrite<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     bytes: JByteArray<'local>,
@@ -186,7 +180,7 @@ fn settle_into<T: Send + 'static>(
 /// `settled.settled(handle, null)`, or `settled.settled(0, error)`, exactly once. Each turn's
 /// effects reach `performer.perform(turn)` on that thread.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_open<'local>(
+pub extern "system" fn Java_dev_convex_embedded_host_Native_open<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     path: JString<'local>,
@@ -216,7 +210,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_open<'local>(
         })();
         match parsed {
             Ok((path, selector_key, default_identity_key)) => {
-                open_path_with(
+                open(
                     path,
                     selector_key,
                     default_identity_key,
@@ -260,7 +254,7 @@ fn direct_bytes<'buffer>(
 /// thread and returns at once. The core thread calls `settle.settle(reply)` exactly once with the
 /// reply in a direct buffer the JVM owns.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_post<'local>(
+pub extern "system" fn Java_dev_convex_embedded_host_Native_post<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -278,8 +272,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_post<'local>(
         let settle = env
             .new_global_ref(&settle)
             .map_err(|error| host_error(format!("no settle reference: {error}")).marker())?;
-        post_bytes(
-            store(handle),
+        Host::find(store(handle)).call(
             bytes,
             Answer::new(Box::new(move |reply| {
                 vm.attach_current_thread(|env| -> jni::errors::Result<()> {
@@ -302,7 +295,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_post<'local>(
 /// Queues the inputs encoded in the first `len` bytes of the direct buffer `inputs`, each a
 /// `CoreInput` in turn, for the core's next turn.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_give<'local>(
+pub extern "system" fn Java_dev_convex_embedded_host_Native_give<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -313,14 +306,16 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_give<'local>(
         let len = usize::try_from(len)
             .map_err(|_| BridgeError::Protocol(format!("{len} is no length")).marker())?;
         let bytes = direct_bytes(env, &inputs, Some(len)).map_err(|error| error.marker())?;
-        give_encoded(store(handle), bytes).map_err(|error| error.marker())
+        Host::find(store(handle))
+            .give_encoded(bytes)
+            .map_err(|failure| failure.bridge())
     });
 }
 
 /// Hands the replication driver one frame of `socket`, waiting until it took it on its credit;
 /// whether it still reads. Only the socket's reader thread calls it.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_frame<'local>(
+pub extern "system" fn Java_dev_convex_embedded_host_Native_frame<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -336,28 +331,32 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_frame<'local>(
         let socket = u32::try_from(socket).map_err(|_| {
             BridgeError::Protocol("socket must fit an unsigned 32-bit id".to_owned()).marker()
         })?;
-        frame(store(handle), socket, message).map_err(|error| error.marker())
+        Host::find(store(handle))
+            .frame(socket, message)
+            .map_err(|failure| failure.bridge())
     })
 }
 
 /// Hands the replication client the device's reachability. A store already closed ignores it, as
 /// the platform's network callback may outlive it by one call.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_network<'local>(
+pub extern "system" fn Java_dev_convex_embedded_host_Native_network<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
     online: jboolean,
 ) {
     bridge(&mut env, "network", &mut |_| {
-        give(store(handle), CoreInput::Network { online }).ok();
+        Host::find(store(handle))
+            .give(vec![CoreInput::Network { online }])
+            .ok();
         Ok(())
     });
 }
 
 /// Writes the `size` bytes the transfer `op` reads to `path`; whether the store held them all.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_exportFile<'local>(
+pub extern "system" fn Java_dev_convex_embedded_host_Native_exportFile<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -374,14 +373,16 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_exportFile<'local>
                 path.ok_or_else(|| BridgeError::Protocol("path must not be null".to_owned()))
             })
             .map_err(|error| error.marker())?;
-        export_file(store(handle), op, size, &path).map_err(|error| error.marker())
+        Host::find(store(handle))
+            .export(op, size, &path)
+            .map_err(|failure| failure.bridge())
     })
 }
 
 /// Appends the `size` bytes at `offset` of `data`, the array React Native's blob module holds a
 /// Blob's bytes in, to the stage the transfer `op` fills, in pieces of `chunk` bytes.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileImport<'local>(
+pub extern "system" fn Java_dev_convex_embedded_host_Native_fileImport<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -417,8 +418,9 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileImport<'local>
             })?;
             data.get_region(env, start, &mut piece[..length])
                 .map_err(|error| host_error(error.to_string()).marker())?;
-            transfer_append(store(handle), op, unsigned(&piece[..length]))
-                .map_err(|error| error.marker())?;
+            Host::find(store(handle))
+                .append(op, unsigned(&piece[..length]))
+                .map_err(|failure| failure.bridge())?;
             at += length;
         }
         Ok(())
@@ -429,7 +431,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileImport<'local>
 /// chunk at a time; whether they were all there, a file deleted between two chunks reading as
 /// absent.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileFill<'local>(
+pub extern "system" fn Java_dev_convex_embedded_host_Native_fileFill<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -450,7 +452,10 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileFill<'local>(
         let mut out = Vec::new();
         let mut at = 0;
         let mut index = 0;
-        while transfer_chunk(store(handle), op, index, &mut out).map_err(|error| error.marker())? {
+        while Host::find(store(handle))
+            .chunk(op, index, &mut out)
+            .map_err(|failure| failure.bridge())?
+        {
             let chunk = &out[storage::CHUNK_ROOM..];
             if chunk.len() > held - at {
                 return Err(
@@ -517,7 +522,7 @@ fn direct_with<'local>(
 /// exactly once. The root to install is `<dir>/manifest`.
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_place<'local>(
+pub extern "system" fn Java_dev_convex_embedded_host_Native_place<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     assets: JObject<'local>,
@@ -541,8 +546,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_place<'local>(
                 .map_err(|error| host_error(format!("no assets reference: {error}")))?;
             // SAFETY: `env` is this call's environment and `held` a live reference to an
             // `AssetManager`, whose native manager lives as long as it does.
-            let manager =
-                unsafe { crate::place::AAssetManager_fromJava(env.get_raw(), held.as_raw()) };
+            let manager = unsafe { assets::AAssetManager_fromJava(env.get_raw(), held.as_raw()) };
             if manager.is_null() {
                 return Err(BridgeError::Protocol(
                     "assets is no AssetManager".to_owned(),
@@ -550,11 +554,11 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_place<'local>(
             }
             // SAFETY: `held` keeps the Java `AssetManager`, and so `manager`, alive while the
             // placing reads it.
-            let origin = unsafe { crate::place::Assets::new(manager, from, Some(held)) };
+            let origin = unsafe { Assets::new(manager, from, Some(held)) };
             Ok::<_, BridgeError>((dir, origin))
         })();
         match parsed {
-            Ok((dir, origin)) => crate::place_with(Box::new(origin), dir, settle),
+            Ok((dir, origin)) => crate::place(Box::new(origin), dir, settle),
             Err(error) => settle.send(Err(error.failure())),
         }
         Ok(())
@@ -564,7 +568,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_place<'local>(
 /// A settle that calls `placed.placed(graph, schema, store, error)` of the Java object `target` on
 /// whichever thread answers, once.
 #[cfg(target_os = "android")]
-fn placed_into(env: &Env<'_>, target: &JObject<'_>) -> Result<Settled<host::Placed>, BridgeError> {
+fn placed_into(env: &Env<'_>, target: &JObject<'_>) -> Result<Settled<crate::Placed>, BridgeError> {
     let vm = env
         .get_java_vm()
         .map_err(|error| host_error(format!("no JVM: {error}")))?;
@@ -572,7 +576,7 @@ fn placed_into(env: &Env<'_>, target: &JObject<'_>) -> Result<Settled<host::Plac
         .new_global_ref(target)
         .map_err(|error| host_error(format!("no placed reference: {error}")))?;
     Ok(Once::new(
-        Box::new(move |result: Result<host::Placed, Failure>| {
+        Box::new(move |result: Result<crate::Placed, Failure>| {
             vm.attach_current_thread(|env| -> jni::errors::Result<()> {
                 let (graph, schema, store, error) = match &result {
                     Ok(placed) => (
@@ -611,7 +615,7 @@ fn placed_into(env: &Env<'_>, target: &JObject<'_>) -> Result<Settled<host::Plac
 /// Deletes the store at `path` on a thread of its own and returns at once: that thread calls
 /// `settled.settled(0, error)`, the error null on success, exactly once.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_delete<'local>(
+pub extern "system" fn Java_dev_convex_embedded_host_Native_delete<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     path: JString<'local>,
@@ -622,7 +626,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_delete<'local>(
         match java_string(env, &path, "path").and_then(|path| {
             path.ok_or_else(|| BridgeError::Protocol("path must not be null".to_owned()))
         }) {
-            Ok(path) => delete_path_with(path, settle),
+            Ok(path) => crate::delete(path, settle),
             Err(error) => settle.send(Err(error.failure())),
         }
         Ok(())
@@ -635,7 +639,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_delete<'local>(
 /// thread and copied into `reuse` when it holds that many bytes, so a
 /// transfer allocates one buffer for its chunks of one size, else into a new buffer.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_transferChunk<'local>(
+pub extern "system" fn Java_dev_convex_embedded_host_Native_transferChunk<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -648,7 +652,10 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_transferChunk<'loc
         let index = u32::try_from(index)
             .map_err(|_| BridgeError::Protocol(format!("{index} is no chunk index")).marker())?;
         let mut out = Vec::new();
-        if !transfer_chunk(store(handle), op, index, &mut out).map_err(|error| error.marker())? {
+        if !Host::find(store(handle))
+            .chunk(op, index, &mut out)
+            .map_err(|failure| failure.bridge())?
+        {
             return Ok(std::ptr::null_mut());
         }
         refill(env, &reuse, &out[storage::CHUNK_ROOM..])
@@ -694,7 +701,7 @@ fn refill<'local>(
 /// Appends the first `len` bytes of the direct buffer `piece`, one piece a download received, to
 /// the stage the read `op` fills; the caller refills the same buffer for the next.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_transferAppend<'local>(
+pub extern "system" fn Java_dev_convex_embedded_host_Native_transferAppend<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -707,14 +714,16 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_transferAppend<'lo
         let len = usize::try_from(len)
             .map_err(|_| BridgeError::Protocol(format!("{len} is no length")).marker())?;
         let piece = direct_bytes(env, &piece, Some(len)).map_err(|error| error.marker())?;
-        transfer_append(store(handle), op, piece).map_err(|error| error.marker())
+        Host::find(store(handle))
+            .append(op, piece)
+            .map_err(|failure| failure.bridge())
     });
 }
 
 /// Closes the store without waiting: its core thread's last act calls `settled.settled(0, error)`,
 /// the error null on success, exactly once, after the store has released its files.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_close<'local>(
+pub extern "system" fn Java_dev_convex_embedded_host_Native_close<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -722,7 +731,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_close<'local>(
 ) {
     bridge(&mut env, "close", &mut |env| {
         let settle = settle_into(env, &settled, |(): ()| Ok(0)).map_err(|error| error.marker())?;
-        close_handle_with(store(handle), settle);
+        Host::find(store(handle)).close(settle);
         Ok(())
     });
 }
@@ -731,7 +740,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_close<'local>(
 /// Native creates its packages) and the application's assets, which every `cem_android_*` call
 /// reaches from here.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_attach<'local>(
+pub extern "system" fn Java_dev_convex_embedded_host_Native_attach<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     platform: JObject<'local>,
@@ -742,7 +751,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_attach<'local>(
             env.new_global_ref(value)
                 .map_err(|error| host_error(format!("no {label} reference: {error}")).marker())
         };
-        crate::android::attach(crate::android::Attached {
+        android::attach(android::Attached {
             platform: held(&platform, "platform")?,
             assets: held(&assets, "assets")?,
         });
@@ -752,7 +761,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_attach<'local>(
 
 /// Ends the operation `token` names, once: `ok` with `text` and `number`, or its failure in `text`.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_settle<'local>(
+pub extern "system" fn Java_dev_convex_embedded_host_Native_settle<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     token: jlong,
@@ -761,16 +770,16 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_settle<'local>(
     number: f64,
 ) {
     bridge(&mut env, "settle", &mut |env| {
-        let text = crate::android::java_text(env, &text)
+        let text = android::java_text(env, &text)
             .map_err(|error| host_error(format!("the text is invalid: {error}")).marker())?;
-        crate::android::settle(token, ok, text.as_deref(), number);
+        android::settle(token, ok, text.as_deref(), number);
         Ok(())
     });
 }
 
 /// Ends the fetch `token` names, once: `error` null with the response, else its failure.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fetched<'local>(
+pub extern "system" fn Java_dev_convex_embedded_host_Native_fetched<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     token: jlong,
@@ -784,29 +793,29 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fetched<'local>(
 ) {
     bridge(&mut env, "fetched", &mut |env| {
         let read = |env: &mut Env<'local>| -> jni::errors::Result<_> {
-            let failure = crate::android::java_text(env, &error)?;
-            let names = crate::android::java_texts(env, &names)?;
-            let values = crate::android::java_texts(env, &values)?;
+            let failure = android::java_text(env, &error)?;
+            let names = android::java_texts(env, &names)?;
+            let values = android::java_texts(env, &values)?;
             let headers: Vec<(String, String)> = names.into_iter().zip(values).collect();
             Ok((
                 failure,
-                crate::android::java_text(env, &status_text)?.unwrap_or_default(),
+                android::java_text(env, &status_text)?.unwrap_or_default(),
                 headers,
-                crate::android::java_bytes(env, &body)?,
-                crate::android::java_text(env, &url)?.unwrap_or_default(),
+                android::java_bytes(env, &body)?,
+                android::java_text(env, &url)?.unwrap_or_default(),
             ))
         };
         let (failure, status_text, headers, body, url) = match read(env) {
             Ok(read) => read,
             Err(error) => {
                 let text = format!("the response is invalid: {error}");
-                crate::android::fetched(token, Err(&text));
+                android::fetched(token, Err(&text));
                 return Ok(());
             }
         };
         let answer = match failure.as_deref() {
             Some(failure) => Err(failure),
-            None => Ok(crate::android::Response {
+            None => Ok(android::Response {
                 status: u32::try_from(status).unwrap_or_default(),
                 status_text: &status_text,
                 headers: &headers,
@@ -814,7 +823,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fetched<'local>(
                 url: &url,
             }),
         };
-        crate::android::fetched(token, answer);
+        android::fetched(token, answer);
         Ok(())
     });
 }
@@ -831,7 +840,7 @@ fn bridge<'local, T: Default>(
             Ok(Ok(value)) => return Ok(value),
             Ok(Err(message)) => message,
             Err(_) => {
-                Failure::coded("EMBEDDED_INVARIANT", format!("mobile {what} panicked")).bridge()
+                Failure::coded("EMBEDDED_INVARIANT", format!("the JNI {what} panicked")).bridge()
             }
         };
         throw(env, &message);

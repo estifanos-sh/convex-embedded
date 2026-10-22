@@ -2,14 +2,16 @@ import { TurboModuleRegistry, type TurboModule } from "react-native";
 import type { UnsafeObject } from "react-native/Libraries/Types/CodegenTypes";
 
 /**
- * The pure C++ TurboModule over the mobile library's C ABI (`cpp/NativeConvexEmbedded.cpp`). A
+ * The pure C++ TurboModule over the host library's C ABI (`cpp/NativeConvexEmbedded.cpp`). A
  * store is named by the number `open` answers; every promise settles through the JavaScript call
  * invoker, from whichever thread finished the work.
  */
 export interface Spec extends TurboModule {
-  bridgeContractId(): string;
-  wireContractId(): string;
-  storageBindingContractId(): string;
+  /**
+   * Admits the library for the package's contracts `bridge`, `wire` and `storage`; throws its
+   * `EMBEDDED_RUNTIME` failure when it was built from another package.
+   */
+  admit(bridge: string, wire: string, storage: string): void;
   /**
    * Opens the store at `path`. `performer` is `{ effects, token }`: `effects(reply)` is handed each
    * turn's reply, an `ArrayBuffer` of every effect the platform does not perform itself, and

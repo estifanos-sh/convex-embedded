@@ -3,7 +3,7 @@ const STORAGE_ID_PATTERN = /^[0-9a-zA-Z_.-]+$/;
 const DEFAULT_STORAGE_ID = "origin";
 
 export function browserStoragePath(storageId: string): string {
-  return `convex-embedded-${storageId}.db`;
+  return `embedded-${storageId}.store`;
 }
 
 export function browserStorageId(): string {

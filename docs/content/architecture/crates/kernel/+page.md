@@ -15,8 +15,8 @@ threads and sleeping. The host advances it and nothing else does.
 ## Where it sits
 
 - **Depends on:** `storage`, `remote`, `runtime`, `pack`, `binding`, `value`.
-- **Used by:** `node` (the addon and the browser module), `host` (the native loop, and through it
-  `mobile`), `bench`.
+- **Used by:** `node` (the addon and the browser module), `host` (the native loop and its ABIs),
+  `bench`.
 
 ## The two entry points
 

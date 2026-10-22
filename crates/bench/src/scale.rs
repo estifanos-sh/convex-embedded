@@ -13,7 +13,7 @@
 //!   (`tick.rs`, the `device` feature);
 //! - `host`: the allocations of a native host loop reading one turn's effects as their number and
 //!   their answers grow (`host.rs`, the `device` feature);
-//! - `rows`: the allocations of the mobile library's walk of a page's rows as the rows grow
+//! - `rows`: the allocations of the host ABI's walk of a page's rows as the rows grow
 //!   (`rows.rs`, the `device` feature);
 //! - `device <pack>`: the core's waiting watches and hosted calls (`device.rs`, the `device`
 //!   feature), and its reopen of an ended store (`reopen.rs`, alone as `reopen <pack>`).

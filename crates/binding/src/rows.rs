@@ -6,7 +6,7 @@
 //! as the TypeScript `Rows` decoder places them, and what holding the row costs, as `Rows` counts
 //! it.
 
-use binding::{Limits, Reader, Refusal};
+use crate::{Limits, Reader, Refusal};
 use value::Tag;
 
 const CREATION_TIME: &str = "_creationTime";

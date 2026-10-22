@@ -6,12 +6,12 @@ description: Convex Embedded's C++ and Objective-C++ conventions from the React 
 # C++ patterns
 
 The hand-written C++ is the React Native module (`packages/embedded/cpp`, `ios`,
-`android/src/main/cpp`): the pure C++ TurboModule over the mobile library's C ABI, with exceptions and
+`android/src/main/cpp`): the pure C++ TurboModule over the host library's C ABI, with exceptions and
 C++20 (`packages/embedded/android/CMakeLists.txt`). ICU4C is called from Rust through its C API
 (`crates/icu`), with no C++ of ours beside it. The module is a thin end: the core is Rust and sans-IO
 (AGENTS.md, Principle 3), so C++ performs what a platform must and holds no policy. No C++ calls
 JNI: Android's platform reaches the Kotlin platform through the library's `cem_android_*`, whose
-Rust (`crates/mobile/src/android.rs`, `jni.rs`) is the one JNI surface.
+Rust (`crates/host/src/abi/jni/android.rs`, `jni.rs`) is the one JNI surface.
 
 Load `cpp-coding-standards` for idiom. Where it disagrees with this page, this page wins.
 
@@ -92,8 +92,8 @@ the caller must hold, in the file's own style (`///` in `packages/embedded/cpp`)
   members, trailing underscore on a data member, `ConvexEmbedded*` file names, `///` comments. The
   platform is a class (`Platform`) with a `static open`, never a free factory; each host implements it
   (`ApplePlatform`, `AndroidPlatform`) and answers through `Done` and `Answer<T>`.
-- A C name from the mobile library is `cem_*` and `Cem*`, generated into
-  `crates/mobile/include/convex_embedded_mobile.h` by `node tools/generate.ts`; fix the generator,
+- A C name from the host library is `cem_*` and `Cem*`, generated into
+  `crates/host/include/convex_embedded_host.h` by `node tools/generate.ts`; fix the generator,
   never the header.
 
 ## 7. Fetched sources

@@ -18,9 +18,10 @@ class EmbeddedStore internal constructor(
 ) {
     companion object {
         private const val NAME = "convex-embedded"
+        private const val STORE = "embedded.store"
 
         /** The store at `path` under the app's files, running the application in its assets named `name`. */
-        fun open(context: Context, path: String = NAME, name: String = NAME): EmbeddedStore {
+        fun open(context: Context, path: String = STORE, name: String = NAME): EmbeddedStore {
             val files = File(context.filesDir, NAME)
             val requested = File(path)
             val resolved = if (requested.isAbsolute) requested else File(files, path)

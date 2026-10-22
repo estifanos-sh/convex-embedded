@@ -1,6 +1,6 @@
 package dev.convex.embedded
 
-import dev.convex.embedded.mobile.Native
+import dev.convex.embedded.host.Native
 import dev.convex.embedded.wire.CoreInput
 import dev.convex.embedded.wire.HostFailure
 import dev.convex.embedded.wire.HostFailureKind

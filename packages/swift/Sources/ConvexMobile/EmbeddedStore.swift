@@ -11,7 +11,7 @@ public struct EmbeddedStore {
 
   /// The store at `path` under Application Support, running the application the bundle holds
   /// as `name`.
-  public static func open(path: String = "convex-embedded", name: String = "convex-embedded") -> EmbeddedStore {
+  public static func open(path: String = "embedded.store", name: String = "convex-embedded") -> EmbeddedStore {
     let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
       .appendingPathComponent("convex-embedded", isDirectory: true)
     let resolved = path.hasPrefix("/") ? URL(fileURLWithPath: path) : support.appendingPathComponent(path)

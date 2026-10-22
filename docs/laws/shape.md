@@ -19,7 +19,7 @@ Ports are interfaces; adapters are classes that `implements` them (Rust: `trait`
 `StoreBinding` is one port with one adapter, `NativeStore`, composed over `NativeBinding`: the
 receiver table every artifact answers, which one generated `CallBinding` (`src/storage/call.ts`)
 reaches on every host by encoding each call into the request its host's `Transport` carries (the
-Node addon's and the browser module's `call`, `Loop`; the mobile bridge's `call(handle,
+Node addon's and the browser module's `call`, `Loop`; the host ABIs' `call(handle,
 request)`, `StoreHandle`), never as a hand-maintained command table per transport. What the table
 answers typed is consumed typed; the binding contract pins the declarations to the Rust behind them.
 A mutation's writes cross one port, the store's run (`store.run`: `start`, `read`, `write`,
@@ -35,7 +35,7 @@ encoded effects reach the host through `exchange`; one performer (`src/storage/p
 answers them on every JavaScript host. Each completion returns as an input. The native host loop
 (`crates/host/src/runner.rs`) consumes the native socket's `taken` acknowledgements and its own
 shutdown answer, and hands each turn's other effects, in order, to the platform's performer: the
-mobile library's generated table (`crates/mobile/src/performer.rs`), one function per effect the
+host library's generated table (`crates/host/src/abi/c/performer.rs`), one function per effect the
 platform performs and `app` for the turn's reply holding the rest, or the Kotlin SDK's, which takes
 the whole reply. A completion returns by its `cem_<input>` (or `cem_give`, `Native.give`). The loop
 waits on its inbox or the core's wake, never a poll, and runs again at once only while the core

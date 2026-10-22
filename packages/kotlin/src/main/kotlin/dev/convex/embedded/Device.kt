@@ -1,11 +1,11 @@
 package dev.convex.embedded
 
-import dev.convex.embedded.mobile.Native
-import dev.convex.embedded.mobile.closed
-import dev.convex.embedded.mobile.opened
-import dev.convex.embedded.mobile.placed
-import dev.convex.embedded.mobile.Performer
-import dev.convex.embedded.mobile.Settle
+import dev.convex.embedded.host.Native
+import dev.convex.embedded.host.closed
+import dev.convex.embedded.host.opened
+import dev.convex.embedded.host.placed
+import dev.convex.embedded.host.Performer
+import dev.convex.embedded.host.Settle
 import dev.convex.embedded.wire.CallKind
 import dev.convex.embedded.wire.CallRequest
 import dev.convex.embedded.wire.Contract
@@ -325,11 +325,11 @@ internal class Device private constructor(
      * placed while the store opens.
      */
     suspend fun open(store: EmbeddedStore, deployment: Deployment?): Device = coroutineScope {
-      require(
-        Native.bridgeContractId() == Contract.BRIDGE &&
-          Native.wireContractId() == Contract.WIRE &&
-          Native.storageBindingContractId() == Contract.STORAGE,
-      ) { "the native library was not built from this package" }
+      try {
+        Native.admit(Contract.BRIDGE, Contract.WIRE, Contract.STORAGE)
+      } catch (error: IllegalStateException) {
+        throw StoreFailure.bridge(error.message ?: "the native library was not admitted")
+      }
       // Held as a result, so a failed placing leaves the open it runs beside to finish and be closed.
       val placing = async { runCatching { Native.placed(store.assets, store.pack, store.placed) } }
       val device = Device(deployment)

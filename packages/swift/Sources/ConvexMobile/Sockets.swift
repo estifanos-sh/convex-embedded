@@ -12,7 +12,7 @@ func unboundedConfiguration() -> URLSessionConfiguration {
 }
 
 /// The replication driver has ended, so nothing reads a socket's frames any more.
-private let actorEnded = "the replication actor ended"
+private let driverEnded = "the replication driver ended"
 
 /// The replication client's socket, one `URLSessionWebSocketTask` at a time, read one message at a
 /// time: the next `receive` is made only once the core took the frame before it, so a slow core
@@ -79,8 +79,8 @@ final class Sockets {
       guard let core = device.core, try core.frame(socket: held.socket, text: text) else {
         device.run {
           guard self.line === held else { return }
-          self.drop(held, code: .normalClosure, reason: actorEnded)
-          self.device.give(.closed(socket: held.socket, reason: actorEnded))
+          self.drop(held, code: .normalClosure, reason: driverEnded)
+          self.device.give(.closed(socket: held.socket, reason: driverEnded))
         }
         return false
       }

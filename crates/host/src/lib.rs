@@ -9,6 +9,9 @@
 //! frame. A panic ends the pass it happened in, and the store answers `EMBEDDED_INVARIANT` from
 //! then on.
 //!
+//! Each ABI a platform links is a module behind its own feature, a thin shim over [`Host`]:
+//! `abi::c` (`abi-c`) and `abi::jni` (`abi-jni`).
+//!
 //! A platform names its store by the number its open answered. The number is never reused, and
 //! the store's inbox is let go of once its thread has closed the store, so a completion that
 //! outlives its store (a socket's reader, a transfer finishing late) is refused as closed rather
@@ -16,6 +19,8 @@
 //!
 //! Architecture: `docs/content/architecture/crates/host/+page.md`.
 
+#[cfg(feature = "abi-c")]
+pub mod abi;
 mod answer;
 mod clock;
 mod once;
@@ -66,14 +71,17 @@ impl Drop for Named {
 
 impl Host {
     /// Starts the core's thread, which opens the store at `path` and answers `opened` with its
-    /// host before it serves; no caller waits on it.
+    /// host before it serves; no caller waits on it. The identity a store opens in defaults to its
+    /// selector's key, and that to none.
     pub fn open(
         path: String,
-        selector_key: String,
-        identity_key: String,
+        selector_key: Option<String>,
+        identity_key: Option<String>,
         performer: Box<dyn Performer>,
         opened: Settled<Self>,
     ) {
+        let selector_key = selector_key.unwrap_or_default();
+        let identity_key = identity_key.unwrap_or_else(|| selector_key.clone());
         std::thread::Builder::new()
             .name("convex-embedded-host".to_owned())
             .spawn(move || {

@@ -6,7 +6,7 @@ import android.webkit.MimeTypeMap
 import com.facebook.react.bridge.ReactContext
 import com.facebook.react.modules.blob.BlobModule
 import com.facebook.react.modules.network.OkHttpClientProvider
-import dev.convex.embedded.mobile.Native as Library
+import dev.convex.embedded.host.Native as Library
 import java.io.File
 import java.net.URI
 import java.nio.ByteBuffer
@@ -28,7 +28,7 @@ import okio.BufferedSink
 
 /**
  * What the platform performs for the C++ TurboModule (`cpp/ConvexEmbeddedPlatform.h`), which reaches
- * it through the library (`crates/mobile/src/android.rs`): sockets, transfers and an action's fetch
+ * it through the library (`crates/host/src/abi/jni/android.rs`): sockets, transfers and an action's fetch
  * on React Native's own OkHttp client, files in the cache directory and React Native's blob module,
  * over the store the library opened under each handle. Each operation that answers ends once
  * through `Library.settle` (a fetch through `Library.fetched`) with its `token`, from whichever
@@ -499,7 +499,7 @@ private class Socket(private val frame: (String) -> Boolean, private var opened:
       finish("websocket error: ${error.message ?: error.javaClass.simpleName}")
       return
     }
-    if (!taken) close(1000, ACTOR_ENDED)
+    if (!taken) close(1000, DRIVER_ENDED)
   }
 
   override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -546,6 +546,6 @@ private class Socket(private val frame: (String) -> Boolean, private var opened:
   }
 
   private companion object {
-    const val ACTOR_ENDED = "the replication actor ended"
+    const val DRIVER_ENDED = "the replication driver ended"
   }
 }

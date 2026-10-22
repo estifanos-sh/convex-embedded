@@ -786,13 +786,13 @@ const ANDROID_MACHINES: Record<string, string> = {
   x86: "Intel 80386",
   x86_64: "Advanced Micro Devices X86-64",
 };
-const MOBILE = "libconvex_embedded_mobile";
+const MOBILE = "libconvex_embedded_host";
 const MOBILE_PROFILE = "release-native";
 // `cargo rustc` builds the library as the one crate type a platform links: beside the `rlib` the
 // crate's own tests link, cargo would drop the profile's LTO.
 const MOBILE_CRATE = [
   "--package",
-  "mobile",
+  "host",
   "--lib",
   "--profile",
   MOBILE_PROFILE,
@@ -801,9 +801,7 @@ const MOBILE_CRATE = [
   "--crate-type",
 ];
 const C_SYMBOLS = [
-  "cem_bridge_contract_id",
-  "cem_storage_binding_contract_id",
-  "cem_wire_contract_id",
+  "cem_admit",
   "cem_open_path",
   "cem_delete_path",
   "cem_call",
@@ -826,9 +824,7 @@ const C_SYMBOLS = [
   "cem_buffer_free",
 ];
 const JNI_SYMBOLS = [
-  "bridgeContractId",
-  "storageBindingContractId",
-  "wireContractId",
+  "admit",
   "open",
   "delete",
   "place",
@@ -847,9 +843,9 @@ const JNI_SYMBOLS = [
   "attach",
   "settle",
   "fetched",
-].map((name) => `Java_dev_convex_embedded_mobile_Native_${name}`);
+].map((name) => `Java_dev_convex_embedded_host_Native_${name}`);
 // The C the Android module (`android/CMakeLists.txt`) links against: its row builder, its placing
-// of a device pack, and its platform (`crates/mobile/src/android.rs`).
+// of a device pack, and its platform (`crates/host/src/abi/jni/android.rs`).
 const MODULE_SYMBOLS = [
   "cem_rows_walk",
   "cem_buffer_free",
@@ -878,7 +874,7 @@ const MODULE_SYMBOLS = [
 // Android 15 devices use 16 KiB pages; every LOAD segment must be aligned to them.
 const PAGE_ALIGNMENT = 0x4000;
 const NATIVE = join(PACKAGE, "native");
-const HEADER = join(ROOT, "crates/mobile/include/convex_embedded_mobile.h");
+const HEADER = join(ROOT, "crates/host/include/convex_embedded_host.h");
 
 /** The slices `CONVEX_EMBEDDED_MOBILE_SLICES` selects from `every`, else all. */
 const slices = (every: string[]): string[] => {
@@ -951,7 +947,7 @@ const requireSymbols = (output: string, symbols: string[], name: string): void =
 const contractIds = (path: string, name: string): void => {
   const data = readFileSync(path);
   for (const [label, source, constant] of [
-    ["mobile bridge", "src/native/contract.ts", "CURRENT_MOBILE_BRIDGE_CONTRACT_ID"],
+    ["host bridge", "src/native/contract.ts", "CURRENT_HOST_BRIDGE_CONTRACT_ID"],
     ["storage binding", "src/storage/contract.ts", "CURRENT_STORAGE_BINDING_CONTRACT_ID"],
     ["wire", "src/native/contract.ts", "CURRENT_WIRE_CONTRACT_ID"],
   ]) {
@@ -960,7 +956,7 @@ const contractIds = (path: string, name: string): void => {
   }
 };
 
-const verifyHeader = (path = HEADER, name = "the mobile C header"): void => {
+const verifyHeader = (path = HEADER, name = "the host C header"): void => {
   const text = readFileSync(path, "utf8");
   for (const symbol of C_SYMBOLS) if (!text.includes(symbol)) fail(`no ${symbol} in ${name}`);
 };
@@ -1008,7 +1004,7 @@ const appleSymbols = (library: string): void => {
   try {
     const members = read("xcrun", ["ar", "-t", library])
       .split("\n")
-      .filter((member) => member.startsWith("convex_embedded_mobile") && member.endsWith(".o"));
+      .filter((member) => member.startsWith("convex_embedded_host") && member.endsWith(".o"));
     if (members.length === 0) fail(`no ${architecture} object files in ${library}`);
     read("xcrun", ["ar", "-x", library], { cwd: work });
     const symbols = members
@@ -1033,11 +1029,11 @@ const appleFiles = (root: string, identifier: string, library: string, headers: 
   const path = join(root, identifier, library);
   present(path);
   contractIds(path, identifier);
-  const header = join(root, identifier, headers, "convex_embedded_mobile.h");
+  const header = join(root, identifier, headers, "convex_embedded_host.h");
   const map = join(root, identifier, headers, "module.modulemap");
   present(header);
   present(map);
-  if (!readFileSync(map, "utf8").includes('header "convex_embedded_mobile.h"')) {
+  if (!readFileSync(map, "utf8").includes('header "convex_embedded_host.h"')) {
     fail(`the ${identifier} module map names no header`);
   }
   verifyHeader(header, `the ${identifier} packaged header`);
@@ -1108,7 +1104,7 @@ const androidTool = (name: string): string => {
 
 const verifyAndroid = (): void => {
   verifyHeader();
-  present(join(NATIVE, "android/include/convex_embedded_mobile.h"));
+  present(join(NATIVE, "android/include/convex_embedded_host.h"));
   const [readelf, nm] = [androidTool("llvm-readelf"), androidTool("llvm-nm")];
   for (const abi of slices(Object.keys(ANDROID_TARGETS))) {
     const library = join(NATIVE, "android", abi, `${MOBILE}.so`);
@@ -1131,7 +1127,7 @@ const verifyAndroid = (): void => {
 };
 
 const mobileFlags = (log: string, env: Env): void =>
-  verify(log, "mobile", MOBILE.replace(/^lib/, ""), profile(MOBILE_PROFILE, env));
+  verify(log, "host", MOBILE.replace(/^lib/, ""), profile(MOBILE_PROFILE, env));
 
 const ios = (env: Env = process.env): void => {
   if (process.platform !== "darwin") fail("iOS XCFrameworks need Xcode on macOS");
@@ -1139,7 +1135,7 @@ const ios = (env: Env = process.env): void => {
   for (const triple of chosen) {
     const log = cargo(
       `mobile-${triple}`,
-      ["rustc", ...MOBILE_CRATE, "staticlib", "--target", triple],
+      ["rustc", ...MOBILE_CRATE, "staticlib", "--features", "abi-c", "--target", triple],
       {
         ...env,
         CARGO_TARGET_DIR: TARGET,
@@ -1154,10 +1150,10 @@ const ios = (env: Env = process.env): void => {
   rmSync(work, { recursive: true, force: true });
   rmSync(destination, { recursive: true, force: true });
   mkdirSync(headers, { recursive: true });
-  copyFileSync(HEADER, join(headers, "convex_embedded_mobile.h"));
+  copyFileSync(HEADER, join(headers, "convex_embedded_host.h"));
   writeFileSync(
     join(headers, "module.modulemap"),
-    'module ConvexEmbeddedMobile { header "convex_embedded_mobile.h" export * }\n',
+    'module ConvexEmbeddedHost { header "convex_embedded_host.h" export * }\n',
   );
   const libraries = chosen.flatMap((triple) => {
     const library = join(TARGET, triple, MOBILE_PROFILE, `${MOBILE}.a`);
@@ -1204,6 +1200,8 @@ const android = (env: Env = process.env): void => {
         "rustc",
         ...MOBILE_CRATE,
         "cdylib",
+        "--features",
+        "abi-jni",
       ],
       { ...env, CARGO_TARGET_DIR: TARGET, ANDROID_NDK_HOME: ndk, ANDROID_NDK_ROOT: ndk },
     );
@@ -1218,7 +1216,7 @@ const android = (env: Env = process.env): void => {
   }
   // The module's row builder (`android/CMakeLists.txt`) compiles against the library's header.
   mkdirSync(join(NATIVE, "android/include"), { recursive: true });
-  copyFileSync(HEADER, join(NATIVE, "android/include/convex_embedded_mobile.h"));
+  copyFileSync(HEADER, join(NATIVE, "android/include/convex_embedded_host.h"));
   verifyAndroid();
 };
 

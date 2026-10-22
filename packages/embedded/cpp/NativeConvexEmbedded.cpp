@@ -19,7 +19,7 @@
 
 #include "ConvexEmbeddedRows.h"
 #include "ConvexEmbeddedViewed.hpp"
-#include "convex_embedded_mobile.h"
+#include "convex_embedded_host.h"
 
 namespace facebook::react {
 
@@ -541,14 +541,11 @@ NativeConvexEmbedded::NativeConvexEmbedded(std::shared_ptr<CallInvoker> jsInvoke
     : NativeConvexEmbedded(std::move(jsInvoker), Platform::open()) {}
 #endif
 
-std::string NativeConvexEmbedded::bridgeContractId(jsi::Runtime &) {
-  return cem_bridge_contract_id();
-}
-
-std::string NativeConvexEmbedded::wireContractId(jsi::Runtime &) { return cem_wire_contract_id(); }
-
-std::string NativeConvexEmbedded::storageBindingContractId(jsi::Runtime &) {
-  return cem_storage_binding_contract_id();
+void NativeConvexEmbedded::admit(jsi::Runtime &rt, std::string bridge, std::string wire,
+                                 std::string storage) {
+  CemBuffer error{nullptr, 0, 0};
+  if (!cem_admit(bridge.c_str(), wire.c_str(), storage.c_str(), &error))
+    throw jsi::JSError(rt, consume(error, ""));
 }
 
 jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::string selectorKey,

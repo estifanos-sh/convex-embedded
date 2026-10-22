@@ -1,4 +1,4 @@
-package dev.convex.embedded.mobile
+package dev.convex.embedded.host
 
 import android.content.res.AssetManager
 import dev.convex.embedded.EmbeddedApp
@@ -36,21 +36,21 @@ fun interface Placed {
 }
 
 /**
- * The library's C ABI through JNI (`crates/mobile/src/jni.rs`): one handle per store, whose core
- * runs on a thread of its own. Every call but `frame`, `transferChunk` and `transferAppend`
+ * The host library's JNI (`crates/host/src/abi/jni/mod.rs`): one handle per store, whose core runs
+ * on a thread of its own. Every call but `frame`, `transferChunk` and `transferAppend`
  * returns at once and answers through its callback, or queues its input; those three wait on the
  * core's thread and are called from threads that serve nothing else.
  */
 object Native {
   init {
-    System.loadLibrary("convex_embedded_mobile")
+    System.loadLibrary("convex_embedded_host")
   }
 
-  external fun bridgeContractId(): String
-
-  external fun wireContractId(): String
-
-  external fun storageBindingContractId(): String
+  /**
+   * Admits the library for this package's generated contracts; one built from another package
+   * throws its `EMBEDDED_RUNTIME` failure.
+   */
+  external fun admit(bridge: String, wire: String, storage: String)
 
   /** The value encoding of the Convex value the Convex JSON `text` spells. */
   external fun jsonRead(text: String): ByteArray

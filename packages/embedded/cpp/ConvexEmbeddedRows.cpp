@@ -13,7 +13,7 @@
 
 #include "ConvexEmbeddedBuffer.hpp"
 #include "ConvexEmbeddedViewed.hpp"
-#include "convex_embedded_mobile.h"
+#include "convex_embedded_host.h"
 
 using namespace facebook;
 
@@ -44,7 +44,7 @@ class Doubles final : public jsi::MutableBuffer {
   std::vector<double> values_;
 };
 
-/// The documents a walk of rows (`crates/mobile/src/rows.rs`) builds, a value at a time,
+/// The documents a walk of rows (`crates/binding/src/rows.rs`) builds, a value at a time,
 /// straight into the runtime: each row's names made once a page, every string made once from
 /// the row's own UTF-8.
 class Builder {

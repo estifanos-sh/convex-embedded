@@ -10,15 +10,9 @@ import { NativeStore } from "../storage/native";
 import type { Placed } from "../storage/types";
 import type { Spec } from "../../specs/NativeConvexEmbedded";
 import { MobileBlobs } from "./blobs";
-import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
+import { CURRENT_HOST_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
 import { JsiDecoder } from "./decoder";
 import { StoreHandle } from "./handle";
-
-const CONTRACTS = [
-  ["bridgeContractId", CURRENT_MOBILE_BRIDGE_CONTRACT_ID, "bridge"],
-  ["wireContractId", CURRENT_WIRE_CONTRACT_ID, "runtime"],
-  ["storageBindingContractId", CURRENT_STORAGE_BINDING_CONTRACT_ID, "storage"],
-] as const;
 
 /** React Native's own module naming where the JavaScript bundle was loaded from. */
 interface SourceCode extends TurboModule {
@@ -43,13 +37,22 @@ export class MobileRuntime {
         ].join(" "),
       );
     }
-    for (const [name, expected, part] of CONTRACTS) {
-      if (native[name]() !== expected) {
-        throw new EmbeddedError(
-          "EMBEDDED_RUNTIME",
-          `Convex Embedded native ${part} does not match this JavaScript package. Rebuild the native application.`,
-        );
-      }
+    try {
+      native.admit(
+        CURRENT_HOST_BRIDGE_CONTRACT_ID,
+        CURRENT_WIRE_CONTRACT_ID,
+        CURRENT_STORAGE_BINDING_CONTRACT_ID,
+      );
+    } catch (error) {
+      const failure = storageError(error);
+      // A module of another package may have no `admit`, which answers a `TypeError`.
+      throw failure instanceof EmbeddedError
+        ? failure
+        : new EmbeddedError(
+            "EMBEDDED_RUNTIME",
+            "Convex Embedded native module does not match this JavaScript package. Rebuild the native application.",
+            { cause: error },
+          );
     }
     return new MobileRuntime(native);
   }

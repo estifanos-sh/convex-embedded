@@ -12,7 +12,7 @@ items from it synchronously, at their first use.
 
 - **Depends on:** `sha2`; `libc` on Unix for memory mapping.
 - **Used by:** `runtime`, `icu`, `kernel`, `storage` (in the browser, its OPFS files serve the
-  pack), `host`, `node`, `mobile`, `bench`.
+  pack), `host`, `node`, `bench`.
 
 ## Main types
 

@@ -33,8 +33,8 @@ const SEQUENCE_WIRE = new Set([
 // The remote crate's request and answer shapes, and the bounds it enforces on them.
 const REMOTE_WIRE = new Set(["push", "pull", "page", "upload"]);
 /**
- * The crates whose API is each boundary; whether private items count (the mobile and host crates
- * are the bridge itself); and, for a crate only part of whose API crosses, the root items that do.
+ * The crates whose API is each boundary; whether private items count (the host crate, its ABIs
+ * included, is the bridge itself); and, for a crate only part of whose API crosses, the root items that do.
  */
 export const CRATES: Record<string, Crate[]> = {
   wire: [
@@ -48,10 +48,7 @@ export const CRATES: Record<string, Crate[]> = {
     ["storage", false, undefined],
     ["value", false, undefined],
   ],
-  mobile: [
-    ["mobile", true, undefined],
-    ["host", true, undefined],
-  ],
+  host: [["host", true, undefined]],
   browser: [],
   runtime: [
     ["runtime", false, undefined],
@@ -66,7 +63,7 @@ const DECLARATIONS: Record<string, string[]> = {
     "src/storage/loop.ts",
     "src/storage/artifact.ts",
   ],
-  mobile: ["specs/NativeConvexEmbedded.ts", "src/native/runtime.ts", "src/native/handle.ts"],
+  host: ["specs/NativeConvexEmbedded.ts", "src/native/runtime.ts", "src/native/handle.ts"],
   browser: [
     "src/browser/coordinator/protocol.ts",
     "src/worker/protocol.ts",
@@ -167,7 +164,7 @@ const crates = (cargo: ExecFileSyncOptions): Record<string, unknown> => {
     compare(a[0], b[0]),
   )) {
     const flags = documentPrivate ? ["--document-private-items"] : [];
-    const features = crate === "mobile" ? ["--features", "abi"] : [];
+    const features = crate === "host" ? ["--features", "abi-jni"] : [];
     execFileSync(
       "cargo",
       [

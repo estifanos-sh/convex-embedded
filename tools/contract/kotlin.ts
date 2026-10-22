@@ -388,11 +388,11 @@ export class Kotlin {
     );
   }
 
-  static contract(header: string, ids: { wire: string; storage: string; mobile: string }): string {
+  static contract(header: string, ids: { wire: string; storage: string; host: string }): string {
     return (
       `${header}package dev.convex.embedded.wire\n\n` +
       "object Contract {\n" +
-      `  const val BRIDGE: String = ${ids.mobile}\n` +
+      `  const val BRIDGE: String = ${ids.host}\n` +
       `  const val WIRE: String = ${ids.wire}\n` +
       `  const val STORAGE: String = ${ids.storage}\n` +
       "}\n"

@@ -1,20 +1,18 @@
+mod performer;
+
 use std::{
     ffi::{c_char, c_void, CStr},
     panic::{catch_unwind, AssertUnwindSafe},
     ptr,
 };
 
-use host::{Answer, Settled as Settle};
+use binding::rows::{Mark, Rows, Sink};
+use pack::Renamed;
 
-use crate::{
-    close_handle_with, delete_path_with, export_file, frame, give_encoded, json_read, json_write,
-    open_path_with,
-    performer::CemPerformer,
-    place::Renamed,
-    place_with, post_bytes,
-    rows::{Mark, Rows, Sink},
-    transfer_append, transfer_chunk, BridgeError, BridgeResult,
-};
+pub use performer::*;
+
+use super::{json_read, json_write, open, BridgeError, BridgeResult};
+use crate::{Answer, Host, Settled as Settle};
 
 /// Owned byte buffer returned across the C ABI.
 #[repr(C)]
@@ -43,41 +41,33 @@ impl CemBuffer {
     }
 }
 
-/// A contract ID NUL-terminated at compile time, so the C ABI hands out a static string and an ID
-/// holding a NUL fails the build.
-const fn terminated<const N: usize>(id: &str) -> [u8; N] {
-    let bytes = id.as_bytes();
-    assert!(bytes.len() + 1 == N);
-    let mut out = [0; N];
-    let mut at = 0;
-    while at < bytes.len() {
-        assert!(bytes[at] != 0);
-        out[at] = bytes[at];
-        at += 1;
-    }
-    out
-}
-
-static MOBILE: [u8; storage::CURRENT_MOBILE_BRIDGE_CONTRACT_ID.len() + 1] =
-    terminated(storage::CURRENT_MOBILE_BRIDGE_CONTRACT_ID);
-static WIRE: [u8; storage::CURRENT_WIRE_CONTRACT_ID.len() + 1] =
-    terminated(storage::CURRENT_WIRE_CONTRACT_ID);
-static STORAGE: [u8; storage::CURRENT_STORAGE_BINDING_CONTRACT_ID.len() + 1] =
-    terminated(storage::CURRENT_STORAGE_BINDING_CONTRACT_ID);
-
+/// Admits this library for a platform whose generated contracts are the NUL-terminated `bridge`,
+/// `wire` and `storage`, answering whether it was built from the same package; a library that was
+/// not answers `false` and writes its `EMBEDDED_RUNTIME` failure into a non-null `error`.
+///
+/// # Safety
+///
+/// Each must be a valid NUL-terminated C string for this synchronous call. A non-null `error`
+/// must point to writable `CemBuffer` storage.
 #[unsafe(no_mangle)]
-pub extern "C" fn cem_bridge_contract_id() -> *const c_char {
-    MOBILE.as_ptr().cast()
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cem_wire_contract_id() -> *const c_char {
-    WIRE.as_ptr().cast()
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cem_storage_binding_contract_id() -> *const c_char {
-    STORAGE.as_ptr().cast()
+pub unsafe extern "C" fn cem_admit(
+    bridge: *const c_char,
+    wire: *const c_char,
+    storage: *const c_char,
+    error: *mut CemBuffer,
+) -> bool {
+    ffi_result(error, || {
+        // SAFETY: the caller's contract above.
+        let (bridge, wire, storage) = unsafe {
+            (
+                required_string(bridge, "bridge")?,
+                required_string(wire, "wire")?,
+                required_string(storage, "storage")?,
+            )
+        };
+        Ok(super::admit(&bridge, &wire, &storage)?)
+    })
+    .is_some()
 }
 
 /// Where a posted call's reply goes: `settle(context, reply)`, called once by the core's thread,
@@ -171,7 +161,8 @@ pub unsafe extern "C" fn cem_open_path(
     // SAFETY: the caller's contract above; the table is copied out once and owned from here.
     let performer = unsafe { performer.as_ref() }.map(|table| {
         // SAFETY: as above: `table` is a valid `CemPerformer`, read once.
-        let table: Box<dyn host::Performer> = Box::new(unsafe { std::ptr::from_ref(table).read() });
+        let table: Box<dyn crate::Performer> =
+            Box::new(unsafe { std::ptr::from_ref(table).read() });
         table
     });
     let Some(performer) = performer else {
@@ -193,7 +184,7 @@ pub unsafe extern "C" fn cem_open_path(
         })();
         match parsed {
             Ok((path, selector_key, default_identity_key)) => {
-                open_path_with(path, selector_key, default_identity_key, performer, opened);
+                open(path, selector_key, default_identity_key, performer, opened);
             }
             Err(error) => opened.send(Err(error.failure())),
         }
@@ -220,7 +211,7 @@ pub unsafe extern "C" fn cem_delete_path(
         // SAFETY: this exported function's contract requires `path` to be a valid,
         // NUL-terminated C string for the duration of this call.
         match unsafe { required_string(path, "path") } {
-            Ok(path) => delete_path_with(path, deleted),
+            Ok(path) => crate::delete(path, deleted),
             Err(error) => deleted.send(Err(error.failure())),
         }
     }))
@@ -259,7 +250,7 @@ struct Placing {
 unsafe impl Send for Placing {}
 
 impl Placing {
-    fn finish(self, result: Result<host::Placed, binding::Failure>) {
+    fn finish(self, result: Result<crate::Placed, binding::Failure>) {
         match result {
             Ok(placed) => {
                 let placement = CemPlacement {
@@ -277,7 +268,7 @@ impl Placing {
         }
     }
 
-    fn once(self) -> Settle<host::Placed> {
+    fn once(self) -> Settle<crate::Placed> {
         Settle::new(Box::new(move |result| self.finish(result)), closed)
     }
 }
@@ -338,7 +329,7 @@ pub unsafe extern "C" fn cem_place(
             ))
         })();
         match parsed {
-            Ok((dir, origin)) => place_with(Box::new(origin), dir, placed),
+            Ok((dir, origin)) => crate::place(Box::new(origin), dir, placed),
             Err(error) => placed.send(Err(error.failure())),
         }
     }))
@@ -367,12 +358,12 @@ unsafe fn listed<'a>(files: *const CemFile, count: usize) -> Result<&'a [CemFile
 ///
 /// `assets` is null, or on Android an asset manager valid until the placing ends.
 unsafe fn built(origin: String, assets: *mut c_void) -> Box<dyn pack::Origin + Send> {
-    #[cfg(target_os = "android")]
+    #[cfg(all(target_os = "android", feature = "abi-jni"))]
     if !assets.is_null() {
         // SAFETY: the caller's contract above.
-        return Box::new(unsafe { crate::place::Assets::new(assets.cast(), origin, None) });
+        return Box::new(unsafe { super::jni::Assets::new(assets.cast(), origin, None) });
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(all(target_os = "android", feature = "abi-jni")))]
     let _ = assets;
     Box::new(pack::Directory::new(origin))
 }
@@ -387,7 +378,7 @@ unsafe fn built(origin: String, assets: *mut c_void) -> Box<dyn pack::Origin + S
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_close(handle: u64, context: *mut c_void, settle: CemSettle) {
     let stopped = Settled { context, settle }.once();
-    catch_unwind(AssertUnwindSafe(move || close_handle_with(handle, stopped))).ok();
+    catch_unwind(AssertUnwindSafe(move || Host::find(handle).close(stopped))).ok();
 }
 
 /// Dispatch one encoded call without waiting on its reply. The core owns its run and answers
@@ -415,7 +406,7 @@ pub unsafe extern "C" fn cem_call(
     let settled = Settled { context, settle };
     let answer = Answer::new(Box::new(move |reply| settled.send(reply.join())));
     catch_unwind(AssertUnwindSafe(move || match request {
-        Ok(bytes) => post_bytes(handle, bytes, answer),
+        Ok(bytes) => Host::find(handle).call(bytes, answer),
         Err(error) => answer.send(binding::Reply::failed(&error.failure())),
     }))
     .ok();
@@ -438,7 +429,7 @@ pub unsafe extern "C" fn cem_give(
 ) {
     ffi_result(error, || {
         // SAFETY: the caller's contract above.
-        give_encoded(handle, unsafe { borrowed(bytes, len) }?)
+        Ok(Host::find(handle).give_encoded(unsafe { borrowed(bytes, len) }?)?)
     });
 }
 
@@ -466,7 +457,7 @@ pub unsafe extern "C" fn cem_frame(
         // initialized bytes for this synchronous call.
         let message = String::from_utf8(unsafe { owned_bytes(bytes, len) }?)
             .map_err(|_| BridgeError::Protocol("a frame is not UTF-8".to_owned()))?;
-        frame(handle, socket, message)
+        Ok(Host::find(handle).frame(socket, message)?)
     })
     .unwrap_or(false)
 }
@@ -492,7 +483,7 @@ pub unsafe extern "C" fn cem_export_file(
         // SAFETY: this exported function's contract requires `path` to be a valid,
         // NUL-terminated C string for the duration of this synchronous call.
         let path = unsafe { required_string(path, "path")? };
-        export_file(handle, op, size, &path)
+        Ok(Host::find(handle).export(op, size, &path)?)
     })
     .unwrap_or(false)
 }
@@ -517,7 +508,9 @@ pub unsafe extern "C" fn cem_transfer_chunk(
 ) -> CemBuffer {
     let chunk = ffi_result(error, || {
         let mut out = Vec::new();
-        Ok(transfer_chunk(handle, op, index, &mut out)?.then_some(out))
+        Ok(Host::find(handle)
+            .chunk(op, index, &mut out)?
+            .then_some(out))
     })
     .flatten();
     let Some(out) = chunk else {
@@ -548,13 +541,13 @@ pub unsafe extern "C" fn cem_transfer_append(
     let result = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: this exported function's contract requires `bytes` to describe `len`
         // initialized bytes for this synchronous call.
-        unsafe { borrowed(bytes, len) }.and_then(|piece| transfer_append(handle, op, piece))
+        unsafe { borrowed(bytes, len) }.and_then(|piece| Ok(Host::find(handle).append(op, piece)?))
     }));
     match result {
         Ok(Ok(())) => CemBuffer::empty(),
         Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
         Err(_) => CemBuffer::from_vec(
-            binding::Failure::coded("EMBEDDED_INVARIANT", "mobile append panicked")
+            binding::Failure::coded("EMBEDDED_INVARIANT", "the append panicked")
                 .bridge()
                 .into_bytes(),
         ),
@@ -644,7 +637,7 @@ pub(crate) fn ffi_result<T>(
             write_error(
                 error,
                 CemBuffer::from_vec(
-                    binding::Failure::coded("EMBEDDED_INVARIANT", "mobile FFI call panicked")
+                    binding::Failure::coded("EMBEDDED_INVARIANT", "the C call panicked")
                         .bridge()
                         .into_bytes(),
                 ),
@@ -893,7 +886,7 @@ pub(crate) unsafe fn text(slice: CemSlice) -> BridgeResult<String> {
 /// # Safety
 ///
 /// As `bytes`.
-#[cfg(any(target_os = "android", feature = "abi"))]
+#[cfg(feature = "abi-jni")]
 pub(crate) unsafe fn optional_text(slice: CemSlice) -> BridgeResult<Option<String>> {
     if slice.ptr.is_null() {
         return Ok(None);

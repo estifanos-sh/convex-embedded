@@ -170,7 +170,6 @@ dependencies = [
  "kernel",
  "loro",
  "lsm",
- "mobile",
  "pack",
  "remote",
  "runtime",
@@ -1159,10 +1158,14 @@ name = "host"
 version = "0.0.0"
 dependencies = [
  "binding",
+ "cbindgen",
  "getrandom 0.4.3",
+ "jni",
  "kernel",
  "pack",
  "storage",
+ "thiserror 2.0.21",
+ "value",
 ]
 
 [[package]]
@@ -1801,20 +1804,6 @@ name = "mime"
 version = "0.3.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a"
-
-[[package]]
-name = "mobile"
-version = "0.0.0"
-dependencies = [
- "binding",
- "cbindgen",
- "host",
- "jni",
- "pack",
- "storage",
- "thiserror 2.0.21",
- "value",
-]
 
 [[package]]
 name = "multer"

@@ -1,3 +1,3 @@
-# The library's JNI (`crates/mobile/src/jni.rs`, `android.rs`) reaches these by name.
+# The library's JNI (`crates/host/src/abi/jni/mod.rs`, `android.rs`) reaches these by name.
 -keep class dev.convex.embedded.rn.ConvexEmbeddedPlatform { public *; }
--keep class dev.convex.embedded.mobile.Native { *; }
+-keep class dev.convex.embedded.host.Native { *; }

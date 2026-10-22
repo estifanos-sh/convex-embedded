@@ -59,11 +59,7 @@ final class Device: CorePerformer, @unchecked Sendable {
   /// Opens the store `store` names and installs the application's functions in its core, its pack
   /// placed while the store opens.
   static func open(store: EmbeddedStore, deployment: Deployment?) async throws -> Device {
-    guard Core.compatible else {
-      throw Wire.Refused(
-        failure: Wire.Failure(
-          code: "EMBEDDED_INVARIANT", message: "the native library was not built from this package"))
-    }
+    try Core.admit()
     try store.prepare()
     async let placing = Self.place(store)
     let device = Device(deployment: deployment)

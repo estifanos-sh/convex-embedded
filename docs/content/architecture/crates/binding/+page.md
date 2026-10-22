@@ -7,12 +7,12 @@ description: The generated call table every host speaks to the core, and its ada
 type of the call table, generated from one TypeScript declaration, plus the routing of a call by
 its operation number and the conversions between the wire types and the store's and driver's
 own. Every transport carries its bytes unchanged: the Node and Bun addon, the browser module's
-exports, the mobile C ABI and JNI.
+exports, the host's C ABI and JNI.
 
 ## Where it sits
 
 - **Depends on:** `value`, `storage`, `remote`.
-- **Used by:** `kernel` (which answers calls and exchanges), `host`, `mobile`, `node` and `bench`.
+- **Used by:** `kernel` (which answers calls and exchanges), `host`, `node` and `bench`.
   Its TypeScript twin is `packages/embedded/src/storage/call.ts`; the Swift and Kotlin twins are
   `Wire.swift` and `Wire.kt`. All four are generated from `BINDING_DECLARATION` in
   `packages/embedded/src/contract/binding.ts`.
@@ -30,7 +30,7 @@ exports, the mobile C ABI and JNI.
   the scope's workers)
   and `CoreAnswer` (how a call settles: committed, returned, threw, rejected, failed).
 - **`performer`**: the effects a native platform performs itself and the completions it posts
-  back, generated into `crates/mobile/src/performer.rs` and the C header.
+  back, generated into `crates/host/src/abi/c/performer.rs` and the C header.
 - **`operations`**: the calls answered at once rather than through a turn: identity, receipts,
   `read`, id lookups, and file transfer chunks. Operation numbers follow declaration order.
 
@@ -51,7 +51,7 @@ exports, the mobile C ABI and JNI.
 ## Invariants
 
 - **Both sides are generated from one declaration**, so a host and the core cannot drift. The
-  storage and mobile contract identities digest the declaration and the compiled surfaces, so a
+  storage and host contract identities digest the declaration and the compiled surfaces, so a
   change rotates them (Contracts, `docs/laws/contracts.md`).
 - **A panic crosses as nothing.** A store call runs as a store job: a panic ends the instance and
   answers `EMBEDDED_INVARIANT` (Settlement and durability, `docs/laws/settlement.md`).

@@ -2,7 +2,7 @@
  * The storage binding's call table: every type that crosses between the package's JavaScript and
  * a store artifact, and every operation of the receiver table, in one declaration.
  * `tools/generate.ts` evaluates it and generates both sides' types and binary codecs from it
- * (`crates/binding` and `src/storage/call.ts`), and folds it into the `storage` and `mobile`
+ * (`crates/binding` and `src/storage/call.ts`), and folds it into the `storage` and `host`
  * contract identities.
  *
  * A type expression is a scalar (`bool`, `flag`, `u32`, `i64`, `f64`, `bigint`, `str`, `bytes`, `json`,
@@ -21,7 +21,7 @@
  * after the byte that says whether more is owed.
  *
  * `performer` names the effects a native platform performs itself, each through its own function
- * of the mobile library's performer table (`crates/mobile/src/performer.rs`), and the inputs that
+ * of the host library's performer table (`crates/host/src/abi/c/performer.rs`), and the inputs that
  * complete them, each handed back by its own `cem_<input>`; every other effect reaches the
  * platform's application in the turn's reply.
  */

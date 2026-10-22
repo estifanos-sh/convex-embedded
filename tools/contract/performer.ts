@@ -1,8 +1,8 @@
-// The C side of a native platform's performer, `crates/mobile/src/performer.rs`: the table of
+// The C side of a native platform's performer, `crates/host/src/abi/c/performer.rs`: the table of
 // function pointers a platform fills, one per effect `BINDING_DECLARATION.performer` names, each
 // handed that effect's fields borrowed for the call, and `app` for every other effect; and one
 // `cem_<input>` per completion it names, each taking its input's fields from C. cbindgen writes
-// both into the mobile C header. A field crosses as C holds it: a number or a flag as itself, text
+// both into the host's C header. A field crosses as C holds it: a number or a flag as itself, text
 // and bytes as a `CemSlice` (a null pointer for one absent), an enum as its `u32` index, a record
 // as its own struct (by pointer when optional, null when absent), a list as a pointer and a
 // length, and an optional number as a `has_` flag beside its value.
@@ -323,7 +323,7 @@ export class Performer {
       "        // SAFETY: the caller's contract above.\n" +
       "        let input = unsafe { pointed(input) }.ok_or_else(absent)?;\n" +
       `${guarded("        ", (values) => `let input = ${values};`, `CoreInput::${pascal(name)} { ${values} }`)}\n` +
-      "        give(handle, input)\n" +
+      "        Ok(Host::find(handle).give(vec![input])?)\n" +
       "    });\n}\n\n"
     );
   }
@@ -377,10 +377,10 @@ export class Performer {
     return (
       this.#header +
       "use std::ffi::c_void;\n\n" +
-      `use binding::{CoreEffect, CoreInput, Failure, Reply, ${imported.join(", ")}};\n` +
-      "use host::{Performer, Turn};\n\n" +
-      `use crate::ffi::{${[...helpers, "CemBuffer", "CemSlice"].join(", ")}};\n` +
-      "use crate::{give, BridgeResult};\n\n" +
+      `use binding::{CoreEffect, CoreInput, Failure, Reply, ${imported.join(", ")}};\n\n` +
+      `use super::{${[...helpers, "CemBuffer", "CemSlice"].join(", ")}};\n` +
+      "use crate::abi::BridgeResult;\n" +
+      "use crate::{Host, Performer, Turn};\n\n" +
       body
     );
   }

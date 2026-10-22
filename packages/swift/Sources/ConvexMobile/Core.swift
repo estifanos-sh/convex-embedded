@@ -1,4 +1,4 @@
-import ConvexEmbeddedMobile
+import ConvexEmbeddedHost
 import Foundation
 
 /// What performs a store's effects, called on the core's own thread with each effect copied out of
@@ -26,7 +26,7 @@ struct Placed {
   let store: [UInt8]
 }
 
-/// One store's core, reached through the library's C ABI (`crates/mobile`): the only file of this
+/// One store's core, reached through the library's C ABI (`crates/host/src/abi/c`): the only file of this
 /// package that does. Its core runs on a thread the library owns; every call here returns at once
 /// or answers through its completion on that thread, but `frame` and `chunk`, which wait on it and
 /// are called only from threads that serve nothing else.
@@ -37,11 +37,13 @@ final class Core: Wire.Transport, Sendable {
     self.handle = handle
   }
 
-  /// Whether the library speaks this package's contracts.
-  static var compatible: Bool {
-    String(cString: cem_bridge_contract_id()) == Wire.Contract.bridge
-      && String(cString: cem_wire_contract_id()) == Wire.Contract.wire
-      && String(cString: cem_storage_binding_contract_id()) == Wire.Contract.storage
+  /// Admits the library for this package's contracts; one built from another package throws its
+  /// `EMBEDDED_RUNTIME` failure.
+  static func admit() throws {
+    var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
+    if !cem_admit(Wire.Contract.bridge, Wire.Contract.wire, Wire.Contract.storage, &error) {
+      throw failure(error)
+    }
   }
 
   /// Opens the store at `path`, its effects reaching `performer`, which the library holds until

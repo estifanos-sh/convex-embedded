@@ -3,7 +3,7 @@ import type { Incoming, Outgoing, Transfer } from "./transfer";
 import type { RemoteTransportHost, TransferSurface } from "./types";
 
 /** The driver reading this socket's frames has ended, so nothing reads them any more. */
-const ACTOR_ENDED = "the replication actor ended";
+const DRIVER_ENDED = "the replication driver ended";
 
 /** Where a socket's frames go: the replication driver's inbox, each under the socket's number. */
 export interface SocketIngress {
@@ -103,8 +103,8 @@ export class SocketTransport implements RemoteTransportHost {
             if (!live()) return;
             if (await this.ingress.frame(socket, text)) return;
             if (live())
-              this.drop(new EmbeddedError("EMBEDDED_CLOSED", ACTOR_ENDED), 1000, ACTOR_ENDED);
-            this.ingress.closed(socket, ACTOR_ENDED);
+              this.drop(new EmbeddedError("EMBEDDED_CLOSED", DRIVER_ENDED), 1000, DRIVER_ENDED);
+            this.ingress.closed(socket, DRIVER_ENDED);
           },
         },
       );

@@ -14,7 +14,7 @@ peak. `measure(run)` answers what one scope did, and nests.
 
 It is linked into the `bench` binary always, and into the Node addon and the browser module only
 when they are built with `--heap` (`node tools/build.ts native --heap`, `wasm --heap`), which
-are never packed. The mobile library never links it; mobile memory is read from the platform.
+are never packed. The host library never links it; mobile memory is read from the platform.
 Memory is reported, never gated.
 
 ## bench

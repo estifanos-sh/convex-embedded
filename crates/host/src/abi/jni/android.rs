@@ -19,10 +19,8 @@ use jni::{
     Env, JavaVM,
 };
 
-use crate::{
-    ffi::{items, optional_text, text, CemBuffer, CemSlice},
-    CemFetchReply, CemHeader,
-};
+use crate::abi::c::{items, optional_text, text, CemBuffer, CemFetchReply, CemHeader, CemSlice};
+use crate::abi::BridgeResult;
 
 /// Ends an operation: `ok` with its text (null when it answered none) and number, else its
 /// failure's text. The text is lent for the call.
@@ -155,7 +153,7 @@ fn run(error: *mut CemBuffer, work: &mut Work<'_>) -> bool {
 /// Runs `work` over the C arguments `read` decodes, `false` with the decoding's failure.
 fn decoded<T>(
     error: *mut CemBuffer,
-    read: impl FnOnce() -> crate::BridgeResult<T>,
+    read: impl FnOnce() -> BridgeResult<T>,
     work: &mut dyn FnMut(&mut Env<'_>, &Attached, &T) -> jni::errors::Result<()>,
 ) -> bool {
     match read() {
@@ -225,10 +223,7 @@ fn strings<'local>(
 /// # Safety
 ///
 /// A non-zero `count` needs `headers` to point to that many headers whose slices are valid.
-unsafe fn headers(
-    headers: *const CemHeader,
-    count: usize,
-) -> crate::BridgeResult<Vec<(String, String)>> {
+unsafe fn headers(headers: *const CemHeader, count: usize) -> BridgeResult<Vec<(String, String)>> {
     // SAFETY: the caller's contract above.
     unsafe { items(headers, count) }?
         .iter()
@@ -318,7 +313,7 @@ pub unsafe extern "C" fn cem_android_assets(out: *mut *mut c_void, error: *mut C
 fn assets(env: &Env<'_>, assets: &Global<JObject<'static>>) -> *mut c_void {
     // SAFETY: `env` is this thread's environment and `assets` a live `AssetManager`, whose native
     // manager lives as long as it does.
-    unsafe { crate::place::AAssetManager_fromJava(env.get_raw(), assets.as_raw()) }.cast()
+    unsafe { super::assets::AAssetManager_fromJava(env.get_raw(), assets.as_raw()) }.cast()
 }
 
 #[cfg(not(target_os = "android"))]
@@ -731,14 +726,14 @@ pub unsafe extern "C" fn cem_android_cancel_download(
 /// usable by `fetched` on any thread; a non-null `error` points to writable `CemBuffer` storage.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_android_fetch(
-    request: *const crate::CemFetchRequest,
+    request: *const crate::abi::c::CemFetchRequest,
     context: *mut c_void,
     fetched: CemAndroidFetched,
     error: *mut CemBuffer,
 ) -> bool {
     let read = || {
         // SAFETY: the caller's contract above.
-        let request = unsafe { request.as_ref() }.ok_or_else(crate::ffi::absent)?;
+        let request = unsafe { request.as_ref() }.ok_or_else(crate::abi::c::absent)?;
         // SAFETY: as above.
         unsafe {
             Ok((
@@ -748,7 +743,7 @@ pub unsafe extern "C" fn cem_android_fetch(
                 if request.body.ptr.is_null() {
                     None
                 } else {
-                    Some(crate::ffi::bytes(request.body)?)
+                    Some(crate::abi::c::bytes(request.body)?)
                 },
             ))
         }

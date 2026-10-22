@@ -44,6 +44,23 @@ impl Origin for Directory {
     }
 }
 
+/// The directory a native build put a pack in, each file the caller renames read under its name
+/// there (Convex's ICU data, which a package ships as `icu.dat`; a manifest a JavaScript bundle's
+/// build named by its digest) and every other under its name in the packer's output.
+pub struct Renamed {
+    pub files: Vec<(String, String)>,
+    pub rest: Box<dyn Origin + Send>,
+}
+
+impl Origin for Renamed {
+    fn open(&self, file: &str) -> Result<Box<dyn Read + '_>, Error> {
+        match self.files.iter().find(|(name, _)| name == file) {
+            Some((_, from)) => self.rest.open(from),
+            None => self.rest.open(file),
+        }
+    }
+}
+
 /// A file being placed: its bytes are appended as they arrive, and it is removed unless
 /// [`Install::seal`] takes it.
 pub struct Part {

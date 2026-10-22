@@ -1,6 +1,6 @@
 ---
 name: embedded-laws
-description: Which of Convex Embedded's normative laws (docs/laws/*.md) govern which code, so the right law is read before behaviour changes -- collaborative fields and the write law, conflicts and merge, ids and lifecycle, admission, the component's tables, search, disclosure, errors, settlement and durability, tabs, pages, files, retention and reclaim, contracts, shape and size -- mapped to packages/embedded/src (component/sequenced, server, runtime, browser, storage, sequence, schema, bundler, contract) and crates/ (sequence, storage, remote, lsm, value, binding, node, mobile). Use before changing, reviewing or explaining behaviour in packages/embedded/src or crates/, when a comment cites a law ("Fields", "Retention and recovery", "Bounds"), when choosing an error code or refusal, or when deciding whether a change needs a law updated.
+description: Which of Convex Embedded's normative laws (docs/laws/*.md) govern which code, so the right law is read before behaviour changes -- collaborative fields and the write law, conflicts and merge, ids and lifecycle, admission, the component's tables, search, disclosure, errors, settlement and durability, tabs, pages, files, retention and reclaim, contracts, shape and size -- mapped to packages/embedded/src (component/sequenced, server, runtime, browser, storage, sequence, schema, bundler, contract) and crates/ (sequence, storage, remote, lsm, value, binding, node, host). Use before changing, reviewing or explaining behaviour in packages/embedded/src or crates/, when a comment cites a law ("Fields", "Retention and recovery", "Bounds"), when choosing an error code or refusal, or when deciding whether a change needs a law updated.
 ---
 
 # Embedded laws
@@ -134,8 +134,8 @@ Rules:
 - `crates/value/` (codec, `Value`, `digest.rs`, `limits.rs`, `domain.rs`), `crates/binding/`,
   `packages/embedded/src/contract/`, `tools/contract/`, `tools/generate.ts`: `contracts.md`;
   `identity.md` (Bounds for `limits`).
-- `crates/node/`, `crates/mobile/`: `settlement.md` (store jobs and panics), `files.md` (Android
-  heap), `contracts.md` (`mobile`).
+- `crates/node/`, `crates/host/`: `settlement.md` (store jobs and panics), `files.md` (Android
+  heap), `contracts.md` (`host`).
 - `Cargo.toml` profiles, `tools/build.ts`: `size.md`.
 - `crates/runtime/`, `crates/icu/`, `crates/pack/`, `packages/embedded/src/runtime/`,
   `src/bundler/device.ts`, `src/bundler/packer.ts`, `packages/embedded/bench/compat/`, `tools/icu.ts`: `engine.md`.

@@ -193,10 +193,6 @@
           "slug": "/architecture/crates/host"
         },
         {
-          "title": "mobile",
-          "slug": "/architecture/crates/mobile"
-        },
-        {
           "title": "node",
           "slug": "/architecture/crates/node"
         },

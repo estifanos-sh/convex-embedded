@@ -15,7 +15,7 @@ if (!deploymentUrl) {
 export const client =
   scope.__convexEmbeddedDemoClient ??
   (scope.__convexEmbeddedDemoClient = new ConvexEmbeddedClient({
-    path: "convex-embedded-demo.sqlite3",
+    path: "embedded-demo.store",
     url: deploymentUrl,
   }));
 

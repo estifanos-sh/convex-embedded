@@ -1,17 +1,17 @@
-package dev.convex.embedded.mobile
+package dev.convex.embedded.host
 
 import android.content.res.AssetManager
 import dev.convex.embedded.rn.ConvexEmbeddedPlatform
 import java.nio.ByteBuffer
 
 /**
- * The library's JNI surface (`crates/mobile/src/jni.rs`) this platform calls from its own threads,
+ * The library's JNI surface (`crates/host/src/abi/jni/mod.rs`) this platform calls from its own threads,
  * over the store the module opened under each handle. Each call that waits on the store's thread
  * comes from a thread that serves nothing else.
  */
 object Native {
   init {
-    System.loadLibrary("convex_embedded_mobile")
+    System.loadLibrary("convex_embedded_host")
   }
 
   /** Hands the library the platform the C++ module reaches through it, and the application's assets. */

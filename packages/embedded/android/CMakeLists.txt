@@ -21,9 +21,9 @@ target_compile_options(convex_embedded_module PRIVATE -fexceptions -frtti)
 
 # The library cargo builds carries no SONAME, so it is linked by name, not by the path it was
 # found at, and the app's loader finds it beside `libappmodules.so`.
-add_library(convex_embedded_mobile SHARED IMPORTED GLOBAL)
-set_target_properties(convex_embedded_mobile PROPERTIES
-  IMPORTED_LOCATION ${CMAKE_CURRENT_SOURCE_DIR}/../native/android/${ANDROID_ABI}/libconvex_embedded_mobile.so
+add_library(convex_embedded_host SHARED IMPORTED GLOBAL)
+set_target_properties(convex_embedded_host PROPERTIES
+  IMPORTED_LOCATION ${CMAKE_CURRENT_SOURCE_DIR}/../native/android/${ANDROID_ABI}/libconvex_embedded_host.so
   IMPORTED_NO_SONAME TRUE
 )
 
@@ -38,5 +38,5 @@ target_link_libraries(convex_embedded_module
   ReactAndroid::jsi
   ReactAndroid::reactnative
   react_codegen_ConvexEmbeddedSpecs
-  convex_embedded_mobile
+  convex_embedded_host
 )

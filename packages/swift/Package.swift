@@ -17,7 +17,7 @@ let package = Package(
   platforms: [.iOS(.v15)],
   products: [.library(name: "ConvexMobile", targets: ["ConvexMobile"])],
   targets: [
-    .binaryTarget(name: "ConvexEmbeddedMobile", path: "ConvexEmbedded.xcframework"),
-    .target(name: "ConvexMobile", dependencies: ["ConvexEmbeddedMobile"]),
+    .binaryTarget(name: "ConvexEmbeddedHost", path: "ConvexEmbedded.xcframework"),
+    .target(name: "ConvexMobile", dependencies: ["ConvexEmbeddedHost"]),
   ]
 )

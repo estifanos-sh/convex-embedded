@@ -5,10 +5,10 @@ use binding::{
     CoreEffect, CoreInput, Failure, FetchReply, Header, HostFailure, HostFailureKind, Reply,
     UploadReply,
 };
-use host::{Performer, Turn};
 
-use crate::ffi::{absent, bytes, ffi_result, items, pointed, text, unknown, CemBuffer, CemSlice};
-use crate::{give, BridgeResult};
+use super::{absent, bytes, ffi_result, items, pointed, text, unknown, CemBuffer, CemSlice};
+use crate::abi::BridgeResult;
+use crate::{Host, Performer, Turn};
 
 #[repr(C)]
 pub struct CemHostFailure {
@@ -381,7 +381,7 @@ pub unsafe extern "C" fn cem_connected(
                     .transpose()?,
             }
         };
-        give(handle, input)
+        Ok(Host::find(handle).give(vec![input])?)
     });
 }
 
@@ -409,7 +409,7 @@ pub unsafe extern "C" fn cem_closed(
                 reason: text(input.reason)?,
             }
         };
-        give(handle, input)
+        Ok(Host::find(handle).give(vec![input])?)
     });
 }
 
@@ -442,7 +442,7 @@ pub unsafe extern "C" fn cem_uploaded(
                     .transpose()?,
             }
         };
-        give(handle, input)
+        Ok(Host::find(handle).give(vec![input])?)
     });
 }
 
@@ -473,7 +473,7 @@ pub unsafe extern "C" fn cem_downloaded(
                     .transpose()?,
             }
         };
-        give(handle, input)
+        Ok(Host::find(handle).give(vec![input])?)
     });
 }
 
@@ -506,7 +506,7 @@ pub unsafe extern "C" fn cem_fetched(
                     .transpose()?,
             }
         };
-        give(handle, input)
+        Ok(Host::find(handle).give(vec![input])?)
     });
 }
 
@@ -530,6 +530,6 @@ pub unsafe extern "C" fn cem_network(
         let input = CoreInput::Network {
             online: input.online,
         };
-        give(handle, input)
+        Ok(Host::find(handle).give(vec![input])?)
     });
 }

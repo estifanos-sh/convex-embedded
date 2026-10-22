@@ -1,6 +1,6 @@
 ---
 name: rust-patterns
-description: Convex Embedded's Rust conventions by canonical example from crates/ -- store views reached only through the `Txn` lock guard, a thin generic shell over one non-generic body, `&mut dyn FnMut` closures off hot paths, waits as states their inputs end (no async in the core), one error type per crate built `#[cold]` and `#[inline(never)]`, no unwrap, borrowing over cloning, the generated binary codec instead of serde, the memory and stack lints, the storage clock, panics caught at the store job boundary -- and where these override the generic rust-best-practices skill. Use whenever you write, edit, refactor or review Rust in crates/ (storage, lsm, sequence, remote, value, binding, node, mobile), touch Cargo.toml profiles or lints, or weigh a size or speed trade-off in shipped Rust.
+description: Convex Embedded's Rust conventions by canonical example from crates/ -- store views reached only through the `Txn` lock guard, a thin generic shell over one non-generic body, `&mut dyn FnMut` closures off hot paths, waits as states their inputs end (no async in the core), one error type per crate built `#[cold]` and `#[inline(never)]`, no unwrap, borrowing over cloning, the generated binary codec instead of serde, the memory and stack lints, the storage clock, panics caught at the store job boundary -- and where these override the generic rust-best-practices skill. Use whenever you write, edit, refactor or review Rust in crates/ (storage, lsm, sequence, remote, value, binding, node, host), touch Cargo.toml profiles or lints, or weigh a size or speed trade-off in shipped Rust.
 ---
 
 # Rust patterns
@@ -139,8 +139,7 @@ Return errors rather than `unwrap`/`expect` (**enforced**: `unwrap_used`, `expec
 `todo`, `unimplemented`, `unreachable`, `unwrap_in_result`, `panic_in_result_fn` and `exit` are
 denied). A state an earlier branch answered is shaped out of the match (one `match` over every
 state, or a narrower enum for a narrower wait, as `Down` in `crates/remote/src/driver/session.rs`),
-never answered with `unreachable!`; a constant checked at compile time is a `const` assertion
-(`terminated` in `crates/mobile/src/ffi.rs`). Borrow rather than `.clone()`: `redundant_clone` is
+never answered with `unreachable!`; a constant checked at compile time is a `const` assertion. Borrow rather than `.clone()`: `redundant_clone` is
 denied, and `clone_on_ref_ptr` makes a shared pointer's clone read `Arc::clone(&x)`, so it never
 looks like a deep copy (**enforced**). A store job that panics ends its instance and answers
 `EMBEDDED_INVARIANT` (`EmbeddedStore::job`, `crates/storage/src/store/core.rs`), so a panic is never

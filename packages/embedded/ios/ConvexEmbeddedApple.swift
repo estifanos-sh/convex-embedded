@@ -2,7 +2,7 @@ import Dispatch
 import Foundation
 import Network
 import UniformTypeIdentifiers
-import ConvexEmbeddedMobile
+import ConvexEmbeddedHost
 
 /// URLSession has no way to switch its request and resource timeouts off: the largest value the
 /// framework converts to milliseconds stands for none, so a transfer or a socket ends on its event.
@@ -978,7 +978,7 @@ final class Sockets {
 /// (2026-10-10, 100 MB offered): with no `receive` outstanding the task reads nothing past the
 /// kernel's buffer, as `NWConnection` does, so the simpler API is used.
 private final class Socket: NSObject, URLSessionWebSocketDelegate {
-  private static let actorEnded = "the replication actor ended"
+  private static let driverEnded = "the replication driver ended"
   private let lock = NSLock()
   private let frame: (String) throws -> Bool
   private var session: URLSession!
@@ -1044,7 +1044,7 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
           if try self.frame(text) {
             self.receive()
           } else {
-            self.close(code: 1000, reason: Socket.actorEnded)
+            self.close(code: 1000, reason: Socket.driverEnded)
           }
         } catch {
           let detail = (error as? NativeStoreException)?.reason ?? error.localizedDescription

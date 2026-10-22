@@ -11,7 +11,7 @@ dependency is `sha2`.
 ## Where it sits
 
 - **Depends on:** nothing in the workspace.
-- **Used by:** `lsm`, `sequence`, `storage`, `remote`, `binding`, `runtime`, `kernel`, `mobile`
+- **Used by:** `lsm`, `sequence`, `storage`, `remote`, `binding`, `runtime`, `kernel`, `host`
   and `bench`; `node` reaches it through `binding`'s re-exports. Its TypeScript counterpart is
   `packages/embedded/src/lib` (`Writer`, `Reader`, `Hasher`, the generated `LIMITS` and `Domain`).
 

@@ -13,7 +13,7 @@ struct Pending;
 struct Stores;
 struct Listeners;
 
-/// The pure C++ TurboModule (`specs/NativeConvexEmbedded.ts`) over the mobile library's C ABI. The
+/// The pure C++ TurboModule (`specs/NativeConvexEmbedded.ts`) over the host library's C ABI. The
 /// core and QuickJS run on the library's serial thread; each method here posts to it or to the
 /// platform and settles its promise through the JavaScript call invoker. Each store's performer
 /// hands its IO to the platform on that thread and its application's effects to JavaScript.
@@ -29,9 +29,7 @@ class NativeConvexEmbedded : public NativeConvexEmbeddedCxxSpec<NativeConvexEmbe
   /// Closes the stores JavaScript left open and releases the pending promises' functions.
   ~NativeConvexEmbedded() override;
 
-  std::string bridgeContractId(jsi::Runtime &rt);
-  std::string wireContractId(jsi::Runtime &rt);
-  std::string storageBindingContractId(jsi::Runtime &rt);
+  void admit(jsi::Runtime &rt, std::string bridge, std::string wire, std::string storage);
   jsi::Value open(jsi::Runtime &rt, std::string path, std::string selectorKey,
                   std::string defaultIdentityKey, jsi::Object performer);
   jsi::Value remove(jsi::Runtime &rt, std::string path);

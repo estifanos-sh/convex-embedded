@@ -36,7 +36,7 @@ Architecture describe each part in more depth. For how an application uses the p
 <text x="40" y="75">convex/react hooks over the embedded client · Swift and Kotlin SDKs</text>
 <text x="40" y="140" font-weight="600">Host: thin IO around the core</text>
 <text x="40" y="157">browser worker + WASM + OPFS · Node/Bun addon · React Native</text>
-<text x="40" y="171">TurboModule · Swift/Kotlin over crates/mobile and crates/host</text>
+<text x="40" y="171">TurboModule · Swift/Kotlin over crates/host and its ABIs</text>
 <text x="40" y="234" font-weight="600">Core: crates/kernel, one thread</text>
 <text x="54" y="262" font-weight="600">Handlers</text>
 <text x="54" y="279">crates/runtime: QuickJS-ng</text>
@@ -138,12 +138,12 @@ events into inputs. All behaviour is in the core; a host opens sockets, performs
 reads files, asks the application for an auth token, and delivers answers to the application's
 code.
 
-| Host             | Where the core runs                                                                                                  | Built from                                                               |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Browser          | a dedicated worker, the WASM module over OPFS; one leading worker per origin, whose core judges every tab's requests | `crates/node` (wasm32), `src/browser`, `src/worker`                      |
-| Node and Bun     | a worker thread, the N-API addon over files                                                                          | `crates/node`, `src/node`, `src/bun`, `src/worker`                       |
-| React Native     | the mobile library's host thread, under a C++ TurboModule                                                            | `crates/mobile`, `crates/host`, `src/native`, `cpp/`, `ios/`, `android/` |
-| Swift and Kotlin | the mobile library's host thread, under the Convex SDK's API                                                         | `crates/mobile`, `crates/host`, `packages/swift`, `packages/kotlin`      |
+| Host             | Where the core runs                                                                                                  | Built from                                              |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| Browser          | a dedicated worker, the WASM module over OPFS; one leading worker per origin, whose core judges every tab's requests | `crates/node` (wasm32), `src/browser`, `src/worker`     |
+| Node and Bun     | a worker thread, the N-API addon over files                                                                          | `crates/node`, `src/node`, `src/bun`, `src/worker`      |
+| React Native     | the host library's thread, under a C++ TurboModule                                                                   | `crates/host`, `src/native`, `cpp/`, `ios/`, `android/` |
+| Swift and Kotlin | the host library's thread, under the Convex SDK's API                                                                | `crates/host`, `packages/swift`, `packages/kotlin`      |
 
 In the browser and in Node, the JavaScript loop (`packages/embedded/src/storage/loop.ts`) calls
 the core synchronously on the thread that opened it, and its performer answers the effects. On
@@ -207,7 +207,7 @@ A replicated query watched by `useQuery(api.notes.list)`:
 
 The laws in `docs/laws` are the internal specification both the device and the deployment hold;
 each architecture page names the ones that govern its part. Every identity that must agree
-between two artifacts (the wire, the storage binding, the mobile bridge, the browser
+between two artifacts (the wire, the storage binding, the host bridge, the browser
 coordination, and the runtime's bytecode) is derived from declarations and compiled surfaces; see
 [contracts and generated code](/architecture/contracts). The
 [TypeScript package](/architecture/packages) page maps each directory of `packages/embedded/src`

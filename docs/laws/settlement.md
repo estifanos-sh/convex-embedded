@@ -267,7 +267,7 @@ while the instance stops answers `EMBEDDED_STORE_ENDED`; a reopen that fails end
 the `ended` effect. A panic inside a
 store job ends it the same way, on every host: that call answers `EMBEDDED_INVARIANT` naming the
 panic, and nothing waits on the dead job. The native artifacts unwind, so the Node addon's core
-and the mobile library's core catch it at the job boundary (`EmbeddedStore::job`) and
+and the host library's core catch it at the job boundary (`EmbeddedStore::job`) and
 serve on, and a panic in the replication client ends the client alone (`RemoteDriver::panicked`);
 the browser module aborts, so the call traps and the worker's `WasmInstance` answers in its place,
 never entering the module again, and its store is abandoned. A store instance ends only by an

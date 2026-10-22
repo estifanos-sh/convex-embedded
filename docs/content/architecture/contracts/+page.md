@@ -5,7 +5,7 @@ description: What tools/generate.ts derives from the declarations, the contract 
 
 Several pieces of the system are built separately and must agree byte for byte: the device and
 the deployment, the package's JavaScript and the native or WASM artifact it loads, the React
-Native module and the mobile library, two browser tabs, and a pack and the engine that runs it.
+Native module and the host library, two browser tabs, and a pack and the engine that runs it.
 Each agreement is a **contract identity**, a digest derived from what the two sides declare and
 compile, and every side compares it before it trusts the other. The code both sides need is
 generated from the same declarations, so they cannot drift.
@@ -18,7 +18,7 @@ They are TypeScript modules in `packages/embedded/src/contract/`, evaluated by
 | Declaration                                | File             | Declares                                                                    |
 | ------------------------------------------ | ---------------- | --------------------------------------------------------------------------- |
 | `WIRE_DECLARATION`                         | `declaration.ts` | the deployment endpoints (`embedded:page`, `pull`, `push`) and their bounds |
-| `BINDING_DECLARATION`                      | `binding.ts`     | the call table a host speaks to the core, and the mobile performer          |
+| `BINDING_DECLARATION`                      | `binding.ts`     | the call table a host speaks to the core, and the host performer            |
 | `PUSH_DECLARATION`                         | `push.ts`        | the push record's codec                                                     |
 | `LIMITS_DECLARATION`, `CLOCKS_DECLARATION` | `limits.ts`      | Convex's limits and the protocol's clock constants                          |
 | `DIGEST_DECLARATION`                       | `digest.ts`      | every hash domain                                                           |
@@ -28,8 +28,8 @@ They are TypeScript modules in `packages/embedded/src/contract/`, evaluated by
 | Output                                                                                                                                                                   | From                                                            |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
 | `crates/binding/src/call.rs`, `packages/embedded/src/storage/call.ts`, `Wire.kt`, `Wire.swift`                                                                           | `BINDING_DECLARATION`                                           |
-| `crates/mobile/src/performer.rs`                                                                                                                                         | its `performer` section                                         |
-| `crates/mobile/include/convex_embedded_mobile.h`                                                                                                                         | cbindgen, over `mobile`                                         |
+| `crates/host/src/abi/c/performer.rs`                                                                                                                                     | its `performer` section                                         |
+| `crates/host/include/convex_embedded_host.h`                                                                                                                             | cbindgen, over `host`                                           |
 | `crates/storage/src/types/push.rs`                                                                                                                                       | `PUSH_DECLARATION`                                              |
 | `crates/value/src/limits.rs`, `packages/embedded/src/lib/limits.ts`, `Limits.kt`, `Limits.swift`                                                                         | the limits and clocks                                           |
 | `crates/value/src/domain.rs`, `packages/embedded/src/lib/domain.ts`, `crates/value/src/digests.txt`                                                                      | `DIGEST_DECLARATION`                                            |
@@ -48,7 +48,7 @@ or named above is never edited by hand.
 | ----------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **wire**    | the device artifact and the deployment                | the endpoints' surface and validators, limits, digests, the `sequence` and `remote` wire types, frame bytes                                       |
 | **storage** | the package's JavaScript and the addon or WASM module | the binding and push declarations, limits, digests, `binding`, `kernel`, `node`, `storage`, `value`, and `storage/{call,native,loop,artifact}.ts` |
-| **mobile**  | the React Native module and the mobile library        | the binding and push declarations, `mobile` and `host`, the TurboModule's spec and `native/`'s runtime, handle and store                          |
+| **host**    | the React Native module and the host library          | the binding and push declarations, `host` with its ABIs, the TurboModule's spec and `native/`'s runtime, handle and store                         |
 | **browser** | tabs and workers coordinating one store               | the coordinator's and the worker's protocols and runtime identity                                                                                 |
 | **runtime** | a pack's bytecode and the QuickJS engine              | `runtime` and `pack`, the shim's engine and port modules, and the bytecode itself                                                                 |
 

@@ -1,10 +1,10 @@
-//! `rows`: what the mobile library's walk of a page's rows allocates, counted at
+//! `rows`: what the host ABI's walk of a page's rows allocates, counted at
 //! `n` and `10n` rows of three fields. A walk reads each row in place and hands the host its
 //! fields, so its allocations belong to the page and not to its rows.
 
 use std::process::ExitCode;
 
-use convex_embedded_mobile::rows::{Mark, Rows, Sink};
+use binding::rows::{Mark, Rows, Sink};
 use value::Tag;
 
 use crate::HEAP;

@@ -24,7 +24,7 @@ export async function run(): Promise<void> {
   const url = process.env.EXPO_PUBLIC_EMBEDDED_BENCH_URL;
   if (url !== undefined && url !== "") {
     try {
-      await new Reconnect(url, MARK).check(`reconnect-${Date.now()}.sqlite3`);
+      await new Reconnect(url, MARK).check(`reconnect-${Date.now()}.store`);
     } catch (error) {
       const detail =
         error instanceof Error ? `${error.message}\n${error.stack ?? ""}` : String(error);
@@ -40,7 +40,7 @@ export async function run(): Promise<void> {
         MARK,
         Number(process.env.EXPO_PUBLIC_EMBEDDED_LINEAR_ITEMS ?? 4096),
         Number(process.env.EXPO_PUBLIC_EMBEDDED_AB_ROUNDS ?? 300),
-      ).run(`ab-${Date.now()}.sqlite3`);
+      ).run(`ab-${Date.now()}.store`);
     } catch (error) {
       const detail =
         error instanceof Error ? `${error.message}\n${error.stack ?? ""}` : String(error);
@@ -72,7 +72,7 @@ export async function run(): Promise<void> {
   // The field and file workloads read nothing of the Linear data but the plan's first list.
   const dataset = Linear.dataset(100, SEED);
   const plan = Linear.plan(dataset, 1);
-  const subject = new DeviceSubject(`diagnostics-${Date.now()}.sqlite3`);
+  const subject = new DeviceSubject(`diagnostics-${Date.now()}.store`);
   try {
     for (const workload of WORKLOADS) {
       const before = race.rows.length;

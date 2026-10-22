@@ -1,5 +1,5 @@
 language = "C"
-include_guard = "CONVEX_EMBEDDED_MOBILE_H"
+include_guard = "CONVEX_EMBEDDED_HOST_H"
 cpp_compat = true
 documentation = false
 usize_is_size_t = false
@@ -17,7 +17,8 @@ exclude = [
   "AAsset",
 ]
 
-# React Native Android's platform (`src/android.rs`), which no other target links.
+# The C ABI is the whole header; React Native Android's platform (`src/abi/jni/android.rs`) is
+# built only for Android.
 [defines]
+"feature = abi-jni" = "__ANDROID__"
 "target_os = android" = "__ANDROID__"
-"feature = abi" = "CEM_JNI"

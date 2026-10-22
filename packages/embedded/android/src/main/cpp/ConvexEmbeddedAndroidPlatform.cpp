@@ -8,13 +8,13 @@
 #include <vector>
 
 #include "ConvexEmbeddedPlatform.h"
-#include "convex_embedded_mobile.h"
+#include "convex_embedded_host.h"
 
 namespace convex_embedded {
 
 namespace {
 
-/// What the library's Android platform (`crates/mobile/src/android.rs`) settles an operation with.
+/// What the library's Android platform (`crates/host/src/abi/jni/android.rs`) settles an operation with.
 using Settled = std::function<void(bool ok, std::optional<std::string> text, double number)>;
 
 std::optional<std::string> text(CemSlice slice) {
