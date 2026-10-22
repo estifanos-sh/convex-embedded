@@ -252,7 +252,7 @@ fn queue(
     store.run().write(
         &RunWrite::Insert {
             table: "notes".to_owned(),
-            id: format!("notes|{:032x}", 0),
+            id: crate::fixture::minted("notes", 0),
             root: true,
         },
         RunRoom {
@@ -712,7 +712,7 @@ fn bound(dir: &Path, k: usize) -> Result<u64, String> {
         store.run().write(
             &RunWrite::Insert {
                 table: super::refs::REFS.to_owned(),
-                id: format!("{}|{:032x}", super::refs::REFS, 0),
+                id: crate::fixture::minted(super::refs::REFS, 0),
                 root: true,
             },
             RunRoom {
@@ -795,7 +795,7 @@ fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String>
             store.run().write(
                 &RunWrite::Insert {
                     table: "notes".to_owned(),
-                    id: format!("notes|{at:032x}"),
+                    id: crate::fixture::minted("notes", at),
                     root: true,
                 },
                 RunRoom {
@@ -1883,7 +1883,7 @@ fn answer(n: usize) -> Result<(u64, u64), String> {
         .map(|at| {
             let mut member = Object::new();
             member.insert("table", Value::String("notes".to_owned()));
-            member.insert("rowId", Value::String(format!("notes|{at:032x}")));
+            member.insert("rowId", Value::String(crate::fixture::minted("notes", at)));
             Value::Object(member)
         })
         .collect();

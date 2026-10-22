@@ -2,22 +2,22 @@ import { Hasher, Hex } from "../../lib/digest";
 import { Domain } from "../../lib/domain";
 import { hostedError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
+import { Minted } from "../../lib/minted";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Rendered } from "./rendered";
 
-/** A replica-minted id: its table, its random prefix, then a sixteen-digit hex counter. */
-const MINTED = /^([^|]+)\|([0-9a-f]{16})([0-9a-f]{16})$/;
-
 /**
- * A minted id's parts, or `undefined` for text no replica mints. A `mints` page files its counter
- * as a number, so a counter past what one holds exactly names no minted id.
+ * A minted id's parts (`Minted`): its table, random prefix and counter, or `undefined` for text no
+ * replica mints. A `mints` page files its counter as a number, so a counter past what one holds
+ * exactly names no minted id.
  */
 function minted(lineage: string) {
-  const match = MINTED.exec(lineage);
-  if (match === null) return undefined;
-  const [, table, random, digits] = match;
-  const counter = Number.parseInt(digits ?? "", 16);
-  return table !== undefined && random !== undefined && Number.isSafeInteger(counter)
+  const split = Minted.split(lineage);
+  if (split < 0) return undefined;
+  const table = lineage.slice(0, split);
+  const random = lineage.slice(split + 1, split + 17);
+  const counter = Number.parseInt(lineage.slice(split + 17, split + 33), 16);
+  return Number.isSafeInteger(counter)
     ? { table, random, prefix: `${table}|${random}`, counter }
     : undefined;
 }
@@ -83,7 +83,7 @@ export class Lineage {
     }
     const file = (table: string, prefix: string, held: Doc<"mints"> | null) => {
       for (const { counter, rowId } of held?.rows ?? [])
-        found.set(`${table}\u0000${prefix}${counter.toString(16).padStart(16, "0")}`, rowId);
+        found.set(`${table}\u0000${prefix}\u0000${counter}`, rowId);
     };
     await Promise.all(
       [...prefixes.values()].map(async ({ table, prefix, pages }) => {
@@ -112,18 +112,26 @@ export class Lineage {
         );
       }),
     );
+    const key = ({ table, lineage }: { table: string; lineage: string }) => {
+      const parts = minted(lineage);
+      return parts === undefined
+        ? `${table}\u0000${lineage}`
+        : `${table}\u0000${parts.prefix}\u0000${parts.counter}`;
+    };
     await Promise.all(
       rows
-        .filter(({ table, lineage }) => !found.has(`${table}\u0000${lineage}`))
-        .map(async ({ table, lineage }) => {
+        .filter((row) => !found.has(key(row)))
+        .map(async (row) => {
           const insertion = await this.db
             .query("insertions")
-            .withIndex("by_table_and_lineage", (q) => q.eq("table", table).eq("lineage", lineage))
+            .withIndex("by_table_and_lineage", (q) =>
+              q.eq("table", row.table).eq("lineage", row.lineage),
+            )
             .unique();
-          if (insertion !== null) found.set(`${table}\u0000${lineage}`, insertion.rowId);
+          if (insertion !== null) found.set(key(row), insertion.rowId);
         }),
     );
-    return rows.map(({ table, lineage }) => found.get(`${table}\u0000${lineage}`) ?? null);
+    return rows.map((row) => found.get(key(row)) ?? null);
   }
 }
 
@@ -188,7 +196,7 @@ export class Insertions extends Lineage {
         for (const entry of entries) {
           if (taken.has(entry.counter))
             throw claimRefused(
-              `A replay claims ${prefix}${entry.counter.toString(16).padStart(16, "0")}, whose counter names another row.`,
+              `A replay claims counter ${entry.counter} under ${prefix}, which names another row.`,
             );
           taken.add(entry.counter);
         }

@@ -79,7 +79,7 @@ impl Target {
 
     /// Whether the target accepts the queued `push`: every table it touches replicated there, and
     /// every row it leaves held to its table's validator.
-    pub(crate) fn admits(&self, push: &Push) -> bool {
+    pub(crate) fn admits(&self, push: &Push, numbers: &dyn Fn(&str) -> Option<u32>) -> bool {
         for image in &push.after_images {
             match image {
                 Image::Deleted { table, .. } => {
@@ -94,7 +94,7 @@ impl Target {
                     if held
                         .wire
                         .as_ref()
-                        .is_some_and(|wire| wire.refusal(value, &held.def.name).is_some())
+                        .is_some_and(|wire| wire.refusal(value, &held.def.name, numbers).is_some())
                     {
                         return false;
                     }
@@ -149,7 +149,8 @@ impl Txn<'_> {
                 };
                 let id = row.remove("_id");
                 row.remove("_creationTime");
-                if let Some(detail) = whole.refusal(&Value::Object(row), &def.name) {
+                if let Some(detail) = whole.refusal(&Value::Object(row), &def.name, &self.numbers())
+                {
                     let id = match id {
                         Some(Value::String(id)) => id,
                         _ => String::new(),

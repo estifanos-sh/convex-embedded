@@ -71,11 +71,11 @@ function set(value: Value, key: string, to: Value): Value {
 export class Apps {
   /** The values an `ids` edit writes: minted ids beside plain strings, so both encodings run. */
   static readonly IDS: readonly string[] = [
-    "blocks|00000000000000000000000000000000",
+    "blocks|000000000000000000000000000000007e76",
     "b1",
-    "blocks|00000000000000000000000000000002",
+    "blocks|000000000000000000000000000000028078",
     "b3",
-    "blocks|00000000000000000000000000000004",
+    "blocks|00000000000000000000000000000004827a",
     "b5",
   ];
 

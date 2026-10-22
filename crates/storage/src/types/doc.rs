@@ -147,10 +147,10 @@ impl ColValue {
     /// Appends the key of text whose UTF-8 is `text` in a column whose values the schema types as
     /// ids of the table `ids` names, or as [`Self::write_text`] keys it when `ids` is `None`.
     ///
-    /// Every id the store holds for that table is the one shape its runtime mints,
-    /// `<table>|<32 lowercase hex>`, so the column keys one as its sixteen bytes after a tag:
-    /// those texts share their prefix and their length, and hex digits order as their nibbles
-    /// do, so the bytes order as the texts. Any other text is keyed so that it sorts among them
+    /// Every minted id of that table is `<table>|<36 lowercase hex>` ([`value::Minted`]), so the
+    /// column keys one as its sixteen bytes after a tag: those texts share their prefix and their
+    /// length, hex digits order as their nibbles do, and the last four digits are the first 32's
+    /// check, so the bytes order as the texts. Any other text is keyed so that it sorts among them
     /// exactly where it sorts as text, whatever it holds: below every id, its text after a lower
     /// tag; above every id, after a higher one; and between two, the bytes of the id just below
     /// it, then a byte above the column's end, then the text past the prefix, which orders the
@@ -169,7 +169,7 @@ impl ColValue {
             out.extend_from_slice(text);
             return;
         };
-        match Self::below_id(rest) {
+        match Self::below_id(table, rest) {
             Some(Placed::Id(bits)) => Self::write_minted(out, &bits.to_be_bytes()),
             Some(Placed::After(bits)) => {
                 out.push(MINTED);
@@ -184,9 +184,11 @@ impl ColValue {
         }
     }
 
-    /// Where the text `rest`, read after an id's prefix, sorts among the 32-digit lowercase hex
-    /// suffixes as their 128-bit values: one of them, just after one, or `None` below every one.
-    fn below_id(rest: &[u8]) -> Option<Placed> {
+    /// Where the text `rest`, read after the prefix of an id of `table`, sorts among the ids'
+    /// suffixes, as their 128-bit values: one of them, just after one, or `None` below every one.
+    /// A suffix is 32 lowercase hex digits and then its 4 check digits, which its 32 decide, so
+    /// text holding an id's 32 digits sorts below that id when what follows sorts below its check.
+    fn below_id(table: &str, rest: &[u8]) -> Option<Placed> {
         let digits = rest
             .iter()
             .take(ID_DIGITS + 1)
@@ -201,11 +203,15 @@ impl ColValue {
             value << 4 | u128::from(nibble)
         });
         if held == ID_DIGITS {
-            return Some(if rest.len() == ID_DIGITS {
-                Placed::Id(value)
-            } else {
-                Placed::After(value)
-            });
+            let id = value::Minted {
+                table,
+                bits: value.to_be_bytes(),
+            };
+            return match rest[ID_DIGITS..].cmp(&id.check_digits()) {
+                std::cmp::Ordering::Equal => Some(Placed::Id(value)),
+                std::cmp::Ordering::Greater => Some(Placed::After(value)),
+                std::cmp::Ordering::Less => value.checked_sub(1).map(Placed::After),
+            };
         }
         // The suffixes that start with the digits held lie in one run: past them `rest` holds a
         // byte that is no lowercase hex digit, or ends. Below the run, it follows the suffix just
@@ -1002,8 +1008,7 @@ impl IndexDef {
     }
 }
 
-/// A local document id the store minted for a projected server row: the table, then 32 hex
-/// characters of the server id's digest.
+/// A document id this device minted for a row of a table ([`value::Minted`]).
 #[derive(Clone, Copy)]
 pub(crate) struct LocalDocumentId<'a>(&'a str);
 

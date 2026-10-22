@@ -841,7 +841,7 @@ impl Txn<'_> {
         let creation_time = run.creation(clock);
         let written = top(def, &fields);
         let merged = sized(&written, &fields);
-        let (fields, size) = stage_check(target.runtime, fields, target.hosted)?;
+        let (fields, size) = stage_check(target.runtime, fields, target.hosted, &self.numbers())?;
         if size > target.room.written {
             return Ok(RunWritten {
                 read: 0,
@@ -899,7 +899,7 @@ impl Txn<'_> {
             .chain(unset.iter().cloned())
             .collect();
         let keys: Vec<&str> = names.iter().map(String::as_str).collect();
-        let written = collaborative(target.runtime, &keys, &partial)?;
+        let written = collaborative(target.runtime, &keys, &partial, &self.numbers())?;
         let merge_only = !written.is_empty() && written.len() == keys.len();
         let touched = run.touched(table, id);
         let fresh = touched.is_some_and(|row| row.fresh);
@@ -947,7 +947,8 @@ impl Txn<'_> {
                 }
             }
         }
-        let (mut merged, size) = stage_check(target.runtime, merged, target.hosted)?;
+        let (mut merged, size) =
+            stage_check(target.runtime, merged, target.hosted, &self.numbers())?;
         let answer = RunWritten {
             read,
             written: size,
@@ -1009,9 +1010,10 @@ impl Txn<'_> {
             )));
         }
         let keys: Vec<&str> = replaced.keys().collect();
-        let written = collaborative(target.runtime, &keys, &replaced)?;
+        let written = collaborative(target.runtime, &keys, &replaced, &self.numbers())?;
         let merged = sized(&written, &replaced);
-        let (replaced, size) = stage_check(target.runtime, replaced, target.hosted)?;
+        let (replaced, size) =
+            stage_check(target.runtime, replaced, target.hosted, &self.numbers())?;
         let answer = RunWritten {
             read,
             written: size,
@@ -1452,6 +1454,7 @@ fn collaborative(
     runtime: &TableRuntime,
     keys: &[&str],
     value: &Object,
+    numbers: &dyn Fn(&str) -> Option<u32>,
 ) -> Result<Vec<Arc<str>>, StorageError> {
     let mut written = Vec::new();
     for key in keys {
@@ -1492,7 +1495,7 @@ fn collaborative(
         };
         if members
             .iter()
-            .any(|entry| member.refusal(entry, "value").is_some())
+            .any(|entry| member.refusal(entry, "value", numbers).is_some())
         {
             return Err(refused(format!(
                 "{}.{key} holds a member its set's validator refuses",
@@ -1547,6 +1550,7 @@ fn stage_check(
     runtime: &TableRuntime,
     fields: Object,
     hosted: usize,
+    numbers: &dyn Fn(&str) -> Option<u32>,
 ) -> Result<(Object, usize), StorageError> {
     if fields.len() + 2 > Limits::OBJECT_FIELDS {
         return Err(refused(format!(
@@ -1560,7 +1564,7 @@ fn stage_check(
         return Err(refused(nested));
     }
     if let Some(validator) = &runtime.validator {
-        if let Some(refusal) = validator.refusal(&row, &runtime.def.name) {
+        if let Some(refusal) = validator.refusal(&row, &runtime.def.name, numbers) {
             return Err(refused(refusal));
         }
     }

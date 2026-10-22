@@ -59,7 +59,7 @@ fn value() -> value::Value {
         ("text".to_owned(), Value::String("é".to_owned())),
         (
             "id".to_owned(),
-            Value::String(format!("{TABLE}|{}", "0a".repeat(16))),
+            Value::String(value::Minted { table: TABLE, bits: [0x0a; 16] }.text()),
         ),
         ("bytes".to_owned(), Value::Bytes(vec![0, 255])),
         (
@@ -587,7 +587,7 @@ fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     let fields = value::Object::from([
         (
             "parent".to_owned(),
-            value::Value::String(format!("{TABLE}|{}", "0f".repeat(16))),
+            value::Value::String(value::Minted { table: TABLE, bits: [0x0f; 16] }.text()),
         ),
         ("status".to_owned(), value::Value::String("open".to_owned())),
         (
@@ -815,7 +815,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             IDENTITY,
             TABLE,
             "hosted",
-            &format!("{TABLE}|{}", "0".repeat(32)),
+            &value::Minted { table: TABLE, bits: [0; 16] }.text(),
         )?,
         Table::Uploads => {
             for upload in uploads() {

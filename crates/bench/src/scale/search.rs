@@ -47,7 +47,7 @@ fn notes() -> StoreSchema {
 }
 
 fn note(at: usize) -> String {
-    format!("{NOTES}|{at:032x}")
+    crate::fixture::minted(NOTES, at)
 }
 
 fn open(dir: &Path, label: &str) -> Result<EmbeddedStore, StorageError> {

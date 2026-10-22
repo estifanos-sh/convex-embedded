@@ -1,5 +1,5 @@
-//! Document ids: the ones this device mints (`<table>|<32 hex>`, one random prefix a partition and
-//! then a counter) and the deployment's own (base32 of a table number, sixteen bytes and a
+//! Document ids: the ones this device mints (`<table>|<36 hex>`, one random prefix a partition,
+//! then a counter, then a check, [`Minted`]) and the deployment's own (base32 of a table number, sixteen bytes and a
 //! checksum, convex-backend `id_v6.rs`), which a device maps to the ids it holds rows under.
 
 use value::Minted;
@@ -25,7 +25,10 @@ impl Ids {
     pub(crate) fn fresh(&mut self, table: &str) -> String {
         let counter = self.counter;
         self.counter += 1;
-        format!("{table}|{:016x}{counter:016x}", self.prefix)
+        let mut bits = [0u8; 16];
+        bits[..8].copy_from_slice(&self.prefix.to_be_bytes());
+        bits[8..].copy_from_slice(&counter.to_be_bytes());
+        Minted { table, bits }.text()
     }
 }
 

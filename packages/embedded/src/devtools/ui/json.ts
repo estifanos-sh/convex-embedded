@@ -7,7 +7,7 @@ import { Value } from "../../client/value";
 import { json as jsonLanguage, jsonParseLinter } from "@codemirror/lang-json";
 import { linter, lintGutter } from "@codemirror/lint";
 import { basicSetup, EditorView } from "codemirror";
-import { owner } from "../../client/doc";
+import { Minted } from "../../lib/minted";
 import { button, el } from "./dom";
 
 /** A CodeMirror JSON editor with a diagnostic line under it. */
@@ -171,7 +171,7 @@ function highlightJson(text: string): HTMLElement {
 function extractIds(value: unknown): string[] {
   const ids = new Set<string>();
   const visit = (entry: unknown): void => {
-    if (typeof entry === "string" && owner(entry) !== undefined) {
+    if (typeof entry === "string" && Minted.owner(entry) !== undefined) {
       ids.add(entry);
       return;
     }

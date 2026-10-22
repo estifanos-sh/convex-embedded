@@ -352,6 +352,9 @@ impl Keys<'_> {
         self.unfind(identity, &held)?;
         let key = self.mapping_key(identity, table, local_id)?.into_bytes();
         self.delete(key);
+        if own(&held) {
+            self.lineage_delete(identity, table, local_id)?;
+        }
         Ok(())
     }
 

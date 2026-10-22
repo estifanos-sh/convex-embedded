@@ -40,4 +40,21 @@ impl Keys<'_> {
             .map(|bytes| Values::new(&bytes).packed())
             .transpose()
     }
+
+    /// Deletes the pair `table`'s row `id` is one of, if any, as the row's mapping leaves.
+    pub(crate) fn lineage_delete(
+        &mut self,
+        identity: &str,
+        table: &str,
+        id: &str,
+    ) -> Result<(), StorageError> {
+        let Some(other) = self.lineage_read(identity, table, id)? else {
+            return Ok(());
+        };
+        for id in [id, other.as_str()] {
+            let key = self.rowed(Table::Lineages, identity, table, id)?;
+            self.delete(key.into_bytes());
+        }
+        Ok(())
+    }
 }

@@ -115,6 +115,11 @@ export class Capture implements HostedWriter {
     return this.writer().vars;
   }
 
+  /** Whether the hosted id `id` names a row of `table`, as Convex's `normalizeId` judges. */
+  holds(table: string, id: string): boolean {
+    return this.real.normalizeId(table, id) !== null;
+  }
+
   normalizeId<T extends string>(table: T, id: string): GenericId<T> | null {
     return this.real.normalizeId(table, id);
   }

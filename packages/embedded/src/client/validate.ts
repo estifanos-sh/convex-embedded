@@ -2,15 +2,27 @@ import type { ValidatorJSON } from "convex/values";
 import { EmbeddedInvalidArgumentError, errorMessage } from "../lib/error";
 import { commitTsPlaceholder } from "../lib/commit";
 import { Value } from "./value";
-import { owner } from "./doc";
-import { TableNumber } from "../lib/table";
+import { Minted } from "../lib/minted";
 
 /** convex-backend `MAX_COMMIT_TS` (`crates/value/src/pending.rs`). */
 const MAX_COMMIT_TS = 2n ** 63n - 1n;
 
-/** Refuses `value` unless it matches the declared validator; `path` names it in the refusal. */
-export function validateJson(value: unknown, validator: ValidatorJSON, path: string): void {
-  const message = check(value, validator, new Trail(path));
+/** Whether a hosted id names a row of a table: Convex's own `normalizeId` judges it. */
+export interface HostedIds {
+  holds(table: string, id: string): boolean;
+}
+
+/**
+ * Refuses `value` unless it matches the declared validator; `path` names it in the refusal. A
+ * `v.id` holds an id minted for its table, or a hosted id `ids` says names one of its rows.
+ */
+export function validateJson(
+  value: unknown,
+  validator: ValidatorJSON,
+  path: string,
+  ids: HostedIds,
+): void {
+  const message = check(value, validator, new Trail(path, ids));
   if (message !== undefined) throw new EmbeddedInvalidArgumentError(message);
 }
 
@@ -21,7 +33,10 @@ export function validateJson(value: unknown, validator: ValidatorJSON, path: str
 class Trail {
   readonly steps: (string | number)[] = [];
 
-  constructor(private readonly root: string) {}
+  constructor(
+    private readonly root: string,
+    readonly ids: HostedIds,
+  ) {}
 
   get at(): string {
     let path = this.root;
@@ -78,7 +93,8 @@ function check(value: unknown, validator: ValidatorJSON, path: Trail): string | 
       return value === null ? undefined : `${path.at} must be null${received(value)}`;
     case "id":
       if (typeof value !== "string") return `${path.at} must be an id${received(value)}`;
-      return owner(value) === validator.tableName || TableNumber.decode(value) !== undefined
+      return Minted.owner(value) === validator.tableName ||
+        path.ids.holds(validator.tableName, value)
         ? undefined
         : `${path.at} must be an id for table ${validator.tableName}; received ${JSON.stringify(value)}. If this id came from stale local data, clear this application's local embedded data.`;
     case "literal":

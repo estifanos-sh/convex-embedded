@@ -1020,7 +1020,13 @@ fn retained_rerun(pack: &str, dir: &Path, rows: u32, covered: bool) -> Result<Re
     let held: Vec<Value> = (0..rows)
         .map(|at| {
             let mut row = Object::new();
-            row.insert("_id", Value::String(format!("watch|{at:032x}")));
+            row.insert(
+                "_id",
+                Value::String(crate::fixture::minted(
+                    "watch",
+                    usize::try_from(at).unwrap_or_default(),
+                )),
+            );
             row.insert("_creationTime", Value::Float64(f64::from(at)));
             row.insert("run", Value::String("r".to_owned()));
             row.insert("n", Value::Float64(f64::from(at)));

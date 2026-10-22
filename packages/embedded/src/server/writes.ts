@@ -83,7 +83,7 @@ export class Writes {
       if (!Array.isArray(value))
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${path} must be an array of members`);
       for (const [at, member] of value.entries())
-        Writes.#check(member, definition.member, `${path}[${at}]`);
+        this.#check(member, definition.member, `${path}[${at}]`);
     } else if (definition?.kind === "count" && typeof value !== "number")
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${path} must be a number`);
     return await this.capture.lineages.lineage(table, field, value as Value);
@@ -109,9 +109,9 @@ export class Writes {
     return written;
   }
 
-  static #check(value: unknown, validator: ValidatorJSON, path: string): void {
+  #check(value: unknown, validator: ValidatorJSON, path: string): void {
     try {
-      validateJson(value, validator, path);
+      validateJson(value, validator, path, this.capture);
     } catch (error) {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",

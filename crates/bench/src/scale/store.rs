@@ -565,7 +565,7 @@ fn items() -> StoreSchema {
 }
 
 fn item(at: usize) -> String {
-    format!("{ITEMS}|{at:032x}")
+    crate::fixture::minted(ITEMS, at)
 }
 
 fn number(at: usize) -> Value {
@@ -775,7 +775,7 @@ fn notes() -> StoreSchema {
 }
 
 fn note(at: usize) -> String {
-    format!("{NOTES}|{at:032x}")
+    crate::fixture::minted(NOTES, at)
 }
 
 fn hosted(at: usize) -> String {
@@ -1639,7 +1639,7 @@ fn upload(store: &EmbeddedStore, at: usize) -> Result<(), StorageError> {
     store.file().write(
         stage.stage,
         FileStoreInput {
-            storage_id: format!("_storage|{at:032x}"),
+            storage_id: crate::fixture::minted("_storage", at),
             content_type: None,
             source: None,
             sha256: None,

@@ -13,7 +13,7 @@ import { Meter } from "../component/meter";
 import { stood } from "../component/sequenced/answers";
 import { currentRuntime } from "../contract/wire";
 import { EmbeddedDefinitionError, errorMessage, hostedError } from "../lib/error";
-import { validateJson } from "../client/validate";
+import { type HostedIds, validateJson } from "../client/validate";
 import { validatorJson } from "../schema/meta";
 import { Writer } from "../sequence/id";
 import { decodeRecord } from "../sequence/op";
@@ -163,15 +163,15 @@ export class Mutation {
     const value = handled === undefined ? null : handled;
     // Convex checks a nested call's return value after its subtransaction commits, so a value its
     // validator refuses keeps the call's writes: the join keeps them, and the refusal goes back.
-    const refused = this.#refusal(value);
+    const refused = this.#refusal(value, run.capture);
     const embeddedJoined = await run.answer();
     return { embeddedJoined, value, ...(refused === undefined ? {} : { refused }) };
   }
 
-  #refusal(value: unknown): string | undefined {
+  #refusal(value: unknown, ids: HostedIds): string | undefined {
     if (this.returns === undefined) return undefined;
     try {
-      validateJson(value, this.returns, "return value");
+      validateJson(value, this.returns, "return value", ids);
       return undefined;
     } catch (error) {
       return errorMessage(error);

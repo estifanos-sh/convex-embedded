@@ -14,6 +14,15 @@ use storage::{Fed, StorageError};
 use deployment::Deployment;
 use device::Device;
 
+/// The id a device mints for the `at`th row of `table`.
+pub(crate) fn minted(table: &str, at: usize) -> String {
+    value::Minted {
+        table,
+        bits: u128::try_from(at).unwrap_or_default().to_be_bytes(),
+    }
+    .text()
+}
+
 pub(crate) struct Random(pub(crate) u64);
 
 impl Random {

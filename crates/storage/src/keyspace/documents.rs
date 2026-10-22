@@ -10,7 +10,7 @@
 //!   being its physical ones, which end with the creation time and id, so an entry names its row.
 //!
 //! A creation time is its real's eight order-key bytes. An id the runtime minted for the table
-//! (`<table>|<32 hex>`) is its sixteen bytes after a tag, a deployment's id its table number and
+//! ([`value::Minted`]) is its sixteen bytes after a tag, a deployment's id its table number and
 //! sixteen bytes after another, and any other id its text after a third. A declared column is its value's order key (`ColValue::write_key_in`) as a byte field, so
 //! keys order as the values do; in a column the schema types as ids of one table, an id that
 //! table's runtime minted is its sixteen bytes there too, and any other text sorts among them as

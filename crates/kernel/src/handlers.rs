@@ -40,7 +40,7 @@ use crate::files::Urls;
 
 use self::ids::Ids;
 use self::registry::{canonical, Function, Placement, Registry};
-use self::session::{fault, typed, Env, Fault, Requested, Session};
+use self::session::{fault, typed, unsupported, Env, Fault, Requested, Session};
 use self::sleepers::Sleepers;
 use self::state::{Finished, Grant, Replay, State};
 pub(crate) use self::tracker::{Paged, ReadSet};
@@ -566,6 +566,8 @@ impl Handlers {
             ));
         }
         if let Some(walk) = &function.walk {
+            let query = call.kind == Kind::Query;
+            let mut unmapped = None;
             let mut bind = |tables: &[String], id: &str| -> Result<Option<String>, StorageError> {
                 if ids::owner(id).is_some() || value::Hosted::decode(id).is_none() {
                     return Ok(None);
@@ -575,12 +577,22 @@ impl Handlers {
                         return Ok((mapping.local_id != id).then_some(mapping.local_id));
                     }
                 }
+                if !query {
+                    unmapped.get_or_insert_with(|| tables.join(" or "));
+                }
                 Ok(None)
             };
             walk.rewrite(&mut args, &mut bind).map_err(typed)?;
+            if let Some(tables) = unmapped {
+                return Err(unsupported(&format!(
+                    "mutation argument references a hosted {tables} id that is not disclosed locally"
+                )));
+            }
         }
         if let Some((validator, _)) = &function.args {
-            if let Some(refusal) = validator.refusal(&args, "args") {
+            if let Some(refusal) = validator.refusal(&args, "args", &|table| {
+                store.id().hosted().number(table).ok().flatten()
+            }) {
                 return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
             }
         }
@@ -684,7 +696,7 @@ impl Handlers {
         if call.kind == Kind::Mutation {
             self.finish_mutation(cx, state, &name, call)
         } else {
-            self.finish_query(state, &name)
+            self.finish_query(cx.store, state, &name)
         }
     }
 
@@ -795,11 +807,11 @@ impl Handlers {
         Ok(std::mem::take(&mut session.requests))
     }
 
-    fn finish_query(&mut self, mut state: State, name: &str) -> Ran {
+    fn finish_query(&mut self, store: &EmbeddedStore, mut state: State, name: &str) -> Ran {
         let reads = reads_of(&mut state);
         let (done, value) = match state.finished.take() {
             Some(Finished::Returned(bytes)) => {
-                self.returned(name, bytes, false, state.meter.limited())
+                self.returned(store, name, bytes, false, state.meter.limited())
             }
             Some(Finished::Threw(failure)) => (Done::Threw(failure), None),
             Some(Finished::Exceeded(message)) => (Done::Failed(exceeded(&message)), None),
@@ -823,12 +835,13 @@ impl Handlers {
     /// bound, with the value it decoded to meet the validator, if it did.
     fn returned(
         &self,
+        store: &EmbeddedStore,
         name: &str,
         bytes: Vec<u8>,
         allow_pending: bool,
         limited: bool,
     ) -> (Done, Option<Value>) {
-        match self.checked(name, &bytes, allow_pending, limited) {
+        match self.checked(store, name, &bytes, allow_pending, limited) {
             Ok(value) => (Done::Returned(bytes), value),
             Err(done) => (done, None),
         }
@@ -838,6 +851,7 @@ impl Handlers {
     /// declared validator, if it did.
     fn checked(
         &self,
+        store: &EmbeddedStore,
         name: &str,
         bytes: &[u8],
         allow_pending: bool,
@@ -870,7 +884,9 @@ impl Handlers {
             let Ok(value) = Value::decode(bytes) else {
                 return Err(invariant());
             };
-            if let Some(refusal) = validator.refusal(&value, "return value") {
+            if let Some(refusal) = validator.refusal(&value, "return value", &|table| {
+                store.id().hosted().number(table).ok().flatten()
+            }) {
                 return Err(Done::Failed(fault("EMBEDDED_INVALID_ARGUMENT", &refusal)));
             }
             decoded = Some(value);
@@ -920,7 +936,7 @@ impl Handlers {
                 ));
             }
         };
-        let value = match self.checked(name, &bytes, true, state.meter.limited()) {
+        let value = match self.checked(cx.store, name, &bytes, true, state.meter.limited()) {
             Ok(Some(value)) => value,
             Ok(None) => Value::decode(&bytes).unwrap_or(Value::Null),
             Err(other) => {
@@ -1139,7 +1155,7 @@ impl Handlers {
                 .get(&run)
                 .is_some_and(|active| active.state.finished.is_some())
             {
-                self.settle(run, out);
+                self.settle(cx.store, run, out);
                 return;
             }
             let Some(request) = queue.pop_front() else {
@@ -1170,7 +1186,7 @@ impl Handlers {
     }
 
     /// An action that ended: its answer.
-    fn settle(&mut self, run: u64, out: &mut Advanced) {
+    fn settle(&mut self, store: &EmbeddedStore, run: u64, out: &mut Advanced) {
         let Some(mut active) = self.runs.remove(&run) else {
             return;
         };
@@ -1181,7 +1197,7 @@ impl Handlers {
             .map_or_else(String::new, |frame| frame.name.clone());
         let done = match active.state.finished.take() {
             Some(Finished::Returned(bytes)) => {
-                self.returned(&name, bytes, false, active.state.meter.limited())
+                self.returned(store, &name, bytes, false, active.state.meter.limited())
                     .0
             }
             Some(Finished::Threw(failure)) => Done::Threw(failure),

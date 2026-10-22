@@ -119,12 +119,20 @@ impl Validator {
     }
 
     /// What `value` breaks of the validator, named under `root`, or `None` when it holds it.
+    /// `numbers` answers a table's number, which every hosted id of it carries, or `None` while
+    /// the caller has not learned it, when any hosted id is held for the deployment to judge.
     #[must_use]
-    pub fn refusal(&self, value: &Value, root: &str) -> Option<String> {
+    pub fn refusal(
+        &self,
+        value: &Value,
+        root: &str,
+        numbers: &dyn Fn(&str) -> Option<u32>,
+    ) -> Option<String> {
         Check {
             root,
             steps: Vec::new(),
             silent: 0,
+            numbers,
         }
         .value(value, &self.root)
     }
@@ -189,6 +197,7 @@ struct Check<'a> {
     /// How many unions enclose the check: a member's refusal is dropped for the next member or
     /// the union's own, so inside one a refusal is an empty string, built without an allocation.
     silent: usize,
+    numbers: &'a dyn Fn(&str) -> Option<u32>,
 }
 
 impl<'a> Check<'a> {
@@ -270,7 +279,7 @@ impl<'a> Check<'a> {
             | (Node::Bytes, Value::Bytes(_))
             | (Node::Null, Value::Null) => None,
             (Node::Id(table), Value::String(text)) => {
-                (!minted(text, table)).then(|| self.said(|at| foreign(at, table, text)))
+                (!self.id(text, table)).then(|| self.said(|at| foreign(at, table, text)))
             }
             (Node::Id(_), _) => Some(self.refused("must be an id", value)),
             (Node::Literal(literal), _) => {
@@ -336,9 +345,11 @@ impl<'a> Check<'a> {
             let mut first = self.record_key(key);
             if first.is_none() {
                 self.steps.push(Step::Key(key));
-                first = Self::text(key, keys).map(|what| self.said(|at| format!("{at} {what}")));
+                first = self
+                    .text(key, keys)
+                    .map(|what| self.said(|at| format!("{at} {what}")));
                 if let (None, Node::Id(table)) = (&first, keys) {
-                    if !minted(key, table) {
+                    if !self.id(key, table) {
                         first = Some(self.said(|at| foreign(at, table, key)));
                     }
                 }
@@ -358,7 +369,7 @@ impl<'a> Check<'a> {
 
     /// What a record key `text` breaks of `node`, checked as the string it is, but an id, which
     /// [`Self::record`] names in its own words.
-    fn text(text: &str, node: &Node) -> Option<&'static str> {
+    fn text(&self, text: &str, node: &Node) -> Option<&'static str> {
         Some(match node {
             Node::String | Node::Any | Node::Unknown | Node::Id(_) => return None,
             Node::Literal(literal) => {
@@ -368,7 +379,7 @@ impl<'a> Check<'a> {
                 "must be the literal value; received a string"
             }
             Node::Union(members) => {
-                if members.iter().any(|member| Self::member(text, member)) {
+                if members.iter().any(|member| self.member(text, member)) {
                     return None;
                 }
                 "does not match any union member; received a string"
@@ -385,11 +396,19 @@ impl<'a> Check<'a> {
     }
 
     /// Whether the string `text` holds `node`, a union's member.
-    fn member(text: &str, node: &Node) -> bool {
+    fn member(&self, text: &str, node: &Node) -> bool {
         match node {
-            Node::Id(table) => minted(text, table),
-            _ => Self::text(text, node).is_none(),
+            Node::Id(table) => self.id(text, table),
+            _ => self.text(text, node).is_none(),
         }
+    }
+
+    /// Whether the UTF-8 `text` is an id of `table`: one minted for it, or a deployment's of its
+    /// table number, any one while that is unknown.
+    fn id(&self, text: &str, table: &str) -> bool {
+        Minted::decode(text).is_some_and(|id| id.table == table)
+            || Hosted::decode(text)
+                .is_some_and(|id| (self.numbers)(table).is_none_or(|number| number == id.table))
     }
 
     fn record_key(&self, key: &str) -> Option<String> {
@@ -406,12 +425,6 @@ impl<'a> Check<'a> {
         };
         Some(self.said(|at| format!("{at}: record key \"{key}\" {what}")))
     }
-}
-
-/// Whether the UTF-8 `text` is an id of `table`: one minted for it, or a deployment's, whose table
-/// number only the deployment resolves.
-fn minted(text: &str, table: &str) -> bool {
-    Minted::decode(text).is_some_and(|id| id.table == table) || Hosted::decode(text).is_some()
 }
 
 /// What a refusal says it received, as `received` in `client/validate.ts` words it.

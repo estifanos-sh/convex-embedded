@@ -41,7 +41,7 @@ once and generated into Rust and TypeScript, which must reproduce the same fixtu
 | `Lax`                       | a varint reader without the minimality check, for bytes a checksum already holds (`lsm`'s frames)              |
 | `Encoded`, `Entries`        | a value kept as its validated bytes, and an iterator over an encoded object's fields                           |
 | `Object`                    | sorted fields; lookup is a binary search                                                                       |
-| `Minted`                    | a device id, `<table>\|<32 hex>`, encoded as the table and 16 raw bytes                                        |
+| `Minted`                    | a device id, `<table>\|<36 hex>` (16 bytes, then a 2-byte check), encoded as the table and the 16 bytes        |
 | `Shape`, `Validator`        | a table's row encoding (presence bitmap, then values in name order); a compiled Convex validator               |
 | `Parts`, `Message`          | a reply built from the writer's bytes plus pieces moved in without copying                                     |
 | `Hasher`, `Domain`, `Keyed` | domain-separated SHA-256 and HMAC-SHA256; `Hex`                                                                |

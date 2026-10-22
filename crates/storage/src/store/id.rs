@@ -94,6 +94,12 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// [`Self::hosted_number`] as a validator asks it: a number this store cannot read is one it
+    /// has not learned, which the deployment's replay judges.
+    pub(super) fn numbers(&self) -> impl Fn(&str) -> Option<u32> + '_ {
+        |table| self.hosted_number(table).ok().flatten()
+    }
+
     /// The deployment table number of `table`'s rows, once a page or settlement carried one.
     pub(super) fn hosted_number(&self, table: &str) -> Result<Option<u32>, StorageError> {
         let Some(held) = self.read_meta(&format!("{HOSTED_TABLE_META}{table}"))? else {

@@ -1,7 +1,7 @@
 import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 
 import { Pointer } from "../lib/pointer";
-import { owner } from "../client/doc";
+import { Minted } from "../lib/minted";
 import type { IdReference } from "../schema/id";
 import type { Installation } from "./installation";
 import { Value } from "../client/value";
@@ -142,7 +142,7 @@ export class Lineages {
    */
   #typed(references: readonly IdReference[]): { path: string; table: string; id: string }[] {
     return references.flatMap(({ path, tables, id }) => {
-      const minted = owner(id);
+      const minted = Minted.owner(id);
       const table =
         minted !== undefined && tables.includes(minted)
           ? minted

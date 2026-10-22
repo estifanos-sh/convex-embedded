@@ -212,7 +212,7 @@ fn finish(store: &EmbeddedStore) -> Result<i64, StorageError> {
 }
 
 fn minted(at: usize) -> String {
-    format!("{REFS}|{at:032x}")
+    crate::fixture::minted(REFS, at)
 }
 
 fn insert(store: &EmbeddedStore, at: usize, parent: Option<&str>) -> Result<(), StorageError> {
