@@ -88,7 +88,7 @@ export function replicatedTable<DocumentSchema extends EmbeddedFields>(
 export function replicatedTable(
   documentSchema: EmbeddedDocument | EmbeddedFields,
 ): TableDefinition<GenericValidator & EmbeddedTableValidator<"replicated">> {
-  return EmbeddedSchema.mark(defineTable(documentValidator(documentSchema)), "replicated");
+  return place(defineTable(documentValidator(documentSchema)), "replicated");
 }
 
 /**
@@ -119,7 +119,39 @@ export function localTable<DocumentSchema extends EmbeddedFields>(
 export function localTable(
   documentSchema: EmbeddedDocument | EmbeddedFields,
 ): TableDefinition<GenericValidator & EmbeddedTableValidator<"local">> {
-  return EmbeddedSchema.mark(defineTable(documentValidator(documentSchema)), "local");
+  return place(defineTable(documentValidator(documentSchema)), "local");
+}
+
+// The placement rides on the table as a hidden property and on its validator type as a phantom
+// marker; the stamp is where the runtime mark becomes the type-level one.
+function place<V extends GenericValidator, Placement extends EmbeddedTablePlacement>(
+  table: TableDefinition<V>,
+  placement: Placement,
+): TableDefinition<V & EmbeddedTableValidator<Placement>> {
+  const helper = placement === "local" ? "localTable" : "replicatedTable";
+  const union = table.validator.kind === "union";
+  for (const [field, validator] of documentFields(table.validator, helper)) {
+    const meta = fieldMeta.decode(validator);
+    // A collaborative field's state is keyed by its path in every row of its table; a union
+    // member's field is absent from the rows of every other member.
+    if (union && (meta !== undefined || nestedShape.decode(validator) !== undefined)) {
+      throw new EmbeddedDefinitionError(
+        `${helper} field ${field} is declared inside a union: a union table holds plain fields only`,
+      );
+    }
+    if (placement === "local" && meta !== undefined) {
+      throw new EmbeddedDefinitionError(`localTable field ${field} cannot use an e.* annotation`);
+    }
+    if (nestedShape.decode(validator) !== undefined) {
+      throw new EmbeddedDefinitionError(
+        `${field} declares a kind that lives inside a document: declare it inside e.doc`,
+      );
+    }
+    if (hasNestedEmbeddedAnnotation(validator)) {
+      throw new EmbeddedDefinitionError(`embedded field annotation must be top-level: ${field}`);
+    }
+  }
+  return tableMark.write(table, placement);
 }
 
 /** A field map's object validator, as Convex's `defineTable` builds one; a validator as given. */
@@ -280,38 +312,6 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
   /** The schema `defineEmbeddedSchema` produced, from any copy of this module, or `undefined`. */
   static decode(value: unknown): EmbeddedSchema | undefined {
     return schemaMark.decode(value);
-  }
-
-  // The placement rides on the table as a hidden property and on its validator type as a phantom
-  // marker; the stamp is where the runtime mark becomes the type-level one.
-  static mark<V extends GenericValidator, Placement extends EmbeddedTablePlacement>(
-    table: TableDefinition<V>,
-    placement: Placement,
-  ): TableDefinition<V & EmbeddedTableValidator<Placement>> {
-    const helper = placement === "local" ? "localTable" : "replicatedTable";
-    const union = table.validator.kind === "union";
-    for (const [field, validator] of documentFields(table.validator, helper)) {
-      const meta = fieldMeta.decode(validator);
-      // A collaborative field's state is keyed by its path in every row of its table; a union
-      // member's field is absent from the rows of every other member.
-      if (union && (meta !== undefined || nestedShape.decode(validator) !== undefined)) {
-        throw new EmbeddedDefinitionError(
-          `${helper} field ${field} is declared inside a union: a union table holds plain fields only`,
-        );
-      }
-      if (placement === "local" && meta !== undefined) {
-        throw new EmbeddedDefinitionError(`localTable field ${field} cannot use an e.* annotation`);
-      }
-      if (nestedShape.decode(validator) !== undefined) {
-        throw new EmbeddedDefinitionError(
-          `${field} declares a kind that lives inside a document: declare it inside e.doc`,
-        );
-      }
-      if (hasNestedEmbeddedAnnotation(validator)) {
-        throw new EmbeddedDefinitionError(`embedded field annotation must be top-level: ${field}`);
-      }
-    }
-    return tableMark.write(table, placement);
   }
 
   // `doc` and `id` are Convex's own `SchemaDefinition` members; a name outside the schema refuses
