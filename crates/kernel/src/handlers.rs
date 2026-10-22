@@ -40,7 +40,7 @@ use crate::files::Urls;
 
 use self::ids::Ids;
 use self::registry::{canonical, Function, Placement, Registry};
-use self::session::{fault, typed, unsupported, Env, Fault, Requested, Session};
+use self::session::{fault, typed, Env, Fault, Requested, Session};
 use self::sleepers::Sleepers;
 use self::state::{Finished, Grant, Replay, State};
 pub(crate) use self::tracker::{Paged, ReadSet};
@@ -545,8 +545,9 @@ impl Handlers {
         Ok(())
     }
 
-    /// The arguments as the handler receives them: a Convex object whose hosted ids the store
-    /// maps are swapped for their local ids, held to the declared validator.
+    /// The arguments as the handler receives them: a Convex object whose hosted ids of rows this
+    /// device inserted under the ids it minted are swapped for those, held to the declared
+    /// validator.
     fn arguments(
         store: &EmbeddedStore,
         function: &Function,
@@ -565,54 +566,21 @@ impl Handlers {
             ));
         }
         if let Some(walk) = &function.walk {
-            let query = call.kind == Kind::Query;
-            let mut unmapped = None;
             let mut bind = |tables: &[String], id: &str| -> Result<Option<String>, StorageError> {
                 if ids::owner(id).is_some() || value::Hosted::decode(id).is_none() {
                     return Ok(None);
                 }
                 for table in tables {
                     if let Some(mapping) = store.id().hosted().read(table, id)? {
-                        return Ok(Some(mapping.local_id));
+                        return Ok((mapping.local_id != id).then_some(mapping.local_id));
                     }
                 }
-                if query {
-                    return Ok(None);
-                }
-                unmapped.get_or_insert_with(|| tables.join(" or "));
                 Ok(None)
             };
             walk.rewrite(&mut args, &mut bind).map_err(typed)?;
-            if let Some(tables) = unmapped {
-                return Err(unsupported(&format!(
-                    "mutation argument references a hosted {tables} id that is not disclosed locally"
-                )));
-            }
         }
         if let Some((validator, _)) = &function.args {
-            // A query admits an id the store does not map yet by validating a placeholder in its
-            // place, and hands the handler the id as it came.
-            let mut placeholders = None;
-            if let Some(walk) = function.walk.as_ref().filter(|_| call.kind == Kind::Query) {
-                let mut checked = args.clone();
-                walk.rewrite(&mut checked, &mut |tables, id| {
-                    Ok(
-                        (ids::owner(id).is_none() && value::Hosted::decode(id).is_some()).then(
-                            || {
-                                format!(
-                                    "{}|{}",
-                                    tables.first().map_or("", String::as_str),
-                                    "0".repeat(32)
-                                )
-                            },
-                        ),
-                    )
-                })
-                .map_err(typed)?;
-                placeholders = Some(checked);
-            }
-            let checked = placeholders.as_ref().unwrap_or(&args);
-            if let Some(refusal) = validator.refusal(checked, "args") {
+            if let Some(refusal) = validator.refusal(&args, "args") {
                 return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
             }
         }

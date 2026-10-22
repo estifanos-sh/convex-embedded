@@ -25,12 +25,14 @@ unplace's target), and applies only where they hold, so no op lands by position 
   list, a set, a nested object, or a tree node's `children`) is written into the record's bytes as
   the row's lineage id: the id the replica that inserted the row offline minted for it, else its
   hosted id. Bytes never change after authoring. The replay carries each insert's minted id, the
-  deployment records it beside the hosted row it inserts, and every pull discloses it, so a
-  pulling replica adopts it as the row's local id. Each side renders a collaborative value through
-  its own ids: the deployment maps lineage ids to hosted ids before a handler reads them, and
-  compiles the hosted ids a handler writes back to lineage ids before it compiles or authors a
-  record, so a replay's compile and the device's bytes agree; a device renders a hosted lineage id
-  as the id a pull gives that row, and authors it back as the hosted id. A lineage id no replay has
+  deployment records it beside the hosted row it inserts, and every pull discloses it. Each side
+  renders a collaborative value through its own ids: the deployment maps lineage ids to hosted ids
+  before a handler reads them, and compiles the hosted ids a handler writes back to lineage ids
+  before it compiles or authors a record, so a replay's compile and the device's bytes agree. A
+  device files a pulled row under its hosted id ("References"); when the pull discloses a lineage
+  another replica minted, the device keeps the pair, one entry each way and only for such rows,
+  renders that lineage id as the hosted id and authors the hosted id back as the lineage id. A
+  lineage id this device minted names the row it holds under it. A lineage id no replay has
   inserted yet stays as it is in what the deployment renders, and is never refused: a device's
   replays run in order, so the replay that inserts a row it names always runs first.
 - Owner: a replica writes every field as one writer, `0x01 ‖ H(author, lp(replicaId))` cut to 16
@@ -193,14 +195,18 @@ unplace's target), and applies only where they hold, so no op lands by position 
   holds its values, never its fields' documents. The mutation that deletes the row hands its
   fields to the component (`sequencer.detach`), which collects each one whole ("Retention and
   recovery"). Values in other rows that name it are application data and never cascade.
-- References: a device has one id system. Every id a device's query or mutation sees or stores
-  is the device's id for that row or file. A hosted row lands with each id its table's validator
-  types `v.id` (nested in objects, arrays, records and unions, `_storage` ids alike) rewritten to
-  the local id of the row or file it names, so an index, search filter or page over a reference
-  matches by local id. An id whose row or file the device does not hold yet lands as a stable
-  alias, recorded as that hosted id's mapping, and the row adopts it when it arrives. A push names
-  hosted ids: a replay's arguments, after-images and read rows are bound at dispatch,
-  each local id mapped to its hosted id.
+- References: a device has one id system, Convex's ids. A row the deployment discloses is filed
+  under its hosted id, and every id it holds lands as the deployment wrote it, never rewritten:
+  a hosted id names the row filed under it, or a row the device does not hold, which reads as
+  missing as Convex's `get` of a missing document does. A row this device inserts is filed under
+  the id it minted until its insert settles, and a hosted id that names such a row (its settlement
+  answered it) lands as the minted id, so an index, search filter or page over a reference matches
+  by the id the row is filed under. A file the device does not hold yet lands as a stable alias,
+  recorded as that hosted id's mapping, and the file adopts it when it arrives. A hosted id names
+  its table by its number: the device keeps the number of each table a page or settlement carried
+  a row of ("Bounds"), so an id a call names without its table finds it, as Convex's does. A push
+  names hosted ids: a replay's arguments, after-images and read rows are bound at dispatch, each
+  id this device minted mapped to its hosted id; a hosted id goes as it is.
   Localizing a row costs the references it holds, never the size of a table. A row the device wrote stays held by its write until it settles, and then until every held page has answered after the deployment committed it (an answer at the same time is no proof it was read after), and from then only while a held query lists it, so a row another device deletes before any of this device's pages lists it still leaves. A device's delete
   never erases the hosted id its row maps to: a settlement that maps the row while the deleting
   mutation runs is kept, so a later replay naming the row still binds to it.
@@ -219,10 +225,11 @@ unplace's target), and applies only where they hold, so no op lands by position 
   text and bytes their length plus 2, each field its UTF-8 name plus 1), with `_creationTime` and
   the `_id` the deployment gives the row, at most 1 MiB (`DocumentSize`, `src/lib/size.ts` and
   `crates/storage/src/types/size.rs`, which agree). Every hosted id of one table has its table number's length (31
-  to 37 characters, `lib/table.ts`). A device reads it off the rows the deployment answers: a
-  page or settlement carrying a row of the table at snapshot `at` shows the length of the
-  incarnation live then, and the device keeps the length the latest snapshot showed and measures
-  that table's rows with it, offline included (`Hosted::length`), so it learns numbers for exactly
+  to 37 characters, `lib/table.ts`). A device reads the number off the rows the deployment
+  answers: a page or settlement carrying a row of the table at snapshot `at` shows the number of
+  the incarnation live then, and the device keeps the number the latest snapshot showed, and the
+  table each number names, and measures that table's rows with its length, offline included
+  (`Hosted::length`), so it learns numbers for exactly
   the tables it touches and no handshake reads one per table. A row of an earlier snapshot (an
   older page staged late) never replaces it, and a reference, which may outlive the incarnation
   it names, never counts, so a table the deployment deletes and recreates under another number

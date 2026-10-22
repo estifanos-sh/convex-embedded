@@ -10,8 +10,8 @@
 //!   being its physical ones, which end with the creation time and id, so an entry names its row.
 //!
 //! A creation time is its real's eight order-key bytes. An id the runtime minted for the table
-//! (`<table>|<32 hex>`) is its sixteen bytes after a tag, and any other id its text after another
-//! tag. A declared column is its value's order key (`ColValue::write_key_in`) as a byte field, so
+//! (`<table>|<32 hex>`) is its sixteen bytes after a tag, a deployment's id its table number and
+//! sixteen bytes after another, and any other id its text after a third. A declared column is its value's order key (`ColValue::write_key_in`) as a byte field, so
 //! keys order as the values do; in a column the schema types as ids of one table, an id that
 //! table's runtime minted is its sixteen bytes there too, and any other text sorts among them as
 //! its text does. The row keeps no copy of its index keys: an update or delete
@@ -23,6 +23,7 @@ use std::collections::BinaryHeap;
 use std::ops::Bound;
 use std::sync::Arc;
 
+use super::hosted::Hosted;
 use super::key::{Fields, Key};
 use super::names::Kind;
 use super::Keys;
@@ -43,6 +44,8 @@ const ID: &str = "id";
 const MINTED: u8 = 1;
 /// Any other id, as its text.
 const NAMED: u8 = 2;
+/// A deployment's id, as its table number and sixteen bytes.
+const HOSTED: u8 = 3;
 
 /// Where an index column's value comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -428,8 +431,14 @@ fn minted(table: &str, id: &str) -> Option<[u8; 16]> {
 }
 
 pub(crate) fn id_field(key: Key, table: &str, id: &str) -> Key {
-    match minted(table, id) {
-        Some(bytes) => key.tag(MINTED).fixed(&bytes),
+    if let Some(bytes) = minted(table, id) {
+        return key.tag(MINTED).fixed(&bytes);
+    }
+    match Hosted::decode(id) {
+        Some(hosted) => key
+            .tag(HOSTED)
+            .ordinal(u64::from(hosted.table))
+            .fixed(&hosted.internal),
         None => key.tag(NAMED).text(id),
     }
 }
@@ -449,10 +458,14 @@ fn read_id_into(
             value::Minted { table, bits }.push(out);
             Ok(())
         }
-        NAMED => {
-            out.push_str(
-                std::str::from_utf8(&fields.bytes()?).map_err(|_| decoded("a document id"))?,
-            );
+        NAMED => fields.text_into(out),
+        HOSTED => {
+            let table = u32::try_from(fields.ordinal()?).map_err(|_| decoded("a document id"))?;
+            let internal = fields
+                .fixed(16)?
+                .try_into()
+                .map_err(|_| decoded("a document id"))?;
+            Hosted { table, internal }.push(out);
             Ok(())
         }
         _ => Err(decoded("a document id")),
@@ -1188,25 +1201,31 @@ impl Documents<'_, '_> {
         let skip = rows.as_bytes().len();
         let table = self.table;
         let mut found = Found::new(&[Column::Id, Column::Time]);
-        for tag in [MINTED, NAMED] {
+        for tag in [MINTED, NAMED, HOSTED] {
             let base = rows.clone().tag(tag);
-            let Some((from, to)) = id_span(table, &base, tag, lower, upper) else {
-                continue;
+            let spans = if tag == HOSTED {
+                hosted_spans(&base, lower, upper)
+            } else {
+                id_span(table, &base, tag, lower, upper)
+                    .into_iter()
+                    .collect()
             };
-            let mut failed = None;
-            self.keys.visit(
-                as_slice(&from),
-                as_slice(&to),
-                lsm::Order::Asc,
-                usize::MAX,
-                &mut |key, value| {
-                    if failed.is_none() {
-                        failed = found.hit(key, value, skip, table, Path::Ids).err();
-                    }
-                },
-            )?;
-            if let Some(error) = failed {
-                return Err(error);
+            for (from, to) in spans {
+                let mut failed = None;
+                self.keys.visit(
+                    as_slice(&from),
+                    as_slice(&to),
+                    lsm::Order::Asc,
+                    usize::MAX,
+                    &mut |key, value| {
+                        if failed.is_none() {
+                            failed = found.hit(key, value, skip, table, Path::Ids).err();
+                        }
+                    },
+                )?;
+                if let Some(error) = failed {
+                    return Err(error);
+                }
             }
         }
         let after = scan.after.as_ref().map(|after| {
@@ -1552,6 +1571,61 @@ fn id_span(
         },
     };
     Some((from, to))
+}
+
+/// The keys under `base`, the rows of hosted ids, that ids within `lower` and `upper` can hold.
+/// The ids of one table number order as their text does, so bounds that are ids of one number
+/// narrow that number's ids; the ids of any other number, which a table holds only across its
+/// incarnations, and every id under a bound of any other text, are read whole for `admits` to
+/// decide.
+fn hosted_spans(
+    base: &Key,
+    lower: Option<(&str, bool)>,
+    upper: Option<(&str, bool)>,
+) -> Vec<KeyRange> {
+    let whole = || {
+        (
+            Bound::Included(base.as_bytes().to_vec()),
+            Bound::Excluded(base.end()),
+        )
+    };
+    let decode = |bound: Option<(&str, bool)>| match bound {
+        None => Ok(None),
+        Some((id, inclusive)) => Hosted::decode(id)
+            .map(|hosted| Some((hosted, inclusive)))
+            .ok_or(()),
+    };
+    let (Ok(lower), Ok(upper)) = (decode(lower), decode(upper)) else {
+        return vec![whole()];
+    };
+    let number = match (lower, upper) {
+        (Some((low, _)), Some((high, _))) if low.table != high.table => return vec![whole()],
+        (Some((hosted, _)), _) | (None, Some((hosted, _))) => hosted.table,
+        (None, None) => return vec![whole()],
+    };
+    let group = base.clone().ordinal(u64::from(number));
+    let from = match lower {
+        Some((hosted, true)) => Bound::Included(group.clone().fixed(&hosted.internal).into_bytes()),
+        Some((hosted, false)) => {
+            Bound::Excluded(group.clone().fixed(&hosted.internal).into_bytes())
+        }
+        None => Bound::Included(group.as_bytes().to_vec()),
+    };
+    let to = match upper {
+        Some((hosted, true)) => Bound::Excluded(group.clone().fixed(&hosted.internal).end()),
+        Some((hosted, false)) => {
+            Bound::Excluded(group.clone().fixed(&hosted.internal).into_bytes())
+        }
+        None => Bound::Excluded(group.end()),
+    };
+    vec![
+        (
+            Bound::Included(base.as_bytes().to_vec()),
+            Bound::Excluded(group.as_bytes().to_vec()),
+        ),
+        (from, to),
+        (Bound::Included(group.end()), Bound::Excluded(base.end())),
+    ]
 }
 
 /// How many of a path's columns its keys hold: a row holds the id, and its value the creation

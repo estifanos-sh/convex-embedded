@@ -226,10 +226,7 @@ impl Txn<'_> {
         let rev_id = text("revId")?;
         let table = text("table")?;
         let hosted = text("rowId")?;
-        let row_id = match self.local_id_for_server(&table, &hosted)? {
-            Some(local) => local,
-            None => super::remote::remote_doc_id_encode(&table, &hosted),
-        };
+        let row_id = self.local_id_for_server(&table, &hosted)?.unwrap_or(hosted);
         let id = self.rev_local_id(&rev_id)?;
         let owned = record.to_mut();
         if let Some(value::Value::Object(row)) = owned.row.as_mut() {

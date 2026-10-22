@@ -255,6 +255,23 @@ impl<'a> Fields<'a> {
         Ok(self.fixed(1)?[0])
     }
 
+    /// A text field [`Key::text`] wrote, appended to `out`.
+    pub(crate) fn text_into(&mut self, out: &mut String) -> Result<(), StorageError> {
+        let (field, escapes) = self.field()?;
+        if escapes == 0 {
+            out.push_str(std::str::from_utf8(field).map_err(|_| corrupt("a text key field"))?);
+            return Ok(());
+        }
+        let mut bytes = Vec::with_capacity(field.len() - escapes);
+        let mut at = 0;
+        while at < field.len() {
+            bytes.push(field[at]);
+            at += if field[at] == 0 { 2 } else { 1 };
+        }
+        out.push_str(&String::from_utf8(bytes).map_err(|_| corrupt("a text key field"))?);
+        Ok(())
+    }
+
     pub(crate) fn bytes(&mut self) -> Result<Vec<u8>, StorageError> {
         let (field, escapes) = self.field()?;
         let mut out = Vec::with_capacity(field.len() - escapes);

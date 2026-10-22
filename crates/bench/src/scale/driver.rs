@@ -680,6 +680,84 @@ fn dispatched(dir: &Path, n: usize) -> Result<u64, String> {
     Ok(usage.blocks)
 }
 
+/// The engine operations of the turn that sends a push whose arguments name `k` rows a page
+/// landed, each by the id the device holds it under, at the `v.id` paths its validator types:
+/// binding them to the deployment's ids at dispatch (docs/laws/identity.md, References).
+fn bound(dir: &Path, k: usize) -> Result<u64, String> {
+    let (store, mut entropy) = store(dir, &format!("bound-{k}"))?;
+    (|| {
+        store.migration().prepare(&super::refs::schema())?;
+        let rows = (0..k).map(super::refs::pulled).collect::<Vec<_>>();
+        let ids = rows
+            .iter()
+            .map(|row| Value::String(row.server_document_id.clone()))
+            .collect::<Vec<_>>();
+        store.remote().page().write(super::refs::page(rows))?;
+        let mut args = Object::new();
+        args.insert("ids", Value::Array(ids));
+        store.run().start(RunStart {
+            device: false,
+            args: Some(Value::Object(args)),
+            call: None,
+            push: Some(RunPush {
+                mutation_id: "bound".to_owned(),
+                function: "refs:put".to_owned(),
+                id_paths: (0..k).map(|at| format!("/ids/{at}")).collect(),
+                schema_hash: "0".repeat(64),
+                module_graph_hash: "0".repeat(64),
+            }),
+        })?;
+        let mut row = Object::new();
+        row.insert("n", Value::Float64(0.0));
+        store.run().write(
+            &RunWrite::Insert {
+                table: super::refs::REFS.to_owned(),
+                id: format!("{}|{:032x}", super::refs::REFS, 0),
+                root: true,
+            },
+            RunRoom {
+                read: usize::MAX,
+                written: usize::MAX,
+            },
+            &Value::Object(row).encode(),
+        )?;
+        store.run().finish(RunFinish::Returned {
+            result: None,
+            commit_ts: false,
+            effects: RunEffects::default(),
+            changes: false,
+        })?;
+        Ok::<_, storage::StorageError>(())
+    })()
+    .map_err(|error| error.to_string())?;
+    let held = Arc::clone(&store);
+    let mut driver = open(
+        store,
+        value::Entropy::new(entropy.read()),
+        Operations::default(),
+    )?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Call {
+            call: 1,
+            command: Command::Identity,
+        },
+    );
+    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
+    let before = held.maintenance().counters().operations;
+    driver.input(
+        value::Time::ZERO,
+        Input::Connected {
+            socket,
+            result: Ok(()),
+        },
+    );
+    if requested(&driver.effects()).is_none() {
+        return Err("the connecting turn sent no push".to_owned());
+    }
+    Ok(held.maintenance().counters().operations - before)
+}
+
 /// The bytes of a pushed mutation's arguments in `dispatch: large envelopes`: a call carries about
 /// fifteen of them within Convex's argument bound.
 const ENVELOPE_ARGS: usize = 1 << 20;
@@ -1681,6 +1759,16 @@ fn dispatches(dir: &Path) -> Result<bool, String> {
         as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
         "<= 2x",
         large <= 2 * small.max(1),
+    );
+    let (few, many) = (bound(dir, 16)?, bound(dir, 160)?);
+    held &= report(
+        "dispatch: ids bound",
+        "engine operations",
+        16,
+        as_i64(usize::try_from(few).unwrap_or(usize::MAX)),
+        as_i64(usize::try_from(many).unwrap_or(usize::MAX)),
+        "<= 20x",
+        many <= 20 * few.max(1),
     );
     Ok(held)
 }

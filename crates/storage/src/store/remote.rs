@@ -945,7 +945,7 @@ impl Txn<'_> {
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let mut committed = Vec::new();
         let mut reroots = Vec::new();
-        self.hosted_lengths_note(&records)?;
+        self.hosted_numbers_note(&records)?;
         for mut record in records {
             if record.table == super::revision::REVISIONS {
                 self.rev_pulled(&mut record)?;
@@ -1800,8 +1800,8 @@ impl Txn<'_> {
             .driver
             .keys(&mut |keys| keys.id_mapping_by_convex(&identity, table, server_document_id))?
             .filter(|mapping| {
-                crate::types::LocalDocumentId::decode(table, &mapping.local_id).is_some()
-                    && mapping.local_id != server_document_id
+                mapping.local_id == server_document_id
+                    || crate::types::LocalDocumentId::decode(table, &mapping.local_id).is_some()
             })
             .map(|mapping| mapping.local_id))
     }
@@ -1815,32 +1815,49 @@ impl Txn<'_> {
         at: Option<f64>,
     ) -> Result<ProjectionRemoteIdMapping, StorageError> {
         Ident::decode(table)?;
-        if let Some(at) = at {
-            self.hosted_length_note(table, server_document_id.len(), at)?;
+        if let (Some(at), Some(hosted)) = (at, value::Hosted::decode(server_document_id)) {
+            self.hosted_number_note(table, hosted.table, at)?;
         }
         let held_mapping = self.id_hosted(table, server_document_id)?;
         let mapped_local_id = held_mapping.as_ref().map(|held| held.local_id.clone());
         let mapped_is_deleted = held_mapping
             .as_ref()
             .is_some_and(|held| matches!(held.mapping, IdMappingContent::Deleted { .. }));
-        let proposed_local_id = proposed_local_document_id
+        // A row is filed under its hosted id, except one this device inserted under the id it
+        // minted, which the pull's lineage names, and a revision, which every copy files under
+        // the id its revision's own id derives.
+        let proposed_local_id = match proposed_local_document_id
             .filter(|id| crate::types::LocalDocumentId::decode(table, id).is_some())
-            .filter(|id| *id != server_document_id);
-        let generated_local_id = remote_doc_id_encode(table, server_document_id);
+        {
+            Some(id)
+                if table == super::revision::REVISIONS || self.id_read(table, id)?.is_some() =>
+            {
+                Some(id)
+            }
+            _ => None,
+        };
         let local_id = match (mapped_local_id.as_deref(), proposed_local_id) {
-            (Some(mapped), Some(proposed)) if mapped == generated_local_id => proposed.to_owned(),
+            (Some(mapped), Some(proposed)) if mapped == server_document_id => proposed.to_owned(),
             (Some(mapped), _) => mapped.to_owned(),
             (None, Some(proposed)) => proposed.to_owned(),
-            (None, None) => generated_local_id.clone(),
+            (None, None) => server_document_id.to_owned(),
         };
-        // No row is filed under a hosted id, so only a local id the row was known by before is
-        // stale.
+        let lineage = proposed_local_document_id
+            .filter(|id| crate::types::LocalDocumentId::decode(table, id).is_some());
+        if let Some(lineage) = lineage.filter(|_| local_id == server_document_id) {
+            if self.lineage_read(table, server_document_id)?.as_deref() != Some(lineage) {
+                let identity = self.identity_key.read();
+                self.driver.keys(&mut |keys| {
+                    keys.lineage_write(&identity, table, server_document_id, lineage)
+                })?;
+            }
+        }
         let mut stale_document_ids = FxHashSet::default();
-        for candidate in [mapped_local_id.as_deref(), proposed_local_document_id]
+        for candidate in [mapped_local_id.as_deref(), proposed_local_id]
             .into_iter()
             .flatten()
         {
-            if candidate != local_id && candidate != server_document_id {
+            if candidate != local_id {
                 stale_document_ids.insert(candidate.to_owned());
             }
         }
@@ -1869,21 +1886,6 @@ impl Txn<'_> {
                 updated_time: now_ms,
             })?;
         }
-        // A row adopted under its generated id, or a reference localized to it as an alias, may
-        // still name it: a push binds it to the same hosted id after the row takes another.
-        if mapped_local_id.as_deref() == Some(generated_local_id.as_str())
-            && local_id != generated_local_id
-        {
-            self.id_write(&IdMapping {
-                created_time: now_ms,
-                local_id: generated_local_id,
-                mapping: IdMappingContent::Deleted {
-                    convex_id: Some(server_document_id.to_owned()),
-                },
-                table: table.to_owned(),
-                updated_time: now_ms,
-            })?;
-        }
         Ok(ProjectionRemoteIdMapping {
             local_id,
             stale_document_ids,
@@ -1892,7 +1894,7 @@ impl Txn<'_> {
 }
 
 #[must_use]
-pub fn remote_doc_id_encode(table: &str, server_document_id: &str) -> String {
+pub(super) fn remote_doc_id_encode(table: &str, server_document_id: &str) -> String {
     let mut hash = value::Hasher::new(value::Domain::PROJECTION_LOCAL_ID);
     hash.bytes(table.as_bytes())
         .bytes(server_document_id.as_bytes());

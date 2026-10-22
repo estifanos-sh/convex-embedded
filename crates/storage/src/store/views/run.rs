@@ -35,12 +35,6 @@ impl Run<'_> {
         self.store.read(|txn| txn.run_write(write, room, value))
     }
 
-    /// Records `id`, handed out for hosted id `convex_id` of `table`, as a pull records one for a
-    /// row the device does not hold yet: the row adopts it when it arrives, and a push binds it.
-    pub fn alias(&self, table: &str, id: &str, convex_id: &str) -> Result<(), StorageError> {
-        self.store.read(|txn| txn.run_alias(table, id, convex_id))
-    }
-
     /// The rows the run staged of `table`, and the ids it deleted.
     pub fn overlay(&self, table: &str) -> Result<crate::types::Overlay, StorageError> {
         self.store.read(|txn| txn.run_overlay(table))

@@ -42,7 +42,6 @@ pub use fields::{Authored, Disclosed, Fed, Field, Kinds, Pinned, Replica};
 pub use lsm::STEP;
 pub use objects::{Document, Objects};
 pub use outbox::Carried;
-pub use store::remote_doc_id_encode;
 pub use store::views::fields::Fields;
 pub use store::views::file::{FileBody, CHUNK_ROOM};
 pub use store::views::outbox::Replayed;

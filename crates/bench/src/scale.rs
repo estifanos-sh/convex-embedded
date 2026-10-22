@@ -42,6 +42,8 @@ mod host;
 mod lsm;
 #[cfg(not(target_arch = "wasm32"))]
 mod parity;
+#[cfg(not(target_arch = "wasm32"))]
+mod refs;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod reopen;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
@@ -180,6 +182,19 @@ fn lines(lines: Result<Vec<String>, String>) -> ExitCode {
     }
 }
 
+/// A gate run's verdict as a store run answers it: a gate not held fails naming `what`.
+#[cfg(not(target_arch = "wasm32"))]
+fn verdict(
+    held: Result<bool, storage::StorageError>,
+    what: &str,
+) -> Result<(), storage::StorageError> {
+    if held? {
+        Ok(())
+    } else {
+        Err(storage::StorageError::Invariant(what.to_owned()))
+    }
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         #[cfg(not(target_arch = "wasm32"))]
@@ -188,55 +203,32 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("search") => stores(args, &search::run),
         #[cfg(not(target_arch = "wasm32"))]
         Some("composite") => stores(args, &|dir| {
-            if composite::run(dir, reverse(args))? {
-                Ok(())
-            } else {
-                Err(storage::StorageError::Invariant(
-                    "a composite gate is not flat".to_owned(),
-                ))
-            }
+            verdict(
+                composite::run(dir, reverse(args)),
+                "a composite gate is not flat",
+            )
         }),
         #[cfg(not(target_arch = "wasm32"))]
         Some("feed") => stores(args, &|dir| {
-            if store::feeds(dir)? {
-                Ok(())
-            } else {
-                Err(storage::StorageError::Invariant(
-                    "a feed gate is not flat".to_owned(),
-                ))
-            }
+            verdict(store::feeds(dir), "a feed gate is not flat")
         }),
         #[cfg(not(target_arch = "wasm32"))]
         Some("settles") => stores(args, &|dir| {
-            if store::settles(dir)? {
-                Ok(())
-            } else {
-                Err(storage::StorageError::Invariant(
-                    "a settlement gate is not flat".to_owned(),
-                ))
-            }
+            verdict(store::settles(dir), "a settlement gate is not flat")
+        }),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("refs") => stores(args, &|dir| {
+            verdict(refs::run(dir), "a refs gate is not held")
         }),
         #[cfg(not(target_arch = "wasm32"))]
         Some("bytes") => stores(args, &|dir| {
-            if store::bytes(dir)? {
-                Ok(())
-            } else {
-                Err(storage::StorageError::Invariant(
-                    "a bytes gate is not flat".to_owned(),
-                ))
-            }
+            verdict(store::bytes(dir), "a bytes gate is not flat")
         }),
         #[cfg(not(target_arch = "wasm32"))]
         Some("rich") => {
             crate::fixture::device::enrich();
             stores(args, &|dir| {
-                if store::feeds(dir)? {
-                    Ok(())
-                } else {
-                    Err(storage::StorageError::Invariant(
-                        "a rich feed gate is not flat".to_owned(),
-                    ))
-                }
+                verdict(store::feeds(dir), "a rich feed gate is not flat")
             })
         }
         Some("engine") => lines(engine::run()),

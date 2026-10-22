@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use value::{Limits, Minted, Object, Value};
+use value::{Limits, Object, Value};
 
 use super::documents::TableRuntime;
 use super::{
@@ -1087,30 +1087,6 @@ impl Txn<'_> {
         Ok(answer)
     }
 
-    /// Records `id` as the alias of hosted id `convex_id` of `table`, once.
-    pub(super) fn run_alias(
-        &self,
-        table: &str,
-        id: &str,
-        convex_id: &str,
-    ) -> Result<(), StorageError> {
-        let now = crate::clock::millis(self.store().clock.lock().next());
-        self.with_run(&mut |run| {
-            if !run.mapped.contains(&key(table, id)) {
-                run.map(IdMapping {
-                    table: table.to_owned(),
-                    local_id: id.to_owned(),
-                    mapping: IdMappingContent::Mapped {
-                        convex_id: convex_id.to_owned(),
-                    },
-                    created_time: now,
-                    updated_time: now,
-                });
-            }
-            Ok(())
-        })
-    }
-
     /// Ends the open run: a handler that returned commits what it staged, with its push and its
     /// receipt; one that threw commits nothing but the failure a worker's replay answers. Either
     /// way the run's hold on the gate ends.
@@ -1403,9 +1379,9 @@ impl Txn<'_> {
     }
 
     /// `value`, a collaborative value of `field` as this replica renders it, with each id its
-    /// validator declares named by its lineage id: a row pulled from the deployment under the id
-    /// a pull gives it by its hosted id, any other by the id this replica holds it under
-    /// (docs/laws/identity.md, Row lineage).
+    /// validator declares named by its lineage id: a row filed under its hosted id that another
+    /// replica inserted offline by the id that replica minted, any other by the id this replica
+    /// holds it under (docs/laws/identity.md, Row lineage).
     fn lineage(
         &self,
         runtime: &TableRuntime,
@@ -1416,23 +1392,15 @@ impl Txn<'_> {
             return Ok(value);
         };
         walk.rewrite(&mut value, &mut |tables, id| {
-            let Some(minted) = Minted::decode(id) else {
-                return Ok(None);
-            };
-            if !tables.iter().any(|table| table == minted.table) {
+            if value::Hosted::decode(id).is_none() {
                 return Ok(None);
             }
-            let Some(mapping) = self.id_read(minted.table, id)? else {
-                return Ok(None);
-            };
-            Ok(match mapping.mapping {
-                IdMappingContent::Mapped { convex_id }
-                    if id == super::remote::remote_doc_id_encode(minted.table, &convex_id) =>
-                {
-                    Some(convex_id)
+            for table in tables {
+                if let Some(lineage) = self.lineage_read(table, id)? {
+                    return Ok(Some(lineage));
                 }
-                _ => None,
-            })
+            }
+            Ok(None)
         })?;
         Ok(value)
     }

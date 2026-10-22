@@ -1237,10 +1237,10 @@ fn union_field(name: &str) -> (String, Value) {
     (name.to_owned(), Value::Object(field))
 }
 
-/// The values a pulled row's `v.union(v.id(notes), v.string())` fields get wrong: a string with
-/// a hosted id's shape that is no id (one letter no id holds, then a text of the id alphabet
-/// whose checksum fails) rewritten to a device alias, or an id of the deployment left as it came,
-/// across `n` rows.
+/// The values a pulled row's `v.union(v.id(notes), v.string())` fields get wrong across `n` rows:
+/// any not landing as the deployment wrote it, an id of a row the device does not hold, a string
+/// with a hosted id's shape that is no id (one letter no id holds), or a text of the id alphabet
+/// whose checksum fails.
 fn unions(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let store = open_notes(dir, &format!("scale-pull-union-{n}"))?;
     let mut schema = notes();
@@ -1309,7 +1309,7 @@ fn unions(dir: &Path, n: usize) -> Result<u64, StorageError> {
             Some(Value::String(held)) => Some(held.as_str()),
             _ => None,
         };
-        let real = storage::remote_doc_id_encode(NOTES, &convex_id(n + at));
+        let real = convex_id(n + at);
         wrong += u64::from(text("real") != Some(real.as_str()));
         wrong += u64::from(text("shaped") != Some(shaped.as_str()));
         wrong += u64::from(text("lookalike") != Some(lookalike.as_str()));

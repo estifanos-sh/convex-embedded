@@ -1,4 +1,4 @@
-use crate::{Minted, Object, Value};
+use crate::{Hosted, Minted, Object, Value};
 
 /// A table's document validator (convex-js `ValidatorJSON`), compiled once, which checks a
 /// written row and refuses it in the words TypeScript's `validateJson` (`client/validate.ts`)
@@ -408,9 +408,10 @@ impl<'a> Check<'a> {
     }
 }
 
-/// Whether the UTF-8 `text` is an id minted for `table`.
+/// Whether the UTF-8 `text` is an id of `table`: one minted for it, or a deployment's, whose table
+/// number only the deployment resolves.
 fn minted(text: &str, table: &str) -> bool {
-    Minted::decode(text).is_some_and(|id| id.table == table)
+    Minted::decode(text).is_some_and(|id| id.table == table) || Hosted::decode(text).is_some()
 }
 
 /// What a refusal says it received, as `received` in `client/validate.ts` words it.

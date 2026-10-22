@@ -316,8 +316,13 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(self.documents(&page)?.into_iter().next())
     }
 
-    fn belongs(table: &str, minted: Option<&str>, def: &TableDef) -> bool {
-        minted.is_some_and(|minted| minted == table || minted == def.name)
+    /// Whether the row `id` belongs to `table`: an id minted for it, or a hosted id, which only
+    /// `table`'s own mapping answers as a row id.
+    fn belongs(table: &str, id: &str, def: &TableDef) -> bool {
+        match ids::owner(id) {
+            Some(minted) => minted == table || minted == def.name,
+            None => value::Hosted::decode(id).is_some(),
+        }
     }
 
     fn op(&mut self, op: u32, argument: &Value, document: &[u8]) -> Result<Reply, Fault> {
@@ -529,7 +534,11 @@ impl<'a, 'e> Session<'a, 'e> {
         if given_system {
             return self.system_get(named, id).map(Located::Answered);
         }
-        let table = named.or(minted).unwrap_or("");
+        let numbered = match named.or(minted) {
+            Some(_) => None,
+            None => self.env.store.id().owner(id).map_err(typed)?,
+        };
+        let table = named.or(minted).or(numbered.as_deref()).unwrap_or("");
         if table.is_empty() {
             self.state.tracker.read_point(false, None);
             return Ok(Located::Answered(Value::Null));
@@ -550,7 +559,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 return Ok(Located::Answered(Value::Null));
             };
             local
-        } else if Self::belongs(table, minted, &def) {
+        } else if Self::belongs(table, id, &def) {
             id.to_owned()
         } else {
             return Err(fault(
@@ -618,31 +627,21 @@ impl<'a, 'e> Session<'a, 'e> {
         };
         let name = def.as_ref().map_or(table, |def| def.name.as_str());
         let minted = ids::owner(id);
-        if minted.is_some() || value::Hosted::decode(id).is_none() {
+        let Some(hosted) = value::Hosted::decode(id).filter(|_| minted.is_none()) else {
             return Ok(match minted {
                 Some(minted) if minted == table || minted == name => Value::String(id.to_owned()),
                 _ => Value::Null,
             });
-        }
+        };
         let mapping = self.env.store.id().hosted().read(name, id).map_err(typed)?;
         if let Some(mapping) = mapping {
             return Ok(Value::String(mapping.local_id));
         }
-        let held = self.env.store.id().hosted().any(name).map_err(typed)?;
-        if let Some(held) = held {
-            if value::Hosted::decode(&held) != value::Hosted::decode(id) {
-                return Ok(Value::Null);
-            }
+        let number = self.env.store.id().hosted().number(name).map_err(typed)?;
+        if number.is_some_and(|number| number != hosted.table) {
+            return Ok(Value::Null);
         }
-        let local = storage::remote_doc_id_encode(name, id);
-        if self.state.mutation && !is_system {
-            self.env
-                .store
-                .run()
-                .alias(name, &local, id)
-                .map_err(typed)?;
-        }
-        Ok(Value::String(local))
+        Ok(Value::String(id.to_owned()))
     }
 
     fn function_metadata(&self) -> Value {
@@ -1056,12 +1055,21 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// The table and id a write names: `table` when the call named it, else the id's own.
-    fn named(argument: &Value) -> Result<(&str, &str), Fault> {
+    fn named<'v>(&self, argument: &'v Value) -> Result<(String, &'v str), Fault> {
         let id = text(argument, "id").ok_or_else(|| invalid("a write names an id"))?;
-        let table = given(argument, "table")
+        let table = match given(argument, "table")
             .and_then(Value::as_str)
             .or_else(|| ids::owner(id))
-            .unwrap_or("");
+        {
+            Some(table) => table.to_owned(),
+            None => self
+                .env
+                .store
+                .id()
+                .owner(id)
+                .map_err(typed)?
+                .unwrap_or_default(),
+        };
         Ok((table, id))
     }
 
@@ -1089,8 +1097,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     fn patch(&mut self, argument: &Value, document: &[u8]) -> Result<Value, Fault> {
-        let (table, named) = Self::named(argument)?;
-        let table = table.to_owned();
+        let (table, named) = self.named(argument)?;
         if system(&table) {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
@@ -1105,7 +1112,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 &format!("Update on nonexistent document ID {named}"),
             ));
         };
-        if !Self::belongs(&table, ids::owner(&id), &def) {
+        if !Self::belongs(&table, &id, &def) {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("patch: id does not belong to table {table}"),
@@ -1143,8 +1150,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     fn replace(&mut self, argument: &Value, document: &[u8]) -> Result<Value, Fault> {
-        let (table, named) = Self::named(argument)?;
-        let table = table.to_owned();
+        let (table, named) = self.named(argument)?;
         let def = self.def(&table)?;
         self.view(&def)?;
         let Some(id) = self.target(&def, named)? else {
@@ -1153,7 +1159,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 &format!("Replace on nonexistent document ID {named}"),
             ));
         };
-        if !Self::belongs(&table, ids::owner(&id), &def) {
+        if !Self::belongs(&table, &id, &def) {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("replace: id does not belong to table {table}"),
@@ -1178,8 +1184,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     fn delete(&mut self, argument: &Value) -> Result<Value, Fault> {
-        let (table, named) = Self::named(argument)?;
-        let table = table.to_owned();
+        let (table, named) = self.named(argument)?;
         let def = self.def(&table)?;
         let Some(id) = self.target(&def, named)? else {
             return Err(fault(
@@ -1192,7 +1197,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 "Local functions cannot delete replicated table {table}."
             )));
         }
-        if !Self::belongs(&table, ids::owner(&id), &def) {
+        if !Self::belongs(&table, &id, &def) {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("delete: id does not belong to table {table}"),

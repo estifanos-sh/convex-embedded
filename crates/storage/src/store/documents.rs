@@ -703,22 +703,6 @@ impl Txn<'_> {
     /// deletion's writer read the mapping before its commit, and a settlement may have mapped the
     /// row since, so a deletion naming no hosted id never erases one.
     fn id_mapping_kept(&self, mapping: &IdMapping) -> Result<IdMapping, StorageError> {
-        // An alias a function handed out for a hosted id binds it, but a row that took another
-        // id since keeps its live mapping: the alias then binds as a deleted one does.
-        if let IdMappingContent::Mapped { convex_id } = &mapping.mapping {
-            if mapping.local_id == super::remote::remote_doc_id_encode(&mapping.table, convex_id)
-                && self
-                    .local_id_for_server(&mapping.table, convex_id)?
-                    .is_some_and(|held| held != mapping.local_id)
-            {
-                return Ok(IdMapping {
-                    mapping: IdMappingContent::Deleted {
-                        convex_id: Some(convex_id.clone()),
-                    },
-                    ..mapping.clone()
-                });
-            }
-        }
         if mapping.mapping != (IdMappingContent::Deleted { convex_id: None }) {
             return Ok(mapping.clone());
         }

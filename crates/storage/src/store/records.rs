@@ -774,6 +774,32 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             for (n, content) in mappings().enumerate() {
                 keys.id_mapping_write(IDENTITY, &mapping(n, content))?;
             }
+            // A row filed under its hosted id, live and deleted, holds it as its key alone.
+            for (own, mapping) in [
+                (
+                    "own",
+                    IdMappingContent::Mapped {
+                        convex_id: "own".to_owned(),
+                    },
+                ),
+                (
+                    "own-deleted",
+                    IdMappingContent::Deleted {
+                        convex_id: Some("own-deleted".to_owned()),
+                    },
+                ),
+            ] {
+                keys.id_mapping_write(
+                    IDENTITY,
+                    &IdMapping {
+                        local_id: own.to_owned(),
+                        mapping,
+                        created_time: 1,
+                        updated_time: 2,
+                        table: TABLE.to_owned(),
+                    },
+                )?;
+            }
             // A mapped and a deleted row each with a head, one with every optional field present.
             for (n, full) in [(1, true), (2, false)] {
                 keys.projection_write(
@@ -785,6 +811,12 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 )?;
             }
         }
+        Table::Lineages => keys.lineage_write(
+            IDENTITY,
+            TABLE,
+            "hosted",
+            &format!("{TABLE}|{}", "0".repeat(32)),
+        )?,
         Table::Uploads => {
             for upload in uploads() {
                 keys.upload_write(IDENTITY, &upload)?;
@@ -897,7 +929,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::MutationsByOwner
         | Table::DirtyHeadsBySeq
         | Table::MembershipsByRow
-        | Table::IdMappingsByConvex
         | Table::IdMappingsDeletedByConvex
         | Table::UploadsByCreated
         | Table::FilesByCreated

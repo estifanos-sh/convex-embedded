@@ -116,6 +116,13 @@ impl Hosted {
 
     /// The text the id spells.
     pub(crate) fn text(&self) -> String {
+        let mut out = String::with_capacity(37);
+        self.push(&mut out);
+        out
+    }
+
+    /// Appends the text the id spells to `out`.
+    pub(crate) fn push(&self, out: &mut String) {
         let mut bytes = Vec::with_capacity(23);
         self.pack(&mut bytes);
         let (mut low, mut high) = (0u8, 0u8);
@@ -124,7 +131,6 @@ impl Hosted {
             high = high.wrapping_add(low);
         }
         bytes.extend_from_slice(&[low, high]);
-        let mut out = String::with_capacity((bytes.len() * 8).div_ceil(5));
         let (mut held, mut bits) = (0u32, 0u32);
         for byte in bytes {
             held = (held << 8 | u32::from(byte)) & 0xFFFF;
@@ -137,6 +143,5 @@ impl Hosted {
         if bits > 0 {
             out.push(char::from(ALPHABET[((held << (5 - bits)) & 31) as usize]));
         }
-        out
     }
 }

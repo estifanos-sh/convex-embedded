@@ -2,8 +2,12 @@ use super::{scoped, subviews};
 
 use crate::store::{IdMapping, Ident, StorageError};
 
-/// The meta key a table's hosted id length is kept under, with the snapshot that showed it.
+/// The meta key a table's deployment table number is kept under, with the snapshot that showed
+/// it.
 pub(crate) const HOSTED_TABLE_META: &str = "hosted_table:";
+
+/// The meta key the table a deployment table number names is kept under.
+pub(crate) const HOSTED_NUMBER_META: &str = "hosted_number:";
 
 scoped! { Id, Local, Hosted }
 
@@ -26,6 +30,33 @@ impl Id<'_> {
             Ident::decode(table)?;
             txn.store().validate_id_mapping_table(table)?;
             txn.id_read(table, local_id)
+        })
+    }
+
+    /// The table the row id `id` belongs to: the one a minted id names, else the one a hosted
+    /// id's table number names once a page or settlement carried one of its rows.
+    pub fn owner(&self, id: &str) -> Result<Option<String>, StorageError> {
+        if let Some(minted) = value::Minted::decode(id) {
+            return Ok(Some(minted.table.to_owned()));
+        }
+        let Some(hosted) = value::Hosted::decode(id) else {
+            return Ok(None);
+        };
+        self.store.snapshot(|txn| txn.hosted_table(hosted.table))
+    }
+
+    /// The id every replica names `table`'s row `id` by, its lineage id: the id another replica
+    /// minted for a row it inserted offline, which the store files under its hosted id, else the
+    /// id the store holds it under (docs/laws/identity.md, Row lineage).
+    pub fn lineage(&self, table: &str, id: &str) -> Result<String, StorageError> {
+        if value::Hosted::decode(id).is_none() {
+            return Ok(id.to_owned());
+        }
+        self.store.snapshot(|txn| {
+            Ident::decode(table)?;
+            Ok(txn
+                .lineage_read(table, id)?
+                .unwrap_or_else(|| id.to_owned()))
         })
     }
 
@@ -91,15 +122,17 @@ impl Hosted<'_> {
         })
     }
 
-    /// A hosted id of `table` some mapping names, live or deleted: every id of one deployment
-    /// table carries the same table number.
-    pub fn any(&self, table: &str) -> Result<Option<String>, StorageError> {
+    /// The table the deployment's table number `number` names, once a page or settlement carried
+    /// one of its rows.
+    pub fn table(&self, number: u32) -> Result<Option<String>, StorageError> {
+        self.store.snapshot(|txn| txn.hosted_table(number))
+    }
+
+    /// `table`'s deployment table number, once a page or settlement carried one of its rows.
+    pub fn number(&self, table: &str) -> Result<Option<u32>, StorageError> {
         self.store.snapshot(|txn| {
             Ident::decode(table)?;
-            txn.store().validate_id_mapping_table(table)?;
-            let identity = txn.identity_key.read();
-            txn.driver
-                .keys(&mut |keys| keys.id_mapping_any(&identity, table))
+            txn.hosted_number(table)
         })
     }
 

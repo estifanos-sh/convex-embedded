@@ -1,0 +1,366 @@
+//! `refs`: what a row's id costs the device (docs/laws/identity.md, References), each run at `n`
+//! and `10n` on a table whose validator types `parent` as an id of the table itself, indexed.
+//!
+//! - `pulled row`: a page of `n` rows lands, each naming the row before it and the first naming a
+//!   row the page does not carry: the bytes the store holds a row once it lands (each keyspace's
+//!   share printed), and a row's share of the allocations, engine operations and file bytes the
+//!   landing spends.
+//! - `rekey`: one row inserted offline and `k` rows a later offline mutation inserted naming it,
+//!   then the insert's settlement answering the row's hosted id: its allocations and engine
+//!   operations, at `k` and `10k` references (linear), and at `k` with `n` and `10n` unrelated
+//!   rows held (flat).
+
+use std::path::Path;
+
+use storage::{
+    AuthoritativeRow, ColumnDef, EmbeddedStore, IndexDef, Membership, RemoteIdMapping,
+    RemoteMember, RemotePageWrite, RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects,
+    RunFinish, RunPush, RunRoom, RunStart, RunWrite, StorageError, StoreSchema, TableDef,
+    TablePlacement, Value,
+};
+use value::Object;
+
+use super::store::{convex_id, files};
+use crate::fixture::fresh;
+use crate::HEAP;
+
+pub(super) const REFS: &str = "refs";
+
+const ROOM: RunRoom = RunRoom {
+    read: usize::MAX,
+    written: usize::MAX,
+};
+
+fn field(validator: Value, optional: bool) -> Value {
+    Value::Object(Object::from([
+        ("fieldType".to_owned(), validator),
+        ("optional".to_owned(), Value::Boolean(optional)),
+    ]))
+}
+
+fn typed(kind: &str) -> Value {
+    Value::Object(Object::from([(
+        "type".to_owned(),
+        Value::String(kind.to_owned()),
+    )]))
+}
+
+pub(super) fn schema() -> StoreSchema {
+    let id = Value::Object(Object::from([
+        ("type".to_owned(), Value::String("id".to_owned())),
+        ("tableName".to_owned(), Value::String(REFS.to_owned())),
+    ]));
+    let document = Value::Object(Object::from([
+        ("type".to_owned(), Value::String("object".to_owned())),
+        (
+            "value".to_owned(),
+            Value::Object(Object::from([
+                ("parent".to_owned(), field(id, true)),
+                ("n".to_owned(), field(typed("number"), false)),
+            ])),
+        ),
+    ]));
+    StoreSchema {
+        hash: "0".repeat(64),
+        tables: vec![std::sync::Arc::new(TableDef {
+            name: REFS.to_owned(),
+            placement: TablePlacement::Replicated,
+            columns: vec![ColumnDef {
+                name: "parent".to_owned(),
+                field: None,
+            }],
+            merge_fields: Vec::new(),
+            document: Some(value::Encoded::from(&document)),
+            indexes: vec![IndexDef {
+                name: "by_parent".to_owned(),
+                fields: vec!["parent".to_owned()],
+                columns: None,
+            }],
+            search_indexes: Vec::new(),
+        })],
+    }
+}
+
+fn open(dir: &Path, label: &str) -> Result<(EmbeddedStore, String), StorageError> {
+    let path = fresh(dir, label);
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    store.migration().prepare(&schema())?;
+    Ok((store, path))
+}
+
+/// The bytes the store holds, by keyspace.
+fn tally(store: &EmbeddedStore) -> Result<Vec<(String, u64)>, StorageError> {
+    Ok(store
+        .maintenance()
+        .tally()?
+        .into_iter()
+        .map(|(label, _, keys, values)| (label, keys + values))
+        .collect())
+}
+
+/// The `at`th row a page carries: named by its hosted id, naming the row before it, the first
+/// naming a row no page carries.
+pub(super) fn pulled(at: usize) -> AuthoritativeRow {
+    let mut row = Object::new();
+    row.insert("_id", Value::String(convex_id(at + 1)));
+    row.insert("_creationTime", Value::Float64(1.0));
+    row.insert("parent", Value::String(convex_id(at)));
+    row.insert(
+        "n",
+        Value::Float64(f64::from(u32::try_from(at).unwrap_or(u32::MAX))),
+    );
+    AuthoritativeRow {
+        table: REFS.to_owned(),
+        local_document_id: None,
+        server_document_id: convex_id(at + 1),
+        plain_hash: format!("{at:064x}"),
+        row: Some(Value::Object(row)),
+        logical_clock: Some(1.0),
+        received_time: 1,
+    }
+}
+
+pub(super) fn page(rows: Vec<AuthoritativeRow>) -> RemotePageWrite {
+    RemotePageWrite {
+        subscription: "s".to_owned(),
+        members: Membership::Whole(
+            rows.iter()
+                .map(|row| RemoteMember {
+                    table: REFS.to_owned(),
+                    server_document_id: row.server_document_id.clone(),
+                })
+                .collect(),
+        ),
+        projections: rows,
+        files: Vec::new(),
+        received_time: 1,
+        results: Vec::new(),
+        kept: false,
+        stands: false,
+        observed: None,
+    }
+}
+
+/// What landing a page of `n` pulled rows spends and leaves, a row's share of each.
+pub(crate) struct Landed {
+    pub(crate) held: u64,
+    pub(crate) by_keyspace: Vec<(String, u64)>,
+    pub(crate) allocations: u64,
+    pub(crate) operations: u64,
+    pub(crate) written: u64,
+}
+
+fn landed(dir: &Path, n: usize) -> Result<Landed, StorageError> {
+    let (store, path) = open(dir, &format!("scale-refs-pulled-{n}"))?;
+    let before = tally(&store)?;
+    let rows = (0..n).map(pulled).collect::<Vec<_>>();
+    let written = files(&path);
+    let operations = store.maintenance().counters().operations;
+    let (usage, landed) = HEAP.measure(|| store.remote().page().write(page(rows)));
+    landed?;
+    let operations = store.maintenance().counters().operations - operations;
+    let written = files(&path).saturating_sub(written);
+    let after = tally(&store)?;
+    let rows = u64::try_from(n).unwrap_or(u64::MAX);
+    let by_keyspace = after
+        .into_iter()
+        .map(|(label, bytes)| {
+            let was = before
+                .iter()
+                .find(|(held, _)| *held == label)
+                .map_or(0, |(_, bytes)| *bytes);
+            (label, bytes.saturating_sub(was) / rows)
+        })
+        .filter(|(_, bytes)| *bytes > 0)
+        .collect::<Vec<_>>();
+    Ok(Landed {
+        held: by_keyspace.iter().map(|(_, bytes)| bytes).sum(),
+        by_keyspace,
+        allocations: usage.blocks / rows,
+        operations: operations / rows,
+        written: written / rows,
+    })
+}
+
+fn start(store: &EmbeddedStore, mutation: &str) -> Result<(), StorageError> {
+    store.run().start(RunStart {
+        device: false,
+        args: Some(Value::Object(Object::new())),
+        call: None,
+        push: Some(RunPush {
+            mutation_id: mutation.to_owned(),
+            function: "refs:put".to_owned(),
+            id_paths: Vec::new(),
+            schema_hash: "0".repeat(64),
+            module_graph_hash: "0".repeat(64),
+        }),
+    })?;
+    Ok(())
+}
+
+fn finish(store: &EmbeddedStore) -> Result<i64, StorageError> {
+    Ok(store
+        .run()
+        .finish(RunFinish::Returned {
+            result: None,
+            commit_ts: false,
+            effects: RunEffects::default(),
+            changes: false,
+        })?
+        .commit_seq)
+}
+
+fn minted(at: usize) -> String {
+    format!("{REFS}|{at:032x}")
+}
+
+fn insert(store: &EmbeddedStore, at: usize, parent: Option<&str>) -> Result<(), StorageError> {
+    let mut row = Object::new();
+    if let Some(parent) = parent {
+        row.insert("parent", Value::String(parent.to_owned()));
+    }
+    row.insert(
+        "n",
+        Value::Float64(f64::from(u32::try_from(at).unwrap_or(u32::MAX))),
+    );
+    store.run().write(
+        &RunWrite::Insert {
+            table: REFS.to_owned(),
+            id: minted(at),
+            root: true,
+        },
+        ROOM,
+        &Value::Object(row).encode(),
+    )?;
+    Ok(())
+}
+
+/// The allocations and engine operations of the settlement that answers the hosted id of a row
+/// inserted offline while `k` rows a later offline mutation inserted name it, and `held` unrelated
+/// rows a page landed are held.
+fn rekeyed(dir: &Path, k: usize, held: usize) -> Result<(u64, u64), StorageError> {
+    let (store, _) = open(dir, &format!("scale-refs-rekey-{k}-{held}"))?;
+    if held > 0 {
+        store
+            .remote()
+            .page()
+            .write(page((0..held).map(pulled).collect()))?;
+    }
+    let target = minted(0);
+    start(&store, "insert")?;
+    insert(&store, 0, None)?;
+    let seq = finish(&store)?;
+    start(&store, "children")?;
+    for at in 1..=k {
+        insert(&store, at, Some(&target))?;
+    }
+    finish(&store)?;
+    let hosted = convex_id(1 << 40);
+    let mut row = Object::new();
+    row.insert("_id", Value::String(hosted.clone()));
+    row.insert("_creationTime", Value::Float64(2.0));
+    row.insert("n", Value::Float64(0.0));
+    let outcome = RemoteSettlementOutcome::Applied {
+        ids: vec![RemoteIdMapping {
+            table: REFS.to_owned(),
+            server_document_id: hosted.clone(),
+            local_document_id: target,
+        }],
+        dropped: Vec::new(),
+        schedules: Vec::new(),
+        projections: vec![AuthoritativeRow {
+            table: REFS.to_owned(),
+            local_document_id: None,
+            server_document_id: hosted,
+            plain_hash: "h".to_owned(),
+            row: Some(Value::Object(row)),
+            logical_clock: Some(2.0),
+            received_time: 2,
+        }],
+        revisions: std::sync::Arc::from(Vec::new()),
+        committed_at: Some(2.0),
+    };
+    let operations = store.maintenance().counters().operations;
+    let (usage, settled) = HEAP.measure(|| {
+        store.remote().settlement().write(&RemoteSettlementWrite {
+            mutation_id: "insert".to_owned(),
+            expected_commit_seq: seq,
+            now_ms: 2,
+            outcome,
+            record: None,
+            observed: None,
+        })
+    });
+    settled?;
+    Ok((
+        usage.blocks,
+        store.maintenance().counters().operations - operations,
+    ))
+}
+
+pub(crate) fn run(dir: &Path) -> Result<bool, StorageError> {
+    let mut held = true;
+    let (small, large) = (landed(dir, 1_000)?, landed(dir, 10_000)?);
+    for (label, bytes) in &large.by_keyspace {
+        println!("refs: pulled row at 10000: {label} {bytes} bytes a row");
+    }
+    for (name, unit, at, at_m) in [
+        ("pulled row", "bytes held a row", small.held, large.held),
+        (
+            "pulled page",
+            "allocations a row",
+            small.allocations,
+            large.allocations,
+        ),
+        (
+            "pulled page",
+            "engine operations a row",
+            small.operations,
+            large.operations,
+        ),
+        (
+            "pulled page",
+            "file bytes a row",
+            small.written,
+            large.written,
+        ),
+    ] {
+        held &= super::flat("ids", name, unit, 1_000, at, at_m);
+    }
+    let (few, many) = (rekeyed(dir, 16, 0)?, rekeyed(dir, 160, 0)?);
+    held &= super::linear(
+        "ids",
+        "rekey by references",
+        "allocations",
+        16,
+        few.0,
+        many.0,
+    );
+    held &= super::linear(
+        "ids",
+        "rekey by references",
+        "engine operations",
+        16,
+        few.1,
+        many.1,
+    );
+    let (small, large) = (rekeyed(dir, 16, 1_000)?, rekeyed(dir, 16, 10_000)?);
+    held &= super::flat(
+        "ids",
+        "rekey by rows held",
+        "allocations",
+        1_000,
+        small.0,
+        large.0,
+    );
+    held &= super::flat(
+        "ids",
+        "rekey by rows held",
+        "engine operations",
+        1_000,
+        small.1,
+        large.1,
+    );
+    Ok(held)
+}

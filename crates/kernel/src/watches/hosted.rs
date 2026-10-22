@@ -19,7 +19,7 @@ use crate::handlers::{rows, Done, Reads};
 use crate::outbox::Outbox;
 
 use super::order;
-use super::retained::{Edits, Reading, Retained, Unread};
+use super::retained::{Edits, Reading, Retained};
 use super::scope::{Held, Scope, Watch};
 use super::Watches;
 
@@ -725,22 +725,26 @@ impl Watches {
                 "pagination cursor has no document boundary".to_owned(),
             ));
         };
-        let Some(table) = owner(row) else {
+        let convex_id = if let Some(table) = owner(row) {
+            touched.insert((table.to_owned(), row.clone()));
+            let Some(Some(convex_id)) =
+                self.store
+                    .id()
+                    .read(table, row)?
+                    .map(|mapping| match mapping.mapping {
+                        IdMappingContent::Mapped { convex_id } => Some(convex_id),
+                        _ => None,
+                    })
+            else {
+                return Ok(Boundary::Unmapped);
+            };
+            convex_id
+        } else if value::Hosted::decode(row).is_some() {
+            row.clone()
+        } else {
             return Err(StorageError::InvalidArgument(
                 "Local pagination cursor boundary is not an Embedded document ID.".to_owned(),
             ));
-        };
-        touched.insert((table.to_owned(), row.clone()));
-        let Some(Some(convex_id)) = self
-            .store
-            .id()
-            .read(table, row)?
-            .map(|mapping| match mapping.mapping {
-                IdMappingContent::Mapped { convex_id } => Some(convex_id),
-                _ => None,
-            })
-        else {
-            return Ok(Boundary::Unmapped);
         };
         let mut values = Vec::with_capacity(position.len());
         for (field, col) in position {
@@ -1038,11 +1042,10 @@ impl Watches {
                     },
                 })
             }
-            Err(Unread::Unattributable) => Ok(Served::run(true)),
             // The deployment's copy cannot be read back over what the store holds: the device's
             // own run is no stand-in for it, so a connected watch loads until a copy it can read
             // lands.
-            Err(Unread::Store(error)) => {
+            Err(error) => {
                 let seen = (result.key.clone(), result.skeleton_hash);
                 if entry.view.unresolved.as_ref() != Some(&seen) {
                     entry.view.unresolved = Some(seen);
@@ -1091,9 +1094,13 @@ impl Watches {
             .and_then(|last| last.get("_id"))
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let Some((table, id)) = last.as_deref().and_then(|id| Some((owner(id)?, id))) else {
+        let Some(id) = last.as_deref() else {
             return Ok(None);
         };
+        let Some(table) = self.store.id().owner(id)? else {
+            return Ok(None);
+        };
+        let table = table.as_str();
         let page = self
             .store
             .doc()

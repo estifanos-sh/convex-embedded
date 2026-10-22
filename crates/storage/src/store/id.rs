@@ -1,4 +1,4 @@
-use crate::store::views::id::HOSTED_TABLE_META;
+use crate::store::views::id::{HOSTED_NUMBER_META, HOSTED_TABLE_META};
 use crate::types::LocalDocumentId;
 
 use std::collections::hash_map::Entry;
@@ -24,16 +24,16 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.id_mapping_write(&identity, mapping))
     }
 
-    /// Keeps the length of `table`'s hosted ids as the row the deployment answered at snapshot
-    /// `at` shows them. Every id of one table incarnation has its number's length, and a row the
-    /// deployment holds at a snapshot belongs to the incarnation live then, so the row seen at the
-    /// latest snapshot names the current one; a row of an earlier snapshot (an older page staged
-    /// late) never replaces it, and a reference, which may outlive the incarnation it names, is
-    /// never counted.
-    pub(super) fn hosted_length_note(
+    /// Keeps `table`'s deployment table number as the row the deployment answered at snapshot
+    /// `at` shows it, and the table that number names. Every id of one table incarnation carries
+    /// its number, and a row the deployment holds at a snapshot belongs to the incarnation live
+    /// then, so the row seen at the latest snapshot names the current one; a row of an earlier
+    /// snapshot (an older page staged late) never replaces it, and a reference, which may outlive
+    /// the incarnation it names, is never counted.
+    pub(super) fn hosted_number_note(
         &self,
         table: &str,
-        length: usize,
+        number: u32,
         at: f64,
     ) -> Result<(), StorageError> {
         if !at.is_finite() {
@@ -44,65 +44,107 @@ impl Txn<'_> {
             .read_meta(&key)?
             .and_then(|bytes| <[u8; 12]>::try_from(bytes.as_slice()).ok())
             .map(|bytes| {
-                let mut seen = [0; 8];
-                seen.copy_from_slice(&bytes[4..]);
-                f64::from_le_bytes(seen)
+                let (held, seen) = bytes.split_at(4);
+                (
+                    u32::from_le_bytes(held.try_into().unwrap_or_default()),
+                    f64::from_le_bytes(seen.try_into().unwrap_or_default()),
+                )
             });
-        if held.is_none_or(|held| at > held) {
-            let length = u32::try_from(length).unwrap_or(u32::MAX);
-            let mut bytes = [0; 12];
-            bytes[..4].copy_from_slice(&length.to_le_bytes());
-            bytes[4..].copy_from_slice(&at.to_le_bytes());
-            self.write_meta(&key, &bytes)?;
+        if held.is_some_and(|(_, seen)| at <= seen) {
+            return Ok(());
+        }
+        let mut bytes = [0; 12];
+        bytes[..4].copy_from_slice(&number.to_le_bytes());
+        bytes[4..].copy_from_slice(&at.to_le_bytes());
+        self.write_meta(&key, &bytes)?;
+        if held.is_none_or(|(held, _)| held != number) {
+            self.write_meta(&format!("{HOSTED_NUMBER_META}{number}"), table.as_bytes())?;
         }
         Ok(())
     }
 
-    /// `hosted_length_note` for each table `records` name, once: the row answered at the latest
+    /// `hosted_number_note` for each table `records` name, once: the row answered at the latest
     /// snapshot, the first of them on a tie, as noting each row in turn would leave it.
-    pub(super) fn hosted_lengths_note(
+    pub(super) fn hosted_numbers_note(
         &self,
         records: &[std::borrow::Cow<'_, AuthoritativeRow>],
     ) -> Result<(), StorageError> {
-        let mut newest: FxHashMap<&str, (usize, f64)> = FxHashMap::default();
+        let mut newest: FxHashMap<&str, (u32, f64)> = FxHashMap::default();
         for record in records {
             let Some(at) = record.logical_clock.filter(|at| at.is_finite()) else {
                 continue;
             };
-            let length = record.server_document_id.len();
+            let Some(number) = value::Hosted::decode(&record.server_document_id) else {
+                continue;
+            };
             match newest.entry(record.table.as_str()) {
                 Entry::Occupied(mut held) if at > held.get().1 => {
-                    held.insert((length, at));
+                    held.insert((number.table, at));
                 }
                 Entry::Vacant(held) => {
-                    held.insert((length, at));
+                    held.insert((number.table, at));
                 }
                 Entry::Occupied(_) => {}
             }
         }
-        for (table, (length, at)) in newest {
+        for (table, (number, at)) in newest {
             Ident::decode(table)?;
-            self.hosted_length_note(table, length, at)?;
+            self.hosted_number_note(table, number, at)?;
         }
         Ok(())
     }
 
-    /// The length of the hosted ids `table`'s rows hold or will hold (`Hosted::length`).
-    pub(super) fn hosted_length(&self, table: &str) -> Result<usize, StorageError> {
-        if self.store().def(table)?.placement != super::TablePlacement::Replicated {
-            return Ok(value::Limits::SHORTEST_ID);
-        }
+    /// The deployment table number of `table`'s rows, once a page or settlement carried one.
+    pub(super) fn hosted_number(&self, table: &str) -> Result<Option<u32>, StorageError> {
         let Some(held) = self.read_meta(&format!("{HOSTED_TABLE_META}{table}"))? else {
-            return Ok(value::Limits::SHORTEST_ID);
+            return Ok(None);
         };
-        let length = held
+        let number = held
             .get(..4)
             .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
             .filter(|_| held.len() == 12)
             .ok_or_else(|| {
-                StorageError::Invariant(format!("hosted id length of {table} is not 12 bytes"))
+                StorageError::Invariant(format!("hosted table number of {table} is not 12 bytes"))
             })?;
-        Ok(usize::try_from(u32::from_le_bytes(length)).unwrap_or(value::Limits::SHORTEST_ID))
+        Ok(Some(u32::from_le_bytes(number)))
+    }
+
+    /// The table deployment table number `number` names, once a page or settlement carried one
+    /// of its rows.
+    pub(super) fn hosted_table(&self, number: u32) -> Result<Option<String>, StorageError> {
+        self.read_meta(&format!("{HOSTED_NUMBER_META}{number}"))?
+            .map(|bytes| {
+                String::from_utf8(bytes).map_err(|_| {
+                    StorageError::Invariant(format!("table of hosted number {number} is not text"))
+                })
+            })
+            .transpose()
+    }
+
+    /// The length of the hosted ids `table`'s rows hold or will hold (`Hosted::length`): the
+    /// length of base32 text of its number's varint, sixteen bytes and a two-byte checksum.
+    pub(super) fn hosted_length(&self, table: &str) -> Result<usize, StorageError> {
+        if self.store().def(table)?.placement != super::TablePlacement::Replicated {
+            return Ok(value::Limits::SHORTEST_ID);
+        }
+        Ok(self
+            .hosted_number(table)?
+            .map_or(value::Limits::SHORTEST_ID, |number| {
+                ((value::Writer::width(u64::from(number)) + 18) * 8).div_ceil(5)
+            }))
+    }
+
+    /// The other id of the lineage pair `id` is one of in `table`: a hosted id's lineage, or the
+    /// hosted id a lineage names, for a row the store files under its hosted id that another
+    /// replica inserted offline (docs/laws/identity.md, Row lineage).
+    pub(super) fn lineage_read(
+        &self,
+        table: &str,
+        id: &str,
+    ) -> Result<Option<String>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.lineage_read(&identity, table, id))
     }
 
     pub(super) fn id_read(
@@ -180,10 +222,12 @@ impl Txn<'_> {
         })
     }
 
-    /// The local id a hosted `id` in one of `tables` names: the row or file it resolves to
-    /// (`id_hosted`), else its stable alias, which the row adopts when it arrives; `alias`
-    /// decides whether that alias is recorded as its mapping, never which id is chosen. An id two
-    /// tables could hold and neither maps is left as it came: a hosted id does not name its table.
+    /// The local id a hosted `id` in one of `tables` names when it is not `id` itself: the row
+    /// this device inserted under the id it minted, or the file it resolves to (`id_hosted`);
+    /// `None` keeps `id`, the id every other row is filed under. An unmapped file's id is its
+    /// stable alias, which the file adopts when it arrives; `alias` decides whether that alias is
+    /// recorded as its mapping, never which id is chosen. An id two tables could hold and neither
+    /// maps is left as it came: a hosted id does not name its table.
     pub(super) fn local_for(
         &self,
         tables: &[String],
@@ -201,7 +245,7 @@ impl Txn<'_> {
                 continue;
             }
             if let Some(mapping) = self.id_hosted(table, id)? {
-                return Ok(Some(mapping.local_id));
+                return Ok((mapping.local_id != id).then_some(mapping.local_id));
             }
             // A job is named locally only by the settlement of the record that scheduled it: an
             // alias would name no job the device holds.
@@ -211,7 +255,7 @@ impl Txn<'_> {
             candidates += 1;
             named = Some(table);
         }
-        let Some(table) = named.filter(|_| candidates == 1) else {
+        let Some(table) = named.filter(|table| candidates == 1 && *table == "_storage") else {
             return Ok(None);
         };
         let local = super::remote::remote_doc_id_encode(table, id);
@@ -242,14 +286,14 @@ impl Txn<'_> {
             .driver
             .keys(&mut |keys| keys.id_mapping_hosted(&identity, table, convex_id))?
             .filter(|mapping| {
-                LocalDocumentId::decode(table, &mapping.local_id).is_some()
-                    && mapping.local_id != convex_id
+                mapping.local_id == convex_id
+                    || LocalDocumentId::decode(table, &mapping.local_id).is_some()
             }))
     }
 }
 
-/// Whether `local_for` records the alias it answers for an unmapped hosted id: a pull records
-/// it, so the row adopts it when it arrives; a read derives it and writes nothing.
+/// Whether `local_for` records the alias it answers for an unmapped file's hosted id: a pull
+/// records it, so the file adopts it when it arrives; a read derives it and writes nothing.
 #[derive(Clone, Copy)]
 pub(super) enum Alias {
     Record(i64),

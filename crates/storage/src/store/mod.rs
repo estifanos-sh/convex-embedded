@@ -55,7 +55,6 @@ pub mod walk;
 
 pub use migration::target::{Check, Target};
 pub use records::Samples;
-pub use remote::remote_doc_id_encode;
 pub(crate) use txn::Txn;
 pub use views::{
     maintenance::{MaintenanceStep, MaintenanceWake},

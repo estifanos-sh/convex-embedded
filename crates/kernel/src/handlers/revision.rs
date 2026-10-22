@@ -5,7 +5,6 @@
 
 use storage::push::Checkpoint;
 use storage::walk::Walk;
-use storage::{IdMappingContent, StorageError};
 use value::{Domain, Hasher, Hex, Object, Value};
 
 use super::ids;
@@ -169,23 +168,6 @@ impl Session<'_, '_> {
         }
     }
 
-    /// The id every replica names a row by, its lineage id: a row pulled from the deployment under
-    /// the id a pull gives it by its hosted id, any other by the id this replica holds it under.
-    pub(super) fn lineage_of(&self, table: &str, id: &str) -> Result<String, StorageError> {
-        if ids::owner(id) != Some(table) {
-            return Ok(id.to_owned());
-        }
-        let mapping = self.env.store.id().read(table, id)?;
-        Ok(match mapping.map(|held| held.mapping) {
-            Some(IdMappingContent::Mapped { convex_id })
-                if storage::remote_doc_id_encode(table, &convex_id) == id =>
-            {
-                convex_id
-            }
-            _ => id.to_owned(),
-        })
-    }
-
     /// Where `table`'s document validator types an id.
     fn table_walk(&self, table: &str) -> Option<Walk> {
         let def = self.env.store.table(table).ok()?;
@@ -221,10 +203,16 @@ impl Session<'_, '_> {
         if let Some(value) = &mut value {
             if let Some(walk) = self.table_walk(&row.table) {
                 walk.rewrite(value, &mut |tables, id| {
-                    ids::owner(id)
-                        .filter(|table| tables.iter().any(|held| held == table))
-                        .map(|table| self.lineage_of(table, id))
-                        .transpose()
+                    if value::Hosted::decode(id).is_none() {
+                        return Ok(None);
+                    }
+                    for table in tables {
+                        let lineage = self.env.store.id().lineage(table, id)?;
+                        if lineage != id {
+                            return Ok(Some(lineage));
+                        }
+                    }
+                    Ok(None)
                 })
                 .map_err(typed)?;
             }
@@ -233,7 +221,13 @@ impl Session<'_, '_> {
         hashed.insert("table", Value::String(row.table.clone()));
         hashed.insert(
             "row",
-            Value::String(self.lineage_of(&row.table, &row.id).map_err(typed)?),
+            Value::String(
+                self.env
+                    .store
+                    .id()
+                    .lineage(&row.table, &row.id)
+                    .map_err(typed)?,
+            ),
         );
         hashed.insert("deleted", Value::Boolean(row.deleted));
         hashed.insert(

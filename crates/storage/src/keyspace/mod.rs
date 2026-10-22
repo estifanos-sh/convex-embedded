@@ -12,6 +12,7 @@ pub(crate) mod fronts;
 pub(crate) mod hosted;
 pub(crate) mod key;
 pub(crate) mod ledger;
+pub(crate) mod lineages;
 pub(crate) mod mappings;
 pub(crate) mod marks;
 pub(crate) mod memberships;

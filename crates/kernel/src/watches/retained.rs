@@ -19,19 +19,6 @@ struct Local {
     deleted: bool,
 }
 
-/// Why a retained result cannot be read back over the store.
-pub(super) enum Unread {
-    /// It carries an id no disclosure names: the run's own value answers.
-    Unattributable,
-    Store(StorageError),
-}
-
-impl From<StorageError> for Unread {
-    fn from(error: StorageError) -> Self {
-        Self::Store(error)
-    }
-}
-
 /// Whether the result answers over the run's value, and whether every id it names is one of its
 /// rows (`covered`).
 pub(super) struct Standing {
@@ -324,7 +311,10 @@ impl<'a> Retained<'a> {
     /// The hosted result with every row and id it references translated to the device's, and
     /// every collaborative value it names read at the seq it names: `None` while the store holds
     /// one of those fields at another seq.
-    pub(super) fn reconstruct(&mut self, returns: Option<&Walk>) -> Result<Option<Value>, Unread> {
+    pub(super) fn reconstruct(
+        &mut self,
+        returns: Option<&Walk>,
+    ) -> Result<Option<Value>, StorageError> {
         let mut root = self.entry.skeleton.clone();
         let mut by_table: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         let mut locals = Vec::with_capacity(self.entry.rows.len());
@@ -333,8 +323,7 @@ impl<'a> Retained<'a> {
                 return Err(invariant(&format!(
                     "retained result references unmapped row {}/{}: storage invariant",
                     row.table, row.row_id
-                ))
-                .into());
+                )));
             };
             by_table
                 .entry(row.table.as_str())
@@ -389,12 +378,10 @@ impl<'a> Retained<'a> {
     }
 
     /// Each hosted id is localized through the one table that names it: the `v.id` its validator
-    /// path declares, else the table of the page member it is. An id neither names is one no
-    /// disclosure attributes, so no mapping is probed for it.
-    fn localize(&mut self, root: &mut Value, returns: Option<&Walk>) -> Result<(), Unread> {
+    /// path declares, else the table its table number names. A row this device inserted under the
+    /// id it minted is named by that id; every other id is the one its row is filed under.
+    fn localize(&mut self, root: &mut Value, returns: Option<&Walk>) -> Result<(), StorageError> {
         let mut replicated: BTreeMap<String, bool> = BTreeMap::new();
-        let mut unattributable = false;
-        let mut failed = None;
         if let Some(walk) = returns {
             let mut bind = |tables: &[String], id: &str| -> Result<Option<String>, StorageError> {
                 let typed: Vec<&String> = tables
@@ -405,32 +392,15 @@ impl<'a> Retained<'a> {
                     [table] => Some((*table).clone()),
                     _ => None,
                 };
-                match self.bound(id, typed.as_deref()) {
-                    Ok(bound) => Ok(bound),
-                    Err(Unread::Unattributable) => {
-                        unattributable = true;
-                        Err(StorageError::Invariant(String::new()))
-                    }
-                    Err(Unread::Store(error)) => {
-                        failed = Some(error);
-                        Err(StorageError::Invariant(String::new()))
-                    }
-                }
+                self.bound(id, typed.as_deref())
             };
-            let rewritten = walk.rewrite(root, &mut bind);
-            if unattributable {
-                return Err(Unread::Unattributable);
-            }
-            if let Some(error) = failed {
-                return Err(error.into());
-            }
-            rewritten?;
+            walk.rewrite(root, &mut bind)?;
         }
         self.localize_ids(root)
     }
 
     /// Every `_id` a returned object carries that the returns validator did not type.
-    fn localize_ids(&mut self, value: &mut Value) -> Result<(), Unread> {
+    fn localize_ids(&mut self, value: &mut Value) -> Result<(), StorageError> {
         match value {
             Value::Array(items) => {
                 for item in items {
@@ -452,19 +422,25 @@ impl<'a> Retained<'a> {
         Ok(())
     }
 
-    /// The local id hosted `id` is written as: `None` for an id already the device's.
-    fn bound(&mut self, id: &str, typed: Option<&str>) -> Result<Option<String>, Unread> {
+    /// The local id hosted `id` is written as: `None` for an id the device files its row under.
+    fn bound(&mut self, id: &str, typed: Option<&str>) -> Result<Option<String>, StorageError> {
         if owner(id).is_some() {
             return Ok(None);
         }
-        let Some(table) = typed else {
-            return Err(Unread::Unattributable);
+        let Some(hosted) = value::Hosted::decode(id) else {
+            return Ok(None);
         };
-        let table = table.to_owned();
-        match self.local(&table, id)? {
-            Some(local) => Ok(Some(local.id)),
-            None => Err(Unread::Unattributable),
-        }
+        let table = match typed {
+            Some(table) => table.to_owned(),
+            None => match self.store.id().hosted().table(hosted.table)? {
+                Some(table) => table,
+                None => return Ok(None),
+            },
+        };
+        Ok(self
+            .local(&table, id)?
+            .map(|local| local.id)
+            .filter(|local| local != id))
     }
 }
 
@@ -509,9 +485,10 @@ fn edited(
     id: &str,
 ) -> Result<bool, StorageError> {
     // A list item's or tree node's `_id` names no table, and so no row.
-    let Some(table) = owner(id) else {
+    let Some(table) = store.id().owner(id)? else {
         return Ok(false);
     };
+    let table = table.as_str();
     // A row of the device's own tables is one the deployment never received, and no mapping
     // names it.
     if !is_replicated(store, replicated, table) {
