@@ -377,7 +377,6 @@ export class WorkerRunner extends PortRunner<Link> {
         : {
             program: {
               icu: program.icu,
-              metadata: program.metadata,
               module: program.module,
             },
           }),

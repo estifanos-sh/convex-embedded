@@ -36,13 +36,12 @@ class AbWorker {
   async run(ask: Ask, tell: (told: Told) => void): Promise<void> {
     const source: WasmSource = {
       wasm: new URL("../../dist/wasm/index.wasm", import.meta.url),
-      memory: new URL("../../dist/wasm/memory.json", import.meta.url),
       icu: new URL("../../dist/wasm/icu.wasm", import.meta.url),
     };
     const path = `ab-${crypto.randomUUID().slice(0, 8)}`;
     const opfs = new Opfs();
     const program = await Program.open(source);
-    await opfs.database(path, program.metadata.files);
+    await opfs.database(path);
     const wasm = await WasmArtifact.open(source, { opfs, program });
     await opfs.install(
       path,

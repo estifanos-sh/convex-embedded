@@ -12,7 +12,6 @@ import { reply } from "../storage/call";
 /** Where the packaged artifact is served from; each omitted location is the package's own. */
 export interface WasmSource {
   wasm?: URL;
-  memory?: URL;
   icu?: URL;
 }
 
@@ -65,7 +64,7 @@ export class WasmArtifact {
     debug?.("worker:wasm:instantiate:start");
     const {
       module: compiled,
-      metadata: { initialPages },
+      pages: initialPages,
       icu: icuImage,
     } = await (options.program ?? Program.open(source, debug));
     // The ICU module's pages are in the memory from the start (`tools/build.ts`, `icu`): the

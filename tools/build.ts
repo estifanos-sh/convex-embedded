@@ -9,6 +9,7 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  appendFileSync,
   chmodSync,
   copyFileSync,
   existsSync,
@@ -43,10 +44,7 @@ const VP = process.env.CONVEX_EMBEDDED_VP || join(ROOT, "node_modules/.bin/vp");
 // `cargo rustc` builds the library as this one crate type: beside an `rlib`, cargo would drop the
 // profile's LTO.
 const LIBRARY = ["--lib", "--verbose", "--crate-type"];
-// OPFS files the engine's store keeps: its manifest, both logs, a fold's segment, and four
-// segments and merge outputs per level, so the engine's file bound covers a store of ten levels
-// (3^9 folds of 8 MiB) before the pool caps it.
-const POOL = 48;
+const MEMORY_SECTION = "convex-embedded.memory";
 const PAGE = 65536;
 // Every engine with OPFS sync access handles runs SIMD (Chrome 91, Firefox 89, Safari 16.4), and
 // LLVM lowers memcpy and memset to v128 loads and stores: 2% smaller in brotli at no cost in speed.
@@ -334,6 +332,20 @@ const wasmOpt = (artifact: string, names = false): void => {
   if (digest() === linked) fail(`wasm-opt left ${artifact} byte-identical`);
 };
 
+/** A WASM custom section (id 0) named `name` holding `payload`. */
+const custom = (name: string, payload: Uint8Array): Buffer => {
+  const leb = (value: number): number[] => {
+    const bytes: number[] = [];
+    for (let rest = value; ; rest = Math.floor(rest / 128)) {
+      if (rest < 128) return [...bytes, rest];
+      bytes.push((rest % 128) | 0x80);
+    }
+  };
+  const label = Buffer.from(name);
+  const body = Buffer.concat([Buffer.from(leb(label.length)), label, payload]);
+  return Buffer.concat([Buffer.from([0, ...leb(body.length)]), body]);
+};
+
 /** The minimum page count of the memory a WASM module imports. */
 const memory = (data: Uint8Array): number => {
   let offset = 8;
@@ -548,21 +560,14 @@ const wasm = async (names: boolean, heap: boolean): Promise<string> => {
   const module = new WebAssembly.Module(readFileSync(artifact));
   const bench = WebAssembly.Module.exports(module).filter(({ name }) => name.startsWith("lsm_"));
   if (bench.length > 0) fail("the shipped browser module exports the LSM benchmark ABI");
-  // The files the store keeps beside its storage path, which the worker opens before it
-  // instantiates the module: the engine's pool of manifest, logs and segments, and the outbox's
-  // two files (docs/laws/contracts.md, "The outbox").
-  const files = [
-    "",
-    ...Array.from({ length: POOL - 1 }, (_, at) => `-${at + 1}`),
-    "-outbox-0",
-    "-outbox-1",
-  ];
-  writeFileSync(
-    join(output, "memory.json"),
-    `${JSON.stringify({ initialMemoryPages: memory(readFileSync(artifact)), files })}\n`,
-  );
-  const base = memory(readFileSync(artifact)) * PAGE;
-  const icuModule = await icu(join(output, "icu.wasm"), base);
+  // The pages the module's memory starts with, as a custom section of the module itself
+  // (`Program`, `packages/embedded/src/browser/program.ts`): a sidecar file small enough for an
+  // application's bundler to inline as a `data:` URL is refused by a page's `connect-src`.
+  const initial = memory(readFileSync(artifact));
+  const pages = Buffer.alloc(4);
+  pages.writeUInt32LE(initial);
+  appendFileSync(artifact, custom(MEMORY_SECTION, pages));
+  const icuModule = await icu(join(output, "icu.wasm"), initial * PAGE);
   checkIcu(icuModule);
   wasmOpt(icuModule);
   return artifact;

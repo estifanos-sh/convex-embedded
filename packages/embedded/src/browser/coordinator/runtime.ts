@@ -28,6 +28,7 @@ import {
   channelName,
   fence as canonicalFence,
   sameTerm,
+  storeName,
   workerName,
   type BroadcastChannelLike,
   type LockManagerLike,
@@ -95,6 +96,8 @@ export class Coordinator {
   private compiling: boolean;
   /** Settles once this worker holds its own lock, which its followers watch for its death. */
   private leased: Promise<void> | undefined;
+  /** Settles once this worker holds its scope's store lock, which it keeps until it ends. */
+  private stored: Promise<void> | undefined;
   /** The newest fence this worker heard, which a fence it writes rises above. */
   private floor: string | undefined;
   private answered = false;
@@ -552,10 +555,12 @@ export class Coordinator {
     // for the lock its followers watch.
     const [lease, opened] = await Promise.allSettled([
       this.leased,
-      this.runtime(
-        { ...this.init, compiling: this.compiling },
-        (response) => this.post(response),
-        this.program.promise,
+      this.store().then(() =>
+        this.runtime(
+          { ...this.init, compiling: this.compiling },
+          (response) => this.post(response),
+          this.program.promise,
+        ),
       ),
     ]);
     if (lease.status === "rejected") {
@@ -698,6 +703,19 @@ export class Coordinator {
     return acquired.promise;
   }
 
+  private store(): Promise<void> {
+    if (this.stored !== undefined) return this.stored;
+    const acquired = Promise.withResolvers<void>();
+    void this.locks
+      .request(storeName(this.scope), async () => {
+        acquired.resolve();
+        await this.lease.promise;
+      })
+      .catch((error: unknown) => acquired.reject(error));
+    this.stored = acquired.promise;
+    return this.stored;
+  }
+
   /** Watches the named worker's lock, so its death reaches `gone`. */
   private watch(workerId: string, gone: () => void): void {
     void this.hold(workerId, gone).catch(() => undefined);
@@ -707,7 +725,7 @@ export class Coordinator {
 /**
  * The storage runtime over the bundled application. Everything it needs starts at once: the
  * runtime and application chunks, the module (the page's, or one compiled here), and the store's
- * files, whose names the artifact's sidecar lists.
+ * files.
  */
 async function openBundledRuntime(
   request: InitRequest,
@@ -717,16 +735,12 @@ async function openBundledRuntime(
   const program =
     request.compiling === true
       ? handed.then((image) =>
-          image === undefined
-            ? Program.open()
-            : new Program(image.module, image.metadata, image.icu),
+          image === undefined ? Program.open() : new Program(image.module, image.icu),
         )
       : Program.open();
   program.catch(() => undefined);
   const opfs = new Opfs();
-  const acquired = Program.metadata().then(({ files }) =>
-    opfs.database(request.storagePath, files),
-  );
+  const acquired = opfs.database(request.storagePath);
   acquired.catch(() => undefined);
   // Convex refuses to run functions on a page unless this flag is set on its window.
   Reflect.set(globalThis, "__convexAllowFunctionsInBrowser", true);

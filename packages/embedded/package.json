@@ -79,7 +79,6 @@
     "dist/schema.mjs",
     "dist/test.d.mts",
     "dist/test.mjs",
-    "dist/wasm/memory.json",
     "dist/unplugin.d.mts",
     "dist/unplugin.mjs",
     "dist/values.cjs",

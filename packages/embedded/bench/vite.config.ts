@@ -118,7 +118,7 @@ async function shippedBuild({ path, dir, entries, wasm }: Shipped): Promise<void
         transform(code, id) {
           if (wasm === undefined || !id.startsWith(packageDist)) return null;
           let replaced = code;
-          for (const file of ["index.wasm", "icu.wasm", "memory.json"]) {
+          for (const file of ["index.wasm", "icu.wasm"]) {
             const relative = `./${posix.relative(dirname(id), join(wasm, file))}`;
             replaced = replaced.replaceAll(
               `new URL("./wasm/${file}", import.meta.url)`,

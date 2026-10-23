@@ -166,8 +166,7 @@ export class BrowserWorker {
       const program = options.program ?? Program.open(options.wasm, phase);
       phase("worker:opfs:cell:start");
       try {
-        await (options.cell?.acquired ??
-          program.then(({ metadata }) => opfs.database(storagePath, metadata.files)));
+        await (options.cell?.acquired ?? opfs.database(storagePath));
       } catch (error) {
         if (error instanceof StorageUnavailableError) opening.set({ storage_check: error.check });
         throw error;

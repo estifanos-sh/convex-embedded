@@ -70,8 +70,8 @@ const main = defineConfig({
   dts: false,
   // tsdown cleans once for every config in this file, before any builds: each script output under
   // `dist`, so a chunk an earlier build hashed differently never ships. The Rust artifacts
-  // `tools/build.ts` writes beside them (`.node`, `.wasm`, `pack`, `icu.dat`, `memory.json`)
-  // carry no script extension and survive.
+  // `tools/build.ts` writes beside them (`.node`, `.wasm`, `pack`, `icu.dat`) carry no script
+  // extension and survive.
   clean: ["dist/**/*.{js,mjs,cjs,ts,mts,cts,map}"],
   // A component's modules ship as `.js`, the names Convex deploys its functions from.
   outputOptions: {

@@ -16,7 +16,7 @@ interface SyncAccessHandle {
 interface FileHandle {
   getFile(): Promise<{ size: number; text(): Promise<string> }>;
   createSyncAccessHandle(options?: { mode: "readwrite" | "read-only" }): Promise<SyncAccessHandle>;
-  move?(name: string): Promise<void>;
+  move?(directory: DirectoryHandle, name: string): Promise<void>;
 }
 
 export interface DirectoryHandle {
@@ -42,17 +42,24 @@ declare const self: unknown;
 const PACK_SUFFIX = ".pack";
 
 /**
- * Every file the store keeps beside its storage path: the log-structured engine's pool, the
- * outbox's two files, and the list of pack files the store's application names. A reset removes
- * all of them.
+ * The files the store keeps beside its storage path, which the worker opens before it
+ * instantiates the module: the engine's pool of manifest, both logs, a fold's segment, and four
+ * segments and merge outputs per level, so the engine's file bound covers a store of ten levels
+ * (3^9 folds of 8 MiB) before the pool caps it; and the outbox's two files
+ * (docs/laws/contracts.md, "The outbox").
  */
-const STORE_SUFFIXES = [
+const DATABASE_SUFFIXES = [
   "",
-  PACK_SUFFIX,
   ...Array.from({ length: 47 }, (_, at) => `-${at + 1}`),
   "-outbox-0",
   "-outbox-1",
 ] as const;
+
+/**
+ * Every file the store keeps, with the list of pack files its application names; a reset removes
+ * all of them.
+ */
+const STORE_SUFFIXES = [...DATABASE_SUFFIXES, PACK_SUFFIX] as const;
 
 /** A pack file streams into `<digest-name>.part`, which is renamed to its digest name once verified. */
 const PART_SUFFIX = ".part";
@@ -128,10 +135,12 @@ export class Opfs {
 
   /**
    * Opens every file the artifact's store keeps beside `path`, or holds none of them. The files
-   * are acquired at once and numbered in `suffixes` order once every one is held.
+   * are acquired at once and numbered in `DATABASE_SUFFIXES` order once every one is held.
    */
-  async database(path: string, suffixes: readonly string[]): Promise<void> {
-    const paths = suffixes.map((suffix) => `${path}${suffix}`).filter((at) => !this.byPath.has(at));
+  async database(path: string): Promise<void> {
+    const paths = DATABASE_SUFFIXES.map((suffix) => `${path}${suffix}`).filter(
+      (at) => !this.byPath.has(at),
+    );
     const root = await this.root();
     const acquired = await Promise.allSettled(
       paths.map(async (at) => ({ path: at, sync: await exclusive(await fileHandle(root, at)) })),
@@ -248,7 +257,8 @@ export class Opfs {
       throw error;
     }
     closeQuietly(writer);
-    await handle.move(file);
+    // WebKit implements only the two-argument form, and throws `Not enough arguments` on `move(name)`.
+    await handle.move(root, file);
   }
 
   /** Removes every placed file no store's list names; a file another worker holds stays. */

@@ -579,7 +579,7 @@ const browserRace = async (prefix: string): Promise<void> => {
     await workspace.build("wasm", "--names");
     const served = join(workspace.package, "dist/wasm");
     mkdirSync(served, { recursive: true });
-    for (const name of ["index.wasm", "icu.wasm", "memory.json"]) {
+    for (const name of ["index.wasm", "icu.wasm"]) {
       copyFileSync(join(workspace.target, "names/wasm", name), join(served, name));
     }
   }
