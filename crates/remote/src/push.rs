@@ -621,6 +621,15 @@ impl RecordAnswer {
             .map(move |(reference, capability)| (reference.clone(), capability.clone(), counter))
     }
 
+    /// The pins a merged or Head'ed record's answer starts: each field it follows, at the seq its
+    /// write stands on, which the deployment pinned for the replica where it held none.
+    pub(crate) fn pins(&self) -> impl Iterator<Item = (&str, u64)> + '_ {
+        self.follow
+            .iter()
+            .filter(|_| matches!(self.outcome, Outcome::Merge | Outcome::Head))
+            .map(|(reference, capability)| (reference.as_str(), capability.seq))
+    }
+
     /// A batch call's answers, one per record it ran, in order, and the deployment's answer to
     /// each of its pins it took up, in order; the pins past those it did not reach.
     pub(crate) fn decode_batch(value: Value) -> RemoteResult<(Vec<Self>, Vec<Pinned>)> {

@@ -72,7 +72,11 @@ they were placed and every other writer's applied, under the writer's own overri
 writer's records from the record's `since` that canonical(S) lacks, each folded once, in counter
 order, at its own floor: a merged record as authored, a Head'ed one as the deployment wrote it (its
 Head entry, queued or placed), a `none` or rejected one not at all, which is Convex's in-order
-mutation semantics. Nothing recurses: no record is replayed at its own base. A base the floor has
+mutation semantics. Nothing recurses: no record is replayed at its own base. `B` stands at least on
+the newest base of the records it folds (`component/sequenced/folds.ts`): a record stands on what
+the one before it stood on, so a record whose run read a field at a seq past the one a later
+record names (a field its device read without holding it, read at the head) raises the later
+record's `B` to that seq, which folds only what it lacks. A base the floor has
 passed (a record its device authored before its pin landed, or after its pin was released) stands
 on the oldest version the field keeps, the floor's, and folds only what that version lacks. Any
 other kind's is the same law on its v2 `Field` (`component/sequenced/composite.ts`, `kinds.ts`):

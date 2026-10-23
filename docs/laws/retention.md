@@ -102,7 +102,7 @@ replicas it left, kept until the deployment takes it, so a retired replica's pin
 floor. A first pin shows the capability a page or feed handed the device, so a replica pins only
 what was disclosed to it; a push takes up as many pins as half of what it has left holds and
 answers each, in order: taken, or a first pin refused for its capability (`EMBEDDED_INVALID_ARGUMENT`
-with its `CAPABILITY_CODES` refusal), which pins nothing; the device carries the rest again. The
+with its `CAPABILITY_CODES` refusal), which pins nothing; the device carries the rest again. A push that answers a record merged or Head'ed also pins, in the record's own transaction, each field its answer's `follow` names at the seq the record's write stands on, where the replica holds no pin of it, and the device keeps that pin as taken with the answer (`Pins.follow`): a field the same push's later record detached (its row deleted) keeps the record's entry until the device reads it and resolves the record, since no first pin could show a capability before the answer handed one. The
 device keeps only the pins the deployment took, in its store (`FieldPins`), so a reopened replica
 raises or releases a pin of a field it no longer holds, and no pin stays behind its replica; a
 replica the store takes on (a clear, a partition move) holds none of another's and pins every field

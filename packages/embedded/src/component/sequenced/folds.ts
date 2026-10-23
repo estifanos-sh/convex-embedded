@@ -27,6 +27,8 @@ export interface Span {
  * and `stand`, the floor, when the record stood below it.
  */
 export interface Resumed<D extends QueryCtx["db"]> {
+  /** The seq `B` stands on: the base asked for, or the newest base of the records it folds. */
+  readonly base: number;
   readonly cursor: Cursor<D> | undefined;
   readonly folds: Folded[];
   readonly pin: number;
@@ -82,11 +84,33 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     span: Span | undefined,
     mates: readonly Folded[],
   ): Promise<Resumed<D>> {
-    if (span === undefined) return { cursor: undefined, folds: [], pin: base };
+    const resumed = await this.#resume(writer, base, span, mates);
+    const newest = Math.max(resumed.stand ?? base, ...resumed.folds.map((held) => held.base));
+    if (newest <= (resumed.stand ?? base)) return resumed;
+    return await this.#resume(writer, await this.#standing(newest), span, mates);
+  }
+
+  /** The seq a `B` asked at `seq` stands on: itself, or the floor's version below the floor. */
+  async #standing(seq: number): Promise<number> {
+    return Math.max(seq, await this.tops.seq(seq));
+  }
+
+  async #resume(
+    writer: Writer,
+    base: number,
+    span: Span | undefined,
+    mates: readonly Folded[],
+  ): Promise<Resumed<D>> {
+    if (span === undefined) return { base, cursor: undefined, folds: [], pin: base };
     const succeeded = await this.#succeeded(writer, base);
     if (succeeded !== undefined) {
       const folds = [...succeeded, ...(await this.#folds(writer, span.since, span.counter, mates))];
-      return { cursor: undefined, folds, pin: Math.min(base, ...folds.map((held) => held.pin)) };
+      return {
+        base,
+        cursor: undefined,
+        folds,
+        pin: Math.min(base, ...folds.map((held) => held.pin)),
+      };
     }
     const row = await this.#row(writer);
     const cursor =
@@ -117,6 +141,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       stand = await this.tops.seq(pin);
       if (stand <= pin)
         return {
+          base,
           cursor: cursor === undefined ? undefined : this.#cursor(cursor),
           folds,
           pin,
@@ -137,6 +162,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     );
     const rest = await this.#folds(writer, from, span.counter, mates);
     return {
+      base,
       cursor: held === undefined ? undefined : this.#cursor(held),
       folds: rest.map((folded) => ({
         ...folded,
@@ -366,12 +392,13 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     if (through < since || (await ancestry.of(writer)).length > 0) return;
     const fold = new Folds(db, field, tops, ancestry);
     const old = await fold.#row(writer);
-    const { cursor, folds, pin, stand } = await fold.resume(
-      writer,
-      base,
-      { since, counter: through + 1 },
-      [],
-    );
+    const {
+      base: standing,
+      cursor,
+      folds,
+      pin,
+      stand,
+    } = await fold.resume(writer, base, { since, counter: through + 1 }, []);
     const kept = cursor === undefined ? null : old;
     if (kept === null && old !== null) {
       await db.insert("foldSpaces", { field, space: old.space });
@@ -385,7 +412,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
         field,
         writer: writer.hex,
         space: "",
-        base,
+        base: standing,
         since,
         through,
         folded: 0,
@@ -395,7 +422,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       }));
     const space = kept?.space ?? `fold:${id}`;
     const branch = new Branch(db, field, space, tops, ancestry);
-    const { descent } = await branch.branch(writer, base, folds, cursor, stand);
+    const { descent } = await branch.branch(writer, standing, folds, cursor, stand);
     const store = descent.store;
     store.stamp(FOLD + through);
     const roots = await descent.run((text) => text.persist(store, new Hashes()));
@@ -405,7 +432,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       field,
       writer: writer.hex,
       space,
-      base,
+      base: standing,
       since,
       through,
       folded: (cursor?.folded ?? 0) + folds.length,

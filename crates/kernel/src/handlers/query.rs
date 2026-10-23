@@ -613,10 +613,20 @@ impl Session<'_, '_> {
         Ok(())
     }
 
+    /// Names the stored row `id` of `def`, which a mutation's own run read with its collaborative
+    /// fields, among the rows its push names, so its record names the base it read each at.
+    fn based(&self, def: &TableDef, id: &str) -> Result<(), Fault> {
+        if self.state.mutation && self.root() && !def.merge_fields.is_empty() {
+            self.env.store.run().track(&def.name, id).map_err(typed)?;
+        }
+        Ok(())
+    }
+
     /// `rows` of `def` as its handler receives them, each stored one tracked as read.
     fn read_rows(&mut self, def: &TableDef, rows: storage::Objects) -> Result<Buffer, Fault> {
         for document in rows.iter().filter(|document| document.stored) {
             let id = document.id().map_err(|refusal| page_fault(&refusal))?;
+            self.based(def, &id)?;
             self.state.tracker.doc(&def.name, id);
         }
         let mut rows = Buffer::adopt(rows);
@@ -710,6 +720,7 @@ impl Session<'_, '_> {
                 .meter
                 .read(&stream.def.name, size)
                 .map_err(typed)?;
+            self.based(&stream.def, &id)?;
             self.state.tracker.doc(&stream.def.name, id);
             search.taken += 1;
             let passes = stream

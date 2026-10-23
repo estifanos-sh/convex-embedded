@@ -82,27 +82,36 @@ export class PlainCheck {
         stages[stage] = { ms: performance.now() - begun, adopted: false };
         return false;
       }
-      const want = there.title;
-      let adopted = true;
-      for (const [label, device] of [
-        ["editor", editor],
-        ["renamer", renamer],
-      ] as const) {
-        const seen = await bounded(
-          device.until<Sheet>(
-            snapshot,
-            { run },
-            (sheet) => sheet !== null && sheet.name === name && sheet.title === want,
-          ),
-        );
-        if (seen === undefined) {
-          adopted = false;
-          const last = (await device.query(snapshot, { run })) as Sheet;
-          failures.push(
-            `${stage}: the ${label} shows ${shown(last)} where the deployment shows ${shown(there)}`,
+      // A title write in flight when the name landed moves the deployment's title after this read:
+      // the devices are held to the title the deployment shows once they settle, read again.
+      let want = there.title;
+      let missed: [string, Sheet][] = [];
+      for (;;) {
+        missed = [];
+        for (const [label, device] of [
+          ["editor", editor],
+          ["renamer", renamer],
+        ] as const) {
+          const title = want;
+          const seen = await bounded(
+            device.until<Sheet>(
+              snapshot,
+              { run },
+              (sheet) => sheet !== null && sheet.name === name && sheet.title === title,
+            ),
           );
+          if (seen === undefined)
+            missed.push([label, (await device.query(snapshot, { run })) as Sheet]);
         }
+        there = (await hosted.query(snapshot, { run })) as Sheet;
+        if (there === null || there.title === want) break;
+        want = there.title;
       }
+      const adopted = missed.length === 0;
+      for (const [label, last] of missed)
+        failures.push(
+          `${stage}: the ${label} shows ${shown(last)} where the deployment shows ${shown(there)}`,
+        );
       stages[stage] = { ms: performance.now() - begun, adopted };
       return adopted;
     };

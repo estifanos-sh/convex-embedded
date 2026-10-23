@@ -109,6 +109,18 @@ export class Capabilities {
     }
   }
 
+  /**
+   * The refusal of an open of `field` at `seq` whose row was deleted and its field collected
+   * (docs/laws/identity.md, Row deletion): stale, as a capability below the floor is, so its
+   * device reads the pages that disclose the field again, which no longer list the row.
+   */
+  static gone(this: void, field: string, seq: number) {
+    return Capabilities.#refusal(
+      "capabilityStale",
+      `the field ${field} at seq ${seq} was collected with its row; disclose it again`,
+    );
+  }
+
   static #refusal(
     this: void,
     refusal: CapabilityCode,

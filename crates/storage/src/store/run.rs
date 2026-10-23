@@ -679,6 +679,17 @@ impl Txn<'_> {
         Ok(length)
     }
 
+    /// Records the stored row `id` of `table`, which a query of the run read with its
+    /// collaborative fields, among the rows its push names; a row the run wrote is named so.
+    pub(super) fn run_track(&self, table: &str, id: &str) -> Result<(), StorageError> {
+        let mut run = self.store().run.lock();
+        let run = run.as_mut().ok_or_else(no_run)?;
+        if run.touched(table, id).is_none() && run.read.insert(key(table, id)) {
+            run.reads.push((table.to_owned(), id.to_owned()));
+        }
+        Ok(())
+    }
+
     /// The row `id` of `table` as the run's handler reads it, with every collaborative field it
     /// holds, and its size as Convex counts the document; `tracked` records a stored row's read
     /// among the rows its push names.

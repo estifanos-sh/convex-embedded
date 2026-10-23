@@ -433,6 +433,12 @@ impl PushLane {
         }
         if current {
             self.unpinned.extend(carried.map(|pin| pin.field));
+            for (field, seq) in answers.iter().flat_map(RecordAnswer::pins) {
+                if !self.pins.contains_key(field) {
+                    self.pins.insert(field.to_owned(), seq);
+                    taken.push((field.to_owned(), Some(seq)));
+                }
+            }
         }
         if !taken.is_empty() {
             let replica = call.replica.clone();

@@ -301,6 +301,15 @@ export const enqueue = mutation({
     }
     const compiled = await Compile.of(ctx.db, replicas.record, new Writer(writer), writes);
     const merged = compiled.outcome === "merge";
+    if (merged || compiled.outcome === "head")
+      await Pins.follow(
+        ctx.db,
+        hex,
+        replicas.record.fields.map((write) => ({
+          field: new TextDecoder().decode(write.field),
+          base: write.base,
+        })),
+      );
     // A moved release point rides the first queue row: the batch that places it collects below
     // it. A call that queues nothing leaves the point unmoved, for the next that queues to carry.
     const released =
@@ -886,11 +895,11 @@ export const open = mutation({
   }),
   handler: async (ctx, { field, writer, pending, identity, seq, cap }) => {
     const doc = await new Fields(ctx.db).row(field);
-    if (doc === null) throw new EmbeddedInvariantError("sequencer: a snapshot of no field");
     const capabilities = await Capabilities.open(ctx.db);
     // An open serves the head, not the log below it, so a capability of this caller and field
     // discloses it at any seq: only a feed read past the floor is stale.
     capabilities.check(identity, field, seq, cap);
+    if (doc === null) throw Capabilities.gone(field, seq);
     const hex = new Writer(Bytes.of(writer)).hex;
     const hold = await Snapshots.open(ctx.db, doc, hex);
     const roots = doc.roots === undefined ? undefined : decodeRoots(Bytes.of(doc.roots));

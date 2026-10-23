@@ -387,7 +387,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// Whether the running function is the application's, whose rows a push names; the embedded
     /// component's are the device's alone.
-    fn root(&self) -> bool {
+    pub(super) fn root(&self) -> bool {
         self.state
             .top()
             .is_none_or(|frame| frame.scope == Scope::Root)

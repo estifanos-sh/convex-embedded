@@ -108,7 +108,8 @@ through the field's feed (`embedded:pull` `feed`): the canonical entries past th
 answer page at a time, under the newest capability a page or a feed answer handed it, each answer
 handing the capability of the seq it reaches. A feed read or a snapshot under no capability or
 another caller's or field's, and a feed read under one minted at a seq below the log's floor, is
-`EMBEDDED_INVALID_ARGUMENT` (`capabilityMissing`, `capabilityForeign`, `capabilityStale`), and a
+`EMBEDDED_INVALID_ARGUMENT` (`capabilityMissing`, `capabilityForeign`, `capabilityStale`), as is a
+snapshot of a field its row's deletion collected (`capabilityStale`), and a
 fresh page answer discloses the field again; a device refused so reports it, keeps the field's
 snapshot owed and opens it again once a page discloses the field under another capability, and no
 refusal ends its replication. A field the device never held, or one whose log is collected past the seq it holds,

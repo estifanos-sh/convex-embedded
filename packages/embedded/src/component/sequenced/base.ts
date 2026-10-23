@@ -166,10 +166,15 @@ export class Base {
       new Composite(this.db, field, kind, this.tops(field), this.#ancestry);
     this.#composites.set(field, composite);
     const cursors = this.#folds(field);
-    const standing = Math.max(base, await this.tops(field).seq(base));
-    const { cursor, folds, pin, stand } = await cursors.resume(
+    const {
+      base: standing,
+      cursor,
+      folds,
+      pin,
+      stand,
+    } = await cursors.resume(
       author,
-      standing,
+      Math.max(base, await this.tops(field).seq(base)),
       span,
       batch.get(field) ?? [],
     );
@@ -208,10 +213,15 @@ export class Base {
     // A record below the floor stands on the floor's state (docs/laws/retention.md): the oldest
     // version held, which its compile and placement read from too (`Folds.resume` stands its folds
     // and pin there).
-    const standing = Math.max(base, await this.tops(field).seq(base));
-    const { cursor, folds, pin, stand } = await cursors.resume(
+    const {
+      base: standing,
+      cursor,
+      folds,
+      pin,
+      stand,
+    } = await cursors.resume(
       author,
-      standing,
+      Math.max(base, await this.tops(field).seq(base)),
       span,
       batch.get(field) ?? [],
     );

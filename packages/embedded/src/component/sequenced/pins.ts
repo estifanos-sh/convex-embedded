@@ -67,6 +67,27 @@ export class Pins {
   }
 
   /**
+   * Pin each field of `writes` at the seq its write stands on, where `writer` holds no pin of it:
+   * the fields a merged or Head'ed record writes, which its answer's `follow` hands the device to
+   * follow until the record resolves, so a field its run detached keeps the record's entry until
+   * its device reads it (docs/laws/retention.md). The device takes the pin up with the answer.
+   */
+  static async follow(
+    this: void,
+    db: MutationCtx["db"],
+    writer: string,
+    writes: readonly { field: string; base: number }[],
+  ): Promise<void> {
+    for (const { field, base } of writes) {
+      const held = await db
+        .query("pins")
+        .withIndex("by_writer_and_field", (q) => q.eq("writer", writer).eq("field", field))
+        .unique();
+      if (held === null) await db.insert("pins", { field, writer, seq: base });
+    }
+  }
+
+  /**
    * Apply `writer`'s carried pins in order, one at a time while the transaction holds room for
    * one past a step's reserve; answers each one it took up, in order, and the device carries the
    * rest again, so no call reads past what it holds. A pin raises the writer's own, releases it,

@@ -25,6 +25,12 @@ impl Run<'_> {
         self.store.read(|txn| txn.run_read(table, id, tracked))
     }
 
+    /// Records the stored row `id` of `table` a query of the run read among the rows its push
+    /// names, as `read` records one it reads tracked.
+    pub fn track(&self, table: &str, id: &str) -> Result<(), StorageError> {
+        self.store.read(|txn| txn.run_track(table, id))
+    }
+
     /// Stages `write`, its value encoded as `value`, unless it costs more than `room` leaves.
     pub fn write(
         &self,
