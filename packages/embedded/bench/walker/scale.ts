@@ -7,12 +7,10 @@
 import { Simulation } from "./component";
 import { type Cost, CompositeCost } from "./composites";
 import type { HeadReads } from "./composite";
-import { FanCost } from "./fan";
 import { FilesCost } from "./files";
 import { HeadCost } from "./heads";
 import { ListCost } from "./lists";
 import { MarkRead } from "./markread";
-import { MeterCost } from "./meter";
 import { NamesCost } from "./names";
 import { OverlapCost } from "./overlaps";
 import { QueueCost } from "./queue";
@@ -71,41 +69,6 @@ export class Scale {
       n: 2_000,
       small: held[0] ?? 0,
       large: held[1] ?? 0,
-    });
-    for (const shape of ["replicas", "tilings", "crossing"] as const)
-      gates.push({
-        item: shape === "replicas" ? "17" : "15",
-        name: `fan ${shape}`,
-        unit: "documents a write",
-        n: 100,
-        small: await FanCost.run(shape, 100),
-        large: await FanCost.run(shape, 1_000),
-      });
-    gates.push({
-      item: "15",
-      name: "fan placing",
-      unit: "documents a crossing range placed",
-      n: 100,
-      small: await FanCost.place(100),
-      large: await FanCost.place(1_000),
-    });
-    gates.push({
-      item: "15",
-      name: "fan long keys",
-      unit: "bytes the largest document a place of a 300 KiB key writes",
-      n: 4,
-      small: await FanCost.long(4),
-      large: await FanCost.long(40),
-    });
-    const queries = async (count: number) =>
-      (await FanCost.slices(count)).reduce((sum, job) => sum + job.databaseQueries, 0) / count;
-    gates.push({
-      item: "15",
-      name: "fan slices",
-      unit: "index ranges a range a write's fan drops",
-      n: 350,
-      small: await queries(350),
-      large: await queries(3_500),
     });
     for (const [name, unit, run] of [
       ["queue listing", "documents a listing", (count: number) => QueueCost.reads(count)],
@@ -187,14 +150,6 @@ export class Scale {
         small: Math.round(count(marksSmall) / 100),
         large: Math.round(count(marksLarge) / 1_000),
       });
-    gates.push({
-      item: "C8",
-      name: "touch slices",
-      unit: "transactions a 1000 holders",
-      n: 500,
-      small: Math.round(((await MeterCost.touch(500)) * 1_000) / 500),
-      large: Math.round(((await MeterCost.touch(5_000)) * 1_000) / 5_000),
-    });
     const [filesSmall, filesLarge] = [await FilesCost.run(200), await FilesCost.run(2_000)];
     for (const [name, unit, count] of [
       ["page file urls", "getUrl calls an answer", (cost: typeof filesSmall) => cost.urls],

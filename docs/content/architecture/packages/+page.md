@@ -87,7 +87,7 @@ an internal transport the device's records replay through. The generated
 
 **`component/`.** The Convex component `embedded`: the sequencer (`sequencer.ts` and
 `sequenced/`: records, the base `B`, merge and Head, placement, the log, retention), the rows of
-watched pages (`rows.ts`, `pages.ts`, `fan.ts`, `holders.ts`), the push protocol's joins
+watched pages (`rows.ts`, `pages.ts`), the push protocol's joins
 (`protocol.ts`), uploads and revisions. `component/local.ts` (the revision helpers' device side) and
 `server/device/` are the parts a device bundles.
 

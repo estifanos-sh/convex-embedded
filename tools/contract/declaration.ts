@@ -86,9 +86,7 @@ export class Declaration {
       const requests = data.requests;
       const valid =
         surface(data.surface) &&
-        [requests.pageRows, requests.pageBatch, requests.inboxPages, requests.reasonChars].every(
-          bound,
-        ) &&
+        [requests.pageRows, requests.pageBatch, requests.reasonChars].every(bound) &&
         requests.owner === "server" &&
         Object.keys(data.limits).length > 0 &&
         Object.entries(data.limits).every(

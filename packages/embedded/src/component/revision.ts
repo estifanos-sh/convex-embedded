@@ -1,8 +1,6 @@
 import type { PaginationOptions } from "convex/server";
 
-import type { internal } from "./_generated/api";
 import { EmbeddedError, hostedError, hostedFailure } from "../lib/error";
-import { Reference } from "../lib/reference";
 import type { Doc, MutationCtx, QueryCtx } from "./server";
 import { Answer } from "../lib/answer";
 import { Cursor } from "../lib/cursor";
@@ -12,16 +10,6 @@ import { read as readTime } from "./time";
 type Revision = Doc<"revisions">;
 type Origin = Revision["origin"];
 type Where = { table: string; rowId: string; lineage?: string };
-
-/**
- * Who holds the revisions table: the deployment's component, whose pages of a row's revisions are
- * dirtied when one changes, or a replica's store, whose runtime keeps its own pages.
- */
-export type Holder = "component" | "replica";
-
-// By name rather than through `internal`, whose value import is `convex/server`'s API proxy:
-// a replica runs this module in the browser.
-const FAN = Reference.make<typeof internal.rows.fan>("rows:fan");
 
 /**
  * The revisions table as a replica's store names it: a page that reads a row's revisions
@@ -35,18 +23,7 @@ export const REPLICA_TABLE = "__e_revisions";
  * application to write over the row as any write is.
  */
 export class Revisions<Ctx extends QueryCtx = QueryCtx> {
-  constructor(
-    private readonly ctx: Ctx,
-    private readonly holder: Holder = "component",
-  ) {}
-
-  /**
-   * The topic every revision of one row is held under: a page that reads any of them is dirtied
-   * by any revision of the row written, restored or removed.
-   */
-  static subject(table: string, rowId: string): string {
-    return JSON.stringify([table, rowId]);
-  }
+  constructor(private readonly ctx: Ctx) {}
 
   async get(table: string, rowId: string, revId: string, disclose = false) {
     const row = await this.#read(table, rowId, revId);
@@ -95,7 +72,6 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       deleted: args.deleted,
       createdAt: args.replay?.createdAt ?? readTime(),
     });
-    await this.#changed(args.table, args.rowId);
     const row = await this.#read(args.table, args.rowId, revId);
     if (!row) throw hostedError("EMBEDDED_INVARIANT", "Created revision was not readable.");
     return Revisions.#value(row);
@@ -128,7 +104,6 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     // restore walks it to prove so.
     const parentRevId = prior && Revisions.#older(prior, target) ? prior.revId : target.parentRevId;
     await this.ctx.db.patch("revisions", target._id, { status: "active", parentRevId });
-    await this.#changed(table, rowId);
     return Revisions.#value({ ...target, status: "active", parentRevId });
   }
 
@@ -144,7 +119,6 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     if (row.status === "active")
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "The active revision cannot be removed.");
     await this.ctx.db.delete("revisions", row._id);
-    await this.#changed(table, rowId);
     return null;
   }
 
@@ -155,14 +129,6 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         q.eq("table", table).eq("rowId", rowId).eq("revId", revId),
       )
       .unique();
-  }
-
-  /** Dirties the pages holding the row's revisions; a replica's own pages are its runtime's. */
-  async #changed(this: Revisions<MutationCtx>, table: string, rowId: string): Promise<void> {
-    if (this.holder !== "component") return;
-    await this.ctx.scheduler.runAfter(0, FAN, {
-      rows: [{ table: REPLICA_TABLE, id: Revisions.subject(table, rowId), keys: [] }],
-    });
   }
 
   /** The revision as `rev` answers it; `disclose` adds the row a replica stores it as. */

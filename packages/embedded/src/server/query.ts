@@ -48,7 +48,7 @@ import { Disclosure } from "../schema/disclosure";
 import { Meter } from "../component/meter";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
-import { REPLICA_TABLE, Revisions } from "../component/revision";
+import { REPLICA_TABLE } from "../component/revision";
 
 type TransactionLimits = { bytesRead: number; databaseQueries: number; documentsRead: number };
 
@@ -102,8 +102,6 @@ const transportValidator = v.object({
    * the handler reads, it builds then (`Disclosure`).
    */
   built: v.optional(v.array(v.string())),
-  /** A page's watch: it registers nothing, so the run records only its paginated read. */
-  watch: v.optional(v.boolean()),
 });
 
 /** The hosted cursor a boundary resolved to, and the bound its page's coverage starts past. */
@@ -344,7 +342,7 @@ class QueryRun {
         disclosure,
         heads,
         undefined,
-        transport === undefined ? "none" : transport.watch === true ? "paged" : "all",
+        transport !== undefined,
       );
       capture = run;
       run.pages = pages;
@@ -371,7 +369,6 @@ class QueryRun {
                       stack,
                       ...(transport.page === undefined ? {} : { page: transport.page }),
                       ...(transport.built === undefined ? {} : { built: transport.built }),
-                      ...(transport.watch === undefined ? {} : { watch: transport.watch }),
                     }),
                     options,
                   ),
@@ -447,7 +444,6 @@ export async function invokeQueryCapture(
   boundary?: Boundary,
   measure?: Boundary,
   fields?: readonly string[],
-  watch = false,
 ): Promise<{
   result: unknown;
   rows: QueryRow[];
@@ -468,7 +464,6 @@ export async function invokeQueryCapture(
         ...(boundary === undefined ? {} : { boundary }),
         ...(measure === undefined ? {} : { measure }),
         ...(fields === undefined ? {} : { built: [...fields] }),
-        ...(watch ? { watch } : {}),
       }),
       { transactionLimits: limits },
     ),
@@ -740,8 +735,8 @@ export function replicatedRunQuery<DataModel extends GenericDataModel>(
 
 /**
  * A page's run of a component query: a read of a row's revisions discloses each one it answers
- * as a row of the replica's revisions table, held under the row's revision topic, so every replica
- * whose query reads them holds them as it holds the rows it reads.
+ * as a row of the replica's revisions table, so every replica whose query reads them holds them as
+ * it holds the rows it reads.
  */
 async function disclosedRevisions(
   ctx: GenericQueryCtx<GenericDataModel>,
@@ -753,9 +748,7 @@ async function disclosedRevisions(
   const path = componentPath(reference) ?? "";
   const listed = path.endsWith("/rev/list");
   if (!listed && !path.endsWith("/rev/get")) return await runQuery(ctx, reference, args, options);
-  const where = record(listed ? args.where : args);
   const answered = await runQuery(ctx, reference, { ...args, disclose: true }, options);
-  capture.reads?.row(REPLICA_TABLE, Revisions.subject(String(where?.table), String(where?.rowId)));
   const held = record(answered);
   const revisions = listed ? (Array.isArray(held?.page) ? held.page : []) : held ? [held] : [];
   const bare = revisions.map((revision: unknown) => {

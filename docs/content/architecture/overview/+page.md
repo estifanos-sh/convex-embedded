@@ -63,8 +63,8 @@ Architecture describe each part in more depth. For how an application uses the p
 <text x="560" y="305">src/component</text>
 <text x="560" y="322">sequencer: records, heads,</text>
 <text x="560" y="337">merge, retention</text>
-<text x="560" y="354">rows: watched pages, fan,</text>
-<text x="560" y="369">inbox, holders</text>
+<text x="560" y="354">rows: held pages,</text>
+<text x="560" y="369">their members</text>
 </g>
 <g stroke="currentColor" stroke-width="1.2" fill="none">
 <line x1="250" y1="86" x2="250" y2="118" marker-start="url(#arch-arrow)" marker-end="url(#arch-arrow)"/>
@@ -130,8 +130,8 @@ race.
 calling the application's own mutation through `ctx.runMutation`, run its queries for the device,
 and keep the device's watched pages current. The Convex component in
 `packages/embedded/src/component` holds the protocol's state on the deployment: the sequencer
-(records, heads, merge, retention) and the rows of watched pages, their fan of changes and each
-device's inbox.
+(records, heads, merge, retention) and the pages each
+device holds and their members.
 
 **The hosts.** A host is the thin layer that performs the core's effects and turns platform
 events into inputs. All behaviour is in the core; a host opens sockets, performs HTTP transfers,
@@ -181,8 +181,8 @@ A replicated mutation `notes.add` called on the device:
 6. **Settlement.** The answer arrives as a frame. The driver settles each record in one store
    transaction: device ids are bound to deployment ids, the envelope is deleted, the outbox gets
    a `settled` frame, and a refusal is archived with its code.
-7. **Pull.** Every device with a page the write reached gets those pages through its inbox
-   subscription, re-runs them, and writes the deployment's copy to its store. Each watch the
+7. **Pull.** Convex runs again every page watch the write reached, and each device whose page
+   answer changed writes the deployment's copy to its store. Each watch the
    new rows reach runs again, and the host delivers the new answer.
 
 ## One query
@@ -201,8 +201,8 @@ A replicated query watched by `useQuery(api.notes.list)`:
 4. **Publication.** The core's outbox releases a `Publish` effect carrying the answer and the
    edits from the previous one; the host hands it to every subscriber.
 5. **Changes.** A local commit re-runs the watches its reads reach. A remote write reaches the
-   device as dirtied pages on its inbox; the driver re-runs them and the reached watches run
-   again.
+   device as a changed answer of a page's watch; the driver applies it and the reached watches
+   run again.
 
 ## Where the rules live
 

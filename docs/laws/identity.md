@@ -285,9 +285,9 @@ unplace's target), and applies only where they hold, so no op lands by position 
   over what the run did (`Replay`, `crates/kernel/src/handlers/meter.rs`), each term an upper
   bound read from the deployment's code and declared once in the generated `LIMITS`
   (`contract/limits.ts`): what the push holds back for the record (`Meter.SETTLE`, and a nested
-  call's load, `Meter.CALL`, for the run's own call, its enqueue and its fan); the record's own
+  call's load, `Meter.CALL`, for the run's own call and its enqueue); the record's own
   rows, once; each insert's lineage rows, its reading again, and each `mints` page its ids reach;
-  each stored row a write reads again, and a fan job for each `fanRows` rows written; each
+  each stored row a write reads again; each
   collaborative field written (`Meter.FIELD`, its `B` read in the run, its record and queue rows),
   and the sequencer's wake the first schedules; each row with collaborative fields read or
   deleted (its lineage), and each field of a deleted one detached, its reap scheduled; and each
@@ -305,8 +305,7 @@ unplace's target), and applies only where they hold, so no op lands by position 
   refuses every write the deployment would refuse for what the run did; it may refuse a write
   within its bounds' slack of a limit, which `bench/ceiling.ts` measures. What the device cannot
   see stays the deployment's to refuse: a `B` whose log past its base costs more than its bound,
-  rows the replay reads that the device did not hold, or the fan's arguments, the index keys of
-  the rows written to a table some page holds; such a record is refused
+  or rows the replay reads that the device did not hold; such a record is refused
   `limitExceeded` on the replay and archived, never lost. What the join costs is what each
   nested call writes and reads, with the replay's bases and checkpoints written once and its rows
   deleted by a pass after the commit. A replay runs under what its push has

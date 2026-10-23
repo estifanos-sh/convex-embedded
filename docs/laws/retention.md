@@ -188,7 +188,7 @@ one way, and none is lost or pushed twice:
   (`ancestry`, filed by each writer's first admitted push). A reclaim costs its overrides, marks and
   pairs, never the order.
 - The replica it left is retired: the rows lane opens every page again under the fresh one and asks
-  the deployment to remove the old one's pages, holders and pins (`rows.remove`); the deployment
+  the deployment to remove the old one's pages and pins (`rows.remove`); the deployment
   already releases its pins at the reclaimed answer (`sequencer.unpin`). The store holds no pin of the fresh replica (`FieldPins`
   cleared), so the push lane pins every field it holds again.
 
@@ -198,16 +198,9 @@ answered waits unread (`Fed::Wait`), and a snapshot whose `pending` would name o
 until the push answers it; the push lane sends meanwhile, whatever records await their entries.
 Two live copies of one store each rotate on their first reclaimed answer.
 
-A page's holders are collected in metered slices: a page's stale generations (`rows.prune`), a
-retired epoch or replica's pages (`Collection`), and the fan's dirtied holders (`Fan`). A range
-goes with its last holder and is dropped through its topic's end tree (`Holders.drop`, `Ends`):
-its group's leaf read through the group's least range, and only the nodes whose least or entries
-move written, so each drop costs O(log n) documents for a topic of n end keys, a slice stops at its
-meter between whole drops, and the tree's leasts always agree with the ranges left. The fan reads
-its stab a range at a time between those steps (a walk from the root to each leaf of groups it
-hits), so a slice reads no more of a stab than it drops, and the next slice stabs again, finding
-what is left. It drops a group's hits from the highest `lo` down, so a group's least moves, and
-the tree is written, at most once a group.
+A replica's pages are collected in metered slices: a page's stale generations (`rows.prune`) and a
+retired epoch or replica's pages (`Collection`, through the pages' own indexes), each page's
+members forgotten with it.
 
 ## Scheduled jobs
 

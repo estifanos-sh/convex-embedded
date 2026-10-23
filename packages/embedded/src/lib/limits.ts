@@ -49,7 +49,6 @@ export const LIMITS = {
   joinRowBytes: 256,
   joinValueBytes: 128,
   mintPage: 32,
-  fanRows: 1024,
   stepArgumentBytes: 256,
   detachDocumentsRead: 4,
   detachBytesRead: 8192,

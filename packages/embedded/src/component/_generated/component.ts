@@ -459,19 +459,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null,
         Name
       >;
-      changed: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          rows: Array<{
-            id: string;
-            keys: Array<{ field: string; key: ArrayBuffer }>;
-            table: string;
-          }>;
-        },
-        null,
-        Name
-      >;
       close: FunctionReference<
         "mutation",
         "internal",
@@ -480,13 +467,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
       epoch: FunctionReference<"query", "internal", {}, number, Name>;
-      inbox: FunctionReference<
-        "query",
-        "internal",
-        { epoch: number; identity?: string; replicaId: string },
-        { epoch: number; pageIds: Array<string> },
-        Name
-      >;
       keyed: FunctionReference<"query", "internal", {}, boolean, Name>;
       read: FunctionReference<
         "query",
@@ -558,13 +538,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         string | null,
         Name
       >;
-      touch: FunctionReference<
-        "mutation",
-        "internal",
-        { table: string },
-        null,
-        Name
-      >;
       write: FunctionReference<
         "mutation",
         "internal",
@@ -587,24 +560,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             edge?: ArrayBuffer | null;
             endCursor: string | null;
             hi?: ArrayBuffer;
-            holders: Array<{
-              hi: ArrayBuffer;
-              lo: ArrayBuffer;
-              table: string;
-              topic: ArrayBuffer;
-            }>;
             lo?: ArrayBuffer;
             members: Array<{ hash: string; id: string; table: string }>;
             order?: "asc" | "desc";
             query: string;
             result?: string;
             rows?: number;
-            shapes: Array<{
-              fields: Array<string>;
-              index: string;
-              length: number;
-              table: string;
-            }>;
           }>;
           replaces?: string;
           replicaId: string;

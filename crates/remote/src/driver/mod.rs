@@ -624,13 +624,7 @@ impl RemoteDriver {
                 }
                 let offline = !self.session.ops.reconnect.online();
                 match self.session.connected(socket, result) {
-                    Some(true) => {
-                        tick.connected = Some(true);
-                        tick.reconnected = true;
-                        if offline {
-                            self.retry();
-                        }
-                    }
+                    Some(true) => self.reconnected(offline, tick),
                     Some(false) => tick.connected = Some(false),
                     None => {}
                 }
@@ -764,12 +758,22 @@ impl RemoteDriver {
         ends
     }
 
+    /// A socket opened: every query runs again, and, after the network was down, every
+    /// `Retrying` wait ends.
+    fn reconnected(&mut self, offline: bool, tick: &mut RemoteTick) {
+        tick.connected = Some(true);
+        tick.reconnected = true;
+        self.rows.reconnected();
+        if offline {
+            self.retry();
+        }
+    }
+
     /// The reconnect clock fired or the network came up: every `Retrying` wait ends.
     fn retry(&mut self) {
         self.session.ops.reconnect.fired();
         self.attach.fired();
         self.pushes.retry();
-        self.rows.retry_due();
         self.uploads.retry();
         self.downloads.retry();
     }
@@ -1099,8 +1103,8 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// Takes up what the inbox lists, then lands every page write the lane staged, taking up what
-    /// each landing changed.
+    /// Takes up what the watches answered, then lands every page write the lane staged, taking up
+    /// what each landing changed.
     fn queue_changed_results(&mut self) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         loop {
@@ -1224,7 +1228,6 @@ impl RemoteDriver {
         let retrying = session
             || self.attach.waiting()
             || self.pushes.retrying()
-            || self.rows.retrying()
             || self.uploads.retrying()
             || self.downloads.retrying();
         if retrying {
@@ -1241,7 +1244,6 @@ impl RemoteDriver {
         }
         let failing = self.attach.failing()
             || self.pushes.failing()
-            || self.rows.failing()
             || self.uploads.failing()
             || self.downloads.failing();
         if self.session.ops.reconnect.unsynced()
@@ -1333,14 +1335,20 @@ impl RemoteDriver {
         );
         if refused {
             // The store refused a page's rows: the page is dropped and its entry reads it whole
-            // once more, then holds as failed (`RowsLane::refuse`).
+            // once more, then holds as refused until its event (`RowsLane::refuse`).
             let (Some(page_id), Err(error)) = (&page, applied.result) else {
                 return Ok(RemoteTick::default());
             };
             let error = RemoteError::from(error);
-            self.rows.refuse(&mut self.pulls, page_id, &error);
             let mut tick = RemoteTick::default();
             tick.diagnostic(error.cause());
+            self.rows.refuse(
+                &mut self.session,
+                &mut self.pulls,
+                page_id,
+                generation,
+                error,
+            )?;
             return Ok(tick);
         }
         let (mut tick, disclosed) = PullLane::complete_write(applied)?;

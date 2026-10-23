@@ -9,7 +9,6 @@ import type {
   PaginationResult,
 } from "convex/server";
 
-import type { ChangedRow } from "../component/fan";
 import { hashDocument, hashValue, omitFields } from "../lib/hash";
 import { Domain } from "../lib/domain";
 import { record } from "../lib/record";
@@ -20,7 +19,6 @@ import { ProjectedQuery } from "./hosted";
 import { DocumentSize } from "../lib/size";
 import { TableNumber } from "../lib/table";
 import { Numbers } from "./numbers";
-import { IndexKey } from "./key";
 import type { Row, Source } from "./heads";
 import { Lineages } from "./lineage";
 import { Reads } from "./reads";
@@ -91,16 +89,13 @@ export class Capture implements HostedWriter {
     /** Where its reads of collaborative fields come from. */
     private readonly source: Source,
     private readonly writes?: HostedWriter,
-    /** What a query's run records of its reads: every topic, its paginated read alone, or none. */
-    recording: "all" | "paged" | "none" = "none",
+    /** Whether a query's run records its paginated read: a page's run does. */
+    paging = false,
   ) {
     this.real = ctx.db;
     this.lineages = new Lineages(ctx, installation);
     this.tables = [...installation.tableNames, ...installation.placements.remoteTables];
-    this.reads =
-      recording !== "none" && writes === undefined
-        ? new Reads(installation.indexes, recording === "paged")
-        : undefined;
+    this.reads = paging && writes === undefined ? new Reads(installation.indexes) : undefined;
   }
 
   get placements(): Installation["placements"] {
@@ -130,7 +125,6 @@ export class Capture implements HostedWriter {
     const [table, id] = address.length === 2 ? address : this.address(address[0]);
     if (table === undefined || id === undefined) return null;
     assertReplicatedTable(this.installation.tableNames, table);
-    this.reads?.row(table, id);
     return this.project(table, await this.row(table, id));
   }
 
@@ -194,7 +188,7 @@ export class Capture implements HostedWriter {
 
   /**
    * Keeps the row a write left, as Convex now holds it, so no later read of this transaction (the
-   * fan's, the settlement's) reads it again; a row whose stored form is unknown is read again.
+   * settlement's) reads it again; a row whose stored form is unknown is read again.
    */
   #wrote(table: string, id: string, row: GenericDocument | null | undefined): void {
     if (row === undefined) this.rows.delete(memberKey(table, id));
@@ -309,7 +303,6 @@ export class Capture implements HostedWriter {
       const materialized: GenericDocument = { ...row, ...this.overlays.get(key) };
       for (const [field, value] of this.ledger.written(table, row._id))
         assignFieldPath(materialized, field, value);
-      this.reads?.row(table, row._id);
       if (this.writes === undefined) {
         if (!this.captured.has(key) && !this.nested.has(key)) this.#members.push(key);
         this.captured.set(key, {
@@ -402,24 +395,6 @@ export class Capture implements HostedWriter {
       changes.push(await wireChange(this.installation, touched.table, touched.id, current));
     }
     return changes;
-  }
-
-  /**
-   * Each row this mutation wrote plainly, with the key elements its table's indexes read of it
-   * now, for the fan. A row only a collaborative write reached is left out: its field moves when
-   * its sequencer places the write, and the field's head row, which every page that reads the
-   * field reads, runs that page again. A row inserted and deleted here was never visible and is
-   * left out.
-   */
-  async changed(): Promise<ChangedRow[]> {
-    const rows: ChangedRow[] = [];
-    for (const touched of this.ledger.rows()) {
-      if (!touched.plain) continue;
-      const current = await this.known(touched.table, touched.id);
-      if (current === null && touched.inserted) continue;
-      rows.push(changedRow(this.installation, touched.table, touched.id, current));
-    }
-    return rows;
   }
 
   /**
@@ -529,32 +504,6 @@ export class Capture implements HostedWriter {
       if (seeded !== undefined) this.ledger.write(table, id, field, seeded);
     }
   }
-}
-
-/**
- * A row as the fan takes it: the key element each of its table's indexes reads of the row now,
- * or none once it is deleted.
- */
-export function changedRow(
-  { indexes }: Installation,
-  table: string,
-  id: string,
-  current: GenericDocument | null,
-): ChangedRow {
-  const fields = new Set(
-    [...(indexes.get(table)?.values() ?? [])].flatMap((declared) => IndexKey.fields(declared)),
-  );
-  return {
-    table,
-    id,
-    keys:
-      current === null
-        ? []
-        : [...fields].map((field) => ({
-            field,
-            key: IndexKey.encode([fieldValue(current, field)]).slice().buffer,
-          })),
-  };
 }
 
 /** One row's replicated state as the wire carries it: its projected fields, or its absence. */

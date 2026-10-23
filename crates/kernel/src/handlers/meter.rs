@@ -245,7 +245,7 @@ fn parts(bytes: usize) -> usize {
 /// The deployment's replay of a record (`server/mutation.ts` `replay`) beyond what its handler's
 /// reads and writes count, as `LIMITS` bounds each part (`contract/limits.ts`): what the push holds
 /// back, once; each insert's lineage rows, its reading again, and the `mints` pages its ids reach;
-/// each stored row a write reads again; a fan job for each `fanRows` rows written; each
+/// each stored row a write reads again; each
 /// collaborative field written, the sequencer's wake at the first; each row with collaborative
 /// fields read or deleted, and each field of a deleted one detached; and each nested call, its
 /// function's load once, and a mutation's join: opened at the first, with its fields, its sweep
@@ -261,8 +261,6 @@ struct Replay {
     fields: Seen,
     /// How many fields `fields` holds.
     placed: usize,
-    /// Rows written, which the fan takes `fanRows` a job.
-    written: u64,
     /// The `joinFields` rows the join's opening files: a field of each row read or written.
     bases: usize,
     /// What the run made since its join last took it up: rows, effects, and values by field.
@@ -305,8 +303,8 @@ impl Meter {
     }
 
     /// Holds the run to its record's replay from here on, starting with what the push holds back
-    /// for the record and what the replay spends once: the run's own call, its enqueue and its
-    /// fan each start only while the transaction holds a call's load back.
+    /// for the record and what the replay spends once: the run's own call and its enqueue each
+    /// start only while the transaction holds a call's load back.
     pub(crate) fn replays(&mut self) {
         self.replay = Some(Replay::default());
         for (metric, held) in [
@@ -322,7 +320,7 @@ impl Meter {
                 Metric::DatabaseQueries,
                 Limits::SETTLE_INDEX_RANGES
                     + Limits::REPLAY_INDEX_RANGES
-                    + 3 * Limits::CALL_INDEX_RANGES,
+                    + 2 * Limits::CALL_INDEX_RANGES,
             ),
             (Metric::DocumentsWritten, Limits::REPLAY_DOCUMENTS_WRITTEN),
             (Metric::BytesWritten, Limits::REPLAY_BYTES_WRITTEN),
@@ -349,21 +347,15 @@ impl Meter {
         self.predict(&METRICS.map(|metric| (metric, cost[metric.at()])))
     }
 
-    /// A row the run writes, which its join carries: a fan job for each `fanRows` of them.
-    fn wrote(&mut self) -> Result<(), StorageError> {
-        let Some(replay) = &mut self.replay else {
-            return Ok(());
-        };
-        replay.rows += 1;
-        replay.written += 1;
-        if !(replay.written - 1).is_multiple_of(Limits::FAN_ROWS as u64) {
-            return Ok(());
+    /// A row the run writes, which its join carries.
+    fn wrote(&mut self) {
+        if let Some(replay) = &mut self.replay {
+            replay.rows += 1;
         }
-        self.predict(&[(Metric::FunctionsScheduled, 1)])
     }
 
-    /// An insert of `id`, a row `size` bytes long, into `table`: its lineage rows, the fan's
-    /// reading it again, and the `mints` page of its counter when no earlier insert reached it.
+    /// An insert of `id`, a row `size` bytes long, into `table`: its lineage rows, its reading
+    /// again, and the `mints` page of its counter when no earlier insert reached it.
     pub(crate) fn inserted(
         &mut self,
         table: &str,
@@ -382,7 +374,7 @@ impl Meter {
             replay
                 .pages
                 .insert((table.to_owned(), prefix, counter / Limits::MINT_PAGE as u64));
-        self.wrote()?;
+        self.wrote();
         self.predict(&[
             (Metric::DocumentsRead, 1),
             (Metric::BytesRead, size),
@@ -418,7 +410,7 @@ impl Meter {
         if self.replay.is_none() {
             return Ok(());
         }
-        self.wrote()?;
+        self.wrote();
         self.predict(&[(Metric::DocumentsRead, 1), (Metric::BytesRead, read)])?;
         self.merged(table, id, merged)
     }
@@ -501,7 +493,7 @@ impl Meter {
         if self.replay.is_none() {
             return Ok(());
         }
-        self.wrote()?;
+        self.wrote();
         if fields == 0 {
             return Ok(());
         }
@@ -579,8 +571,7 @@ impl Meter {
     /// A nested call of `name`: the modules it loads, once a function, since a call's reads of
     /// them merge with the last's; for a mutation, its join's reads and writes, the join's opening
     /// besides at the first, and the flush of what the calling run made since the last, a call
-    /// itself when `nested`; and for one of the component's, the revision it names and the fan it
-    /// schedules.
+    /// itself when `nested`; and for one of the component's, the revision it names.
     pub(crate) fn called(
         &mut self,
         name: &str,
@@ -628,10 +619,10 @@ impl Meter {
                 Metric::BytesWritten,
                 joins * Limits::JOIN_BYTES_WRITTEN + (bases + component) * Limits::JOIN_ROW_BYTES,
             ),
-            (Metric::FunctionsScheduled, usize::from(opens) + component),
+            (Metric::FunctionsScheduled, usize::from(opens)),
             (
                 Metric::ScheduledFunctionArgsBytes,
-                (usize::from(opens) + component) * Limits::STEP_ARGUMENT_BYTES,
+                usize::from(opens) * Limits::STEP_ARGUMENT_BYTES,
             ),
         ] {
             cost[metric.at()] = added;

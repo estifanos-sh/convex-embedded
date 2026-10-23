@@ -16,12 +16,10 @@ export const collectionValidator = v.union(
 
 /** The work a pass does, with where its next step resumes. */
 export const workValidator = v.union(
-  // A page's holders of generations before its flag's, or all of them once it is gone.
+  // A deleted page's members.
   v.object({ pass: v.literal("prune"), pageId: v.id("pages") }),
-  // The pages a collection selects, and their holders.
+  // The pages a collection selects, and their members.
   v.object({ pass: v.literal("release"), selection: collectionValidator }),
-  // Every page that read a table, dirtied.
-  v.object({ pass: v.literal("touch"), table: v.string() }),
   // What an ended join held (`Joins`).
   v.object({ pass: v.literal("sweep"), join: v.id("joins") }),
 );
@@ -68,7 +66,7 @@ export class Pass {
       .unique();
   }
 
-  /** The one pass a work names: per page, table, selection or join. */
+  /** The one pass a work names: per page, selection or join. */
   static #key(work: Work): string {
     switch (work.pass) {
       case "prune":
@@ -77,8 +75,6 @@ export class Pass {
         return "epoch" in work.selection
           ? `release:epoch:${work.selection.epoch}`
           : `release:replica:${JSON.stringify([work.selection.identity ?? null, work.selection.replicaId])}`;
-      case "touch":
-        return `touch:${work.table}`;
       case "sweep":
         return `sweep:${work.join}`;
     }

@@ -1,30 +1,15 @@
 import { v, type Infer } from "convex/values";
 
 import { hostedError } from "../lib/error";
-import { Hasher, Hex } from "../lib/digest";
-import { Domain } from "../lib/domain";
-import { DocumentSize } from "../lib/size";
-import { Meter } from "./meter";
-import { Flags, type Building } from "./flags";
-import { Holders } from "./holders";
+import type { Meter } from "./meter";
 import { Pass } from "./pass";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
-import { WIRE_INBOX_PAGES, WIRE_PAGE_ROWS } from "../contract/generated";
+import { WIRE_PAGE_ROWS } from "../contract/generated";
 
 const orderValidator = v.union(v.literal("asc"), v.literal("desc"));
 
-export const shapeValidator = v.object({
-  table: v.string(),
-  index: v.string(),
-  /** The index's fields, `_creationTime` and the id included, in key order. */
-  fields: v.array(v.string()),
-  /** How many leading fields the topic pins by equality. */
-  length: v.number(),
-});
-
 /**
- * What one read inside a page depends on: a `topic` and, within it, the keys `lo < key <= hi` it
- * covered. A row read has no `shape` and empty bounds. The page's one paginated read carries the
+ * A page's paginated read: its `topic` and, within it, the keys `lo < key <= hi` it covered, the
  * boundary its successor starts from (`edge`, `null` once done) and how many rows it returned.
  */
 export const readValidator = v.object({
@@ -32,10 +17,7 @@ export const readValidator = v.object({
   table: v.string(),
   lo: v.bytes(),
   hi: v.bytes(),
-  shape: v.optional(shapeValidator),
-  page: v.optional(
-    v.object({ order: orderValidator, edge: v.union(v.bytes(), v.null()), rows: v.number() }),
-  ),
+  page: v.object({ order: orderValidator, edge: v.union(v.bytes(), v.null()), rows: v.number() }),
 });
 
 /** The row a local pagination cursor stands after: its id and the index values it read there. */
@@ -88,9 +70,11 @@ const pageFields = {
    * next run builds before its handler reads, so a run reads no other field's moves.
    */
   built: v.optional(v.array(v.string())),
+  /** A pending page: the rest of a tiling, which its watch answers split until a re-run tiles it. */
+  dirty: v.boolean(),
 };
 
-/** A page as it is stored; its dirty flag is a row of its own (`Flags`). */
+/** A page as it is stored. */
 export const storedPageValidator = v.object({
   identity: v.optional(v.string()),
   replicaId: v.string(),
@@ -101,23 +85,19 @@ export const storedPageValidator = v.object({
 });
 
 /**
- * A page as a read answers it, with its dirty flag and its members: each row it holds and the
- * hash of the body the replica last took up of it, kept in buckets of their own (`members`), so an
- * ack writes the buckets it changed, never the page.
+ * A page as a read answers it, with its members: each row it holds and the hash of the body the
+ * replica last took up of it, kept in buckets of their own (`members`), so an ack writes the
+ * buckets it changed, never the page.
  */
 export const pageValidator = v.object({
   ...storedPageValidator.fields,
   members: v.array(memberValidator),
-  dirty: v.boolean(),
 });
 
-/** A page as a re-run leaves it, with the holders and shapes its reads name. */
+/** A page as a read leaves it. */
 export const pageInputValidator = v.object({
   ...pageFields,
   members: v.array(memberValidator),
-  dirty: v.boolean(),
-  holders: v.array(v.object({ topic: v.bytes(), table: v.string(), lo: v.bytes(), hi: v.bytes() })),
-  shapes: v.array(shapeValidator),
 });
 
 export const scopeValidator = {
@@ -129,65 +109,24 @@ export const scopeValidator = {
 export type PageInput = Infer<typeof pageInputValidator>;
 type Scope = { identity?: string; replicaId: string; epoch: number };
 type Member = Infer<typeof memberValidator>;
-type Page = Doc<"pages"> & { members: Member[]; dirty: boolean };
-type Holder = PageInput["holders"][number];
-
-/** Dirty page ids one inbox read answers. */
-export const INBOX_PAGES = WIRE_INBOX_PAGES;
-
-/** A page's reads name at most its captured rows and a bounded number of ranges. */
-const MAX_HOLDERS = 1_024 + 512;
+type Page = Doc<"pages"> & { members: Member[] };
 
 /**
- * Bytes of reads one page may register. A re-run writes up to six pages in one transaction, each
- * its own document of up to a mebibyte and its holders twice over (a holder, and a cluster
- * spanning it), so this keeps the write within Convex's 16 MiB of data written.
- */
-export const PAGE_READ_BYTES = 512 * 1024;
-
-/**
- * Index ranges one page's registration may spend: a lookup and a placement for each read, and a
- * lookup for each shape. A page is registered in a transaction that has run its query, up to
- * `PAGE_LIMITS`' 512 ranges, so this keeps a page re-run alone within Convex's 4,096.
- */
-export const PAGE_READ_RANGES = 3_000;
-
-/**
- * The pages a replica holds and the holders that let a write find them. Every call is scoped to
- * one replica of one identity: a page of another is answered as absent.
+ * The pages a replica holds. Every call is scoped to one replica of one identity: a page of
+ * another is answered as absent.
  */
 export class Pages<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}
 
   async read(scope: Scope, ids: readonly Id<"pages">[]): Promise<(Page | null)[]> {
-    const flags = new Flags(this.ctx);
     return await Promise.all(
       ids.map(async (id) => {
         const page = await this.#owned(scope, id);
         if (page === null) return null;
         const members = (await this.#buckets(id)).flatMap((bucket) => bucket.members);
-        return { ...page, members, dirty: (await flags.read(id))?.dirty ?? false };
+        return { ...page, members };
       }),
     );
-  }
-
-  /**
-   * Up to `INBOX_PAGES` of the replica's dirty pages at its identity and epoch. One index range
-   * holding only those, so pages another identity or epoch keeps under the same replica id never
-   * crowd them out, and the subscription that reads it re-runs only when that set changes.
-   */
-  async inbox(scope: Scope): Promise<Id<"pages">[]> {
-    const dirty = await this.ctx.db
-      .query("flags")
-      .withIndex("by_replicaid_and_identity_and_epoch_and_dirty", (q) =>
-        q
-          .eq("replicaId", scope.replicaId)
-          .eq("identity", scope.identity)
-          .eq("epoch", scope.epoch)
-          .eq("dirty", true),
-      )
-      .take(INBOX_PAGES);
-    return dirty.map((flag) => flag.pageId);
   }
 
   /** The epoch every page belongs to: 0 until `rotate` first runs. */
@@ -281,41 +220,8 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * The refusal of a page whose reads cannot be registered in one transaction beside its own
-   * query, naming the limit, or `undefined` when they fit: their index-key bytes, and the ranges
-   * a read's lookup and placement and a shape's lookup spend.
-   */
-  static oversize(
-    reads: readonly PageInput["holders"][number][],
-    shapes: readonly PageInput["shapes"][number][],
-  ): string | undefined {
-    const bytes = reads.reduce((total, read) => total + DocumentSize.value(read), 0);
-    if (bytes > PAGE_READ_BYTES) {
-      return (
-        `The page's reads hold ${bytes} bytes of index keys, past the ${PAGE_READ_BYTES} one ` +
-        "page may register within Convex's limit of 16 MiB of data written in one transaction: " +
-        "https://docs.convex.dev/production/state/limits"
-      );
-    }
-    const ranges = 2 * reads.length + new Set(shapes.map(Pages.#shape)).size;
-    if (ranges <= PAGE_READ_RANGES) return undefined;
-    return (
-      `The page's reads take ${ranges} index ranges to register, past the ${PAGE_READ_RANGES} ` +
-      "one page may spend within Convex's limit of 4,096 index ranges read in one transaction: " +
-      "https://docs.convex.dev/production/state/limits"
-    );
-  }
-
-  static #shape(this: void, shape: PageInput["shapes"][number]): string {
-    return `${shape.table}\u0000${shape.index}\u0000${shape.length}`;
-  }
-
-  /**
-   * Writes `pages`, the first over `replaces` when given, and answers their ids in order. A page
-   * files its reads under its flag's building generation, keeping each holder it still reads,
-   * found by its digest, and publishes that generation once every read is filed; the prune pass then
-   * deletes the earlier ones, which a write fanned meanwhile reaches without marking the page.
-   * Until then the published read set stands, so the page stays found while it is registered.
+   * Writes `pages`, the first over `replaces` when given, and answers their ids in order. A
+   * granted registration group writes once: a replay answers the pages it wrote while they stand.
    */
   async write(
     this: Pages<MutationCtx>,
@@ -324,7 +230,6 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
     pages: readonly PageInput[],
     grant?: string,
   ): Promise<Id<"pages">[]> {
-    const flags = new Flags(this.ctx);
     if (grant !== undefined) {
       const redeemed = await this.ctx.db
         .query("redemptions")
@@ -341,16 +246,8 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
       }
     }
     const ids: Id<"pages">[] = [];
-    const meter = new Meter(this.ctx);
-    const placing = new Holders(this.ctx, meter);
-    const shapes = new Set<string>();
-    // Once the meter is spent, each page left is written dirty and registers nothing, so the
-    // device runs it again, alone, in a transaction of its own.
-    let registering = true;
     for (const [index, input] of pages.entries()) {
-      const { holders, shapes: read, dirty, members, ...page } = input;
-      if (holders.length > MAX_HOLDERS)
-        throw hostedError("EMBEDDED_INVARIANT", "An embedded page holds too many topics.");
+      const { members, ...page } = input;
       const buckets = Math.max(1, Math.ceil(members.length / WIRE_PAGE_ROWS));
       const document = { ...scope, ...page, buckets };
       const existing =
@@ -368,91 +265,11 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
         await this.ctx.db.replace("pages", id, document);
       }
       await this.#hold(id, members, buckets, existing !== null);
-      const flag = await flags.open({ _id: id, ...scope }, dirty || !registering);
       ids.push(id);
-      if (!registering) continue;
-      const reads = [...new Map(holders.map((holder) => [Holders.digest(holder), holder]))].sort(
-        ([left], [right]) => (left < right ? -1 : left > right ? 1 : 0),
-      );
-      // A page that never filed a holder has none to keep.
-      const fresh = flag.generation < 0 && flag.building === undefined;
-      const hasher = new Hasher(Domain.HOLDERS);
-      for (const [digest] of reads) hasher.text(digest);
-      const set = Hex.encode(hasher.finish());
-      const building =
-        flag.building?.set === set
-          ? flag.building
-          : {
-              generation: Math.max(flag.generation, flag.building?.generation ?? -1) + 1,
-              set,
-              through: "",
-            };
-      const through = (await this.#shapes(meter, shapes, read))
-        ? await this.#register(meter, placing, scope.replicaId, id, reads, building, fresh)
-        : building.through;
-      if (through === undefined) {
-        await flags.publish(flag, building.generation);
-        if (flag.generation >= 0 || flag.building !== undefined)
-          await new Pass(this.ctx).start({ pass: "prune", pageId: id });
-      } else {
-        await flags.progress(flag, { ...building, through });
-        registering = false;
-      }
     }
     if (grant !== undefined)
       await this.ctx.db.insert("redemptions", { grant, epoch: scope.epoch, pages: ids });
     return ids;
-  }
-
-  /**
-   * Files the page's reads, in digest order, under the registration `building`, past the reads it
-   * filed already; `undefined` once every read is filed, else the last digest filed. A retry of
-   * the same read set skips the filed prefix at no cost and files at least the next read whenever
-   * its meter admits one, so its `through` strictly advances until the set is published.
-   */
-  async #register(
-    this: Pages<MutationCtx>,
-    meter: Meter,
-    placing: Holders,
-    replicaId: string,
-    pageId: Id<"pages">,
-    reads: readonly (readonly [string, Holder])[],
-    building: Building,
-    fresh: boolean,
-  ): Promise<string | undefined> {
-    let through = building.through;
-    for (const [digest, holder] of reads) {
-      if (digest <= through) continue;
-      if (await meter.spent()) return through;
-      if (fresh || !(await this.#keep(pageId, holder, building.generation))) {
-        if (!(await placing.place(replicaId, pageId, holder, building.generation))) return through;
-      }
-      through = digest;
-    }
-    return undefined;
-  }
-
-  /**
-   * Moves the page's holder of `read` to `generation`, once, so the prune after its publication
-   * keeps it; whether it held one.
-   */
-  async #keep(
-    this: Pages<MutationCtx>,
-    pageId: Id<"pages">,
-    read: Holder,
-    generation: number,
-  ): Promise<boolean> {
-    const held = await this.ctx.db
-      .query("holders")
-      .withIndex("by_pageid_and_digest", (q) =>
-        q.eq("pageId", pageId).eq("digest", Holders.digest(read)),
-      )
-      .first();
-    if (held === null || Holders.key(held) !== Holders.key(read)) return false;
-    if (held.generation < generation) {
-      await this.ctx.db.patch("holders", held._id, { generation });
-    }
-    return true;
   }
 
   /**
@@ -512,40 +329,14 @@ export class Pages<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * Deletes a page; its prune pass deletes its holders and members. A page the replica does not
-   * hold is already closed.
+   * Deletes a page; its prune pass deletes its members. A page the replica does not hold is
+   * already closed.
    */
   async delete(this: Pages<MutationCtx>, scope: Scope, id: Id<"pages">): Promise<boolean> {
     const page = await this.#owned(scope, id);
     if (page === null) return false;
-    await new Flags(this.ctx).delete(id);
     await this.ctx.db.delete("pages", id);
     await new Pass(this.ctx).start({ pass: "prune", pageId: id });
-    return true;
-  }
-
-  /**
-   * Registers each shape the call has not yet, as its meter admits; whether it held out.
-   */
-  async #shapes(
-    this: Pages<MutationCtx>,
-    meter: Meter,
-    seen: Set<string>,
-    shapes: PageInput["shapes"],
-  ): Promise<boolean> {
-    for (const shape of shapes) {
-      const name = Pages.#shape(shape);
-      if (seen.has(name)) continue;
-      if (await meter.spent()) return false;
-      seen.add(name);
-      const known = await this.ctx.db
-        .query("shapes")
-        .withIndex("by_table_and_index_and_length", (q) =>
-          q.eq("table", shape.table).eq("index", shape.index).eq("length", shape.length),
-        )
-        .first();
-      if (known === null) await this.ctx.db.insert("shapes", shape);
-    }
     return true;
   }
 }

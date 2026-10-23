@@ -11,7 +11,7 @@ import {
 import { workValidator } from "./pass";
 import { receiptValidator } from "./sequenced/answers";
 import { headFields } from "./sequenced/head";
-import { memberBucketValidator, shapeValidator, storedPageValidator } from "./pages";
+import { memberBucketValidator, storedPageValidator } from "./pages";
 import {
   revisionCodeValidator,
   revisionOriginValidator,
@@ -413,7 +413,9 @@ export default defineSchema({
    * `endCursor` (open-ended once `null`), or a whole unpaginated query. `lo`, `hi` and `edge` are
    * its paginated read's coverage and the boundary its successor starts from.
    */
-  pages: defineTable(storedPageValidator.fields),
+  pages: defineTable(storedPageValidator.fields)
+    .index("by_replicaid_and_identity", ["replicaId", "identity"])
+    .index("by_epoch", ["epoch"]),
 
   /**
    * A page's members in buckets (`Pages`): each row it holds and the hash of the body the replica
@@ -488,104 +490,10 @@ export default defineSchema({
     .index("by_epoch", ["epoch"]),
 
   /**
-   * Whether a page must run again, kept apart from the page so the fan marks it without reading
-   * its members (`Flags`).
-   */
-  flags: defineTable({
-    pageId: v.id("pages"),
-    identity: v.optional(v.string()),
-    replicaId: v.string(),
-    epoch: v.number(),
-    dirty: v.boolean(),
-    /** The page's run its current holders were filed under. */
-    generation: v.number(),
-    /** A registration toward the next generation, while one is in progress (`Building`). */
-    building: v.optional(
-      v.object({ generation: v.number(), set: v.string(), through: v.string() }),
-    ),
-  })
-    .index("by_pageid", ["pageId"])
-    .index("by_replicaid_and_identity_and_epoch_and_dirty", [
-      "replicaId",
-      "identity",
-      "epoch",
-      "dirty",
-    ])
-    .index("by_epoch", ["epoch"]),
-
-  /**
-   * One topic a clean page's reads depend on and the keys `lo < key <= hi` it covered there, filed
-   * in the range it reads (`Holders`), which every holder of that range on the topic shares.
-   */
-  holders: defineTable({
-    topic: v.bytes(),
-    /** The table the topic reads, which `rows.touch` finds it by. */
-    table: v.string(),
-    replicaId: v.string(),
-    lo: v.bytes(),
-    hi: v.bytes(),
-    range: v.id("ranges"),
-    pageId: v.id("pages"),
-    /** The page's generation that filed it; an earlier one than its flag's is stale. */
-    generation: v.number(),
-    /** The digest of its topic, table and range (`Holders.digest`). */
-    digest: v.string(),
-  })
-    .index("by_topic", ["topic"])
-    .index("by_range", ["range"])
-    .index("by_pageid_and_digest", ["pageId", "digest"])
-    .index("by_pageid_and_generation", ["pageId", "generation"])
-    .index("by_table", ["table"]),
-
-  /**
-   * A range `lo < key <= hi` some holder on a topic reads (`Holders`), shared by every holder
-   * reading it and deleted with its last. The ranges ending at one key are a group, its least
-   * `lo` the first of `by_topic_and_hi_and_lo`, which the topic's end tree holds (`ends`).
-   */
-  ranges: defineTable({
-    topic: v.bytes(),
-    lo: v.bytes(),
-    hi: v.bytes(),
-    /**
-     * The end tree's leaf holding its group while it is its group's least range; a holder of the
-     * range holds its keys and more, so the id keeps a range within a document.
-     */
-    leaf: v.optional(v.id("ends")),
-  }).index("by_topic_and_hi_and_lo", ["topic", "hi", "lo"]),
-
-  /**
-   * A node of a topic's end tree (`Ends`): at level 0 each entry a group of the topic's ranges, its
-   * end key, its least `lo` and its least range; above it each entry a child node, a separator
-   * below its keys and the least under it. Keys are kept to their first `Ends.PREFIX` bytes, so a
-   * node stays within a document whatever keys it holds. Every node but the root names its parent,
-   * and the root is the topic's one node at its highest level.
-   */
-  ends: defineTable({
-    topic: v.bytes(),
-    level: v.number(),
-    parent: v.optional(v.id("ends")),
-    entries: v.array(
-      v.object({
-        key: v.bytes(),
-        least: v.bytes(),
-        child: v.optional(v.id("ends")),
-        range: v.optional(v.id("ranges")),
-      }),
-    ),
-  }).index("by_topic_and_level", ["topic", "level"]),
-
-  /**
    * The row-sync epoch, one document once `rows.rotate` first runs (epoch 0 before): every page
    * belongs to one, and a replica at another is answered the epoch.
    */
   epochs: defineTable({ epoch: v.number() }),
-
-  /** Each index range shape some page reads; inserted once, never updated. */
-  shapes: defineTable(shapeValidator.fields).index("by_table_and_index_and_length", [
-    "table",
-    "index",
-    "length",
-  ]),
 
   /**
    * A replica's upload of one file it stored (`Uploads`): reserved by its local id, digest and

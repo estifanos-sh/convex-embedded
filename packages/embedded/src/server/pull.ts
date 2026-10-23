@@ -1,5 +1,4 @@
 import { ConvexError, v, type Infer } from "convex/values";
-import { hostedError } from "../lib/error";
 import {
   queryGeneric,
   type GenericDataModel,
@@ -7,7 +6,6 @@ import {
   type RegisteredQuery,
 } from "convex/server";
 
-import { ReplicaId } from "../component/replicas";
 import { capabilityValidator } from "../component/sequenced/capabilities";
 import {
   CURRENT_WIRE_CONTRACT_ID,
@@ -32,12 +30,6 @@ const pullRequestValidator = v.union(
   v.object({
     kind: v.literal("identity"),
     contractIds: v.array(v.string()),
-  }),
-  v.object({
-    kind: v.literal("inbox"),
-    replicaId: v.string(),
-    epoch: v.number(),
-    runtime: runtimeRequestValidator,
   }),
   // A field's feed (docs/laws/pages.md): the canonical entries past `after`, one answer page, under
   // the capability of a seq a page disclosed, or a feed answer since.
@@ -75,7 +67,6 @@ const pullReturnsValidator = v.union(
       class: v.string(),
     }),
   }),
-  v.object({ pageIds: v.array(v.string()) }),
   epochValidator,
   v.object({
     entries: v.array(v.bytes()),
@@ -90,8 +81,8 @@ const pullReturnsValidator = v.union(
 );
 
 /**
- * The hosted endpoint a client replicates through: identity, the replica's inbox of dirty pages,
- * its watch of each page it keeps current, each collaborative field's feed, and the pages of a
+ * The hosted endpoint a client replicates through: identity, the reads that open and re-run the
+ * pages a replica holds, its watch of each, each collaborative field's feed, and the pages of a
  * snapshot it opened.
  */
 export class Pull {
@@ -140,22 +131,6 @@ export class Pull {
     if (args.kind === "watch") return await this.#page.watch(ctx, args);
     if (args.kind === "open" || args.kind === "rerun") return await this.#page.read(ctx, args);
     currentRuntime(args.runtime);
-    if (args.kind === "inbox") {
-      if (ReplicaId.decode(args.replicaId) === undefined) {
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          "Replica ID must be a nonzero lowercase 32-hex value.",
-        );
-      }
-      const identity = await Identities.of(ctx);
-      const { epoch, pageIds } = await ctx.runQuery(component.rows.inbox, {
-        ...(identity === undefined ? {} : { identity }),
-        replicaId: args.replicaId,
-        epoch: args.epoch,
-      });
-      if (epoch !== args.epoch) return { kind: "epoch" as const, epoch };
-      return { pageIds };
-    }
     const identity = await Identities.of(ctx);
     if (args.kind === "feed")
       return await ctx.runQuery(component.sequencer.feed, {

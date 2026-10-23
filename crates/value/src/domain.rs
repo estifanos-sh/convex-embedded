@@ -53,12 +53,8 @@ impl Domain {
     pub const QUERY_KEY: Self = Self::new(b"convex-embedded/runtime/query-key\0");
     /// A schema's fingerprint.
     pub const SCHEMA: Self = Self::new(b"convex-embedded/schema\0");
-    /// The topic an index key fans out under.
+    /// The topic a paginated read of an index range is named under.
     pub const INDEX_TOPIC: Self = Self::new(b"convex-embedded/index/topic\0");
-    /// A page holder.
-    pub const HOLDER: Self = Self::new(b"convex-embedded/component/holder\0");
-    /// The set of reads a page's holders make.
-    pub const HOLDERS: Self = Self::new(b"convex-embedded/component/holders\0");
     /// A built file's content name.
     pub const ASSET: Self = Self::new(b"convex-embedded/build/asset\0");
     /// The offline shell's build version.
@@ -110,8 +106,6 @@ impl Domain {
         ("QUERY_KEY", Self::QUERY_KEY),
         ("SCHEMA", Self::SCHEMA),
         ("INDEX_TOPIC", Self::INDEX_TOPIC),
-        ("HOLDER", Self::HOLDER),
-        ("HOLDERS", Self::HOLDERS),
         ("ASSET", Self::ASSET),
         ("SHELL", Self::SHELL),
         ("VISIBLE_VALUE", Self::VISIBLE_VALUE),

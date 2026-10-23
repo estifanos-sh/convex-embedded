@@ -39,8 +39,8 @@ Rules:
 
 ### Deployment: `packages/embedded/src/component/` and `packages/embedded/src/server/`
 
-- `component/pages.ts`, `fan.ts`, `flags.ts`, `holders.ts`, `grants.ts`, `collection.ts`,
-  `model.ts`: `pages.md` (watched pages, the fan, holders, manifests).
+- `component/pages.ts`, `grants.ts`, `collection.ts`,
+  `model.ts`: `pages.md` (held pages, members, manifests).
 - `server/page.ts`, `pull.ts`, `query.ts`, `seek.ts`, `range.ts`, `position.ts`, `start.ts`:
   `pages.md`, `disclosure.md`.
 - `server/push.ts`, `batch.ts`, `mutation.ts`, `run.ts`, `bases.ts`, `capture.ts`, `inserts.ts`,

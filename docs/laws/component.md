@@ -2,7 +2,7 @@
 
 An app row holds only the fields the application declared. Every piece of protocol state lives
 in the component: each collaborative field's head, log and versions, keyed by its `fieldRef`; the
-lineage id of a row a replica inserted offline; each replica's admission row; pages and holders.
+lineage id of a row a replica inserted offline; each replica's admission row; the pages each replica holds.
 Nothing is added to an app table's schema.
 
 - A collaborative field's head lives in the component (`heads`, `component/sequenced/fields.ts`):
@@ -62,28 +62,6 @@ Nothing is added to an app table's schema.
   the admission row) carries it on its first queue row, and the batch that places that row deletes
   the replica's records below it as far as its meter allows (`component/sequenced/release.ts`), a
   later move taking the rest, so a push spends nothing on it but that point.
-- A page's holders (`holders`) each name the range they read (`ranges`, one a distinct topic,
-  `lo` and `hi`, shared by every holder reading it and deleted with its last), and the ranges ending
-  at one key on a topic are a group that never moves, its least `lo` the first of its index range.
-  A topic's end keys are a B+-tree (`ends`, `component/ends.ts`): a leaf entry is a group, its end
-  key, its least `lo` and its least range, which alone of the group names the leaf back (`leaf`);
-  an inner entry a child, a separator below the end keys under it and their least, and every node
-  but the root names its parent. Every node but the root holds 2 to 4 entries (`Ends.WIDTH`), so
-  the tree is at most `log2(n)` levels deep for `n` end keys in whatever order ranges come and go.
-  A node keeps each key's first `Ends.PREFIX` bytes, the share of Convex's document size
-  (`documentBytes`) each of the two keys of each of a full node's entries gets beside its ids, so
-  every node written stays within a document for any key Convex admits; a kept key orders another
-  only where their kept bytes differ, a stab descends where it cannot tell and reads the group's
-  least range at a leaf, and changes find nodes by ids, never by comparing keys. A stab is a walk
-  from the root to the first leaf with groups holding its key past a cursor (the last group's end),
-  handing out those groups' ranges from each group's highest `lo` down, then walking again past
-  them, so the tree may change between walks. A range placed at or above its group's least reads
-  one range and writes no node; one below it reads its group's least and that range's leaf; a new
-  end key reads its previous group's least (the next group's when it is the first) and goes beside
-  it in that leaf; each then climbs through parents only while a least or a node's width moves (a
-  split or merge reads its neighbour and names the entries it moves to their new node), and
-  dropping a group's least does the same. No operation's documents grow with the ranges that cross,
-  and placements whose end keys fall in different leaves share no document.
 - A snapshot hold (`snapshots`) is one a replica and field: a replica's open of a field replaces
   the hold its earlier open left, so a retried or abandoned open pins collection no further than
   the replica's newest.

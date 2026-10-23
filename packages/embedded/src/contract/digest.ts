@@ -117,13 +117,7 @@ export const DIGEST_DECLARATION = {
   indexTopic: {
     path: "index/topic",
     hash: "sha256",
-    about: "The topic an index key fans out under.",
-  },
-  holder: { path: "component/holder", hash: "sha256", about: "A page holder." },
-  holders: {
-    path: "component/holders",
-    hash: "sha256",
-    about: "The set of reads a page's holders make.",
+    about: "The topic a paginated read of an index range is named under.",
   },
   grant: { path: "component/grant", hash: "hmac", about: "A component grant's signature." },
   asset: { path: "build/asset", hash: "sha256", about: "A built file's content name." },

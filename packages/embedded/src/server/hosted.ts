@@ -168,31 +168,22 @@ export class ProjectedQuery implements HostedQuery {
   }
 
   async collect(): Promise<GenericDocument[]> {
-    this.read();
     return this.capture.projectRows(this.table, await this.inner.collect());
   }
 
   async take(n: number): Promise<GenericDocument[]> {
-    this.read();
     return this.capture.projectRows(this.table, await this.inner.take(n));
   }
 
   async first(): Promise<GenericDocument | null> {
-    this.read();
     return this.capture.project(this.table, await this.inner.first());
   }
 
-  /**
-   * Convex's `unique`, whose error it repeats. The rows of a `unique` that throws are recorded:
-   * they were read but never returned, and a delete of one carries no index keys to the fan, so
-   * only their row topics let it reach the page.
-   */
+  /** Convex's `unique`, whose error it repeats. */
   async unique(): Promise<GenericDocument | null> {
-    this.read();
     const rows = await this.inner.take(2);
     const [first, second] = rows;
     if (first !== undefined && second !== undefined) {
-      for (const row of rows) this.capture.reads?.row(this.table, String(row._id));
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         `unique() query returned more than one result from table ${this.table}:
@@ -203,15 +194,10 @@ export class ProjectedQuery implements HostedQuery {
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<GenericDocument> {
-    this.read();
     for await (const row of this.inner) {
       const projected = await this.capture.project(this.table, row);
       if (projected !== null) yield projected;
     }
-  }
-
-  private read(): void {
-    this.capture.reads?.range(this.table, this.source.index, this.source.range);
   }
 
   /**

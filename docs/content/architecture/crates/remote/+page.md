@@ -51,7 +51,7 @@ transitions and loses nothing (Settlement and durability, `docs/laws/settlement.
 | `Operations`             | the in-flight round trips by op id, one waiter per lane; it outlives a driver and owns the reconnect clock                                     |
 | `Session`                | the link, the token and its confirmation, the session id, request numbering, close and silence                                                 |
 | `PushLane`, `Settlement` | queued records out as batches; one record's answer applied in one store transaction                                                            |
-| `RowsLane`               | the deployment's copies of replicated queries: open, re-run, hold, watch, close, the inbox                                                     |
+| `RowsLane`               | the deployment's copies of replicated queries: open, re-run, hold, watch, close                                                                |
 | `Feeds`                  | one feed per collaborative field a held page discloses, and snapshot installs                                                                  |
 | `Uploads`, `Downloads`   | file transfers, which the host performs as HTTP                                                                                                |
 | `Hosted`                 | the application's own deployment queries, mutations and actions on the same socket                                                             |
@@ -62,11 +62,11 @@ transitions and loses nothing (Settlement and durability, `docs/laws/settlement.
 
 ## The endpoints
 
-| Endpoint        | Kind            | What the driver asks                                                                                             |
-| --------------- | --------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `embedded:push` | public mutation | a `batch` of records to replay; an upload's reservation and binding; a snapshot's open and close                 |
-| `embedded:pull` | public query    | `identity` (the contract check), `open` and `rerun` of a page, `watch`, the `inbox`, a `feed`, a `snapshot` read |
-| `embedded:page` | public mutation | `hold`, `close`, `ack` and `remove` of a held page                                                               |
+| Endpoint        | Kind            | What the driver asks                                                                                |
+| --------------- | --------------- | --------------------------------------------------------------------------------------------------- |
+| `embedded:push` | public mutation | a `batch` of records to replay; an upload's reservation and binding; a snapshot's open and close    |
+| `embedded:pull` | public query    | `identity` (the contract check), `open` and `rerun` of a page, `watch`, a `feed`, a `snapshot` read |
+| `embedded:page` | public mutation | `hold`, `close`, `ack` and `remove` of a held page                                                  |
 
 They are built in `packages/embedded/src/server` (`push.ts`, `pull.ts`, `page.ts`) and exported by
 the application. A page open is first a `pull` query (the answer), then a `page` mutation that

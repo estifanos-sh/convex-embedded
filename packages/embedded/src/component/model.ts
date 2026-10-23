@@ -40,16 +40,6 @@ export const pullMergeValidator = v.object({
 });
 
 /**
- * A row a replicated mutation wrote, as the fan finds what held it: its id, and each field its
- * table's indexes read, encoded as one `IndexKey` element. A deleted row has no keys.
- */
-export const changedRowValidator = v.object({
-  table: v.string(),
-  id: v.string(),
-  keys: v.array(v.object({ field: v.string(), key: v.bytes() })),
-});
-
-/**
  * `convex/server`'s `paginationOptsValidator`, restated so a replica running the component in the
  * browser never loads `convex/server`; it exports the same validator JSON, so the API is unchanged.
  */

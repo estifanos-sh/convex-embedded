@@ -1,18 +1,14 @@
 import { v } from "convex/values";
 
 import { hostedError } from "../lib/error";
-import { api, internal } from "./_generated/api";
+import { api } from "./_generated/api";
 import { Meter } from "./meter";
 import { Collection } from "./collection";
-import { Fan, fanCursorValidator } from "./fan";
-import { changedRowValidator } from "./model";
-import { Flags } from "./flags";
 import { Grants } from "./grants";
-import { Holders } from "./holders";
 import { Pages, pageInputValidator, pageValidator, scopeValidator } from "./pages";
 import { Joins } from "./joins";
 import { Pass } from "./pass";
-import { internalMutation, mutation, query, type Id, type MutationCtx } from "./server";
+import { internalMutation, mutation, query } from "./server";
 
 /** A re-run mutation reads and writes at most this many pages. */
 const MAX_PAGES = 6;
@@ -35,16 +31,6 @@ export const read = query({
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "An embedded page read names too many pages.");
     const pages = new Pages(ctx);
     return { epoch: await pages.epoch(), pages: await pages.read(scope, pageIds) };
-  },
-});
-
-/** The replica's dirty pages (`Pages.inbox`), and the deployment's epoch, as `read` answers it. */
-export const inbox = query({
-  args: scopeValidator,
-  returns: v.object({ epoch: v.number(), pageIds: v.array(v.id("pages")) }),
-  handler: async (ctx, scope) => {
-    const pages = new Pages(ctx);
-    return { epoch: await pages.epoch(), pageIds: await pages.inbox(scope) };
   },
 });
 
@@ -112,35 +98,6 @@ export const close = mutation({
   handler: async (ctx, { pageId, ...scope }) => await new Pages(ctx).delete(scope, pageId),
 });
 
-/**
- * The rows a hosted mutation wrote, handed to the fan (`Fan.schedule`); a replay hands its rows
- * over in its commit.
- */
-export const changed = mutation({
-  args: { rows: v.array(changedRowValidator) },
-  returns: v.null(),
-  handler: async (ctx, { rows }) => {
-    await new Fan(ctx).schedule(rows);
-    return null;
-  },
-});
-
-/** Dirties the pages the rows reach, and schedules the rest once its budget is spent. */
-export const fan = internalMutation({
-  args: { rows: v.array(changedRowValidator), at: v.optional(fanCursorValidator) },
-  returns: v.null(),
-  handler: async (ctx, { rows, at }) => {
-    const rest = await new Fan(ctx).run(rows, at);
-    if (rest !== null) {
-      await ctx.scheduler.runAfter(0, internal.rows.fan, {
-        rows: rows.slice(rest.row),
-        at: { ...rest, row: 0 },
-      });
-    }
-    return null;
-  },
-});
-
 /** One step of the pass `key` names (`Pass`). */
 export const pass = internalMutation({
   args: { key: v.string() },
@@ -149,11 +106,9 @@ export const pass = internalMutation({
     await new Pass(ctx).run(key, async (work) => {
       switch (work.pass) {
         case "prune":
-          return (await prune(ctx, work.pageId)) ? work : null;
+          return (await new Pages(ctx).forget(new Meter(ctx), work.pageId)) ? work : null;
         case "release":
           return (await new Collection(ctx).run(work.selection)) ? work : null;
-        case "touch":
-          return (await new Fan(ctx).touch(work.table)) ? work : null;
         case "sweep":
           return (await new Joins(ctx.db).sweep(work.join, new Meter(ctx))) ? work : null;
       }
@@ -161,31 +116,6 @@ export const pass = internalMutation({
     return null;
   },
 });
-
-/**
- * Deletes a page's holders of generations before its flag's, or all of them and its members once
- * the page is gone, one slice at a time, a holder read only while the meter holds back a whole
- * document; whether any are left.
- */
-async function prune(ctx: MutationCtx, pageId: Id<"pages">): Promise<boolean> {
-  const meter = new Meter(ctx);
-  const holders = new Holders(ctx, meter);
-  const flag = await new Flags(ctx).read(pageId);
-  for (;;) {
-    if (await meter.spent()) return true;
-    const stale = await ctx.db
-      .query("holders")
-      .withIndex("by_pageid_and_generation", (q) =>
-        flag === null
-          ? q.eq("pageId", pageId)
-          : q.eq("pageId", pageId).lt("generation", flag.generation),
-      )
-      .first();
-    if (stale === null) break;
-    await holders.remove(stale);
-  }
-  return flag === null && (await new Pages(ctx).forget(meter, pageId));
-}
 
 export const epoch = query({
   args: {},
@@ -208,7 +138,7 @@ export const rotate = mutation({
 });
 
 /**
- * Removes a replica a cleared store left: its pages and holders, and its pins and snapshot holds
+ * Removes a replica a cleared store left: its pages, and its pins and snapshot holds
  * (`sequencer.unpin`), in slices. It never pushes again, so nothing else would release a pin or a
  * hold that keeps a field's floor.
  */
@@ -218,19 +148,6 @@ export const remove = mutation({
   handler: async (ctx, selection) => {
     await new Pass(ctx).start({ pass: "release", selection });
     await ctx.scheduler.runAfter(0, api.sequencer.unpin, { replicaId: selection.replicaId });
-    return null;
-  },
-});
-
-/**
- * An operator's action after writes that bypassed the replicated builders (a dashboard edit, an
- * import, a raw mutation): dirties every page that read `table`, one slice at a time.
- */
-export const touch = mutation({
-  args: { table: v.string() },
-  returns: v.null(),
-  handler: async (ctx, { table }) => {
-    await new Pass(ctx).start({ pass: "touch", table });
     return null;
   },
 });

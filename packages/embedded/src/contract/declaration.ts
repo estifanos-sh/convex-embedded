@@ -16,9 +16,6 @@ export const WIRE_DECLARATION = {
       identity: {
         fields: ["contractIds", "kind"],
       },
-      inbox: {
-        fields: ["epoch", "kind", "replicaId", "runtime"],
-      },
       feed: {
         fields: ["after", "cap", "field", "kind", "limit", "runtime", "seq"],
         optional: ["cap"],
@@ -41,13 +38,11 @@ export const WIRE_DECLARATION = {
           "kind",
           "replicaId",
           "runtime",
-          "watch",
         ],
-        optional: ["after", "boundary", "end", "watch"],
+        optional: ["after", "boundary", "end"],
       },
       rerun: {
-        fields: ["epoch", "kind", "pageIds", "replicaId", "runtime", "watch"],
-        optional: ["watch"],
+        fields: ["bases", "epoch", "kind", "pageIds", "replicaId", "runtime"],
       },
     },
     push: {
@@ -80,19 +75,18 @@ export const WIRE_DECLARATION = {
     },
     errors: ["EMBEDDED_PROTOCOL_MISMATCH"],
     discriminators: {
-      pull: ["identity", "inbox", "feed", "snapshot", "watch", "open", "rerun"],
+      pull: ["identity", "feed", "snapshot", "watch", "open", "rerun"],
       push: ["batch", "upload", "uploaded", "open", "close"],
     },
   },
   /**
    * What one request may carry or ask for, which the device and the deployment each enforce: rows
-   * per page, pages per re-run, pages an inbox lists, and the characters of a settlement's reason.
+   * per page, pages per re-run, and the characters of a settlement's reason.
    */
   requests: {
     owner: "server",
     pageRows: 64,
     pageBatch: 6,
-    inboxPages: 64,
     reasonChars: 512,
   },
 } as const;

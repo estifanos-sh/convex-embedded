@@ -1,6 +1,6 @@
-//! The row-sync pull lane: the pages a replica holds for the scope's replicated queries, its one
-//! inbox subscription, and the re-runs that bring its dirty pages current. Every page write goes
-//! through the pull lane's write queue, one batch at a time.
+//! The row-sync pull lane: the pages a replica holds for the scope's replicated queries, the
+//! watches that keep them current, and the re-runs that tile or read them whole again. Every page
+//! write goes through the pull lane's write queue, one batch at a time.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Bound;
@@ -14,7 +14,7 @@ use super::{
     RemoteSubscription,
 };
 use crate::{
-    page::{Answered, Inbox, PageAnswer, PageRead, PageRequest, Taken, Watch, Watched, PAGE_BATCH},
+    page::{Answered, PageAnswer, PageRead, PageRequest, Taken, Watch, Watched, PAGE_BATCH},
     protocol, pull,
     push::ReplicaId,
     sync::{FunctionResult, QueryId, SubscriberId, Timestamp, Value},
@@ -320,7 +320,7 @@ enum Pass {
 }
 
 /// A reconcile's stages, in order: the retired replicas' pages removed, released pages closed,
-/// entries without a page opened, and the inbox taken up, until nothing rebased or reopened.
+/// entries without a page opened, and the watches taken up, until nothing rebased or reopened.
 enum Stage {
     Retire(ReplicaId),
     /// Closing `closing`; the `first` close ends the reconcile when nothing is held or scoped.
@@ -351,24 +351,6 @@ struct Work {
 enum Endpoint {
     End(String),
     Last(String),
-}
-
-/// The replica's one inbox subscription.
-#[derive(Debug, Default)]
-pub(crate) enum InboxState {
-    #[default]
-    Closed,
-    Open {
-        subscriber_id: SubscriberId,
-        /// The stamp of the inbox result whose pages this lane last took up, forgotten by each
-        /// page mutation: Convex sends no result that equals the last, so a page dirtied again
-        /// after its re-run read it is listed by a result equal to this one.
-        observed: Option<u64>,
-        /// The newest commit this lane's own page mutations answered at. An inbox result from
-        /// before it may still list the pages they cleaned, so none is acted on until the results
-        /// reach it.
-        fence: Option<Timestamp>,
-    },
 }
 
 /// Where a scope entry stands, for the counts a tick reports.
@@ -408,8 +390,8 @@ enum Mark {
     Invalid,
     /// The handler refused its first page.
     Refused,
-    /// Its pages' merge history could not be prepared: reported once, and not opened again while
-    /// it stays in the scope.
+    /// The store refused its page's answer even after a whole re-read: reported once, and read
+    /// whole again only on the page's next changed answer or a reconnect.
     Failed,
     /// A later page whose cursor continues no held page.
     Orphaned,
@@ -424,7 +406,6 @@ pub(crate) struct RowsLane {
     pub pages: BTreeMap<String, HeldPage>,
     /// Each entry's pages by `scope \0 position`, so an entry's pages are one ordered range.
     entries: BTreeMap<String, String>,
-    pub inbox: InboxState,
     pub epoch: i64,
     restored: bool,
     /// The pages whose rows the store holds: restored, or written since.
@@ -471,12 +452,10 @@ pub(crate) struct RowsLane {
     asking: Option<Asking>,
     pass: Pass,
     owed: bool,
-    /// The entries the clock opened again that have not landed yet: the lane fails until they do.
-    trying: BTreeSet<String>,
-    /// Each entry the store refused even after a whole re-read, held back and opened again when
-    /// the host's reconnect clock fires, ever less often, until it lands. A page the deployment
-    /// refuses is never here: its watch answers again when Convex runs it again.
-    due: BTreeSet<String>,
+    /// Each held page whose answer the store refused even after a whole re-read, with the base
+    /// the deployment holds it at: its entry stays refused, and the page is read whole again only
+    /// on its event, a watch answer that changed what it answers or a reconnect, never on a clock.
+    refusing: BTreeMap<String, Option<i64>>,
     /// The deployment time each held page's landed answer was read at, by page, and the same
     /// pages ordered by it: the earliest is the time every held page has answered at or after.
     answered: BTreeMap<String, u64>,
@@ -493,7 +472,8 @@ pub(crate) struct RowsLane {
     /// The newest fence a re-run or an `ack` set: until the results reach it, the deployment's
     /// write is not yet one the watches have answered after.
     through: Option<Timestamp>,
-    /// Pages the observed inbox listed, or whose watch split, that no re-run has taken up yet.
+    /// Pages whose watch split or answered against a base the store does not hold, that no
+    /// re-run has taken up yet.
     backlog: Backlog,
     /// Each held page's watch while the replica watches its pages, by page, and the page each
     /// watch's query answers for.
@@ -521,8 +501,8 @@ pub(crate) struct RowsLane {
     /// page's watch is not taken up while it stands here: an answer made before the deployment
     /// learns of it would leave out a row that changed back.
     acks: BTreeMap<String, Taken>,
-    /// Pages to release on the deployment: listed by the inbox but unknown here, dropped because
-    /// the store could not hold what they answered, or whose entry left the scope.
+    /// Pages to release on the deployment: dropped because the store could not hold what they
+    /// answered, or whose entry left the scope.
     closing: BTreeSet<String>,
     /// The store subscriptions of pages held at an epoch the deployment has left, dropped for
     /// history that went stale, or closed. Their rows stay until every scope entry holds a page
@@ -633,6 +613,13 @@ impl RowsLane {
         if held.primary() {
             self.mark(&held.scope, Mark::Landed, false);
         }
+        if self.refusing.remove(page_id).is_some()
+            && !self
+                .entry_pages(&held.scope)
+                .any(|(_, page_id)| self.refusing.contains_key(page_id))
+        {
+            self.mark(&held.scope, Mark::Failed, false);
+        }
         if self.entry_pages(&held.scope).next().is_none()
             && self
                 .standings
@@ -717,7 +704,6 @@ impl RowsLane {
             self.orphans.remove(key);
             self.rereading.remove(key);
             self.regranting.remove(key);
-            self.retried(key);
             self.pins.remove(key);
             self.repinning.remove(key);
             // The key stays named: pages of it that restore finds later close there.
@@ -987,62 +973,60 @@ impl RowsLane {
 
     /// The store refused a page's rows. The deployment believes this replica holds what it
     /// answered, so the page is dropped and its entry reads its pages whole again, every row
-    /// carried; an entry whose page the store refuses again after that read is held back, its
-    /// refusal reported once, and opened again later, ever less often, until it lands.
-    pub(crate) fn refuse(&mut self, pulls: &mut PullLane, page_id: &str, error: &RemoteError) {
-        let scope = self.pages.get(page_id).map(|page| page.scope.clone());
-        self.discard(pulls, page_id);
-        let Some(scope) = scope else {
-            return;
+    /// carried. A page the store refuses again after that read answers what this store cannot
+    /// hold: it stays held, its part cleared as a refused answer's is, its refusal reported once,
+    /// and it is read whole again only once its watch answers something else, or the session
+    /// reconnects. The write of a refused page that carries no row is the store's own failure.
+    pub(crate) fn refuse(
+        &mut self,
+        session: &mut Session,
+        pulls: &mut PullLane,
+        page_id: &str,
+        generation: u64,
+        error: RemoteError,
+    ) -> RemoteResult<()> {
+        let Some(held) = self.pages.get(page_id) else {
+            return Ok(());
         };
-        if self.rereading.insert(scope.clone()) {
-            return;
+        let scope = held.scope.clone();
+        if self.refusing.contains_key(page_id)
+            && held
+                .fresh
+                .as_ref()
+                .is_some_and(|fresh| fresh.generation == Some(generation))
+        {
+            return Err(error);
         }
-        let pages = self
-            .entry_pages(&scope)
-            .map(|(_, page_id)| page_id.clone())
-            .collect::<Vec<_>>();
-        for page_id in pages {
-            self.discard(pulls, &page_id);
+        if !self.refusing.contains_key(page_id) && self.rereading.insert(scope.clone()) {
+            self.discard(pulls, page_id);
+            return Ok(());
         }
+        self.refusing.entry(page_id.to_owned()).or_insert(held.base);
         if self.mark(&scope, Mark::Failed, true) {
-            self.refusals
-                .insert(scope.clone(), Some(error.cause().into()));
+            self.refusals.insert(scope, Some(error.cause().into()));
         }
-        self.retry(scope);
-    }
-
-    /// Schedules the entry `scope` for the reconnect clock.
-    fn retry(&mut self, scope: String) {
-        self.trying.remove(&scope);
-        self.due.insert(scope);
-    }
-
-    /// Forgets the entry `scope`'s retry: what it opened again landed, or left.
-    fn retried(&mut self, scope: &str) {
-        self.due.remove(scope);
-        self.trying.remove(scope);
-    }
-
-    /// Whether a failed entry waits for the reconnect clock.
-    #[must_use]
-    pub(crate) fn retrying(&self) -> bool {
-        !self.due.is_empty()
-    }
-
-    /// Whether a failed entry has not landed since it failed.
-    #[must_use]
-    pub(crate) fn failing(&self) -> bool {
-        !self.due.is_empty() || !self.trying.is_empty()
-    }
-
-    /// The reconnect clock fired, or the network came up: a failed entry is opened again.
-    pub(crate) fn retry_due(&mut self) {
-        for scope in std::mem::take(&mut self.due) {
-            self.trying.insert(scope.clone());
-            self.mark(&scope, Mark::Failed, false);
-            self.reopen(scope);
+        let Some(mut held) = self.pages.get(page_id).map(HeldPage::asked) else {
+            return Ok(());
+        };
+        let position = held.position.clone();
+        held.answer(Some(Self::nothing()));
+        let result = held.fresh.as_mut().and_then(|fresh| fresh.result.take());
+        self.hold(page_id, held);
+        let part = Part {
+            id: page_id.to_owned(),
+            position,
+            result,
+            page: None,
+        };
+        let generation = self.stage(session, pulls, page_id, Self::empty(), vec![part], true)?;
+        if let Some(fresh) = self
+            .pages
+            .get_mut(page_id)
+            .and_then(|page| page.fresh.as_mut())
+        {
+            fresh.generation = Some(generation);
         }
+        Ok(())
     }
 
     /// Opens an entry that may open and holds no page again on the turn's pass.
@@ -1087,11 +1071,19 @@ impl RowsLane {
                 self.answered_order.insert((at, page_id.to_owned()));
             }
         }
-        self.rereading.remove(&page.scope);
-        self.regranting.remove(&page.scope);
         let entry = page.scope.clone();
         let scope = page.primary().then(|| page.scope.clone());
-        self.retried(&entry);
+        // A refused page's cleared part landing is not its rows landing.
+        if !self.refusing.contains_key(page_id) {
+            self.rereading.remove(&entry);
+            self.regranting.remove(&entry);
+            if !self
+                .entry_pages(&entry)
+                .any(|(_, page_id)| self.refusing.contains_key(page_id))
+            {
+                self.mark(&entry, Mark::Failed, false);
+            }
+        }
         self.landed.insert(page_id.to_owned());
         if let Some(scope) = scope {
             self.mark(&scope, Mark::Landed, true);
@@ -1135,26 +1127,12 @@ impl RowsLane {
         self.retiring.as_deref().is_some_and(|held| held != replica)
     }
 
-    /// Whether the inbox or a watch holds a result, or a listed page, this lane has not taken up.
+    /// Whether a watch holds a result, or a page waits on a re-run, this lane has not taken up.
     #[must_use]
     pub(crate) fn unobserved(&self, session: &Session) -> bool {
-        let InboxState::Open {
-            subscriber_id,
-            observed,
-            fence,
-        } = &self.inbox
-        else {
-            return false;
-        };
-        // An inbox result behind its fence is one `take` will not take up until a later
-        // transition, which a quiet deployment never sends.
-        let current = fence.is_none_or(|fence| session.base.version().ts >= fence);
         let results = session.base.latest_results();
         !self.backlog.is_empty()
             || !self.acks.is_empty()
-            || results
-                .stamp(subscriber_id)
-                .is_some_and(|latest| current && Some(latest) != *observed)
             || results
                 .since(self.seen)
                 .any(|query| self.watching.contains_key(&query))
@@ -1170,9 +1148,6 @@ impl RowsLane {
     }
 
     pub(crate) fn clear(&mut self, session: &mut Session) {
-        if let InboxState::Open { subscriber_id, .. } = std::mem::take(&mut self.inbox) {
-            session.base.unsubscribe(subscriber_id);
-        }
         for watch in std::mem::take(&mut self.watches).into_values() {
             session.base.unsubscribe(watch.subscriber_id);
         }
@@ -1189,9 +1164,18 @@ impl RowsLane {
         self.staged.clear();
         self.acks.clear();
         self.unwatched = self.pages.keys().cloned().collect();
+        self.refusing.clear();
         self.backlog.clear();
         self.fences.clear();
         self.through = None;
+    }
+
+    /// The session connected again, which runs every query again as Convex's client does: each
+    /// page the store refused is read whole once more.
+    pub(crate) fn reconnected(&mut self) {
+        for page_id in std::mem::take(&mut self.refusing).into_keys() {
+            self.backlog.push_back(page_id);
+        }
     }
 
     /// The deployment time every held page has answered at or after, or `None` while one has not
@@ -1233,7 +1217,7 @@ impl RowsLane {
     }
 
     /// The deployment holds pages at `epoch`, and none of this replica's: every page held is
-    /// superseded, the inbox is taken up again there, and each scope entry opens a page again.
+    /// superseded, and each scope entry opens a page again there.
     fn rebase(&mut self, session: &mut Session, epoch: i64) {
         self.epoch = epoch;
         let pages = std::mem::take(&mut self.pages)
@@ -1251,8 +1235,6 @@ impl RowsLane {
         self.orphans.clear();
         self.rereading.clear();
         self.regranting.clear();
-        self.due.clear();
-        self.trying.clear();
         self.closing.clear();
         self.opening.clear();
         self.waiting = 0;
@@ -1314,7 +1296,7 @@ impl RowsLane {
         self.drive(session, pulls)
     }
 
-    /// Takes up the next batch the inbox lists, one at a time: a batch is re-run only once every
+    /// Takes up the next batch the watches answered, one at a time: a batch is re-run only once every
     /// page write the lane staged has landed, so no answer is ever written over one still queued.
     /// A rebase it meets opens the scope's pages again.
     pub(crate) fn advance(
@@ -1378,7 +1360,7 @@ impl RowsLane {
     }
 
     /// One step of a reconcile: pages whose entry left are closed, entries without a page open
-    /// one, and the inbox is taken up, until nothing rebased or reopened.
+    /// one, and the watches are taken up, until nothing rebased or reopened.
     fn reconcile(
         &mut self,
         session: &mut Session,
@@ -1435,7 +1417,7 @@ impl RowsLane {
                     self.settle(pulls);
                     return Ok(());
                 }
-                self.subscribe(session)?;
+                self.watched(session)?;
                 let ready = std::mem::take(&mut self.opening).into_iter().collect();
                 self.pass = Pass::Reconcile(Stage::Open(Opening {
                     ready,
@@ -1466,9 +1448,9 @@ impl RowsLane {
     fn looped(&mut self, session: &mut Session, pulls: &mut PullLane) -> RemoteResult<()> {
         let rebased = std::mem::take(&mut self.rebased);
         if !rebased && !std::mem::take(&mut self.reopening) {
-            // A page this pass opened or re-ran is written without holders, so only its watch keeps
-            // it current.
-            self.subscribe(session)?;
+            // Nothing on the deployment reaches a page but its watch, so every page this pass
+            // opened or re-ran is watched before the pass settles.
+            self.watched(session)?;
             self.settle(pulls);
             return Ok(());
         }
@@ -1477,25 +1459,6 @@ impl RowsLane {
             first: false,
             closing,
         });
-        Ok(())
-    }
-
-    /// Opens the replica's inbox subscription, once, and watches the pages held since.
-    fn subscribe(&mut self, session: &mut Session) -> RemoteResult<()> {
-        self.watched(session)?;
-        if !matches!(self.inbox, InboxState::Open { .. }) {
-            let replica = session.replica()?;
-            let args = Inbox::args(&session.config.runtime, replica.as_str(), self.epoch)?;
-            let subscriber_id = session
-                .base
-                .subscribe(protocol::pull_function()?.into_udf_path(), args);
-            session.need()?;
-            self.inbox = InboxState::Open {
-                subscriber_id,
-                observed: None,
-                fence: None,
-            };
-        }
         Ok(())
     }
 
@@ -1597,9 +1560,9 @@ impl RowsLane {
         )
     }
 
-    /// What the inbox and the watches answered since the lane last looked: a watch's answers are
-    /// taken up at once, and the next batch the inbox lists comes back as the work it needs, the
-    /// pages to close and the batch to re-run, when it needs the deployment.
+    /// What the watches answered since the lane last looked: their answers are taken up at once,
+    /// and the next batch of pages to re-run comes back as the work it needs, the pages to close
+    /// and the batch to re-run, when it needs the deployment.
     fn take(
         &mut self,
         session: &mut Session,
@@ -1638,46 +1601,6 @@ impl RowsLane {
                 return Ok(None);
             }
         }
-        if self.backlog.is_empty() {
-            let InboxState::Open {
-                subscriber_id,
-                observed,
-                fence,
-            } = &mut self.inbox
-            else {
-                return Ok(None);
-            };
-            let current = fence.is_none_or(|fence| session.base.version().ts >= fence);
-            let results = session.base.latest_results();
-            let Some(latest) = results
-                .stamp(subscriber_id)
-                .filter(|latest| current && Some(*latest) != *observed)
-            else {
-                return Ok(None);
-            };
-            match results.get(subscriber_id) {
-                Some(FunctionResult::Value(_)) => {}
-                Some(result) => {
-                    return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, result))
-                }
-                None => return Ok(None),
-            }
-            *observed = Some(latest);
-            let Some(FunctionResult::Value(value)) = session.base.lift(*subscriber_id) else {
-                return Ok(None);
-            };
-            match Inbox::decode(value)? {
-                Answered::Pages(inbox) => {
-                    for page_id in inbox.page_ids {
-                        self.backlog.push_back(page_id);
-                    }
-                }
-                Answered::Rebase(epoch) => {
-                    self.rebase(session, epoch);
-                    return Ok(None);
-                }
-            }
-        }
         let mut batch = Vec::with_capacity(PAGE_BATCH);
         while batch.len() < PAGE_BATCH {
             let Some(page_id) = self.backlog.pop_front() else {
@@ -1685,8 +1608,6 @@ impl RowsLane {
             };
             if self.pages.contains_key(&page_id) {
                 batch.push(page_id);
-            } else {
-                self.closing.insert(page_id);
             }
         }
         let closing = self.plan().into();
@@ -1797,9 +1718,8 @@ impl RowsLane {
             }
             Asked::Hold { read, snapshot } => {
                 // A re-run read each page as it stands now: an answer its watch gave from before
-                // the re-run's commit (a pending page's split, once the inbox listed it too) is
-                // acted on only once the results reach that commit, so no page is re-run twice
-                // for one split.
+                // the re-run's commit (a pending page's split) is acted on only once the results
+                // reach that commit, so no page is re-run twice for one split.
                 if let Then::Rerun { batch } = &then {
                     let fence = session.base.max_observed_timestamp();
                     for page_id in batch {
@@ -1807,16 +1727,6 @@ impl RowsLane {
                     }
                 }
                 let snapshot = if read.is_none() { at } else { snapshot };
-                if let (
-                    false,
-                    InboxState::Open {
-                        observed, fence, ..
-                    },
-                ) = (matches!(then, Then::Ack { .. }), &mut self.inbox)
-                {
-                    *fence = session.base.max_observed_timestamp();
-                    *observed = None;
-                }
                 let FunctionResult::Value(value) = result else {
                     return Err(function_result_error(PAGE_ENDPOINT, &result));
                 };
@@ -2105,6 +2015,7 @@ impl RowsLane {
                 },
             );
         }
+        session.need()?;
         Ok(true)
     }
 
@@ -2223,6 +2134,17 @@ impl RowsLane {
                     return Err(RemoteError::protocol(
                         "embedded:pull watch answered another page",
                     ));
+                }
+                // A page the store refused is answered at the base its refused answer left it
+                // at, changing nothing, until what it answers changes: only then is it read
+                // whole again.
+                if let Some(at) = self.refusing.get(page_id) {
+                    if answer.base().is_some() && answer.base() == *at && !answer.owed() {
+                        watch.taken = Some(latest);
+                        settled.push(watch.subscriber_id);
+                        return Ok(());
+                    }
+                    self.refusing.remove(page_id);
                 }
                 if let Some(held) = self.pages.get(page_id) {
                     // Rows answered against a base the store does not hold (a refused answer
@@ -2395,17 +2317,7 @@ impl RowsLane {
         };
         let page = Self::empty();
         let key = format!("{ORPHAN_KEY}{scope}");
-        let part = PullLane::result_part(
-            descriptor,
-            String::new(),
-            pull::PullResult {
-                skeleton: Value::Null,
-                rows: Vec::new(),
-                fields: Vec::new(),
-                hash: None,
-            },
-            None,
-        );
+        let part = PullLane::result_part(descriptor, String::new(), Self::nothing(), None);
         let (write, _, fields) = PullLane::prepare_page(session, page, &key, vec![part]);
         pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
@@ -2454,12 +2366,7 @@ impl RowsLane {
                     // rows, files and fields it held stay in the store. Nothing asks for it again:
                     // its watch answers anew when Convex runs it again, once what the run read
                     // changes or the deployment's functions do, as Convex reruns a query.
-                    held.answer(Some(pull::PullResult {
-                        skeleton: Value::Null,
-                        rows: Vec::new(),
-                        fields: Vec::new(),
-                        hash: None,
-                    }));
+                    held.answer(Some(Self::nothing()));
                     Some((page_id, Self::empty(), true))
                 }
                 PageAnswer::Pending { page_id } => {
@@ -2534,6 +2441,16 @@ impl RowsLane {
         Ok(tick)
     }
 
+    /// A result that holds no page: a refused page's part.
+    fn nothing() -> pull::PullResult {
+        pull::PullResult {
+            skeleton: Value::Null,
+            rows: Vec::new(),
+            fields: Vec::new(),
+            hash: None,
+        }
+    }
+
     fn empty() -> pull::PullPage {
         pull::PullPage {
             base: 0,
@@ -2606,12 +2523,7 @@ impl RowsLane {
                 }
                 // A pending page's part holds no page, so its query's result does not join until
                 // the deployment answers it.
-                let result = result.unwrap_or(pull::PullResult {
-                    skeleton: Value::Null,
-                    rows: Vec::new(),
-                    fields: Vec::new(),
-                    hash: None,
-                });
+                let result = result.unwrap_or_else(Self::nothing);
                 results.push(PullLane::result_part(descriptor, position, result, page));
             }
         }

@@ -53,7 +53,6 @@ object Limits {
   const val joinRowBytes: Long = 256L
   const val joinValueBytes: Long = 128L
   const val mintPage: Long = 32L
-  const val fanRows: Long = 1024L
   const val stepArgumentBytes: Long = 256L
   const val detachDocumentsRead: Long = 4L
   const val detachBytesRead: Long = 8192L

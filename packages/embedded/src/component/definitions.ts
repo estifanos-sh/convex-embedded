@@ -6,7 +6,7 @@ import {
   revisionValidator,
 } from "../contract/revision";
 import { paginationOptsValidator } from "./model";
-import { Revisions, type Holder } from "./revision";
+import { Revisions } from "./revision";
 import type { MutationCtx, QueryCtx } from "./server";
 
 // The `rev` module's functions as plain definitions: the deployment registers them with Convex's
@@ -43,8 +43,8 @@ export const revisionFunctions = {
   create: {
     args: created,
     returns: revisionValidator,
-    handler: (ctx: MutationCtx, args: ObjectType<typeof created>, holder?: Holder) =>
-      new Revisions(ctx, holder).create({ ...args, origin: "savepoint" }),
+    handler: (ctx: MutationCtx, args: ObjectType<typeof created>) =>
+      new Revisions(ctx).create({ ...args, origin: "savepoint" }),
   },
 
   /**
@@ -54,8 +54,8 @@ export const revisionFunctions = {
   retain: {
     args: retained,
     returns: revisionValidator,
-    handler: (ctx: MutationCtx, args: ObjectType<typeof retained>, holder?: Holder) =>
-      new Revisions(ctx, holder).create(args),
+    handler: (ctx: MutationCtx, args: ObjectType<typeof retained>) =>
+      new Revisions(ctx).create(args),
   },
 
   get: {
@@ -75,14 +75,14 @@ export const revisionFunctions = {
   restore: {
     args: at,
     returns: revisionValidator,
-    handler: (ctx: MutationCtx, args: ObjectType<typeof at>, holder?: Holder) =>
-      new Revisions(ctx, holder).restore(args.table, args.rowId, args.revId),
+    handler: (ctx: MutationCtx, args: ObjectType<typeof at>) =>
+      new Revisions(ctx).restore(args.table, args.rowId, args.revId),
   },
 
   remove: {
     args: at,
     returns: v.null(),
-    handler: (ctx: MutationCtx, args: ObjectType<typeof at>, holder?: Holder) =>
-      new Revisions(ctx, holder).remove(args.table, args.rowId, args.revId),
+    handler: (ctx: MutationCtx, args: ObjectType<typeof at>) =>
+      new Revisions(ctx).remove(args.table, args.rowId, args.revId),
   },
 };

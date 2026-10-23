@@ -11,11 +11,7 @@
 import type * as bounds from "../bounds.js";
 import type * as collection from "../collection.js";
 import type * as definitions from "../definitions.js";
-import type * as ends from "../ends.js";
-import type * as fan from "../fan.js";
-import type * as flags from "../flags.js";
 import type * as grants from "../grants.js";
-import type * as holders from "../holders.js";
 import type * as joins from "../joins.js";
 import type * as local from "../local.js";
 import type * as meter from "../meter.js";
@@ -92,11 +88,7 @@ const fullApi: ApiFromModules<{
   bounds: typeof bounds;
   collection: typeof collection;
   definitions: typeof definitions;
-  ends: typeof ends;
-  fan: typeof fan;
-  flags: typeof flags;
   grants: typeof grants;
-  holders: typeof holders;
   joins: typeof joins;
   local: typeof local;
   meter: typeof meter;

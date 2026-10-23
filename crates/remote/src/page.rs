@@ -1,5 +1,6 @@
-//! The row-sync wire: the replica's inbox of dirty pages, and the `embedded:page` requests that
-//! open, re-run and close the pages it holds.
+//! The row-sync wire: the `embedded:pull` reads that open and re-run the pages a replica holds and
+//! the watches that keep them current, and the `embedded:page` requests that hold, acknowledge and
+//! close them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,16 +16,7 @@ use crate::{
 /// Pages one re-run mutation takes; the deployment refuses more.
 pub const PAGE_BATCH: usize = storage::WIRE_PAGE_BATCH;
 
-/// Page ids one inbox result lists at most.
-pub const INBOX_PAGES: usize = storage::WIRE_INBOX_PAGES;
-
-/// The dirty pages the deployment lists for one replica, at most [`INBOX_PAGES`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Inbox {
-    pub page_ids: Vec<String>,
-}
-
-/// What an inbox read or a page request answered: its pages, or the epoch the deployment holds
+/// What a page read or a page request answered: its pages, or the epoch the deployment holds
 /// pages at when the replica is at another (`{ kind: "epoch" }`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answered<T> {
@@ -45,46 +37,6 @@ impl<T> Answered<T> {
         fields.only(&["kind", "epoch"])?;
         let epoch = epoch.ok_or_else(|| RemoteError::protocol("an epoch answer names no epoch"))?;
         Ok(Some(Self::Rebase(epoch)))
-    }
-}
-
-impl Inbox {
-    /// The inbox subscription's arguments for `replica_id` at `epoch`.
-    pub fn args(
-        runtime: &RuntimeWireIdentity,
-        replica_id: &str,
-        epoch: i64,
-    ) -> RemoteResult<ConvexArgs> {
-        Ok(Object::default()
-            .text("kind", "inbox")
-            .text("replicaId", replica_id)
-            .number("epoch", epoch)
-            .value("runtime", runtime.value())
-            .request())
-    }
-
-    pub fn decode(value: Value) -> RemoteResult<Answered<Self>> {
-        let mut fields = Fields::open(value, "embedded:pull inbox")?;
-        if let Some(Answered::Rebase(epoch)) = Answered::<()>::rebase(&fields)? {
-            return Ok(Answered::Rebase(epoch));
-        }
-        let ids = fields.array("pageIds")?;
-        fields.only(&[])?;
-        let page_ids = ids
-            .into_iter()
-            .map(|id| match id {
-                Value::String(id) => Ok(id),
-                _ => Err(RemoteError::protocol(
-                    "embedded:pull inbox page id is not text",
-                )),
-            })
-            .collect::<RemoteResult<Vec<_>>>()?;
-        if page_ids.len() > INBOX_PAGES {
-            return Err(RemoteError::protocol(
-                "embedded:pull inbox lists too many pages",
-            ));
-        }
-        Ok(Answered::Pages(Self { page_ids }))
     }
 }
 
@@ -179,7 +131,7 @@ impl PageRequest {
         matches!(self, Self::Open { .. } | Self::Rerun { .. })
     }
 
-    /// The request's arguments; a read asks the deployment to keep its pages current.
+    /// The request's arguments.
     pub fn args(
         &self,
         runtime: &RuntimeWireIdentity,
@@ -276,9 +228,6 @@ impl PageRequest {
                 "remove"
             }
         };
-        if self.reads() {
-            request = request.value("watch", Value::Boolean(true));
-        }
         Ok(request
             .text("kind", kind)
             .text("replicaId", replica_id)
@@ -495,7 +444,7 @@ pub enum PageAnswer {
     /// Its rows: its members (every one, or what a watch changed of them), full documents only
     /// for the rows whose hash changed.
     Rows { page_id: String, page: PullPage },
-    /// A split's remainder, held dirty with nothing registered yet; the inbox lists it.
+    /// A split's remainder, held dirty with nothing read yet; its watch answers it split.
     Pending { page_id: String },
     /// The replica no longer holds the page.
     Closed { page_id: String },
@@ -536,6 +485,13 @@ impl PageAnswer {
             } => Some(*base),
             _ => None,
         }
+    }
+
+    /// Whether the answer's rows changed what the deployment answered against: a body carried, a
+    /// row dropped or a part carried.
+    #[must_use]
+    pub(crate) fn owed(&self) -> bool {
+        matches!(self, Self::Rows { page, .. } if page.owed())
     }
 
     /// Whether the answer leaves its part standing, carrying none.

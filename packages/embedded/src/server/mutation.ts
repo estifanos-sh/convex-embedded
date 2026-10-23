@@ -139,7 +139,7 @@ export class Mutation {
       await run.close();
       if (writes.length > 0)
         await ctx.runMutation(component.sequencer.write, { writes: await this.#queued(writes) });
-      await this.#fan(ctx, run.capture);
+      await this.#detach(ctx, run.capture);
       return result;
     } catch (error) {
       // A run past a Convex limit is refused typed, naming the limit, as a device's is.
@@ -235,7 +235,7 @@ export class Mutation {
       ),
       stood: stood(replay.ahead),
     });
-    await this.#fan(ctx, capture);
+    await this.#detach(ctx, capture);
     // The answer discloses only the rows this run of the handler wrote: a row the device's run
     // wrote and this one left as it was is answered by nothing, and its device settles it onto the
     // row its pages hold.
@@ -264,14 +264,9 @@ export class Mutation {
     return queued;
   }
 
-  /**
-   * The pages the run's plain writes reach, dirtied, and the collaborative fields of each row it
-   * deleted, detached for collection.
-   */
-  async #fan(ctx: Ctx, capture: Capture): Promise<void> {
+  /** The collaborative fields of each row the run deleted, detached for collection. */
+  async #detach(ctx: Ctx, capture: Capture): Promise<void> {
     const { component } = this.installation;
-    const rows = await capture.changed();
-    if (rows.length > 0) await ctx.runMutation(component.rows.changed, { rows });
     const deleted = await capture.deleted();
     if (deleted.length > 0) await ctx.runMutation(component.sequencer.detach, { rows: deleted });
   }

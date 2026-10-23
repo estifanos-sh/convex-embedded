@@ -50,7 +50,6 @@ extension Wire {
     static let joinRowBytes: Int = 256
     static let joinValueBytes: Int = 128
     static let mintPage: Int = 32
-    static let fanRows: Int = 1024
     static let stepArgumentBytes: Int = 256
     static let detachDocumentsRead: Int = 4
     static let detachBytesRead: Int = 8192
