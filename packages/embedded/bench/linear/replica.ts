@@ -142,11 +142,15 @@ export class Replica implements ReplicaPort {
     });
   }
 
-  /** Calls `answered` with each answer of `reference` the device's watch gives; answers its stop. */
+  /**
+   * Calls `answered` with each answer of `reference` the device's watch gives, and `failed` with
+   * each error it answers; answers its stop.
+   */
   watch<T>(
     reference: FunctionReference<"query">,
     args: Record<string, Value>,
     answered: (answer: T) => void,
+    failed?: (error: unknown) => void,
   ): () => void {
     const watch: Watch<T> = this.client().watchQuery(reference, args);
     const check = () => {
@@ -155,6 +159,7 @@ export class Replica implements ReplicaPort {
         answer = watch.localQueryResult();
       } catch (error) {
         this.refused = String(error).slice(0, 300);
+        failed?.(error);
         return;
       }
       if (answer !== undefined) answered(answer);
@@ -188,6 +193,11 @@ export class Replica implements ReplicaPort {
   /** Stops handing this thread the socket's frames. */
   untap(): void {
     this.opened.untap();
+  }
+
+  /** Arms the store thread's fault: every store turn from the next on throws. */
+  fail(): Promise<void> {
+    return this.opened.fault();
   }
 
   /** The device's network, which its store's thread dials over. */

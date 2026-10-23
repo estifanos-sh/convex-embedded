@@ -70,6 +70,7 @@ export class NativeStore implements StoreBinding {
   private socket?: SocketTransport;
   private readonly native: CallBinding;
   private readonly lifecycle: Lifecycle;
+  private readonly client: Performer;
 
   /**
    * @param transport The store's loop, and the client that performs the effects of each of its
@@ -90,6 +91,7 @@ export class NativeStore implements StoreBinding {
     const native = new CallBinding(transport);
     this.native = native;
     const { client } = transport;
+    this.client = client;
     const remote = new CoreRemote(client);
     const lifecycle = new Lifecycle(client);
     this.lifecycle = lifecycle;
@@ -286,5 +288,10 @@ export class NativeStore implements StoreBinding {
 
   async close(): Promise<void> {
     await this.native.close();
+  }
+
+  /** Ends the core under its host: what broke is outside it, as a trap of the module it runs in. */
+  fail(error: Error): void {
+    this.client.fail(error);
   }
 }

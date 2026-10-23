@@ -1,4 +1,10 @@
-import { EmbeddedInvariantError, embeddedFailure, errorMessage, storageError } from "../lib/error";
+import {
+  EmbeddedError,
+  EmbeddedInvariantError,
+  embeddedFailure,
+  errorMessage,
+  storageError,
+} from "../lib/error";
 import {
   readEffect,
   reply,
@@ -116,8 +122,21 @@ export class Performer {
     return step;
   }
 
+  /**
+   * The core ended under its host (a turn threw, its reply did not read, or the module under it
+   * trapped): what waits on it is refused, and the host tells its supervisor and every watch.
+   */
   fail(error: unknown): void {
-    this.close(storageError(error));
+    if (this.state.kind === "closed") return;
+    const failure = storageError(error);
+    const ended =
+      failure instanceof EmbeddedError
+        ? failure
+        : new EmbeddedError("EMBEDDED_RUNTIME", `embedded store ended: ${failure.message}`, {
+            cause: error,
+          });
+    this.close(ended);
+    this.host.end(ended);
   }
 
   close(error: Error): void {

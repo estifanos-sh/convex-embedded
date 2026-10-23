@@ -18,6 +18,7 @@ import type { TransferSurface } from "../../src/storage/types";
 import { Crossings as Calls } from "../ab/crossings";
 import { Allocations } from "./allocations";
 import { benchApplication } from "./application";
+import { Fault } from "./fault";
 import { Outage } from "./outage";
 import type { Asked, Told } from "./threaded";
 
@@ -91,6 +92,7 @@ class DeviceHost implements ThreadHost {
   private readonly artifact: Artifact;
   /** Every store call the addon answers, counted from before the store opens. */
   private readonly calls: Calls;
+  private readonly fault: Fault;
   private store: NativeStore | undefined;
   private readonly asked = new Map<number, () => void>();
   private next = 1;
@@ -109,6 +111,7 @@ class DeviceHost implements ThreadHost {
         ? NativeHost.artifact()
         : Artifact.decode(require(data.addon), data.addon);
     this.calls = Calls.wrap(this.artifact.module);
+    this.fault = Fault.wrap(this.artifact.module);
     this.tapped = data.taps !== undefined;
     this.outage = new Outage(this.tap(new WsDialer()), data.down === true);
     this.performers = {
@@ -159,6 +162,9 @@ class DeviceHost implements ThreadHost {
       case "untap":
         this.tapped = false;
         return;
+      case "fault":
+        this.fault.arm();
+        return this.reply(asked.id, null);
       case "network":
         if (asked.cut === true) this.outage.cut();
         else this.outage.down = asked.down;

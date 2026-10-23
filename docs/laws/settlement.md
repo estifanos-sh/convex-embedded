@@ -270,8 +270,14 @@ panic, and nothing waits on the dead job. The native artifacts unwind, so the No
 and the host library's core catch it at the job boundary (`EmbeddedStore::job`) and
 serve on, and a panic in the replication client ends the client alone (`RemoteDriver::panicked`);
 the browser module aborts, so the call traps and the worker's `WasmInstance` answers in its place,
-never entering the module again, and its store is abandoned. A store instance ends only by an
-event: a failed durable sync, a panic or trap, or its owner's close. Elapsed time never ends one: a store slow by any amount is
+never entering the module again, and its store is abandoned. A turn of the host's loop that
+throws (the core's exchange, or the host reading or performing what it released) ends the core
+under its host as a trap does, one end on every host (`Host.end`): every call waiting on it rejects
+and every open watch answers the failure, `EMBEDDED_RUNTIME` unless it carries a code of its own,
+and a watch opened after it answers at once; the client's local connection reads `failed`; a
+worker's supervision abandons the store and fails its pages, which answer their own watches. A
+store instance ends only by an event: a failed durable sync, a panic or trap, a host turn that
+threw, or its owner's close. Elapsed time never ends one: a store slow by any amount is
 waited for, and one that stops with no event hangs, as a page's own infinite loop would; a socket
 silent for 60 s is closed and reconnected, as Convex's client does, a retry that changes no outcome.
 

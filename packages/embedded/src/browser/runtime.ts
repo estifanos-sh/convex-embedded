@@ -194,6 +194,7 @@ export class BrowserWorker {
         EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
       );
       store = opened;
+      wasm.instance.watch((error) => opened.fail(error));
       progress({ name: "store-setup" });
       const bundle = await loading;
       await installing;
@@ -203,19 +204,7 @@ export class BrowserWorker {
       opening.event("ready");
       trace.close(opening);
       page()?.frame({ local: { status: "ready" } });
-      worker = new Worker(
-        trace,
-        options.page,
-        runner,
-        opened,
-        performers,
-        () => opfs.close(),
-        (supervised, abandon) =>
-          wasm.instance.watch((error) => {
-            supervised.page?.frame(failed(error));
-            abandon(error);
-          }),
-      );
+      worker = new Worker(trace, options.page, runner, opened, performers, () => opfs.close());
       return worker;
     } catch (error) {
       opening.event("degraded", {

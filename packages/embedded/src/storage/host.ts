@@ -28,6 +28,9 @@ export class Host {
   /** The source each client's provider was last set to; a cleared one has none. */
   private readonly sources = new Map<number, AuthSource | undefined>();
   private watches = 0;
+  /** What ended the core under its host, once a turn threw or the module under it trapped. */
+  private failure: Error | undefined;
+  private readonly ends = new Set<(error: Error) => void>();
 
   start(options: RemoteStartOptions): void {
     this.options = options;
@@ -37,10 +40,11 @@ export class Host {
     this.options = undefined;
   }
 
-  /** Files a watch's handler under the id the core knows it by. */
+  /** Files a watch's handler under the id the core knows it by; one of an ended core is answered. */
   watching(handler: WatchHandler): number {
     this.watches += 1;
-    this.watched.set(this.watches, handler);
+    if (this.failure === undefined) this.watched.set(this.watches, handler);
+    else handler.end(this.failure);
     return this.watches;
   }
 
@@ -63,6 +67,32 @@ export class Host {
       if (delivery !== undefined) (delivering ??= []).push(delivery);
     }
     return delivering === undefined ? undefined : Promise.all(delivering).then(() => undefined);
+  }
+
+  /** Told once the core ends under its host; a core already ended tells it at once. */
+  ended(listener: (error: Error) => void): () => void {
+    if (this.failure !== undefined) {
+      listener(this.failure);
+      return () => undefined;
+    }
+    this.ends.add(listener);
+    return () => this.ends.delete(listener);
+  }
+
+  /**
+   * The core ended under its host: its listeners are told, then every open watch is answered
+   * `error`. A worker's supervisor, told first, fails its pages, which answer their own watches,
+   * so the worker's answers that follow reach no page watch twice.
+   */
+  end(error: Error): void {
+    if (this.failure !== undefined) return;
+    this.failure = error;
+    const ends = [...this.ends];
+    this.ends.clear();
+    for (const listener of ends) listener(error);
+    const watched = [...this.watched.values()];
+    this.watched.clear();
+    for (const handler of watched) handler.end(error);
   }
 
   entered(listener: (key: string) => void): () => void {

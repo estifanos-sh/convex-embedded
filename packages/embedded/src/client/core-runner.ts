@@ -6,7 +6,7 @@ import { Signal, type Source } from "../lib/signal";
 import { LOCAL_FUNCTION_PREFIX } from "../local/registration";
 import { Answers } from "./answers";
 import { Change, type Commit } from "./change";
-import { replicationState, sessionState, type ConnectionFrame } from "./connection";
+import { failed, replicationState, sessionState, type ConnectionFrame } from "./connection";
 import { Core, type CoreOptions } from "./core";
 import { Functions } from "./described";
 import { STORAGE_TABLES, Uploads } from "./file";
@@ -79,6 +79,7 @@ export class CoreRunner implements Runner {
       store.calls.faulted((span, error) => {
         core.trace.close(core.trace.open(span, {}), error);
       }),
+      store.calls.ended((error) => this.connection.write(failed(error))),
       store.remote.reported((status) =>
         this.connection.write({
           replication: replicationState(status),

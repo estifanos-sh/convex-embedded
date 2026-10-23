@@ -42,6 +42,7 @@ export class Loop implements Transport {
     const weak = new WeakRef(this);
     this.idle = () => weak.deref()?.turn();
     this.channel.port1.onmessage = this.idle;
+    host.ended(() => weak.deref()?.release());
     const unref: unknown = Reflect.get(this.channel.port1, "unref");
     if (typeof unref === "function") Reflect.apply(unref, this.channel.port1, []);
   }
@@ -94,7 +95,6 @@ export class Loop implements Transport {
       else this.arm(step.wake);
     } catch (error) {
       this.client.fail(error);
-      this.release();
     }
   }
 

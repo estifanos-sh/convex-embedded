@@ -325,6 +325,8 @@ export interface WatchHandler {
    * waits for.
    */
   publish(released: Released): Promise<void> | undefined;
+  /** The core ended under its host: the subscriber is answered `error`, after every answer before it. */
+  end(error: Error): void;
 }
 
 /**
@@ -363,6 +365,8 @@ export interface CallSurface {
   entered(listener: (key: string) => void): () => void;
   /** Told each failure of the core's own work, by the span it is traced under. */
   faulted(listener: (span: string, error: string) => void): () => void;
+  /** Told once the core ends under its host: a turn threw, or the module under it trapped. */
+  ended(listener: (error: Error) => void): () => void;
 }
 
 /**

@@ -29,6 +29,7 @@ import { ActionsCheck } from "./actions";
 import { ReclaimCheck } from "./reclaim";
 import { SearchCheck } from "./search";
 import { UnreadCheck } from "./unread";
+import { EndedCheck } from "./ended";
 import { IdleCheck } from "./idle";
 import { SigninCheck } from "./signin";
 import { RefsCheck } from "./refs";
@@ -231,6 +232,7 @@ const SPECS: Record<string, Spec> = {
   signin: { devices: 1, notes: 0, into: one },
   refs: { devices: 1, notes: 0, into: one },
   idle: { devices: 1, notes: 0, into: one },
+  ended: { devices: 1, notes: 0, into: one },
   reclaim: { devices: 1, notes: 0, into: one },
   held: { devices: 1, notes: 0, into: one },
   watch: { devices: 1, notes: 0, into: one },
@@ -422,6 +424,8 @@ if (workload === "search") {
   await new RefsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "idle") {
   await new IdleCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "ended") {
+  await new EndedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reclaim") {
   await new ReclaimCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "watch") {

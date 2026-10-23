@@ -108,6 +108,7 @@ const CHECKS = [
   "signin",
   "refs",
   "idle",
+  "ended",
   "reclaim",
   "held",
   "watch",

@@ -11,6 +11,8 @@ import type { DeviceWorkerData } from "./device-worker";
 export type Asked =
   | { readonly op: "answer"; readonly id: number }
   | { readonly op: "untap" }
+  /** Arms the bench's fault: every store turn from the next on throws (`fault.ts`). */
+  | { readonly op: "fault"; readonly id: number }
   | { readonly op: "network"; readonly down: boolean; readonly cut?: boolean }
   | {
       readonly op: "holds" | "read";
@@ -169,6 +171,11 @@ export class Threaded {
         bytes: typeof bytes === "number" ? bytes : 0,
       };
     });
+  }
+
+  /** Arms the store thread's fault, answered once armed: every turn from the next on throws. */
+  async fault(): Promise<void> {
+    await this.ask((id) => ({ id, op: "fault" }));
   }
 
   /** Stops handing the main thread the socket's frames. */

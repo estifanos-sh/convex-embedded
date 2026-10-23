@@ -61,18 +61,16 @@ export class Worker {
     readonly store: NativeStore,
     performers: Performers,
     private readonly release: () => void,
-    /**
-     * The host's watch over this store instance, which tells `abandon` once the instance is lost:
-     * the browser module's, which a trap breaks. An addon's store answers its own failures.
-     */
-    private readonly supervisor?: (worker: Worker, abandon: (error: Error) => void) => void,
   ) {
     this.remote = new WorkerRemote(this, performers);
   }
 
-  /** Starts the host's supervision, which calls `abandon` once the store instance is lost. */
+  /**
+   * Calls `abandon` once the store's core ends under its host, on every host alike: a turn threw,
+   * or the browser module trapped (`docs/laws/settlement.md`).
+   */
   supervise(abandon: (error: Error) => void): void {
-    this.supervisor?.(this, abandon);
+    this.store.host.ended(abandon);
   }
 
   /**

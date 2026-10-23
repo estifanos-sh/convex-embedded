@@ -63,6 +63,10 @@ class Subscriber implements WatchHandler {
   publish(released: Released): Promise<void> | undefined {
     return this.watch.publish(this, released);
   }
+
+  end(error: Error): void {
+    void this.watch.hand(this, new Publication({ kind: "error", error }, undefined, undefined, 1));
+  }
 }
 
 /**
@@ -134,7 +138,14 @@ export class Watch {
    * for the promise answered.
    */
   publish(subscriber: Subscriber, released: Released): Promise<void> | undefined {
-    const publication = this.decoded(released);
+    return this.hand(subscriber, this.decoded(released));
+  }
+
+  /** Hands `subscriber` `publication` behind every delivery still waiting on a decode. */
+  hand(
+    subscriber: Subscriber,
+    publication: Publication | Promise<Publication>,
+  ): Promise<void> | undefined {
     if (!(publication instanceof Promise) && this.queue === undefined) {
       this.deliver(subscriber, publication);
       return undefined;
