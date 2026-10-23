@@ -184,10 +184,11 @@ export class ProjectedQuery implements HostedQuery {
     const rows = await this.inner.take(2);
     const [first, second] = rows;
     if (first !== undefined && second !== undefined) {
+      const ids = [first._id, second._id].map((id) => (typeof id === "string" ? id : ""));
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         `unique() query returned more than one result from table ${this.table}:
- [${String(first._id)}, ${String(second._id)}, ...]`,
+ [${ids.join(", ")}, ...]`,
       );
     }
     return this.capture.project(this.table, first ?? null);

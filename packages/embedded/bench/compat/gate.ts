@@ -65,6 +65,7 @@ const DEPLOYMENT_ONLY =
 /** Convex's text for a handler whose promise nothing can settle (the engine's `NEVER`). */
 const NEVER = "Returned promise will never resolve";
 
+const decodeText = (value: unknown): string => (typeof value === "string" ? value : "");
 const record = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? Object.fromEntries(Object.entries(value))
@@ -226,7 +227,7 @@ const convexAnswer = (body: unknown): Answer => {
   const logs = Array.isArray(fields.logLines) ? fields.logLines.map(String) : [];
   if (fields.status === "success")
     return { value: JSON.parse(JSON.stringify(fields.value ?? null)), logs };
-  const message = String(fields.errorMessage ?? "");
+  const message = decodeText(fields.errorMessage);
   const lines = message.split("\n").filter((line) => !line.startsWith("    at "));
   const first = lines.findIndex((line) => line.includes("Server Error"));
   const text = lines
@@ -340,11 +341,11 @@ const engineAnswer = (settled: Record<string, unknown>): Answer => {
   if (settled.outcome === "returned")
     return { value: JSON.parse(JSON.stringify(settled.value ?? null)), logs };
   if (settled.outcome === "exceeded") return { error: String(settled.message), logs };
-  const message = String(settled.message ?? "");
+  const message = decodeText(settled.message);
   if (message === NEVER) return { error: NEVER, logs };
   const data =
     settled.data === null || settled.data === undefined ? "" : ` ${canonical(settled.data)}`;
-  const name = String(settled.name ?? "");
+  const name = decodeText(settled.name);
   return { error: `${name === "" || name === "Error" ? "" : `${name}: `}${message}${data}`, logs };
 };
 

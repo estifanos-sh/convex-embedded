@@ -72,7 +72,7 @@ export class CeilingCheck {
     const started = performance.now();
     const device = new Replica(join(stores, `ceiling-${crypto.randomUUID().slice(0, 8)}.db`), url);
     await device.open(true);
-    const tried = async (size: Size, dry: boolean): Promise<"fits" | "limit" | string> => {
+    const tried = async (size: Size, dry: boolean): Promise<string> => {
       try {
         await device.mutation(fill, { run: crypto.randomUUID(), ...size, dry });
         return "fits";

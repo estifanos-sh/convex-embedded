@@ -236,13 +236,13 @@ export class Joins {
         .query("joinRows")
         .withIndex("by_join_and_row", (q) => q.eq("join", join))
         .collect()
-    ).map(({ _id, _creationTime, join: _, ...row }) => row);
+    ).map(({ _id, _creationTime, join: _row, ...row }) => row);
     const effects = (
       await db
         .query("joinEffects")
         .withIndex("by_join_and_kind", (q) => q.eq("join", join))
         .collect()
-    ).map(({ _id, _creationTime, join: _, ...effect }) => effect);
+    ).map(({ _id, _creationTime, join: _effect, ...effect }) => effect);
     const heads = (
       await db
         .query("joinValues")

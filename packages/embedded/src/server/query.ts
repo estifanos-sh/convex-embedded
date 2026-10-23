@@ -439,7 +439,7 @@ export async function invokeQueryCapture(
   component: EmbeddedComponent,
   functionName: string,
   args: unknown,
-  limits: TransactionLimits | undefined = undefined,
+  limits?: TransactionLimits,
   page = false,
   boundary?: Boundary,
   measure?: Boundary,

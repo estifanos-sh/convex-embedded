@@ -161,7 +161,7 @@ export class Table {
     protected readonly port: Port,
     protected readonly tableName: string,
     protected readonly isSystem: boolean,
-    protected readonly disclosing: Disclosing | undefined = undefined,
+    protected readonly disclosing?: Disclosing,
   ) {}
 
   async get(id: unknown): Promise<unknown> {

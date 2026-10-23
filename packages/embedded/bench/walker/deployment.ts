@@ -193,24 +193,23 @@ export class Txn {
   }
 
   get db(): object {
-    const txn = this;
     const tables = this.tables;
     return {
       get: async (...ref: [string] | [string, string]) => {
         const id = ref[ref.length - 1] as string;
-        txn.spent.databaseQueries += 1;
+        this.spent.databaseQueries += 1;
         const doc = tables.table(id.split("|")[0] as string).docs.get(id);
-        return doc === undefined ? null : txn.#read(doc);
+        return doc === undefined ? null : this.#read(doc);
       },
-      query: (name: string) => txn.#query(name),
+      query: (name: string) => this.#query(name),
       insert: async (name: string, value: Record<string, Value>) => {
         const table = tables.table(name);
         const { id, time } = tables.mint(name);
         const doc: Doc = { ...value, _id: id, _creationTime: time };
         table.docs.set(id, doc);
-        txn.spent.documentsWritten += 1;
-        txn.#wrote(doc);
-        txn.#undo.push(() => table.docs.delete(id));
+        this.spent.documentsWritten += 1;
+        this.#wrote(doc);
+        this.#undo.push(() => table.docs.delete(id));
         return id;
       },
       patch: async (
@@ -226,9 +225,9 @@ export class Txn {
           if (field === undefined) delete doc[key];
           else doc[key] = field;
         table.docs.set(id, doc);
-        txn.spent.documentsWritten += 1;
-        txn.#wrote(doc);
-        txn.#undo.push(() => table.docs.set(id, held));
+        this.spent.documentsWritten += 1;
+        this.#wrote(doc);
+        this.#undo.push(() => table.docs.set(id, held));
       },
       replace: async (id: string, value: Record<string, Value>) => {
         const table = tables.table(id.split("|")[0] as string);
@@ -236,9 +235,9 @@ export class Txn {
         if (held === undefined) throw new Error(`replace of no document ${id}`);
         const doc: Doc = { ...value, _id: id, _creationTime: held._creationTime };
         table.docs.set(id, doc);
-        txn.spent.documentsWritten += 1;
-        txn.#wrote(doc);
-        txn.#undo.push(() => table.docs.set(id, held));
+        this.spent.documentsWritten += 1;
+        this.#wrote(doc);
+        this.#undo.push(() => table.docs.set(id, held));
       },
       delete: async (...ref: [string] | [string, string]) => {
         const id = ref[ref.length - 1] as string;
@@ -246,8 +245,8 @@ export class Txn {
         const held = table.docs.get(id);
         if (held === undefined) throw new Error(`delete of no document ${id}`);
         table.docs.delete(id);
-        txn.spent.documentsWritten += 1;
-        txn.#undo.push(() => table.docs.set(id, held));
+        this.spent.documentsWritten += 1;
+        this.#undo.push(() => table.docs.set(id, held));
       },
       system: { get: async () => null },
       normalizeId: (name: string, id: string) => (id.startsWith(`${name}|`) ? id : null),
@@ -255,13 +254,13 @@ export class Txn {
   }
 
   #query(name: string) {
-    const txn = this;
+    const read = (doc: Doc) => this.#read(doc);
     const table = this.tables.table(name);
     let fields: readonly string[] = ["_creationTime", "_id"];
     let range = new Range();
     let descending = false;
     const run = (): Doc[] => {
-      txn.spent.databaseQueries += 1;
+      this.spent.databaseQueries += 1;
       const docs = [...table.docs.values()].filter((doc) => range.holds(doc, fields));
       docs.sort((a, b) => {
         for (const field of fields) {
@@ -287,58 +286,55 @@ export class Txn {
       },
       async first() {
         const doc = run()[0];
-        return doc === undefined ? null : txn.#read(doc);
+        return doc === undefined ? null : read(doc);
       },
       async unique() {
         const docs = run();
         if (docs.length > 1) throw new Error(`a unique read of ${name} found ${docs.length}`);
         const doc = docs[0];
-        return doc === undefined ? null : txn.#read(doc);
+        return doc === undefined ? null : read(doc);
       },
       async take(count: number) {
-        return run()
-          .slice(0, count)
-          .map((doc) => txn.#read(doc));
+        return run().slice(0, count).map(read);
       },
       async collect() {
-        return run().map((doc) => txn.#read(doc));
+        return run().map(read);
       },
       async *[Symbol.asyncIterator]() {
-        for (const doc of run()) yield txn.#read(doc);
+        for (const doc of run()) yield read(doc);
       },
     };
     return query;
   }
 
   get ctx(): object {
-    const txn = this;
     return {
       db: this.db,
       meta: {
         getTransactionMetrics: async () => ({
           bytesRead: {
-            used: txn.spent.bytesRead,
-            remaining: LIMITS.bytesRead - txn.spent.bytesRead,
+            used: this.spent.bytesRead,
+            remaining: LIMITS.bytesRead - this.spent.bytesRead,
           },
           bytesWritten: {
-            used: txn.spent.bytesWritten,
-            remaining: LIMITS.bytesWritten - txn.spent.bytesWritten,
+            used: this.spent.bytesWritten,
+            remaining: LIMITS.bytesWritten - this.spent.bytesWritten,
           },
           databaseQueries: {
-            used: txn.spent.databaseQueries,
-            remaining: LIMITS.indexRanges - txn.spent.databaseQueries,
+            used: this.spent.databaseQueries,
+            remaining: LIMITS.indexRanges - this.spent.databaseQueries,
           },
           documentsRead: {
-            used: txn.spent.documentsRead,
-            remaining: LIMITS.documentsRead - txn.spent.documentsRead,
+            used: this.spent.documentsRead,
+            remaining: LIMITS.documentsRead - this.spent.documentsRead,
           },
           documentsWritten: {
-            used: txn.spent.documentsWritten,
-            remaining: LIMITS.documentsWritten - txn.spent.documentsWritten,
+            used: this.spent.documentsWritten,
+            remaining: LIMITS.documentsWritten - this.spent.documentsWritten,
           },
           functionsScheduled: {
-            used: txn.scheduled.length,
-            remaining: 1000 - txn.scheduled.length,
+            used: this.scheduled.length,
+            remaining: 1000 - this.scheduled.length,
           },
           scheduledFunctionArgsBytes: { used: 0, remaining: LIMITS.scheduledArgumentBytes },
         }),
@@ -346,8 +342,8 @@ export class Txn {
       runMutation: async () => undefined,
       scheduler: {
         runAfter: async (_delay: number, fn: unknown, args: unknown) => {
-          txn.scheduled.push({ fn, args });
-          return `_scheduled_functions|${txn.scheduled.length}`;
+          this.scheduled.push({ fn, args });
+          return `_scheduled_functions|${this.scheduled.length}`;
         },
       },
     };

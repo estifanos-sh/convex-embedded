@@ -105,8 +105,6 @@ const KEYWORDS = new Set([
   "while",
 ]);
 
-const optional = (expression: Expression): boolean =>
-  expression.kind === "option" || expression.name === "flag";
 const method = (path: string): string => path.split(".").at(-1) ?? path;
 const camel = (name: string): string => name.slice(0, 1).toLowerCase() + name.slice(1);
 const identifier = (name: string): string => (KEYWORDS.has(name) ? `\`${name}\`` : name);

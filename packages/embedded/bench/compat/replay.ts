@@ -72,6 +72,7 @@ export interface Verdict {
   diverged?: string;
 }
 
+const decodeText = (value: unknown): string => (typeof value === "string" ? value : "");
 const record = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? Object.fromEntries(Object.entries(value))
@@ -183,13 +184,13 @@ export const replay = async (
     const quickjs = canonical(
       settled.outcome === "returned"
         ? { value: settled.value }
-        : { error: `${String(settled.name ?? "")}: ${String(settled.message ?? "")}` },
+        : { error: `${decodeText(settled.name)}: ${decodeText(settled.message)}` },
     );
     const replayed = v8[at] ?? {};
     return {
       name: steps[at]?.name ?? "",
       quickjs,
-      v8: String(replayed.answer ?? ""),
+      v8: decodeText(replayed.answer),
       ...(typeof replayed.diverged === "string" ? { diverged: replayed.diverged } : {}),
     };
   });

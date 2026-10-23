@@ -518,7 +518,9 @@ export class DateTimeFormat {
     }
     let keep = "";
     for (const name of this.#components) keep += EXPLICIT[name] ?? "";
-    const options = [...best].filter((ch) => keep.includes(ch)).join("");
+    const options = Array.from(best)
+      .filter((ch) => keep.includes(ch))
+      .join("");
     const any = [...this.#components].some((name) => name !== "era" && name !== "timeZoneName");
     const all = "EcGyMLdhHkKjmsBbaS";
     switch (kind) {
@@ -693,7 +695,9 @@ function equivalent(ch: string): string {
 function adjust(skeleton: string, allowed: string): string {
   let all = allowed;
   for (const ch of allowed) all += equivalent(ch);
-  return [...skeleton].filter((ch) => all.includes(ch)).join("");
+  return Array.from(skeleton)
+    .filter((ch) => all.includes(ch))
+    .join("");
 }
 
 /** V8's `GetDateTimeFormat`, over skeleton characters; `""` for none. */

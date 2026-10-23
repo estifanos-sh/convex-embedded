@@ -109,8 +109,7 @@ export class Opfs {
   /** Removes a database's files without opening them, so a page can reset what a worker owns. */
   async delete(path: string): Promise<void> {
     const directory = await this.root();
-    const removeEntry = directory.removeEntry;
-    if (removeEntry === undefined) {
+    if (directory.removeEntry === undefined) {
       throw new EmbeddedError(
         "EMBEDDED_STORAGE",
         "ConvexEmbeddedClient browser storage requires OPFS removeEntry support.",
@@ -119,7 +118,7 @@ export class Opfs {
     await Promise.all(
       STORE_SUFFIXES.map(async (suffix) => {
         try {
-          await removeEntry.call(directory, `${path}${suffix}`);
+          await directory.removeEntry?.(`${path}${suffix}`);
         } catch (error) {
           if (errorName(error) !== "NotFoundError") throw error;
         }

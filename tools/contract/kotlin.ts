@@ -81,8 +81,6 @@ const KEYWORDS = new Set([
 
 const optional = (expression: Expression): boolean =>
   expression.kind === "option" || expression.name === "flag";
-const present = (expression: Expression): Expression =>
-  expression.kind === "option" ? expression.wrapped : expression;
 const method = (path: string): string => path.split(".").at(-1) ?? path;
 const quote = (text: string): string => JSON.stringify(text).replaceAll("$", "\\$");
 const identifier = (name: string): string => (KEYWORDS.has(name) ? `\`${name}\`` : name);

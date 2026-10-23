@@ -117,6 +117,7 @@ export default defineConfig({
           "eslint/no-unused-expressions": "off",
           "eslint/no-empty": "off",
           "eslint/no-constant-condition": "off",
+          "eslint/no-eval": "off",
           "typescript/await-thenable": "off",
           "typescript/no-base-to-string": "off",
           "typescript/no-floating-promises": "off",
@@ -128,6 +129,7 @@ export default defineConfig({
           "typescript/only-throw-error": "off",
           "typescript/require-array-sort-compare": "off",
           "typescript/restrict-template-expressions": "off",
+          "typescript/unbound-method": "off",
           "unicorn/no-single-promise-in-promise-methods": "off",
           "unicorn/no-thenable": "off",
           "unicorn/no-unnecessary-await": "off",
@@ -147,7 +149,19 @@ export default defineConfig({
         rules: {
           "no-restricted-properties": "off",
           "shape/no-untyped-error": "off",
+          "typescript/no-base-to-string": "off",
+          "typescript/unbound-method": "off",
         },
+      },
+      {
+        // The walker counts the engine's work by wrapping prototype methods it keeps and restores.
+        files: ["packages/embedded/bench/walker/**"],
+        rules: { "typescript/unbound-method": "off" },
+      },
+      {
+        // The worker runs this function's own source, so its native import is built from text.
+        files: ["packages/embedded/src/bundler/evaluate.ts"],
+        rules: { "typescript/no-implied-eval": "off" },
       },
       {
         files: ["packages/embedded/src/component/time.ts"],

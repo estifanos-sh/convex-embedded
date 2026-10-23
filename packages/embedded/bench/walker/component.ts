@@ -185,11 +185,11 @@ export class Simulation {
   /** `patches` as one record on the device's overlay, authored by the write law. */
   static #record(device: Device, patches: Txn["patches"]): Rec | undefined {
     const overlay = device.overlay();
-    const before = [...overlay.render()];
+    const before = Array.from(overlay.render());
     const after = [...before];
     for (const [index, remove, insert] of patches) {
       const pos = Math.min(index, after.length);
-      after.splice(pos, Math.min(remove, after.length - pos), ...insert);
+      after.splice(pos, Math.min(remove, after.length - pos), ...Array.from(insert));
     }
     // The device authors by the write law, as the deployment compiles: a diff of the value.
     const written: Value = RICH
@@ -244,7 +244,7 @@ export class Simulation {
     for (const [index, remove, insert] of patches) {
       const pos = Math.min(index, size);
       const gone = Math.min(remove, size - pos);
-      const added = [...insert].length;
+      const added = Array.from(insert).length;
       const from = (x: number) => (x < pos ? x : x < pos + gone ? pos + added : x - gone + added);
       const to = (x: number) => (x <= pos ? x : x < pos + gone ? pos : x - gone + added);
       marks = marks
