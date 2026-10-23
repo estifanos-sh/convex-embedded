@@ -366,6 +366,16 @@ pub enum Membership {
     Changed { removed: Vec<RemoteMember> },
 }
 
+/// A row a page write carries, with what its page holds under it besides its body
+/// (docs/laws/pages.md): the `fieldRef` of each collaborative field the page discloses of it, and
+/// the hosted files it names. A row the write does not carry keeps what it held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holding {
+    pub member: RemoteMember,
+    pub fields: Vec<String>,
+    pub files: Vec<String>,
+}
+
 /// One indivisible page write: its projections, its membership and its retained result commit
 /// together or not at all.
 #[derive(Debug, Clone, PartialEq)]
@@ -373,7 +383,9 @@ pub struct RemotePageWrite {
     pub subscription: String,
     pub members: Membership,
     pub projections: Vec<AuthoritativeRow>,
-    /// The files the page's rows name, as the deployment answered them.
+    /// What the page holds under each row it carries.
+    pub holdings: Vec<Holding>,
+    /// The files the rows it carries name, as the deployment answered them.
     pub files: Vec<super::RemoteFile>,
     pub received_time: i64,
     /// The parts of retained results this write lands, each a page's own result with the rows

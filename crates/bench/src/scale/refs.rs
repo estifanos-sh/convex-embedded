@@ -192,6 +192,7 @@ pub(super) fn page(rows: Vec<AuthoritativeRow>) -> RemotePageWrite {
                 .collect(),
         ),
         projections: rows,
+        holdings: Vec::new(),
         files: Vec::new(),
         received_time: 1,
         results: Vec::new(),

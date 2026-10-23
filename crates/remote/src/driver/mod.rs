@@ -1155,7 +1155,7 @@ impl RemoteDriver {
                 continue;
             }
             if let Some(page_id) = RowsLane::page_id(&subscription) {
-                self.rows.discard(&self.session, &mut self.pulls, page_id);
+                self.rows.discard(&mut self.pulls, page_id);
                 // Replay waits until every held query's page is written again.
                 self.fenced = true;
             }
@@ -1339,8 +1339,7 @@ impl RemoteDriver {
                 return Ok(RemoteTick::default());
             };
             let error = RemoteError::from(error);
-            self.rows
-                .refuse(&self.session, &mut self.pulls, page_id, &error);
+            self.rows.refuse(&mut self.pulls, page_id, &error);
             let mut tick = RemoteTick::default();
             tick.diagnostic(error.cause());
             return Ok(tick);

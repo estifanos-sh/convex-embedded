@@ -347,9 +347,26 @@ fn feeds(dir: &Path, n: usize) -> Result<u64, String> {
     Ok(usage.blocks)
 }
 
+/// The row a page holds as `holding`, which names one field of it.
+fn disclosing(holding: &storage::Holding) -> storage::AuthoritativeRow {
+    let id = holding.member.server_document_id.clone();
+    let mut row = Object::new();
+    row.insert("_id", Value::String(id.clone()));
+    row.insert("_creationTime", Value::Float64(1.0));
+    storage::AuthoritativeRow {
+        table: "notes".to_owned(),
+        local_document_id: None,
+        server_document_id: id,
+        plain_hash: "h".to_owned(),
+        row: Some(Value::Object(row)),
+        logical_clock: Some(1.0),
+        received_time: 1,
+    }
+}
+
 /// The allocations of one frame that answers nothing while `n` fields hold a snapshot the
 /// deployment refused under the capability they hold: each waits for a page to disclose another.
-/// The store holds a page the driver has not read again, which keeps the fields it restores.
+/// The store holds a page whose rows disclose the fields, which keeps them as it restores them.
 fn refused(dir: &Path, n: usize) -> Result<u64, String> {
     let (store, entropy) = store(dir, &format!("refused-{n}"))?;
     (|| {
@@ -362,7 +379,7 @@ fn refused(dir: &Path, n: usize) -> Result<u64, String> {
             store.fields().hold(&field, 5, Some([1; 16]))?;
         }
         let page = RemoteHeldPage {
-            subscription: "s".to_owned(),
+            subscription: "page:s".to_owned(),
             scope: "notes:list".to_owned(),
             function: "notes:list".to_owned(),
             args: Value::Object(Object::new()),
@@ -378,12 +395,28 @@ fn refused(dir: &Path, n: usize) -> Result<u64, String> {
             .remote()
             .page()
             .attempt()
-            .write("s", &"0".repeat(64))?;
+            .write("page:s", &"0".repeat(64))?;
+        let holdings = (0..n)
+            .map(|at| storage::Holding {
+                member: storage::RemoteMember {
+                    table: "notes".to_owned(),
+                    server_document_id: super::store::convex_id(at),
+                },
+                fields: vec![String::from_utf8_lossy(field_at(at).name).into_owned()],
+                files: Vec::new(),
+            })
+            .collect::<Vec<_>>();
         store.remote().held().write(
             RemotePageWrite {
-                subscription: "s".to_owned(),
-                members: storage::Membership::Whole(Vec::new()),
-                projections: Vec::new(),
+                subscription: "page:s".to_owned(),
+                members: storage::Membership::Whole(
+                    holdings
+                        .iter()
+                        .map(|holding| holding.member.clone())
+                        .collect(),
+                ),
+                projections: holdings.iter().map(disclosing).collect(),
+                holdings,
                 files: Vec::new(),
                 received_time: 1,
                 results: Vec::new(),
@@ -984,6 +1017,8 @@ pub(super) fn timestamp(ts: u64) -> String {
 /// page of one row per scope entry, and later updates every page it watches in one transition.
 struct Deployment {
     driver: RemoteDriver,
+    /// The driver's store, read beside it.
+    store: Arc<EmbeddedStore>,
     socket: u32,
     version: (u32, u64),
     watching: Vec<(u64, String)>,
@@ -1142,6 +1177,7 @@ impl Deployment {
                                 .get(&page)
                                 .filter(|(_, answer)| {
                                     !answer.contains(&format!(r#""plainHash":"{hash}""#))
+                                        && !answer.contains(&format!(r#""hash":"{hash}""#))
                                 })
                                 .cloned();
                         }
@@ -1212,13 +1248,29 @@ struct Acked {
 }
 
 /// A watch's answer for page `id` as the deployment makes it: the first `changed` rows carried
-/// with bodies `hash`, and the page's result, a list of its `n` rows each spliced in whole: the
-/// part whole while `whole`, else none, as when the part the device last acknowledged stands.
-fn watch_answer(id: &str, n: usize, changed: usize, hash: &str, whole: bool) -> String {
+/// with bodies `hash`, the merge manifest of each of the first `merged` rows (every row is
+/// collaborative: its `body` a text, held at seq 0), and the page's result, a list of its `n` rows
+/// each spliced in whole: the part whole while `whole`, else none, as when the part the device
+/// last acknowledged stands.
+fn watch_answer(
+    id: &str,
+    n: usize,
+    (changed, merged): (usize, usize),
+    hash: &str,
+    whole: bool,
+) -> String {
     let puts = (0..changed)
         .map(|at| {
             format!(
-                r#"{{"op":"put","table":"notes","rowId":"r{at}","plainHash":"{hash}{at}","fields":{{"body":"{hash}"}}}}"#
+                r#"{{"op":"put","table":"notes","rowId":"r{at}","plainHash":"{hash}{at}","hash":"m{hash}{at}","fields":{{"title":"{hash}"}}}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let merge = (0..merged)
+        .map(|at| {
+            format!(
+                r#"{{"table":"notes","rowId":"r{at}","field":"body","kind":"text","ref":"notes-r{at}-body","seq":0}}"#
             )
         })
         .collect::<Vec<_>>()
@@ -1237,7 +1289,7 @@ fn watch_answer(id: &str, n: usize, changed: usize, hash: &str, whole: bool) -> 
         String::new()
     };
     format!(
-        r#"{{"pageId":"{id}","removed":[],"base":{BASE},"changes":[{puts}],"merge":[],"files":[]{part}}}"#
+        r#"{{"pageId":"{id}","removed":[],"base":{BASE},"changes":[{puts}],"merge":[{merge}],"files":[]{part}}}"#
     )
 }
 
@@ -1255,12 +1307,15 @@ fn acked(dir: &Path, n: usize) -> Result<Acked, String> {
         .cloned()
         .ok_or("no page is watched")?;
     let query_set = deployment.version.0;
-    deployment.transition(query_set, &[(query, watch_answer(&id, n, n, "g", true))]);
+    deployment.transition(
+        query_set,
+        &[(query, watch_answer(&id, n, (n, n), "g", true))],
+    );
     deployment.drain()?;
     let whole = deployment.acks;
     deployment.blocks = 0;
     deployment.allocated = 0;
-    let template = watch_answer(&id, n, 1, "k", false);
+    let template = watch_answer(&id, n, (1, 1), "k", false);
     let changed = template.replace(
         BASE,
         &deployment.bases.get(&id).copied().unwrap_or(0).to_string(),
@@ -1294,10 +1349,33 @@ fn acked(dir: &Path, n: usize) -> Result<Acked, String> {
             deployment.acks
         ));
     }
+    // The answer named one row's manifest: the page still discloses every row's field, in the
+    // store's record of its rows that a reopened store rebuilds from.
+    let mut disclosed = 0;
+    for page in deployment
+        .store
+        .remote()
+        .held()
+        .list()
+        .map_err(|error| error.to_string())?
+    {
+        disclosed += deployment
+            .store
+            .remote()
+            .held()
+            .disclosed(&page.subscription)
+            .map_err(|error| error.to_string())?
+            .len();
+    }
+    if disclosed != n {
+        return Err(format!(
+            "after one row's answer the page discloses {disclosed} of {n} rows' fields"
+        ));
+    }
     let turn = (deployment.blocks, deployment.allocated);
     // An answer made against the base the deployment held before the last `ack`, as after a store
     // that closed before its `ack` went, is never applied: the page is read whole again.
-    let stale = watch_answer(&id, n, 1, "s", false).replace(BASE, "1");
+    let stale = watch_answer(&id, n, (1, 1), "s", false).replace(BASE, "1");
     deployment.transition(query_set, &[(query, stale)]);
     deployment.drain()?;
     if deployment.acks != 2 || deployment.reruns != 1 {
@@ -1585,6 +1663,7 @@ fn watching(
             .write(partition, None)
             .map_err(|error| error.to_string())?;
     }
+    let reader = Arc::clone(&store);
     let mut driver = open(
         store,
         value::Entropy::new(entropy.read()),
@@ -1634,6 +1713,7 @@ fn watching(
     );
     let mut deployment = Deployment {
         driver,
+        store: reader,
         socket,
         version: (0, 0),
         watching: Vec::new(),

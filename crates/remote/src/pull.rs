@@ -9,6 +9,12 @@ use crate::{fields::Fields, sync::Value, RemoteError, RemoteResult};
 pub struct PullChange {
     pub row: RowChange,
     pub plain_hash: String,
+    /// The deployment's member hash of the row (docs/laws/pages.md): its body's hash, its merge
+    /// manifest and what the deployment holds of the files it names, which the `ack` names it by.
+    /// None for a row with neither manifest nor files, whose member hash is its body's.
+    pub hash: Option<String>,
+    /// The hosted files the row names.
+    pub files: Vec<String>,
     /// The id the replica that inserted the row minted for it: the local id a pulling replica
     /// adopts, so an id inside a collaborative value names the row on every replica alike.
     pub lineage: Option<String>,
@@ -38,6 +44,15 @@ impl PullChange {
                         row: Some(Value::Object(fields)),
                     },
                     plain_hash,
+                    hash: wire.optional_string("hash")?,
+                    files: match wire.optional("files") {
+                        None => Vec::new(),
+                        Some(Value::Array(files)) => each(files, |file| match file {
+                            Value::String(file) => Ok(file),
+                            _ => Err(RemoteError::protocol("a row's files must be strings")),
+                        })?,
+                        Some(_) => return Err(wire.invalid("files", "an array")),
+                    },
                     lineage: wire.optional_string("lineage")?,
                 }
             }
@@ -49,6 +64,8 @@ impl PullChange {
                     row: None,
                 },
                 plain_hash,
+                hash: None,
+                files: Vec::new(),
                 lineage: None,
             },
             _ => return Err(RemoteError::protocol("pull change names an unknown op")),
@@ -256,8 +273,10 @@ pub struct PullPage {
     pub base: i64,
     pub members: PullMembers,
     pub changes: Vec<PullChange>,
+    /// The merge manifests of the rows `changes` carries, and of no other row.
     pub merge: Vec<PullMerge>,
-    /// The files the page's rows name, as the deployment answered them where it ran the page.
+    /// The files the rows `changes` carries name, as the deployment answered them where it ran
+    /// the page.
     pub files: Vec<storage::RemoteFile>,
     pub result: Option<PullPart>,
     /// The deployment's snapshot these rows were read at, in server milliseconds: the transition
@@ -328,18 +347,17 @@ impl PullPage {
     }
 }
 
-/// A file a page's rows name: its hosted id and what the deployment holds of it, `null` once it
-/// holds no such file, or no `file` for one the page already named and the deployment still holds.
+/// A file a row a page's answer carries names: its hosted id and what the deployment holds of it,
+/// `null` once it holds no such file.
 struct PullFile;
 
 impl PullFile {
     fn decode(value: Value) -> RemoteResult<storage::RemoteFile> {
         let mut fields = Fields::exact(value, "page file", &["storageId", "file"])?;
         let storage_id = fields.string("storageId")?;
-        let file = match fields.present("file") {
-            None => storage::RemoteFileState::Unchanged,
-            Some(Value::Null) => storage::RemoteFileState::Gone,
-            Some(file) => {
+        let file = match fields.required("file")? {
+            Value::Null => storage::RemoteFileState::Gone,
+            file => {
                 let mut file = Fields::exact(
                     file,
                     "hosted file",

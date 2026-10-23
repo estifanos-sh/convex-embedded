@@ -1,7 +1,8 @@
 //! Stored files, pending uploads and pending downloads, each `[table][identity][storage id]` → its
-//! metadata, a file also under `[FilesByCreated][identity][created time][storage id]` → empty; and the hosted files each held page names, `[FileHolders][identity][subscription]
-//! [server storage id]` → empty, with `[FileHoldersByFile][identity][server storage id]
-//! [subscription]` → empty, so a file finds the pages holding it.
+//! metadata, a file also under `[FilesByCreated][identity][created time][storage id]` → empty; and
+//! the hosted files each row of a held page names, `[FileHolders][identity][subscription][table]
+//! [server id][server storage id]` → empty, with `[FileHoldersByFile][identity][server storage id]
+//! [subscription][table][server id]` → empty, so a file finds the pages holding it.
 
 use super::counts::Count;
 use super::fronts::Queue;
@@ -12,7 +13,8 @@ use super::Keys;
 use crate::error::StorageError;
 use crate::types::Walk;
 use crate::types::{
-    FileMetadata, HostedFile, Lease, PendingDownload, PendingUpload, UploadPlace, UploadReceipt,
+    FileMetadata, HostedFile, Lease, PendingDownload, PendingUpload, RemoteMember, UploadPlace,
+    UploadReceipt,
 };
 
 fn file_encode(file: &FileMetadata) -> Vec<u8> {
@@ -485,12 +487,18 @@ impl Keys<'_> {
     }
 
     /// The deployment's ids of the files `subscription` names.
-    pub(crate) fn file_holdings(
+    /// The hosted files the row `member` names as `subscription` holds it.
+    pub(crate) fn file_row_holdings(
         &mut self,
         identity: &str,
         subscription: &str,
+        member: &RemoteMember,
     ) -> Result<Vec<String>, StorageError> {
-        let prefix = self.keyed(Table::FileHolders, identity, &[subscription])?;
+        let prefix = self.keyed(
+            Table::FileHolders,
+            identity,
+            &[subscription, &member.table, &member.server_document_id],
+        )?;
         let mut out = Vec::new();
         self.range(
             &prefix,
@@ -505,18 +513,57 @@ impl Keys<'_> {
         Ok(out)
     }
 
+    /// Every row `subscription` holds a file for, with the file.
+    pub(crate) fn file_holdings(
+        &mut self,
+        identity: &str,
+        subscription: &str,
+    ) -> Result<Vec<(RemoteMember, String)>, StorageError> {
+        let prefix = self.keyed(Table::FileHolders, identity, &[subscription])?;
+        let mut out = Vec::new();
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                let table = fields.text()?;
+                let server_document_id = fields.text()?;
+                out.push((
+                    RemoteMember {
+                        table,
+                        server_document_id,
+                    },
+                    fields.text()?,
+                ));
+                Ok(true)
+            },
+        )?;
+        Ok(out)
+    }
+
     pub(crate) fn file_holder_write(
         &mut self,
         identity: &str,
         subscription: &str,
+        member: &RemoteMember,
         file: &str,
     ) -> Result<(), StorageError> {
+        let (table, row) = (member.table.as_str(), member.server_document_id.as_str());
         let key = self
-            .keyed(Table::FileHolders, identity, &[subscription, file])?
+            .keyed(
+                Table::FileHolders,
+                identity,
+                &[subscription, table, row, file],
+            )?
             .into_bytes();
         self.write(key, Vec::new());
         let key = self
-            .keyed(Table::FileHoldersByFile, identity, &[file, subscription])?
+            .keyed(
+                Table::FileHoldersByFile,
+                identity,
+                &[file, subscription, table, row],
+            )?
             .into_bytes();
         self.write(key, Vec::new());
         Ok(())
@@ -526,14 +573,24 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
         subscription: &str,
+        member: &RemoteMember,
         file: &str,
     ) -> Result<(), StorageError> {
+        let (table, row) = (member.table.as_str(), member.server_document_id.as_str());
         let key = self
-            .keyed(Table::FileHolders, identity, &[subscription, file])?
+            .keyed(
+                Table::FileHolders,
+                identity,
+                &[subscription, table, row, file],
+            )?
             .into_bytes();
         self.delete(key);
         let key = self
-            .keyed(Table::FileHoldersByFile, identity, &[file, subscription])?
+            .keyed(
+                Table::FileHoldersByFile,
+                identity,
+                &[file, subscription, table, row],
+            )?
             .into_bytes();
         self.delete(key);
         Ok(())

@@ -12,6 +12,7 @@ use super::{
     dispatch::{local_id_of, PushLane},
     ops::Waiter,
     session::{function_result_error, Session},
+    subscription::{Disclosure, Row},
 };
 use crate::{
     feed::FeedPage,
@@ -53,26 +54,26 @@ impl Place {
 
 /// One field the device holds: where, the seq it holds, the newest capability a disclosure or
 /// answer handed it (none for a field a page disclosed unsealed, at seq 0), its feed's
-/// subscription while it follows it, and how many held pages disclose it.
+/// subscription while it follows it, and the held pages that disclose it, by store subscription.
 struct Feed {
     place: Place,
     seq: u64,
     capability: Option<Capability>,
     subscriber: Option<SubscriberId>,
-    holders: usize,
+    holders: BTreeSet<String>,
     /// The oldest seq the field keeps but for pins, as its feed last answered.
     kept: u64,
 }
+
+/// The fields a page write's manifests hold, each by the index of its row, and the rows of those
+/// released.
+type Holds = (Vec<(usize, Held)>, Vec<ChangedRow>);
 
 /// A field as a page disclosed it, held by the store.
 struct Held {
     reference: String,
     feed: Feed,
 }
-
-/// The holder the fields the store held at open stand under until every page it held then has
-/// landed again: no page's store subscription is empty.
-const RESTORED: &str = "";
 
 /// The feeds a replica follows: a field is held exactly while a held page discloses it (Pages,
 /// "Held"), or, past that, while a record of this replica is still pending in it.
@@ -88,10 +89,9 @@ pub(crate) struct Feeds {
     /// The due fields to look at for their snapshot: all but those parked in `waiting` until a push
     /// answer names them.
     looking: BTreeSet<String>,
-    /// The fields each page's last landed write discloses, by the page's store subscription.
-    pages: BTreeMap<String, BTreeSet<String>>,
-    /// The pages the store held at open that have not landed a write since.
-    restoring: BTreeSet<String>,
+    /// The fields each held page discloses, by the page's store subscription and the row each is
+    /// a field of: each page write replaces what it discloses of the rows it carries.
+    pages: BTreeMap<String, BTreeMap<Row, BTreeSet<String>>>,
     /// Fields no held page discloses that a record of this replica is still pending in: each
     /// is followed until its records resolve, then released.
     draining: BTreeSet<String>,
@@ -177,12 +177,7 @@ impl Feeds {
             if !self.held.contains_key(&reference) {
                 continue;
             }
-            self.stale.extend(
-                self.pages
-                    .iter()
-                    .filter(|(_, references)| references.contains(&reference))
-                    .map(|(page, _)| page.clone()),
-            );
+            self.stale.extend(self.disclosing(&reference));
             self.redisclosing.insert(reference, capability);
         }
     }
@@ -226,26 +221,23 @@ impl Feeds {
     }
 
     /// Rebuilds the feeds, once per partition, from what the store holds: every field it keeps
-    /// under a page's capability is followed again, held until every page the store held at open
-    /// has landed again and so disclosed what it still does.
+    /// under a page's capability, each held by the pages whose record of their rows names it
+    /// (docs/laws/pages.md, Held) and followed again, and released once none does.
     pub(crate) fn restore(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         if self.partition.is_some() {
             return Ok(tick);
         }
         let (partition, pages, disclosed) = session.store.read(|store| {
-            let pages = store
-                .remote()
-                .held()
-                .list()?
-                .into_iter()
-                .map(|page| page.subscription)
-                .collect::<BTreeSet<_>>();
+            let mut pages = Vec::new();
+            for page in store.remote().held().list()? {
+                let rows = store.remote().held().disclosed(&page.subscription)?;
+                pages.push((page.subscription, rows));
+            }
             Ok((store.identity().key(), pages, store.fields().list()?))
         })?;
         self.partition = Some(partition);
-        self.restoring = pages;
-        let mut restored = BTreeSet::new();
+        let mut restored = Vec::new();
         for field in disclosed {
             let reference = String::from_utf8_lossy(&field.name).into_owned();
             let feed = Feed {
@@ -262,18 +254,35 @@ impl Feeds {
                     cap: value::Hex::encode(&field.cap),
                 }),
                 subscriber: None,
-                holders: 0,
+                holders: BTreeSet::new(),
                 kept: 0,
             };
             if !self.held.contains_key(&reference) {
                 self.pinning.insert(reference.clone());
             }
             self.held.entry(reference.clone()).or_insert(feed);
-            restored.insert(reference);
+            restored.push(reference);
         }
-        self.adopt(session, &mut tick, RESTORED, restored)?;
-        if self.restoring.is_empty() {
-            self.adopt(session, &mut tick, RESTORED, BTreeSet::new())?;
+        for (page, rows) in pages {
+            let rows = rows
+                .into_iter()
+                .map(|(member, references)| {
+                    (
+                        (member.table, member.server_document_id),
+                        references.into_iter().collect(),
+                    )
+                })
+                .collect();
+            self.adopt(session, &mut tick, &page, None, rows, &[])?;
+        }
+        for reference in restored {
+            if self
+                .held
+                .get(&reference)
+                .is_some_and(|feed| feed.holders.is_empty())
+            {
+                self.release(session, &mut tick, &reference)?;
+            }
         }
         Ok(tick)
     }
@@ -299,113 +308,143 @@ impl Feeds {
         };
     }
 
-    /// A page write under the store subscription `page` landed: the fields it discloses are each
-    /// held in the store at the seq and under the capability the page disclosed, and followed
-    /// from the seq the store holds it at, and the ones its last landed write disclosed that it
-    /// no longer does lose it as a holder. A field the device holds nothing of while the page
-    /// discloses a later seq installs a snapshot of the head rather than read the whole log, whatever
-    /// its kind. A field at seq 0 is held empty and followed
-    /// only while it drains, since its start runs the page again. A field a page discloses lazily
-    /// that the device holds with no page behind it (one of a row it inserted, or one it held
-    /// before it reopened) leaves it as a field no page discloses does, so it is never read empty.
+    /// A page write under the store subscription `page` landed: the fields it discloses of the
+    /// rows it carries are each held in the store at the seq and under the capability the page
+    /// disclosed, and followed from the seq the store holds it at, and the ones the page disclosed
+    /// of those rows, or of the rows it let go of, that it no longer does lose it as a holder; the
+    /// rows it does not carry keep what they disclosed. A field the device holds nothing of while
+    /// the page discloses a later seq installs a snapshot of the head rather than read the whole
+    /// log, whatever its kind. A field at seq 0 is held empty and followed only while it drains,
+    /// since its start runs the page again. A field a page discloses lazily that the device holds
+    /// with no page behind it (one of a row it inserted, or one it held before it reopened)
+    /// leaves it as a field no page discloses does, so it is never read empty.
     pub(crate) fn disclose(
         &mut self,
         session: &mut Session,
         page: &str,
-        merges: Vec<PullMerge>,
+        disclosure: Disclosure,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = self.restore(session)?;
-        let mut references = BTreeSet::new();
-        let merges = merges
-            .into_iter()
-            .filter(|merge| {
-                if self.known(merge) {
-                    references.insert(merge.reference.clone());
-                    return false;
-                }
-                !matches!(merge.disclosed, Disclosed::Lazy)
+        let Disclosure {
+            members,
+            rows,
+            removed,
+        } = disclosure;
+        let mut carried = Vec::with_capacity(rows.len());
+        let mut merges = Vec::new();
+        for (index, (row, row_merges)) in rows.into_iter().enumerate() {
+            let mut references = BTreeSet::new();
+            for merge in row_merges {
+                if self.known(&merge) {
+                    references.insert(merge.reference);
+                } else if !matches!(merge.disclosed, Disclosed::Lazy)
                     || !self.held.contains_key(&merge.reference)
-            })
-            .collect::<Vec<_>>();
-        let (held, released) = if merges.is_empty() {
-            (Vec::new(), Vec::new())
-        } else {
-            session.store.write(move |store| {
-                let mut held = Vec::new();
-                let mut released = Vec::new();
-                for merge in merges {
-                    let place = Place {
-                        row: local_id_of(store, &merge.table, &merge.id)?,
-                        kind: store.fields().kind(&merge.table, &merge.field)?,
-                        table: merge.table,
-                        field: merge.field,
-                        reference: merge.reference,
-                    };
-                    let capability = match merge.disclosed {
-                        Disclosed::Lazy => {
-                            let field = place.field();
-                            if store.fields().held(&field)? && store.fields().release(&field)? {
-                                released.push(place.changed());
-                            }
-                            continue;
+                {
+                    merges.push((index, merge));
+                }
+            }
+            carried.push((row, references));
+        }
+        let (held, released) = Self::hold(session, merges)?;
+        for row in released {
+            tick.row(row);
+        }
+        for (index, Held { reference, feed }) in held {
+            if let Some((_, references)) = carried.get_mut(index) {
+                references.insert(reference.clone());
+            }
+            self.held_again(reference, feed);
+        }
+        self.adopt(
+            session,
+            &mut tick,
+            page,
+            members.as_ref(),
+            carried,
+            &removed,
+        )?;
+        Ok(tick)
+    }
+
+    /// Holds each field `merges` discloses in the store at the seq and under the capability
+    /// disclosed, by the index of the row it is a field of, and releases each one disclosed lazily
+    /// that the store holds with no page behind it, answering its row.
+    fn hold(session: &Session, merges: Vec<(usize, PullMerge)>) -> RemoteResult<Holds> {
+        if merges.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        session.store.write(move |store| {
+            let mut held = Vec::new();
+            let mut released = Vec::new();
+            for (index, merge) in merges {
+                let place = Place {
+                    row: local_id_of(store, &merge.table, &merge.id)?,
+                    kind: store.fields().kind(&merge.table, &merge.field)?,
+                    table: merge.table,
+                    field: merge.field,
+                    reference: merge.reference,
+                };
+                let capability = match merge.disclosed {
+                    Disclosed::Lazy => {
+                        let field = place.field();
+                        if store.fields().held(&field)? && store.fields().release(&field)? {
+                            released.push(place.changed());
                         }
-                        Disclosed::Unsealed => None,
-                        Disclosed::Sealed(capability) => Some(capability),
-                    };
-                    let (at, cap) = capability
-                        .as_ref()
-                        .map_or((0, None), |capability| (capability.seq, capability.bytes()));
-                    let seq = store.fields().hold(&place.field(), at, cap)?;
-                    held.push(Held {
+                        continue;
+                    }
+                    Disclosed::Unsealed => None,
+                    Disclosed::Sealed(capability) => Some(capability),
+                };
+                let (at, cap) = capability
+                    .as_ref()
+                    .map_or((0, None), |capability| (capability.seq, capability.bytes()));
+                let seq = store.fields().hold(&place.field(), at, cap)?;
+                held.push((
+                    index,
+                    Held {
                         reference: place.reference.clone(),
                         feed: Feed {
                             place,
                             seq,
                             capability,
                             subscriber: None,
-                            holders: 0,
+                            holders: BTreeSet::new(),
                             kept: 0,
                         },
-                    });
-                }
-                Ok((held, released))
-            })?
-        };
-        for row in released {
-            tick.row(row);
-        }
-        for Held { reference, feed } in held {
-            references.insert(reference.clone());
-            if let Some(known) = self.held.get_mut(&reference) {
-                if let Some(capability) = feed.capability {
-                    match &known.capability {
-                        Some(held) if held.seq > capability.seq => {}
-                        Some(_) => known.capability = Some(capability),
-                        None => {
-                            known.capability = Some(capability);
-                            self.pinning.insert(reference.clone());
-                        }
+                    },
+                ));
+            }
+            Ok((held, released))
+        })
+    }
+
+    /// `reference`, as a page disclosed it, is held: a field the driver already follows takes up
+    /// a newer capability, and any other is followed from here.
+    fn held_again(&mut self, reference: String, feed: Feed) {
+        if let Some(known) = self.held.get_mut(&reference) {
+            if let Some(capability) = feed.capability {
+                match &known.capability {
+                    Some(held) if held.seq > capability.seq => {}
+                    Some(_) => known.capability = Some(capability),
+                    None => {
+                        known.capability = Some(capability);
+                        self.pinning.insert(reference.clone());
                     }
                 }
-                if self
-                    .redisclosing
-                    .get(&reference)
-                    .is_some_and(|refused| known.capability.as_ref() != Some(refused))
-                {
-                    self.redisclosing.remove(&reference);
-                    self.pinning.insert(reference.clone());
-                }
-                self.raised(&reference);
-            } else {
-                self.pinning.insert(reference.clone());
-                self.held.insert(reference, feed);
             }
+            if self
+                .redisclosing
+                .get(&reference)
+                .is_some_and(|refused| known.capability.as_ref() != Some(refused))
+            {
+                self.redisclosing.remove(&reference);
+                self.pinning.insert(reference.clone());
+            }
+            self.raised(&reference);
+        } else {
+            self.pinning.insert(reference.clone());
+            self.held.insert(reference, feed);
         }
-        self.adopt(session, &mut tick, page, references)?;
-        if self.restoring.remove(page) && self.restoring.is_empty() {
-            self.adopt(session, &mut tick, RESTORED, BTreeSet::new())?;
-        }
-        Ok(tick)
     }
 
     /// Whether the driver already follows the field `merge` discloses at the seq it discloses,
@@ -428,25 +467,60 @@ impl Feeds {
         }
     }
 
-    /// `page` now discloses `references`: each it newly discloses gains it as a holder, each it
-    /// no longer does loses it, and a field no page holds any more is released. Every field it
-    /// discloses that is not followed is followed again: a refused read waits for this.
+    /// `page` now discloses `rows`' fields in place of what it disclosed of them, and nothing of
+    /// the rows `removed`, nor, when `members` names every row it holds, of any other: each field
+    /// it newly discloses gains it as a holder, each it no longer does loses it, and a field no
+    /// page holds any more is released. Every field the rows carried disclose that is not
+    /// followed is followed again: a refused read waits for this. Only the rows named are looked
+    /// at, never the page's others.
     fn adopt(
         &mut self,
         session: &mut Session,
         tick: &mut RemoteTick,
         page: &str,
-        references: BTreeSet<String>,
+        members: Option<&BTreeSet<Row>>,
+        rows: Vec<(Row, BTreeSet<String>)>,
+        removed: &[Row],
     ) -> RemoteResult<()> {
-        let before = self.pages.remove(page).unwrap_or_default();
-        for reference in &references {
-            let Some(feed) = self.held.get_mut(reference) else {
-                continue;
-            };
-            if !before.contains(reference) {
-                feed.holders += 1;
+        let mut lost = Vec::new();
+        let mut gained = Vec::new();
+        let mut followed = Vec::new();
+        {
+            let held = self.pages.entry(page.to_owned()).or_default();
+            if let Some(members) = members {
+                held.retain(|row, references| {
+                    members.contains(row) || {
+                        lost.extend(std::mem::take(references));
+                        false
+                    }
+                });
+            }
+            for row in removed {
+                lost.extend(held.remove(row).unwrap_or_default());
+            }
+            for (row, references) in rows {
+                let before = held.remove(&row).unwrap_or_default();
+                lost.extend(before.difference(&references).cloned());
+                gained.extend(references.difference(&before).cloned());
+                followed.extend(references.iter().cloned());
+                if !references.is_empty() {
+                    held.insert(row, references);
+                }
+            }
+            if held.is_empty() {
+                self.pages.remove(page);
+            }
+        }
+        for reference in &gained {
+            if let Some(feed) = self.held.get_mut(reference) {
+                feed.holders.insert(page.to_owned());
                 self.draining.remove(reference);
             }
+        }
+        for reference in followed {
+            let Some(feed) = self.held.get(&reference) else {
+                continue;
+            };
             // A field at seq 0 has nothing to follow: its start runs every page holding its row
             // again, which discloses the seq it reached.
             let Some(capability) = feed
@@ -456,26 +530,23 @@ impl Feeds {
             else {
                 continue;
             };
-            if feed.subscriber.is_some() || self.due.contains(reference) {
+            if feed.subscriber.is_some() || self.due.contains(&reference) {
                 continue;
             }
             if feed.seq == 0 && capability.seq > 0 {
-                self.owe(reference.clone());
+                self.owe(reference);
             } else {
-                self.subscribe(session, reference)?;
+                self.subscribe(session, &reference)?;
             }
         }
-        for reference in before.difference(&references) {
-            let Some(feed) = self.held.get_mut(reference) else {
+        for reference in lost {
+            let Some(feed) = self.held.get_mut(&reference) else {
                 continue;
             };
-            feed.holders = feed.holders.saturating_sub(1);
-            if feed.holders == 0 {
-                self.release(session, tick, reference)?;
+            feed.holders.remove(page);
+            if feed.holders.is_empty() {
+                self.release(session, tick, &reference)?;
             }
-        }
-        if !references.is_empty() {
-            self.pages.insert(page.to_owned(), references);
         }
         Ok(())
     }
@@ -583,7 +654,7 @@ impl Feeds {
                         seq,
                         capability: Some(capability),
                         subscriber: None,
-                        holders: 0,
+                        holders: BTreeSet::new(),
                         kept: 0,
                     },
                 );
@@ -716,12 +787,7 @@ impl Feeds {
                     session.base.settle(subscriber);
                     tick.diagnostic(function_result_error(WIRE_ENDPOINT_PULL, &refused).cause());
                     self.unsubscribe(session, &reference);
-                    self.stale.extend(
-                        self.pages
-                            .iter()
-                            .filter(|(_, references)| references.contains(&reference))
-                            .map(|(page, _)| page.clone()),
-                    );
+                    self.stale.extend(self.disclosing(&reference));
                 }
             }
         }
@@ -863,12 +929,14 @@ impl Feeds {
             self.looking.remove(reference);
         }
         self.reopening.insert(reference.to_owned(), capability);
-        self.stale.extend(
-            self.pages
-                .iter()
-                .filter(|(_, references)| references.contains(reference))
-                .map(|(page, _)| page.clone()),
-        );
+        self.stale.extend(self.disclosing(reference));
+    }
+
+    /// The pages that disclose `reference`.
+    fn disclosing(&self, reference: &str) -> Vec<String> {
+        self.held
+            .get(reference)
+            .map_or_else(Vec::new, |feed| feed.holders.iter().cloned().collect())
     }
 
     /// A page disclosed `reference` under a capability other than the one its snapshot was

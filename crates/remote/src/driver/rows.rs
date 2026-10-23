@@ -10,7 +10,7 @@ use super::{
     ops::Waiter,
     scope::Scope,
     session::{function_result_error, Session},
-    subscription::{HeldWrite, PendingRemoteWrite, PullLane, RemoteWrite, WriteQueue},
+    subscription::{Disclosure, HeldWrite, PendingRemoteWrite, PullLane, RemoteWrite, WriteQueue},
     RemoteSubscription,
 };
 use crate::{
@@ -976,7 +976,7 @@ impl RowsLane {
                 // A page whose record was superseded keeps its rows until every scope entry holds
                 // a page again, as it would have had the store not closed.
                 Some(_) => orphaned.push(key),
-                None => Self::release(session, pulls, key),
+                None => Self::release(pulls, key),
             }
         }
         self.superseded.extend(orphaned);
@@ -987,25 +987,19 @@ impl RowsLane {
 
     /// Drops a page whose rows the store may not hold as the deployment believes it does: its
     /// rows leave, the deployment forgets it, and its scope entry opens a fresh one.
-    pub(crate) fn discard(&mut self, session: &Session, pulls: &mut PullLane, page_id: &str) {
+    pub(crate) fn discard(&mut self, pulls: &mut PullLane, page_id: &str) {
         self.forget(page_id);
         self.closing.insert(page_id.to_owned());
-        Self::release(session, pulls, Self::key(page_id));
+        Self::release(pulls, Self::key(page_id));
     }
 
     /// The store refused a page's rows. The deployment believes this replica holds what it
     /// answered, so the page is dropped and its entry reads its pages whole again, every row
     /// carried; an entry whose page the store refuses again after that read is held back, its
     /// refusal reported once, and opened again later, ever less often, until it lands.
-    pub(crate) fn refuse(
-        &mut self,
-        session: &Session,
-        pulls: &mut PullLane,
-        page_id: &str,
-        error: &RemoteError,
-    ) {
+    pub(crate) fn refuse(&mut self, pulls: &mut PullLane, page_id: &str, error: &RemoteError) {
         let scope = self.pages.get(page_id).map(|page| page.scope.clone());
-        self.discard(session, pulls, page_id);
+        self.discard(pulls, page_id);
         let Some(scope) = scope else {
             return;
         };
@@ -1017,7 +1011,7 @@ impl RowsLane {
             .map(|(_, page_id)| page_id.clone())
             .collect::<Vec<_>>();
         for page_id in pages {
-            self.discard(session, pulls, &page_id);
+            self.discard(pulls, &page_id);
         }
         if self.mark(&scope, Mark::Failed, true) {
             self.refusals
@@ -1305,7 +1299,7 @@ impl RowsLane {
     /// Releases the superseded pages once every scope entry a page serves holds one again: the
     /// writes of the pages that replace them are staged ahead of the release, so a row or field
     /// an answered page holds never leaves between the two.
-    fn settle(&mut self, session: &Session, pulls: &mut PullLane) {
+    fn settle(&mut self, pulls: &mut PullLane) {
         self.supersede(pulls);
         if self.superseded.is_empty() || !self.opening.is_empty() {
             return;
@@ -1316,7 +1310,7 @@ impl RowsLane {
             if Self::page_id(&key).is_some_and(|page_id| self.pages.contains_key(page_id)) {
                 continue;
             }
-            Self::release(session, pulls, key);
+            Self::release(pulls, key);
         }
     }
 
@@ -1456,7 +1450,7 @@ impl RowsLane {
                     return Ok(());
                 }
                 if first && self.pages.is_empty() && pulls.scope.is_empty() {
-                    self.settle(session, pulls);
+                    self.settle(pulls);
                     return Ok(());
                 }
                 self.subscribe(session)?;
@@ -1493,7 +1487,7 @@ impl RowsLane {
             // A page this pass opened or re-ran is written without holders, so only its watch keeps
             // it current.
             self.subscribe(session)?;
-            self.settle(session, pulls);
+            self.settle(pulls);
             return Ok(());
         }
         let closing = self.plan().into();
@@ -2277,7 +2271,7 @@ impl RowsLane {
     }
 
     /// What each watch answer in `watched` changed of the members and the part the deployment
-    /// answered it against: the rows whose body it carried, with that body's hash, the rows it
+    /// answered it against: the rows it carried, with each one's member hash, the rows it
     /// dropped, and the digest of the part it carried whole. The deployment applies it to what it
     /// answered against, so it costs what changed, never the page. An answer that changed nothing
     /// the deployment holds is not told.
@@ -2306,7 +2300,7 @@ impl RowsLane {
                         .map(|change| {
                             (
                                 (change.row.table.clone(), change.row.id.clone()),
-                                change.plain_hash.clone(),
+                                change.hash.as_ref().unwrap_or(&change.plain_hash).clone(),
                             )
                         })
                         .collect(),
@@ -2692,19 +2686,18 @@ impl RowsLane {
                 read_at: None,
                 subscription: format!("{SUPERSEDE_KEY}{key}"),
                 write: RemoteWrite::Supersede { subscription: key },
-                fields: Some(Vec::new()),
+                fields: Some(Disclosure::cleared()),
             });
         }
     }
 
-    fn release(session: &Session, pulls: &mut PullLane, key: String) {
-        let now_ms = session.clock.now_ms();
+    fn release(pulls: &mut PullLane, key: String) {
         pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
             read_at: None,
             subscription: key,
-            write: RemoteWrite::SubscriptionDelete { now_ms },
-            fields: Some(Vec::new()),
+            write: RemoteWrite::SubscriptionDelete,
+            fields: Some(Disclosure::cleared()),
         });
     }
 }

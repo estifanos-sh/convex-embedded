@@ -12,7 +12,7 @@ use std::borrow::Cow;
 
 use value::Value;
 
-use crate::types::{HeldRow, Membership, RecordOrder};
+use crate::types::{HeldRow, Holding, Membership, RecordOrder};
 
 /// What the retained result owning a subscription still discloses: the rows it keeps, the rows
 /// its previous version disclosed and this one no longer does, and its key.
@@ -237,6 +237,14 @@ pub(super) fn adopt_batch(
             ..WriteBatch::default()
         },
     })
+}
+
+/// What a membership write changed: the projections it deleted, and the members that entered
+/// and left.
+pub(super) struct Membered {
+    pub(super) deleted: usize,
+    pub(super) entered: Vec<RemoteMember>,
+    pub(super) exited: Vec<RemoteMember>,
 }
 
 impl Txn<'_> {
@@ -1060,16 +1068,17 @@ impl Txn<'_> {
     /// Writes a subscription's membership as `members`, deleting and writing only the members
     /// that left or entered, against the committed membership the store keeps. A page that keeps
     /// what it holds names none (`None`) and reads none. The page's part keeps the members that
-    /// left until its next write, unless it `stands` unchanged. Answers the members that entered,
-    /// and deletes the projections of rows no result keeps.
+    /// left until its next write, unless it `stands` unchanged. Each row it carries (`Holding`)
+    /// is written with the fields the page discloses of it. Answers the members that entered and
+    /// left, and deletes the projections of rows no result keeps.
     pub(super) fn membership_snapshot_write(
         &self,
         subscription: &str,
-        members: Option<(&Membership, &[(String, String)])>,
+        members: Option<(&Membership, &[Holding])>,
         stands: bool,
         disclosure: &ResultDisclosure<'_>,
         projection: &mut AuthoritativeApplyResult,
-    ) -> Result<(usize, Vec<RemoteMember>), StorageError> {
+    ) -> Result<Membered, StorageError> {
         let ResultDisclosure {
             retained,
             released,
@@ -1077,39 +1086,26 @@ impl Txn<'_> {
         } = disclosure;
         let identity = self.identity_key.read();
         let (mut entered, mut exited) = (Vec::new(), Vec::new());
+        let mut held = Vec::new();
         match members {
             None => {}
             Some((Membership::Changed { removed }, carried)) => {
-                // Only what the answer changed is read: the members it leaves alone stay.
-                self.driver.keys(&mut |keys| {
-                    for (table, id) in carried {
-                        if !keys.membership_holds(&identity, subscription, table, id)? {
-                            entered.push(RemoteMember {
-                                table: table.clone(),
-                                server_document_id: id.clone(),
-                            });
-                        }
-                    }
-                    for member in removed {
-                        if keys.membership_holds(
-                            &identity,
-                            subscription,
-                            &member.table,
-                            &member.server_document_id,
-                        )? {
-                            exited.push(member.clone());
-                        }
-                    }
-                    Ok(())
-                })?;
+                held.extend(carried);
+                (entered, exited) =
+                    self.membership_changed(&identity, subscription, carried, removed)?;
             }
-            Some((Membership::Whole(members), _)) => {
+            Some((Membership::Whole(members), carried)) => {
                 let incoming = members.iter().collect::<FxHashSet<_>>();
                 if incoming.len() != members.len() {
                     return Err(StorageError::Unsatisfiable(
                         "remote pull membership contains a duplicate row".to_owned(),
                     ));
                 }
+                held.extend(
+                    carried
+                        .iter()
+                        .filter(|holding| incoming.contains(&holding.member)),
+                );
                 let stored = self
                     .driver
                     .keys(&mut |keys| keys.memberships(&identity, subscription))?;
@@ -1132,8 +1128,13 @@ impl Txn<'_> {
         for member in &entered {
             self.store().def(&member.table)?;
         }
+        self.membership_holdings_write(&identity, subscription, &held, &entered)?;
         if entered.is_empty() && exited.is_empty() && released.is_empty() {
-            return Ok((0, entered));
+            return Ok(Membered {
+                deleted: 0,
+                entered,
+                exited,
+            });
         }
 
         for member in &exited {
@@ -1142,20 +1143,14 @@ impl Txn<'_> {
                 Ok(())
             })?;
         }
-        self.driver.keys(&mut |keys| {
-            for member in &entered {
-                keys.membership_write(&identity, subscription, member)?;
-            }
-            Ok(())
-        })?;
         if !exited.is_empty() && !stands {
             self.membership_keep(subscription, &exited, replacing)?;
         }
 
         let mut projection_deleted = 0;
-        let mut exited = exited.into_iter().collect::<FxHashSet<_>>();
-        exited.extend(released.iter().cloned());
-        for exited in &exited {
+        let mut leaving = exited.iter().cloned().collect::<FxHashSet<_>>();
+        leaving.extend(released.iter().cloned());
+        for exited in &leaving {
             if retained.contains(exited)
                 || self.membership_row_has_edge(exited)?
                 || self.result_member_disclosed(exited, replacing)?
@@ -1166,7 +1161,76 @@ impl Txn<'_> {
                 projection_deleted += 1;
             }
         }
-        Ok((projection_deleted, entered))
+        Ok(Membered {
+            deleted: projection_deleted,
+            entered,
+            exited,
+        })
+    }
+
+    /// The rows a watch's answer carries that `subscription` does not hold yet, and those of
+    /// `removed` it does: only what the answer changed is read, and the members it leaves alone
+    /// stay.
+    fn membership_changed(
+        &self,
+        identity: &str,
+        subscription: &str,
+        carried: &[Holding],
+        removed: &[RemoteMember],
+    ) -> Result<(Vec<RemoteMember>, Vec<RemoteMember>), StorageError> {
+        let (mut entered, mut exited) = (Vec::new(), Vec::new());
+        self.driver.keys(&mut |keys| {
+            for holding in carried {
+                let member = &holding.member;
+                if !keys.membership_holds(
+                    identity,
+                    subscription,
+                    &member.table,
+                    &member.server_document_id,
+                )? {
+                    entered.push(member.clone());
+                }
+            }
+            for member in removed {
+                if keys.membership_holds(
+                    identity,
+                    subscription,
+                    &member.table,
+                    &member.server_document_id,
+                )? {
+                    exited.push(member.clone());
+                }
+            }
+            Ok(())
+        })?;
+        Ok((entered, exited))
+    }
+
+    /// Writes each row a page write carries with the fields the page now discloses of it, whether
+    /// or not it was a member, and each other row that `entered` with none: a restarted device
+    /// rebuilds what each page discloses from these.
+    fn membership_holdings_write(
+        &self,
+        identity: &str,
+        subscription: &str,
+        held: &[&Holding],
+        entered: &[RemoteMember],
+    ) -> Result<(), StorageError> {
+        self.driver.keys(&mut |keys| {
+            for holding in held {
+                keys.membership_write(identity, subscription, &holding.member, &holding.fields)?;
+            }
+            let carried = held
+                .iter()
+                .map(|holding| &holding.member)
+                .collect::<FxHashSet<_>>();
+            for member in entered {
+                if !carried.contains(member) {
+                    keys.membership_write(identity, subscription, member, &[])?;
+                }
+            }
+            Ok(())
+        })
     }
 
     /// Has the part the page under `subscription` holds of its query's result keep `members`,
@@ -1467,9 +1531,13 @@ impl Txn<'_> {
             retained,
             replacing: &replacing,
         };
-        let (projection_deleted, entered) = self.membership_snapshot_write(
+        let Membered {
+            deleted: projection_deleted,
+            entered,
+            exited,
+        } = self.membership_snapshot_write(
             &pull.subscription,
-            (!pull.kept).then_some((&pull.members, carried.as_slice())),
+            (!pull.kept).then_some((&pull.members, pull.holdings.as_slice())),
             pull.stands,
             &disclosure,
             &mut projection,
@@ -1481,7 +1549,13 @@ impl Txn<'_> {
         let (files, downloads) = if pull.kept {
             (Vec::new(), false)
         } else {
-            self.remote_files_write(&pull.subscription, &pull.files, pull.received_time)?
+            self.remote_files_write(
+                &pull.subscription,
+                &pull.holdings,
+                &exited,
+                &pull.files,
+                pull.received_time,
+            )?
         };
 
         let result_changed = self.remote_results_write(results, &dropped)?;

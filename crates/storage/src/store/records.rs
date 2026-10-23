@@ -749,7 +749,12 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             }
         }
         Table::Memberships => {
-            keys.membership_write(IDENTITY, "subscription", &member("hosted"))?;
+            keys.membership_write(
+                IDENTITY,
+                "subscription",
+                &member("hosted"),
+                &["body".to_owned()],
+            )?;
         }
         Table::Results => {
             let entry = result();
@@ -928,7 +933,9 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 )?;
             }
         }
-        Table::FileHolders => keys.file_holder_write(IDENTITY, "subscription", "hosted")?,
+        Table::FileHolders => {
+            keys.file_holder_write(IDENTITY, "subscription", &member("row"), "hosted")?;
+        }
         Table::Fronts => {
             keys.settled_write(IDENTITY, 1, TABLE, "front")?;
             keys.settled_delete(IDENTITY, 1, TABLE, "front")?;

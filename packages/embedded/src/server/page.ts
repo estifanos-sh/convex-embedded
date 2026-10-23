@@ -1,11 +1,13 @@
-import { v, type Infer } from "convex/values";
+import { v, type GenericId, type Infer } from "convex/values";
 import { hostedError } from "../lib/error";
 import {
   mutationGeneric,
+  type DocumentByName,
   type GenericQueryCtx,
   type GenericDataModel,
   type GenericMutationCtx,
   type RegisteredMutation,
+  type SystemDataModel,
 } from "convex/server";
 
 import { Meter } from "../component/meter";
@@ -28,10 +30,12 @@ import {
   pageRowsValidator,
   resultPart,
   resultPartValidator,
+  rowManifest,
   type Boundary,
   type Measured,
   type QueryRow,
   type Refused,
+  type SentRow,
   type Start,
   unplaced,
 } from "./query";
@@ -296,8 +300,28 @@ interface Run {
 /** A run's result as a page part (`resultPart`). */
 type Part = ReturnType<typeof resultPart>;
 
-/** A piece a tiling holds: its page, and the run that read it and its result part, unless pending. */
-type Piece = { input: PageInput; run?: undefined } | { input: PageInput; run: Run; part: Part };
+/**
+ * What a run's page names of each of its rows (`rows`, in the run's order) and the `_storage`
+ * documents of the files they name, by id, as the run read them.
+ */
+interface Named {
+  rows: Omit<SentRow, "row">[];
+  stored: ReadonlyMap<string, StoredFile | null>;
+}
+
+/** A file a row names, as the run read it: its id and its `_storage` document. */
+type StoredFile = {
+  storageId: GenericId<"_storage">;
+  document: DocumentByName<SystemDataModel, "_storage">;
+};
+
+/**
+ * A piece a tiling holds: its page, and the run that read it, what it names of its rows and its
+ * result part, unless pending.
+ */
+type Piece =
+  | { input: PageInput; run?: undefined }
+  | { input: PageInput; run: Run; named: Named; part: Part };
 
 /** A piece of a tiling read by one run, ending at `endCursor`. */
 interface Tiled {
@@ -514,7 +538,7 @@ export class Page {
                 pageId,
                 base: piece.input.base,
                 members: piece.run.rows.map(({ table, rowId }) => ({ table, rowId })),
-                ...(await this.answer(ctx, runtime, piece.run, piece.input.members, prior)),
+                ...(await this.answer(ctx, runtime, piece, prior)),
                 ...piece.part,
               },
       );
@@ -599,7 +623,10 @@ export class Page {
       const { members: _read, ...page } = Page.held(input, true);
       if (answer === undefined || !("members" in answer)) return { ...page, members: [] };
       const carried = new Map(
-        answer.changes.map((change) => [memberKey(change.table, change.rowId), change.plainHash]),
+        answer.changes.map((change) => [
+          memberKey(change.table, change.rowId),
+          change.hash ?? change.plainHash,
+        ]),
       );
       return {
         ...page,
@@ -722,7 +749,13 @@ export class Page {
         if ("input" in piece) return piece;
         const { run } = piece;
         const part = resultPart(run.result, run.rows);
-        return { input: await this.piece(piece.span, run, piece.endCursor, part), run, part };
+        const named = await this.named(ctx, run.rows);
+        return {
+          input: this.piece(piece.span, run, piece.endCursor, part, named),
+          run,
+          named,
+          part,
+        };
       }),
     );
   }
@@ -919,7 +952,7 @@ export class Page {
     const { pieces, prior, removed } = await this.reread(ctx, page, page.base, true);
     const [only] = pieces;
     if (pieces.length !== 1 || only?.run === undefined) return { pageId, split: true };
-    const { input, run, part } = only;
+    const { run, part } = only;
     if (run.refused !== undefined) return { pageId, ...Page.refused(run.refused), removed };
     if (run.continueCursor !== page.endCursor && page.endCursor !== null) {
       return { pageId, split: true };
@@ -927,7 +960,7 @@ export class Page {
     return {
       pageId,
       base: page.base,
-      ...(await this.answer(ctx, request.runtime, run, input.members, prior)),
+      ...(await this.answer(ctx, request.runtime, only, prior)),
       ...(part.resultHash === page.result ? {} : part),
       removed,
     };
@@ -1111,12 +1144,13 @@ export class Page {
     };
   }
 
-  private async piece(
+  private piece(
     span: Span,
     run: Run,
     endCursor: string | null,
     part: Part,
-  ): Promise<PageInput> {
+    named: Named,
+  ): PageInput {
     return {
       query: span.query,
       args: span.args,
@@ -1128,7 +1162,11 @@ export class Page {
         : run.refused !== undefined && span.order !== undefined
           ? this.bounds(span, span.order)
           : {}),
-      members: await this.members(run.rows),
+      members: run.rows.map((row, index) => ({
+        table: row.table,
+        id: row.rowId,
+        hash: named.rows[index]?.hash ?? "",
+      })),
       base: 0,
       ...(run.refused === undefined ? { result: part.resultHash } : {}),
       built: Page.built(run.rows),
@@ -1170,82 +1208,96 @@ export class Page {
   }
 
   /**
-   * The page's rows as the replica receives them: full documents only for the rows whose hash
-   * differs from what the page held, and every collaborative row's merge manifest. A member's
-   * hash leaves its merge fields out, and a merge group moves only the manifest, so a page re-run
-   * by one sends it whether or not the row's plain fields changed.
+   * The page's rows as the replica receives them: each row whose member hash differs from what
+   * the page held, whole, with its merge manifest and the files it names. A member's hash covers
+   * its body, its manifest and what the deployment holds of its files, so a row neither changed
+   * nor moved goes nowhere, and an answer costs what changed, never the page.
    */
   private async answer(
     ctx: Reader,
     runtime: PageRequest["runtime"],
-    run: Run,
-    members: readonly Member[],
+    { run, named }: { run: Run; named: Named },
     prior: ReadonlyMap<string, Member>,
   ) {
-    // A member's hash is the row's plain hash, so a changed row is sent with the one it has.
-    const changed = run.rows.flatMap((row, index) => {
-      const plainHash = members[index]?.hash;
-      return plainHash !== undefined &&
-        prior.get(memberKey(row.table, row.rowId))?.hash !== plainHash
-        ? [{ row, plainHash }]
+    const sent = run.rows.flatMap((row, index) => {
+      const held = named.rows[index];
+      return held !== undefined && prior.get(memberKey(row.table, row.rowId))?.hash !== held.hash
+        ? [{ row, ...held }]
         : [];
     });
-    const live = completeQueryRows(runtime, run.rows, changed);
     return {
-      ...live,
-      files: await this.files(
-        ctx,
-        run.rows,
-        changed.map(({ row }) => row),
-      ),
+      ...completeQueryRows(runtime, sent),
+      files: await this.files(ctx, sent, named.stored),
       continueCursor: run.continueCursor,
     };
   }
 
   /**
-   * Every file the page's rows name where their table's validator types a `v.id("_storage")`, as
-   * this run reads it. The run is the page's watch, so a file deleted later runs it again, and
-   * the answer that names it `null` takes it off every device holding it. A row discloses the
-   * files it names: the device holds a file only while a page it holds names it. Each file is
-   * read, which is what the watch depends on, but only a file a `changed` row names is sent whole
-   * with its URL: a file only unchanged rows name is already held under the page, and is named
-   * without its `file`, which leaves the device's holding as it is.
+   * What the page names of each of `rows`: its body's hash, its merge manifest, and every file it
+   * names where its table's validator types a `v.id("_storage")`, with the member hash covering
+   * the three, a file by what the deployment holds of it. Each file is read, which is what the
+   * watch depends on: a file deleted later runs it again, and the row naming it changes.
    */
-  private async files(ctx: Reader, rows: readonly QueryRow[], changed: readonly QueryRow[]) {
-    const named = (list: readonly QueryRow[]) => {
+  private async named(ctx: Reader, rows: readonly QueryRow[]): Promise<Named> {
+    const stored = new Map<string, StoredFile | null>();
+    const named = [];
+    for (const row of rows) {
+      const plainHash = hashDocument(row.fields, row.mergeFields);
+      const merge = rowManifest(row);
       const ids = new Set<string>();
-      for (const row of list) {
-        const walk = this.installation.walks.get(row.table);
-        for (const reference of walk?.references(row.fields) ?? [])
-          if (reference.tables.includes("_storage")) ids.add(reference.id);
+      for (const reference of this.installation.walks.get(row.table)?.references(row.fields) ?? [])
+        if (reference.tables.includes("_storage")) ids.add(reference.id);
+      const files = [];
+      for (const id of [...ids].sort()) {
+        const storageId = ctx.db.system.normalizeId("_storage", id);
+        if (storageId === null) continue;
+        if (!stored.has(id)) {
+          const document = await ctx.db.system.get("_storage", storageId);
+          stored.set(id, document === null ? null : { storageId, document });
+        }
+        files.push(id);
       }
-      return ids;
-    };
-    const fresh = named(changed);
+      const hash =
+        merge.length === 0 && files.length === 0
+          ? plainHash
+          : hashValue(Domain.VALUE, {
+              plainHash,
+              merge,
+              files: files.map((id) => [id, stored.get(id)?.document.sha256 ?? null]),
+            });
+      named.push({ plainHash, hash, merge, files });
+    }
+    return { rows: named, stored };
+  }
+
+  /**
+   * Each file the rows `sent` name, as the deployment holds it: whole with its URL, or `null`
+   * once it holds no such file, which takes it off every device holding it. A row discloses the
+   * files it names: the device holds a file only while a row a page it holds names it.
+   */
+  private async files(
+    ctx: Reader,
+    sent: readonly Omit<SentRow, "row">[],
+    stored: ReadonlyMap<string, StoredFile | null>,
+  ) {
     const files = [];
-    for (const id of [...named(rows)].sort()) {
-      const storageId = ctx.db.system.normalizeId("_storage", id);
-      if (storageId === null) continue;
-      const stored = await ctx.db.system.get("_storage", storageId);
-      if (stored !== null && !fresh.has(id)) {
-        files.push({ storageId: id });
-        continue;
-      }
-      const url = stored === null ? null : await ctx.storage.getUrl(storageId);
+    for (const id of [...new Set(sent.flatMap((row) => row.files))].sort()) {
+      const held = stored.get(id) ?? null;
+      const url = held === null ? null : await ctx.storage.getUrl(held.storageId);
       files.push({
         storageId: id,
         file:
-          stored === null || url === null
+          held === null || url === null
             ? null
             : {
                 // A `_storage` document carries its digest base64; the device keeps it hex.
-                sha256: Hex.encode(unbase64(stored.sha256)),
-                size: stored.size,
+                sha256: Hex.encode(unbase64(held.document.sha256)),
+                size: held.document.size,
                 // Convex answers `null` for a file stored with no content type.
-                ...(typeof stored.contentType === "string"
-                  ? { contentType: stored.contentType }
+                ...(typeof held.document.contentType === "string"
+                  ? { contentType: held.document.contentType }
                   : {}),
-                creationTime: Math.floor(stored._creationTime),
+                creationTime: Math.floor(held.document._creationTime),
                 url,
               },
       });
@@ -1260,15 +1312,5 @@ export class Page {
       for (const field of row.disclosedFields ?? row.mergeFields)
         read.add(memberKey(row.table, field));
     return [...read].sort();
-  }
-
-  private async members(rows: readonly QueryRow[]): Promise<Member[]> {
-    return await Promise.all(
-      rows.map(async (row) => ({
-        table: row.table,
-        id: row.rowId,
-        hash: hashDocument(row.fields, row.mergeFields),
-      })),
-    );
   }
 }

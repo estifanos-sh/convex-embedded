@@ -28,7 +28,7 @@ import {
   type PropertyValidators,
 } from "convex/values";
 
-import { changeValidator, mergeKindValidator, pullMergeValidator } from "../component/model";
+import { mergeKindValidator, pullMergeValidator } from "../component/model";
 import { hashValue, omitFields } from "../lib/hash";
 import { Domain } from "../lib/domain";
 import { Value } from "../client/value";
@@ -152,29 +152,47 @@ const transportResultValidator = v.union(
 );
 
 /**
- * A file a page's rows name, as the deployment holds it where it ran the page: its metadata (the
- * digest lowercase hex, the creation time in whole milliseconds) and the URL its bytes are read
- * from, `null` once it holds no such file, or absent for a file the page already held that the
- * deployment still holds: named, with the device's holding left as it is.
+ * A file a row a page's answer carries names, as the deployment holds it where it ran the page:
+ * its metadata (the digest lowercase hex, the creation time in whole milliseconds) and the URL its
+ * bytes are read from, or `null` once it holds no such file.
  */
 const pageFileValidator = v.object({
   storageId: v.string(),
-  file: v.optional(
-    v.union(
-      v.null(),
-      v.object({
-        sha256: v.string(),
-        size: v.number(),
-        contentType: v.optional(v.string()),
-        creationTime: v.number(),
-        url: v.string(),
-      }),
-    ),
+  file: v.union(
+    v.null(),
+    v.object({
+      sha256: v.string(),
+      size: v.number(),
+      contentType: v.optional(v.string()),
+      creationTime: v.number(),
+      url: v.string(),
+    }),
   ),
 });
 
+/**
+ * A row a page's answer carries: its body, as a pull carries one, and for a row with collaborative
+ * fields or files, its member hash (`hash`), which covers its body's hash, its merge manifest and
+ * what the deployment holds of the files it names, and those files' ids (`files`). A row whose
+ * member hash is its body's carries neither.
+ */
+const pageChangeValidator = v.object({
+  op: v.literal("put"),
+  table: v.string(),
+  rowId: v.string(),
+  fields: v.any(),
+  plainHash: v.string(),
+  lineage: v.optional(v.string()),
+  hash: v.optional(v.string()),
+  files: v.optional(v.array(v.string())),
+});
+
+/**
+ * The rows a page's answer carries, each with its merge manifests (`merge`) and the files they
+ * name (`files`): what changed of the page's members, never the members it leaves alone.
+ */
 export const pageRowsValidator = v.object({
-  changes: v.array(changeValidator),
+  changes: v.array(pageChangeValidator),
   merge: v.array(pullMergeValidator),
   files: v.array(pageFileValidator),
 });
@@ -809,17 +827,16 @@ export function projectRevision(
 }
 
 /**
- * A page's answer for a run's `rows`: `sent` (each row with its plain hash) as changes, and the
- * merge manifests. Which rows are the page's members, and whether its result goes, is the
+ * A page's answer for the rows it carries: each as a change with its member hash and files, and
+ * their merge manifests. Which rows are the page's members, and whether its result goes, is the
  * caller's to name.
  */
 export function completeQueryRows(
   runtime: { schemaHash: string; moduleGraphHash: string; contractId: string },
-  rows: QueryRow[],
-  sent: readonly { row: QueryRow; plainHash: string }[],
+  sent: readonly SentRow[],
 ) {
   currentRuntime(runtime);
-  return answerRows(rows, sent);
+  return answerRows(sent);
 }
 
 /**
@@ -932,11 +949,19 @@ function matchResult(
  * each collaborative field's manifest are the sync state the row keeps. Only the `sent` rows go,
  * plain: the device renders a collaborative value from its own field store, which the feed keeps.
  */
-function answerRows(
-  rows: readonly QueryRow[],
-  sent: readonly { row: QueryRow; plainHash: string }[],
-) {
-  const changes = sent.map(({ row, plainHash }) => {
+/** A row a page's answer carries, with what its member hash covers. */
+export interface SentRow {
+  row: QueryRow;
+  plainHash: string;
+  hash: string;
+  merge: Manifest[];
+  files: string[];
+}
+
+type Manifest = Infer<typeof pullMergeValidator>;
+
+function answerRows(sent: readonly SentRow[]) {
+  const changes = sent.map(({ row, plainHash, hash, files }) => {
     const lineage = row.sync?.lineage;
     return {
       op: "put" as const,
@@ -945,25 +970,29 @@ function answerRows(
       fields: omitFields(row.fields, row.mergeFields),
       plainHash,
       ...(lineage === undefined || lineage === row.rowId ? {} : { lineage }),
+      ...(hash === plainHash ? {} : { hash }),
+      ...(files.length === 0 ? {} : { files }),
     };
   });
-  const merge = rows.flatMap((row) => {
-    const synced = new Map(row.sync?.fields.map((entry) => [entry.field, entry]));
-    const disclosed = row.disclosedFields === undefined ? undefined : new Set(row.disclosedFields);
-    return row.mergeFields.flatMap((field, index): Infer<typeof pullMergeValidator>[] => {
-      const held = synced.get(field);
-      const kind = row.mergeKinds[index];
-      if (held === undefined || kind === undefined) return [];
-      const address = { table: row.table, rowId: row.rowId, field, kind, ref: held.ref };
-      // A field at seq 0 holds its kind's empty value, which discloses nothing the schema does
-      // not: every page holding its row discloses it, so a mutation reading the row builds it.
-      if (
-        held.seq === undefined ||
-        (held.seq > 0 && disclosed !== undefined && !disclosed.has(field))
-      )
-        return [{ ...address, lazy: true as const }];
-      return [{ ...address, seq: held.seq, ...(held.cap === undefined ? {} : { cap: held.cap }) }];
-    });
+  return { changes, merge: sent.flatMap(({ merge }) => merge) };
+}
+
+/** Each collaborative field of `row` as a page names it: its merge manifest. */
+export function rowManifest(row: QueryRow): Manifest[] {
+  const synced = new Map(row.sync?.fields.map((entry) => [entry.field, entry]));
+  const disclosed = row.disclosedFields === undefined ? undefined : new Set(row.disclosedFields);
+  return row.mergeFields.flatMap((field, index): Manifest[] => {
+    const held = synced.get(field);
+    const kind = row.mergeKinds[index];
+    if (held === undefined || kind === undefined) return [];
+    const address = { table: row.table, rowId: row.rowId, field, kind, ref: held.ref };
+    // A field at seq 0 holds its kind's empty value, which discloses nothing the schema does
+    // not: every page holding its row discloses it, so a mutation reading the row builds it.
+    if (
+      held.seq === undefined ||
+      (held.seq > 0 && disclosed !== undefined && !disclosed.has(field))
+    )
+      return [{ ...address, lazy: true as const }];
+    return [{ ...address, seq: held.seq, ...(held.cap === undefined ? {} : { cap: held.cap }) }];
   });
-  return { changes, merge };
 }

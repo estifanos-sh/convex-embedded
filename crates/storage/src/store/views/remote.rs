@@ -2,10 +2,10 @@ use super::{scoped, subviews};
 use crate::keyspace::bootstrap::SESSION_KEY;
 use crate::store::remote::ResultDisclosure;
 use crate::store::{
-    AuthoritativeApplyResult, EmbeddedStore, Ident, Queued, RemoteHeldPage, RemotePageAttempt,
-    RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
-    RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
-    RowHead, RowKey, StorageError, Txn, REMOTE_PUSH_ENVELOPE_PREFIX,
+    AuthoritativeApplyResult, EmbeddedStore, Ident, Queued, RemoteHeldPage, RemoteMember,
+    RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite,
+    RemotePageWriteResult, RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite,
+    RemoteSettlementWriteResult, RowHead, RowKey, StorageError, Txn, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::types::Membership;
 
@@ -45,18 +45,14 @@ impl Subscription<'_> {
         })
     }
 
-    pub fn delete(
-        &self,
-        subscription: &str,
-        now_ms: i64,
-    ) -> Result<RemotePageWriteResult, StorageError> {
+    pub fn delete(&self, subscription: &str) -> Result<RemotePageWriteResult, StorageError> {
         self.store.read(|txn| {
             let result = txn.atomic(|| {
                 let mut projection = AuthoritativeApplyResult {
                     committed: Vec::new(),
                     reroots: Vec::new(),
                 };
-                let (projection_deleted, _) = txn.membership_snapshot_write(
+                let membered = txn.membership_snapshot_write(
                     subscription,
                     Some((&Membership::Whole(Vec::new()), &[])),
                     false,
@@ -80,7 +76,7 @@ impl Subscription<'_> {
                     }
                     Ok(())
                 })?;
-                let (files, _) = txn.remote_files_write(subscription, &[], now_ms)?;
+                let files = txn.remote_files_drop(subscription)?;
                 txn.page_forget(subscription)?;
                 txn.driver.keys(&mut |keys| {
                     keys.held_page_delete(&identity, subscription)?;
@@ -88,7 +84,7 @@ impl Subscription<'_> {
                 })?;
                 Ok(RemotePageWriteResult {
                     projection,
-                    projection_deleted,
+                    projection_deleted: membered.deleted,
                     result_changed: None,
                     stale: false,
                     files,
@@ -125,6 +121,19 @@ impl HeldPage<'_> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
             txn.driver.keys(&mut |keys| keys.held_pages(&identity))
+        })
+    }
+
+    /// The rows `subscription`'s page holds that it discloses a collaborative field of, each with
+    /// those fields' `fieldRef`s, as the page's last landed write left them.
+    pub fn disclosed(
+        &self,
+        subscription: &str,
+    ) -> Result<Vec<(RemoteMember, Vec<String>)>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver
+                .keys(&mut |keys| keys.membership_fields(&identity, subscription))
         })
     }
 

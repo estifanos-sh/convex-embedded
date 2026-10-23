@@ -14,9 +14,33 @@ pub(crate) struct PendingRemoteWrite {
     pub read_at: Option<f64>,
     pub subscription: String,
     pub write: RemoteWrite,
-    /// The collaborative fields the page discloses, which the device holds and follows once
-    /// the page lands; `None` for a write that leaves what the page discloses as it stands.
-    pub fields: Option<Vec<pull::PullMerge>>,
+    /// What the write changes of the collaborative fields the page discloses, which the device
+    /// holds and follows once the page lands; `None` for a write that leaves them as they stand.
+    pub fields: Option<Disclosure>,
+}
+
+/// A row by its table and hosted id.
+pub(crate) type Row = (String, String);
+
+/// What a page write changes of the collaborative fields its page discloses (docs/laws/pages.md,
+/// Held): each row it carries with that row's merge manifests, which replace what the page
+/// disclosed of it, the rows it lets go of, and, for a write that names every row the page holds,
+/// those rows, the page letting go of every other.
+#[derive(Default)]
+pub(crate) struct Disclosure {
+    pub members: Option<std::collections::BTreeSet<Row>>,
+    pub rows: Vec<(Row, Vec<pull::PullMerge>)>,
+    pub removed: Vec<Row>,
+}
+
+impl Disclosure {
+    /// A page that holds nothing any longer.
+    pub(crate) fn cleared() -> Self {
+        Self {
+            members: Some(std::collections::BTreeSet::new()),
+            ..Self::default()
+        }
+    }
 }
 
 pub(crate) enum RemoteWrite {
@@ -24,9 +48,7 @@ pub(crate) enum RemoteWrite {
     /// A retained result written with no page behind it: rows it no longer names leave the store
     /// unless a page or another retained result still names them.
     Result(Box<storage::RemotePageWrite>),
-    SubscriptionDelete {
-        now_ms: i64,
-    },
+    SubscriptionDelete,
     /// The record of a page another takes the place of (`HeldPage::supersede`), staged under a
     /// key of its own so it neither replaces nor is replaced by the page's other writes.
     Supersede {
@@ -53,8 +75,8 @@ pub(crate) struct Applied {
     pub subscription: String,
     /// The generation it was staged as.
     pub generation: u64,
-    /// The collaborative fields the page discloses, unless the write leaves them as they stand.
-    pub fields: Option<Vec<pull::PullMerge>>,
+    /// What the write changes of the fields the page discloses, unless it leaves them.
+    pub fields: Option<Disclosure>,
 }
 
 /// The page writes a turn owes the store, queued per subscription and applied one at a time.
@@ -126,28 +148,66 @@ pub(crate) struct PullLane {
 
 impl PullLane {
     /// The store write a pulled page becomes under `subscription`, how many rows it changes, and
-    /// the fields it discloses, landing the result parts `results`.
+    /// what it changes of the fields the page discloses, landing the result parts `results`.
     pub(crate) fn prepare_page(
         session: &Session,
         page: pull::PullPage,
         subscription: &str,
         results: Vec<storage::ResultEntry>,
-    ) -> (storage::RemotePageWrite, usize, Vec<pull::PullMerge>) {
-        let rows = |members: Vec<pull::PullMember>| {
+    ) -> (storage::RemotePageWrite, usize, Disclosure) {
+        let rows = |members: &[pull::PullMember]| {
             members
-                .into_iter()
+                .iter()
                 .map(|member| storage::RemoteMember {
-                    table: member.table,
-                    server_document_id: member.id,
+                    table: member.table.clone(),
+                    server_document_id: member.id.clone(),
                 })
                 .collect()
         };
-        let members = match page.members {
-            pull::PullMembers::Whole(members) => storage::Membership::Whole(rows(members)),
-            pull::PullMembers::Changed { removed } => storage::Membership::Changed {
-                removed: rows(removed),
-            },
+        let named = |members: &[pull::PullMember]| -> Vec<Row> {
+            members
+                .iter()
+                .map(|member| (member.table.clone(), member.id.clone()))
+                .collect()
         };
+        let mut disclosure = Disclosure::default();
+        let members = match &page.members {
+            pull::PullMembers::Whole(members) => {
+                disclosure.members = Some(named(members).into_iter().collect());
+                storage::Membership::Whole(rows(members))
+            }
+            pull::PullMembers::Changed { removed } => {
+                disclosure.removed = named(removed);
+                storage::Membership::Changed {
+                    removed: rows(removed),
+                }
+            }
+        };
+        let mut manifests = BTreeMap::<Row, Vec<pull::PullMerge>>::new();
+        for merge in page.merge {
+            manifests
+                .entry((merge.table.clone(), merge.id.clone()))
+                .or_default()
+                .push(merge);
+        }
+        let mut holdings = Vec::with_capacity(page.changes.len());
+        for change in &page.changes {
+            let row = (change.row.table.clone(), change.row.id.clone());
+            let merges = manifests.remove(&row).unwrap_or_default();
+            holdings.push(storage::Holding {
+                member: storage::RemoteMember {
+                    table: row.0.clone(),
+                    server_document_id: row.1.clone(),
+                },
+                fields: merges
+                    .iter()
+                    .filter(|merge| !matches!(merge.disclosed, pull::Disclosed::Lazy))
+                    .map(|merge| merge.reference.clone())
+                    .collect(),
+                files: change.files.clone(),
+            });
+            disclosure.rows.push((row, merges));
+        }
         let pulled_at = session.clock.now_ms();
         // Every row in this result is authoritative as of the snapshot it was read at; a
         // settlement that committed later carries a later clock and wins in the store.
@@ -173,6 +233,7 @@ impl PullLane {
             subscription: subscription.to_owned(),
             members,
             projections,
+            holdings,
             files: page.files,
             received_time: pulled_at,
             results,
@@ -180,7 +241,7 @@ impl PullLane {
             stands: false,
             observed: session.observed(),
         };
-        (write, pull_changes, page.merge)
+        (write, pull_changes, disclosure)
     }
 
     /// `value`'s encoding as a length-prefixed part of `hash`, streamed rather than built.
@@ -281,9 +342,9 @@ impl PullLane {
             RemoteWrite::Result(page) => session
                 .store
                 .apply(move |store| store.remote().page().write(*page)),
-            RemoteWrite::SubscriptionDelete { now_ms } => session
+            RemoteWrite::SubscriptionDelete => session
                 .store
-                .apply(move |store| store.remote().subscription().delete(&subscription, now_ms)),
+                .apply(move |store| store.remote().subscription().delete(&subscription)),
             RemoteWrite::Supersede { subscription } => session
                 .store
                 .apply(move |store| store.remote().held().supersede(&subscription)),
@@ -302,7 +363,7 @@ impl PullLane {
     /// the fields its page discloses: none for a page that left, or holds no rows.
     pub(crate) fn complete_write(
         applied: Applied,
-    ) -> RemoteResult<(RemoteTick, Option<Vec<pull::PullMerge>>)> {
+    ) -> RemoteResult<(RemoteTick, Option<Disclosure>)> {
         let active = applied;
         let apply = match active.result {
             Ok(apply) => apply,

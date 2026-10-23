@@ -130,8 +130,8 @@ pub enum PageRequest {
 }
 
 /// What the store took up of one page's answer, against the members and the result part the
-/// deployment answered it against, which stand at `base`: each row whose body the answer carried,
-/// by table and id, with that body's hash, each row the answer no longer returns, and the digest
+/// deployment answered it against, which stand at `base`: each row the answer carried, by table
+/// and id, with its member hash, each row the answer no longer returns, and the digest
 /// of the part it carried whole. It costs what the answer changed, never the page.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Taken {
@@ -403,7 +403,8 @@ fn registration_groups(registration: &mut Value) -> Option<&mut Value> {
 }
 
 /// A registered page's members as its answer names them: each row of its `members`, with the
-/// `plainHash` of the body a `changes` entry carried for it; none for an answer holding no rows.
+/// member hash of a row a `changes` entry carried (its `hash`, else its body's `plainHash`); none
+/// for an answer holding no rows.
 fn members(answer: &Value) -> RemoteResult<Value> {
     let Some(Value::Array(rows)) = answer.get("members") else {
         return Ok(Value::Array(Vec::new()));
@@ -418,7 +419,7 @@ fn members(answer: &Value) -> RemoteResult<Value> {
             ) = (
                 change.get("table"),
                 change.get("rowId"),
-                change.get("plainHash"),
+                change.get("hash").or_else(|| change.get("plainHash")),
             ) {
                 carried.insert((table.as_str(), row_id.as_str()), hash);
             }

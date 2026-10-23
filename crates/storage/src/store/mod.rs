@@ -13,16 +13,17 @@ pub(crate) const READ_CAP: usize = 32_768;
 pub(crate) const DEFAULT_READ_PAGE: usize = 1_024;
 use crate::types::{
     AuthoritativeApplyResult, AuthoritativeRow, ColValue, CommitMutation, CommitOptions,
-    CommitResult, CommitSource, DeleteIn, DocWrite, FileMetadata, FileStoreInput, HostedFile,
-    IdMapping, IdMappingContent, Lease, MigrationCandidate, MigrationStep, MutationCall,
-    MutationRecord, MutationStatus, OriginCursor, OriginKind, OriginPage, OriginRecord, Page,
-    PendingDownload, PendingUpload, Queued, ReadSpec, RemoteFile, RemoteFileState, RemoteHeldPage,
-    RemoteMember, RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt,
-    RemotePageWrite, RemotePageWriteResult, RemotePending, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, ResultSince, RevKey, RevState,
-    RowChange, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState,
-    StoreContract, StoreSchema, TableDef, TablePlacement, UploadClaim, UploadLeaseWrite,
-    UploadPlace, UploadReceipt, WriteBatch, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    CommitResult, CommitSource, DeleteIn, DocWrite, FileMetadata, FileStoreInput, Holding,
+    HostedFile, IdMapping, IdMappingContent, Lease, MigrationCandidate, MigrationStep,
+    MutationCall, MutationRecord, MutationStatus, OriginCursor, OriginKind, OriginPage,
+    OriginRecord, Page, PendingDownload, PendingUpload, Queued, ReadSpec, RemoteFile,
+    RemoteFileState, RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
+    RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemotePending,
+    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
+    ResultSince, RevKey, RevState, RowChange, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind,
+    ScheduledJob, ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement,
+    UploadClaim, UploadLeaseWrite, UploadPlace, UploadReceipt, WriteBatch, ORIGIN_FLAG_DISCARDED,
+    ORIGIN_FLAG_QUARANTINED,
 };
 
 mod batch;

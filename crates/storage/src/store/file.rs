@@ -1,6 +1,6 @@
 use super::{
-    FileMetadata, FxHashSet, HostedFile, IdMapping, IdMappingContent, PendingDownload, RemoteFile,
-    RemoteFileState, StorageError, Txn,
+    FileMetadata, FxHashSet, Holding, HostedFile, IdMapping, IdMappingContent, PendingDownload,
+    RemoteFile, RemoteFileState, RemoteMember, StorageError, Txn,
 };
 
 impl Txn<'_> {
@@ -45,25 +45,24 @@ impl Txn<'_> {
         })
     }
 
-    /// Records what the rows of `subscription`'s page name of the deployment's files: one the
-    /// deployment names unchanged keeps the holding, bytes and download it has; one whose
-    /// bytes the device does not hold waits as a download, one the deployment no longer holds
-    /// leaves the device with its bytes, and one no held page names any longer leaves the device
-    /// while its id stays mapped. Answers the device's ids of the files that left, and whether any
-    /// waits.
+    /// Records what the rows `holdings` name of the deployment's files under `subscription`'s
+    /// page, and lets go of the files the rows `exited` named: one whose bytes the device does not
+    /// hold waits as a download, one the deployment no longer holds leaves the device with its
+    /// bytes, and one no held page's row names any longer leaves the device while its id stays
+    /// mapped. Only the rows named are read, never the page's others. Answers the device's ids of
+    /// the files that left, and whether any waits.
     pub(super) fn remote_files_write(
         &self,
         subscription: &str,
+        holdings: &[Holding],
+        exited: &[RemoteMember],
         files: &[RemoteFile],
         now: i64,
     ) -> Result<(Vec<String>, bool), StorageError> {
         let storage = ["_storage".to_owned()];
-        let mut left = self.file_holdings_write(subscription, files)?;
+        let mut left = self.file_holdings_write(subscription, holdings, exited)?;
         let mut waiting = false;
         for remote in files {
-            if remote.file == RemoteFileState::Unchanged {
-                continue;
-            }
             // A file this device deleted, or saw the deployment delete, never comes back: ids are
             // never reused. One this device uploaded is filed under its hosted id.
             let local = match self.id_hosted("_storage", &remote.storage_id)? {
@@ -85,7 +84,6 @@ impl Txn<'_> {
                 .driver
                 .keys(&mut |keys| keys.file_read(&identity, &local))?;
             match &remote.file {
-                RemoteFileState::Unchanged => {}
                 RemoteFileState::Gone => {
                     self.file_gone(&local, &remote.storage_id, held.is_some(), now)?;
                     if held.is_some() {
@@ -117,37 +115,75 @@ impl Txn<'_> {
         Ok((left, waiting))
     }
 
-    /// Writes the files `subscription` names as `files`, and drops the device's copy of each file
-    /// it no longer names that no other held page names. Answers the device's ids of the files
-    /// that left.
+    /// Lets go of every file a row of `subscription`'s page names, as the page leaves. Answers
+    /// the device's ids of the files that left.
+    pub(super) fn remote_files_drop(
+        &self,
+        subscription: &str,
+    ) -> Result<Vec<String>, StorageError> {
+        let identity = self.identity_key.read();
+        let held = self
+            .driver
+            .keys(&mut |keys| keys.file_holdings(&identity, subscription))?;
+        let mut lost = FxHashSet::default();
+        self.driver.keys(&mut |keys| {
+            for (member, file) in &held {
+                keys.file_holder_delete(&identity, subscription, member, file)?;
+                lost.insert(file.as_str());
+            }
+            Ok(())
+        })?;
+        drop(identity);
+        self.files_let_go(&lost)
+    }
+
+    /// Writes the files each of `holdings` names under `subscription`, in place of those it named,
+    /// and drops those each of `exited` named, then lets go of each file it no longer names that
+    /// no other held page names. Answers the device's ids of the files that left.
     fn file_holdings_write(
         &self,
         subscription: &str,
-        files: &[RemoteFile],
+        holdings: &[Holding],
+        exited: &[RemoteMember],
     ) -> Result<Vec<String>, StorageError> {
         let identity = self.identity_key.read();
-        let previous = self
-            .driver
-            .keys(&mut |keys| keys.file_holdings(&identity, subscription))?
-            .into_iter()
-            .collect::<FxHashSet<_>>();
-        let current = files
-            .iter()
-            .map(|file| file.storage_id.as_str())
-            .collect::<FxHashSet<_>>();
-        let mut released = Vec::new();
+        let mut lost = FxHashSet::default();
         self.driver.keys(&mut |keys| {
-            for file in &current {
-                if !previous.contains(*file) {
-                    keys.file_holder_write(&identity, subscription, file)?;
+            for holding in holdings {
+                let previous = keys.file_row_holdings(&identity, subscription, &holding.member)?;
+                for file in &holding.files {
+                    if !previous.contains(file) {
+                        keys.file_holder_write(&identity, subscription, &holding.member, file)?;
+                    }
+                }
+                for file in previous {
+                    if !holding.files.contains(&file) {
+                        keys.file_holder_delete(&identity, subscription, &holding.member, &file)?;
+                        lost.insert(file);
+                    }
                 }
             }
-            for file in &previous {
-                if !current.contains(file.as_str()) {
-                    keys.file_holder_delete(&identity, subscription, file)?;
-                    if !keys.file_held(&identity, file)? {
-                        released.push(file.clone());
-                    }
+            for member in exited {
+                for file in keys.file_row_holdings(&identity, subscription, member)? {
+                    keys.file_holder_delete(&identity, subscription, member, &file)?;
+                    lost.insert(file);
+                }
+            }
+            Ok(())
+        })?;
+        drop(identity);
+        self.files_let_go(&lost.iter().map(String::as_str).collect())
+    }
+
+    /// Of `lost`, the files no held page names any longer leave the device, unless an upload
+    /// holds them. Answers the device's ids of those that left.
+    fn files_let_go(&self, lost: &FxHashSet<&str>) -> Result<Vec<String>, StorageError> {
+        let identity = self.identity_key.read();
+        let mut released = Vec::new();
+        self.driver.keys(&mut |keys| {
+            for file in lost {
+                if !keys.file_held(&identity, file)? {
+                    released.push((*file).to_owned());
                 }
             }
             Ok(())
