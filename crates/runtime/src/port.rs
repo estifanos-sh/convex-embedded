@@ -41,10 +41,12 @@ pub struct Run<'a> {
 }
 
 /// What a port call or an effect is refused with: the `Error` the awaiting handler receives, its
-/// message, the lexicon `code` and the `refusal` it names as properties of the same names, and the
-/// data of a `ConvexError` as a value's encoding, which the `Error` carries as its `data`.
+/// message, its `name` (`Error`'s own when absent), the lexicon `code` and the `refusal` it names
+/// as properties of the same names, and the data of a `ConvexError` as a value's encoding, which
+/// the `Error` carries as its `data`.
 #[derive(Clone, Copy, Debug)]
 pub struct Rejected<'a> {
+    pub name: Option<&'a str>,
     pub code: Option<&'a str>,
     pub refusal: Option<&'a str>,
     pub message: &'a str,

@@ -1431,11 +1431,15 @@ fn error(ctx: *mut JSContext, message: &str) -> JSValue {
     }
 }
 
-/// A new `Error` of what the port refused with: its message, `code` and `refusal`, and the
+/// A new `Error` of what the port refused with: its message, `name`, `code` and `refusal`, and the
 /// `data` of a `ConvexError`.
 fn refused(ctx: *mut JSContext, rejected: &Rejected<'_>) -> JSValue {
     let value = error(ctx, rejected.message);
-    for (name, text) in [(c"code", rejected.code), (c"refusal", rejected.refusal)] {
+    for (name, text) in [
+        (c"name", rejected.name),
+        (c"code", rejected.code),
+        (c"refusal", rejected.refusal),
+    ] {
         if let Some(text) = text {
             // SAFETY: the error is a live object of `ctx`; `define` takes the string.
             unsafe {

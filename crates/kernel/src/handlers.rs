@@ -40,7 +40,7 @@ use crate::files::Urls;
 
 use self::ids::Ids;
 use self::registry::{canonical, Function, Placement, Registry};
-use self::session::{fault, typed, unsupported, Env, Fault, Requested, Session};
+use self::session::{fault, thrown_name, typed, unsupported, Env, Fault, Requested, Session};
 use self::sleepers::Sleepers;
 use self::state::{Finished, Grant, Replay, State};
 pub(crate) use self::tracker::{Paged, ReadSet};
@@ -1257,6 +1257,7 @@ impl Handlers {
                     now,
                     effect,
                     Err(runtime::Rejected {
+                        name: thrown_name(failure),
                         code: failure.code.as_deref(),
                         refusal: failure.refusal.as_deref(),
                         message: if data.is_some() {

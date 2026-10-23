@@ -6,6 +6,7 @@ import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
 import { Lineage } from "../src/component/sequenced/lineage";
+import { fieldPending } from "../src/lib/error";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
@@ -72,7 +73,6 @@ export class UnreadCheck {
     const hosted = new ConvexHttpClient(url);
     const failures: string[] = [];
     const started = performance.now();
-    const pending = (error: unknown) => String(error).includes("EMBEDDED_FIELD_PENDING");
     const run = crypto.randomUUID().slice(0, 8);
     const device = new Replica(join(stores, `unread-${run}`, "store.db"), url);
     stage = "owned";
@@ -142,8 +142,12 @@ export class UnreadCheck {
         try {
           await keystroke(id);
         } catch (error) {
-          if (!pending(error))
+          if (!fieldPending(error))
             failures.push(`${phase}: a mutation failed untyped: ${String(error).slice(0, 200)}`);
+          else if (!String(error).includes("notes.plain"))
+            failures.push(
+              `${phase}: a mutation was refused a field its page discloses: ${String(error).slice(0, 200)}`,
+            );
           return;
         }
         await new Promise((resolve) => setTimeout(resolve, 200));
@@ -248,7 +252,7 @@ export class UnreadCheck {
         const read = await device.query(text, { id, plain: true });
         failures.push(`offline: a plain text no page discloses read ${JSON.stringify(read)}`);
       } catch (error) {
-        if (!pending(error))
+        if (!fieldPending(error))
           failures.push(`offline: a read failed untyped: ${String(error).slice(0, 200)}`);
       }
 

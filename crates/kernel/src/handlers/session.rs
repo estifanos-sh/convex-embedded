@@ -1451,11 +1451,23 @@ impl Port for Session<'_, '_> {
 /// What the engine throws a handler for `failure`.
 fn rejected(failure: &Failure) -> Rejected<'_> {
     Rejected {
+        name: thrown_name(failure),
         code: failure.code.as_deref(),
         refusal: failure.refusal.as_deref(),
         message: &failure.message,
         data: None,
     }
+}
+
+/// The name of the `Error` a handler receives for `failure`, which crosses back as the name of
+/// the failure it throws: Convex's where the failure names it, else, for a device code with no
+/// Convex counterpart, the host's typed error's (docs/laws/errors.md).
+pub(crate) fn thrown_name(failure: &Failure) -> Option<&str> {
+    const EMBEDDED: &str = "ConvexEmbeddedError";
+    failure
+        .name
+        .as_deref()
+        .or_else(|| failure.code.as_ref().map(|_| EMBEDDED))
 }
 
 /// The failure a handler's throw is: an application's `ConvexError` by its data, else the error's

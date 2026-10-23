@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use remote::{QueryRefusal, RemoteCursor, RemoteSubscription, RemoteTick, TickEvent};
-use storage::{ColValue, IdMappingContent, ResultEntry, StorageError};
+use storage::{Binding, ColValue, ResultEntry, StorageError};
 use value::{Digest, Domain, Object, Value};
 
 use crate::client::Client;
@@ -645,7 +645,7 @@ impl Watches {
             };
             let local = local.clone();
             touched.insert((table.to_owned(), local.clone()));
-            let Some(hosted) = self.hosted_id(table, &local)? else {
+            let Some(hosted) = self.hosted_id(&local)? else {
                 return Ok(None);
             };
             if let Some(slot) = args.pointer_mut(&pointer) {
@@ -695,15 +695,13 @@ impl Watches {
         }))
     }
 
-    /// The hosted id the local `id` of `table` maps to, its deleted row's included.
-    fn hosted_id(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
-        Ok(match self.store.id().read(table, id)? {
-            Some(mapping) => match mapping.mapping {
-                IdMappingContent::Mapped { convex_id } => Some(convex_id),
-                IdMappingContent::Deleted { convex_id } => convex_id,
-                IdMappingContent::Local => None,
-            },
-            None => None,
+    /// The hosted id of the row this device minted `id` for, its deleted row's included: `None`
+    /// until its insert settles. A settled row is filed under its hosted id with `id` kept as its
+    /// lineage, so no mapping is keyed by `id` any more.
+    fn hosted_id(&self, id: &str) -> Result<Option<String>, StorageError> {
+        Ok(match self.store.id().bound(id)? {
+            Binding::Hosted(hosted) => Some(hosted),
+            Binding::Unsettled | Binding::Unbound => None,
         })
     }
 
@@ -727,15 +725,7 @@ impl Watches {
         };
         let convex_id = if let Some(table) = owner(row) {
             touched.insert((table.to_owned(), row.clone()));
-            let Some(Some(convex_id)) =
-                self.store
-                    .id()
-                    .read(table, row)?
-                    .map(|mapping| match mapping.mapping {
-                        IdMappingContent::Mapped { convex_id } => Some(convex_id),
-                        _ => None,
-                    })
-            else {
+            let Some(convex_id) = self.hosted_id(row)? else {
                 return Ok(Boundary::Unmapped);
             };
             convex_id
@@ -764,13 +754,7 @@ impl Watches {
                         let mapped = match owner(&text) {
                             Some(owned) => {
                                 touched.insert((owned.to_owned(), text.clone()));
-                                match self.store.id().read(owned, &text)? {
-                                    Some(mapping) => match mapping.mapping {
-                                        IdMappingContent::Mapped { convex_id } => convex_id,
-                                        _ => text,
-                                    },
-                                    None => text,
-                                }
+                                self.hosted_id(&text)?.unwrap_or(text)
                             }
                             None => text,
                         };

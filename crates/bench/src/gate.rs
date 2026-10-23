@@ -362,6 +362,7 @@ fn complete(harness: &mut Harness, effect: Effect, answer: Result<&[u8], &str>) 
         now,
         effect,
         answer.map_err(|message| runtime::Rejected {
+            name: None,
             code: None,
             refusal: None,
             message,

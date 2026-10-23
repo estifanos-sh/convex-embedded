@@ -45,7 +45,9 @@ storage, replication and settlement codes, three name who is at fault:
   `String(error)` and the stack header read exactly as on Convex. A failure the core reports
   from a handler carries the thrown error's `name`, which the host's typed error takes; one the
   host raises itself on such input names `Error` at the throw. An error the host raises with no
-  Convex counterpart (a closed client, a store's) keeps its `ConvexEmbedded...` name.
+  Convex counterpart (a closed client, a store's) keeps its `ConvexEmbedded...` name; so does
+  one the core refuses a handler's call with (`EMBEDDED_FIELD_PENDING`), which the handler
+  receives, and lets through, named `ConvexEmbeddedError`.
 - `EMBEDDED_INVARIANT`: an engine or binding assumption broke; no caller can reach it, and its
   message names what broke. It is a bug to report, never a condition to handle.
 - `EMBEDDED_DEFINITION`: a schema or function definition the runtime cannot use, or an

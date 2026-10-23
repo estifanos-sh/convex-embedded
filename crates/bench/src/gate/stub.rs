@@ -517,6 +517,7 @@ impl Stub {
             Err(message) => {
                 self.failure = message;
                 Err(runtime::Rejected {
+                    name: None,
                     code: None,
                     refusal: None,
                     message: &self.failure,

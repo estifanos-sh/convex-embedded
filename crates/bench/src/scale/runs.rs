@@ -31,6 +31,7 @@ impl Port for Silent {
 
 const fn refusal() -> Rejected<'static> {
     Rejected {
+        name: None,
         code: None,
         refusal: None,
         message: "the gate's port answers no read",
