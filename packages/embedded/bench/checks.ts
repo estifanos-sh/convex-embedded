@@ -290,6 +290,27 @@ const unpin = makeFunctionReference<"mutation">("sequencer:unpin");
 const MARKS = 0x4e00;
 /** Characters drain-text's rewrites hold at least: past `copyRebase`'s span bytes. */
 const BULK = 4096;
+/** Convex's code for a mutation every retry of which lost its OCC race (convex-backend `OCC_ERROR`). */
+const OCC_EXHAUSTED = "OptimisticConcurrencyControlFailure";
+
+/**
+ * The code of a refusal Convex's HTTP API answered with a non-success status, whose body
+ * `ConvexHttpClient` throws as the error's message: `{"code": ..., "message": ...}`.
+ */
+const convexCode = (error: unknown): string | undefined => {
+  if (!(error instanceof Error)) return undefined;
+  try {
+    const body: unknown = JSON.parse(error.message);
+    return typeof body === "object" &&
+      body !== null &&
+      "code" in body &&
+      typeof body.code === "string"
+      ? body.code
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
 /** How far `shout` shifts a scalar on the deployment (`notes.ts`). */
 const SHIFT = 0x10000;
 const PAD = 4000;
@@ -953,6 +974,12 @@ async function parent(): Promise<void> {
   let hostedLast: { code: number; present: boolean } | undefined;
   /** `hosted-read`'s reads after each hosted write: how long each took, and those that missed it. */
   const readBack = { ms: [] as number[], unseen: [] as number[] };
+  /**
+   * The hosted writer's keystrokes Convex refused once every retry lost its optimistic concurrency
+   * race: plain Convex's outcome for two mutations on one document, counted in the `occ` column's
+   * failed count, never red.
+   */
+  let hostedOcc = 0;
   const typeHosted = async (startedAt: number): Promise<Extract<Report, { done: "typed" }>> => {
     const born: [number, number][] = [];
     const removed: number[] = [];
@@ -1002,7 +1029,8 @@ async function parent(): Promise<void> {
           if (shows !== hostedLast.present) readBack.unseen.push(hostedLast.code);
         }
       } catch (error) {
-        errors.push(String(error).slice(0, 200));
+        if (convexCode(error) === OCC_EXHAUSTED) hostedOcc += 1;
+        else errors.push(String(error).slice(0, 200));
         if (!back) born.pop();
       }
       cursor += back ? -1 : 1;
@@ -1350,6 +1378,7 @@ async function parent(): Promise<void> {
           `${readBack.unseen.length} of ${readBack.ms.length} of the deployment's own writes did not show in the query after it`,
         ]),
   ];
+  if (spec!.hosted) extra.hostedOcc = hostedOcc;
   if (spec!.readBack)
     extra.readBack = {
       writes: readBack.ms.length,
