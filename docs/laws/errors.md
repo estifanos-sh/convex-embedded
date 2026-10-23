@@ -56,7 +56,9 @@ storage, replication and settlement codes, three name who is at fault:
 `EMBEDDED_FIELD_PENDING` names a collaborative field whose row the device holds while it holds
 only the field's manifest, because no page the device holds discloses it ("Disclosure"): a query
 reading it is refused only offline, and a mutation reading or writing it always, with nothing
-committed. A query that reads the field (online) loads it, after which both succeed.
+committed. A query that reads the field (online) loads it, after which both succeed. A field a
+held page discloses whose state has not landed yet is refused only offline: online, a query and a
+mutation reading it wait for it to land.
 
 Two codes name an outcome the caller cannot learn from the call itself:
 

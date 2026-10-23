@@ -34,8 +34,8 @@ const WRITES = ["add", "add", "move", "type", "type", "retitle", "remove"] as co
  * in flight and offline. When every device is back online and idle, every device must show what
  * the deployment shows. A red case reports its seed and its steps.
  *
- * Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run by `EMBEDDED_BENCH_GUARD_MS`.
- * It writes `PREFIX.backend.SCALE.structured.json` and exits 1 when red.
+ * Every wait, each step's mutation included, is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run
+ * by `EMBEDDED_BENCH_GUARD_MS`; `EMBEDDED_STRUCTURED_SEEDS` (`2,5`) runs those cases alone. It writes `PREFIX.backend.SCALE.structured.json` and exits 1 when red.
  */
 export class StructuredCheck {
   static readonly STEPS = 24;
@@ -57,7 +57,12 @@ export class StructuredCheck {
     const failures: string[] = [];
     const results: { seed: number; devices: number; steps: number; ms: number; pass: boolean }[] =
       [];
+    const only = (process.env.EMBEDDED_STRUCTURED_SEEDS ?? "")
+      .split(",")
+      .filter(Boolean)
+      .map(Number);
     for (let seed = 1; seed <= cases; seed += 1) {
+      if (only.length > 0 && !only.includes(seed)) continue;
       at = `case ${seed}`;
       const begun = performance.now();
       const found = await this.case(seed);
@@ -183,7 +188,15 @@ export class StructuredCheck {
       }
       if (!("args" in drawn)) continue;
       try {
-        await devices[device]?.mutation(reference(drawn.kind), drawn.args);
+        const answered = await bounded(
+          (devices[device]?.mutation(reference(drawn.kind), drawn.args) ?? Promise.resolve()).then(
+            () => true,
+          ),
+        );
+        if (answered === undefined)
+          failures.push(
+            `seed ${seed}: step ${step} ${drawn.kind} on device ${device} never answered: ${JSON.stringify(devices[device]?.state()).slice(0, 300)}`,
+          );
       } catch (error) {
         failures.push(
           `seed ${seed}: step ${step} ${drawn.kind} on device ${device} failed: ${String(error).slice(0, 200)}`,
@@ -204,7 +217,7 @@ export class StructuredCheck {
       );
       if (seen === undefined)
         failures.push(
-          `seed ${seed}: device ${device} shows ${JSON.stringify(await replica.query(snapshot, { run }))} where the deployment shows ${want}`,
+          `seed ${seed}: device ${device} shows ${JSON.stringify(await bounded(replica.query(snapshot, { run })))} where the deployment shows ${want}`,
         );
     }
     if (failures.length > 0)

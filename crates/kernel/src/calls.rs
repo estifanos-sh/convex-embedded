@@ -3,7 +3,7 @@
 //! the host; a call made as a token provider waits until the core admits the identity that provider
 //! names, so a call never runs against an identity it was not made as.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use binding::{CallRequest, CoreAnswer, CoreInput, Stand};
 use value::Value;
@@ -104,6 +104,13 @@ pub(crate) struct Calls {
     /// Calls whose provider's identity is not admitted yet.
     blocked: Blocked,
     ready: Vec<Ready>,
+    /// The mutations refused on a field a held page disclosed that the device has not reached,
+    /// oldest first, and every mutation that came after them, which runs only behind them: each
+    /// is judged and runs again once a field lands or the deployment's reachability moves
+    /// (docs/laws/disclosure.md).
+    loading: VecDeque<Waiting>,
+    /// A field may have landed, or reachability moved, since the loading mutations last ran.
+    landed: bool,
     /// The calls judged against a gate or the partition, which the scale gates count.
     visits: u64,
 }
@@ -117,6 +124,8 @@ impl Calls {
             gates: BTreeMap::new(),
             blocked: Blocked::default(),
             ready: Vec::new(),
+            loading: VecDeque::new(),
+            landed: false,
             visits: 0,
         }
     }
@@ -137,6 +146,7 @@ impl Calls {
             CoreInput::Abandon { call } => {
                 self.blocked.remove(call);
                 self.ready.retain(|ready| ready.call != call);
+                self.loading.retain(|waiting| waiting.call != call);
             }
             _ => {}
         }
@@ -150,16 +160,49 @@ impl Calls {
         outbox: &mut Outbox,
     ) -> Vec<Ready> {
         if let Some(refused) = refused {
-            for waiting in self.blocked.drain() {
+            for waiting in self
+                .blocked
+                .drain()
+                .into_iter()
+                .chain(self.loading.drain(..))
+            {
                 outbox.settle(waiting.call, refused.clone());
             }
+        }
+        if std::mem::take(&mut self.landed) && !self.loading.is_empty() {
+            let arrived = std::mem::take(&mut self.ready);
+            for waiting in std::mem::take(&mut self.loading) {
+                self.arrive(waiting, outbox);
+            }
+            self.ready.extend(arrived);
         }
         std::mem::take(&mut self.ready)
     }
 
     /// Whether no call waits to run: the store may close.
     pub(crate) fn quiet(&self) -> bool {
-        self.blocked.is_empty() && self.ready.is_empty()
+        self.blocked.is_empty() && self.ready.is_empty() && self.loading.is_empty()
+    }
+
+    /// `call` waits for a field a held page disclosed to land, or runs behind one that does.
+    pub(crate) fn load(&mut self, call: u32, request: CallRequest) {
+        self.loading.push_back(Waiting { call, request });
+    }
+
+    /// Whether a mutation waits for a field to land: every mutation after it runs behind it.
+    pub(crate) fn loading(&self) -> bool {
+        !self.loading.is_empty()
+    }
+
+    /// A field may have landed, or the deployment's reachability moved: the loading mutations run
+    /// again.
+    pub(crate) fn landed(&mut self) {
+        self.landed |= !self.loading.is_empty();
+    }
+
+    /// Whether the loading mutations owe a run.
+    pub(crate) fn owed(&self) -> bool {
+        self.landed
     }
 
     /// The partition the store stands in.
@@ -171,6 +214,7 @@ impl Calls {
     pub(crate) fn clear(&mut self) {
         self.blocked = Blocked::default();
         self.ready.clear();
+        self.loading.clear();
     }
 
     pub(crate) fn serves(&self, stand: &Stand) -> bool {

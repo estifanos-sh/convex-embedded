@@ -58,6 +58,9 @@ impl Place {
 struct Feed {
     place: Place,
     seq: u64,
+    /// Whether the device reads the field at `seq`: one it created holds its log from its start,
+    /// so its feed goes on from there rather than installing a snapshot.
+    ready: bool,
     capability: Option<Capability>,
     subscriber: Option<SubscriberId>,
     holders: BTreeSet<String>,
@@ -249,6 +252,7 @@ impl Feeds {
                     kind: field.kind,
                 },
                 seq: field.seq,
+                ready: field.ready,
                 capability: Some(Capability {
                     seq: field.due,
                     cap: value::Hex::encode(&field.cap),
@@ -398,7 +402,7 @@ impl Feeds {
                 let (at, cap) = capability
                     .as_ref()
                     .map_or((0, None), |capability| (capability.seq, capability.bytes()));
-                let seq = store.fields().hold(&place.field(), at, cap)?;
+                let (seq, ready) = store.fields().hold(&place.field(), at, cap)?;
                 held.push((
                     index,
                     Held {
@@ -406,6 +410,7 @@ impl Feeds {
                         feed: Feed {
                             place,
                             seq,
+                            ready,
                             capability,
                             subscriber: None,
                             holders: BTreeSet::new(),
@@ -533,7 +538,7 @@ impl Feeds {
             if feed.subscriber.is_some() || self.due.contains(&reference) {
                 continue;
             }
-            if feed.seq == 0 && capability.seq > 0 {
+            if feed.seq == 0 && !feed.ready && capability.seq > 0 {
                 self.owe(reference);
             } else {
                 self.subscribe(session, &reference)?;
@@ -628,10 +633,10 @@ impl Feeds {
                         reference: name,
                     }
                 };
-                let seq = store.fields().hold(&place.field(), cap.seq, cap.bytes())?;
-                Ok(Some((place, seq)))
+                let held = store.fields().hold(&place.field(), cap.seq, cap.bytes())?;
+                Ok(Some((place, held)))
             })?;
-            let Some((place, seq)) = held else {
+            let Some((place, (seq, ready))) = held else {
                 continue;
             };
             if let Some(feed) = self.held.get_mut(&reference) {
@@ -652,6 +657,7 @@ impl Feeds {
                     Feed {
                         place,
                         seq,
+                        ready,
                         capability: Some(capability),
                         subscriber: None,
                         holders: BTreeSet::new(),

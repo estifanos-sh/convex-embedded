@@ -383,13 +383,13 @@ impl Txn<'_> {
     }
 
     /// A page disclosed the field at `seq` with `cap`: answers the seq the device holds it at,
-    /// the one its feed follows from.
+    /// the one its feed follows from, and whether it reads there.
     pub(crate) fn fields_hold(
         &self,
         field: &Field<'_>,
         seq: u64,
         cap: Option<[u8; 16]>,
-    ) -> Result<u64, StorageError> {
+    ) -> Result<(u64, bool), StorageError> {
         let identity = self.identity();
         let place = Self::place(field);
         self.fields_run(&mut |txn, keys, touched| {
@@ -407,7 +407,7 @@ impl Txn<'_> {
                         staged.put(prefix.meta.clone(), encoded);
                         staged.apply(keys);
                     }
-                    return Ok(meta.seq);
+                    return Ok((meta.seq, meta.ready));
                 }
             }
             if txn
@@ -425,7 +425,7 @@ impl Txn<'_> {
                 .ok_or_else(|| broken("a field just opened"))?;
             let meta = held.meta_mut();
             meta.disclose(seq, cap);
-            let at = meta.seq;
+            let at = (meta.seq, meta.ready);
             held.finish((keys, &prefix), &mut staged)?;
             staged.apply(keys);
             Ok(at)
@@ -454,6 +454,22 @@ impl Txn<'_> {
         })
     }
 
+    /// `refusal`, raised on a field a held page disclosed that the device has not reached yet,
+    /// counted: a mutation it refuses while the deployment is reachable waits for the field.
+    pub(super) fn loading(&self, refusal: StorageError) -> StorageError {
+        self.store()
+            .loads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        refusal
+    }
+
+    /// How many reads met a field a held page disclosed that the device has not reached yet.
+    pub(crate) fn fields_loads(&self) -> u64 {
+        self.store()
+            .loads
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub(crate) fn fields_read(&self, field: &Field<'_>) -> Result<Value, StorageError> {
         let identity = self.identity();
         let place = Self::place(field);
@@ -461,8 +477,10 @@ impl Txn<'_> {
             let prefix = Self::prefix(keys, &identity, place)?;
             let held = txn
                 .take(keys, touched, &identity, place, &prefix)?
-                .filter(|held| held.meta().ready)
                 .ok_or_else(|| pending(field))?;
+            if !held.meta().ready {
+                return Err(txn.loading(pending(field)));
+            }
             let value = held.overlay((keys, &prefix))?;
             let mut staged = Writes::default();
             held.finish((keys, &prefix), &mut staged)?;
@@ -913,6 +931,7 @@ impl Txn<'_> {
                         cap: meta.cap?,
                         due: meta.due,
                         seq: meta.seq,
+                        ready: meta.ready,
                         kind: meta.kind,
                         name: meta.name,
                     })

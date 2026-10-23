@@ -138,6 +138,10 @@ pub(crate) struct Ran {
     /// What `done` returned, when the run already decoded it: a caller that needs the value takes
     /// it rather than decoding the bytes again.
     pub(crate) value: Option<Value>,
+    /// A mutation refused `EMBEDDED_FIELD_PENDING` on a field a held page disclosed that the
+    /// device has not reached yet: it committed and recorded nothing, and while the deployment is
+    /// reachable it runs again once the field lands (docs/laws/disclosure.md).
+    pub(crate) loading: bool,
 }
 
 /// What a mutation's commit changed.
@@ -153,6 +157,7 @@ impl Ran {
             reads: None,
             commit: None,
             value: None,
+            loading: false,
         }
     }
 
@@ -339,6 +344,12 @@ fn prefix(entropy: &mut Entropy) -> u64 {
 }
 
 /// A thrown failure in the shape the store records it, which the deployment's replay reads.
+/// Whether `failure` is `EMBEDDED_FIELD_PENDING` raised while the run met a field a held page
+/// disclosed that the device has not reached: the store's count of such reads moved from `loads`.
+fn loading(store: &EmbeddedStore, loads: u64, failure: &Failure) -> bool {
+    failure.code.as_deref() == Some("EMBEDDED_FIELD_PENDING") && store.fields().loads() != loads
+}
+
 fn record(failure: &Failure) -> String {
     let mut out = String::new();
     if let Some(data) = &failure.data {
@@ -684,6 +695,7 @@ impl Handlers {
                 seed
             }
         };
+        let loads = cx.store.fields().loads();
         let executed = self.execute(cx, &mut state, &name, call.kind, &bytes, (seed, time));
         match executed {
             Ok(_) => {}
@@ -691,11 +703,15 @@ impl Handlers {
                 if call.kind == Kind::Mutation {
                     cx.store.run().finish(RunFinish::Threw { error: None }).ok();
                 }
-                return Ran::failed(message);
+                let loading = loading(cx.store, loads, &message);
+                return Ran {
+                    loading,
+                    ..Ran::failed(message)
+                };
             }
         }
         if call.kind == Kind::Mutation {
-            self.finish_mutation(cx, state, &name, call)
+            self.finish_mutation(cx, state, &name, call, loads)
         } else {
             self.finish_query(cx.store, state, &name)
         }
@@ -829,6 +845,7 @@ impl Handlers {
             reads: Some(reads),
             commit: None,
             value,
+            loading: false,
         }
     }
 
@@ -908,6 +925,7 @@ impl Handlers {
         mut state: State,
         name: &str,
         call: &Call<'_>,
+        loads: u64,
     ) -> Ran {
         let recorded = call.options.replay.is_some();
         let finished = state.finished.take();
@@ -921,6 +939,13 @@ impl Handlers {
         };
         let bytes = match finished {
             Some(Finished::Returned(bytes)) => bytes,
+            Some(Finished::Threw(failed)) if loading(cx.store, loads, &failed) => {
+                failure(cx, None);
+                return Ran {
+                    loading: true,
+                    ..Ran::done(Done::Threw(failed))
+                };
+            }
             Some(Finished::Threw(failed)) => {
                 failure(cx, Some(record(&failed)));
                 return Ran::done(Done::Threw(failed));
@@ -991,6 +1016,7 @@ impl Handlers {
             reads: None,
             commit: Some(Commit { change, scheduled }),
             value: (!resolved).then_some(value),
+            loading: false,
         }
     }
 }

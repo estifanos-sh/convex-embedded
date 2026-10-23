@@ -48,13 +48,14 @@ impl Fields<'_> {
     }
 
     /// A page disclosed the field at `seq`, minting `cap`: answers the seq the device holds it
-    /// at, which its feed follows from. The field reads once it holds `seq`.
+    /// at, which its feed follows from, and whether it reads there. The field reads once it
+    /// holds `seq`; one the device created reads from its start.
     pub fn hold(
         &self,
         field: &Field<'_>,
         seq: u64,
         cap: Option<[u8; 16]>,
-    ) -> Result<u64, StorageError> {
+    ) -> Result<(u64, bool), StorageError> {
         self.store.lock().fields_hold(field, seq, cap)
     }
 
@@ -126,6 +127,13 @@ impl Fields<'_> {
     /// The kind the schema declares for `table`'s collaborative `field`.
     pub fn kind(&self, table: &str, field: &str) -> Result<Kind, StorageError> {
         self.store.lock().fields_kind(table, field)
+    }
+
+    /// How many reads met a field a held page disclosed that the device has not reached yet: a
+    /// mutation refused `FieldPending` while it moved waits, online, for the field to land.
+    #[must_use]
+    pub fn loads(&self) -> u64 {
+        self.store.lock().fields_loads()
     }
 
     /// Whether a record the replica's push answered awaits its entries through the feed.

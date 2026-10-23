@@ -833,6 +833,35 @@ impl Txn<'_> {
 
     /// Writes the row as the deployment last answered it over whatever the device wrote: its
     /// accepted value, or its deletion when the deployment holds none.
+    /// The mapping of a row the device deleted that the deployment still holds, live again under
+    /// the hosted id its deletion kept: a write of this device the deployment did not apply (a
+    /// Head, a refusal) leaves the row as the deployment holds it, its id included, so a page
+    /// that discloses the row resolves it (merge model A: the head run decides).
+    fn id_revived(
+        &self,
+        table: &str,
+        local_id: &str,
+        now_ms: i64,
+    ) -> Result<Vec<IdMapping>, StorageError> {
+        Ok(match self.id_read(table, local_id)? {
+            Some(IdMapping {
+                mapping:
+                    IdMappingContent::Deleted {
+                        convex_id: Some(convex_id),
+                    },
+                created_time,
+                ..
+            }) => vec![IdMapping {
+                table: table.to_owned(),
+                local_id: local_id.to_owned(),
+                mapping: IdMappingContent::Mapped { convex_id },
+                created_time,
+                updated_time: now_ms,
+            }],
+            _ => Vec::new(),
+        })
+    }
+
     fn adopt_accepted_row(
         &self,
         table: &str,
@@ -849,6 +878,7 @@ impl Txn<'_> {
                     crate::data::Data::fields(row)?,
                     now_ms,
                 )],
+                id_mappings: self.id_revived(table, local_id, now_ms)?,
                 ..WriteBatch::default()
             },
             None => WriteBatch {

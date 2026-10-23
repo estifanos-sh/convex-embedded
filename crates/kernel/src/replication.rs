@@ -314,7 +314,10 @@ impl Core {
         if let Some(tick) = tick {
             for event in &tick.events {
                 match event {
-                    TickEvent::Row(row) => self.hosted.mapped(&row.table, &row.id),
+                    TickEvent::Row(row) => {
+                        self.hosted.mapped(&row.table, &row.id);
+                        self.calls.landed();
+                    }
                     TickEvent::Settlement(settlement) => {
                         for (table, id) in &settlement.mapped {
                             self.hosted.mapped(table, id);
@@ -564,7 +567,11 @@ impl Core {
             self.replication.status = Some(status);
         }
         if reach {
+            let online = self.watches.online();
             self.watches.link(link);
+            if online != self.watches.online() {
+                self.calls.landed();
+            }
         }
     }
 }

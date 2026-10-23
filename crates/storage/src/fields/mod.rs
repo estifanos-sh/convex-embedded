@@ -141,6 +141,8 @@ pub struct Disclosed {
     pub seq: u64,
     pub due: u64,
     pub cap: [u8; 16],
+    /// Whether it reads at `seq`: one the device created holds its log from its start.
+    pub ready: bool,
 }
 
 /// A record the replica holds unresolved: the mutation it is the record of, the record as it was

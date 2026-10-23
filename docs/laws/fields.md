@@ -90,7 +90,9 @@ writes a field more than once authors one record of it, from the base to the las
 and a read of the row later in the same mutation returns the value written (Convex's
 read-your-writes). A write that leaves the value equal to its base authors nothing. A field the device holds only as a manifest, which no held query discloses,
 has no base on the device, so a write to it is refused `EMBEDDED_FIELD_PENDING` ("Disclosure"): the
-query that reads it is what authorizes the device to hold it. A `replace` names every collaborative
+query that reads it is what authorizes the device to hold it. A field a held query discloses whose
+state has not landed yet is waited for while the deployment is reachable, the mutation running once
+it lands, and refused `EMBEDDED_FIELD_PENDING` offline ("Disclosure"). A `replace` names every collaborative
 field (`EMBEDDED_INVALID_ARGUMENT` otherwise, as Convex refuses a missing field), so no field is
 dropped by a writer that never read it. A row's insert starts each field it names empty at seq 0
 under the row's lineage, the value it seeds being that field's first write. A record holds at most

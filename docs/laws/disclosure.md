@@ -48,6 +48,15 @@ reading it loads while connected, its own page disclosing the field, and answers
 (a query call is the first answer of a watch the core opens for it, on every host);
 offline it is refused `EMBEDDED_FIELD_PENDING`; and a mutation reading or writing it, a blind
 `patch` included, is refused `EMBEDDED_FIELD_PENDING` with nothing committed, online or offline,
-since no page authorizes its history and its record would stand on a state the device never held. A mutation cannot run twice without discarding its effects, so it
+since no page authorizes its history and its record would stand on a state the device never held. A
+field a held page discloses that has not landed yet (the page's row lands before the field's state
+does) is waited for, never refused, while the deployment is reachable: a mutation reading or
+writing it commits and records nothing, runs again once the field lands (an event: the feed's
+answer or the snapshot that installs it, or reachability moving), and every mutation called after
+it runs behind it, in order, as Convex runs one client's mutations; offline, or once the
+deployment is unreachable, it is refused `EMBEDDED_FIELD_PENDING`. A field a held page discloses
+is always loaded: its feed is followed from the seq the device holds, and a snapshot of the head
+is installed only for one the device holds nothing of, never for one it created, whose log it
+holds from its start. A mutation cannot run twice without discarding its effects, so it
 builds every field of a row it reads (never of a row it only patches); a device's record names the
 seq it read each one at, which its run on the deployment reads as `B`.

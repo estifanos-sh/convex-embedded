@@ -524,6 +524,7 @@ impl Core {
     fn step(&mut self, now: Time) -> Step {
         // An ending instance runs no watch: its queue is the reopened instance's to run.
         let unwritten = self.watches.owing() && !self.reopening
+            || self.calls.owed()
             || self.hosted.owes(self.calls.epoch())
             || matches!(&self.client, ClientState::Active(client) if client.owed() || !client.ended()
                 && self.watches.unwritten())
@@ -845,7 +846,11 @@ impl Core {
                 self.pack_fetched(now, op, status, failure.as_ref());
             }
             input @ CoreInput::Jobs { local } => {
+                let online = self.watches.online();
                 self.watches.replicates(local);
+                if online != self.watches.online() {
+                    self.calls.landed();
+                }
                 self.schedule.take(&input);
             }
             CoreInput::Fetched { op, reply, failure } => self.fetched(now, op, reply, failure),

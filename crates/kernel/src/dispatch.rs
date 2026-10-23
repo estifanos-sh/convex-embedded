@@ -93,8 +93,18 @@ impl Core {
         }
         let refused = (!self.is_open()).then(|| crate::failed(&self.refused().into()));
         for ready in self.calls.serve(refused.as_ref(), &mut self.outbox) {
+            if ready.request.kind == CallKind::Mutation && self.calls.loading() {
+                self.calls.load(ready.call, ready.request);
+                continue;
+            }
             self.run_call(now, ready);
         }
+    }
+
+    /// Whether a mutation refused on a field a held page disclosed that the device has not
+    /// reached waits for it: only while the deployment is reachable, which loads it.
+    fn waits(&self) -> bool {
+        self.phase == crate::Phase::Open && self.watches.online()
     }
 
     fn run_call(&mut self, now: Time, ready: Ready) {
@@ -123,7 +133,18 @@ impl Core {
         {
             return self.hosted_mutation(call, request);
         }
-        let advanced = self.start_call(now, call, &request, identity, partition, Pins::default());
+        let mut advanced =
+            self.start_call(now, call, &request, identity, partition, Pins::default());
+        if request.kind == CallKind::Mutation
+            && self.waits()
+            && advanced
+                .settled
+                .iter()
+                .any(|settled| settled.call == call && settled.ran.loading)
+        {
+            advanced.settled.retain(|settled| settled.call != call);
+            self.calls.load(call, request);
+        }
         self.absorb(now, advanced);
     }
 

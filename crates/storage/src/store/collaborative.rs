@@ -224,7 +224,7 @@ impl Txn<'_> {
                 })
                 .map(Some)?
                 .filter(|meta| meta.ready)
-                .ok_or_else(|| pending(table, row, field))?;
+                .ok_or_else(|| self.loading(pending(table, row, field)))?;
             let writer = keys.field_replica_read(&identity)?.writer;
             let prefix = keys.field_prefix(place)?;
             Held::open(keys, &prefix, meta, writer)?.overlay((keys, &prefix))

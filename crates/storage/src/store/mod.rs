@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -137,6 +137,8 @@ pub struct EmbeddedStore {
     /// The mutation run holding the gate, from its start to its finish.
     run: Guarded<Option<run::Run>>,
     closed: AtomicBool,
+    /// How many reads met a field a held page disclosed that the device has not reached yet.
+    loads: AtomicU64,
     /// The file bytes this instance is streaming in, by stage handle.
     stages: Guarded<content::Stages>,
     /// Every shape a page has named, by id (`Txn::shape_id`).

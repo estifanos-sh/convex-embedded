@@ -124,6 +124,7 @@ impl EmbeddedStore {
                 gate: Guarded::new(super::views::gate::Held::default()),
                 run: Guarded::new(None),
                 closed: super::AtomicBool::new(false),
+                loads: super::AtomicU64::new(0),
                 stages: Guarded::new(super::content::Stages::default()),
                 shapes: Guarded::new(FxHashMap::default()),
             });
