@@ -387,6 +387,48 @@ export const embeddedManifest = {
       visibility: "public",
     },
   },
+  structured: {
+    add: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    create: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    move: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    remove: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    rename: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    retitle: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    snapshot: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+    type: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+  },
   titles: {
     edit: {
       kind: "mutation",
@@ -453,7 +495,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "ff0204a7823255505012e88c12a69df498ae399f54536296ed1f686a4e36e295";
+export const moduleGraphHash = "500cd310aa43dc081e20a48d592859a41491e3265e285bd08818378bf1241c7f";
 
 // The SHA-256 of the device pack's manifest built from these sources, which the deployment names.
 export const packDigest = "47a6c03933bf56c7a5dc82e929b6c157b91c6de03ae801bda94f279c3225ca8e";
