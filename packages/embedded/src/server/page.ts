@@ -611,6 +611,14 @@ export class Page {
     const held: Held[] = [];
     const digest = hashValue(Domain.VALUE, { scope: read, groups: registration.groups });
     if (!(await ctx.runMutation(rows.redeem, { ...scope, digest, grant: registration.grant }))) {
+      // The key a grant was signed with is never removed, so a granted registration that fails it
+      // is not the one the read answered.
+      if (registration.grant !== "") {
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          "An embedded page registration does not match its grant.",
+        );
+      }
       // An ungranted registration writes nothing: each page it names answers closed, and a page it
       // re-ran is closed here too, so the replica opens its entries again and reads them granted.
       for (const group of registration.groups) {

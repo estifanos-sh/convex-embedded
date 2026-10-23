@@ -101,7 +101,7 @@ export class RefusedCheck {
     answers = [];
     errors = [];
     phase = "refusal";
-    await device.tamper(true);
+    await device.tamper("rows");
     await hosted.mutation(set, { run, n: 0, body: "tampered" });
     await refusal;
     if (held) {
@@ -138,7 +138,7 @@ export class RefusedCheck {
     reads = 0;
     read = () => {};
     phase = "fixed";
-    const tampered = await device.tamper(false);
+    const tampered = await device.tamper(null);
     await hosted.mutation(set, { run, n: 0, body: "fixed" });
     const fixed = await device.until<Row[]>(
       rows,

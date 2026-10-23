@@ -15,6 +15,7 @@ import { CollectCheck } from "./collect";
 import { FilesCheck } from "./files";
 import { HeldCheck } from "./held";
 import { RefusedCheck } from "./refused";
+import { WithheldCheck } from "./withheld";
 import { WatchCheck } from "./watch";
 import { DemandCheck } from "./demand";
 import { LargeCheck } from "./large";
@@ -112,6 +113,10 @@ import { Verdict } from "./verdict";
  *   store cannot key reports the store's refusal once, with its code, after one whole re-read,
  *   answers no stand-in, is read again on no device write, once on a change of the page, and
  *   once more when the row is fixed, which it then answers (`refused.ts`).
+ * - `withheld`: docs/laws/pages.md (a hold the deployment refuses): a query whose `embedded:page`
+ *   hold matches no grant reports the deployment's refusal once, typed, after one read and one
+ *   hold, goes out again on no device write, and opens once more on a reconnect, which it then
+ *   answers (`withheld.ts`).
  * - `collect`: a hosted mutation deletes notes a device holds whole: once the device releases its
  *   pins, every document of their fields is collected, the kept note's fields stay, and a
  *   retained revision still restores (`collect.ts`).
@@ -248,6 +253,7 @@ const SPECS: Record<string, Spec> = {
   held: { devices: 1, notes: 0, into: one },
   watch: { devices: 1, notes: 0, into: one },
   refused: { devices: 1, notes: 0, into: one },
+  withheld: { devices: 1, notes: 0, into: one },
   demand: { devices: 1, notes: 0, into: one },
   "overlap-open": { devices: 1, notes: 0, into: one },
   "overlap-change": { devices: 1, notes: 0, into: one },
@@ -467,6 +473,8 @@ if (workload === "search") {
   await new WatchCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "refused") {
   await new RefusedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "withheld") {
+  await new WithheldCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (
   workload === "demand" ||
   workload === "overlap-open" ||

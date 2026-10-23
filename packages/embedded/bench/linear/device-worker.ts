@@ -168,7 +168,7 @@ class DeviceHost implements ThreadHost {
         this.fault.arm();
         return this.reply(asked.id, null);
       case "tamper":
-        this.tamper.armed = asked.armed;
+        this.tamper.breaks = asked.breaks;
         return this.reply(asked.id, this.tamper.tampered);
       case "network":
         if (asked.cut === true) this.outage.cut();

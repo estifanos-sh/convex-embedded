@@ -17,7 +17,7 @@ use crate::{
     page::{Answered, PageAnswer, PageRead, PageRequest, Taken, Watch, Watched, PAGE_BATCH},
     protocol, pull,
     push::ReplicaId,
-    sync::{FunctionResult, QueryId, SubscriberId, Timestamp, Value},
+    sync::{ConvexError, FunctionResult, QueryId, SubscriberId, Timestamp, Value},
     QueryRefusal, RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
 };
 
@@ -66,6 +66,28 @@ impl Refused {
             refusal,
             data,
         }
+    }
+}
+
+impl Refused {
+    /// A hold's refusal as the deployment typed it, or `None` for one it did not type or that
+    /// names a contract mismatch, which ends the session.
+    fn held(error: &ConvexError) -> Option<Self> {
+        let Value::Object(fields) = &error.data else {
+            return None;
+        };
+        let text = |name: &str| match fields.get(name) {
+            Some(Value::String(text)) => Some(text.clone()),
+            _ => None,
+        };
+        let code = text("code")
+            .filter(|code| code.starts_with("EMBEDDED_") && code != "EMBEDDED_PROTOCOL_MISMATCH")?;
+        Some(Self {
+            message: crate::tick::bounded_cause(&error.message),
+            code: Some(code),
+            refusal: text("refusal"),
+            data: None,
+        })
     }
 }
 
@@ -378,7 +400,10 @@ impl Standing {
 
     /// Whether it may open a page.
     fn opens(self) -> bool {
-        !matches!(self.back, Some(Mark::Invalid | Mark::Failed))
+        !matches!(
+            self.back,
+            Some(Mark::Invalid | Mark::Failed | Mark::Withheld)
+        )
     }
 }
 
@@ -395,6 +420,9 @@ enum Mark {
     Failed,
     /// A later page whose cursor continues no held page.
     Orphaned,
+    /// The deployment refused to hold its first page as read: reported once, and opened again
+    /// only on a reconnect or a rebase.
+    Withheld,
 }
 
 #[derive(Default)]
@@ -548,6 +576,7 @@ impl RowsLane {
         self.opening.remove(&page.scope);
         self.orphans.remove(&page.scope);
         self.mark(&page.scope, Mark::Orphaned, false);
+        self.mark(&page.scope, Mark::Withheld, false);
         if page.primary() {
             let landed = self.landed.contains(page_id);
             self.mark(&page.scope, Mark::Landed, landed);
@@ -650,7 +679,7 @@ impl RowsLane {
         if before.refuses() && !after.refuses() {
             self.refusals.insert(key.to_owned(), None);
         }
-        if matches!(mark, Mark::Failed) && on {
+        if matches!(mark, Mark::Failed | Mark::Withheld) && on {
             self.opening.remove(key);
         }
         changed
@@ -1034,6 +1063,29 @@ impl RowsLane {
         Ok(())
     }
 
+    /// The deployment refused the hold of what an open or re-run read. An open's entry is
+    /// withheld; a re-run's pages, which the deployment still holds at the base the device does,
+    /// are dropped, so their entries read them whole and hold them again as an open.
+    fn withheld(&mut self, pulls: &mut PullLane, then: Then, why: Refused) {
+        match then {
+            Then::Open { held } => self.withhold(held.scope, why),
+            Then::Rerun { batch } => {
+                for page_id in &batch {
+                    self.discard(pulls, page_id);
+                }
+            }
+            Then::Remove { .. } | Then::Close { .. } | Then::Ack { .. } => {}
+        }
+    }
+
+    /// Holds `scope`'s entry back on a refused hold: its refusal reported once, and nothing asked
+    /// for it again until the session connects again or the deployment rebases, never on a clock.
+    fn withhold(&mut self, scope: String, why: Refused) {
+        if self.mark(&scope, Mark::Withheld, true) {
+            self.refusals.insert(scope, Some(why));
+        }
+    }
+
     /// Opens an entry that may open and holds no page again on the turn's pass.
     fn reopen(&mut self, scope: String) {
         if self
@@ -1180,6 +1232,13 @@ impl RowsLane {
     pub(crate) fn reconnected(&mut self) {
         for page_id in std::mem::take(&mut self.refusing).into_keys() {
             self.backlog.push_back(page_id);
+        }
+        for (key, standing) in &self.standings {
+            if standing.back == Some(Mark::Withheld) {
+                self.opening.insert(key.clone());
+                self.reopening = true;
+                self.owed = true;
+            }
         }
     }
 
@@ -1732,8 +1791,20 @@ impl RowsLane {
                     }
                 }
                 let snapshot = if read.is_none() { at } else { snapshot };
-                let FunctionResult::Value(value) = result else {
-                    return Err(function_result_error(PAGE_ENDPOINT, &result));
+                let value = match result {
+                    FunctionResult::Value(value) => value,
+                    FunctionResult::ConvexError(error) if read.is_some() => {
+                        let Some(why) = Refused::held(&error) else {
+                            return Err(function_result_error(
+                                PAGE_ENDPOINT,
+                                &FunctionResult::ConvexError(error),
+                            ));
+                        };
+                        self.withheld(pulls, then, why);
+                        tick.merge(self.drive(session, pulls)?);
+                        return Ok(tick);
+                    }
+                    result => return Err(function_result_error(PAGE_ENDPOINT, &result)),
                 };
                 let answered = match read {
                     Some(read) => read.answers(value)?,
@@ -2386,13 +2457,15 @@ impl RowsLane {
                         // the deployment had a key goes ungranted, and the hold that answered it
                         // made the key, which no write removes: that answer is the event the
                         // entry opens again on, and reads granted. A second is no answer the
-                        // deployment gives.
-                        if !self.regranting.insert(held.scope.clone()) {
-                            return Err(RemoteError::protocol(
+                        // deployment gives, so the entry is withheld as a refused hold is.
+                        if self.regranting.insert(held.scope.clone()) {
+                            self.reopen(held.scope.clone());
+                        } else {
+                            let why = RemoteError::protocol(
                                 "embedded:page did not grant an open read under its own key",
-                            ));
+                            );
+                            self.withhold(held.scope.clone(), why.cause().into());
                         }
-                        self.reopen(held.scope.clone());
                     }
                     None
                 }

@@ -6,6 +6,7 @@ import { ThreadRunner, type ThreadStart } from "../../src/node/runner";
 import type { Counts } from "../ab/pairs";
 import { benchApplication } from "./application";
 import type { DeviceWorkerData } from "./device-worker";
+import type { Breaks } from "./tamper";
 
 /** What the main thread asks the bench's store thread over its probe port. */
 export type Asked =
@@ -14,7 +15,7 @@ export type Asked =
   /** Arms the bench's fault: every store turn from the next on throws (`fault.ts`). */
   | { readonly op: "fault"; readonly id: number }
   /** Arms or disarms the frames' tamper (`tamper.ts`), answered with the frames it altered. */
-  | { readonly op: "tamper"; readonly id: number; readonly armed: boolean }
+  | { readonly op: "tamper"; readonly id: number; readonly breaks: Breaks | null }
   | { readonly op: "network"; readonly down: boolean; readonly cut?: boolean }
   | {
       readonly op: "holds" | "read";
@@ -180,9 +181,9 @@ export class Threaded {
     await this.ask((id) => ({ id, op: "fault" }));
   }
 
-  /** Arms or disarms the received frames' tamper; answers the frames it altered so far. */
-  async tamper(armed: boolean): Promise<number> {
-    const tampered = await this.ask((id) => ({ armed, id, op: "tamper" }));
+  /** Arms the received frames' tamper with what it breaks, or disarms it on `null`; answers the frames it altered so far. */
+  async tamper(breaks: Breaks | null): Promise<number> {
+    const tampered = await this.ask((id) => ({ breaks, id, op: "tamper" }));
     return typeof tampered === "number" ? tampered : 0;
   }
 
