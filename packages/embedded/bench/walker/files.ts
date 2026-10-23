@@ -1,9 +1,8 @@
 /**
  * The page answer's files, held (the audit's C6): a page of `rows` rows each naming a file, one
- * row changed. An answer reads every file once, so the page's watch depends on each, but looks up
- * a URL and sends a full entry only for the files of the changed row. The others are named by id
- * alone, as the page's members are, so those ids are not counted: what is counted is the bytes of
- * the entries that carry a file.
+ * row changed. An answer reads every file once (`named`), so the page's watch depends on each, but
+ * looks up a URL and sends an entry only for the files of the changed row (`files` over the rows
+ * sent): what is counted is those URL lookups and the bytes of the entries sent.
  */
 import { Page } from "../../src/server/page";
 import type { Installation } from "../../src/server/installation";
@@ -47,12 +46,13 @@ export class FilesCost {
       fields: { file: `file${String(at).padStart(6, "0")}` },
       mergeFields: [],
     }));
-    const files = (await (
-      page as unknown as {
-        files(ctx: object, rows: object[], changed: object[]): Promise<unknown>;
-      }
-    ).files(ctx, all, all.slice(0, 1))) as { file?: unknown }[];
-    counted.bytes = JSON.stringify(files.filter((entry) => "file" in entry)).length;
+    const probe = page as unknown as {
+      named(ctx: object, rows: object[]): Promise<{ rows: object[]; stored: object }>;
+      files(ctx: object, sent: object[], stored: object): Promise<object[]>;
+    };
+    const named = await probe.named(ctx, all);
+    const files = await probe.files(ctx, named.rows.slice(0, 1), named.stored);
+    counted.bytes = JSON.stringify(files).length;
     return counted;
   }
 }

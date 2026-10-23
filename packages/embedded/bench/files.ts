@@ -49,7 +49,7 @@ type Order =
   | { go: "flow" }
   | { go: "online"; bytes: number }
   | { go: "settle" }
-  | { go: "read" }
+  | { go: "read"; minted: { n: number; id: GenericId<"_storage"> }[] }
   | { go: "close" };
 type Report =
   | { done: "ready" }
@@ -58,9 +58,15 @@ type Report =
   | { done: "posted"; size: number; post: [number, number] }
   | { done: "typed"; born: [number, number][]; errors: string[] }
   | { done: "flow"; seen: [number, number][] }
-  | { done: "stored"; files: { n: number; id: string }[]; errors: string[] }
+  | { done: "stored"; files: { n: number; id: GenericId<"_storage"> }[]; errors: string[] }
   | { done: "settled"; idle: boolean; state: string; posts: number }
-  | { done: "read"; rows: Listed[]; digests: (string | null)[]; errors: string[] }
+  | {
+      done: "read";
+      rows: Listed[];
+      digests: (string | null)[];
+      minted: { n: number; digest: string | null }[];
+      errors: string[];
+    }
   | { done: "closed" }
   | { done: "failed"; error: string };
 
@@ -184,7 +190,7 @@ export class FilesCheck {
         } else if (order.go === "flow") {
           send({ done: "flow", seen: [...seen] });
         } else if (order.go === "offline") {
-          const stored: { n: number; id: string }[] = [];
+          const stored: { n: number; id: GenericId<"_storage"> }[] = [];
           const errors: string[] = [];
           for (const [at, bytes] of OFFLINE.entries()) {
             const n = 2 * at;
@@ -199,7 +205,7 @@ export class FilesCheck {
           send({ done: "stored", files: stored, errors });
         } else if (order.go === "online") {
           trip = order.bytes;
-          const stored: { n: number; id: string }[] = [];
+          const stored: { n: number; id: GenericId<"_storage"> }[] = [];
           const errors: string[] = [];
           await attempt(errors, async () => {
             const id = await store(order.bytes, ONLINE);
@@ -225,14 +231,18 @@ export class FilesCheck {
           const errors: string[] = [];
           let rows: Listed[] = [];
           const digests: (string | null)[] = [];
+          const minted: { n: number; digest: string | null }[] = [];
           await attempt(errors, async () => {
             rows = (await replica.query(list, { run })) as Listed[];
             for (const row of rows)
               digests.push(
                 row.file === null ? null : await replica.action(files.fileDigest, { id: row.file }),
               );
+            if (index === 0)
+              for (const { n, id } of order.minted)
+                minted.push({ n, digest: await replica.action(files.fileDigest, { id }) });
           });
-          send({ done: "read", rows, digests, errors });
+          send({ done: "read", rows, digests, minted, errors });
         } else {
           for (const stop of stops) stop();
           await replica.destroy();
@@ -393,8 +403,8 @@ export class FilesCheck {
             : [`device ${index} does not hold the bytes of row ${row.n}'s file`];
         }),
         ...(index === 0
-          ? minted.flatMap(({ n, id }) =>
-              held.rows.find((row) => row.n === n)?.file === id
+          ? minted.flatMap(({ n }) =>
+              held.minted.find((file) => file.n === n)?.digest === expected.get(n)
                 ? []
                 : [`device 0 does not read row ${n}'s file by the id it minted`],
             )
@@ -422,7 +432,7 @@ export class FilesCheck {
               .digest("hex"),
           );
       }
-      read = await ask({ go: "read" }, "read");
+      read = await ask({ go: "read", minted }, "read");
       for (const held of read) held.rows.sort((a, b) => a.n - b.n);
       left = parted();
       if (left.length > 0) await new Promise((resolve) => setTimeout(resolve, 500));

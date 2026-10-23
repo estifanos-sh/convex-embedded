@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use binding::{CallRequest, CoreAnswer, Failure, Stand};
 use remote::{ActionEnd, RemoteError};
-use storage::{EmbeddedStore, StorageError};
+use storage::{Binding, EmbeddedStore, StorageError};
 use value::{Time, Value};
 
 use crate::handlers::ids;
@@ -565,11 +565,7 @@ fn map(store: &EmbeddedStore, args: &Value) -> Result<Mapped, StorageError> {
                 pending.get_or_insert((table, id));
                 continue;
             }
-            if store
-                .id()
-                .read(&table, &id)?
-                .is_none_or(|mapping| mapping.convex_id().is_none())
-            {
+            if !matches!(store.id().bound(&id)?, Binding::Hosted(_)) {
                 return Ok(Mapped::Unmapped);
             }
             moved = true;
@@ -590,12 +586,10 @@ fn swap(
             let Some(table) = ids::owner(text) else {
                 return Ok(());
             };
-            match store.id().read(table, text)? {
-                None => {}
-                Some(mapping) => match mapping.convex_id() {
-                    Some(hosted) => hosted.clone_into(text),
-                    None => blocked.push((table.to_owned(), text.clone())),
-                },
+            match store.id().bound(text)? {
+                Binding::Hosted(hosted) => *text = hosted,
+                Binding::Unsettled => blocked.push((table.to_owned(), text.clone())),
+                Binding::Unbound => {}
             }
         }
         Value::Array(items) => {

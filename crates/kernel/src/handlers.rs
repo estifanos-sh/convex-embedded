@@ -1606,7 +1606,7 @@ impl Handlers {
     fn get_effect(cx: &mut Context<'_>, argument: &Value) -> Result<Value, Fault> {
         let named = text(argument, "storageId").unwrap_or("");
         let local = if ids::owner(named).is_some() {
-            named.to_owned()
+            cx.store.id().filed(named).map_err(typed)?
         } else {
             cx.store
                 .id()
