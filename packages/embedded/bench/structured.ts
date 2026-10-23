@@ -35,7 +35,8 @@ const WRITES = ["add", "add", "move", "type", "type", "retitle", "remove"] as co
  * the deployment shows. A red case reports its seed and its steps.
  *
  * Every wait, each step's mutation included, is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run
- * by `EMBEDDED_BENCH_GUARD_MS`; `EMBEDDED_STRUCTURED_SEEDS` (`2,5`) runs those cases alone. It writes `PREFIX.backend.SCALE.structured.json` and exits 1 when red.
+ * by `EMBEDDED_BENCH_GUARD_MS`; `EMBEDDED_STRUCTURED_SEEDS` (`2,5`) runs those cases alone. It prints
+ * each case's devices and wall time as it ends, writes `PREFIX.backend.SCALE.structured.json` and exits 1 when red.
  */
 export class StructuredCheck {
   static readonly STEPS = 24;
@@ -66,14 +67,18 @@ export class StructuredCheck {
       at = `case ${seed}`;
       const begun = performance.now();
       const found = await this.case(seed);
-      results.push({
+      const result = {
         seed,
         devices: found.devices,
         steps: StructuredCheck.STEPS,
         ms: performance.now() - begun,
         pass: found.failures.length === 0,
-      });
+      };
+      results.push(result);
       failures.push(...found.failures);
+      console.log(
+        `structured case ${seed}: ${result.devices} devices, ${result.steps} steps, ${result.ms.toFixed(0)} ms, ${result.pass ? "pass" : "red"}`,
+      );
     }
     const ended = performance.now();
     clearTimeout(guard);

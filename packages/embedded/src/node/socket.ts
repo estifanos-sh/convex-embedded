@@ -37,6 +37,9 @@ export class WsDialer implements Dialer {
       close: (code, reason) => {
         socket.removeAllListeners();
         socket.on("error", () => undefined);
+        // A paused socket never reads the server's close frame, so its close would end only on
+        // `ws`'s 30 s close timer, holding the thread's exit; the frames read now go nowhere.
+        socket.resume();
         socket.close(code, reason);
       },
     };
