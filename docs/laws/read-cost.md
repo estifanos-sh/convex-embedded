@@ -25,9 +25,10 @@ set's leaves, a count, a cell) off its entries without restoring it and restores
 text or a list; an item holding a map's or set's rows, or a text or a list that may hold history
 (a tombstone, a dropped run, an override or an own-authored-delete mark), whose entries its
 version names beside its tops (`Field::lists`), is restored at open, so expiry and collection
-reach every container that holds history, and an edit of one item of a list whose items hold
-texts reads that item, never the others; a list's view held in
-rows opens at its top as a text's does, read whole only by what reads the whole value; an item a
+reach every container that holds history, a reclaim reaches the containers restored and an item
+restored after it reads the reclaims of the list holding it ("Retention and recovery"), and an
+edit of one item of a list whose items hold texts reads that item, never the others; a list's view
+held in rows opens at its top as a text's does, read whole only by what reads the whole value; an item a
 move places again keeps the leaf it rendered, so the root rebuilds it, and restores it, only when
 its containers changed; a field of another kind whose overlay the store keeps reads its canonical
 version only once an operation needs it, so a read or a write on that overlay opens one version, not

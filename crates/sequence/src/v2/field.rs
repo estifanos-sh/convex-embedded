@@ -1454,6 +1454,7 @@ impl Field {
         let base = prefix.len();
         let mut siblings = Vec::new();
         let mut path = Vec::new();
+        let from = u32::try_from(self.nodes.len()).unwrap_or(u32::MAX);
         for item in items {
             if !self.waits(list, *item) {
                 continue;
@@ -1479,7 +1480,42 @@ impl Field {
                 at += 1;
             }
         }
-        self.siblings(nodes, siblings, lists)
+        self.siblings(nodes, siblings, lists)?;
+        self.aliased(from);
+        Ok(())
+    }
+
+    /// Every container from handle `from` on that a list item holds reads its authors through
+    /// the reclaims of the list holding the item (docs/laws/retention.md): a reclaim reaches the
+    /// containers the field holds, never an entry waiting in the directory, so a container
+    /// restored from one (`Self::read_items`, or a version read whole) takes them from its list.
+    /// A list is restored before what its items hold, so each list read from took its own first.
+    fn aliased(&mut self, from: u32) {
+        for handle in from..u32::try_from(self.nodes.len()).unwrap_or(u32::MAX) {
+            if !matches!(
+                self.held(handle).body,
+                Container::Text(_) | Container::List(_)
+            ) {
+                continue;
+            }
+            let mut at = handle;
+            let list = loop {
+                match &self.held(at).parent {
+                    Some((above, Link::Item(_))) => break Some(*above),
+                    Some((above, Link::Key(_))) => at = *above,
+                    None => break None,
+                }
+            };
+            let Some(Container::List(list)) = list.map(|list| &self.held(list).body) else {
+                continue;
+            };
+            let aliases = list.aliases().clone();
+            match &mut self.node(handle).body {
+                Container::Text(text) => text.order.aliases = aliases,
+                Container::List(list) => list.alias(&aliases),
+                _ => {}
+            }
+        }
     }
 
     /// Read every list view an open left in rows (`View::lazy`), and the directory's pages while
@@ -1709,6 +1745,7 @@ impl Field {
             )?;
         }
         field.siblings(nodes, siblings, lists)?;
+        field.aliased(0);
         Ok(field)
     }
 

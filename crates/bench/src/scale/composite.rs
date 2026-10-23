@@ -20,6 +20,8 @@
 //!   of every pending record on the same canonical version, after every step of a seeded history
 //!   of the device's writes, another writer's, the device's pushes (merged, and as Heads its run
 //!   wrote otherwise), its feed, refusals and `Clock` answers. None may be apart.
+//! - `reclaim wait`: the value a list of texts renders before a reclaim and after it, opened cold
+//!   with the item its moved record edits waiting in the directory (docs/laws/retention.md).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -644,6 +646,76 @@ fn open_cost(dir: &Path) -> Result<bool, StorageError> {
     Ok(pass)
 }
 
+/// `value` with its first item's text `s` holding `text`: the item it holds, or a fresh one.
+fn texted(value: &Value, text: &str) -> Value {
+    let mut item = items(value)
+        .first()
+        .map_or_else(|| Object::from([("n", number(0))]), object);
+    item.insert("s", Value::String(text.to_owned()));
+    Value::Array(vec![Value::Object(item)])
+}
+
+/// A reclaim reaches a list item waiting in the directory (docs/laws/retention.md): the device
+/// authors `a`, settled, then `aX` and `aYX`, the first of them settled, so the item's text holds
+/// no history and waits once the store opens again; the reclaim then moves `aYX`, whose `B` is
+/// below `X`, to the fresh writer, which must still read `X` as its own run. The value rendered
+/// before the reclaim and after it, opened cold, must be one.
+fn reclaim_wait(dir: &Path) -> Result<bool, StorageError> {
+    let kind = Kind::List(Box::new(Kind::Map(vec![
+        ("n".to_owned(), Kind::Count),
+        ("s".to_owned(), Kind::Text),
+    ])));
+    let mut bench = Bench::open(dir, "scale-composite-reclaim-wait", &kind)?;
+    let settle = |bench: &mut Bench, text: &'static str| -> Result<(), StorageError> {
+        bench.push(&|value| texted(value, text))?;
+        while usize::try_from(bench.store().fields().seq(&bench.field)?).unwrap_or(usize::MAX)
+            < bench.log.len()
+        {
+            match bench.feed(32)? {
+                Fed::Applied { .. } => {}
+                fed => return Err(StorageError::Invariant(format!("a feed: {fed:?}"))),
+            }
+        }
+        Ok(())
+    };
+    bench.write(&|value| texted(value, "a"))?;
+    settle(&mut bench, "a")?;
+    bench.write(&|value| texted(value, "aX"))?;
+    bench.write(&|value| texted(value, "aYX"))?;
+    settle(&mut bench, "aX")?;
+    let before = bench.store().fields().read(&bench.field)?;
+    let Bench { device, field, .. } = bench;
+    let path = device.path.clone();
+    drop(device);
+    // The store opens again under other entropy: under its own it would mint its replica id again.
+    let mut inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    inputs.entropy[0] ^= 1;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    store
+        .migration()
+        .prepare(&crate::fixture::device::schema())?;
+    store.replica().rotate()?;
+    let after = store.fields().read(&field)?;
+    let pass = before == after;
+    if !pass {
+        let apart = format!("reclaim wait: before {before:?}, after {after:?}");
+        eprintln!("{apart}");
+    }
+    println!(
+        "{}",
+        super::gate(
+            "overlay",
+            "reclaim wait",
+            "values apart across a reclaim",
+            (1, 1),
+            (u64::from(!pass), u64::from(!pass)),
+            "0",
+            pass
+        )
+    );
+    Ok(pass)
+}
+
 #[derive(Default)]
 struct Tally {
     checks: u64,
@@ -778,7 +850,7 @@ const SALTS: usize = 4;
 /// Every kind's gates, in `shapes` order or, with `reverse`, last to first.
 pub(super) fn run(dir: &Path, reverse: bool) -> Result<bool, StorageError> {
     let blocks = "allocations";
-    let mut pass = true;
+    let mut pass = reclaim_wait(dir)?;
     let mut shapes = shapes();
     if reverse {
         shapes.reverse();

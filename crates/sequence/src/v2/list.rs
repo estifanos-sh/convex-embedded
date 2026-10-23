@@ -1783,6 +1783,21 @@ impl List {
         self.aliases = self.aliases.add(from, to);
     }
 
+    /// The field's reclaims as this list holds them.
+    #[must_use]
+    pub const fn aliases(&self) -> &Aliases {
+        &self.aliases
+    }
+
+    /// Every sibling list reads its authors through `aliases`: the reclaims of the list whose
+    /// item holds this one (`Field::aliased`).
+    pub fn alias(&mut self, aliases: &Aliases) {
+        for slot in 0..self.lists.len() {
+            self.lists[slot].order.aliases = aliases.clone();
+        }
+        self.aliases = aliases.clone();
+    }
+
     /// Every sibling list.
     pub fn siblings(&self) -> impl Iterator<Item = &Sibling> {
         (0..self.lists.len()).map(|slot| &self.lists[slot])
