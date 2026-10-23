@@ -166,4 +166,6 @@ answers them, and a write sent before the change and answered after it may run t
 deployment does not deduplicate by mutation id ("Admission laws").
 
 Not carried: a local table, a device-only mutation, a revision only the device held, a file not
-yet uploaded (an argument naming it is refused at replay), and the read state the store had.
+yet uploaded (an argument naming it is refused at replay), the files a call's run stored (its
+replay's stores are Convex's own, so a file already uploaded is kept twice: "Files", Stored),
+and the read state the store had.

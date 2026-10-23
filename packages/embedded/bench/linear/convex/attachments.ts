@@ -105,6 +105,24 @@ export const storeNested = replicated.mutation({
   },
 });
 
+const ping = makeFunctionReference<"mutation", { run: string }>("deferredJobs:ping");
+
+/**
+ * Stores `bytes` and schedules `ping` an hour out, then walks `_storage` and
+ * `_scheduled_functions` newest first: whether each walk's first document is the one this run
+ * wrote, as a Convex transaction reads its own writes.
+ */
+export const storeWalked = replicated.mutation({
+  args: { run: v.string(), bytes: v.bytes() },
+  handler: async (ctx, { run, bytes }) => {
+    const file = await ctx.storage.store(new Blob([bytes]));
+    const job = await ctx.scheduler.runAfter(3_600_000, ping, { run });
+    const newestFile = await ctx.db.system.query("_storage").order("desc").first();
+    const newestJob = await ctx.db.system.query("_scheduled_functions").order("desc").first();
+    return { stored: newestFile?._id === file, scheduled: newestJob?._id === job };
+  },
+});
+
 /** Stores `bytes` and throws: the mutation stores nothing. */
 export const storeThenThrow = replicated.mutation({
   args: { run: v.string(), n: v.number(), bytes: v.bytes() },

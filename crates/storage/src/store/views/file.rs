@@ -119,7 +119,7 @@ impl File<'_> {
                 if *expected != actual {
                     txn.stage_discard(stage);
                     return Err(StorageError::InvalidArgument(format!(
-                        "The stored file's sha256 {actual} does not match the expected {expected}."
+                        "Sha256 mismatch. Expected: {expected} Actual: {actual}"
                     )));
                 }
             }

@@ -1317,17 +1317,27 @@ impl Session<'_, '_> {
         }
     }
 
-    /// The mutation's own jobs the stream admits, in its order.
+    /// The mutation's own jobs and stored files the stream admits, in its order.
     fn system_staged(&self, stream: &Stream, fields: &[String]) -> VecDeque<Object> {
-        let mut staged: Vec<Object> = Vec::new();
-        if stream.def.name == "_scheduled_functions" {
-            for job in self.state.effects.schedules.iter() {
-                let document = self.job_document(job);
-                if Self::system_admits(stream, &document) {
-                    staged.push(document);
-                }
-            }
-        }
+        let effects = &self.state.effects;
+        let documents: Vec<Object> = match stream.def.name.as_str() {
+            "_scheduled_functions" => effects
+                .schedules
+                .iter()
+                .map(|job| self.job_document(job))
+                .collect(),
+            "_storage" => effects
+                .files
+                .iter()
+                .filter(|(file, _)| !effects.deletes.contains(&file.storage_id))
+                .map(|(file, _)| file_document(file))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut staged: Vec<Object> = documents
+            .into_iter()
+            .filter(|document| Self::system_admits(stream, document))
+            .collect();
         staged.sort_by(|a, b| match (key_of(a, fields), key_of(b, fields)) {
             (Ok(a), Ok(b)) => compare_keys(&a, &b, stream.order),
             _ => Ordering::Equal,

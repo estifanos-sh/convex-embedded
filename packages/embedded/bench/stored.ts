@@ -15,6 +15,7 @@ import { Verdict } from "./verdict";
 const store = makeFunctionReference<"mutation">("attachments:store");
 const storeNested = makeFunctionReference<"mutation">("attachments:storeNested");
 const storeThenThrow = makeFunctionReference<"mutation">("attachments:storeThenThrow");
+const storeWalked = makeFunctionReference<"mutation">("attachments:storeWalked");
 const read = makeFunctionReference<"mutation">("attachments:read");
 const sign = makeFunctionReference<"mutation">("attachments:sign");
 const list = makeFunctionReference<"query">("attachments:list");
@@ -33,6 +34,7 @@ const THROWN = 9;
 
 type Listed = { n: number; file: string | null; sha256: string | null; size: number | null };
 type Read = { bytes: ArrayBuffer | null; type: string | null; filesRead: number };
+type Walked = { stored: boolean; scheduled: boolean };
 
 /**
  * The `stored` product check: docs/laws/files.md (Stored) for `ctx.storage.store` and
@@ -49,11 +51,15 @@ type Read = { bytes: ArrayBuffer | null; type: string | null; filesRead: number 
  *    same mutation, run by no device.
  * 4. `sign`: the device's run of `attachments:sign` is refused `EMBEDDED_UNSUPPORTED`; the
  *    deployment's own run is reported as it answers.
+ * 5. `walked`: `attachments:storeWalked`, run by the device online and offline and by the
+ *    deployment, stores a file and schedules a job, then walks `_storage` and
+ *    `_scheduled_functions` newest first in the same run.
  *
  * It passes when the deployment and the device hold the same five rows, each naming a file of the
  * bytes its device stored, the deployment storing each digest once (the replay answered the
  * device's upload rather than storing a second copy) and none for the throwing mutation; every read
- * answers the stored bytes and counts one file read; and the device refuses `signJwt`. Waits are
+ * answers the stored bytes and counts one file read; the device refuses `signJwt`; and every walk
+ * of step 5 lists the file and the job its own run wrote, on the device as on the deployment. Waits are
  * bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard; it writes
  * `PREFIX.backend.SCALE.stored.json` and exits 1 when red.
  */
@@ -179,6 +185,22 @@ export class StoredCheck {
       signed = String(error).slice(0, 200);
     }
 
+    stage = "walked";
+    const walkedBytes = () => new Uint8Array(randomBytes(64)).buffer;
+    const walks: Record<string, Walked> = {};
+    walks.device = (await device.mutation(storeWalked, { run, bytes: walkedBytes() })) as Walked;
+    device.network.cut();
+    walks.offline = (await device.mutation(storeWalked, { run, bytes: walkedBytes() })) as Walked;
+    device.network.raise();
+    walks.deployment = (await hosted.mutation(storeWalked, {
+      run,
+      bytes: walkedBytes(),
+    })) as Walked;
+    await bounded("the walked runs to settle", device.idle());
+    for (const [by, walk] of Object.entries(walks))
+      if (!walk.stored || !walk.scheduled)
+        failures.push(`walked: the ${by} run's walks list its own ${JSON.stringify(walk)}`);
+
     unwatch();
     await device.destroy();
     clearTimeout(guard);
@@ -209,6 +231,7 @@ export class StoredCheck {
       reads,
       deviceSign: refused,
       deploymentSign: signed,
+      walks,
       check: { pass: failures.length === 0, failures },
     };
     console.log(JSON.stringify({ ...report, rows: undefined }));

@@ -22,6 +22,7 @@ Transport.complete($app, "attachments", [
   "store",
   "storeNested",
   "storeThenThrow",
+  "storeWalked",
   "urls",
 ]);
 
@@ -42,6 +43,8 @@ export const store: $Mutation = Reflect.get($app.store, "__embeddedTransport");
 export const storeNested: $Mutation = Reflect.get($app.storeNested, "__embeddedTransport");
 
 export const storeThenThrow: $Mutation = Reflect.get($app.storeThenThrow, "__embeddedTransport");
+
+export const storeWalked: $Mutation = Reflect.get($app.storeWalked, "__embeddedTransport");
 
 export const urls: $Query = Reflect.get($app.urls, "__embeddedTransport");
 
