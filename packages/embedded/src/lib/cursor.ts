@@ -3,7 +3,6 @@ import type { JSONValue } from "convex/values";
 import { Value } from "../client/value";
 import { base64url, unbase64url } from "./base64";
 import { EmbeddedInvalidArgumentError } from "./error";
-import { record } from "./record";
 import { Hasher, Hex } from "./digest";
 import { Domain } from "./domain";
 
@@ -68,17 +67,18 @@ export class Cursor {
   static decode(value: unknown): Cursor | undefined {
     if (typeof value !== "string") return undefined;
     try {
-      const body = record(Value.parse(unbase64url(value)));
-      if (body === undefined || typeof body.s !== "string") return undefined;
+      const body = Value.parse(unbase64url(value));
+      if (body === null || typeof body !== "object" || Array.isArray(body)) return undefined;
+      if (typeof body.s !== "string") return undefined;
       const { s: scope, k: entries, p: pin } = body;
       if (pin !== undefined && typeof pin !== "string") return undefined;
       if (entries === undefined) return new Cursor(scope, undefined, pin);
       if (!Array.isArray(entries) || pin !== undefined) return undefined;
       const position: CursorEntry[] = [];
       for (const entry of entries) {
-        if (!Array.isArray(entry) || typeof entry[0] !== "string" || entry.length > 2)
-          return undefined;
-        const [field, json] = entry as [string, JSONValue?];
+        if (!Array.isArray(entry) || entry.length > 2) return undefined;
+        const [field, json] = entry;
+        if (typeof field !== "string") return undefined;
         position.push({ field, value: json === undefined ? undefined : Value.convex(json) });
       }
       return new Cursor(scope, position, undefined);

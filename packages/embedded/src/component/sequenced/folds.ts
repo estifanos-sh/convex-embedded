@@ -303,12 +303,12 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     const out: Folded[] = [];
     let at = 0;
     for (const mate of batched) {
-      for (; at < rows.length && (rows[at] as Folded).counter < mate.counter; at++)
-        out.push(rows[at] as Folded);
-      if (at < rows.length && (rows[at] as Folded).counter === mate.counter) at++;
+      for (let row = rows[at]; row !== undefined && row.counter < mate.counter; row = rows[++at])
+        out.push(row);
+      if (rows[at]?.counter === mate.counter) at++;
       out.push(mate);
     }
-    for (; at < rows.length; at++) out.push(rows[at] as Folded);
+    for (let row = rows[at]; row !== undefined; row = rows[++at]) out.push(row);
     return out;
   }
 
@@ -345,7 +345,8 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     let high = held.length;
     while (low < high) {
       const middle = (low + high) >>> 1;
-      if ((held[middle] as Folded).counter < counter) low = middle + 1;
+      const row = held[middle];
+      if (row !== undefined && row.counter < counter) low = middle + 1;
       else high = middle;
     }
     return low;

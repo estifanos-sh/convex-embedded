@@ -461,14 +461,18 @@ export class Push {
     predicted: boolean,
   ): Promise<Prepared> {
     const { component } = this.installation;
-    const records = request.records.slice(from, from + LIMITS.sequencerBatch).map((pushed, at) => ({
-      record: pushed.record,
-      push: envelopes[from + at] as ReturnType<typeof Envelopes.of>,
-      rows: predicted
-        ? pushed.reads.flatMap(({ table, rowId }) => Heads.rows(this.installation, table, [rowId]))
-        : [],
-      bases: pushed.bases,
-    }));
+    const records = request.records
+      .slice(from, from + LIMITS.sequencerBatch)
+      .flatMap((pushed, at) => {
+        const push = envelopes[from + at];
+        if (push === undefined) return [];
+        const rows = predicted
+          ? pushed.reads.flatMap(({ table, rowId }) =>
+              Heads.rows(this.installation, table, [rowId]),
+            )
+          : [];
+        return [{ record: pushed.record, push, rows, bases: pushed.bases }];
+      });
     const half = Push.#half(await meter.residual(Meter.SETTLE));
     const snapshot = from === 0 ? { useStaleSnapshot: true } : {};
     try {

@@ -535,7 +535,8 @@ class Walk {
     }
     let out: Record<string, unknown> | undefined = copy && !shared ? {} : undefined;
     for (let index = 0; index < keys.length; index += 1) {
-      const key = keys[index] as string;
+      const key = keys[index];
+      if (key === undefined) continue;
       const entry = fields[key];
       if (entry === undefined) {
         // Convex holds no absent field: an object shared as it is leaves one out by copying.
@@ -570,7 +571,8 @@ class Walk {
   ): Record<string, unknown> {
     const out: Record<string, unknown> = {};
     for (let index = 0; index < end; index += 1) {
-      const key = keys[index] as string;
+      const key = keys[index];
+      if (key === undefined) continue;
       const entry = fields[key];
       if (entry !== undefined) Value.put(out, key, entry);
     }

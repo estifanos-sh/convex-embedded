@@ -206,9 +206,6 @@ export class Descent<D extends QueryCtx["db"] = MutationCtx["db"]> {
       chain.push([page, key]);
       position = Pages.order(page).parent;
     }
-    for (let at = chain.length - 1; at >= 0; at--) {
-      const [page, key] = chain[at] as readonly [Page, Key];
-      this.text.load(page, key);
-    }
+    for (const [page, key] of chain.reverse()) this.text.load(page, key);
   }
 }

@@ -120,11 +120,11 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       this.#held = held;
     }
     const reach = held.reach;
-    for (; held.folded < folds.length; held.folded++) {
-      const folded = folds[held.folded] as Folded;
+    for (const folded of folds.slice(held.folded)) {
       await Composite.#move(held, folded.writer ?? writer);
       const at = held.folded;
       await reach.run((field) => Composite.fold(field, writer, folded, at));
+      held.folded++;
     }
     await Composite.#move(held, writer);
     return {

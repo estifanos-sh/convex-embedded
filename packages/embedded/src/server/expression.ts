@@ -4,6 +4,7 @@ import {
   type JSONValue,
   type Value as ConvexValue,
 } from "convex/values";
+import type { GenericDocument } from "convex/server";
 
 import { base64 } from "../lib/base64";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
@@ -12,8 +13,7 @@ import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
 
 type Maybe = ConvexValue | undefined;
-type Comparison = "$eq" | "$neq" | "$lt" | "$lte" | "$gt" | "$gte";
-type Arithmetic = "$add" | "$sub" | "$mul" | "$div" | "$mod";
+type Comparison = (typeof COMPARISONS)[number];
 
 type Node =
   | { kind: "compare"; op: Comparison; left: Node; right: Node }
@@ -23,8 +23,10 @@ type Node =
   | { kind: "field"; path: string[] }
   | { kind: "literal"; value: Maybe };
 
-const COMPARISONS: readonly string[] = ["$eq", "$neq", "$lt", "$lte", "$gt", "$gte"];
-const ARITHMETIC: Readonly<Record<string, string>> = {
+const COMPARISONS = ["$eq", "$neq", "$lt", "$lte", "$gt", "$gte"] as const;
+const ARITHMETICS = ["$add", "$sub", "$mul", "$div", "$mod"] as const;
+type Arithmetic = (typeof ARITHMETICS)[number];
+const ARITHMETIC: Readonly<Record<Arithmetic, string>> = {
   $add: "add",
   $sub: "subtract",
   $mul: "multiply",
@@ -54,7 +56,7 @@ export class Expression {
   }
 
   /** Whether `doc` passes: the expression must evaluate to a boolean. */
-  passes(doc: Record<string, unknown>): boolean {
+  passes(doc: GenericDocument): boolean {
     return boolean(evaluate(this.node, doc));
   }
 }
@@ -64,29 +66,32 @@ function malformed(): never {
 }
 
 function parse(json: JSONValue): Node {
-  const fields = record(json);
-  const entries = fields === undefined ? [] : Object.entries(fields);
+  if (json === null || typeof json !== "object" || Array.isArray(json)) malformed();
+  const entries = Object.entries(json);
   const [entry] = entries;
-  if (entry === undefined || entries.length !== 1 || Array.isArray(json)) malformed();
+  if (entry === undefined || entries.length !== 1) malformed();
   const [op, operand] = entry;
   const pair = (): [Node, Node] => {
     if (!Array.isArray(operand) || operand.length !== 2) malformed();
-    const [left, right] = operand as [JSONValue, JSONValue];
+    const [left, right] = operand;
+    if (left === undefined || right === undefined) malformed();
     return [parse(left), parse(right)];
   };
-  if (COMPARISONS.includes(op)) {
+  const comparison = COMPARISONS.find((known) => known === op);
+  if (comparison !== undefined) {
     const [left, right] = pair();
-    return { kind: "compare", op: op as Comparison, left, right };
+    return { kind: "compare", op: comparison, left, right };
   }
-  if (op in ARITHMETIC) {
+  const arithmetic = ARITHMETICS.find((known) => known === op);
+  if (arithmetic !== undefined) {
     const [left, right] = pair();
-    return { kind: "arithmetic", op: op as Arithmetic, left, right };
+    return { kind: "arithmetic", op: arithmetic, left, right };
   }
   switch (op) {
     case "$neg":
-      return { kind: "neg", inner: parse(operand as JSONValue) };
+      return { kind: "neg", inner: parse(operand) };
     case "$not":
-      return { kind: "not", inner: parse(operand as JSONValue) };
+      return { kind: "not", inner: parse(operand) };
     case "$and":
     case "$or":
       if (!Array.isArray(operand)) malformed();
@@ -95,7 +100,7 @@ function parse(json: JSONValue): Node {
       if (typeof operand !== "string") malformed();
       return { kind: "field", path: fieldPath(operand) };
     case "$literal":
-      return { kind: "literal", value: literal(operand as JSONValue) };
+      return { kind: "literal", value: literal(operand) };
     default:
       return malformed();
   }
@@ -149,7 +154,7 @@ function first(text: string, test: (code: number) => boolean): string | undefine
   return undefined;
 }
 
-function evaluate(node: Node, doc: Record<string, unknown>): Maybe {
+function evaluate(node: Node, doc: GenericDocument): Maybe {
   switch (node.kind) {
     case "field":
       return field(doc, node.path);
@@ -197,23 +202,25 @@ function evaluate(node: Node, doc: Record<string, unknown>): Maybe {
   return undefined;
 }
 
-function field(doc: Record<string, unknown>, path: readonly string[]): Maybe {
-  let current: unknown = doc;
+function field(doc: GenericDocument, path: readonly string[]): Maybe {
+  let current: Maybe = doc;
   for (const name of path) {
-    const fields = plain(current);
-    if (fields === undefined || !Object.hasOwn(fields, name)) return undefined;
-    current = fields[name];
+    if (
+      current === null ||
+      typeof current !== "object" ||
+      Array.isArray(current) ||
+      current instanceof ArrayBuffer ||
+      current instanceof CommitTsPlaceholder ||
+      !Object.hasOwn(current, name)
+    )
+      return undefined;
+    current = current[name];
   }
-  return current as Maybe;
-}
-
-function plain(value: unknown): Record<string, unknown> | undefined {
-  if (Array.isArray(value) || value instanceof ArrayBuffer) return undefined;
-  return record(value);
+  return current;
 }
 
 function arithmetic(op: Arithmetic, left: Maybe, right: Maybe): ConvexValue {
-  const verb = ARITHMETIC[op] ?? "";
+  const verb = ARITHMETIC[op];
   if (typeof left === "bigint" && typeof right === "bigint") {
     const result = integers(op, left, right);
     if (result === undefined)

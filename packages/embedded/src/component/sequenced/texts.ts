@@ -121,7 +121,10 @@ export class Texts {
       else if (node.key.key !== expanded) {
         expanded = node.key.key;
         const page = Pages.view(store.read(node.key));
-        for (let at = page.items.length - 1; at >= 0; at--) stack.push(page.items[at] as Item);
+        for (let at = page.items.length - 1; at >= 0; at--) {
+          const child = page.items[at];
+          if (child !== undefined) stack.push(child);
+        }
       }
     }
   }

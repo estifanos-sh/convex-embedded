@@ -127,8 +127,7 @@ export class ProjectedQuery implements HostedQuery {
   filter(predicate: Parameters<HostedQuery["filter"]>[0]): this {
     this.inner = this.inner.filter(predicate);
     const make = this.make;
-    // Hosted queries narrow through one object; `filter` keeps the query's own type.
-    this.make = () => make().filter(predicate) as HostedQuery;
+    this.make = () => make().filter(predicate);
     const expression = Expression.decode(Filter.serialize(predicate));
     const test = (row: GenericDocument): boolean => {
       try {

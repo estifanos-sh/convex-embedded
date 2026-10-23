@@ -92,7 +92,10 @@ export class Rendered<D extends Db = Db> {
   }
 
   static #value(this: void, held: string, json: boolean): Value {
-    return json ? jsonToConvex(JSON.parse(held) as JSONValue) : held;
+    if (!json) return held;
+    // Without a reviver, `JSON.parse` yields nothing outside `JSONValue`.
+    const parsed: JSONValue = JSON.parse(held);
+    return jsonToConvex(parsed);
   }
 
   /** A field as its documents hold it. */

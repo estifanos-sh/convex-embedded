@@ -10,6 +10,7 @@ import type { Plugin } from "esbuild";
 import { EmbeddedDefinitionError } from "../lib/error";
 import { ICU_DATA } from "../lib/icu";
 import { packaged } from "../lib/packaged";
+import { record } from "../lib/record";
 import { Writer } from "../lib/writer";
 import { writeSchema } from "../storage/call";
 import { encodeSchema } from "../storage/shape";
@@ -26,8 +27,8 @@ const run = promisify(execFile);
 function target(): string {
   const { arch, platform } = process;
   if (platform !== "linux") return `${platform}-${arch}`;
-  const header = process.report.getReport() as { header?: { glibcVersionRuntime?: string } };
-  return `linux-${arch}-${header.header?.glibcVersionRuntime ? "gnu" : "musl"}`;
+  const header = record(record(process.report.getReport())?.header);
+  return `linux-${arch}-${header?.glibcVersionRuntime ? "gnu" : "musl"}`;
 }
 
 /** The shim's root module, which the engine evaluates before any application module. */

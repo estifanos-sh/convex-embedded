@@ -32,13 +32,13 @@ export class NodeTransfer implements Transfer {
         ...(contentType === undefined ? {} : { "content-type": contentType }),
       },
     });
-    const answered = once(request, "response") as Promise<[http.IncomingMessage]>;
+    const answered = NodeTransfer.response(request);
     try {
       for await (const piece of chunks(store, op, size)) {
         if (!request.write(piece)) await once(request, "drain");
       }
       request.end();
-      const [response] = await answered;
+      const response = await answered;
       response.setEncoding("utf8");
       let body = "";
       for await (const text of response) body += String(text);
@@ -54,6 +54,13 @@ export class NodeTransfer implements Transfer {
     return await appendBody(store, download, await NodeTransfer.get(download.url, signal));
   }
 
+  /** The `response` event's one argument, the listener attached before this returns. */
+  private static async response(request: http.ClientRequest): Promise<http.IncomingMessage> {
+    const [response]: unknown[] = await once(request, "response");
+    if (response instanceof http.IncomingMessage) return response;
+    throw new EmbeddedError("EMBEDDED_REPLICATION", "a request answered no response");
+  }
+
   /**
    * A GET that follows redirects through `http`, which sets no timeout of its own; Node's `fetch`
    * ends a connect after 10 s and a silent response after 300 s (undici's defaults), which
@@ -65,7 +72,7 @@ export class NodeTransfer implements Transfer {
     const request = client.get(target, { signal });
     let response: http.IncomingMessage;
     try {
-      [response] = (await once(request, "response")) as [http.IncomingMessage];
+      response = await NodeTransfer.response(request);
     } catch (cause) {
       if (cause instanceof EmbeddedError) throw cause;
       throw new EmbeddedError("EMBEDDED_REPLICATION", "download GET failed", { cause });

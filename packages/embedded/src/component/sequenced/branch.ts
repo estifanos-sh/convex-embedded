@@ -4,7 +4,6 @@ import { Writer } from "../../sequence/id";
 import { Collect } from "../../sequence/v2/collect";
 import { FOLD } from "../../sequence/v2/integrate";
 import type { Edit } from "../../sequence/v2/ops";
-import { Key } from "../../sequence/v2/store";
 import { Tag } from "../../sequence/v2/tag";
 import { type Roots as Tops2, Text } from "../../sequence/v2/text";
 import type { Doc, QueryCtx } from "../server";
@@ -144,11 +143,11 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
       this.#held = held;
       if (stand !== undefined) await held.descent.run((text) => Drops.expire(text, stand));
     }
-    for (; held.folded < start + folds.length; held.folded++) {
-      const folded = folds[held.folded - start] as Folded;
+    for (const folded of folds.slice(held.folded - start)) {
       await Branch.#move(held, folded.writer ?? writer);
       const at = held.folded;
       await held.descent.run((text) => Branch.fold(text, folded.writer ?? writer, folded, at));
+      held.folded++;
     }
     await Branch.#move(held, writer);
     return held;
@@ -238,7 +237,10 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     );
     while (level.length > 0) {
       const pages = await Promise.all(level.map((key) => store.fetch(key)));
-      pages.forEach((page, at) => text.load(page, level[at] as Key));
+      for (const [at, key] of level.entries()) {
+        const page = pages[at];
+        if (page !== undefined) text.load(page, key);
+      }
       level = pages
         .flatMap(Store.children)
         .filter((key) => key.position.tree !== "order" || key.version > ids.version);

@@ -103,7 +103,7 @@ export class Hasher {
     if (this.#held > 0) {
       at = Math.min(BLOCK - this.#held, length);
       // A byte loop, not `set` of a subarray: a part crossing a block allocates no view.
-      for (let index = 0; index < at; index++) pending[this.#held + index] = part[index] as number;
+      for (let index = 0; index < at; index++) pending[this.#held + index] = part[index] ?? 0;
       this.#held += at;
       if (this.#held < BLOCK) return this;
       this.#block(this.#pendingView(), 0);
@@ -114,7 +114,7 @@ export class Hasher {
       for (; length - at >= BLOCK; at += BLOCK) this.#block(view, at);
     }
     if (at === 0) pending.set(part);
-    else for (let index = at; index < length; index++) pending[index - at] = part[index] as number;
+    else for (let index = at; index < length; index++) pending[index - at] = part[index] ?? 0;
     this.#held = length - at;
     return this;
   }
@@ -151,7 +151,7 @@ export class Hasher {
     const out = new Uint8Array(32);
     const words = this.#words;
     for (let index = 0; index < 8; index += 1) {
-      const word = words[index] as number;
+      const word = words[index] ?? 0;
       out[index * 4] = word >>> 24;
       out[index * 4 + 1] = (word >>> 16) & 0xff;
       out[index * 4 + 2] = (word >>> 8) & 0xff;
@@ -166,27 +166,26 @@ export class Hasher {
     const schedule = this.#schedule;
     for (let index = 0; index < 16; index += 1) schedule[index] = view.getInt32(offset + index * 4);
     for (let index = 16; index < 64; index += 1) {
-      const left = schedule[index - 15] as number;
-      const right = schedule[index - 2] as number;
+      const left = schedule[index - 15] ?? 0;
+      const right = schedule[index - 2] ?? 0;
       const s0 = ((left >>> 7) | (left << 25)) ^ ((left >>> 18) | (left << 14)) ^ (left >>> 3);
       const s1 =
         ((right >>> 17) | (right << 15)) ^ ((right >>> 19) | (right << 13)) ^ (right >>> 10);
-      schedule[index] =
-        ((schedule[index - 16] as number) + s0 + (schedule[index - 7] as number) + s1) | 0;
+      schedule[index] = ((schedule[index - 16] ?? 0) + s0 + (schedule[index - 7] ?? 0) + s1) | 0;
     }
     const words = this.#words;
-    let a = words[0] as number;
-    let b = words[1] as number;
-    let c = words[2] as number;
-    let d = words[3] as number;
-    let e = words[4] as number;
-    let f = words[5] as number;
-    let g = words[6] as number;
-    let h = words[7] as number;
+    let a = words[0] ?? 0;
+    let b = words[1] ?? 0;
+    let c = words[2] ?? 0;
+    let d = words[3] ?? 0;
+    let e = words[4] ?? 0;
+    let f = words[5] ?? 0;
+    let g = words[6] ?? 0;
+    let h = words[7] ?? 0;
     for (let index = 0; index < 64; index += 1) {
       const s1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
       const choose = (e & f) ^ (~e & g);
-      const first = (h + s1 + choose + (ROUND[index] as number) + (schedule[index] as number)) | 0;
+      const first = (h + s1 + choose + (ROUND[index] ?? 0) + (schedule[index] ?? 0)) | 0;
       const s0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
       const majority = (a & b) ^ (a & c) ^ (b & c);
       const second = (s0 + majority) | 0;
@@ -199,14 +198,14 @@ export class Hasher {
       b = a;
       a = (first + second) | 0;
     }
-    words[0] = ((words[0] as number) + a) | 0;
-    words[1] = ((words[1] as number) + b) | 0;
-    words[2] = ((words[2] as number) + c) | 0;
-    words[3] = ((words[3] as number) + d) | 0;
-    words[4] = ((words[4] as number) + e) | 0;
-    words[5] = ((words[5] as number) + f) | 0;
-    words[6] = ((words[6] as number) + g) | 0;
-    words[7] = ((words[7] as number) + h) | 0;
+    words[0] += a;
+    words[1] += b;
+    words[2] += c;
+    words[3] += d;
+    words[4] += e;
+    words[5] += f;
+    words[6] += g;
+    words[7] += h;
   }
 }
 
