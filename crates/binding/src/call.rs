@@ -12,6 +12,7 @@ pub enum Scalar {
     Int { value: i64 },
     Bool { value: bool },
     CommitTs,
+    Compound { value: Value },
 }
 
 impl Scalar {
@@ -42,11 +43,15 @@ impl Scalar {
             Self::CommitTs => {
                 out.u64(6);
             }
+            Self::Compound { value } => {
+                out.u64(7);
+                Value::write(value, out);
+            }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(7)? {
+        Ok(match input.tag(8)? {
             0 => Self::Null,
             1 => Self::Undefined,
             2 => Self::Text {
@@ -61,7 +66,10 @@ impl Scalar {
             5 => Self::Bool {
                 value: input.bool()?,
             },
-            _ => Self::CommitTs,
+            6 => Self::CommitTs,
+            _ => Self::Compound {
+                value: Value::read(input)?,
+            },
         })
     }
 }

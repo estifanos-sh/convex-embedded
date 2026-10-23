@@ -22,14 +22,15 @@ pub enum ColValue {
     /// index key, so it must never reach a durable key encoder.
     PendingCommitTs,
     Bool(bool),
+    /// Bytes, an array or an object, keyed by Convex's sort key (`sort.rs`).
+    Compound(Value),
 }
 
 impl ColValue {
-    /// The column a value is: `None` for a value no column holds (bytes, an array, an object). An
-    /// absent field is [`ColValue::Undefined`].
+    /// The column a value is. An absent field is [`ColValue::Undefined`].
     #[must_use]
-    pub fn of(value: Option<&Value>) -> Option<Self> {
-        Some(match value {
+    pub fn of(value: Option<&Value>) -> Self {
+        match value {
             None => Self::Undefined,
             Some(Value::Null) => Self::Null,
             Some(Value::String(text)) => Self::Text(text.clone()),
@@ -37,8 +38,10 @@ impl ColValue {
             Some(Value::Int64(number)) => Self::Integer(*number),
             Some(Value::Boolean(flag)) => Self::Bool(*flag),
             Some(Value::CommitTs) => Self::PendingCommitTs,
-            Some(Value::Bytes(_) | Value::Array(_) | Value::Object(_)) => return None,
-        })
+            Some(compound @ (Value::Bytes(_) | Value::Array(_) | Value::Object(_))) => {
+                Self::Compound(compound.clone())
+            }
+        }
     }
 
     /// The value a column holds; `None` for [`ColValue::Undefined`].
@@ -52,6 +55,7 @@ impl ColValue {
             Self::Integer(number) => Value::Int64(*number),
             Self::Bool(flag) => Value::Boolean(*flag),
             Self::PendingCommitTs => Value::CommitTs,
+            Self::Compound(value) => value.clone(),
         })
     }
 
@@ -63,6 +67,7 @@ impl ColValue {
             Self::Real(_) => 3,
             Self::Bool(_) => 4,
             Self::Text(_) => 5,
+            Self::Compound(_) => 6,
         }
     }
 
@@ -77,13 +82,17 @@ impl ColValue {
             (Self::Real(left), Self::Real(right)) => left.total_cmp(right),
             (Self::Bool(left), Self::Bool(right)) => left.cmp(right),
             (Self::Text(left), Self::Text(right)) => left.cmp(right),
+            (Self::Compound(left), Self::Compound(right)) => {
+                crate::query::compare(Some(left), Some(right))
+            }
             (left, right) => left.rank().cmp(&right.rank()),
         }
     }
 
     /// Encode this value into an order-preserving byte key: `memcmp` over two keys equals Convex
     /// `compareValues` over the two values. A leading tag byte = the Convex type ordinal
-    /// (undefined < null < int64 < float64 < boolean < string), then an order-preserving payload.
+    /// (undefined < null < int64 < float64 < boolean < string), then an order-preserving payload;
+    /// bytes, an array or an object is Convex's own sort key, whose tags sort above those.
     /// User-extracted index columns store this key as a byte field of the index key, so the
     /// keyspace is already in exact Convex order — no JS reorder needed.
     ///
@@ -128,6 +137,7 @@ impl ColValue {
             }
             ColValue::Bool(b) => out.extend_from_slice(&[0x04, u8::from(*b)]),
             ColValue::Text(s) => Self::write_text_in(out, s.as_bytes(), ids),
+            ColValue::Compound(value) => sequence::Key::write(value, out),
         }
     }
 
@@ -271,6 +281,11 @@ impl ColValue {
             0x05 => Some(ColValue::Text(
                 std::str::from_utf8(bytes.get(1..)?).ok()?.to_owned(),
             )),
+            &(super::sort::BYTES | super::sort::ARRAY | super::sort::OBJECT) => {
+                let mut input = bytes;
+                let value = super::sort::read(&mut input)?;
+                input.is_empty().then_some(ColValue::Compound(value))
+            }
             _ => None,
         }
     }

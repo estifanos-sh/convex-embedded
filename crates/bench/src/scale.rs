@@ -5,6 +5,8 @@
 //!   kept overlay's parity with a fold of its records (`parity.rs`), and its composite kinds'
 //!   answers and parity against a deployment (`composite.rs`, alone as `composite <dir>`);
 //! - `search`: the search index's re-index and term choice (`search.rs`), with `<dir>` as `store`;
+//! - `order`: the device's index order against Convex's over drawn values of every type
+//!   (`order.rs`), with `<dir>` as `store`;
 //! - `engine`, `g9`, `g19`, `g20`, `g21`: the v2 engine's paths and cost laws (`engine.rs`,
 //!   `chains.rs`, `costs.rs`);
 //! - `ids`: the bytes per record, step, entry and op of a fixed history as its writers grow,
@@ -40,6 +42,8 @@ mod failover;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod host;
 mod lsm;
+#[cfg(not(target_arch = "wasm32"))]
+mod order;
 #[cfg(not(target_arch = "wasm32"))]
 mod parity;
 #[cfg(not(target_arch = "wasm32"))]
@@ -215,6 +219,10 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(not(target_arch = "wasm32"))]
         Some("settles") => stores(args, &|dir| {
             verdict(store::settles(dir), "a settlement gate is not flat")
+        }),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("order") => stores(args, &|dir| {
+            verdict(order::run(dir), "the index order is apart from Convex's")
         }),
         #[cfg(not(target_arch = "wasm32"))]
         Some("refs") => stores(args, &|dir| {

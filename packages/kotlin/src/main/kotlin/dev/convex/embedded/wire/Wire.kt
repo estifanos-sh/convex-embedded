@@ -11,6 +11,7 @@ sealed interface Scalar {
   data class Int(val value: Long) : Scalar
   data class Bool(val value: Boolean) : Scalar
   data object CommitTs : Scalar
+  data class Compound(val value: dev.convex.embedded.wire.Value) : Scalar
 }
 
 sealed interface Bound {
@@ -374,11 +375,15 @@ internal fun writeScalar(out: Writer, value: Scalar) {
     is Scalar.CommitTs -> {
       out.u32(6L)
     }
+    is Scalar.Compound -> {
+      out.u32(7L)
+      out.value(value.value)
+    }
   }
 }
 
 internal fun readScalar(input: Reader): Scalar {
-  return when (input.tag(7)) {
+  return when (input.tag(8)) {
     0 -> {
       Scalar.Null
     }
@@ -401,8 +406,12 @@ internal fun readScalar(input: Reader): Scalar {
       val f_value = input.bool()
       Scalar.Bool(value = f_value)
     }
-    else -> {
+    6 -> {
       Scalar.CommitTs
+    }
+    else -> {
+      val f_value = input.value()
+      Scalar.Compound(value = f_value)
     }
   }
 }

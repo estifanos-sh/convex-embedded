@@ -14,6 +14,7 @@ mod run;
 mod schedule;
 mod schema;
 mod size;
+mod sort;
 mod upload;
 
 pub use doc::*;

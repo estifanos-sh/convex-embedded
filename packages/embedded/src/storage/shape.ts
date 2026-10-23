@@ -1,5 +1,5 @@
 import type { UserIdentity } from "convex/server";
-import { type Value as ConvexValue } from "convex/values";
+import { CommitTsPlaceholder, type Value as ConvexValue } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
 import { ADMISSION_CODES } from "../lib/refusal";
@@ -38,7 +38,7 @@ function checkedI64(value: bigint): bigint {
 const REJECTED = ["EMBEDDED_REJECTED", "EMBEDDED_REPLAY_RECLAIMED"] as const;
 
 function scalar(value: ColValue, allowPending = false): Call.Scalar {
-  if (pendingColumn(value)) {
+  if (pendingColumn(value) || value instanceof CommitTsPlaceholder) {
     return allowPending ? { kind: "commitTs" } : { kind: "int", value: I64_MAX };
   }
   if (value === undefined) return { kind: "undefined" };
@@ -47,7 +47,8 @@ function scalar(value: ColValue, allowPending = false): Call.Scalar {
   if (typeof value === "boolean") return { kind: "bool", value };
   if (typeof value === "bigint") return { kind: "int", value: checkedI64(value) };
   if (typeof value === "number") return { kind: "real", value };
-  throw new EmbeddedInvalidArgumentError(`unsupported index value: ${typeof value}`);
+  if (value instanceof ArrayBuffer || Array.isArray(value)) return { kind: "compound", value };
+  return { kind: "compound", value: { ...value } };
 }
 
 function bounds(

@@ -35,6 +35,7 @@ impl From<Scalar> for storage::ColValue {
             Scalar::Int { value } => Self::Integer(value),
             Scalar::Bool { value } => Self::Bool(value),
             Scalar::CommitTs => Self::PendingCommitTs,
+            Scalar::Compound { value } => Self::of(Some(&value)),
         }
     }
 }
@@ -70,6 +71,7 @@ impl From<storage::ColValue> for Scalar {
             storage::ColValue::Integer(value) => Self::Int { value },
             storage::ColValue::Bool(value) => Self::Bool { value },
             storage::ColValue::PendingCommitTs => Self::CommitTs,
+            storage::ColValue::Compound(value) => Self::Compound { value },
         }
     }
 }

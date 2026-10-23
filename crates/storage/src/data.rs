@@ -38,14 +38,6 @@ fn decoded_time() -> StorageError {
 
 #[cold]
 #[inline(never)]
-pub(crate) fn unindexable() -> StorageError {
-    StorageError::InvalidArgument(
-        "indexed column value is not supported: bytes, an array or an object".to_owned(),
-    )
-}
-
-#[cold]
-#[inline(never)]
 fn not_object() -> StorageError {
     StorageError::Unsatisfiable("stored document data must be an object".to_owned())
 }
@@ -420,7 +412,7 @@ impl Data {
                 }
                 return Ok(());
             }
-            _ => return Err(unindexable()),
+            _ => ColValue::Compound(Value::decode(value).map_err(refused)?),
         };
         column.write_key_in(out, ids);
         Ok(())

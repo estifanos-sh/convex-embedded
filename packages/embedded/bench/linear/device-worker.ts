@@ -20,6 +20,7 @@ import { Allocations } from "./allocations";
 import { benchApplication } from "./application";
 import { Fault } from "./fault";
 import { Outage } from "./outage";
+import { Tamper } from "./tamper";
 import type { Asked, Told } from "./threaded";
 
 const require = createRequire(import.meta.url);
@@ -93,6 +94,7 @@ class DeviceHost implements ThreadHost {
   /** Every store call the addon answers, counted from before the store opens. */
   private readonly calls: Calls;
   private readonly fault: Fault;
+  private readonly tamper = new Tamper();
   private store: NativeStore | undefined;
   private readonly asked = new Map<number, () => void>();
   private next = 1;
@@ -165,6 +167,9 @@ class DeviceHost implements ThreadHost {
       case "fault":
         this.fault.arm();
         return this.reply(asked.id, null);
+      case "tamper":
+        this.tamper.armed = asked.armed;
+        return this.reply(asked.id, this.tamper.tampered);
       case "network":
         if (asked.cut === true) this.outage.cut();
         else this.outage.down = asked.down;
@@ -209,12 +214,14 @@ class DeviceHost implements ThreadHost {
     this.probe.postMessage({ id, op: "answer", value } satisfies Told);
   }
 
-  /** `dialer`'s sockets, each frame handed to the main thread while a check taps them. */
+  /**
+   * `dialer`'s sockets, each frame handed to the main thread while a check taps them, and each
+   * received frame through the tamper.
+   */
   private tap(dialer: Dialer): Dialer {
     const { taps } = this.data;
-    if (taps === undefined) return dialer;
     const told = (direction: "sent" | "received", text: string) => {
-      if (this.tapped && taps[direction] === true)
+      if (this.tapped && taps?.[direction] === true)
         this.probe.postMessage({ direction, op: "frame", text } satisfies Told);
     };
     return {
@@ -222,7 +229,8 @@ class DeviceHost implements ThreadHost {
         const line = dialer.dial(socket, url, headers, {
           open: () => events.open(),
           gone: (reason) => events.gone(reason),
-          message: (text) => {
+          message: (received) => {
+            const text = this.tamper.frame(received);
             told("received", text);
             return events.message(text);
           },

@@ -95,6 +95,9 @@ fn same(held: &ColValue, read: &Scalar) -> bool {
         (ColValue::Real(held), Scalar::Real { value }) => held.to_bits() == value.to_bits(),
         (ColValue::Integer(held), Scalar::Int { value }) => held == value,
         (ColValue::Bool(held), Scalar::Bool { value }) => held == value,
+        (ColValue::Compound(held), Scalar::Compound { value }) => {
+            storage::query::compare(Some(held), Some(value)).is_eq()
+        }
         _ => false,
     }
 }
@@ -471,14 +474,11 @@ impl Readers {
             .into_iter()
             .flat_map(BTreeMap::values)
         {
-            let Some(keys) = index
+            let keys: Vec<_> = index
                 .fields
                 .iter()
                 .map(|field| ColValue::of(order::field(document, field)))
-                .collect::<Option<Vec<_>>>()
-            else {
-                continue;
-            };
+                .collect();
             index.readers.stab(&keys, &mut |filed| {
                 if !into.contains(&filed.reader) && held.meets(&filed.matcher) {
                     into.insert(filed.reader);
@@ -486,9 +486,7 @@ impl Readers {
             });
         }
         for (field, values) in self.points.get(table).into_iter().flatten() {
-            let Some(value) = ColValue::of(order::field(document, field)) else {
-                continue;
-            };
+            let value = ColValue::of(order::field(document, field));
             for (reader, matchers) in values.get(&key(&value)).into_iter().flatten() {
                 if !into.contains(reader) && matchers.iter().any(|matcher| held.meets(matcher)) {
                     into.insert(*reader);
@@ -501,7 +499,7 @@ impl Readers {
 /// A written document's columns, each decoded once per write however many candidates read it.
 struct Held<'d, 'm> {
     document: &'d Value,
-    columns: Vec<(&'m str, Option<ColValue>)>,
+    columns: Vec<(&'m str, ColValue)>,
 }
 
 impl<'d, 'm> Held<'d, 'm> {
@@ -512,8 +510,7 @@ impl<'d, 'm> Held<'d, 'm> {
         }
     }
 
-    /// Whether the document meets every bound of `matcher` on its index fields. A field no column
-    /// can hold meets it: the read is then reached, never missed.
+    /// Whether the document meets every bound of `matcher` on its index fields.
     fn meets(&mut self, matcher: &'m Matcher) -> bool {
         matcher.bounds.iter().enumerate().all(|(at, bound)| {
             let path = matcher.fields.get(at).map_or("", String::as_str);
@@ -531,7 +528,7 @@ impl<'d, 'm> Held<'d, 'm> {
                     .push((path, ColValue::of(order::field(self.document, path))));
                 self.columns.len() - 1
             });
-        self.columns.get(at).and_then(|(_, column)| column.as_ref())
+        self.columns.get(at).map(|(_, column)| column)
     }
 }
 
@@ -552,6 +549,7 @@ fn key(value: &ColValue) -> Vec<u8> {
         ColValue::Real(value) => [&[3][..], &value.to_bits().to_be_bytes()].concat(),
         ColValue::Bool(value) => vec![4, u8::from(*value)],
         ColValue::Text(value) => [&[5][..], value.as_bytes()].concat(),
+        ColValue::Compound(_) => value.encode_key(),
     }
 }
 

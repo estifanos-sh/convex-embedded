@@ -127,7 +127,7 @@ impl Cursor {
             }
             let col = match entry.get(1) {
                 None => ColValue::Undefined,
-                Some(raw) => ColValue::of(Some(&storage::json::value(raw.get()).ok()?))?,
+                Some(raw) => ColValue::of(Some(&storage::json::value(raw.get()).ok()?)),
             };
             position.push((field, col));
         }

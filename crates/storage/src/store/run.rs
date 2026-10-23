@@ -128,8 +128,9 @@ impl Ordered {
             .map(|column| match column {
                 Column::Id => Ok(ColValue::Text(id.to_owned())),
                 Column::CreationTime => Ok(ColValue::Real(creation_time)),
-                Column::At(path) => ColValue::of(path.as_ref().and_then(|path| path.within(data)))
-                    .ok_or_else(crate::data::unindexable),
+                Column::At(path) => Ok(ColValue::of(
+                    path.as_ref().and_then(|path| path.within(data)),
+                )),
             })
             .collect()
     }
@@ -945,7 +946,7 @@ impl Txn<'_> {
         let set = sized(&written, &partial);
         let def = &target.runtime.def;
         let before = if def.placement != TablePlacement::Device && stored {
-            Some(Columns::of(def, &keys, &current)?)
+            Some(Columns::of(def, &keys, &current))
         } else {
             None
         };
@@ -981,7 +982,7 @@ impl Txn<'_> {
             return Ok(answer);
         }
         let data_only = match before {
-            Some(before) => before.kept(def, &merged)?,
+            Some(before) => before.kept(def, &merged),
             None => false,
         };
         if !fresh {
@@ -1630,45 +1631,30 @@ fn stage_check(
 struct Columns(Option<Vec<Option<Vec<u8>>>>);
 
 impl Columns {
-    fn of(def: &crate::types::TableDef, keys: &[&str], row: &Object) -> Result<Self, StorageError> {
+    fn of(def: &crate::types::TableDef, keys: &[&str], row: &Object) -> Self {
         let touched = def.columns.iter().any(|column| {
             let field = column.field.as_deref().unwrap_or(&column.name);
             keys.contains(&Data::head(field))
         });
-        if !touched {
-            return Ok(Self(None));
-        }
-        def.columns
-            .iter()
-            .map(|column| column_encoded(row, column.field.as_deref().unwrap_or(&column.name)))
-            .collect::<Result<_, _>>()
-            .map(|columns| Self(Some(columns)))
+        Self(touched.then(|| {
+            def.columns
+                .iter()
+                .map(|column| column_encoded(row, column.field.as_deref().unwrap_or(&column.name)))
+                .collect()
+        }))
     }
 
     /// Whether `merged` holds every column as the row held it before.
-    fn kept(self, def: &crate::types::TableDef, merged: &Object) -> Result<bool, StorageError> {
+    fn kept(self, def: &crate::types::TableDef, merged: &Object) -> bool {
         let Some(before) = self.0 else {
-            return Ok(true);
+            return true;
         };
-        for (column, before) in def.columns.iter().zip(before) {
-            let field = column.field.as_deref().unwrap_or(&column.name);
-            if column_encoded(merged, field)? != before {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        def.columns.iter().zip(before).all(|(column, before)| {
+            column_encoded(merged, column.field.as_deref().unwrap_or(&column.name)) == before
+        })
     }
 }
 
-fn column_encoded(row: &Object, field: &str) -> Result<Option<Vec<u8>>, StorageError> {
-    let value = at_path(row, field);
-    if matches!(
-        value,
-        Some(Value::Array(_) | Value::Object(_) | Value::Bytes(_))
-    ) {
-        return Err(StorageError::InvalidArgument(
-            "indexed column value is not supported: bytes, an array or an object".to_owned(),
-        ));
-    }
-    Ok(value.map(Value::encode))
+fn column_encoded(row: &Object, field: &str) -> Option<Vec<u8>> {
+    at_path(row, field).map(Value::encode)
 }

@@ -91,16 +91,13 @@ export default defineEmbeddedSchema({
     "run",
     "n",
   ]),
-  // The `refused` check's rows (`bench/refused.ts`): a key Convex indexes whatever value it holds,
-  // which the device's store keys only while it is no array.
+  // The `refused` check's rows (`bench/refused.ts`), a page of which the device's store refuses
+  // while the bench tampers with its answers.
   refused: replicatedTable({
     run: v.string(),
     n: v.number(),
-    key: v.union(v.string(), v.array(v.string())),
     body: v.string(),
-  })
-    .index("by_run", ["run", "n"])
-    .index("by_key", ["key"]),
+  }).index("by_run", ["run", "n"]),
   // The `parts` check's list, whose value grows past a Convex document's bytes.
   parts: replicatedTable({
     run: v.string(),

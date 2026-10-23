@@ -195,6 +195,11 @@ export class Replica implements ReplicaPort {
     this.opened.untap();
   }
 
+  /** Arms or disarms the received frames' tamper (`tamper.ts`); answers the frames it altered. */
+  tamper(armed: boolean): Promise<number> {
+    return this.opened.tamper(armed);
+  }
+
   /** Arms the store thread's fault: every store turn from the next on throws. */
   fail(): Promise<void> {
     return this.opened.fault();

@@ -1654,24 +1654,31 @@ fn range(
     };
     let equal = at(&scan.equal);
     let mut lower = Bound::Included(equal.as_bytes().to_vec());
-    let mut upper = Bound::Excluded(equal.end());
+    let mut upper = Bound::Excluded(past(
+        &equal,
+        scan.equal
+            .len()
+            .checked_sub(1)
+            .and_then(|last| columns.get(last)),
+    ));
     let edge = |value: &ColValue| {
         let mut values = scan.equal.clone();
         values.push(value.clone());
         at(&values)
     };
+    let ranged = columns.get(scan.equal.len());
     if let Some((value, inclusive)) = &scan.lower {
         let key = edge(value);
         lower = Bound::Included(if *inclusive {
             key.into_bytes()
         } else {
-            key.end()
+            past(&key, ranged)
         });
     }
     if let Some((value, inclusive)) = &scan.upper {
         let key = edge(value);
         upper = Bound::Excluded(if *inclusive {
-            key.end()
+            past(&key, ranged)
         } else {
             key.into_bytes()
         });
@@ -1688,6 +1695,21 @@ fn range(
         }
     }
     (lower, upper)
+}
+
+/// The first key past every key that holds `key`'s fields, its last the column `last`. A value's
+/// field ends at its terminator, and a longer value holding a zero byte there escapes it as the
+/// terminator then `0xFF`, which no field after a value starts with: so the keys holding exactly
+/// the value end below that byte, where the next byte up would pass over the longer values.
+fn past(key: &Key, last: Option<&Column>) -> Vec<u8> {
+    match last {
+        Some(Column::Value(_)) => {
+            let mut out = key.as_bytes().to_vec();
+            out.push(0xFF);
+            out
+        }
+        _ => key.end(),
+    }
 }
 
 #[cold]

@@ -469,6 +469,13 @@ fn bootstrap() -> Vec<(String, Vec<u8>)> {
     records
 }
 
+fn any() -> value::Value {
+    field(value::Value::Object(::value::Object::from([(
+        "type".to_owned(),
+        value::Value::String("any".to_owned()),
+    )])))
+}
+
 fn string() -> value::Value {
     field(value::Value::Object(::value::Object::from([(
         "type".to_owned(),
@@ -501,6 +508,7 @@ fn document() -> value::Value {
         (
             "value".to_owned(),
             value::Value::Object(::value::Object::from([
+                ("labels".to_owned(), any()),
                 ("parent".to_owned(), id()),
                 ("status".to_owned(), string()),
                 ("title".to_owned(), string()),
@@ -522,6 +530,10 @@ fn table() -> TableDef {
                 name: "parent".to_owned(),
                 field: None,
             },
+            ColumnDef {
+                name: "labels".to_owned(),
+                field: None,
+            },
         ],
         merge_fields: Vec::new(),
         document: Some(value::Encoded::from(&document())),
@@ -534,6 +546,11 @@ fn table() -> TableDef {
             IndexDef {
                 name: "by_parent".to_owned(),
                 fields: vec!["parent".to_owned()],
+                columns: None,
+            },
+            IndexDef {
+                name: "by_labels".to_owned(),
+                fields: vec!["labels".to_owned()],
                 columns: None,
             },
         ],
@@ -582,6 +599,24 @@ fn tables_declared() -> Vec<TableDef> {
         .collect()
 }
 
+/// An indexed value of every type a column keys by Convex's sort key, nested.
+fn compound() -> value::Value {
+    value::Value::Array(vec![
+        value::Value::Null,
+        value::Value::Int64(-300),
+        value::Value::Int64(0),
+        value::Value::Int64(1 << 40),
+        value::Value::Float64(-0.5),
+        value::Value::Boolean(true),
+        value::Value::String("a\0b".to_owned()),
+        value::Value::Bytes(vec![0, 0xFF]),
+        value::Value::Object(::value::Object::from([
+            (String::new(), value::Value::Array(Vec::new())),
+            ("kind".to_owned(), value::Value::Boolean(false)),
+        ])),
+    ])
+}
+
 /// Writes one document of [`table`], its index, order and search entries with it.
 fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     let def = table();
@@ -598,6 +633,7 @@ fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             ),
         ),
         ("status".to_owned(), value::Value::String("open".to_owned())),
+        ("labels".to_owned(), compound()),
         (
             "title".to_owned(),
             value::Value::String("Stored records".to_owned()),

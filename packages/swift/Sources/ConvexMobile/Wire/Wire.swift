@@ -8,6 +8,7 @@ extension Wire {
     case int(value: Int64)
     case bool(value: Bool)
     case commitTs
+    case compound(value: Value)
   }
 
   enum Bound {
@@ -834,11 +835,14 @@ extension Wire {
       out.bool(f_value)
       case .commitTs:
       out.u32(6)
+      case .compound(let f_value):
+      out.u32(7)
+      try out.value(f_value)
     }
   }
 
   static func readScalar(_ input: Reader) throws -> Scalar {
-    switch try input.tag(7) {
+    switch try input.tag(8) {
       case 0:
       return .null
       case 1:
@@ -855,8 +859,11 @@ extension Wire {
       case 5:
       let f_value = try input.bool()
       return .bool(value: f_value)
-      default:
+      case 6:
       return .commitTs
+      default:
+      let f_value = try input.value()
+      return .compound(value: f_value)
     }
   }
 

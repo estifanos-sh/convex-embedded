@@ -14,21 +14,25 @@ const set = makeFunctionReference<"mutation">("refused:set");
 const rows = makeFunctionReference<"query">("refused:rows");
 
 type Json = Record<string, unknown>;
-type Row = { n: number; key: string | string[]; body: string };
+type Row = { n: number; body: string };
 
 /**
  * The `refused` product check: docs/laws/pages.md (a page the store refuses) and Principle 3 on
- * one device. The deployment rewrites one row of a held page so that its indexed `key` holds an
- * array, which Convex indexes and the device's store refuses to key: the page's rows land on no
- * re-read, so what is left is the deployment's answer itself.
+ * one device. No value a deployment holds makes the store refuse a page (it keys every value
+ * Convex indexes), so the bench's tamper (`linear/tamper.ts`) breaks each page answer the device
+ * receives while armed (its first changed row carried twice), which the store refuses as the
+ * protocol-integrity failure it is: the page's rows land on no re-read, so what is left is the
+ * answer.
  *
- * 1. `refusal`: the store's refusal reaches the watch once, with its code, after exactly one whole
- *    re-read, and the watch answers no rows (no stand-in) until the cause is gone.
+ * 1. `refusal`: armed, the deployment rewrites a row's body: the store's refusal reaches the watch
+ *    once, with its code, after exactly one whole re-read, and the watch answers no rows (no
+ *    stand-in) until the cause is gone.
  * 2. `idle`: the device writes `operations` rows of its own, each settled, outside the page's
  *    reads: no page read goes out, for nothing the page answers changed.
  * 3. `change`: the deployment rewrites another row's body, a real change of the page: exactly one
  *    whole re-read, refused again and reported no second time.
- * 4. `fixed`: the deployment rewrites the key back to text: one whole re-read, and the page answers.
+ * 4. `fixed`: disarmed, the deployment rewrites the first row's body again: one whole re-read, and
+ *    the page answers, with the change made while it was refused.
  */
 export class RefusedCheck {
   constructor(private readonly setting: Setting) {}
@@ -79,7 +83,7 @@ export class RefusedCheck {
       args,
       (answer) => {
         answers.push(answer);
-        if (answer.some((row) => Array.isArray(row.key))) {
+        if (answer.some((row) => row.n === 0 && row.body === "tampered")) {
           held = true;
           refused();
         }
@@ -97,12 +101,13 @@ export class RefusedCheck {
     answers = [];
     errors = [];
     phase = "refusal";
-    await hosted.mutation(set, { run, n: 0, key: ["array"] });
+    await device.tamper(true);
+    await hosted.mutation(set, { run, n: 0, body: "tampered" });
     await refusal;
     if (held) {
       clearTimeout(guard);
       await device.close();
-      verdict.fail("the device's store held an array its index keys: no refusal to check");
+      verdict.fail("the device's store held a tampered page: no refusal to check");
       return;
     }
     const readsToRefusal = reads;
@@ -133,11 +138,13 @@ export class RefusedCheck {
     reads = 0;
     read = () => {};
     phase = "fixed";
-    await hosted.mutation(set, { run, n: 0, key: "fixed" });
+    const tampered = await device.tamper(false);
+    await hosted.mutation(set, { run, n: 0, body: "fixed" });
     const fixed = await device.until<Row[]>(
       rows,
       args,
-      (answer) => answer.length === scale && answer.some((row) => row.key === "fixed"),
+      (answer) =>
+        answer.length === scale && answer.some((row) => row.n === 0 && row.body === "fixed"),
     );
     await device.idle();
     const readsAfterFix = reads;
@@ -172,6 +179,7 @@ export class RefusedCheck {
       scale,
       code,
       error: errors[0],
+      tampered,
       readsToRefusal,
       errorsAtRefusal,
       idleWrites: operations,

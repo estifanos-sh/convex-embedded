@@ -29,7 +29,7 @@ export function pendingColumn(value: unknown): PendingCommitTs | undefined {
   return value === PENDING_COMMIT_TS ? PENDING_COMMIT_TS : undefined;
 }
 
-export type ColValue = string | number | bigint | boolean | null | undefined | PendingCommitTs;
+export type ColValue = ConvexValue | undefined | PendingCommitTs;
 
 export interface ColumnDef {
   name: string;

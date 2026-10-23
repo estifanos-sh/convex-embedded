@@ -1,13 +1,7 @@
 //! Documents' fields and filter expressions as the store's queries take them.
 
 use storage::query::{Arithmetic, Comparison, Expression, FieldPath};
-use storage::ColValue;
 use value::{Object, Value};
-
-/// The column a value is: a scalar an index can hold. `None` is a field that is absent.
-pub(crate) fn col(value: Option<&Value>) -> Result<ColValue, String> {
-    ColValue::of(value).ok_or_else(|| "an indexed column value is not supported".to_owned())
-}
 
 /// The value at a dotted field path of a document, or `None` when it is absent.
 pub(crate) fn at<'v>(document: &'v Object, path: &str) -> Option<&'v Value> {

@@ -38,6 +38,8 @@ export const BINDING_DECLARATION = {
         int: { value: "bigint" },
         bool: { value: "bool" },
         commitTs: {},
+        // Bytes, an array or an object.
+        compound: { value: "value" },
       },
     },
     Bound: {

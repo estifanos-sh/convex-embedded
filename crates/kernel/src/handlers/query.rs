@@ -9,7 +9,7 @@ use std::sync::Arc;
 use storage::{Bound, Budget, ColValue, Order, PageLimits, Plan, SearchSpec, TableDef};
 use value::{Limits, Object, Tag, Value, Writer};
 
-use super::convert::{at, col, expression};
+use super::convert::{at, expression};
 use super::cursor::{self, Answer, Cursor, Journal, Options, Position};
 use super::meter::{End, Interval};
 use super::session::{
@@ -45,10 +45,10 @@ fn order_fields(fields: &[String]) -> Vec<String> {
     out
 }
 
-fn key_of(document: &Object, fields: &[String]) -> Result<Vec<ColValue>, String> {
+fn key_of(document: &Object, fields: &[String]) -> Vec<ColValue> {
     fields
         .iter()
-        .map(|field| col(at(document, field)))
+        .map(|field| ColValue::of(at(document, field)))
         .collect()
 }
 
@@ -72,7 +72,7 @@ fn matches_bounds(document: &Object, fields: &[String], bounds: &[Bound]) -> boo
         let Some(field) = fields.get(index) else {
             return false;
         };
-        col(at(document, field)).is_ok_and(|held| bound.holds(&held))
+        bound.holds(&ColValue::of(at(document, field)))
     })
 }
 
@@ -91,7 +91,7 @@ fn bounds_of(fields: &[String], range: &[Value]) -> Result<Vec<Bound>, Fault> {
         }
         if text(first, "type") == Some("Eq") {
             out.push(Bound::Eq {
-                value: col(first.get("value")).map_err(|message| invalid(&message))?,
+                value: ColValue::of(first.get("value")),
             });
             at += 1;
             continue;
@@ -101,7 +101,7 @@ fn bounds_of(fields: &[String], range: &[Value]) -> Result<Vec<Bound>, Fault> {
             if text(current, "fieldPath") != Some(field.as_str()) {
                 break;
             }
-            let held = col(current.get("value")).map_err(|message| invalid(&message))?;
+            let held = ColValue::of(current.get("value"));
             match text(current, "type") {
                 Some(kind @ ("Gt" | "Gte")) => {
                     if lower.is_some() {
@@ -974,9 +974,7 @@ impl Session<'_, '_> {
                 }
                 let last_key = match (read.cut, read.rows.iter().last()) {
                     (false, Some(row)) => match Value::decode(row.bytes) {
-                        Ok(Value::Object(document)) => {
-                            Some(key_of(&document, &fields).map_err(|message| invalid(&message))?)
-                        }
+                        Ok(Value::Object(document)) => Some(key_of(&document, &fields)),
                         Ok(_) => {
                             return Err(page_fault(
                                 &value::Reader::new(row.bytes).refusal_at(0, "a document"),
@@ -1067,7 +1065,7 @@ impl Session<'_, '_> {
         let Some(row) = self.stored(&stream.def, row_id)? else {
             return Ok(key);
         };
-        let current = key_of(&row, fields).map_err(|message| invalid(&message))?;
+        let current = key_of(&row, fields);
         let stands = fields.iter().enumerate().all(|(at, field)| {
             field == "_creationTime"
                 || current.get(at).map(ColValue::encode_key)
@@ -1232,10 +1230,10 @@ impl Session<'_, '_> {
                 (None, None) => break,
                 (Some(_), None) => true,
                 (None, Some(_)) => false,
-                (Some(a), Some(b)) => match (key_of(a, fields), key_of(b, fields)) {
-                    (Ok(a), Ok(b)) => compare_keys(&a, &b, stream.order) != Ordering::Greater,
-                    _ => true,
-                },
+                (Some(a), Some(b)) => {
+                    compare_keys(&key_of(a, fields), &key_of(b, fields), stream.order)
+                        != Ordering::Greater
+                }
             };
             let row = if ahead_first {
                 read.ahead.pop_front()
@@ -1303,10 +1301,10 @@ impl Session<'_, '_> {
         let (_, Some((edge, inclusive))) = ends(stream) else {
             return false;
         };
-        let Some(Ok(held)) = stream
+        let Some(held) = stream
             .index_fields
             .first()
-            .map(|field| col(at(document, field)))
+            .map(|field| ColValue::of(at(document, field)))
         else {
             return false;
         };
@@ -1338,10 +1336,7 @@ impl Session<'_, '_> {
             .into_iter()
             .filter(|document| Self::system_admits(stream, document))
             .collect();
-        staged.sort_by(|a, b| match (key_of(a, fields), key_of(b, fields)) {
-            (Ok(a), Ok(b)) => compare_keys(&a, &b, stream.order),
-            _ => Ordering::Equal,
-        });
+        staged.sort_by(|a, b| compare_keys(&key_of(a, fields), &key_of(b, fields), stream.order));
         staged.into()
     }
 

@@ -1149,10 +1149,7 @@ impl Watches {
         let document = Value::Object(document);
         let mut position = Vec::with_capacity(read.fields.len());
         for field in &read.fields {
-            let Some(col) = ColValue::of(order::field(&document, field)) else {
-                return Ok(None);
-            };
-            position.push((field.clone(), col));
+            position.push((field.clone(), ColValue::of(order::field(&document, field))));
         }
         let at = Cursor::at(&read.scope, position);
         if !read.pinned {

@@ -23,7 +23,8 @@ export type Scalar =
   | { kind: "real"; value: number }
   | { kind: "int"; value: bigint }
   | { kind: "bool"; value: boolean }
-  | { kind: "commitTs" };
+  | { kind: "commitTs" }
+  | { kind: "compound"; value: ConvexValue };
 export type Bound =
   | { kind: "eq"; value: Scalar }
   | {
@@ -462,10 +463,14 @@ function writeScalar(out: Writer, value: Scalar): void {
       out.u32(6);
 
       return;
+    case "compound":
+      out.u32(7);
+      out.value(value.value);
+      return;
   }
 }
 function readScalar(input: Reader): Scalar {
-  switch (input.tag(7)) {
+  switch (input.tag(8)) {
     case 0: {
       const result: Extract<Scalar, { kind: "null" }> = { kind: "null" };
       return result;
@@ -494,8 +499,13 @@ function readScalar(input: Reader): Scalar {
       const result: Extract<Scalar, { kind: "bool" }> = { kind: "bool", value: $value };
       return result;
     }
-    default: {
+    case 6: {
       const result: Extract<Scalar, { kind: "commitTs" }> = { kind: "commitTs" };
+      return result;
+    }
+    default: {
+      const $value = input.value();
+      const result: Extract<Scalar, { kind: "compound" }> = { kind: "compound", value: $value };
       return result;
     }
   }

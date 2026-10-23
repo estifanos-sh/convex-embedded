@@ -13,6 +13,8 @@ export type Asked =
   | { readonly op: "untap" }
   /** Arms the bench's fault: every store turn from the next on throws (`fault.ts`). */
   | { readonly op: "fault"; readonly id: number }
+  /** Arms or disarms the frames' tamper (`tamper.ts`), answered with the frames it altered. */
+  | { readonly op: "tamper"; readonly id: number; readonly armed: boolean }
   | { readonly op: "network"; readonly down: boolean; readonly cut?: boolean }
   | {
       readonly op: "holds" | "read";
@@ -176,6 +178,12 @@ export class Threaded {
   /** Arms the store thread's fault, answered once armed: every turn from the next on throws. */
   async fault(): Promise<void> {
     await this.ask((id) => ({ id, op: "fault" }));
+  }
+
+  /** Arms or disarms the received frames' tamper; answers the frames it altered so far. */
+  async tamper(armed: boolean): Promise<number> {
+    const tampered = await this.ask((id) => ({ armed, id, op: "tamper" }));
+    return typeof tampered === "number" ? tampered : 0;
   }
 
   /** Stops handing the main thread the socket's frames. */

@@ -100,6 +100,7 @@ fn scalar_order(left: &Scalar, right: &Scalar) -> Ordering {
             Scalar::Int { .. } => 4,
             Scalar::Bool { .. } => 5,
             Scalar::CommitTs => 6,
+            Scalar::Compound { .. } => 7,
         }
     }
     match (left, right) {
@@ -107,6 +108,9 @@ fn scalar_order(left: &Scalar, right: &Scalar) -> Ordering {
         (Scalar::Real { value: left }, Scalar::Real { value: right }) => left.total_cmp(right),
         (Scalar::Int { value: left }, Scalar::Int { value: right }) => left.cmp(right),
         (Scalar::Bool { value: left }, Scalar::Bool { value: right }) => left.cmp(right),
+        (Scalar::Compound { value: left }, Scalar::Compound { value: right }) => {
+            storage::query::compare(Some(left), Some(right))
+        }
         _ => rank(left).cmp(&rank(right)),
     }
 }
