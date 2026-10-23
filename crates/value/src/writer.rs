@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use sha2::{Digest as _, Sha256};
 
-use crate::{Message, Parts};
+use crate::{Fault, Message, Parts, Refusal};
 
 /// The encoder of the call protocol: one buffer every value appends to, or, made by
 /// [`Writer::measure`], only the count of the bytes it would hold, so an encoding can be sized
@@ -15,6 +15,8 @@ pub struct Writer<'a> {
     measured: Option<usize>,
     hashed: Option<Sha256>,
     filled: Option<(&'a mut [u8], usize)>,
+    /// How many bytes a [`Self::filling`] writer was given past the end of its buffer.
+    spilled: usize,
     /// Where among the bytes the pieces stand ([`Message`]).
     place: usize,
     pieces: Vec<Vec<u8>>,
@@ -65,8 +67,8 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// A writer that writes into `out`, front to back: what it is given past `out`'s end is
-    /// dropped, so `out` is sized by a [`Self::measure`] first.
+    /// A writer that writes into `out`, front to back, so `out` is sized by a [`Self::measure`]
+    /// first; what it is given past `out`'s end is refused by [`Self::filled`].
     #[must_use]
     pub fn filling(out: &'a mut [u8]) -> Self {
         Self {
@@ -81,6 +83,26 @@ impl<'a> Writer<'a> {
         Self {
             hashed: Some(hash),
             ..Self::default()
+        }
+    }
+
+    /// How many bytes a [`Self::filling`] writer wrote, or `Overflow` when it was given more than
+    /// its buffer holds.
+    pub fn filled(self) -> Result<usize, Refusal> {
+        match self.filled {
+            Some((out, _)) if self.spilled > 0 => Err(Self::spill(out.len())),
+            Some((_, at)) => Ok(at),
+            None => Ok(self.bytes.len()),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn spill(at: usize) -> Refusal {
+        Refusal {
+            at,
+            expected: "an encoding that fits its buffer",
+            fault: Fault::Overflow,
         }
     }
 
@@ -166,6 +188,8 @@ impl<'a> Writer<'a> {
             let end = *at + bytes.len();
             if let Some(room) = out.get_mut(*at..end) {
                 room.copy_from_slice(bytes);
+            } else {
+                self.spilled += bytes.len();
             }
             *at = end;
         } else {

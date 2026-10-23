@@ -113,12 +113,13 @@ impl<'a, 'k> Paged<'a, 'k> {
     }
 
     /// The row page `key` sits in.
-    fn row(&self, key: &Key) -> Vec<u8> {
+    fn row(&self, key: &Key) -> Result<Vec<u8>, sequence::Error> {
         if key.version & OVERLAY == 0 {
             self.prefix.page(self.generation, key)
         } else {
             self.prefix.page(Prefix::overlay(self.generation), key)
         }
+        .map_err(Into::into)
     }
 
     /// The generations its lookups read, newest first: the overlay's own, then the canonical
@@ -148,19 +149,25 @@ impl<'a, 'k> Paged<'a, 'k> {
     }
 
     /// Writes `page`, read from a snapshot, at its own key.
-    pub(crate) fn put(&mut self, key: Key, page: Page) {
+    pub(crate) fn put(&mut self, key: Key, page: Page) -> Result<(), sequence::Error> {
         let bytes = page.encode();
-        self.keep(key, bytes, OnceLock::from(Arc::new(page)));
+        self.keep(key, bytes, OnceLock::from(Arc::new(page)))
     }
 
     /// Writes `bytes` at `key`, readable at once.
-    fn keep(&mut self, key: Key, bytes: Vec<u8>, page: OnceLock<Arc<Page>>) {
+    fn keep(
+        &mut self,
+        key: Key,
+        bytes: Vec<u8>,
+        page: OnceLock<Arc<Page>>,
+    ) -> Result<(), sequence::Error> {
         let fresh = Fresh {
             bytes: bytes.as_slice().into(),
             page,
         };
-        self.writes.put(self.row(&key), bytes);
+        self.writes.put(self.row(&key)?, bytes);
         self.fresh.insert(key, Arc::new(fresh));
+        Ok(())
     }
 
     /// The pages this persist wrote, which the operation's stores do not hold until it commits.
@@ -254,7 +261,7 @@ impl<'a, 'k> Paged<'a, 'k> {
                 let read = (|| -> Result<(), Refusal> {
                     if reader.tag(2)? == 0 {
                         let generation = reader.u32()?;
-                        staged.delete(prefix.page(generation, &Key::read(&mut reader)?));
+                        staged.delete(prefix.page(generation, &Key::read(&mut reader)?)?);
                     } else {
                         let lower = reader.bytes()?;
                         staged.range(lower, reader.bytes()?);
@@ -287,7 +294,7 @@ impl Nodes for Paged<'_, '_> {
         }
         let bytes = self
             .keys
-            .read(&self.row(key))
+            .read(&self.row(key)?)
             .map_err(|error| failed(&error))?
             .ok_or_else(|| missing(key))?;
         self.keys.pages.read(key.position.tree, bytes.len());
@@ -303,7 +310,7 @@ impl Nodes for Paged<'_, '_> {
             position,
             version: self.version,
         };
-        self.keep(key.clone(), page.encode(), OnceLock::new());
+        self.keep(key.clone(), page.encode(), OnceLock::new())?;
         Ok(key)
     }
 
@@ -378,7 +385,7 @@ impl Nodes for Paged<'_, '_> {
 
     fn latest(&self, position: &Position) -> Result<Option<Key>, sequence::Error> {
         for half in self.halves() {
-            let lower = self.prefix.position(half, position);
+            let lower = self.prefix.position(half, position)?;
             let upper = Prefix::end(&lower);
             let head = self.prefix.pages(position.tree, half).len();
             let mut found = None;
@@ -405,10 +412,10 @@ impl Nodes for Paged<'_, '_> {
         if self.overlay {
             if key.version & OVERLAY != 0 {
                 self.fresh.remove(key);
-                self.writes.delete(self.row(key));
+                self.writes.delete(self.row(key)?);
             }
         } else if self.fresh.remove(key).is_some() {
-            self.writes.delete(self.row(key));
+            self.writes.delete(self.row(key)?);
         } else {
             self.gone.push(key.clone());
         }

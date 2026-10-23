@@ -88,19 +88,21 @@ impl<'a> Data<'a> {
             })
     }
 
-    fn write(&self, out: &mut [u8]) {
+    fn write(&self, out: &mut [u8]) -> Result<(), value::Refusal> {
         let (head, rest) = out.split_at_mut(self.head.len());
         head.copy_from_slice(self.head);
         if let Some(value) = self.value {
-            value.write(&mut value::Writer::filling(rest));
+            let mut filling = value::Writer::filling(rest);
+            value.write(&mut filling);
+            filling.filled()?;
         }
+        Ok(())
     }
 }
 
 impl Leaf {
     /// A leaf of `head`, a key of `len` bytes `fill` writes, `tail` and `data`, in one buffer; its
     /// bytes are all of them but the data, or, unshared, `head` alone.
-    #[must_use]
     fn built(
         head: &[u8],
         len: usize,
@@ -109,7 +111,7 @@ impl Leaf {
         shared: bool,
         weight: u64,
         data: Option<Data<'_>>,
-    ) -> Self {
+    ) -> Result<Self, value::Refusal> {
         let size = head.len() + len + tail.len();
         let data_len = data.as_ref().map_or(0, Data::len);
         let mut buf: Arc<[u8]> = std::iter::repeat_n(0, size + data_len).collect();
@@ -121,11 +123,11 @@ impl Leaf {
             let (back, rest) = rest.split_at_mut(tail.len());
             back.copy_from_slice(tail);
             if let Some(data) = &data {
-                data.write(rest);
+                data.write(rest)?;
             }
         }
         let end = narrow(buf.len());
-        Self {
+        Ok(Self {
             buf,
             weight,
             at: 0,
@@ -134,24 +136,27 @@ impl Leaf {
             bytes_len: narrow(if shared { size } else { head.len() }),
             data_at: data.map_or(NO_DATA, |_| narrow(size)),
             end,
-        }
+        })
     }
 
     /// A leaf whose bytes are `head`, a key of `len` bytes `fill` writes, `tail`.
-    #[must_use]
     pub fn filled(
         head: &[u8],
         len: usize,
         fill: &mut dyn FnMut(&mut [u8]),
         tail: &[u8],
         data: Option<Data<'_>>,
-    ) -> Self {
+    ) -> Result<Self, value::Refusal> {
         Self::built(head, len, fill, tail, true, 1, data)
     }
 
     /// A leaf of `key`, `bytes` and `data`, the key shared with the bytes where they hold it.
-    #[must_use]
-    pub fn new(key: &[u8], bytes: &[u8], weight: u64, data: Option<Data<'_>>) -> Self {
+    pub fn new(
+        key: &[u8],
+        bytes: &[u8],
+        weight: u64,
+        data: Option<Data<'_>>,
+    ) -> Result<Self, value::Refusal> {
         let fill = &mut |out: &mut [u8]| out.copy_from_slice(key);
         for at in KEY_AT {
             if bytes.get(at..).is_some_and(|rest| rest.starts_with(key)) {
@@ -186,8 +191,7 @@ impl Leaf {
     }
 
     /// The leaf with `data` in place of its own.
-    #[must_use]
-    pub fn with_data(&self, data: Option<&[u8]>) -> Self {
+    pub fn with_data(&self, data: Option<&[u8]>) -> Result<Self, value::Refusal> {
         Self::new(self.key(), self.bytes(), self.weight, data.map(Data::bytes))
     }
 }
@@ -1650,7 +1654,7 @@ impl View {
             if self.lean() {
                 let written = key.version;
                 if let Some(top) = &mut self.top {
-                    Self::strip(top, Some(written));
+                    Self::strip(top, Some(written))?;
                 }
             }
         }
@@ -2093,7 +2097,7 @@ impl View {
                         if let Some(stored) = block.stored() {
                             Self::rows(&*nodes, &[stored.key], grouping)?;
                         }
-                        *leaf = leaf.with_data(Some(&Self::held(leaf, grouping)?));
+                        *leaf = leaf.with_data(Some(&Self::held(leaf, grouping)?))?;
                     }
                 }
                 items.push(item);
@@ -2147,7 +2151,7 @@ impl View {
                             let loose = grouping.loose.clone();
                             View::rows(nodes, &loose, grouping)?;
                         }
-                        *leaf = leaf.with_data(Some(&View::held(leaf, grouping)?));
+                        *leaf = leaf.with_data(Some(&View::held(leaf, grouping)?))?;
                     }
                     Held::Leaf(_) => {}
                     Held::Page(_) | Held::Stub(_) => walk(child, nodes, grouping)?,
@@ -2190,27 +2194,28 @@ impl View {
 
     /// Drop the data of the leaves under `slot` in pages written at `written` (every page when
     /// none): a lean tree reads it back from their rows when a persist rewrites them.
-    fn strip(slot: &mut Slot, written: Option<u64>) {
+    fn strip(slot: &mut Slot, written: Option<u64>) -> Result<(), value::Refusal> {
         let Held::Page(block) = &mut slot.held else {
-            return;
+            return Ok(());
         };
         if written.is_some_and(|written| {
             block
                 .stored()
                 .is_none_or(|stored| stored.key.version != written)
         }) {
-            return;
+            return Ok(());
         }
         let block = Arc::make_mut(block);
         for child in &mut block.slots {
             match &mut child.held {
-                Held::Leaf(leaf) => *leaf = leaf.with_data(None),
-                Held::Page(_) | Held::Stub(_) => Self::strip(child, written),
+                Held::Leaf(leaf) => *leaf = leaf.with_data(None)?,
+                Held::Page(_) | Held::Stub(_) => Self::strip(child, written)?,
             }
         }
         if let Some(first) = block.slots.first() {
             block.anchor = first.first();
         }
+        Ok(())
     }
 
     /// The tree a version's top item names, read whole from its rows.
@@ -2448,7 +2453,7 @@ impl Item {
                     None
                 };
                 (
-                    Node::Leaf(Leaf::new(key, bytes, weight, data.map(Data::bytes))),
+                    Node::Leaf(Leaf::new(key, bytes, weight, data.map(Data::bytes))?),
                     0,
                     None,
                 )

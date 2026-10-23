@@ -387,7 +387,7 @@ pub struct List {
 
 /// An item's leaf before its slot is known, holding a plain item's value encoded: rebuilt, as
 /// every stale leaf, when a root is read.
-fn pending(item: &Id, value: Option<&Value>) -> Leaf {
+fn pending(item: &Id, value: Option<&Value>) -> Result<Leaf, value::Refusal> {
     Leaf::new(&item.bytes()[..], &[], 1, value.map(Data::value))
 }
 
@@ -743,7 +743,7 @@ impl List {
                 let value = values.next().flatten().filter(|_| plain);
                 pending(item, value)
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         self.sibling(parent).view.replace(rank, rank, leaves)?;
         for item in items {
             self.stale.insert(*item, ());
@@ -1752,7 +1752,7 @@ impl List {
                 };
                 bytes.raw(&children);
             }
-            let leaf = Leaf::new(&item.bytes()[..], &bytes.0, 1, data.map(Data::bytes));
+            let leaf = Leaf::new(&item.bytes()[..], &bytes.0, 1, data.map(Data::bytes))?;
             self.sibling(parent)
                 .view
                 .replace(spot.visible, spot.visible + 1, vec![leaf])?;

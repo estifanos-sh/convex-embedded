@@ -1071,7 +1071,7 @@ impl Field {
                 continue;
             }
             let entry =
-                super::view::Leaf::new(&key, &key, 1, Some(super::view::Data::bytes(&data)));
+                super::view::Leaf::new(&key, &key, 1, Some(super::view::Data::bytes(&data)))?;
             let to = at + u64::from(held);
             match runs.last_mut() {
                 Some((_, end, leaves)) if *end == at => {

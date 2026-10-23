@@ -1293,7 +1293,7 @@ impl Composite {
                 }
             };
             stage.version = stage.version.max(key.version);
-            staging.put(key, page);
+            staging.put(key, page).map_err(super::engine)?;
         }
         let Some((root, tops)) = last else {
             staging.writes.append(staged);

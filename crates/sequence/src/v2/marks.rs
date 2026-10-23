@@ -264,7 +264,7 @@ impl Marks {
     }
 
     /// `key`'s leaf for `stretch`, from scalar `first` to `last`, its weight none yet (`put`).
-    fn leaf(key: &str, stretch: &Stretch, first: &Id, last: &Id) -> Leaf {
+    fn leaf(key: &str, stretch: &Stretch, first: &Id, last: &Id) -> Result<Leaf, value::Refusal> {
         let len = (stretch.to - stretch.from).to_be_bytes();
         let mut name = Grammar(Vec::with_capacity(ID + 4 + key.len()));
         name.id(first).lp(key.as_bytes());
@@ -456,7 +456,7 @@ impl Marks {
             edits.push((
                 at,
                 at,
-                Some(Leaf::new(&entry[1..], entry, 0, None)),
+                Some(Leaf::new(&entry[1..], entry, 0, None)?),
                 landed.start,
             ));
         }
@@ -646,7 +646,7 @@ impl Marks {
                 };
                 out.push(Landed {
                     start: stretch.from,
-                    leaf: Self::leaf(key, stretch, &first, &last),
+                    leaf: Self::leaf(key, stretch, &first, &last)?,
                     first,
                     fresh: stretch.first.is_none(),
                 });

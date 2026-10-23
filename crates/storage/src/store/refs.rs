@@ -211,7 +211,13 @@ impl Txn<'_> {
             self.doc_renamed(&runtime, id, &doc, &rename, true)?;
         }
         for (table, id) in named {
-            let id = renamed.get(&id).cloned().unwrap_or(id);
+            let id = match renamed.get(&id) {
+                Some(hosted) => hosted.clone(),
+                None if Minted::decode(&id).is_some_and(|minted| minted.table == table) => {
+                    self.lineage_read(&table, &id)?.unwrap_or(id)
+                }
+                None => id,
+            };
             // A table the schema no longer declares holds no row.
             let Ok(runtime) = self.store().runtime(&table) else {
                 continue;

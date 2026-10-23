@@ -1,4 +1,5 @@
 use sequence::v2::{Key, Position, Tree};
+use value::Refusal;
 
 use super::writes::Writes;
 
@@ -52,17 +53,26 @@ impl Prefix {
     }
 
     /// The rows of every version of the node at `position` in `generation`.
-    pub(crate) fn position(&self, generation: u32, position: &Position) -> Vec<u8> {
+    pub(crate) fn position(
+        &self,
+        generation: u32,
+        position: &Position,
+    ) -> Result<Vec<u8>, Refusal> {
         self.row(position.tree, generation, &|out| position.write(out))
     }
 
     /// The row of page `key` in `generation`.
-    pub(crate) fn page(&self, generation: u32, key: &Key) -> Vec<u8> {
+    pub(crate) fn page(&self, generation: u32, key: &Key) -> Result<Vec<u8>, Refusal> {
         self.row(key.position.tree, generation, &|out| key.write(out))
     }
 
     /// The pages of `tree` in `generation` then what `write` spells, built at its exact size.
-    fn row(&self, tree: Tree, generation: u32, write: &dyn Fn(&mut value::Writer<'_>)) -> Vec<u8> {
+    fn row(
+        &self,
+        tree: Tree,
+        generation: u32,
+        write: &dyn Fn(&mut value::Writer<'_>),
+    ) -> Result<Vec<u8>, Refusal> {
         let mut measured = value::Writer::measure();
         write(&mut measured);
         let head = self.tree(tree);
@@ -70,8 +80,9 @@ impl Prefix {
         let mut row = vec![0; at + measured.size()];
         row[..head.len()].copy_from_slice(head);
         row[head.len()..at].copy_from_slice(&generation.to_be_bytes());
-        write(&mut value::Writer::filling(&mut row[at..]));
-        row
+        let mut filling = value::Writer::filling(&mut row[at..]);
+        write(&mut filling);
+        filling.filled().map(|_| row)
     }
 
     /// `prefix` extended by a seq, a version or a counter.

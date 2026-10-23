@@ -145,16 +145,18 @@ manifest, whatever changed. An open or a re-run reads the page whole, its part i
 every member. Those members are what the device last told the deployment it holds: once the store
 holds an answer that carried a body, dropped a row or carried its part, the device sends
 `embedded:page` `ack` with what that answer changed: each row whose body it carried, with that
-body's hash, each row it no longer returns, and the digest of the part it carried. The deployment applies them to the members the answer was made against, so
-the watch's next answer carries only what changed after, and an `ack` costs what the answer
-changed, never the page: the deployment keeps a page's members in buckets of about `PAGE_ROWS`
-(the rows of one page piece) by a hash of each row's table and id, so an `ack` rewrites the
-buckets of the rows it names and the page record's base, never the page's other members. The `ack` writes what the
-watch read, so Convex runs the watch once more after it, and that run answers the base the device
-already holds: a change costs its page two runs. No answer can depend on an `ack` without reading
-what the `ack` writes, so the second run is the price of the `ack`. The device takes up no later answer of that page until the `ack` is answered and the watch has run
-again after it: an answer made against members older than the store's would leave out a row that
-changed back, and the device would keep the version it holds. The page's members and part stand
+body's hash, each row it no longer returns, and the digest of the part it carried. The deployment
+applies them to the members the answer was made against, so the watch's next answer carries only
+what changed after, and an `ack` costs what the answer changed, never the page: the deployment keeps
+a page's members in buckets of about `PAGE_ROWS` (the rows of one page piece) by a hash of each
+row's table and id, so an `ack` rewrites the buckets of the rows it names and the page record's
+base, never the page's other members. The `ack` writes what the watch read, so Convex runs the watch
+once more after it, and that run answers the base the device already holds: a change costs its page
+two runs. No answer can depend on an `ack` without reading what the `ack` writes, so the second run
+is the price of the `ack`. The device takes up no later answer of that page until the `ack` is
+answered and the watch has run again after it: an answer made against members older than the store's
+would leave out a row that changed back, and the device would keep the version it holds. The page's
+members and part stand
 at a base, which the deployment's page record keeps: an `ack` names the base its answer was made
 against and moves the page on by one, changing nothing when the page stands at another; an open
 writes a new page at 0, and a re-run writes the page it replaces two past its base, which no device

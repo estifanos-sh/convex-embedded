@@ -227,7 +227,7 @@ impl<'a> Piece<'a> {
         Ok(Self { first, text })
     }
 
-    fn leaf(first: Id, text: &str, len: u64) -> Leaf {
+    fn leaf(first: Id, text: &str, len: u64) -> Result<Leaf, value::Refusal> {
         let mut bytes = Grammar(Vec::with_capacity(ID + 7 + text.len()));
         bytes
             .byte(TEXT)
@@ -239,7 +239,7 @@ impl<'a> Piece<'a> {
 
     /// The pieces joined where id-consecutive and cut into leaves at clocks that are
     /// multiples of 256.
-    fn leaves(pieces: &[Self]) -> Vec<Leaf> {
+    fn leaves(pieces: &[Self]) -> Result<Vec<Leaf>, Error> {
         let mut out = Vec::new();
         let mut open: Option<(Id, u64)> = None;
         let mut text = String::new();
@@ -254,7 +254,7 @@ impl<'a> Piece<'a> {
                 });
                 if !joins {
                     if let Some((start, len)) = open.take() {
-                        out.push(Self::leaf(start, &text, len));
+                        out.push(Self::leaf(start, &text, len)?);
                         text.clear();
                     }
                     open = Some((first, 0));
@@ -276,9 +276,9 @@ impl<'a> Piece<'a> {
             }
         }
         if let Some((start, len)) = open {
-            out.push(Self::leaf(start, &text, len));
+            out.push(Self::leaf(start, &text, len)?);
         }
-        out
+        Ok(out)
     }
 }
 
@@ -538,7 +538,7 @@ impl Text {
             });
             rest = &rest[cut..];
         })?;
-        let mut leaves = Piece::leaves(&pieces);
+        let mut leaves = Piece::leaves(&pieces)?;
         drop(pieces);
         // Leaves the stretch left as they were keep their place: only the changed ones are
         // replaced.

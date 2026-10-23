@@ -23,12 +23,13 @@ stand in their directory entries alone (a map's or set's leaves, a count, a cell
 once a walk names the item or a write's diff reads the value whole (`Field::whole`), and a render
 reads such an item off its entries without restoring it, while every other item, whose entries
 its version names beside its tops (`Field::lists`), is restored at open; a list's view held in
-rows opens at its top as a text's does, read whole only by what reads the whole value; an item a move places again keeps the leaf it rendered, so the
-root rebuilds it, and restores it, only when its containers changed; a field of another kind whose overlay the store keeps reads its
-canonical version only once an operation needs it, so a read or a write on that overlay opens one
-version, not two; a tree's, a composite's rich texts' and those of the older version a pending
-record's after-image replays are still read whole. A text's view tree, plain or rich,
-opens at its top in the same way: a view page is read where a walk or an edit's offsets step onto it (`Held::Stub`,
+rows opens at its top as a text's does, read whole only by what reads the whole value; an item a
+move places again keeps the leaf it rendered, so the root rebuilds it, and restores it, only when
+its containers changed; a field of another kind whose overlay the store keeps reads its canonical
+version only once an operation needs it, so a read or a write on that overlay opens one version, not
+two; a tree's, a composite's rich texts' and those of the older version a pending record's
+after-image replays are still read whole. A text's view tree, plain or rich, opens at its top in the
+same way: a view page is read where a walk or an edit's offsets step onto it (`Held::Stub`,
 `crates/sequence/src/v2/view.rs`), and its rope holds the chunks of the pages read, the rest holes,
 each a range of a subtree's scalars that an edit splits or trims without reading it; regenerating
 the view around an edit reads the pages its walk steps onto, so an answer entry or a keystroke costs

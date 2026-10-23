@@ -208,7 +208,11 @@ fn claim(view: &View, at: u64, held: bool) -> Result<u64, Error> {
         .unwrap_or(0))
 }
 
-pub(super) fn leaf(name: &[u8], bytes: &[u8], data: Option<Data<'_>>) -> Leaf {
+pub(super) fn leaf(
+    name: &[u8],
+    bytes: &[u8],
+    data: Option<Data<'_>>,
+) -> Result<Leaf, value::Refusal> {
     Leaf::new(name, bytes, 1, data)
 }
 
@@ -255,7 +259,7 @@ impl Map {
             map.touch(index);
             let name = named(key);
             let (at, _) = find(&map.view, &name, spelled)?;
-            map.view.replace(at, at, vec![leaf(&name, &[], None)])?;
+            map.view.replace(at, at, vec![leaf(&name, &[], None)?])?;
         }
         Ok(map)
     }
@@ -278,7 +282,7 @@ impl Map {
         let name = named(key);
         let (at, held) = find(&self.view, &name, spelled)?;
         self.view
-            .replace(at, at + u64::from(held), vec![leaf(&name, bytes, None)])
+            .replace(at, at + u64::from(held), vec![leaf(&name, bytes, None)?])
     }
 
     /// Plain key `key` set to `value` (unset for none) by the fold at `claim`, or by an entry
@@ -295,10 +299,10 @@ impl Map {
         let claimed = Claim::new(claim);
         let leaves = match (&value, claim) {
             (None, 0) => Vec::new(),
-            (None, _) => vec![leaf(&name, &[], claimed.data(None))],
+            (None, _) => vec![leaf(&name, &[], claimed.data(None))?],
             (Some(value), _) => {
                 let slot = Self::slot(key, value);
-                vec![leaf(&name, &slot, claimed.data(Some(value)))]
+                vec![leaf(&name, &slot, claimed.data(Some(value)))?]
             }
         };
         if held || !leaves.is_empty() {
@@ -327,7 +331,7 @@ impl Map {
         let leaves = match &value {
             Some(value) => {
                 let slot = Self::slot(key, value);
-                vec![leaf(&name, &slot, Some(Data::value(value)))]
+                vec![leaf(&name, &slot, Some(Data::value(value)))?]
             }
             None => Vec::new(),
         };
@@ -499,7 +503,7 @@ impl Set {
     }
 
     /// The leaf member `value` stands as, its key written into the leaf where it is searched by.
-    fn added(value: &Value, claim: u64) -> Leaf {
+    fn added(value: &Value, claim: u64) -> Result<Leaf, value::Refusal> {
         let len = Key::len(value);
         let [a, b, c, d] = u32::try_from(len).unwrap_or(u32::MAX).to_be_bytes();
         Leaf::filled(
@@ -512,10 +516,10 @@ impl Set {
     }
 
     /// The leaves a removed member stands as: none, unless a fold's `claim` keeps its removal.
-    fn removed(key: &[u8], claim: u64) -> Vec<Leaf> {
+    fn removed(key: &[u8], claim: u64) -> Result<Vec<Leaf>, Error> {
         match claim {
-            0 => Vec::new(),
-            _ => vec![leaf(key, &[], Claim::new(claim).data(None))],
+            0 => Ok(Vec::new()),
+            _ => Ok(vec![leaf(key, &[], Claim::new(claim).data(None))?]),
         }
     }
 
@@ -527,7 +531,7 @@ impl Set {
             KeyedEdit::Remove { value } => (value, false),
             _ => return Err(Error::mismatch("an op a set does not take")),
         };
-        let added = present.then(|| Self::added(value, claim));
+        let added = present.then(|| Self::added(value, claim)).transpose()?;
         let searched;
         let key = if let Some(leaf) = &added {
             leaf.key()
@@ -541,7 +545,7 @@ impl Set {
         }
         let leaves = match added {
             Some(leaf) => vec![leaf],
-            None => Self::removed(key, claim),
+            None => Self::removed(key, claim)?,
         };
         if held || !leaves.is_empty() {
             self.view.replace(at, at + u64::from(held), leaves)?;
@@ -561,9 +565,9 @@ impl Set {
             .leaf(at)?
             .is_some_and(|(_, leaf)| leaf.data().is_some_and(|data| claimed(data).1.is_some()));
         let leaves = if present {
-            vec![Self::added(value, 0)]
+            vec![Self::added(value, 0)?]
         } else {
-            Self::removed(&key, 0)
+            Self::removed(&key, 0)?
         };
         self.view.replace(at, at + 1, leaves)
     }
