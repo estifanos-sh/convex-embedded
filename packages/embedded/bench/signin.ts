@@ -13,6 +13,7 @@ import { Verdict } from "./verdict";
 
 const enroll = makeFunctionReference<"mutation">("signin:enroll");
 const read = makeFunctionReference<"query">("signin:read");
+const require = makeFunctionReference<"query">("signin:require");
 const window = makeFunctionReference<"query">("watch:window");
 
 type Caller = { subject: string; row: { _id: string } | null } | null;
@@ -29,9 +30,12 @@ type Caller = { subject: string; row: { _id: string } | null } | null;
  *    and empty), opens a watch of `signin:read` and, once `onChange` admits the identity, runs the
  *    same query as a call. Every answer must hold the row: an answer naming the identity with no
  *    row, or no identity, is a stand-in the deployment's copy later replaces.
+ * 3. `refused`: on the same admission, a call of `signin:require`, which throws when the caller's
+ *    row is absent, as an application's middleware does, must answer the row: the store it would
+ *    throw against holds only part of what it reads until the deployment's copy lands.
  *
- * Counted: the rows the `fresh` call answered, the watch's answers by kind, and whether the call after the sign-in held
- * the row. Waits are bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard.
+ * Counted: the rows the `fresh` call answered, the watch's answers by kind, and whether each call after the
+ * sign-in held the row. Waits are bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard.
  */
 export class SigninCheck {
   constructor(private readonly setting: Setting) {}
@@ -80,10 +84,20 @@ export class SigninCheck {
       }
     });
     let called: Caller | undefined;
+    let required: unknown;
     const signedIn = await admitted;
     stage = "called";
-    if (signedIn) called = (await device.query(read, {})) as Caller;
-    else failures.push("signin: the deployment did not admit the token");
+    if (signedIn) {
+      const refusal = device.query(require, {}).then(
+        (row) => row,
+        (error: unknown) => error,
+      );
+      called = (await device.query(read, {})) as Caller;
+      required = await refusal;
+    } else failures.push("signin: the deployment did not admit the token");
+    const requiredRow = typeof required === "object" && required !== null && "_id" in required;
+    if (signedIn && !requiredRow)
+      failures.push(`refused: the call that throws without its row answered ${String(required)}`);
     stage = "watched";
     const held = await holds;
     stop();
@@ -116,6 +130,7 @@ export class SigninCheck {
       freshRows: fresh.length,
       watchAnswers: answers,
       calledRow: called?.row != null,
+      requiredRow,
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {

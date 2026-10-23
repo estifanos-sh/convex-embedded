@@ -795,11 +795,22 @@ impl Watches {
                 });
                 match job.and(outcome) {
                     Ok(Ok(served)) => self.shown(watch, bytes, reads, served),
-                    Ok(Err(refused)) => self.failed(watch, reads, refused),
-                    Err(error) => self.failed(watch, reads, failed(error)),
+                    Ok(Err(refused)) => self.failed(watch, reads, refused, true),
+                    Err(error) => self.failed(watch, reads, failed(error), true),
                 }
             }
-            done => self.failed(watch, reads, answer_of(done)),
+            done => {
+                let store = Arc::clone(&self.store);
+                let mut outcome = Err(StorageError::Ended);
+                let job = store.job(&mut |_| {
+                    outcome = self.landed(watch, scoped, lens);
+                });
+                match job.and(outcome) {
+                    Ok(Ok(landed)) => self.failed(watch, reads, answer_of(done), landed),
+                    Ok(Err(refused)) => self.failed(watch, reads, refused, true),
+                    Err(error) => self.failed(watch, reads, failed(error), true),
+                }
+            }
         };
         self.anchor(watch, &reads.anchors);
         shown
@@ -817,14 +828,7 @@ impl Watches {
     ) -> Result<Result<Served, binding::CoreAnswer>, StorageError> {
         if scoped {
             self.scoping(watch, lens);
-            let refused = self
-                .watched
-                .get(&watch)
-                .and_then(|entry| entry.view.described.as_ref())
-                .and_then(|described| described.held.as_ref())
-                .and_then(|held| self.hosts.refusals.get(held.key()))
-                .map(|refusal| refused(&self.watched[&watch].request.name, refusal));
-            if let Some(refused) = refused {
+            if let Some(refused) = self.refusal(watch) {
                 return Ok(Err(refused));
             }
         }
@@ -893,10 +897,17 @@ impl Watches {
         }
     }
 
-    /// What a run that failed answers: a field the device holds only as a manifest is loaded by
-    /// this watch's own page, which discloses it, so while the deployment is reachable the watch
-    /// loads until the field lands; offline nothing can load it, and the watch answers why.
-    fn failed(&mut self, watch: Watch, reads: &Reads, answer: binding::CoreAnswer) -> Shown {
+    /// What a run that failed answers: while the deployment is reachable, a watch whose
+    /// deployment's copy has not `landed` loads, as one that returned does, since the store it
+    /// threw against holds only part of what it reads; so does one that read a field the device
+    /// holds only as a manifest, which this watch's own page loads. Offline the watch answers why.
+    fn failed(
+        &mut self,
+        watch: Watch,
+        reads: &Reads,
+        answer: binding::CoreAnswer,
+        landed: bool,
+    ) -> Shown {
         let online = self.online();
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Shown::Loading;
@@ -905,10 +916,42 @@ impl Watches {
             entry.view.cover = Cover::Covered;
         }
         entry.view.healing = untouched(reads);
-        if online && pending(&answer) {
+        if online && (!landed || pending(&answer)) {
             return Shown::Loading;
         }
         Shown::Error(answer)
+    }
+
+    /// Whether the deployment's copy of what `watch` reads has landed for a run that threw, or
+    /// the deployment's refusal of it: a watch of the device alone or one whose subscription is
+    /// not formed has no copy to wait for.
+    fn landed(
+        &mut self,
+        watch: Watch,
+        scoped: bool,
+        lens: &Lens<'_>,
+    ) -> Result<Result<bool, binding::CoreAnswer>, StorageError> {
+        if !scoped {
+            return Ok(Ok(true));
+        }
+        let Some(key) = self.scoping(watch, lens) else {
+            return Ok(Ok(true));
+        };
+        if let Some(refused) = self.refusal(watch) {
+            return Ok(Err(refused));
+        }
+        let Some(entry) = self.watched.get_mut(&watch) else {
+            return Ok(Ok(true));
+        };
+        retained(&self.store, &mut entry.view, &key).map(Ok)
+    }
+
+    /// The deployment's refusal of the subscription `watch` holds, if it refused it.
+    fn refusal(&self, watch: Watch) -> Option<binding::CoreAnswer> {
+        let entry = self.watched.get(&watch)?;
+        let held = entry.view.described.as_ref()?.held.as_ref()?;
+        let refusal = self.hosts.refusals.get(held.key())?;
+        Some(refused(&entry.request.name, refusal))
     }
 
     /// What a run that returned `bytes` answers before the deployment's reachability decides it.

@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 
 import { replicated } from "./embedded";
 
@@ -16,5 +16,17 @@ export const read = replicated.query({
     if (identity === null) return null;
     const id = ctx.db.normalizeId("watch", identity.subject);
     return { subject: identity.subject, row: id === null ? null : await ctx.db.get(id) };
+  },
+});
+
+/** The caller's row, refused as an application refuses a caller it cannot find. */
+export const require = replicated.query({
+  args: {},
+  handler: async (ctx) => {
+    const identity = await ctx.auth.getUserIdentity();
+    const id = identity === null ? null : ctx.db.normalizeId("watch", identity.subject);
+    const row = id === null ? null : await ctx.db.get(id);
+    if (row === null) throw new ConvexError({ code: "NOT_SIGNED_IN" });
+    return row;
   },
 });

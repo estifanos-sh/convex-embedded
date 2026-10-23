@@ -106,6 +106,7 @@ const CHECKS = [
   "ceiling",
   "unread",
   "signin",
+  "refs",
   "idle",
   "reclaim",
   "held",

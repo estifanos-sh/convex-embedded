@@ -253,7 +253,9 @@ page under it is applied by the deployment, the write a page over it is refused 
 the device, docs/laws/identity.md Bounds, `bench/ceiling.ts`), `unions` (a table declared by a union
 of objects: a device's writes of each member, online and offline, replayed by the deployment, a row
 no member holds refused on the device, and the indexes on a member's id and field answering alike,
-`bench/unions.ts`), `plain` (a device that wrote only a sheet's collaborative title adopts a rename
+`bench/unions.ts`), `refs` (an id a device minted offline, held in a `v.string()` argument and
+stored as a string, reaches the deployment as its row's hosted id, its row settled before the write
+or queued with it, docs/laws/identity.md References, `bench/refs.ts`), `plain` (a device that wrote only a sheet's collaborative title adopts a rename
 of its plain name, by another device or the deployment, after its write lands, after it wrote
 offline, and crossing it, `bench/plain.ts`), `structured` (seeded cases of 2 to 4 devices adding,
 moving, typing into and deleting blocks ordered by an `e.list(v.id("blocks"))` and retitling,

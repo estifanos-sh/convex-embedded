@@ -80,6 +80,12 @@ export default defineEmbeddedSchema({
   // counts a backspace a returning device's record replays on the deployment's text as removing
   // what it removed there, which its device may never have seen.
   removals: replicatedTable({ run: v.string(), removed: v.string() }).index("by_run", ["run"]),
+  // The `refs` check's rows (`bench/refs.ts`): each may name another row by its id held as a plain
+  // string, as an application's argument validated `v.string()` carries one.
+  refs: replicatedTable({ run: v.string(), n: v.number(), ref: v.optional(v.string()) }).index(
+    "by_run",
+    ["run", "n"],
+  ),
   // The `watch` check's rows (`bench/watch.ts`): one page of plain rows, each changed once.
   watch: replicatedTable({ run: v.string(), n: v.number(), body: v.string() }).index("by_run", [
     "run",

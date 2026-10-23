@@ -12,11 +12,13 @@ type $Mutation = RegisteredMutation<"internal", Record<string, unknown>, unknown
 /** A replicated query's transport: the internal query a page of it runs on the deployment. */
 type $Query = RegisteredQuery<"internal", Record<string, unknown>, unknown>;
 
-Transport.complete($app, "signin", ["enroll", "read"]);
+Transport.complete($app, "signin", ["enroll", "read", "require"]);
 
 export const enroll: $Mutation = Reflect.get($app.enroll, "__embeddedTransport");
 
 export const read: $Query = Reflect.get($app.read, "__embeddedTransport");
+
+export const require: $Query = Reflect.get($app.require, "__embeddedTransport");
 
 // Convex keeps this module's evaluated context for the next call it serves; the module keeps no
 // state.
