@@ -1,5 +1,4 @@
 use super::{scoped, subviews};
-use crate::keyspace::bootstrap::SESSION_KEY;
 use crate::store::remote::ResultDisclosure;
 use crate::store::{
     AuthoritativeApplyResult, EmbeddedStore, Ident, Queued, RemoteHeldPage, RemoteMember,
@@ -639,53 +638,31 @@ impl Retired<'_> {
     }
 }
 
-#[cold]
-#[inline(never)]
-fn session_corrupt() -> StorageError {
-    StorageError::IncompatibleStore("the store's session record is corrupt".to_owned())
-}
-
-/// The store's Convex session, one for its life as Convex's client keeps one for its own: its id,
-/// and the request id the next request is numbered from. The deployment knows a mutation by the
-/// two together (convex-backend `crates/model/src/session_requests`), so a mutation sent again
-/// under them, by any driver this store opens, runs once; and no request id is ever numbered
-/// twice under the id, so no new mutation reads another's recorded outcome.
+/// The core's Convex session, one for its life as Convex's client keeps one for its own: its id,
+/// and the request id the next request is numbered from, held by the store instance the core
+/// opens and taken over by the one it reopens (`follow`). The deployment knows a mutation by the
+/// two together (convex-backend `crates/model/src/session_requests`) and answers a second request
+/// under them with the first's outcome without running it, so a mutation sent again under them,
+/// by any driver of the core, runs once, and no request id is numbered twice under the id. The id
+/// is minted at the open and never written: a copy of the store's files, restored and opened again,
+/// holds none of it, so it never numbers a request its original numbered (docs/laws/retention.md,
+/// a replica restored from an older copy).
 impl Session<'_> {
-    /// The session's id and the request id it numbers from, minted on the store's first.
-    pub fn open(&self) -> Result<([u8; 16], u32), StorageError> {
-        self.store.read(|txn| {
-            if let Some(bytes) = txn.bootstrap_read(SESSION_KEY)? {
-                return Session::decode(&bytes).ok_or_else(session_corrupt);
-            }
-            let id = txn.store().entropy.lock().uuid();
-            txn.atomic(|| txn.write_bootstrap(SESSION_KEY, &Session::encode(id, 0)))?;
-            Ok((id, 0))
-        })
+    /// The session's id and the request id it numbers from.
+    #[must_use]
+    pub fn open(&self) -> ([u8; 16], u32) {
+        self.store.session.read()
     }
 
     /// Records that request ids below `next` are numbered: one later driver numbers after them.
-    pub fn advance(&self, next: u32) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            let bytes = txn
-                .bootstrap_read(SESSION_KEY)?
-                .ok_or_else(session_corrupt)?;
-            let (id, numbered) = Session::decode(&bytes).ok_or_else(session_corrupt)?;
-            if next <= numbered {
-                return Ok(());
-            }
-            txn.atomic(|| txn.write_bootstrap(SESSION_KEY, &Session::encode(id, next)))
-        })
+    pub fn advance(&self, next: u32) {
+        let mut session = self.store.session.lock();
+        session.1 = session.1.max(next);
     }
 
-    pub(crate) fn encode(id: [u8; 16], next: u32) -> Vec<u8> {
-        let mut bytes = id.to_vec();
-        bytes.extend_from_slice(&next.to_be_bytes());
-        bytes
-    }
-
-    fn decode(bytes: &[u8]) -> Option<([u8; 16], u32)> {
-        let (id, next) = bytes.split_first_chunk::<16>()?;
-        Some((*id, u32::from_be_bytes(next.try_into().ok()?)))
+    /// Takes over `session`, as `open` read it from the instance this one reopens.
+    pub fn follow(&self, session: ([u8; 16], u32)) {
+        self.store.session.write(session);
     }
 }
 

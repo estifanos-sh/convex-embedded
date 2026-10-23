@@ -85,11 +85,11 @@ impl Leading {
                 .fence()
                 .write(None)
                 .map_err(|error| error.to_string())?;
-            for (at, (owner, mutation)) in receipts.iter().enumerate() {
+            for (owner, mutation) in receipts {
                 store
                     .mutation()
                     .receipt()
-                    .send(owner, mutation, u32::try_from(at).unwrap_or(u32::MAX))
+                    .send(owner, mutation)
                     .map_err(|error| error.to_string())?;
             }
         }

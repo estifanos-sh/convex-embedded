@@ -3,7 +3,7 @@
 //! joins the session's query set and every transition that moves its result hands it on, the
 //! results one transition moved together; a mutation goes in request order, is sent again on each
 //! new connection while unanswered, and is answered only once a transition reaches the timestamp
-//! it committed at, so the queries it changed answer first. The session is the store's one, so a
+//! it committed at, so the queries it changed answer first. The session is the core's one, so a
 //! mutation a driver ended before its answer goes again on the next under the same request id,
 //! and the deployment runs it once (convex-backend `crates/model/src/session_requests`).
 
@@ -83,8 +83,8 @@ impl Hosted {
     }
 
     /// Sends the host's mutation `call` in request order: under `request` when an earlier driver
-    /// of the store's session numbered it, else numbered now, its number kept as `receipt`'s
-    /// before any socket takes it.
+    /// of the core's session numbered it, else numbered now, `receipt` kept before any socket
+    /// takes it.
     pub(crate) fn mutation(
         session: &mut Session,
         call: u64,
@@ -101,15 +101,9 @@ impl Hosted {
         } else {
             let request = session.base.mutation(path, args, at);
             if let Some((mutation, owner)) = receipt {
-                // Numbered in the store first: a receipt never names a request id a later driver
-                // could number again.
-                session.number()?;
-                session.store.write(|store| {
-                    Ok(store
-                        .mutation()
-                        .receipt()
-                        .send(&owner, &mutation, request)?)
-                })?;
+                session
+                    .store
+                    .write(|store| Ok(store.mutation().receipt().send(&owner, &mutation)?))?;
             }
             request
         };

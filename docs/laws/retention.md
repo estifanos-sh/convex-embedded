@@ -151,7 +151,10 @@ entry that ever landed. Nothing a revision carries is placed as a record of its 
 
 A replica restored from an older copy of its store can push below its reclaimed sequence; that push
 is refused as `EMBEDDED_REPLAY_RECLAIMED`, and the replica settles those records as rejected, takes
-a fresh `replicaId`, and pushes the rest. Precisely (`driver/dispatch.rs` `reclaim`,
+a fresh `replicaId`, and pushes the rest. The copy's pushes reach admission because the copy's
+Convex session is its own: a store's files hold no session, so a reopened copy never sends a push
+under a request id its original sent, which the deployment would answer with the original's
+outcome without running it ("Errors", `EMBEDDED_HOSTED_INDETERMINATE`). Precisely (`driver/dispatch.rs` `reclaim`,
 `store/fields.rs` `fields_rotate`), each record the copy holds unresolved under the old writer ends
 one way, and none is lost or pushed twice:
 

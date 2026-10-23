@@ -114,6 +114,8 @@ pub struct EmbeddedStore {
     entropy: Guarded<value::Entropy>,
     /// The owner of every `Lease` this instance takes: its stay in the partition it stands in.
     lease: Guarded<[u8; 16]>,
+    /// This instance's Convex session: its id and the request id it numbers from.
+    session: Guarded<([u8; 16], u32)>,
     driver: Driver,
     /// Shared, so every read is a count, never a copy of the key.
     identity_key: Guarded<std::sync::Arc<str>>,

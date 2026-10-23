@@ -69,11 +69,15 @@ Two codes name an outcome the caller cannot learn from the call itself:
   before the client closed: a socket took it, so the deployment may have committed it, and no
   session is left to send it again. A hosted mutation a replication session's driver ended before
   its answer (a partition move, new options, a failure the session restarts after) is not
-  indeterminate: the store keeps one Convex session for its life, its id and the request id it
-  numbers from in the store (`store.remote().session()`), every request numbered before a socket
+  indeterminate: the core keeps one Convex session for its life, as Convex's client keeps one for
+  its own, its id and the request id it numbers from held by the store instance it opens and taken
+  over by the one it reopens (`store.remote().session()`), every request numbered before a socket
   takes it, so the next driver sends the mutation again under the same session and request id,
   and the deployment, which records each mutation's outcome by the two
-  (convex-backend `crates/model/src/session_requests`), runs it once. A hosted call otherwise waits as
+  (convex-backend `crates/model/src/session_requests`), runs it once. The session is never written
+  to the store: a deployment answers a request under a pair it recorded with that outcome, run or
+  not, so a copy of the store's files restored and opened again, numbering from where the copy
+  stood, would be answered its original's outcomes for its own writes ("Retention and recovery"). A hosted call otherwise waits as
   Convex's client does, for its reply (an action whose connection was lost fails with Convex's own
   error), and a hosted query the close ends is `EMBEDDED_CLOSED`. Every function of the
   deployment's runs on the core's replication session (`crates/kernel/src/hosted.rs`), the one
@@ -85,10 +89,11 @@ Two codes name an outcome the caller cannot learn from the call itself:
   session's query set while the store stands in the identity its watch is made as, every result
   one transition moves reaching the watches together; a mutation waits for a session while none
   runs, goes in request order, is sent again on each new connection and each new driver of the
-  store's session under its one request id, and answers once the session's queries read its
+  core's session under its one request id, and answers once the session's queries read its
   commit, as Convex's `RequestManager` resolves it. A worker that may replay it ("Tabs",
-  Handoff) keeps that request id as its receipt when it is numbered, so a successor's replay goes
-  again under it. With no deployment configured, either is refused
+  Handoff) keeps a receipt that the session took it, and a successor core's replay of it is
+  `EMBEDDED_HOSTED_INDETERMINATE`: only the session that took it could send it again under its
+  request id. With no deployment configured, either is refused
   `EMBEDDED_OFFLINE`.
 
 The client is Convex's `ConvexReactClient` to an application, and refuses `EMBEDDED_UNSUPPORTED`,

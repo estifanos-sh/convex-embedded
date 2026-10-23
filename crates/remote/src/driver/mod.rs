@@ -163,10 +163,10 @@ pub enum Command {
     Action { path: String, args: ConvexArgs },
     /// Runs the deployment's mutation `path`, as Convex's client does: in request order, sent
     /// again on each new connection while unanswered, and answered once the session's queries
-    /// read its commit. One numbered `request` by an earlier driver of the store's session goes
+    /// read its commit. One numbered `request` by an earlier driver of the core's session goes
     /// again under it, which the deployment answers with that request's outcome when it ran it.
-    /// One numbered now that a worker may replay (`receipt`: its mutation id and that worker)
-    /// keeps its number as the worker's receipt before it is sent. A driver that ends first
+    /// One that a worker may replay (`receipt`: its mutation id and that worker) is kept as the
+    /// worker's receipt before it is sent. A driver that ends first
     /// answers it `Answered::Unanswered`, for the next to send again.
     Mutation {
         path: String,
@@ -197,7 +197,7 @@ pub enum Answered {
     Mutation(ActionEnd),
     /// The driver ended before the deployment answered the mutation numbered `request`; `sent`
     /// whether a socket took it, so the deployment may have run it. Sent again under `request` on
-    /// the store's session, it runs once.
+    /// the core's session, it runs once.
     Unanswered {
         request: SessionRequestSeqNumber,
         sent: bool,
@@ -358,8 +358,7 @@ pub struct RemoteDriver {
 }
 
 impl RemoteDriver {
-    /// Opens a driver on the store's one session; refused when the store cannot answer its
-    /// session record.
+    /// Opens a driver on the core's one session; refused when the store cannot answer.
     pub fn open(
         config: RemoteConfig,
         store: Arc<EmbeddedStore>,

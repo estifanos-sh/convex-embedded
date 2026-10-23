@@ -104,6 +104,7 @@ impl EmbeddedStore {
             };
             let store = opened.map(|driver| Self {
                 lease: Guarded::new(entropy.uuid()),
+                session: Guarded::new((entropy.uuid(), 0)),
                 entropy: Guarded::new(entropy),
                 driver,
                 identity_key: Guarded::new(identity_key.into()),

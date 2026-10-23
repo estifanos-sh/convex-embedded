@@ -8,24 +8,21 @@ scoped! { Mutation, Receipt }
 subviews!(Mutation { receipt: Receipt });
 
 impl Receipt<'_> {
-    /// The request id the deployment's mutation `mutation_id` was sent under, when a receipt
-    /// records it: a replay of it goes again under that id.
-    pub fn sent(&self, mutation_id: &str) -> Result<Option<u32>, StorageError> {
+    /// Whether a receipt records the deployment's mutation `mutation_id` as handed to the
+    /// session of the core that took it. That session ended with its core, and only it could send
+    /// the mutation again under the request id the deployment knows it by: a replay of it is
+    /// indeterminate (docs/laws/tabs.md, Handoff).
+    pub fn sent(&self, mutation_id: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| {
             Ok(txn
                 .mutation_record(mutation_id)?
-                .filter(|record| record.status == MutationStatus::Sent)
-                .and_then(|record| match record.result {
-                    Some(value::Value::Int64(request)) => u32::try_from(request).ok(),
-                    _ => None,
-                }))
+                .is_some_and(|record| record.status == MutationStatus::Sent))
         })
     }
 
     /// Records, for `owner` that may replay it, that the deployment's mutation `mutation_id` was
-    /// sent under `request`. Kept until `owner` acknowledges its answer or ends, as every receipt.
-    pub fn send(&self, owner: &str, mutation_id: &str, request: u32) -> Result<(), StorageError> {
-        let request = value::Value::Int64(i64::from(request));
+    /// handed to the session. Kept until `owner` acknowledges its answer or ends, as every receipt.
+    pub fn send(&self, owner: &str, mutation_id: &str) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let identity = txn.identity_key.read();
@@ -36,7 +33,7 @@ impl Receipt<'_> {
                         &MutationRow {
                             owner,
                             status: MutationStatus::Sent,
-                            result: Some(&request),
+                            result: None,
                             error: None,
                             data: None,
                         },

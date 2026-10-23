@@ -168,9 +168,9 @@ pub(crate) struct Session {
     /// update did not cause is not the token's.
     confirming: bool,
     connection_count: u32,
-    /// The session every connection resumes, the store's one for its life
+    /// The session every connection resumes, the core's one for its life
     /// (`storage::EmbeddedStore::remote().session()`): the deployment knows a mutation sent again,
-    /// on a new connection or by a later driver, by it and its request id.
+    /// on a new connection or by a later driver of the core, by it and its request id.
     id: SessionId,
     /// The request id the store records as numbered: every request handed to a socket is below
     /// it first, so no later driver numbers one again.
@@ -193,7 +193,7 @@ impl Session {
         now: value::Time,
         ops: Operations,
     ) -> RemoteResult<Self> {
-        let (id, numbered) = store.session(|store| store.remote().session().open())?;
+        let (id, numbered) = store.session(|store| Ok(store.remote().session().open()))?;
         let mut base = SyncClient::new();
         base.number_from(numbered);
         Ok(Self {
@@ -473,8 +473,10 @@ impl Session {
     pub(crate) fn number(&mut self) -> RemoteResult<()> {
         let next = self.base.next_request();
         if next > self.numbered {
-            self.store
-                .session(|store| store.remote().session().advance(next))?;
+            self.store.session(|store| {
+                store.remote().session().advance(next);
+                Ok(())
+            })?;
             self.numbered = next;
         }
         Ok(())

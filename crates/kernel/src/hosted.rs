@@ -11,12 +11,12 @@
 //! each result the deployment sends is the watch's answer. A mutation of the deployment's
 //! (`remote::Command::Mutation`) waits for a session as Convex's client waits for its socket, and
 //! answers once the session's queries read its commit. A mutation a session's driver ended before
-//! its answer goes on the next under the request id it was numbered with, on the store's one
-//! session, so the deployment runs it once; a worker that may replay it keeps that number as its
-//! receipt, and the replay goes again under it. Only one the store's close took after a socket
-//! did is `EMBEDDED_HOSTED_INDETERMINATE`: nothing is left to send it again; one the close took
-//! before it was sent answers `EMBEDDED_CLOSED`, and one an ended store took
-//! `EMBEDDED_STORE_ENDED`.
+//! its answer goes on the next under the request id it was numbered with, on the core's one
+//! session, so the deployment runs it once; a worker that may replay it keeps a receipt that the
+//! session took it, and a replay of it under a later core is `EMBEDDED_HOSTED_INDETERMINATE`, as
+//! one the store's close took after a socket did: nothing is left to send it again under its
+//! request id. One the close took before it was sent answers `EMBEDDED_CLOSED`, and one an ended
+//! store took `EMBEDDED_STORE_ENDED`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,8 +33,8 @@ use crate::{ClientState, Core};
 const LOST: &str = "Connection lost while action was in flight";
 
 /// A call of the deployment's function, waiting to be sent. A mutation carries the request id an
-/// earlier session's driver numbered it with, which it goes again under, and the receipt a worker
-/// that may replay it keeps that number as.
+/// earlier driver of the session numbered it with, which it goes again under, and the receipt a
+/// worker that may replay it keeps.
 pub(crate) struct Asked {
     call: u32,
     path: String,
@@ -216,14 +216,13 @@ impl Hosted {
         }
     }
 
-    /// Takes the deployment's mutation: one a worker may replay keeps the number it is sent
-    /// under as that worker's receipt, and a replay of one sent goes again under that number.
+    /// Takes the deployment's mutation: one a worker may replay keeps, as that worker's receipt,
+    /// that the session took it.
     pub(crate) fn mutate(
         &mut self,
         call: u32,
         path: String,
         args: Value,
-        request: Option<u32>,
         receipt: Option<(String, String)>,
     ) {
         self.mutations.push(Asked {
@@ -231,7 +230,7 @@ impl Hosted {
             path,
             args,
             mapped: false,
-            request,
+            request: None,
             receipt,
         });
         self.stirred = true;
@@ -636,7 +635,7 @@ fn unmapped() -> CoreAnswer {
 
 #[cold]
 #[inline(never)]
-fn indeterminate() -> CoreAnswer {
+pub(crate) fn indeterminate() -> CoreAnswer {
     crate::failed(&Failure::coded(
         "EMBEDDED_HOSTED_INDETERMINATE",
         "The deployment's function did not return a definitive result before its session ended.",

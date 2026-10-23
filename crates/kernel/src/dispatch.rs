@@ -183,8 +183,8 @@ impl Core {
     }
 
     /// A mutation of the deployment's: its arguments, a Convex object, wait for a session to carry
-    /// them (`hosted.rs`). A replay of one a worker's receipt says was sent goes again under the
-    /// request id it was sent with.
+    /// them (`hosted.rs`). A replay of one a worker's receipt says an earlier core's session took
+    /// is indeterminate: only that session could send it again under its request id.
     fn hosted_mutation(&mut self, call: u32, request: CallRequest) {
         let Ok(args @ Value::Object(_)) = Value::decode(&request.args) else {
             return self.outbox.settle(call, not_object());
@@ -192,7 +192,7 @@ impl Core {
         let receipt = request
             .replay
             .map(|replay| (replay.mutation_id, replay.owner));
-        let mut sent = Ok(None);
+        let mut sent = Ok(false);
         if let Some((mutation, _)) = &receipt {
             if let Err(error) = self.store.job(&mut |store| {
                 sent = store.mutation().receipt().sent(mutation);
@@ -201,7 +201,8 @@ impl Core {
             }
         }
         match sent {
-            Ok(sent) => self.hosted.mutate(call, request.name, args, sent, receipt),
+            Ok(true) => self.outbox.settle(call, crate::hosted::indeterminate()),
+            Ok(false) => self.hosted.mutate(call, request.name, args, receipt),
             Err(error) => self.outbox.settle(
                 call,
                 CoreAnswer::Failed {

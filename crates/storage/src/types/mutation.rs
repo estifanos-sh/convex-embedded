@@ -228,8 +228,9 @@ pub enum MutationStatus {
     Failed,
     /// Committed locally, then settled by the deployment without being applied.
     Rejected,
-    /// The deployment's own mutation, sent on the store's session under the request id its
-    /// receipt's result holds: a replay sends it again under that id, which the deployment knows.
+    /// The deployment's own mutation, taken by the session of the core that wrote the receipt:
+    /// only that session could send it again under its request id, so a later core's replay of it
+    /// is indeterminate.
     Sent,
 }
 

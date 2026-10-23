@@ -7,9 +7,9 @@
 //!   ahead of them routes them to the session again, never to the device's functions.
 //! - `sequence across reopen`: after `n` commits, a watch the reopened core replays publishes at no
 //!   sequence below one it published before, so a page that saw one never drops the next as stale.
-//! - `mapped replays`: `n` replays of the deployment's mutation, each one a receipt says was sent,
-//!   naming a row inserted offline, send no frame carrying its local id: a replay is mapped before
-//!   it is sent, as a first send is.
+//! - `ended replays`: `n` replays of the deployment's mutation, each one a receipt says an earlier
+//!   core's session took, send no frame: only that session could send one again under its request
+//!   id, so each is indeterminate.
 //! - `settlement order`: a commit that reached `n` watches as the instance ended settles after each
 //!   restored watch has published (`Settle` leaves behind the publications of what it changed).
 //! - `turns while stopping`: the turns from the end until the restored watch publishes, while an
@@ -175,15 +175,15 @@ fn sequence(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     ))
 }
 
-/// The frames of `n` receipt-backed replays of the deployment's mutation sent while the row each
-/// names, inserted offline, has no hosted id: each such frame carries the local id.
+/// The frames of `n` replays of the deployment's mutation, each one a receipt an earlier core wrote
+/// says its session took.
 fn replays(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     let mut driven = Driven::opened(pack, &dir.join(format!("replays-{n}")), true, &|store| {
         for at in 0..n {
             store
                 .mutation()
                 .receipt()
-                .send("worker", &format!("m{at}"), 1_000 + at)?;
+                .send("worker", &format!("m{at}"))?;
         }
         Ok(())
     })?;
@@ -347,8 +347,8 @@ pub(super) fn run(pack: &str, dir: &Path) -> Result<bool, String> {
     let (small, large) = (replays(pack, dir, n)?, replays(pack, dir, 10 * n)?);
     pass &= super::none(
         "R3",
-        "mapped replays",
-        "replayed mutation frames sent carrying a local id",
+        "ended replays",
+        "replayed mutation frames sent for a mutation an earlier core's session took",
         u64::from(n),
         small,
         large,

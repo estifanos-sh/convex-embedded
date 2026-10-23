@@ -1432,8 +1432,9 @@ impl Core {
 
     /// Opens the path the ended instance held and asks it what the host asked that one: the
     /// reopened store resolves what the ended one could not report against what it made durable.
-    /// The replication client's operations carry over, so no id the host still holds is numbered
-    /// again, nor the reconnect clock started afresh. A reopen that fails leaves the store ended.
+    /// The replication client's operations and its Convex session carry over, so no id the host
+    /// still holds is numbered again, a mutation the ended driver left goes again under its request
+    /// id, and the reconnect clock does not start afresh. A reopen that fails leaves the store ended.
     fn reopen(&mut self, now: Time) {
         self.reopening = false;
         let entropy = self.entropy.read();
@@ -1458,6 +1459,11 @@ impl Core {
         std::mem::swap(&mut fresh.outbox, &mut self.outbox);
         fresh.watches.follow(&self.watches);
         std::mem::swap(&mut fresh.client, &mut self.client);
+        fresh
+            .store
+            .remote()
+            .session()
+            .follow(self.store.remote().session().open());
         fresh.next_wait = self.next_wait;
         fresh.next_first = self.next_first;
         fresh.identity.follow(&self.identity);

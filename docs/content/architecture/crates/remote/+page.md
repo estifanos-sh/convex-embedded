@@ -80,8 +80,8 @@ uploads and downloads, and finally release the turn's tick (the rows and tables 
 settlements it made) for the core's watches.
 
 The push lane keeps at most one batch on the wire, sends it only when no merged record awaits its
-feed, and settles in counter order. A record is re-sent on each new connection under the store's
-one session id, so the deployment runs it once.
+feed, and settles in counter order. A record is re-sent on each new connection, and the
+deployment answers one it already settled with its receipt, so it runs once.
 
 ## The clocks
 

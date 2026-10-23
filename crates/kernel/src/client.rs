@@ -597,8 +597,8 @@ impl Client {
         }
     }
 
-    /// Answers the deployment's mutation `asked`, or keeps it for the next session when this one
-    /// ended before its answer: under the number it was sent with, which the store's session
+    /// Answers the deployment's mutation `asked`, or keeps it for the next driver when this one
+    /// ended before its answer: under the number it was sent with, which the core's session
     /// keeps, so the deployment runs it once. The store's close leaves no next session: one a
     /// socket took is indeterminate.
     fn mutated(
