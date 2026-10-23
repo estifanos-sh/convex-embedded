@@ -363,6 +363,23 @@ export const embeddedManifest = {
       visibility: "public",
     },
   },
+  refused: {
+    rows: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+    seed: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    set: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+  },
   sequencer: {
     disclose: {
       kind: "query",
@@ -522,7 +539,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "a738a0e10667404b9787923842c7194edadd52d9f3d64f8d39c9d0ff415f29ea";
+export const moduleGraphHash = "2a419d6a087d4f28d7927c07ab9c62e2990155104e59f57933455b7e652e9481";
 
 // The SHA-256 of the device pack's manifest built from these sources, which the deployment names.
 export const packDigest = "bfc9c3c1840e7f5a0daafed64ee222297e46657b4f6d22ce49bcb9f77d17e60d";
