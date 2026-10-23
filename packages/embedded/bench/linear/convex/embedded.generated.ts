@@ -517,7 +517,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "5006d292f3d8035c0272c31ffe6df519ec08de2565291c1b8ab118f782fd233f";
+export const moduleGraphHash = "546192a0290d7bd1cbf46921139e809018704719d11a92519e3c71bb39463eb3";
 
 // The SHA-256 of the device pack's manifest built from these sources, which the deployment names.
 export const packDigest = "d1d7acceec654920e04fb41003ea4301839a7f9f44e352fe7e0c4f0357a0bc06";

@@ -95,7 +95,9 @@ export class Writer {
 
   private reserve(bytes: number): void {
     const needed = this.at + bytes;
-    if (needed <= this.buffer.length) return;
+    // A room's buffer reads empty once the module's memory grew and detached it, so even a turn
+    // with no inputs asks the room for its buffer again before `finish` slices it.
+    if (needed <= this.buffer.length && this.buffer.length !== 0) return;
     if (this.room === undefined) {
       const grown = new Uint8Array(Math.max(needed, this.buffer.length * 2));
       grown.set(this.buffer.subarray(0, this.at));
