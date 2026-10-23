@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use sequence::{Record, Writer};
-use storage::{Binding, EmbeddedStore, WIRE_ENDPOINT_PUSH};
+use storage::{EmbeddedStore, Filing, WIRE_ENDPOINT_PUSH};
 use value::Limits;
 
 use super::{
@@ -950,7 +950,7 @@ fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<Boun
     envelope.local_images = envelope
         .written
         .iter()
-        .map(|(table, row_id)| Ok((table.clone(), store.id().filed(row_id)?)))
+        .map(|(table, row_id)| Ok((table.clone(), filed(store, table, row_id)?)))
         .collect::<RemoteResult<_>>()?;
     if names_upload(store, envelope)? {
         return Ok(Bound::Uploading);
@@ -959,8 +959,7 @@ fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<Boun
         return Ok(Bound::Unresolved);
     }
     for (table, row_id) in &mut envelope.reads {
-        let local_id = local_id_of(store, table, row_id)?;
-        if let Some(hosted) = hosted_id_of(store, &local_id)? {
+        if let Some(hosted) = hosted_id_of(store, table, row_id)? {
             *row_id = hosted;
         }
     }
@@ -972,8 +971,7 @@ fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<Boun
                 continue;
             }
         }
-        let local_id = local_id_of(store, &checkpoint.table, &checkpoint.row_id)?;
-        if let Some(hosted) = hosted_id_of(store, &local_id)? {
+        if let Some(hosted) = hosted_id_of(store, &checkpoint.table, &checkpoint.row_id)? {
             checkpoint.row_id = hosted;
         }
     }
@@ -982,10 +980,14 @@ fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<Boun
     }
     let mut written = Vec::with_capacity(envelope.written.len());
     for (table, mut row_id) in envelope.written.drain(..) {
-        match store.id().bound(&row_id)? {
-            Binding::Hosted(hosted) => row_id = hosted,
-            Binding::Unsettled => continue,
-            Binding::Unbound => {}
+        match named(store, &row_id)? {
+            Some(Filing::Minted { hosted: None, .. }) => continue,
+            Some(filing) => {
+                if let Some(hosted) = filing.hosted() {
+                    row_id = hosted;
+                }
+            }
+            None => {}
         }
         written.push((table, row_id));
     }
@@ -998,13 +1000,15 @@ fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<Boun
 /// row whose insert has not settled.
 fn bind_ids(store: &EmbeddedStore, value: &mut value::Value) -> RemoteResult<bool> {
     match value {
-        value::Value::String(text) => Ok(match store.id().bound(text)? {
-            Binding::Hosted(hosted) => {
-                *text = hosted;
+        value::Value::String(text) => Ok(match named(store, text)? {
+            Some(Filing::Minted { hosted: None, .. }) => false,
+            Some(filing) => {
+                if let Some(hosted) = filing.hosted() {
+                    *text = hosted;
+                }
                 true
             }
-            Binding::Unsettled => false,
-            Binding::Unbound => true,
+            None => true,
         }),
         value::Value::Array(items) => {
             let mut bound = true;
@@ -1018,10 +1022,14 @@ fn bind_ids(store: &EmbeddedStore, value: &mut value::Value) -> RemoteResult<boo
             let mut renamed = Vec::new();
             for (key, field) in fields.iter_mut() {
                 bound &= bind_ids(store, field)?;
-                match store.id().bound(key)? {
-                    Binding::Hosted(hosted) => renamed.push((key.to_owned(), hosted)),
-                    Binding::Unsettled => bound = false,
-                    Binding::Unbound => {}
+                match named(store, key)? {
+                    Some(Filing::Minted { hosted: None, .. }) => bound = false,
+                    Some(filing) => {
+                        if let Some(hosted) = filing.hosted() {
+                            renamed.push((key.to_owned(), hosted));
+                        }
+                    }
+                    None => {}
                 }
             }
             for (from, to) in renamed {
@@ -1065,19 +1073,52 @@ fn uploading(store: &EmbeddedStore, args: &value::Value, paths: &[String]) -> Re
     Ok(false)
 }
 
-/// The hosted id a push names `text` by, when this device minted it for a row whose settlement
-/// answered one.
-pub(super) fn hosted_id_of(store: &EmbeddedStore, text: &str) -> RemoteResult<Option<String>> {
-    Ok(match store.id().bound(text)? {
-        Binding::Hosted(hosted) => Some(hosted),
-        Binding::Unsettled | Binding::Unbound => None,
+/// `text` as an id this device minted, which a push binds to the hosted id its settlement
+/// answered; a hosted id goes as it is, so it is never looked up.
+fn minted(text: &str) -> Option<value::RowId<'_>> {
+    value::RowId::decode(text).filter(|id| id.table().is_some())
+}
+
+/// The row an id this device minted names, at any position in a push, in the table it names.
+fn named<'a>(store: &EmbeddedStore, text: &'a str) -> RemoteResult<Option<Filing<'a>>> {
+    let Some(id) = minted(text) else {
+        return Ok(None);
+    };
+    Ok(Some(
+        store.id().resolve(id.table().unwrap_or_default(), id)?,
+    ))
+}
+
+/// The id the row a push wrote, `row_id` of `table`, is filed under.
+fn filed(store: &EmbeddedStore, table: &str, row_id: &str) -> RemoteResult<String> {
+    Ok(match minted(row_id) {
+        Some(id) => store.id().resolve(table, id)?.into_id(),
+        None => row_id.to_owned(),
     })
 }
 
+/// The hosted id a push names `table`'s row `text` by, when this device minted it for a row whose
+/// settlement answered one.
+pub(super) fn hosted_id_of(
+    store: &EmbeddedStore,
+    table: &str,
+    text: &str,
+) -> RemoteResult<Option<String>> {
+    Ok(match minted(text) {
+        Some(id) => store.id().resolve(table, id)?.hosted(),
+        None => None,
+    })
+}
+
+/// The id the row hosted id `text` of `table` is filed under while its mapping is live, else
+/// `text`.
 pub(super) fn local_id_of(store: &EmbeddedStore, table: &str, text: &str) -> RemoteResult<String> {
+    let Some(id) = value::RowId::decode(text) else {
+        return Ok(text.to_owned());
+    };
     Ok(store
         .id()
         .local()
-        .read(table, text)?
+        .read(table, id)?
         .unwrap_or_else(|| text.to_owned()))
 }

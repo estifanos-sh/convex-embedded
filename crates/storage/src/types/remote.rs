@@ -559,15 +559,71 @@ pub struct RemoteRevisionMapping {
     pub rev_id: String,
 }
 
-/// What a push names an id this device minted by (docs/laws/identity.md, References).
+/// The row an id names, as the id view resolves it (docs/laws/identity.md, References): the id
+/// the store files it under, and what a push names it by. A minted id whose settlement filed its
+/// row under its hosted id resolves through its lineage to that hosted id. Only the id view
+/// builds one, so a lookup handed a `Filing` reads the row where it is filed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Binding {
-    /// The hosted id of the row: its settlement answered it.
+pub enum Filing<'a> {
+    /// Filed under its hosted id, which a push names it by.
+    #[non_exhaustive]
     Hosted(String),
-    /// A row this device inserted whose insert has not settled.
-    Unsettled,
-    /// No row of a table that replicates: the id as it is.
-    Unbound,
+    /// Filed under `id`, an id this device minted, which a push names by `hosted` once its
+    /// settlement answered one and holds back while it is `None`.
+    #[non_exhaustive]
+    Minted {
+        id: std::borrow::Cow<'a, str>,
+        hosted: Option<String>,
+    },
+    /// No row a replicated table maps: the id as it was named.
+    #[non_exhaustive]
+    Unbound(std::borrow::Cow<'a, str>),
+}
+
+impl Filing<'_> {
+    /// The id the store files the row under.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Hosted(id) => id,
+            Self::Minted { id, .. } | Self::Unbound(id) => id,
+        }
+    }
+
+    /// [`Self::id`], owned.
+    #[must_use]
+    pub fn into_id(self) -> String {
+        match self {
+            Self::Hosted(id) => id,
+            Self::Minted { id, .. } | Self::Unbound(id) => id.into_owned(),
+        }
+    }
+
+    /// The same filing, owning the id it borrowed.
+    #[must_use]
+    pub fn into_owned(self) -> Filing<'static> {
+        match self {
+            Self::Hosted(id) => Filing::Hosted(id),
+            Self::Minted { id, hosted } => Filing::Minted {
+                id: std::borrow::Cow::Owned(id.into_owned()),
+                hosted,
+            },
+            Self::Unbound(id) => Filing::Unbound(std::borrow::Cow::Owned(id.into_owned())),
+        }
+    }
+
+    /// The hosted id a push names the row by, once its settlement answered one.
+    #[must_use]
+    pub fn hosted(self) -> Option<String> {
+        match self {
+            Self::Hosted(hosted)
+            | Self::Minted {
+                hosted: Some(hosted),
+                ..
+            } => Some(hosted),
+            Self::Minted { hosted: None, .. } | Self::Unbound(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

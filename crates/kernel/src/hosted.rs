@@ -22,10 +22,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use binding::{CallRequest, CoreAnswer, Failure, Stand};
 use remote::{ActionEnd, RemoteError};
-use storage::{Binding, EmbeddedStore, StorageError};
+use storage::{EmbeddedStore, Filing, StorageError};
 use value::{Time, Value};
 
-use crate::handlers::ids;
 use crate::{ClientState, Core};
 
 /// Convex's own words for an action whose socket went before its answer came (convex-js
@@ -559,12 +558,15 @@ fn map(store: &EmbeddedStore, args: &Value) -> Result<Mapped, StorageError> {
         }
         let mut moved = false;
         let mut pending = None;
-        for (table, id) in blocked {
-            if store.id().pending(&table, &id)? {
-                pending.get_or_insert((table, id));
+        for (table, filing) in blocked {
+            if store.id().pending(&table, &filing)? {
+                pending.get_or_insert_with(|| (table, filing.into_id()));
                 continue;
             }
-            if !matches!(store.id().bound(&id)?, Binding::Hosted(_)) {
+            let Some(id) = value::RowId::decode(filing.id()) else {
+                return Ok(Mapped::Unmapped);
+            };
+            if store.id().resolve(&table, id)?.hosted().is_none() {
                 return Ok(Mapped::Unmapped);
             }
             moved = true;
@@ -578,17 +580,21 @@ fn map(store: &EmbeddedStore, args: &Value) -> Result<Mapped, StorageError> {
 fn swap(
     store: &EmbeddedStore,
     value: &mut Value,
-    blocked: &mut Vec<(String, String)>,
+    blocked: &mut Vec<(String, Filing<'static>)>,
 ) -> Result<(), StorageError> {
     match value {
         Value::String(text) => {
-            let Some(table) = ids::owner(text) else {
+            let Some(id) = value::RowId::decode(text) else {
                 return Ok(());
             };
-            match store.id().bound(text)? {
-                Binding::Hosted(hosted) => *text = hosted,
-                Binding::Unsettled => blocked.push((table.to_owned(), text.clone())),
-                Binding::Unbound => {}
+            let Some(table) = id.table() else {
+                return Ok(());
+            };
+            let filing = store.id().resolve(table, id)?;
+            if let Filing::Minted { hosted: None, .. } = filing {
+                blocked.push((table.to_owned(), filing.into_owned()));
+            } else if let Some(hosted) = filing.hosted() {
+                *text = hosted;
             }
         }
         Value::Array(items) => {

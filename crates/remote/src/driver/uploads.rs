@@ -470,9 +470,10 @@ impl Uploads {
                 return Ok((None, None));
             };
             let place = Some(upload.place());
-            let mapped = store
-                .id()
-                .read("_storage", &upload.local_storage_id)?
+            let mapped = value::RowId::decode(&upload.local_storage_id)
+                .map(|id| store.id().mapping("_storage", id))
+                .transpose()?
+                .flatten()
                 .and_then(|mapping| match mapping.mapping {
                     IdMappingContent::Mapped { convex_id } => Some(convex_id),
                     IdMappingContent::Local | IdMappingContent::Deleted { .. } => None,

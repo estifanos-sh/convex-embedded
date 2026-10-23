@@ -1299,7 +1299,11 @@ fn unions(dir: &Path, n: usize) -> Result<u64, StorageError> {
     })?;
     let mut wrong = 0;
     for (at, row) in (1..).zip(&rows) {
-        let Some(local) = store.id().local().read(NOTES, &row.server_document_id)? else {
+        let Some(local) = value::RowId::decode(&row.server_document_id)
+            .map(|id| store.id().local().read(NOTES, id))
+            .transpose()?
+            .flatten()
+        else {
             wrong += 3;
             continue;
         };

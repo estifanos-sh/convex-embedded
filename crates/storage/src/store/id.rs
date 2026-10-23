@@ -1,5 +1,5 @@
 use crate::store::views::id::{HOSTED_NUMBER_META, HOSTED_TABLE_META};
-use crate::types::LocalDocumentId;
+use crate::types::{Filing, LocalDocumentId};
 
 use std::collections::hash_map::Entry;
 
@@ -153,29 +153,79 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.lineage_read(&identity, table, id))
     }
 
-    /// What a push names `id` by: the hosted id of the row this device minted it for, by the
-    /// row's mapping while the row is filed under it, else by its lineage once its settlement
-    /// filed it under its hosted id.
-    pub(super) fn id_bound(&self, id: &str) -> Result<crate::types::Binding, StorageError> {
-        use crate::types::Binding;
-        let Some(minted) = value::Minted::decode(id) else {
-            return Ok(Binding::Unbound);
-        };
-        if self
-            .store()
-            .validate_id_mapping_table(minted.table)
-            .is_err()
-        {
-            return Ok(Binding::Unbound);
+    /// The row `id` names in `table` (`Filing`): a minted id by the mapping of the row filed
+    /// under it, else by its lineage once its settlement filed the row under its hosted id; a
+    /// hosted id by the mapping it resolves to (`id_hosted`). A minted id of another table, or of
+    /// a table that does not replicate, names no row it maps.
+    pub(super) fn id_resolve<'a>(
+        &self,
+        table: &str,
+        id: value::RowId<'a>,
+    ) -> Result<Filing<'a>, StorageError> {
+        match id {
+            value::RowId::Minted {
+                text,
+                table: minted,
+                ..
+            } => {
+                if minted != table || self.store().validate_id_mapping_table(minted).is_err() {
+                    return Ok(Filing::Unbound(std::borrow::Cow::Borrowed(text)));
+                }
+                if let Some(mapping) = self.id_read(minted, text)? {
+                    return Ok(Filing::Minted {
+                        id: std::borrow::Cow::Borrowed(text),
+                        hosted: mapping.mapping.into_convex_id(),
+                    });
+                }
+                Ok(self.lineage_read(minted, text)?.map_or(
+                    Filing::Unbound(std::borrow::Cow::Borrowed(text)),
+                    Filing::Hosted,
+                ))
+            }
+            value::RowId::Hosted { text, .. } => {
+                Ident::decode(table)?;
+                self.store().validate_id_mapping_table(table)?;
+                let Some(mapping) = self.id_hosted(table, text)? else {
+                    return Ok(Filing::Unbound(std::borrow::Cow::Borrowed(text)));
+                };
+                if mapping.local_id == text {
+                    return Ok(Filing::Hosted(mapping.local_id));
+                }
+                Ok(Filing::Minted {
+                    id: std::borrow::Cow::Owned(mapping.local_id),
+                    hosted: mapping.mapping.into_convex_id(),
+                })
+            }
         }
-        if let Some(mapping) = self.id_read(minted.table, id)? {
-            return Ok(mapping.convex_id().map_or(Binding::Unsettled, |hosted| {
-                Binding::Hosted(hosted.to_owned())
-            }));
+    }
+
+    /// The mapping of the row `id` names in `table`, resolved as `id_resolve` resolves it.
+    pub(super) fn id_mapping(
+        &self,
+        table: &str,
+        id: value::RowId<'_>,
+    ) -> Result<Option<IdMapping>, StorageError> {
+        Ident::decode(table)?;
+        self.store().validate_id_mapping_table(table)?;
+        match id {
+            value::RowId::Minted {
+                text,
+                table: minted,
+                ..
+            } => {
+                if minted != table {
+                    return Ok(None);
+                }
+                if let Some(mapping) = self.id_read(table, text)? {
+                    return Ok(Some(mapping));
+                }
+                match self.lineage_read(table, text)? {
+                    Some(hosted) => self.id_read(table, &hosted),
+                    None => Ok(None),
+                }
+            }
+            value::RowId::Hosted { text, .. } => self.id_hosted(table, text),
         }
-        Ok(self
-            .lineage_read(minted.table, id)?
-            .map_or(Binding::Unbound, Binding::Hosted))
     }
 
     /// Names, at any position in `value`, each id this device minted for a row whose settlement
@@ -185,7 +235,13 @@ impl Txn<'_> {
         value.held_minted(&mut |id| held.push(id.to_owned()));
         let mut hosted = FxHashMap::default();
         for id in held {
-            if let crate::types::Binding::Hosted(named) = self.id_bound(&id)? {
+            let Some(row) = value::RowId::decode(&id) else {
+                continue;
+            };
+            let Some(table) = row.table() else {
+                continue;
+            };
+            if let Some(named) = self.id_resolve(table, row)?.hosted() {
                 hosted.insert(id, named);
             }
         }

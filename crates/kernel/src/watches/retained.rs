@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use storage::walk::Walk;
-use storage::{EmbeddedStore, IdMappingContent, ResultEntry, RowKey, StorageError, TablePlacement};
+use storage::{
+    EmbeddedStore, Filing, IdMappingContent, ResultEntry, RowKey, StorageError, TablePlacement,
+};
 use value::{Object, Value};
 
-use crate::handlers::ids::owner;
 use crate::handlers::rows;
 
 /// The local row a hosted id names, and whether the device deleted it.
@@ -424,15 +425,12 @@ impl<'a> Retained<'a> {
 
     /// The local id hosted `id` is written as: `None` for an id the device files its row under.
     fn bound(&mut self, id: &str, typed: Option<&str>) -> Result<Option<String>, StorageError> {
-        if owner(id).is_some() {
-            return Ok(None);
-        }
-        let Some(hosted) = value::Hosted::decode(id) else {
+        let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) else {
             return Ok(None);
         };
         let table = match typed {
             Some(table) => table.to_owned(),
-            None => match self.store.id().hosted().table(hosted.table)? {
+            None => match self.store.id().owner(row)? {
                 Some(table) => table,
                 None => return Ok(None),
             },
@@ -450,10 +448,12 @@ fn mapped(
     table: &str,
     convex_id: &str,
 ) -> Result<Option<Local>, StorageError> {
+    let Some(id) = value::RowId::decode(convex_id) else {
+        return Ok(None);
+    };
     Ok(store
         .id()
-        .hosted()
-        .read(table, convex_id)?
+        .mapping(table, id)?
         .and_then(|mapping| match mapping.mapping {
             IdMappingContent::Mapped { .. } => Some(Local {
                 id: mapping.local_id,
@@ -485,7 +485,10 @@ fn edited(
     id: &str,
 ) -> Result<bool, StorageError> {
     // A list item's or tree node's `_id` names no table, and so no row.
-    let Some(table) = store.id().owner(id)? else {
+    let Some(row) = value::RowId::decode(id) else {
+        return Ok(false);
+    };
+    let Some(table) = store.id().owner(row)? else {
         return Ok(false);
     };
     let table = table.as_str();
@@ -494,10 +497,9 @@ fn edited(
     if !is_replicated(store, replicated, table) {
         return Ok(true);
     }
-    match store.id().read(table, id)? {
-        None => Ok(true),
-        Some(mapping) if mapping.mapping == IdMappingContent::Local => Ok(true),
-        Some(_) => store.remote().doc().changed(table, id),
+    match store.id().resolve(table, row)? {
+        Filing::Unbound { .. } | Filing::Minted { hosted: None, .. } => Ok(true),
+        filing => store.remote().doc().changed(table, filing.id()),
     }
 }
 

@@ -49,10 +49,10 @@ pub use store::walk;
 pub use store::{Check, EmbeddedStore, FieldAt, MaintenanceStep, MaintenanceWake, Samples, Target};
 pub use types::push;
 pub use types::{
-    AuthoritativeApplyResult, AuthoritativeRow, Binding, Bound, Budget, ColValue, ColumnDef,
-    CommitOptions, CommitResult, DeleteIn, Digest, Disposition, DocWrite, DocumentSize, FieldWrite,
-    FileMetadata, FileStoreInput, HeldRow, Holding, HostedFile, IdMapping, IdMappingContent,
-    IndexDef, JobCompletion, Lease, Membership, MergeFieldDef, MergeFieldKind, MigrationCandidate,
+    AuthoritativeApplyResult, AuthoritativeRow, Bound, Budget, ColValue, ColumnDef, CommitOptions,
+    CommitResult, DeleteIn, Digest, Disposition, DocWrite, DocumentSize, FieldWrite, FileMetadata,
+    FileStoreInput, Filing, HeldRow, Holding, HostedFile, IdMapping, IdMappingContent, IndexDef,
+    JobCompletion, Lease, Membership, MergeFieldDef, MergeFieldKind, MigrationCandidate,
     MigrationStep, MutationCall, MutationRecord, MutationStatus, Order, OriginCursor, OriginPage,
     Overlay, OverlayRow, Page, PageLimits, PendingDownload, PendingUpload, Plan, PlanAnswer,
     QueuePolicy, QueuePolicyState, Queued, QueuedPush, ReadSpec, Refusal, Rejection, RemoteFile,

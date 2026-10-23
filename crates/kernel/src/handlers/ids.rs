@@ -34,21 +34,20 @@ impl Ids {
     }
 }
 
-/// The table a local id was minted for, or `None` for anything that is not a local id.
-pub(crate) fn owner(id: &str) -> Option<&str> {
-    Minted::decode(id).map(|minted| minted.table)
-}
-
 /// `value` with each id this device minted, at any position, for a row its settlement has since
 /// filed under its hosted id, as that hosted id: an id an application kept still names its row.
 pub(crate) fn filed(store: &EmbeddedStore, value: &mut Value) -> Result<(), StorageError> {
     let mut held = Vec::new();
     value.held_minted(&mut |id| held.push(id));
     let mut filed = FxHashMap::default();
-    for id in held {
-        let at = store.id().filed(id)?;
-        if at != id {
-            filed.insert(id.to_owned(), at);
+    for text in held {
+        let Some((table, id)) = value::RowId::decode(text).and_then(|id| Some((id.table()?, id)))
+        else {
+            continue;
+        };
+        let filing = store.id().resolve(table, id)?;
+        if filing.id() != text {
+            filed.insert(text.to_owned(), filing.into_id());
         }
     }
     if !filed.is_empty() {

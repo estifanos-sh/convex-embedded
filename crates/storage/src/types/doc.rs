@@ -641,6 +641,14 @@ impl IdMappingContent {
             Self::Deleted { convex_id } => convex_id.as_deref(),
         }
     }
+
+    pub(crate) fn into_convex_id(self) -> Option<String> {
+        match self {
+            Self::Local => None,
+            Self::Mapped { convex_id } => Some(convex_id),
+            Self::Deleted { convex_id } => convex_id,
+        }
+    }
 }
 
 impl IdMapping {

@@ -203,6 +203,12 @@ struct Check<'a> {
 impl<'a> Check<'a> {
     fn at(&self) -> String {
         let mut path = self.root.to_owned();
+        self.path(&mut path);
+        path
+    }
+
+    /// Appends the steps from the root to `path`, as Convex's `Path:` names them.
+    fn path(&self, path: &mut String) {
         for step in &self.steps {
             match step {
                 Step::Field(name) => {
@@ -221,7 +227,6 @@ impl<'a> Check<'a> {
                 }
             }
         }
-        path
     }
 
     #[cold]
@@ -278,9 +283,16 @@ impl<'a> Check<'a> {
             | (Node::Boolean, Value::Boolean(_))
             | (Node::Bytes, Value::Bytes(_))
             | (Node::Null, Value::Null) => None,
-            (Node::Id(table), Value::String(text)) => {
-                (!self.id(text, table)).then(|| self.said(|at| foreign(at, table, text)))
-            }
+            (Node::Id(table), Value::String(text)) => (!self.id(text, table)).then(|| {
+                match Minted::decode(text) {
+                    Some(minted) => self.said(|_| {
+                        let mut path = String::new();
+                        self.path(&mut path);
+                        crossed(&path, table, minted.table, text)
+                    }),
+                    None => self.said(|at| foreign(at, table, text)),
+                }
+            }),
             (Node::Id(_), _) => Some(self.refused("must be an id", value)),
             (Node::Literal(literal), _) => {
                 (!literal.holds(value)).then(|| self.refused("must be the literal value", value))
@@ -439,6 +451,23 @@ fn received(value: &Value) -> &'static str {
         Value::Int64(_) => "; received a bigint",
         Value::Boolean(_) => "; received a boolean",
     }
+}
+
+/// The refusal of an id minted for `found` where an id of `table` belongs, as Convex words it
+/// (convex-backend `ValidationError::TableNamesDoNotMatch`).
+#[cold]
+#[inline(never)]
+fn crossed(path: &str, table: &str, found: &str, text: &str) -> String {
+    let context = if path.is_empty() {
+        String::new()
+    } else {
+        format!("Path: {path}")
+    };
+    format!(
+        "Found ID {} from table `{found}`, which does not match the table name in validator `v.id({})`.{context}",
+        json(text),
+        json(table)
+    )
 }
 
 /// The refusal of `text` where an id of `table` belongs.

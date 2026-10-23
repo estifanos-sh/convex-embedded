@@ -581,12 +581,15 @@ impl Handlers {
             let query = call.kind == Kind::Query;
             let mut unmapped = None;
             let mut bind = |tables: &[String], id: &str| -> Result<Option<String>, StorageError> {
-                if ids::owner(id).is_some() || value::Hosted::decode(id).is_none() {
+                let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) else {
                     return Ok(None);
-                }
+                };
                 for table in tables {
-                    if let Some(mapping) = store.id().hosted().read(table, id)? {
-                        return Ok((mapping.local_id != id).then_some(mapping.local_id));
+                    match store.id().resolve(table, row)? {
+                        storage::Filing::Unbound { .. } => {}
+                        filing => {
+                            return Ok(Some(filing.into_id()).filter(|local| local != id));
+                        }
                     }
                 }
                 if !query {
@@ -1631,15 +1634,14 @@ impl Handlers {
     /// An action's `ctx.storage.get`: the file's bytes and type, or `null`.
     fn get_effect(cx: &mut Context<'_>, argument: &Value) -> Result<Value, Fault> {
         let named = text(argument, "storageId").unwrap_or("");
-        let local = if ids::owner(named).is_some() {
-            cx.store.id().filed(named).map_err(typed)?
-        } else {
-            cx.store
+        let local = match value::RowId::decode(named) {
+            Some(id) => cx
+                .store
                 .id()
-                .hosted()
-                .read("_storage", named)
+                .resolve("_storage", id)
                 .map_err(typed)?
-                .map_or_else(|| named.to_owned(), |mapping| mapping.local_id)
+                .into_id(),
+            None => named.to_owned(),
         };
         let Some(metadata) = cx.store.file().read(&local).map_err(typed)? else {
             return Ok(Value::Null);

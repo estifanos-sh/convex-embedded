@@ -190,7 +190,10 @@ impl Session<'_, '_> {
         ) else {
             return Ok(());
         };
-        let lineage = self.env.store.id().lineage(table, row).map_err(typed)?;
+        let lineage = match value::RowId::decode(row) {
+            Some(id) => self.env.store.id().lineage(table, id).map_err(typed)?,
+            None => row.to_owned(),
+        };
         let mut place = place.clone();
         place.insert("lineage", Value::String(lineage));
         fields.insert("where", Value::Object(place));

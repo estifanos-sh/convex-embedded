@@ -215,7 +215,8 @@ unplace's target), and applies only where they hold, so no op lands by position 
   their lineage, so a settlement rewrites no push and a keystroke records nothing. A write that
   names a minted id whose row or file is filed under its hosted id stores the hosted id, and a call
   handed one (`get`, `normalizeId`, a write, any argument at any position) reaches it by its
-  lineage, so an id an application kept still names its row; an insert that leaves the device
+  lineage, so an id an application kept still names its row (an id is decoded once where it enters
+  the store, `value::RowId`, and every lookup of a row by one goes through `store.id().resolve`); an insert that leaves the device
   unsettled drops its records. A row whose insert never settles and is never dropped keeps its
   records while the outbox holds the write that inserts it, which bounds them. The fields a
   snapshot is being installed into stay resident between its pages; a settlement drops those of the

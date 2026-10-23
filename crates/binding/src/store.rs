@@ -353,11 +353,18 @@ impl Handler for EmbeddedStore {
     }
 
     fn id_read(&self, table: String, local_id: String) -> Result<Option<IdMapping>, Failure> {
-        Ok(self.id().read(&table, &local_id)?.map(Into::into))
+        let Some(id) = value::RowId::decode(&local_id) else {
+            return Ok(None);
+        };
+        Ok(self.id().mapping(&table, id)?.map(Into::into))
     }
 
     fn id_pending(&self, table: String, local_id: String) -> Result<bool, Failure> {
-        Ok(self.id().pending(&table, &local_id)?)
+        let Some(id) = value::RowId::decode(&local_id) else {
+            return Ok(false);
+        };
+        let filing = self.id().resolve(&table, id)?;
+        Ok(self.id().pending(&table, &filing)?)
     }
 
     fn id_list(

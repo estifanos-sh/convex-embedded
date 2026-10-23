@@ -242,7 +242,7 @@ impl<'a> Rows<'a> {
             .collect();
         let mut written = BTreeMap::new();
         for (table, row_id) in &queued.local_images {
-            if let Some(hosted) = hosted_id_of(store, row_id)? {
+            if let Some(hosted) = hosted_id_of(store, table, row_id)? {
                 written
                     .entry(hosted)
                     .or_insert((table.as_str(), row_id.as_str()));
@@ -277,7 +277,11 @@ impl<'a> Rows<'a> {
         {
             return Ok(Some((*row_id).to_owned()));
         }
-        let Some(local_id) = store.id().local().read(table, server_id)? else {
+        let Some(local_id) = value::RowId::decode(server_id)
+            .map(|id| store.id().local().read(table, id))
+            .transpose()?
+            .flatten()
+        else {
             return Ok(None);
         };
         Ok(store

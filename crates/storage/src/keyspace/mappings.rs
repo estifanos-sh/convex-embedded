@@ -15,6 +15,8 @@
 //! `[IdMappingsDeletedByConvex][identity][table][hosted id][creation time][local id]`, where
 //! several may name one, the one created last ending its range.
 
+use std::borrow::Cow;
+
 use super::documents::{id_field, read_id};
 use super::hosted::Hosted;
 use super::key::Key;
@@ -73,6 +75,9 @@ fn decode<'b>(table: &str, id: &str, bytes: &'b [u8]) -> Result<Found<'b>, Stora
     };
     Ok(Found::Mapping(mapping, values.opt_bytes()?))
 }
+
+/// The local id a hosted id's mapping is kept under, and the record kept there.
+type Held<'c> = (Cow<'c, str>, Vec<u8>);
 
 /// A mapping, and its head's bytes when it holds one.
 type Mapped<'b> = (IdMapping, Option<&'b [u8]>);
@@ -254,22 +259,23 @@ impl Keys<'_> {
 
     /// The record of the mapping hosted id `convex_id` names, with its local id: the row's own,
     /// live or deleted, or the live one the record under the hosted id names.
-    fn by_hosted(
+    fn by_hosted<'c>(
         &mut self,
         identity: &str,
         table: &str,
-        convex_id: &str,
-    ) -> Result<Option<(String, Vec<u8>)>, StorageError> {
+        convex_id: &'c str,
+    ) -> Result<Option<Held<'c>>, StorageError> {
         let Some(bytes) = self.mapping_record(identity, table, convex_id)? else {
             return Ok(None);
         };
-        let local_id = match decode(table, convex_id, &bytes)? {
-            Found::Mapping(..) => return Ok(Some((convex_id.to_owned(), bytes))),
-            Found::Held(local_id) => local_id,
-        };
+        let mut values = Values::new(&bytes);
+        if values.int()? != HELD {
+            return Ok(Some((Cow::Borrowed(convex_id), bytes)));
+        }
+        let local_id = values.text()?;
         Ok(self
             .mapping_record(identity, table, &local_id)?
-            .map(|bytes| (local_id, bytes)))
+            .map(|bytes| (Cow::Owned(local_id), bytes)))
     }
 
     /// The mapping a record under its local id holds, and its head's bytes; `None` for a record

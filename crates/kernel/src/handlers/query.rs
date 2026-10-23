@@ -1401,7 +1401,8 @@ impl Session<'_, '_> {
     }
 
     pub(super) fn system_get(&mut self, table: Option<&str>, id: &str) -> Result<Value, Fault> {
-        let named = table.or_else(|| super::ids::owner(id));
+        let named_id = value::RowId::decode(id);
+        let named = table.or_else(|| named_id.and_then(value::RowId::table));
         if let Some(table) = named {
             if !system(table) {
                 return Err(fault(
@@ -1414,13 +1415,19 @@ impl Session<'_, '_> {
             || vec!["_storage", "_scheduled_functions"],
             |held| vec![held],
         ) {
-            let local = if super::ids::owner(id).is_some() {
-                self.env.store.id().filed(id).map_err(typed)?
-            } else {
-                match self.mapped(candidate, id)? {
+            let local = match named_id {
+                Some(minted @ value::RowId::Minted { table: owner, .. }) => self
+                    .env
+                    .store
+                    .id()
+                    .resolve(owner, minted)
+                    .map_err(typed)?
+                    .into_id(),
+                Some(hosted) => match self.mapped(candidate, hosted)? {
                     Some(local) => local,
                     None => continue,
-                }
+                },
+                None => continue,
             };
             self.state.tracker.table(&system_key(candidate));
             if let Some(document) = self.system_document(candidate, &local)? {

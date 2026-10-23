@@ -39,7 +39,12 @@ class Trail {
   ) {}
 
   get at(): string {
-    let path = this.root;
+    return this.root + this.path;
+  }
+
+  /** The steps from the root, as Convex's `Path:` names them. */
+  get path(): string {
+    let path = "";
     for (const step of this.steps) path += typeof step === "number" ? `[${step}]` : `.${step}`;
     return path;
   }
@@ -91,12 +96,19 @@ function check(value: unknown, validator: ValidatorJSON, path: Trail): string | 
         : `${path.at} must be bytes${received(value)}`;
     case "null":
       return value === null ? undefined : `${path.at} must be null${received(value)}`;
-    case "id":
+    case "id": {
       if (typeof value !== "string") return `${path.at} must be an id${received(value)}`;
-      return Minted.owner(value) === validator.tableName ||
-        path.ids.holds(validator.tableName, value)
+      const minted = Minted.owner(value);
+      if (minted === validator.tableName) return undefined;
+      // convex-backend `ValidationError::TableNamesDoNotMatch`.
+      if (minted !== undefined) {
+        const context = path.path === "" ? "" : `Path: ${path.path}`;
+        return `Found ID ${JSON.stringify(value)} from table \`${minted}\`, which does not match the table name in validator \`v.id(${JSON.stringify(validator.tableName)})\`.${context}`;
+      }
+      return path.ids.holds(validator.tableName, value)
         ? undefined
         : `${path.at} must be an id for table ${validator.tableName}; received ${JSON.stringify(value)}. If this id came from stale local data, clear this application's local embedded data.`;
+    }
     case "literal":
       return Value.equal(
         value === commitTsPlaceholder ? MAX_COMMIT_TS : value,

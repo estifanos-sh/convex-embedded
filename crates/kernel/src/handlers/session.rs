@@ -8,14 +8,14 @@ use std::sync::Arc;
 use binding::Failure;
 use runtime::{Answer, Effect, Outcome, Port, Rejected, RunId, Thrown};
 use storage::{
-    EmbeddedStore, IdMappingContent, JobCompletion, Page, RunWrite, ScheduledFunctionKind,
+    EmbeddedStore, Filing, IdMappingContent, JobCompletion, Page, RunWrite, ScheduledFunctionKind,
     ScheduledJob, StorageError, TableDef, TablePlacement,
 };
 use value::{Entropy, Limits, Object, Reader, Tag, Time, Value, Writer};
 
 use crate::files::Urls;
 
-use super::ids::{self, Ids};
+use super::ids::Ids;
 use super::meter::{Metric, Room};
 use super::registry::{canonical, Placement, Registry, Scope, EMBEDDED_PREFIX};
 use super::rows;
@@ -277,16 +277,18 @@ impl<'a, 'e> Session<'a, 'e> {
             .map_err(typed)
     }
 
-    /// The local id hosted `convex_id` of `table` maps to.
-    pub(crate) fn mapped(&self, table: &str, convex_id: &str) -> Result<Option<String>, Fault> {
-        Ok(self
-            .env
-            .store
-            .id()
-            .hosted()
-            .read(table, convex_id)
-            .map_err(typed)?
-            .map(|mapping| mapping.local_id))
+    /// The id the row `id` of `table` names is filed under, or `None` when no mapping knows it.
+    pub(crate) fn mapped(
+        &self,
+        table: &str,
+        id: value::RowId<'_>,
+    ) -> Result<Option<String>, Fault> {
+        Ok(
+            match self.env.store.id().resolve(table, id).map_err(typed)? {
+                Filing::Unbound { .. } => None,
+                filing => Some(filing.into_id()),
+            },
+        )
     }
 
     /// The documents a page holds, as the handler receives them.
@@ -318,11 +320,9 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// Whether the row `id` belongs to `table`: an id minted for it, or a hosted id, which only
     /// `table`'s own mapping answers as a row id.
-    fn belongs(table: &str, id: &str, def: &TableDef) -> bool {
-        match ids::owner(id) {
-            Some(minted) => minted == table || minted == def.name,
-            None => value::Hosted::decode(id).is_some(),
-        }
+    fn belongs(table: &str, id: value::RowId<'_>, def: &TableDef) -> bool {
+        id.table()
+            .is_none_or(|minted| minted == table || minted == def.name)
     }
 
     fn op(&mut self, op: u32, argument: &Value, document: &[u8]) -> Result<Reply, Fault> {
@@ -531,8 +531,7 @@ impl<'a, 'e> Session<'a, 'e> {
     fn locate(&mut self, argument: &Value) -> Result<Located, Fault> {
         let id = text(argument, "id").ok_or_else(|| invalid("get names an id"))?;
         let given_system = argument.get("system").and_then(Value::as_bool) == Some(true);
-        let minted = ids::owner(id);
-        if minted.is_none() && value::Hosted::decode(id).is_none() {
+        let Some(row) = value::RowId::decode(id) else {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!(
@@ -540,14 +539,15 @@ impl<'a, 'e> Session<'a, 'e> {
                     if given_system { "system." } else { "" }
                 ),
             ));
-        }
+        };
         let named = given(argument, "table").and_then(Value::as_str);
         if given_system {
             return self.system_get(named, id).map(Located::Answered);
         }
+        let minted = row.table();
         let numbered = match named.or(minted) {
             Some(_) => None,
-            None => self.env.store.id().owner(id).map_err(typed)?,
+            None => self.env.store.id().owner(row).map_err(typed)?,
         };
         let table = named.or(minted).or(numbered.as_deref()).unwrap_or("");
         if table.is_empty() {
@@ -564,14 +564,19 @@ impl<'a, 'e> Session<'a, 'e> {
         self.view(&def)?;
         self.state.meter.point(&def.name, id).map_err(typed)?;
         let local = if minted.is_none() {
-            let Some(local) = self.mapped(&def.name, id)? else {
+            let Some(local) = self.mapped(&def.name, row)? else {
                 self.state.tracker.table(&def.name);
                 self.state.tracker.read_point(false, None);
                 return Ok(Located::Answered(Value::Null));
             };
             local
-        } else if Self::belongs(table, id, &def) {
-            self.env.store.id().filed(id).map_err(typed)?
+        } else if Self::belongs(table, row, &def) {
+            self.env
+                .store
+                .id()
+                .resolve(minted.unwrap_or_default(), row)
+                .map_err(typed)?
+                .into_id()
         } else {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
@@ -637,21 +642,29 @@ impl<'a, 'e> Session<'a, 'e> {
             }
         };
         let name = def.as_ref().map_or(table, |def| def.name.as_str());
-        let minted = ids::owner(id);
-        let Some(hosted) = value::Hosted::decode(id).filter(|_| minted.is_none()) else {
-            return Ok(match minted {
-                Some(minted) if minted == table || minted == name => {
-                    Value::String(self.env.store.id().filed(id).map_err(typed)?)
+        let row = value::RowId::decode(id);
+        let Some(row @ value::RowId::Hosted { number: held, .. }) = row else {
+            return Ok(match row {
+                Some(row @ value::RowId::Minted { table: minted, .. })
+                    if minted == table || minted == name =>
+                {
+                    Value::String(
+                        self.env
+                            .store
+                            .id()
+                            .resolve(minted, row)
+                            .map_err(typed)?
+                            .into_id(),
+                    )
                 }
                 _ => Value::Null,
             });
         };
-        let mapping = self.env.store.id().hosted().read(name, id).map_err(typed)?;
-        if let Some(mapping) = mapping {
-            return Ok(Value::String(mapping.local_id));
+        if let Some(local) = self.mapped(name, row)? {
+            return Ok(Value::String(local));
         }
         let number = self.env.store.id().hosted().number(name).map_err(typed)?;
-        if number.is_some_and(|number| number != hosted.table) {
+        if number.is_some_and(|number| number != held) {
             return Ok(Value::Null);
         }
         Ok(Value::String(id.to_owned()))
@@ -1060,30 +1073,40 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// The device's id for the row a write names, or `None` when no mapping knows it.
-    fn target(&self, def: &TableDef, id: &str) -> Result<Option<String>, Fault> {
-        if ids::owner(id).is_some() {
-            return Ok(Some(self.env.store.id().filed(id).map_err(typed)?));
+    fn target(
+        &self,
+        def: &TableDef,
+        id: &str,
+        row: Option<value::RowId<'_>>,
+    ) -> Result<Option<String>, Fault> {
+        match row {
+            Some(row @ value::RowId::Minted { table, .. }) => Ok(Some(
+                self.env
+                    .store
+                    .id()
+                    .resolve(table, row)
+                    .map_err(typed)?
+                    .into_id(),
+            )),
+            Some(row) => self.mapped(&def.name, row),
+            None => Ok(Some(id.to_owned())),
         }
-        if value::Hosted::decode(id).is_none() {
-            return Ok(Some(id.to_owned()));
-        }
-        self.mapped(&def.name, id)
     }
 
     /// The table and id a write names: `table` when the call named it, else the id's own.
     fn named<'v>(&self, argument: &'v Value) -> Result<(String, &'v str), Fault> {
         let id = text(argument, "id").ok_or_else(|| invalid("a write names an id"))?;
+        let row = value::RowId::decode(id);
         let table = match given(argument, "table")
             .and_then(Value::as_str)
-            .or_else(|| ids::owner(id))
+            .or_else(|| row.and_then(value::RowId::table))
         {
             Some(table) => table.to_owned(),
-            None => self
-                .env
-                .store
-                .id()
-                .owner(id)
+            None => row
+                .map(|row| self.env.store.id().owner(row))
+                .transpose()
                 .map_err(typed)?
+                .flatten()
                 .unwrap_or_default(),
         };
         Ok((table, id))
@@ -1122,13 +1145,14 @@ impl<'a, 'e> Session<'a, 'e> {
         }
         let def = self.def(&table)?;
         self.view(&def)?;
-        let Some(id) = self.target(&def, named)? else {
+        let row = value::RowId::decode(named);
+        let Some(id) = self.target(&def, named, row)? else {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("Update on nonexistent document ID {named}"),
             ));
         };
-        if !Self::belongs(&table, &id, &def) {
+        if !row.is_some_and(|row| Self::belongs(&table, row, &def)) {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("patch: id does not belong to table {table}"),
@@ -1169,13 +1193,14 @@ impl<'a, 'e> Session<'a, 'e> {
         let (table, named) = self.named(argument)?;
         let def = self.def(&table)?;
         self.view(&def)?;
-        let Some(id) = self.target(&def, named)? else {
+        let row = value::RowId::decode(named);
+        let Some(id) = self.target(&def, named, row)? else {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("Replace on nonexistent document ID {named}"),
             ));
         };
-        if !Self::belongs(&table, &id, &def) {
+        if !row.is_some_and(|row| Self::belongs(&table, row, &def)) {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("replace: id does not belong to table {table}"),
@@ -1202,7 +1227,8 @@ impl<'a, 'e> Session<'a, 'e> {
     fn delete(&mut self, argument: &Value) -> Result<Value, Fault> {
         let (table, named) = self.named(argument)?;
         let def = self.def(&table)?;
-        let Some(id) = self.target(&def, named)? else {
+        let row = value::RowId::decode(named);
+        let Some(id) = self.target(&def, named, row)? else {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("Delete on nonexistent document ID {named}"),
@@ -1213,7 +1239,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 "Local functions cannot delete replicated table {table}."
             )));
         }
-        if !Self::belongs(&table, &id, &def) {
+        if !row.is_some_and(|row| Self::belongs(&table, row, &def)) {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("delete: id does not belong to table {table}"),
@@ -1324,18 +1350,10 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// The device's id for a file `storage_id` names, by the id this device minted or the hosted
     /// id it maps to.
-    fn local_file(&self, storage_id: &str) -> Result<String, Fault> {
-        if ids::owner(storage_id).is_some() {
-            return self.env.store.id().filed(storage_id).map_err(typed);
-        }
-        Ok(self
-            .env
-            .store
-            .id()
-            .hosted()
-            .read("_storage", storage_id)
-            .map_err(typed)?
-            .map_or_else(|| storage_id.to_owned(), |mapping| mapping.local_id))
+    fn local_file<'s>(&self, row: Option<value::RowId<'s>>) -> Result<Option<Filing<'s>>, Fault> {
+        row.map(|id| self.env.store.id().resolve("_storage", id))
+            .transpose()
+            .map_err(typed)
     }
 
     fn file_metadata_of(
@@ -1343,17 +1361,19 @@ impl<'a, 'e> Session<'a, 'e> {
         storage_id: &str,
     ) -> Result<Option<storage::FileMetadata>, Fault> {
         self.state.tracker.table("_storage");
-        let local = self.local_file(storage_id)?;
-        if self.state.effects.deletes.contains(&local) {
+        let row = value::RowId::decode(storage_id);
+        let filing = self.local_file(row)?;
+        let local = filing.as_ref().map_or(storage_id, Filing::id);
+        if self.state.effects.deletes.contains(local) {
             return Ok(None);
         }
-        let metadata = self.env.store.file().read(&local).map_err(typed)?;
-        if metadata.is_none() {
+        let metadata = self.env.store.file().read(local).map_err(typed)?;
+        if let (None, Some(row)) = (&metadata, row) {
             let mapping = self
                 .env
                 .store
                 .id()
-                .read("_storage", &local)
+                .mapping("_storage", row)
                 .map_err(typed)?;
             if mapping
                 .is_some_and(|mapping| matches!(mapping.mapping, IdMappingContent::Mapped { .. }))
@@ -1394,7 +1414,9 @@ impl<'a, 'e> Session<'a, 'e> {
 
     fn file_delete(&mut self, argument: &Value) -> Result<Value, Fault> {
         let storage_id = text(argument, "storageId").unwrap_or("");
-        let local = self.local_file(storage_id)?;
+        let local = self
+            .local_file(value::RowId::decode(storage_id))?
+            .map_or_else(|| storage_id.to_owned(), Filing::into_id);
         let gone = self.state.effects.deletes.contains(&local)
             || self.env.store.file().read(&local).map_err(typed)?.is_none();
         if gone {

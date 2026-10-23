@@ -1,6 +1,7 @@
 use super::{scoped, subviews};
 
 use crate::store::{IdMapping, Ident, StorageError};
+use crate::types::Filing;
 
 /// The meta key a table's deployment table number is kept under, with the snapshot that showed
 /// it.
@@ -25,68 +26,59 @@ impl Id<'_> {
         })
     }
 
-    pub fn read(&self, table: &str, local_id: &str) -> Result<Option<IdMapping>, StorageError> {
-        self.store.read(|txn| {
-            Ident::decode(table)?;
-            txn.store().validate_id_mapping_table(table)?;
-            txn.id_read(table, local_id)
-        })
+    /// The row `id` names in `table`: the id the store files it under and what a push names it
+    /// by, a minted id followed through its lineage once its settlement filed the row under its
+    /// hosted id (docs/laws/identity.md, References). Every lookup of a row by an id a caller
+    /// was handed goes through here.
+    pub fn resolve<'a>(
+        &self,
+        table: &str,
+        id: value::RowId<'a>,
+    ) -> Result<Filing<'a>, StorageError> {
+        self.store.snapshot(|txn| txn.id_resolve(table, id))
     }
 
-    /// What a push names `id` by: the hosted id of the row this device minted it for once its
-    /// settlement answered one, whether it still awaits that, or neither, for any other id.
-    pub fn bound(&self, id: &str) -> Result<crate::types::Binding, StorageError> {
-        self.store.snapshot(|txn| txn.id_bound(id))
-    }
-
-    /// The id the row this device minted `id` for is filed under: its hosted id once its
-    /// settlement filed it there, its minted id kept as its lineage, else `id` itself.
-    pub fn filed(&self, id: &str) -> Result<String, StorageError> {
-        let Some(minted) = value::Minted::decode(id) else {
-            return Ok(id.to_owned());
-        };
-        self.store.snapshot(|txn| {
-            if txn.store().validate_id_mapping_table(minted.table).is_err()
-                || txn.id_read(minted.table, id)?.is_some()
-            {
-                return Ok(id.to_owned());
-            }
-            Ok(txn
-                .lineage_read(minted.table, id)?
-                .unwrap_or_else(|| id.to_owned()))
-        })
+    /// The mapping of the row `id` names in `table`, as [`Self::resolve`] finds it: a minted id's
+    /// own while the row is filed under it, else the hosted id's its lineage names.
+    pub fn mapping(
+        &self,
+        table: &str,
+        id: value::RowId<'_>,
+    ) -> Result<Option<IdMapping>, StorageError> {
+        self.store.snapshot(|txn| txn.id_mapping(table, id))
     }
 
     /// The table the row id `id` belongs to: the one a minted id names, else the one a hosted
     /// id's table number names once a page or settlement carried one of its rows.
-    pub fn owner(&self, id: &str) -> Result<Option<String>, StorageError> {
-        if let Some(minted) = value::Minted::decode(id) {
-            return Ok(Some(minted.table.to_owned()));
+    pub fn owner(&self, id: value::RowId<'_>) -> Result<Option<String>, StorageError> {
+        match id {
+            value::RowId::Minted { table, .. } => Ok(Some(table.to_owned())),
+            value::RowId::Hosted { number, .. } => {
+                self.store.snapshot(|txn| txn.hosted_table(number))
+            }
         }
-        let Some(hosted) = value::Hosted::decode(id) else {
-            return Ok(None);
-        };
-        self.store.snapshot(|txn| txn.hosted_table(hosted.table))
     }
 
     /// The id every replica names `table`'s row `id` by, its lineage id: the id another replica
     /// minted for a row it inserted offline, which the store files under its hosted id, else the
     /// id the store holds it under (docs/laws/identity.md, Row lineage).
-    pub fn lineage(&self, table: &str, id: &str) -> Result<String, StorageError> {
-        if value::Hosted::decode(id).is_none() {
-            return Ok(id.to_owned());
-        }
+    pub fn lineage(&self, table: &str, id: value::RowId<'_>) -> Result<String, StorageError> {
+        let value::RowId::Hosted { text, .. } = id else {
+            return Ok(id.text().to_owned());
+        };
         self.store.snapshot(|txn| {
             Ident::decode(table)?;
             Ok(txn
-                .lineage_read(table, id)?
-                .unwrap_or_else(|| id.to_owned()))
+                .lineage_read(table, text)?
+                .unwrap_or_else(|| text.to_owned()))
         })
     }
 
-    /// Whether a write still pending may give `local_id` its hosted id: a file's held upload, or
-    /// a row's unsettled local write. Once neither stands, the id maps as it is now or never.
-    pub fn pending(&self, table: &str, local_id: &str) -> Result<bool, StorageError> {
+    /// Whether a write still pending may give the row `filing` resolved its hosted id: a file's
+    /// held upload, or a row's unsettled local write. Once neither stands, the id maps as it is
+    /// now or never.
+    pub fn pending(&self, table: &str, filing: &Filing<'_>) -> Result<bool, StorageError> {
+        let local_id = filing.id();
         self.store.read(|txn| {
             Ident::decode(table)?;
             txn.store().validate_id_mapping_table(table)?;
@@ -119,15 +111,13 @@ impl Id<'_> {
 }
 
 impl Local<'_> {
-    pub fn read(
-        &self,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<Option<String>, StorageError> {
+    /// The id the row `id` of `table` is filed under while a live mapping names `id` its hosted
+    /// id, as a settlement asks it of the ids an answer carries.
+    pub fn read(&self, table: &str, id: value::RowId<'_>) -> Result<Option<String>, StorageError> {
         self.store.read(|txn| {
             Ident::decode(table)?;
             txn.store().validate_id_mapping_table(table)?;
-            txn.local_id_for_server(table, server_document_id)
+            txn.local_id_for_server(table, id.text())
         })
     }
 }
@@ -157,16 +147,6 @@ impl Hosted<'_> {
         self.store.snapshot(|txn| {
             Ident::decode(table)?;
             txn.hosted_number(table)
-        })
-    }
-
-    /// The mapping hosted id `convex_id` of `table` resolves to: its live mapping, else the
-    /// deleted one created last.
-    pub fn read(&self, table: &str, convex_id: &str) -> Result<Option<IdMapping>, StorageError> {
-        self.store.snapshot(|txn| {
-            Ident::decode(table)?;
-            txn.store().validate_id_mapping_table(table)?;
-            txn.id_hosted(table, convex_id)
         })
     }
 }

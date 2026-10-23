@@ -5,9 +5,9 @@
 
 use storage::push::Checkpoint;
 use storage::walk::Walk;
+use storage::Filing;
 use value::{Domain, Hasher, Hex, Object, Value};
 
-use super::ids;
 use super::session::{fault, invalid, system, text, typed, unsupported, Fault, Session};
 
 pub(super) const CREATE: &str = "_component/embedded/rev:create";
@@ -203,11 +203,11 @@ impl Session<'_, '_> {
         if let Some(value) = &mut value {
             if let Some(walk) = self.table_walk(&row.table) {
                 walk.rewrite(value, &mut |tables, id| {
-                    if value::Hosted::decode(id).is_none() {
+                    let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) else {
                         return Ok(None);
-                    }
+                    };
                     for table in tables {
-                        let lineage = self.env.store.id().lineage(table, id)?;
+                        let lineage = self.env.store.id().lineage(table, row)?;
                         if lineage != id {
                             return Ok(Some(lineage));
                         }
@@ -221,13 +221,10 @@ impl Session<'_, '_> {
         hashed.insert("table", Value::String(row.table.clone()));
         hashed.insert(
             "row",
-            Value::String(
-                self.env
-                    .store
-                    .id()
-                    .lineage(&row.table, &row.id)
-                    .map_err(typed)?,
-            ),
+            Value::String(match value::RowId::decode(&row.id) {
+                Some(id) => self.env.store.id().lineage(&row.table, id).map_err(typed)?,
+                None => row.id.clone(),
+            }),
         );
         hashed.insert("deleted", Value::Boolean(row.deleted));
         hashed.insert(
@@ -257,21 +254,16 @@ impl Session<'_, '_> {
         if let Value::Object(fields) = &mut local {
             if let Some(value) = fields.get_mut("value") {
                 walk.rewrite(value, &mut |tables, id| {
-                    if ids::owner(id).is_some() {
+                    let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) else {
                         return Ok(None);
+                    };
+                    for table in tables {
+                        match self.env.store.id().resolve(table, row)? {
+                            Filing::Unbound { .. } => {}
+                            filing => return Ok(Some(filing.into_id())),
+                        }
                     }
-                    tables
-                        .iter()
-                        .find_map(|table| {
-                            self.env
-                                .store
-                                .id()
-                                .hosted()
-                                .read(table, id)
-                                .map(|found| found.map(|mapping| mapping.local_id))
-                                .transpose()
-                        })
-                        .transpose()
+                    Ok(None)
                 })
                 .map_err(typed)?;
             }
@@ -291,7 +283,7 @@ impl Session<'_, '_> {
             .filter(|path| {
                 pointer(value, path)
                     .and_then(Value::as_str)
-                    .is_some_and(|id| ids::owner(id).is_some())
+                    .is_some_and(|id| value::Minted::decode(id).is_some())
             })
             .map(|path| format!("/value{path}"))
             .collect()

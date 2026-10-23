@@ -8,12 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use remote::{QueryRefusal, RemoteCursor, RemoteSubscription, RemoteTick, TickEvent};
-use storage::{Binding, ColValue, ResultEntry, StorageError};
+use storage::{ColValue, ResultEntry, StorageError};
 use value::{Digest, Domain, Object, Value};
 
 use crate::client::Client;
 use crate::handlers::cursor::{self, Cursor};
-use crate::handlers::ids::owner;
 use crate::handlers::registry::{self, Placement, Registry};
 use crate::handlers::{rows, Done, Reads};
 use crate::outbox::Outbox;
@@ -640,12 +639,14 @@ impl Watches {
             let Some(Value::String(local)) = args.pointer(&pointer) else {
                 return Ok(None);
             };
-            let Some(table) = owner(local) else {
+            let Some(id) = value::RowId::decode(local) else {
                 continue;
             };
-            let local = local.clone();
+            let Some(table) = id.table() else {
+                continue;
+            };
             touched.insert((table.to_owned(), local.clone()));
-            let Some(hosted) = self.hosted_id(&local)? else {
+            let Some(hosted) = self.hosted_id(table, id)? else {
                 return Ok(None);
             };
             if let Some(slot) = args.pointer_mut(&pointer) {
@@ -698,11 +699,8 @@ impl Watches {
     /// The hosted id of the row this device minted `id` for, its deleted row's included: `None`
     /// until its insert settles. A settled row is filed under its hosted id with `id` kept as its
     /// lineage, so no mapping is keyed by `id` any more.
-    fn hosted_id(&self, id: &str) -> Result<Option<String>, StorageError> {
-        Ok(match self.store.id().bound(id)? {
-            Binding::Hosted(hosted) => Some(hosted),
-            Binding::Unsettled | Binding::Unbound => None,
-        })
+    fn hosted_id(&self, table: &str, id: value::RowId<'_>) -> Result<Option<String>, StorageError> {
+        Ok(self.store.id().resolve(table, id)?.hosted())
     }
 
     /// The hosted boundary a device cursor stands after: its row and the index values it read
@@ -723,13 +721,14 @@ impl Watches {
                 "pagination cursor has no document boundary".to_owned(),
             ));
         };
-        let convex_id = if let Some(table) = owner(row) {
+        let named = value::RowId::decode(row);
+        let convex_id = if let Some((table, id)) = named.and_then(|id| Some((id.table()?, id))) {
             touched.insert((table.to_owned(), row.clone()));
-            let Some(convex_id) = self.hosted_id(row)? else {
+            let Some(convex_id) = self.hosted_id(table, id)? else {
                 return Ok(Boundary::Unmapped);
             };
             convex_id
-        } else if value::Hosted::decode(row).is_some() {
+        } else if named.is_some() {
             row.clone()
         } else {
             return Err(StorageError::InvalidArgument(
@@ -751,13 +750,16 @@ impl Watches {
                         entry.insert("missing", Value::Boolean(true));
                     }
                     Some(Value::String(text)) => {
-                        let mapped = match owner(&text) {
-                            Some(owned) => {
-                                touched.insert((owned.to_owned(), text.clone()));
-                                self.hosted_id(&text)?.unwrap_or(text)
+                        let named =
+                            value::RowId::decode(&text).and_then(|id| Some((id.table()?, id)));
+                        let mapped = match named {
+                            Some((table, id)) => {
+                                touched.insert((table.to_owned(), text.clone()));
+                                self.hosted_id(table, id)?
                             }
-                            None => text,
+                            None => None,
                         };
+                        let mapped = mapped.unwrap_or(text);
                         entry.insert("value", Value::String(mapped));
                     }
                     Some(value) => {
@@ -1124,7 +1126,11 @@ impl Watches {
         let Some(id) = last.as_deref() else {
             return Ok(None);
         };
-        let Some(table) = self.store.id().owner(id)? else {
+        let Some(table) = value::RowId::decode(id)
+            .map(|named| self.store.id().owner(named))
+            .transpose()?
+            .flatten()
+        else {
             return Ok(None);
         };
         let table = table.as_str();
