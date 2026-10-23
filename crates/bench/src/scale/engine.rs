@@ -30,6 +30,9 @@
 //! - `tree clones` (Q15): a tree of `n` nodes, none persisted, cloned and placed into once, in
 //!   allocations and bytes: a clone shares the items it must rebuild and the lists it must write.
 //! - `members` (Q8): the edits one more member authors against a set of `n`, in allocations.
+//! - `plain appends` (Q17): the edits one more value at the end authors against a list of `n`
+//!   plain values, in allocations: the values written where the base holds them name its items
+//!   in place, never through a key each.
 //! - `settle` (Q9): a record moving `k` items of a list of plain values, each retracted since or
 //!   moved since by another writer, and the laws its placements leave: linear in `k`.
 //! - `overlaps` (M1): `n` stretches under `n` keys over a rich text, each overlapping every
@@ -719,6 +722,37 @@ fn members(n: u64) -> Result<Cost, String> {
     authored(&Kind::Set, held, &Value::Array(written))
 }
 
+/// A list of `n` plain values, one more written at its end.
+fn appends(n: u64) -> Result<Cost, String> {
+    let mut field = Field::new(&Kind::List(Box::new(Kind::Value))).map_err(fail)?;
+    let value = |at: u64| Value::Int64(i64::try_from(at).unwrap_or(i64::MAX));
+    let values: Vec<Value> = (0..n).map(value).collect();
+    place(
+        &mut field,
+        1,
+        0,
+        &edit(
+            Vec::new(),
+            ListEdit::Place {
+                parent: None,
+                left: None,
+                values: values.clone(),
+            },
+        ),
+    )?;
+    let written = Value::Array(values.into_iter().chain([value(n)]).collect());
+    let (usage, authored) = HEAP.measure(|| Diff::edits(&field, &written, typist(), 1 << 20));
+    if authored.map_err(fail)?.len() != 1 {
+        return Err("the append authors more than one edit".to_owned());
+    }
+    Ok(Cost {
+        reads: 0,
+        blocks: usage.blocks,
+        bytes: 0,
+        steps: 0,
+    })
+}
+
 /// A gate's lines, as `run.ts --race scale` reads them (`gate` and its JSON): one for each count
 /// it measured, each flat when its count at `10n` is at most twice its count at `n`.
 fn line(
@@ -1075,6 +1109,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         line("Q7", "assigns", 100, assigns(100)?, assigns(1_000)?),
         line("Q15", "tree clones", 600, trees(600)?, trees(6_000)?),
         line("Q8", "members", 500, members(500)?, members(5_000)?),
+        line("Q17", "plain appends", 800, appends(800)?, appends(8_000)?),
         linear("Q9", "settle", 1_000, settles(1_000)?, settles(10_000)?),
         linear("M1", "overlaps", 50, overlaps(50)?, overlaps(500)?),
         linear("M2", "reopened", 50, reopened(50)?, reopened(500)?),

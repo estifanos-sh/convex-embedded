@@ -16,11 +16,15 @@
  * - `containers` (Q16): a tree of `n` sibling lists persisted and opened, asked whether it holds a
  *   page of its last list, counted in the sibling slots read: one, as a page's container names its
  *   list through an index.
+ * - `appends` (Q17): one more value written at the end of a list of `n` plain values, counted in
+ *   the keys the write law spells out: one, as the values written where the base holds them name
+ *   its items in place.
  */
 import type { Value } from "convex/values";
 
 import { Diff } from "../../src/sequence/diff";
 import { Id, Writer } from "../../src/sequence/id";
+import { Key } from "../../src/sequence/key";
 import type { Kind } from "../../src/sequence/schema";
 import { Field } from "../../src/sequence/v2/field";
 import { Slots } from "../../src/sequence/v2/slots";
@@ -170,6 +174,28 @@ export class ListCost {
       Slots.prototype.get = get;
     }
     return read;
+  }
+
+  /** The keys the write law spells out for one more value at the end of `n` plain values. */
+  static appends(this: void, n: number): number {
+    const values: Value[] = [];
+    for (let at = 0; at < n; at++) values.push(BigInt(at));
+    const field = new Field({ kind: "list", item: { kind: "value" } });
+    placed(field, typist, 0, 1, 0, [{ kind: "place", parent: undefined, left: undefined, values }]);
+    const written = [...values, BigInt(n)];
+    const text = Key.text;
+    let spelled = 0;
+    Key.text = (value) => {
+      spelled += 1;
+      return text(value);
+    };
+    try {
+      if (Diff.edits(field, written, typist, n + 1).length !== 1)
+        throw new RangeError("the append authors more than one edit");
+    } finally {
+      Key.text = text;
+    }
+    return spelled;
   }
 
   /** Both of `#settle`'s records at `k`, summed. */

@@ -259,6 +259,14 @@ export class Scale {
         large: ListCost.containers(6_000),
       },
       {
+        item: "Q17",
+        name: "plain appends",
+        unit: "keys spelled",
+        n: 800,
+        small: ListCost.appends(800),
+        large: ListCost.appends(8_000),
+      },
+      {
         item: "Q3",
         name: "text compile",
         unit: "code units read per 100 scalars",

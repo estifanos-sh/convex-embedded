@@ -272,14 +272,30 @@ class Layouts {
     if (this.by.has(parent)) return;
     const { lists, nodes, shape } = this;
     const old = lists.of(parent);
-    old.forEach((item, at) => {
-      this.#at[item] = at;
-    });
     const index = parent === NONE ? NONE : (shape.kept[parent] ?? NONE);
-    const written: Int32Array | readonly number[] =
-      parent !== NONE && index === NONE ? [] : shape.written.of(index);
+    const written: Int32Array =
+      parent !== NONE && index === NONE ? new Int32Array(0) : shape.written.of(index);
+    // The items the value keeps where the base holds them, counted from either end, extend every
+    // increasing run of the items between, and `lis` over the whole list picks them with its pick
+    // over the items between, so only those are ranked.
+    const held = (at: number, item: number): boolean => {
+      const id = nodes[at]?.id ?? NONE;
+      return id === item && under(shape, id, parent);
+    };
+    const limit = Math.min(written.length, old.length);
+    let front = 0;
+    while (front < limit && held(written[front] ?? 0, old[front] ?? 0)) front++;
+    let back = 0;
+    while (
+      back < limit - front &&
+      held(written[written.length - 1 - back] ?? 0, old[old.length - 1 - back] ?? 0)
+    )
+      back++;
+    for (let at = 0; at < front; at++) this.#anchor[old[at] ?? 0] = 1;
+    for (let at = old.length - back; at < old.length; at++) this.#anchor[old[at] ?? 0] = 1;
+    for (let at = front; at < old.length - back; at++) this.#at[old[at] ?? 0] = at;
     const staying: number[] = [];
-    for (const at of written) {
+    for (const at of written.subarray(front, written.length - back)) {
       const id = nodes[at]?.id ?? NONE;
       if (id !== NONE && under(shape, id, parent)) staying.push(at);
     }
@@ -955,10 +971,21 @@ export class Diff {
       const held = new Map<string, number[]>();
       const base = lists.of(NONE);
       let at = 0;
+      // The values written where the base holds them, from the front, name the base's items
+      // there: every value's occurrence past them is the one counted from the start.
+      let front = 0;
+      let trimming = true;
       this.base.values(path, (value) => {
         const item = base[at];
         at += 1;
         if (item === undefined) return;
+        if (trimming) {
+          if (front < written.length && Key.same(value, written[front] ?? null)) {
+            front += 1;
+            return;
+          }
+          trimming = false;
+        }
         const key = Key.text(value);
         const queue = held.get(key);
         if (queue === undefined) held.set(key, [item]);
@@ -966,8 +993,10 @@ export class Diff {
       });
       // Each queue reversed once, so taking its next occurrence is a pop.
       for (const queue of held.values()) queue.reverse();
-      for (const value of written)
-        nodes.push({ id: held.get(Key.text(value))?.pop() ?? NONE, parent: NONE, value });
+      written.forEach((value, at) => {
+        const id = at < front ? (base[at] ?? NONE) : (held.get(Key.text(value))?.pop() ?? NONE);
+        nodes.push({ id, parent: NONE, value });
+      });
       return nodes;
     }
     const tree = kind.kind === "tree";

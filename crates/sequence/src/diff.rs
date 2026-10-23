@@ -994,17 +994,40 @@ impl<'a> Diff<'a> {
         let mut nodes: Vec<Node<'v>> = Vec::with_capacity(items.len());
         if kind.plain() {
             let mut held: FxHashMap<Vec<u8>, VecDeque<u32>> = FxHashMap::default();
-            let mut base = lists.of(NONE).iter();
+            let listed = lists.of(NONE);
+            let mut base = listed.iter();
+            // The values written where the base holds them, from the front, name the base's items
+            // there: every value's occurrence past them is the one counted from the start.
+            let mut front = 0;
+            let mut trimming = true;
+            let (mut left, mut right) = (Vec::new(), Vec::new());
             self.base.values(path, &mut |value| {
-                if let Some(item) = base.next() {
-                    held.entry(Key::of(&value)).or_default().push_back(*item);
+                let Some(item) = base.next() else {
+                    return;
+                };
+                if trimming {
+                    if let Some(written) = items.get(front) {
+                        left.clear();
+                        Key::write(&value, &mut left);
+                        right.clear();
+                        Key::write(written, &mut right);
+                        if left == right {
+                            front += 1;
+                            return;
+                        }
+                    }
+                    trimming = false;
                 }
+                held.entry(Key::of(&value)).or_default().push_back(*item);
             });
-            for value in items {
-                let id = held
-                    .get_mut(&Key::of(value))
-                    .and_then(VecDeque::pop_front)
-                    .unwrap_or(NONE);
+            for (at, value) in items.iter().enumerate() {
+                let id = match listed.get(at) {
+                    Some(item) if at < front => *item,
+                    _ => held
+                        .get_mut(&Key::of(value))
+                        .and_then(VecDeque::pop_front)
+                        .unwrap_or(NONE),
+                };
                 nodes.push(Node {
                     id,
                     parent: NONE,
@@ -1301,17 +1324,39 @@ impl Layouts {
             self.new = vec![0; nodes.len()];
         }
         let old = lists.of(parent);
-        for (at, item) in old.iter().enumerate() {
-            self.at[*item as usize] = u32::try_from(at).unwrap_or(NONE);
-        }
         let index = if parent == NONE {
             Some(NONE)
         } else {
             Some(shape.kept[parent as usize]).filter(|index| *index != NONE)
         };
         let written: &[u32] = index.map_or(&[], |index| shape.written.of_parent(index));
-        let mut staying: Vec<u32> = Vec::with_capacity(written.len());
-        staying.extend(written.iter().copied().filter(|at| {
+        // The items the value keeps where the base holds them, counted from either end, extend
+        // every increasing run of the items between, and `lis` over the whole list picks them
+        // with its pick over the items between, so only those are ranked.
+        let held = |at: &u32, item: &u32| {
+            let id = nodes[*at as usize].id;
+            id == *item && shape.under(id, parent)
+        };
+        let front = written
+            .iter()
+            .zip(old)
+            .take_while(|(at, item)| held(at, item))
+            .count();
+        let back = written[front..]
+            .iter()
+            .rev()
+            .zip(old[front..].iter().rev())
+            .take_while(|(at, item)| held(at, item))
+            .count();
+        for item in old[..front].iter().chain(&old[old.len() - back..]) {
+            self.anchor[*item as usize] = true;
+        }
+        for (at, item) in (front..).zip(&old[front..old.len() - back]) {
+            self.at[*item as usize] = u32::try_from(at).unwrap_or(NONE);
+        }
+        let between = &written[front..written.len() - back];
+        let mut staying: Vec<u32> = Vec::with_capacity(between.len());
+        staying.extend(between.iter().copied().filter(|at| {
             let id = nodes[*at as usize].id;
             id != NONE && shape.under(id, parent)
         }));

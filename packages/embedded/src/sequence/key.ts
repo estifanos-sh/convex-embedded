@@ -29,8 +29,17 @@ export class Key {
     return Uint8Array.from(out);
   }
 
+  /** Whether `left` and `right` are one value: their keys' bytes are equal. */
+  static same(left: Value, right: Value): boolean {
+    const a: number[] = [];
+    const b: number[] = [];
+    Key.#write(left, a);
+    Key.#write(right, b);
+    return a.length === b.length && a.every((byte, at) => byte === b[at]);
+  }
+
   /** The key as text, for a map's lookups: its bytes in lowercase hex. */
-  static text(value: Value): string {
+  static text(this: void, value: Value): string {
     let out = "";
     for (const byte of Key.of(value)) out += byte.toString(16).padStart(2, "0");
     return out;
