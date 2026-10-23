@@ -1,0 +1,148 @@
+import { v } from "convex/values";
+
+import { replicated } from "./embedded";
+
+// The `plain` and `structured` product checks (`bench/plain.ts`, `bench/structured.ts`): every
+// write names the run's one sheet and its blocks by position, so a device and the deployment run
+// the same write whatever ids each holds.
+
+const clamp = (at: number, length: number): number => Math.max(0, Math.min(at, length));
+
+const spliced = (text: string, at: number, insert: string): string => {
+  const scalars = Array.from(text);
+  scalars.splice(clamp(at, scalars.length), 0, ...Array.from(insert));
+  return scalars.join("");
+};
+
+export const create = replicated.mutation({
+  args: { run: v.string(), name: v.string() },
+  handler: async (ctx, { run, name }) => {
+    await ctx.db.insert("sheets", { run, name, title: "", body: {} });
+    return null;
+  },
+});
+
+/** Writes the sheet's plain name, and nothing else of it. */
+export const rename = replicated.mutation({
+  args: { run: v.string(), name: v.string() },
+  handler: async (ctx, { run, name }) => {
+    const sheet = await ctx.db
+      .query("sheets")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (sheet === null) throw new Error(`no sheet for ${run}`);
+    await ctx.db.patch(sheet._id, { name });
+    return null;
+  },
+});
+
+/** Inserts `text` into the sheet's collaborative title at `at`, and writes nothing else of it. */
+export const retitle = replicated.mutation({
+  args: { run: v.string(), at: v.number(), text: v.string() },
+  handler: async (ctx, { run, at, text }) => {
+    const sheet = await ctx.db
+      .query("sheets")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (sheet === null) throw new Error(`no sheet for ${run}`);
+    await ctx.db.patch(sheet._id, { title: spliced(sheet.title, at, text) });
+    return null;
+  },
+});
+
+/** A new block holding `content`, placed at `at` in the sheet's body. */
+export const add = replicated.mutation({
+  args: { run: v.string(), at: v.number(), content: v.string() },
+  handler: async (ctx, { run, at, content }) => {
+    const sheet = await ctx.db
+      .query("sheets")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (sheet === null) throw new Error(`no sheet for ${run}`);
+    const block = await ctx.db.insert("blocks", { run, sheet: sheet._id, content });
+    const blocks = [...(sheet.body.blocks ?? [])];
+    blocks.splice(clamp(at, blocks.length), 0, block);
+    await ctx.db.patch(sheet._id, { body: { blocks } });
+    return null;
+  },
+});
+
+/** Moves the block at `from` to `to` in the sheet's body. */
+export const move = replicated.mutation({
+  args: { run: v.string(), from: v.number(), to: v.number() },
+  handler: async (ctx, { run, from, to }) => {
+    const sheet = await ctx.db
+      .query("sheets")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (sheet === null) throw new Error(`no sheet for ${run}`);
+    const blocks = [...(sheet.body.blocks ?? [])];
+    if (blocks.length === 0) return null;
+    const [moved] = blocks.splice(from % blocks.length, 1);
+    if (moved === undefined) return null;
+    blocks.splice(clamp(to, blocks.length), 0, moved);
+    await ctx.db.patch(sheet._id, { body: { blocks } });
+    return null;
+  },
+});
+
+/** Inserts `text` into the content of the block at `index`, when it is still a row. */
+export const type = replicated.mutation({
+  args: { run: v.string(), index: v.number(), at: v.number(), text: v.string() },
+  handler: async (ctx, { run, index, at, text }) => {
+    const sheet = await ctx.db
+      .query("sheets")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (sheet === null) throw new Error(`no sheet for ${run}`);
+    const blocks = sheet.body.blocks ?? [];
+    const id = blocks[index % Math.max(1, blocks.length)];
+    if (id === undefined) return null;
+    const block = await ctx.db.get(id);
+    if (block === null) return null;
+    await ctx.db.patch(block._id, { content: spliced(block.content, at, text) });
+    return null;
+  },
+});
+
+/** Deletes the block at `index`, its row and its place in the body. */
+export const remove = replicated.mutation({
+  args: { run: v.string(), index: v.number() },
+  handler: async (ctx, { run, index }) => {
+    const sheet = await ctx.db
+      .query("sheets")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (sheet === null) throw new Error(`no sheet for ${run}`);
+    const blocks = [...(sheet.body.blocks ?? [])];
+    if (blocks.length === 0) return null;
+    const [removed] = blocks.splice(index % blocks.length, 1);
+    if (removed === undefined) return null;
+    if ((await ctx.db.get(removed)) !== null) await ctx.db.delete(removed);
+    await ctx.db.patch(sheet._id, { body: { blocks } });
+    return null;
+  },
+});
+
+/**
+ * The run's sheet as a replica holds it, its ids aside: its name, its title, and each block of
+ * its body in order, `null` for an id whose row is gone.
+ */
+export const snapshot = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const sheet = await ctx.db
+      .query("sheets")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (sheet === null) return null;
+    const blocks = await Promise.all(
+      (sheet.body.blocks ?? []).map(async (id) => (await ctx.db.get(id))?.content ?? null),
+    );
+    return { name: sheet.name, title: sheet.title, blocks };
+  },
+});
+
+// Convex keeps this module's evaluated context for the next call it serves, so a warm call
+// evaluates no module (the embedded server and its engine); the module keeps no state.
+export const experimental_reuseContext = true;

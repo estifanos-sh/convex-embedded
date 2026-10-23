@@ -1,0 +1,226 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+
+import { ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
+import type { Value } from "convex/values";
+
+import { Footprint } from "./linear/footprint";
+import type { Row } from "./linear/measure";
+import { Replica } from "./linear/replica";
+import type { Setting } from "./search";
+import { Verdict } from "./verdict";
+
+const reference = (name: string) => makeFunctionReference<"mutation">(`structured:${name}`);
+const create = reference("create");
+const snapshot = makeFunctionReference<"query">("structured:snapshot");
+
+type Sheet = { name: string; title: string; blocks: (string | null)[] } | null;
+
+/** One step a case draws: a device's write, or its going offline or coming back. */
+type Step =
+  | { device: number; kind: "offline" | "online" }
+  | { device: number; kind: string; args: Record<string, Value> };
+
+const WRITES = ["add", "add", "move", "type", "type", "retitle", "remove"] as const;
+
+/**
+ * The `structured` product check: concurrent block editing converges (docs/laws/conflicts.md,
+ * docs/laws/fields.md). Each case, from a seed of its own, draws 2 to 4 devices on the addon in
+ * this process and `STEPS` steps over one sheet (`linear/convex/structured.ts`): blocks added at
+ * a position of the body's `e.list(v.id("blocks"))`, moved, typed into and deleted, the sheet's
+ * collaborative title retitled, and devices going offline (reopening their store with no
+ * deployment) and coming back. No step waits for another device's write to land, so writes cross
+ * in flight and offline. When every device is back online and idle, every device must show what
+ * the deployment shows. A red case reports its seed and its steps.
+ *
+ * Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run by `EMBEDDED_BENCH_GUARD_MS`.
+ * It writes `PREFIX.backend.SCALE.structured.json` and exits 1 when red.
+ */
+export class StructuredCheck {
+  static readonly STEPS = 24;
+
+  private state = 0;
+
+  constructor(private readonly setting: Setting) {}
+
+  async run(): Promise<void> {
+    const { scale, out, guardMs } = this.setting;
+    let at = "start";
+    const verdict = new Verdict(out, scale, "structured");
+    const guard = setTimeout(
+      () => verdict.fail(`the check stalled past its guard at ${at}`),
+      guardMs,
+    );
+    const started = performance.now();
+    const cases = Math.max(4, Math.floor(scale / 20));
+    const failures: string[] = [];
+    const results: { seed: number; devices: number; steps: number; ms: number; pass: boolean }[] =
+      [];
+    for (let seed = 1; seed <= cases; seed += 1) {
+      at = `case ${seed}`;
+      const begun = performance.now();
+      const found = await this.case(seed);
+      results.push({
+        seed,
+        devices: found.devices,
+        steps: StructuredCheck.STEPS,
+        ms: performance.now() - begun,
+        pass: found.failures.length === 0,
+      });
+      failures.push(...found.failures);
+    }
+    const ended = performance.now();
+    clearTimeout(guard);
+    const row: Row = {
+      browser: "node",
+      scale,
+      subject: "embedded",
+      workload: "structured",
+      phase: "once",
+      ops: cases * StructuredCheck.STEPS,
+      ms: ended - started,
+      io: undefined,
+      memory: { process: Footprint.read() },
+    };
+    const report = {
+      browser: "node",
+      rows: [row],
+      timed: [(performance.timeOrigin + started) / 1000, (performance.timeOrigin + ended) / 1000],
+      cases: results,
+      check: {
+        pass: failures.length === 0,
+        failures,
+        root: "not exposed by the product",
+        lost: 0,
+        intended: { heads: 0, rejected: 0 },
+        happened: { heads: 0, rejected: 0 },
+        cascade: { count: 0, records: 0, fraction: 0 },
+        devices: [{ device: 0, idle: true, valuesMatch: failures.length === 0 }],
+      },
+    };
+    for (const failure of failures) console.error(`structured: ${failure}`);
+    if (out !== undefined) {
+      const path = `${out}.backend.${scale}.structured.json`;
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, JSON.stringify(report, null, 2));
+    }
+    process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /** A uniform draw below `bound` from the case's seed (mulberry32). */
+  private draw(bound: number): number {
+    this.state = (this.state + 0x6d2b79f5) | 0;
+    let t = this.state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * bound);
+  }
+
+  private async case(seed: number): Promise<{ devices: number; failures: string[] }> {
+    const { url, stores, settleMs } = this.setting;
+    this.state = seed;
+    const count = 2 + this.draw(3);
+    const run = crypto.randomUUID().slice(0, 8);
+    const hosted = new ConvexHttpClient(url);
+    await hosted.mutation(create, { run, name: "sheet" });
+    const paths = Array.from({ length: count }, (_, device) =>
+      join(stores, `structured-${run}-${device}`, "store.db"),
+    );
+    const devices = paths.map((path) => new Replica(path, url));
+    const online = devices.map(() => true);
+    const stops: (() => void)[] = devices.map(() => () => {});
+    const bounded = <T>(waited: Promise<T>): Promise<T | undefined> =>
+      Promise.race([
+        waited,
+        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), settleMs)),
+      ]);
+    const reopen = async (device: number, replicating: boolean) => {
+      stops[device]?.();
+      await devices[device]?.close();
+      const replica = new Replica(paths[device] ?? "", url);
+      await replica.open(replicating);
+      devices[device] = replica;
+      online[device] = replicating;
+      stops[device] = replicating ? replica.watch(snapshot, { run }, () => {}) : () => {};
+    };
+    const failures: string[] = [];
+    for (const device of devices.keys()) {
+      await reopen(device, true);
+      const held = await bounded(
+        devices[device]?.until<Sheet>(snapshot, { run }, (sheet) => sheet !== null) ??
+          Promise.resolve(undefined),
+      );
+      if (held === undefined) failures.push(`seed ${seed}: device ${device} never held the sheet`);
+    }
+    if (failures.length > 0) return { devices: count, failures };
+
+    const steps: Step[] = [];
+    for (let step = 0; step < StructuredCheck.STEPS; step += 1) {
+      const device = this.draw(count);
+      const roll = this.draw(10);
+      if (roll === 0) steps.push({ device, kind: online[device] ? "offline" : "online" });
+      else {
+        const kind = WRITES[this.draw(WRITES.length)] ?? "add";
+        const text = "abc".charAt(this.draw(3)).repeat(1 + this.draw(3));
+        const args: Record<string, Value> =
+          kind === "add"
+            ? { run, at: this.draw(6), content: text }
+            : kind === "move"
+              ? { run, from: this.draw(6), to: this.draw(6) }
+              : kind === "type"
+                ? { run, index: this.draw(6), at: this.draw(4), text }
+                : kind === "retitle"
+                  ? { run, at: this.draw(4), text }
+                  : { run, index: this.draw(6) };
+        steps.push({ device, kind, args });
+      }
+      const drawn = steps[steps.length - 1];
+      if (drawn === undefined) continue;
+      if (drawn.kind === "offline" || drawn.kind === "online") {
+        await reopen(device, drawn.kind === "online");
+        continue;
+      }
+      if (!("args" in drawn)) continue;
+      try {
+        await devices[device]?.mutation(reference(drawn.kind), drawn.args);
+      } catch (error) {
+        failures.push(
+          `seed ${seed}: step ${step} ${drawn.kind} on device ${device} failed: ${String(error).slice(0, 200)}`,
+        );
+      }
+    }
+    for (const device of devices.keys()) if (!online[device]) await reopen(device, true);
+    for (const [device, replica] of devices.entries())
+      if ((await bounded(replica.idle().then(() => true))) === undefined)
+        failures.push(
+          `seed ${seed}: device ${device} never went idle: ${JSON.stringify(replica.state()).slice(0, 300)}`,
+        );
+    const there = (await hosted.query(snapshot, { run })) as Sheet;
+    const want = JSON.stringify(there);
+    for (const [device, replica] of devices.entries()) {
+      const seen = await bounded(
+        replica.until<Sheet>(snapshot, { run }, (sheet) => JSON.stringify(sheet) === want),
+      );
+      if (seen === undefined)
+        failures.push(
+          `seed ${seed}: device ${device} shows ${JSON.stringify(await replica.query(snapshot, { run }))} where the deployment shows ${want}`,
+        );
+    }
+    if (failures.length > 0)
+      failures.push(
+        `seed ${seed}: ${count} devices, steps ${JSON.stringify(
+          steps.map((step) =>
+            "args" in step
+              ? { device: step.device, kind: step.kind, ...step.args, run: undefined }
+              : step,
+          ),
+        )}`,
+      );
+    for (const [device, replica] of devices.entries()) {
+      stops[device]?.();
+      await replica.destroy();
+    }
+    return { devices: count, failures };
+  }
+}

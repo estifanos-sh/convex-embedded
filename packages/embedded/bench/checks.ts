@@ -18,6 +18,8 @@ import { WatchCheck } from "./watch";
 import { DemandCheck } from "./demand";
 import { LargeCheck } from "./large";
 import { UnionsCheck } from "./unions";
+import { PlainCheck } from "./plain";
+import { StructuredCheck } from "./structured";
 import { linearSizes } from "./linear/sizes";
 import { NestedCheck } from "./nested";
 import { CeilingCheck } from "./ceiling";
@@ -234,6 +236,8 @@ const SPECS: Record<string, Spec> = {
   collect: { devices: 1, notes: 0, into: one },
   large: { devices: 1, notes: 0, into: one },
   unions: { devices: 1, notes: 0, into: one },
+  plain: { devices: 2, notes: 0, into: one },
+  structured: { devices: 4, notes: 0, into: one },
 };
 const spec: Spec | undefined =
   spread === null
@@ -428,6 +432,10 @@ if (workload === "search") {
   await new LargeCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "unions") {
   await new UnionsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "plain") {
+  await new PlainCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "structured") {
+  await new StructuredCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "collect") {
   await new CollectCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (role === undefined) await parent();

@@ -279,7 +279,11 @@ private final class Watcher: Watching {
       default: return
       }
     } catch {
-      subscriber.onError(message: MobileConvexClient.failure(error).localizedDescription, value: nil)
+      let failure = MobileConvexClient.failure(error)
+      guard let typed = subscriber as? TypedSubscriber else {
+        return subscriber.onError(message: failure.localizedDescription, value: nil)
+      }
+      typed.onError(failure)
     }
   }
 }

@@ -163,4 +163,19 @@ export default defineEmbeddedSchema({
       }),
     ),
   }).index("by_run", ["run"]),
+  /**
+   * The `plain` and `structured` checks' documents (`linear/convex/structured.ts`): a plain name
+   * beside a collaborative title, and a body ordering the document's blocks by their ids.
+   */
+  sheets: replicatedTable({
+    run: v.string(),
+    name: v.string(),
+    title: e.text(),
+    body: e.doc(v.object({ blocks: v.optional(e.list(v.id("blocks"))) })),
+  }).index("by_run", ["run"]),
+  blocks: replicatedTable({
+    run: v.string(),
+    sheet: v.id("sheets"),
+    content: e.text(),
+  }).index("by_sheet", ["sheet"]),
 });

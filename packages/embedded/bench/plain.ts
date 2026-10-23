@@ -1,0 +1,187 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+
+import { ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
+
+import { Footprint } from "./linear/footprint";
+import type { Row } from "./linear/measure";
+import { Replica } from "./linear/replica";
+import type { Setting } from "./search";
+import { Verdict } from "./verdict";
+
+const create = makeFunctionReference<"mutation">("structured:create");
+const rename = makeFunctionReference<"mutation">("structured:rename");
+const retitle = makeFunctionReference<"mutation">("structured:retitle");
+const snapshot = makeFunctionReference<"query">("structured:snapshot");
+
+type Sheet = { name: string; title: string; blocks: (string | null)[] } | null;
+
+/**
+ * The `plain` product check: a plain write reaches every device, whatever that device wrote to
+ * the row before (docs/laws/fields.md, the write law: a write to a collaborative field authors
+ * that field alone). Two devices on the addon in this process hold one sheet, a plain `name`
+ * beside a collaborative `title`; the editor writes only the title, then the name is renamed:
+ *
+ * 1. `after`: the editor types into the title; once the deployment holds it, the renamer renames.
+ * 2. `hosted`: the editor types again; once it lands, the deployment renames through the same
+ *    mutation, run by no device.
+ * 3. `offline`: the editor types offline, comes back, and once it lands the renamer renames.
+ * 4. `concurrent`: the editor types and the renamer renames at once.
+ *
+ * Each stage ends when the deployment and both devices show the same name and title; a device
+ * that keeps its own copy of the plain name fails the stage. Every wait is bounded by
+ * `EMBEDDED_CHECKS_SETTLE_MS` and the run by `EMBEDDED_BENCH_GUARD_MS`. It writes
+ * `PREFIX.backend.SCALE.plain.json` and exits 1 when red.
+ */
+export class PlainCheck {
+  constructor(private readonly setting: Setting) {}
+
+  async run(): Promise<void> {
+    const { url, scale, out, stores, settleMs, guardMs } = this.setting;
+    let stage = "seed";
+    const verdict = new Verdict(out, scale, "plain");
+    const guard = setTimeout(
+      () => verdict.fail(`the check stalled past its guard at ${stage}`),
+      guardMs,
+    );
+    const hosted = new ConvexHttpClient(url);
+    const failures: string[] = [];
+    const stages: Record<string, { ms: number; adopted: boolean }> = {};
+    const started = performance.now();
+    const run = crypto.randomUUID().slice(0, 8);
+    await hosted.mutation(create, { run, name: "n0" });
+    const editorPath = join(stores, `plain-${run}-editor`, "store.db");
+    let editor = new Replica(editorPath, url);
+    const renamer = new Replica(join(stores, `plain-${run}-renamer`, "store.db"), url);
+    await editor.open(true);
+    await renamer.open(true);
+    const held = (device: Replica) => device.watch(snapshot, { run }, () => {});
+    let stopEditor = held(editor);
+    held(renamer);
+
+    const bounded = <T>(waited: Promise<T>): Promise<T | undefined> =>
+      Promise.race([
+        waited,
+        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), settleMs)),
+      ]);
+    const shown = (sheet: Sheet) => (sheet === null ? "none" : `${sheet.name} "${sheet.title}"`);
+    /** Waits until the deployment and both devices show `name` and one title; answers the title. */
+    const lands = async (name: string, title?: string): Promise<boolean> => {
+      const begun = performance.now();
+      const deadline = begun + settleMs;
+      let there: Sheet = null;
+      while (performance.now() < deadline) {
+        there = (await hosted.query(snapshot, { run })) as Sheet;
+        if (there !== null && there.name === name && (title === undefined || there.title === title))
+          break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      if (there === null || there.name !== name) {
+        failures.push(`${stage}: the deployment shows ${shown(there)}, not ${name}`);
+        stages[stage] = { ms: performance.now() - begun, adopted: false };
+        return false;
+      }
+      const want = there.title;
+      let adopted = true;
+      for (const [label, device] of [
+        ["editor", editor],
+        ["renamer", renamer],
+      ] as const) {
+        const seen = await bounded(
+          device.until<Sheet>(
+            snapshot,
+            { run },
+            (sheet) => sheet !== null && sheet.name === name && sheet.title === want,
+          ),
+        );
+        if (seen === undefined) {
+          adopted = false;
+          const last = (await device.query(snapshot, { run })) as Sheet;
+          failures.push(
+            `${stage}: the ${label} shows ${shown(last)} where the deployment shows ${shown(there)}`,
+          );
+        }
+      }
+      stages[stage] = { ms: performance.now() - begun, adopted };
+      return adopted;
+    };
+    await lands("n0");
+
+    stage = "after";
+    await editor.mutation(retitle, { run, at: 0, text: "ab" });
+    await lands("n0", "ab");
+    await renamer.mutation(rename, { run, name: "n1" });
+    await lands("n1");
+
+    stage = "hosted";
+    await editor.mutation(retitle, { run, at: 2, text: "cd" });
+    await lands("n1", "abcd");
+    await hosted.mutation(rename, { run, name: "n2" });
+    await lands("n2");
+
+    stage = "offline";
+    stopEditor();
+    await editor.close();
+    editor = new Replica(editorPath, url);
+    await editor.open(false);
+    await editor.mutation(retitle, { run, at: 0, text: "ef" });
+    await editor.close();
+    editor = new Replica(editorPath, url);
+    await editor.open(true);
+    stopEditor = held(editor);
+    await lands("n2", "efabcd");
+    await renamer.mutation(rename, { run, name: "n3" });
+    await lands("n3");
+
+    stage = "concurrent";
+    await Promise.all([
+      editor.mutation(retitle, { run, at: 1, text: "gh" }),
+      renamer.mutation(rename, { run, name: "n4" }),
+    ]);
+    await lands("n4");
+
+    stopEditor();
+    await editor.destroy();
+    await renamer.destroy();
+    const ended = performance.now();
+    clearTimeout(guard);
+    const row: Row = {
+      browser: "node",
+      scale,
+      subject: "embedded",
+      workload: "plain",
+      phase: "once",
+      ops: Object.keys(stages).length,
+      ms: ended - started,
+      io: undefined,
+      memory: { process: Footprint.read() },
+    };
+    const report = {
+      browser: "node",
+      rows: [row],
+      timed: [(performance.timeOrigin + started) / 1000, (performance.timeOrigin + ended) / 1000],
+      stages,
+      check: {
+        pass: failures.length === 0,
+        failures,
+        root: "not exposed by the product",
+        lost: 0,
+        intended: { heads: 0, rejected: 0 },
+        happened: { heads: 0, rejected: 0 },
+        cascade: { count: 0, records: 0, fraction: 0 },
+        devices: [
+          { device: 0, idle: true, valuesMatch: failures.length === 0 },
+          { device: 1, idle: true, valuesMatch: failures.length === 0 },
+        ],
+      },
+    };
+    for (const failure of failures) console.error(`plain: ${failure}`);
+    if (out !== undefined) {
+      const reportPath = `${out}.backend.${scale}.plain.json`;
+      await mkdir(dirname(reportPath), { recursive: true });
+      await writeFile(reportPath, JSON.stringify(report, null, 2));
+    }
+    process.exit(failures.length === 0 ? 0 : 1);
+  }
+}
