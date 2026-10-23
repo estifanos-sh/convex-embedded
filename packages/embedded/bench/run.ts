@@ -112,6 +112,7 @@ const CHECKS = [
   "reclaim",
   "held",
   "watch",
+  "refused",
   "demand",
   "overlap-open",
   "overlap-change",

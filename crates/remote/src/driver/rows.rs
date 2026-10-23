@@ -966,9 +966,14 @@ impl RowsLane {
     /// Drops a page whose rows the store may not hold as the deployment believes it does: its
     /// rows leave, the deployment forgets it, and its scope entry opens a fresh one.
     pub(crate) fn discard(&mut self, pulls: &mut PullLane, page_id: &str) {
+        let scope = self.pages.get(page_id).map(|held| held.scope.clone());
         self.forget(page_id);
         self.closing.insert(page_id.to_owned());
         Self::release(pulls, Self::key(page_id));
+        // A take closes the page but opens nothing: only a reconcile opens the entry.
+        if let Some(scope) = scope {
+            self.reopen(scope);
+        }
     }
 
     /// The store refused a page's rows. The deployment believes this replica holds what it

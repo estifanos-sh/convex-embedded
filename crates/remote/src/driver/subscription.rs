@@ -329,15 +329,25 @@ impl PullLane {
                     record,
                     carried,
                 } = *held;
+                let key = page.subscription.clone();
                 store
                     .remote()
                     .page()
                     .attempt()
-                    .write(&page.subscription, &receipt.page_id)?;
-                store
+                    .write(&key, &receipt.page_id)?;
+                let written = store
                     .remote()
                     .held()
-                    .write(page, &receipt, &record, &carried)
+                    .write(page, &receipt, &record, &carried);
+                // A write the store refused rolled back whole, so its attempt is known not
+                // applied: left unresolved, it would refuse every later write of the page.
+                if written.as_ref().is_err_and(|error| {
+                    !error.is_transient()
+                        && !matches!(error, storage::StorageError::CommitIndeterminate(_))
+                }) {
+                    store.remote().page().attempt().resolve(&key)?;
+                }
+                written
             }),
             RemoteWrite::Result(page) => session
                 .store

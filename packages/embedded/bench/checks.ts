@@ -14,6 +14,7 @@ import { Replica, type ReplicaPort } from "./linear/replica";
 import { CollectCheck } from "./collect";
 import { FilesCheck } from "./files";
 import { HeldCheck } from "./held";
+import { RefusedCheck } from "./refused";
 import { WatchCheck } from "./watch";
 import { DemandCheck } from "./demand";
 import { LargeCheck } from "./large";
@@ -102,6 +103,10 @@ import { Verdict } from "./verdict";
  *   leaves once that write settled and no held query lists it; the settlement of a write of a
  *   collaborative field alone carries its row, and a row the device inserted that the deployment's
  *   run did not make leaves once its writes settle (`held.ts`).
+ * - `refused`: docs/laws/pages.md (a page the store refuses): a held page whose row the device's
+ *   store cannot key reports the store's refusal once, with its code, after one whole re-read,
+ *   answers no stand-in, is read again on no device write, once on a change of the page, and
+ *   once more when the row is fixed, which it then answers (`refused.ts`).
  * - `collect`: a hosted mutation deletes notes a device holds whole: once the device releases its
  *   pins, every document of their fields is collected, the kept note's fields stay, and a
  *   retained revision still restores (`collect.ts`).
@@ -236,6 +241,7 @@ const SPECS: Record<string, Spec> = {
   reclaim: { devices: 1, notes: 0, into: one },
   held: { devices: 1, notes: 0, into: one },
   watch: { devices: 1, notes: 0, into: one },
+  refused: { devices: 1, notes: 0, into: one },
   demand: { devices: 1, notes: 0, into: one },
   "overlap-open": { devices: 1, notes: 0, into: one },
   "overlap-change": { devices: 1, notes: 0, into: one },
@@ -451,6 +457,8 @@ if (workload === "search") {
   await new ReclaimCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "watch") {
   await new WatchCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "refused") {
+  await new RefusedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (
   workload === "demand" ||
   workload === "overlap-open" ||
