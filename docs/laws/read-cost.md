@@ -75,7 +75,10 @@ answer page moves the overlay as it moves the canonical version, entry by entry:
 entry is applied to both, and the replica's own placed record lands where its fold already stands,
 taking the entry's tags ("Conflicts", Positions), so an answer costs its entries and a logarithmic
 factor, never the `n` records; the kept overlay it moved is written again in the same step, past
-every canonical page that step's checkpoint retired. The canonical version's own steps are logged
+every canonical page that step's checkpoint retired. A list item or a tree's sibling list waiting
+in the directory on either version so names no retired page: a checkpoint retires only the pages
+the steps it covers rewrote, and the overlay took each of those entries itself, restoring what
+they touched, or was folded again from the canonical version. The canonical version's own steps are logged
 past its checkpoint the same way: each weighs its bytes and the page bytes its answer read
 replaying the steps before it and projecting, which every later open reads again, and the next
 checkpoint is written once the steps weigh as much as the last checkpoint wrote; for a field of

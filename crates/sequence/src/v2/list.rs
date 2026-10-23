@@ -379,11 +379,23 @@ pub struct List {
     /// Each writer's sibling lists, by slot, holding its overrides or own-authored-delete marks:
     /// left once its expiry finds one holding none.
     holding: Sorted<(Writer, u32), ()>,
-    /// Each run of placement keys read or filed, by its first: its length and the list holding
-    /// it. A tree's runs are filed in its field's directory, read where a lookup steps while the
-    /// tree is `paged`.
+    /// A tree's runs of placement keys, none for a list, which files none.
+    runs: Option<Arc<Runs>>,
+    /// Items whose leaf must be rebuilt before a root is read.
+    stale: Sorted<Id, ()>,
+    /// Sibling lists changed since they were last written.
+    unsaved: Sorted<Option<Id>, ()>,
+    /// The field's reclaims, which every sibling list's order reads its authors through.
+    aliases: Aliases,
+}
+
+/// A tree's runs of placement keys and how it reads them.
+#[derive(Clone, Debug, Default)]
+struct Runs {
+    /// Each run read or filed, by its first: its length and the list holding it. The runs are
+    /// filed in the field's directory, read where a lookup steps while the tree is `paged`.
     keys: Sorted<Id, (u32, Option<Id>)>,
-    /// The runs filed since the list was last written, and the firsts of those a purge retired,
+    /// The runs filed since the tree was last written, and the firsts of those a purge retired,
     /// which a persist files in its directory and deletes there.
     unfiled: Sorted<Id, (u32, Option<Id>)>,
     retired: Sorted<Id, ()>,
@@ -392,12 +404,17 @@ pub struct List {
     paged: bool,
     absent: Sorted<Option<Id>, ()>,
     unheld: Sorted<Id, ()>,
-    /// Items whose leaf must be rebuilt before a root is read.
-    stale: Sorted<Id, ()>,
-    /// Sibling lists changed since they were last written.
-    unsaved: Sorted<Option<Id>, ()>,
-    /// The field's reclaims, which every sibling list's order reads its authors through.
-    aliases: Aliases,
+}
+
+impl Runs {
+    fn heap(&self) -> usize {
+        size_of::<Self>()
+            + self.keys.heap()
+            + self.unfiled.heap()
+            + self.retired.heap()
+            + self.absent.heap()
+            + self.unheld.heap()
+    }
 }
 
 /// An item's leaf before its slot is known, holding a plain item's value encoded: rebuilt, as
@@ -428,11 +445,7 @@ impl List {
             + self.siblings.heap()
             + self.history.heap()
             + self.holding.heap()
-            + self.keys.heap()
-            + self.unfiled.heap()
-            + self.retired.heap()
-            + self.absent.heap()
-            + self.unheld.heap()
+            + self.runs.as_deref().map_or(0, Runs::heap)
             + self.stale.heap()
             + self.unsaved.heap()
             + self.aliases.heap()
@@ -448,12 +461,7 @@ impl List {
             siblings: Sorted::default(),
             history: Sorted::default(),
             holding: Sorted::default(),
-            keys: Sorted::default(),
-            unfiled: Sorted::default(),
-            retired: Sorted::default(),
-            paged: false,
-            absent: Sorted::default(),
-            unheld: Sorted::default(),
+            runs: tree.then(Arc::default),
             stale: Sorted::default(),
             unsaved: Sorted::default(),
             aliases: Aliases::default(),
@@ -475,24 +483,32 @@ impl List {
 
     /// The run of placement keys holding `key`: its first, its length and its list.
     fn run(&self, key: &Id) -> Result<Filing, Error> {
-        if let Some((first, (len, parent))) = self.keys.below(key).filter(|(first, (len, _))| {
+        let Some(runs) = self.runs.as_deref() else {
+            return Err(Error::mismatch("a placement the list does not hold"));
+        };
+        if let Some((first, (len, parent))) = runs.keys.below(key).filter(|(first, (len, _))| {
             first.writer == key.writer && key.clock < first.clock + u64::from(*len)
         }) {
             return Ok((first, len, parent));
         }
-        if self.paged && self.unheld.below(key).is_none_or(|(held, ())| held != *key) {
+        if runs.paged && runs.unheld.below(key).is_none_or(|(held, ())| held != *key) {
             return Err(Error::unreached(self.container, Miss::Placement(*key)));
         }
         Err(Error::mismatch("a placement the list does not hold"))
     }
 
+    /// A tree's runs, to change: its own once a clone shared them.
+    fn runs(&mut self) -> Option<&mut Runs> {
+        self.runs.as_mut().map(Arc::make_mut)
+    }
+
     /// File a run of placement keys under the list holding it: a tree's, whose lists `holder`
     /// tells apart, filed in its field's directory by the next persist.
     fn index(&mut self, first: Id, len: u32, parent: Option<Id>) {
-        if self.tree {
-            self.keys.insert(first, (len, parent));
-            self.unfiled.insert(first, (len, parent));
-            self.retired.remove(&first, &first);
+        if let Some(runs) = self.runs() {
+            runs.keys.insert(first, (len, parent));
+            runs.unfiled.insert(first, (len, parent));
+            runs.retired.remove(&first, &first);
         }
     }
 
@@ -500,7 +516,7 @@ impl List {
     /// the runs filing them: each run they cover leaves, and what it holds past them is filed
     /// again.
     fn unindex(&mut self, first: &Id, len: u32) -> Result<(), Error> {
-        if !self.tree {
+        if self.runs.is_none() {
             return Ok(());
         }
         let end = first.clock + u64::from(len);
@@ -508,9 +524,11 @@ impl List {
         while at.clock < end {
             let (held, count, parent) = self.run(&at)?;
             let past = held.clock + u64::from(count);
-            self.keys.remove(&held, &held);
-            self.unfiled.remove(&held, &held);
-            self.retired.insert(held, ());
+            if let Some(runs) = self.runs() {
+                runs.keys.remove(&held, &held);
+                runs.unfiled.remove(&held, &held);
+                runs.retired.insert(held, ());
+            }
             if held.clock < first.clock {
                 let before = u32::try_from(first.clock - held.clock).unwrap_or(u32::MAX);
                 self.index(held, before, parent);
@@ -537,11 +555,21 @@ impl List {
     /// The runs a persist files in the directory since the list was last written, and the
     /// firsts of those it deletes there.
     pub fn entries(&mut self) -> (Vec<Filing>, Vec<Id>) {
-        let unfiled = std::mem::take(&mut self.unfiled)
+        if self
+            .runs
+            .as_deref()
+            .is_none_or(|runs| runs.unfiled.len() + runs.retired.len() == 0)
+        {
+            return (Vec::new(), Vec::new());
+        }
+        let Some(runs) = self.runs() else {
+            return (Vec::new(), Vec::new());
+        };
+        let unfiled = std::mem::take(&mut runs.unfiled)
             .all()
             .map(|(first, (len, parent))| (*first, *len, *parent))
             .collect();
-        let retired = std::mem::take(&mut self.retired)
+        let retired = std::mem::take(&mut runs.retired)
             .all()
             .map(|(first, ())| *first)
             .collect();
@@ -556,30 +584,40 @@ impl List {
             self.keyed(first, len, parent);
         }
         if self.run(key).is_err() {
-            self.unheld.insert(*key, ());
+            if let Some(runs) = self.runs() {
+                runs.unheld.insert(*key, ());
+            }
         }
     }
 
     /// Whether the list was opened at its tops and reads its sibling lists and runs from the
     /// directory where a lookup steps.
     #[must_use]
-    pub const fn paged(&self) -> bool {
-        self.paged
+    pub fn paged(&self) -> bool {
+        self.runs.as_deref().is_some_and(|runs| runs.paged)
     }
 
     /// Read the sibling lists and runs from the directory where a lookup steps (`Field::lazy`).
-    pub const fn page(&mut self) {
-        self.paged = true;
+    pub fn page(&mut self) {
+        if let Some(runs) = self.runs() {
+            runs.paged = true;
+        }
     }
 
     /// Every sibling list and run was read from the directory: none is looked up there again.
-    pub const fn unpage(&mut self) {
-        self.paged = false;
+    pub fn unpage(&mut self) {
+        if self.paged() {
+            if let Some(runs) = self.runs() {
+                runs.paged = false;
+            }
+        }
     }
 
     /// The directory holds no sibling list under `parent` (`Miss::List`).
     pub fn missing(&mut self, parent: Option<Id>) {
-        self.absent.insert(parent, ());
+        if let Some(runs) = self.runs() {
+            runs.absent.insert(parent, ());
+        }
     }
 
     /// Whether the list holds a sibling list under `parent`, restored.
@@ -600,11 +638,13 @@ impl List {
     fn find(&self, parent: Option<Id>) -> Result<Option<usize>, Error> {
         let slot = self.slot(parent);
         if slot.is_none()
-            && self.paged
-            && self
-                .absent
-                .below(&parent)
-                .is_none_or(|(held, ())| held != parent)
+            && self.runs.as_deref().is_some_and(|runs| {
+                runs.paged
+                    && runs
+                        .absent
+                        .below(&parent)
+                        .is_none_or(|(held, ())| held != parent)
+            })
         {
             return Err(Error::unreached(self.container, Miss::List(parent)));
         }
@@ -2233,22 +2273,25 @@ impl List {
         self.siblings()
             .filter(|sibling| !sibling.order.complete() || sibling.partial)
             .map(|sibling| sibling.order.container)
-            .chain(self.paged.then_some(self.container))
+            .chain(self.paged().then_some(self.container))
     }
 
     /// A run of keys a directory entry files: held from now on, but where the list filed or
     /// retired a run at its first since it was written, which is the one it holds.
     pub fn keyed(&mut self, first: Id, len: u32, parent: Option<Id>) {
-        let kept = self
+        let Some(runs) = self.runs() else {
+            return;
+        };
+        let kept = runs
             .unfiled
             .below(&first)
             .is_some_and(|(held, _)| held == first)
-            || self
+            || runs
                 .retired
                 .below(&first)
                 .is_some_and(|(held, ())| held == first);
         if !kept {
-            self.keys.insert(first, (len, parent));
+            runs.keys.insert(first, (len, parent));
         }
     }
 

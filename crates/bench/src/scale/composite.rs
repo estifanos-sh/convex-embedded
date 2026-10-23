@@ -31,6 +31,10 @@
 //!   wrote otherwise), its feed, refusals and `Clock` answers. None may be apart.
 //! - `reclaim wait`: the value a list of texts renders before a reclaim and after it, opened cold
 //!   with the item its moved record edits waiting in the directory (docs/laws/retention.md).
+//! - `retire wait <list of texts | tree>`: the kept overlay, read whole after each of 48 answers
+//!   that edit an item's text or a tree's sibling list waiting in the directory on both versions
+//!   while each answer's checkpoint retires their rows: a fold of the pending records again, and
+//!   every row it reads still standing.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -951,6 +955,200 @@ fn reclaim_wait(dir: &Path) -> Result<bool, StorageError> {
     Ok(pass)
 }
 
+/// One node of a tree, or item of a list, numbered `at`.
+fn numbered(at: usize) -> Value {
+    Value::Object(Object::from([("n", number(at))]))
+}
+
+/// The field `retire wait` starts from, held canonical: a list of eight items whose texts hold
+/// 3,000 characters each, or a tree of four roots of 200 children each.
+fn retire_seeded(dir: &Path, tree: bool) -> Result<Bench, StorageError> {
+    let kind = if tree {
+        Kind::Tree(Box::new(Kind::Map(vec![("n".to_owned(), Kind::Count)])))
+    } else {
+        Kind::List(Box::new(Kind::Map(vec![
+            ("n".to_owned(), Kind::Count),
+            ("s".to_owned(), Kind::Text),
+        ])))
+    };
+    let label = format!("scale-composite-retire-wait-{}", u8::from(tree));
+    let mut bench = Bench::open(dir, &label, &kind)?;
+    if tree {
+        for root in 0..4 {
+            bench.theirs(&|value| {
+                let mut items = items(value);
+                items.push(numbered(root));
+                Value::Array(items)
+            })?;
+            for held in (0..200).step_by(50) {
+                bench.theirs(&|value| {
+                    let mut items = items(value);
+                    if let Some(list) = siblings(&mut items, &[root]) {
+                        list.extend((held..held + 50).map(numbered));
+                    }
+                    Value::Array(items)
+                })?;
+            }
+        }
+    } else {
+        bench.theirs(&|_| {
+            Value::Array(
+                (0..8)
+                    .map(|at| {
+                        let text: String = (0..3_000)
+                            .map(|at| char::from(b'a' + u8::try_from(at % 26).unwrap_or(0)))
+                            .collect();
+                        Value::Object(Object::from([
+                            ("n", number(at)),
+                            ("s", Value::String(text)),
+                        ]))
+                    })
+                    .collect(),
+            )
+        })?;
+    }
+    retire_feed(&mut bench)?;
+    Ok(bench)
+}
+
+/// Every entry the device does not hold yet, an answer each: the device's own records placed.
+fn retire_feed(bench: &mut Bench) -> Result<u64, StorageError> {
+    let mut placed = 0;
+    while usize::try_from(bench.store().fields().seq(&bench.field)?).unwrap_or(usize::MAX)
+        < bench.log.len()
+    {
+        match bench.feed(1)? {
+            Fed::Applied { own, .. } => placed += u64::try_from(own.len()).unwrap_or(0),
+            fed => return Err(StorageError::Invariant(format!("a feed: {fed:?}"))),
+        }
+    }
+    Ok(placed)
+}
+
+/// `value` with container `at` (an item's text, or a root's children) given `count` of `mark`,
+/// or of nodes, at `offset`.
+fn retire_edit(
+    value: &Value,
+    tree: bool,
+    (at, offset): (usize, usize),
+    (mark, count): (char, usize),
+) -> Value {
+    let mut items = items(value);
+    if tree {
+        if let Some(list) = siblings(&mut items, &[at]) {
+            let offset = offset % (list.len() + 1);
+            for _ in 0..count {
+                list.insert(offset, numbered(offset));
+            }
+        }
+    } else if let Some(Value::Object(fields)) = items.get_mut(at) {
+        let mut text = match fields.get("s") {
+            Some(Value::String(text)) => text.clone(),
+            _ => String::new(),
+        };
+        let offset = offset % (text.len() + 1);
+        text.insert_str(offset, &mark.to_string().repeat(count));
+        fields.insert("s", Value::String(text));
+    }
+    Value::Array(items)
+}
+
+/// A container waiting in the directory on both versions while the canonical one checkpoints
+/// (docs/laws/read-cost.md, docs/laws/retention.md): a list of texts of eight items, each 3,000
+/// characters, or a tree of four roots of 200 children each, held canonical; the device's records
+/// pending in one text or sibling list, never sent; then another writer's edits of that container
+/// and of one no record touches, each answered alone, so each answer opens both versions with
+/// every item or sibling list waiting, and the canonical version checkpoints and retires their
+/// pages while the kept overlay names them. After each answer the overlay the store keeps, read
+/// whole, must be a fold of the pending records again, and no row it reads may be gone.
+fn retire_wait(dir: &Path, tree: bool) -> Result<bool, StorageError> {
+    let name = if tree { "tree" } else { "list of texts" };
+    let mut bench = retire_seeded(dir, tree)?;
+    let edit = |value: &Value, at, offset, mark| retire_edit(value, tree, (at, offset), mark);
+    let mut tally = Tally::default();
+    let mut checkpoints = std::collections::BTreeSet::new();
+    let mut own = 0u64;
+    for round in 0..48 {
+        bench.write(&|value| edit(value, 1, round, ('D', 40)))?;
+        bench.theirs(&|value| edit(value, 1, round * 37 + 11, ('X', 1)))?;
+        bench.theirs(&|value| edit(value, 2, round * 53 + 7, ('Y', 1)))?;
+        // Every sixth round the device's oldest record is placed as it wrote it: its own entry,
+        // which the canonical version places and the overlay promotes where its fold stands.
+        if round % 6 == 5 {
+            let fields = bench.store().fields();
+            let unsent = fields
+                .batch(0, usize::MAX)?
+                .into_iter()
+                .find(|held| !held.answered && !bench.sent.contains(&held.record.counter));
+            if let Some(held) = unsent {
+                let shown = fields
+                    .images(&bench.field, &[held.record.counter])?
+                    .into_iter()
+                    .next()
+                    .flatten();
+                bench.push(&|value| shown.clone().unwrap_or_else(|| value.clone()))?;
+            }
+        }
+        match retire_feed(&mut bench) {
+            Ok(placed) => own += placed,
+            Err(error) => {
+                tally.apart += 1;
+                tally
+                    .first
+                    .get_or_insert_with(|| format!("round {round}: {error}"));
+                break;
+            }
+        }
+        match bench.store().fields().parity(&bench.field) {
+            Ok(parity) => {
+                checkpoints.insert(parity.checkpoint);
+                tally.checks += 1;
+                tally.stored += u64::from(parity.stored);
+                if parity.kept != parity.folded {
+                    tally.apart += 1;
+                    tally.first.get_or_insert_with(|| {
+                        format!("round {round}: the kept overlay apart from the fold")
+                    });
+                }
+            }
+            Err(error) => {
+                tally.apart += 1;
+                tally
+                    .first
+                    .get_or_insert_with(|| format!("round {round}: {error}"));
+                break;
+            }
+        }
+    }
+    let checkpoints = u64::try_from(checkpoints.len()).unwrap_or(u64::MAX);
+    // The history must reach what it names: checkpoints retiring rows, the kept overlay read
+    // from its pages, and the device's own entries placed.
+    let reached = tally.stored > 0 && checkpoints > 2 && own > 0;
+    if let Some(first) = &tally.first {
+        eprintln!("retire wait {name}: {first}");
+    }
+    if !reached {
+        eprintln!(
+            "retire wait {name}: {} kept, {checkpoints} checkpoints, {own} own entries",
+            tally.stored
+        );
+    }
+    let pass = tally.apart == 0 && reached;
+    println!(
+        "{}",
+        super::gate(
+            "overlay",
+            &format!("retire wait {name}"),
+            "overlays apart or unread (N checks, M checkpoints)",
+            (tally.checks, checkpoints),
+            (tally.apart, tally.apart),
+            "0",
+            pass
+        )
+    );
+    Ok(pass)
+}
+
 #[derive(Default)]
 struct Tally {
     checks: u64,
@@ -1086,6 +1284,8 @@ const SALTS: usize = 4;
 pub(super) fn run(dir: &Path, reverse: bool) -> Result<bool, StorageError> {
     let blocks = "allocations";
     let mut pass = reclaim_wait(dir)?;
+    pass &= retire_wait(dir, false)?;
+    pass &= retire_wait(dir, true)?;
     let mut shapes = shapes();
     if reverse {
         shapes.reverse();

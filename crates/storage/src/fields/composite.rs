@@ -530,6 +530,7 @@ impl Composite {
         let kept = out.pop().ok_or_else(|| broken("a kept overlay"))?;
         Ok(super::Parity {
             stored,
+            checkpoint: self.meta.checkpoint,
             kept,
             folded,
         })
@@ -908,7 +909,10 @@ impl Composite {
 
     /// Before the rows a checkpoint retired are deleted, the fields held beside the canonical
     /// version that may still share them read in each path to them (`Field::reach_rows`): the
-    /// overlay, while it stands folded, and the version a replay stopped at.
+    /// overlay, while it stands folded, and the version a replay stopped at. A list item or
+    /// sibling list still waiting in the directory names none of them: a checkpoint retires only
+    /// pages the steps it covers rewrote, and the overlay took each of those entries itself,
+    /// restoring what they touched, or was folded again from the canonical version.
     fn shed(
         &mut self,
         keys: &Keys<'_>,

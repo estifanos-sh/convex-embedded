@@ -88,6 +88,9 @@ pub struct Field {
     /// The next page container a container or a tree's sibling list writes its pages under:
     /// handles differ across replicas and reopens, page containers never change.
     next: u32,
+    /// Whether a tree it holds reads its sibling lists and runs from the directory where a lookup
+    /// steps (`List::page`), so directory pages may stand unread.
+    paged: bool,
     /// Every container and sibling list by path, with the tops its pages are read from.
     directory: View,
     /// The sequence containers that may hold a tombstone, a dropped run, an override or an
@@ -149,6 +152,7 @@ impl Field {
             nodes: Slots::default(),
             items: Sorted::default(),
             next: 0,
+            paged: false,
             directory: View::of(0, Tree::Directory),
             history: Sorted::default(),
             holding: Sorted::default(),
@@ -1116,7 +1120,7 @@ impl Field {
             // A directory with entries waiting may hold pages not read: a replace that steps onto
             // one leaves it as it stood, as the copy it ran on is dropped, the page read, and it
             // runs again. With none waiting and no tree paged every page was read at open.
-            if self.unread.is_none() && self.lazy.is_empty() {
+            if self.unread.is_none() && !self.paged {
                 self.directory.replace(from, to, leaves)?;
                 continue;
             }
@@ -1602,16 +1606,19 @@ impl Field {
     /// list items wait there, restoring each waiting item a render cannot read off its entries:
     /// what renders the whole value reads every item it holds.
     pub fn read(&mut self, nodes: &dyn Nodes) -> Result<(), Error> {
-        let paged: Vec<u32> = self
-            .lazy
-            .all()
-            .map(|(_, handle)| *handle)
-            .filter(
-                |handle| matches!(&self.held(*handle).body, Container::List(list) if list.paged()),
-            )
-            .collect();
-        for handle in paged {
-            self.unpage(nodes, handle)?;
+        if self.paged {
+            self.paged = false;
+            let paged: Vec<u32> = self
+                .lazy
+                .all()
+                .map(|(_, handle)| *handle)
+                .filter(|handle| {
+                    matches!(&self.held(*handle).body, Container::List(list) if list.paged())
+                })
+                .collect();
+            for handle in paged {
+                self.unpage(nodes, handle)?;
+            }
         }
         if let Some(unread) = &self.unread {
             self.directory.read(nodes)?;
@@ -1805,6 +1812,7 @@ impl Field {
             nodes: Slots::default(),
             items: Sorted::default(),
             next,
+            paged: false,
             directory,
             history: Sorted::default(),
             holding: Sorted::default(),
@@ -1888,6 +1896,7 @@ impl Field {
             _ => return Ok(None),
         };
         self.lazy.insert(container, handle);
+        self.paged = true;
         let mut past = entry.key().get(..start).unwrap_or_default().to_vec();
         past.push(PAST);
         Ok(Some(past))

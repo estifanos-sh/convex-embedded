@@ -622,6 +622,7 @@ impl Shared {
         let kept = out.pop().ok_or_else(|| broken("a kept overlay"))?;
         Ok(super::Parity {
             stored,
+            checkpoint: self.meta.checkpoint,
             kept,
             folded,
         })

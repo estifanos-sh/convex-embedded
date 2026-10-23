@@ -112,6 +112,8 @@ enum Folding {
 #[derive(Clone, Debug)]
 pub struct Parity {
     pub stored: bool,
+    /// The version of the canonical checkpoint the field stands on.
+    pub checkpoint: u64,
     pub kept: (value::Value, [u8; 32]),
     pub folded: (value::Value, [u8; 32]),
 }
