@@ -244,7 +244,9 @@ impl Order {
             Miss::Slot(slot) => self.fill(nodes, *slot),
             Miss::Id(id) => self.seek_id(nodes, id),
             Miss::Page(row) => row.read(nodes),
-            Miss::Entry(_) => Err(Error::mismatch("an item's containers in an order")),
+            Miss::Entry(_) | Miss::Placement(_) | Miss::List(_) => {
+                Err(Error::mismatch("a directory entry in an order"))
+            }
         }
     }
 

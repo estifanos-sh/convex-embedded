@@ -180,9 +180,10 @@ one way, and none is lost or pushed twice:
   `crates/sequence/src/v2/aliases.rs`), resolved as each pair is added, so a chain of reclaims is
   one lookup; every own-run test reads a run's author through it, and a version's tops carry it, so
   every version and snapshot past the head that took it holds it. On the device a reclaim reaches
-  the containers the field holds, not a list item waiting in its directory entries (which holds no
-  override or mark): each text and list an item holds is restored reading its authors through the
-  reclaims of the list holding the item (`Field::aliased`), so the cost stays the overrides, marks
+  the containers the field holds, not a list item or a tree's sibling list waiting in its
+  directory entries (which holds no override or mark): each text and list an item holds is
+  restored reading its authors through the reclaims of the list holding the item
+  (`Field::aliased`), and each sibling list through those its tree's root list holds, so the cost stays the overrides, marks
   and pairs, and the item reads its authors as one restored before the reclaim does. The retired
   writer's overrides and marks become the fresh writer's. The device adds its pair in the
   rotation's transaction to

@@ -23,7 +23,7 @@ use super::held::Held;
 use super::inline::Inline;
 use super::integrate::FOLD;
 use super::keyed::{KeyedEdit, Map, Set};
-use super::list::{List, Settle};
+use super::list::{Filing, List, Settle};
 use super::mint::Mint;
 use super::ops::{Edit, EditForm, Op, OpForm};
 use super::run::Run;
@@ -119,14 +119,19 @@ struct Waiting {
     read: Sorted<(u32, Id), ()>,
 }
 
-/// A directory entry's first byte: a container's tops, or a sibling list's.
+/// A directory entry's first byte: a container's tops, a sibling list's, or a tree's run of
+/// placement keys.
 const CONTAINER: u8 = 0;
 const SIBLING_ENTRY: u8 = 1;
+const RUN_ENTRY: u8 = 2;
 /// A map's or set's entry form: the tops of its rows, or its leaves.
 const ROWS: u8 = 0;
 const LEAVES: u8 = 1;
-/// The byte after a list's path in a sibling list's directory key.
+/// The byte after a list's path in a sibling list's directory key, and in a run's: every key
+/// past a list's path sorts before the one byte past them both.
 const SIBLING: u8 = 2;
+const RUN: u8 = 3;
+const PAST: u8 = 4;
 
 /// A count's difference as the double its sum is.
 #[expect(
@@ -703,8 +708,20 @@ impl Field {
             Container::List(list) => {
                 let mut slots = HashMap::new();
                 for item in list.stale()? {
-                    if let Some(child) = self.item(handle, &item)? {
-                        slots.insert(item, self.slot(child, hashes)?);
+                    match self.item(handle, &item) {
+                        Ok(Some(child)) => {
+                            slots.insert(item, self.slot(child, hashes)?);
+                        }
+                        Ok(None) => {}
+                        // An item waiting in the directory holds what it held when its leaf was
+                        // built: a node whose children changed reads its slot off that leaf.
+                        Err(waiting @ Error::Unreached(_, Miss::Entry(_))) => {
+                            let Container::List(list) = &self.held(handle).body else {
+                                return Err(Error::mismatch("a list that is not one"));
+                            };
+                            slots.insert(item, list.slotted(&item)?.ok_or(waiting)?);
+                        }
+                        Err(error) => return Err(error),
                     }
                 }
                 let Container::List(list) = &mut self.node(handle).body else {
@@ -969,10 +986,11 @@ impl Field {
         }
     }
 
-    /// The path a directory key names, up to the end or a sibling list's `0x02`, into `path`.
+    /// The path a directory key names, up to the end, a sibling list's `0x02` or a run's `0x03`,
+    /// into `path`.
     fn unkeyed(key: &mut value::Reader<'_>, path: &mut Vec<Step>) -> Result<(), Error> {
         path.clear();
-        while key.rest().first().is_some_and(|byte| *byte != SIBLING) {
+        while key.rest().first().is_some_and(|byte| *byte < SIBLING) {
             path.push(match key.tag(2)? {
                 0 => Step::Key(key.str()?),
                 _ => Step::Item(super::codec::read_key_id(key)?),
@@ -984,7 +1002,7 @@ impl Field {
     /// A directory key's first item step: where it starts, its item and where it ends.
     fn first_item(key: &[u8]) -> Result<Option<(usize, Id, usize)>, Error> {
         let mut reader = value::Reader::new(key);
-        while reader.rest().first().is_some_and(|byte| *byte != SIBLING) {
+        while reader.rest().first().is_some_and(|byte| *byte < SIBLING) {
             let start = reader.at();
             if reader.tag(2)? == 0 {
                 reader.text()?;
@@ -997,10 +1015,11 @@ impl Field {
     }
 
     /// The slot the container a directory key names fills and its schema position, the key's
-    /// steps walked against the containers held, up to its end or a sibling list's `0x02`.
+    /// steps walked against the containers held, up to its end, a sibling list's `0x02` or a
+    /// run's `0x03`.
     fn located(&self, key: &mut value::Reader<'_>) -> Result<(Option<(u32, Link)>, u32), Error> {
         let mut parent: Option<(u32, Link)> = None;
-        while key.rest().first().is_some_and(|byte| *byte != SIBLING) {
+        while key.rest().first().is_some_and(|byte| *byte < SIBLING) {
             let above = match &parent {
                 None => 0,
                 Some((up, link)) => self.child(*up, link)?,
@@ -1054,38 +1073,50 @@ impl Field {
         out.finish()
     }
 
+    /// A tree's run of placement keys' directory key: its list's key, then `0x03 ‖ first`.
+    fn run(path: &[Step], first: &Id) -> Vec<u8> {
+        let mut out = value::Writer::new();
+        Self::entry(path, &mut out);
+        out.byte(RUN);
+        out.raw(&first.bytes());
+        out.finish()
+    }
+
     /// Set each directory entry `key` to its `data`, one filed `once` only when the directory
-    /// does not hold it: the entries that stand together in the directory, held or new, replaced
-    /// as one run, so a run of fresh containers rebuilds the pages it lands in once rather than
-    /// once an entry.
+    /// does not hold it, and delete each of no data: the entries that stand together in the
+    /// directory, held or new, replaced as one run, so a run of fresh containers rebuilds the
+    /// pages it lands in once rather than once an entry.
     fn enter(
         &mut self,
         nodes: &dyn Nodes,
-        mut entries: Vec<(Vec<u8>, Vec<u8>, bool)>,
+        mut entries: Vec<(Vec<u8>, Option<Vec<u8>>, bool)>,
     ) -> Result<(), Error> {
         entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let mut runs: Vec<(u64, u64, Vec<super::view::Leaf>)> = Vec::new();
         for (key, data, once) in entries {
             let (at, held) = self.seek(nodes, &key)?;
-            if once && held {
+            if (once || data.is_none()) && held == data.is_some() {
                 continue;
             }
-            let entry =
-                super::view::Leaf::new(&key, &key, 1, Some(super::view::Data::bytes(&data)))?;
+            let entry = data
+                .map(|data| {
+                    super::view::Leaf::new(&key, &key, 1, Some(super::view::Data::bytes(&data)))
+                })
+                .transpose()?;
             let to = at + u64::from(held);
             match runs.last_mut() {
                 Some((_, end, leaves)) if *end == at => {
                     *end = to;
-                    leaves.push(entry);
+                    leaves.extend(entry);
                 }
-                _ => runs.push((at, to, vec![entry])),
+                _ => runs.push((at, to, entry.into_iter().collect())),
             }
         }
         for (from, to, leaves) in runs.into_iter().rev() {
             // A directory with entries waiting may hold pages not read: a replace that steps onto
             // one leaves it as it stood, as the copy it ran on is dropped, the page read, and it
-            // runs again. With none waiting every page was read at open.
-            if self.unread.is_none() {
+            // runs again. With none waiting and no tree paged every page was read at open.
+            if self.unread.is_none() && self.lazy.is_empty() {
                 self.directory.replace(from, to, leaves)?;
                 continue;
             }
@@ -1177,7 +1208,18 @@ impl Field {
                         tops.byte(SIBLING_ENTRY);
                         tops.raw(&roots.encode());
                         Inline::write(&mut tops, inline.as_ref());
-                        entries.push((Self::sibling(&path, parent), tops.finish(), false));
+                        entries.push((Self::sibling(&path, parent), Some(tops.finish()), false));
+                    }
+                    let (runs, retired) = list.entries();
+                    for (first, len, parent) in runs {
+                        let mut run = value::Writer::new();
+                        run.byte(RUN_ENTRY);
+                        run.u32(len);
+                        run.option(parent.as_ref(), &mut |out, id| out.raw(&id.bytes()));
+                        entries.push((Self::run(&path, &first), Some(run.finish()), false));
+                    }
+                    for first in retired {
+                        entries.push((Self::run(&path, &first), None, false));
                     }
                 }
                 Container::Map(map) => node.inline = paged(&mut map.view, &mut data)?,
@@ -1201,7 +1243,7 @@ impl Field {
             let once = matches!(node.body, Container::List(_));
             let mut key = value::Writer::new();
             Self::entry(&path, &mut key);
-            entries.push((key.finish(), data.finish(), once));
+            entries.push((key.finish(), Some(data.finish()), once));
         }
         self.enter(&*nodes, entries)?;
         let top = self.directory.persist(nodes, hashes)?;
@@ -1236,7 +1278,22 @@ impl Field {
         let mut field = Self::opened(kind, nodes, tops, Some(&mut held))?;
         for group in groups {
             let Some((start, item, _)) = Self::first_item(&group)? else {
-                return Err(Error::mismatch("a listed item group of no item"));
+                let mut key = value::Reader::new(&group);
+                let mut path = Vec::new();
+                Self::unkeyed(&mut key, &mut path)?;
+                if key.byte()? != SIBLING {
+                    return Err(Error::mismatch("a listed group of no item or sibling list"));
+                }
+                let parent = key.option(&mut |key| super::codec::read_key_id(key))?;
+                key.finish()?;
+                let handle = field.handle(&path)?;
+                if let Container::List(list) = &field.held(handle).body {
+                    if list.paged() && !list.restored(parent) {
+                        let miss = Miss::List(parent);
+                        field.page_in(nodes, handle, &miss, Some(&mut held))?;
+                    }
+                }
+                continue;
             };
             let list = field.resolved(group.get(..start).unwrap_or_default())?;
             field.read_items(nodes, list, &[item], Some(&mut held))?;
@@ -1277,8 +1334,10 @@ impl Field {
 
     /// The directory key of every list item holding a map's or set's rows, or a text or a list
     /// that may hold history (a tombstone, a dropped run, an override or an own-authored-delete
-    /// mark): an open read in part restores those ([`Self::lazy`]), so expiry and collection
-    /// reach every container that holds history, and every other item waits in the directory.
+    /// mark), and of every sibling list of a tree no item holds that may hold history: an open
+    /// read in part restores those ([`Self::lazy`]), so expiry and collection reach every
+    /// container that holds history, and every other item and sibling list waits in the
+    /// directory.
     /// Each is restored in any field that holds one, so the restored containers name them all.
     fn groups(&self) -> BTreeSet<Vec<u8>> {
         let mut out = BTreeSet::new();
@@ -1290,6 +1349,14 @@ impl Field {
                 at = *above;
             }
             let node = self.held(handle);
+            if let (Container::List(list), false) = (&node.body, item) {
+                if list.tree {
+                    let path = self.path(handle);
+                    for sibling in list.history().filter(|sibling| sibling.parent.is_some()) {
+                        out.insert(Self::sibling(&path, sibling.parent));
+                    }
+                }
+            }
             let standing = !item
                 || match &node.body {
                     Container::Count(..) | Container::Cell(..) => true,
@@ -1398,6 +1465,19 @@ impl Field {
                 items.extend(list.stale()?);
             }
             return self.read_items(nodes, container, &items, None);
+        }
+        if let Miss::Placement(_) | Miss::List(_) = miss {
+            let handle = self
+                .lazy
+                .below(&container)
+                .filter(|(held, _)| *held == container)
+                .map(|(_, handle)| handle)
+                .ok_or_else(|| Error::mismatch("a tree the field does not hold"))?;
+            self.page_in(nodes, handle, miss, None)?;
+            if let Miss::Placement(key) = miss {
+                self.climb(nodes, handle, key)?;
+            }
+            return Ok(());
         }
         let handle = self
             .lazy
@@ -1522,6 +1602,17 @@ impl Field {
     /// list items wait there, restoring each waiting item a render cannot read off its entries:
     /// what renders the whole value reads every item it holds.
     pub fn read(&mut self, nodes: &dyn Nodes) -> Result<(), Error> {
+        let paged: Vec<u32> = self
+            .lazy
+            .all()
+            .map(|(_, handle)| *handle)
+            .filter(
+                |handle| matches!(&self.held(*handle).body, Container::List(list) if list.paged()),
+            )
+            .collect();
+        for handle in paged {
+            self.unpage(nodes, handle)?;
+        }
         if let Some(unread) = &self.unread {
             self.directory.read(nodes)?;
             let lists: Vec<u32> = if Self::deferred(&self.shapes.get(0).kind) {
@@ -1739,6 +1830,12 @@ impl Field {
                     continue;
                 }
             }
+            if waits {
+                if let Some(past) = field.skips(&entry)? {
+                    at = field.seek(nodes, &past)?.0;
+                    continue;
+                }
+            }
             at += 1;
             field.entered_at(
                 nodes,
@@ -1751,6 +1848,203 @@ impl Field {
         field.siblings(nodes, siblings, lists)?;
         field.aliased(0);
         Ok(field)
+    }
+
+    /// A tree opened at its tops restores its root list alone: at its first other sibling list's
+    /// entry, or its first run's, it reads every other from the directory where a lookup steps
+    /// (`List::page`), and an open goes on past its entries, at the key this answers.
+    fn skips(&mut self, entry: &super::view::Leaf) -> Result<Option<Vec<u8>>, Error> {
+        if entry
+            .data()
+            .is_none_or(|data| data.first() == Some(&CONTAINER))
+        {
+            return Ok(None);
+        }
+        let mut key = value::Reader::new(entry.key());
+        while key.rest().first().is_some_and(|byte| *byte < SIBLING) {
+            if key.tag(2)? == 0 {
+                key.text()?;
+            } else {
+                super::codec::read_key_id(&mut key)?;
+            }
+        }
+        let start = key.at();
+        let paged = match key.rest() {
+            [RUN, ..] => true,
+            [SIBLING, rest @ ..] => rest.first().is_some_and(|tag| *tag != 0),
+            _ => false,
+        };
+        if !paged {
+            return Ok(None);
+        }
+        let mut path = Vec::new();
+        Self::unkeyed(&mut value::Reader::new(entry.key()), &mut path)?;
+        let handle = self.handle(&path)?;
+        let container = match &mut self.node(handle).body {
+            Container::List(list) if list.tree => {
+                list.page();
+                list.container
+            }
+            _ => return Ok(None),
+        };
+        self.lazy.insert(container, handle);
+        let mut past = entry.key().get(..start).unwrap_or_default().to_vec();
+        past.push(PAST);
+        Ok(Some(past))
+    }
+
+    /// Read in what `miss` names in paged tree `handle` from the directory: the sibling list
+    /// under a node, restored at its tops, or the run filing which list holds a placement.
+    fn page_in(
+        &mut self,
+        nodes: &dyn Nodes,
+        handle: u32,
+        miss: &Miss,
+        lists: Option<&mut BTreeMap<u32, super::text::Lists>>,
+    ) -> Result<(), Error> {
+        let path = self.path(handle);
+        match miss {
+            Miss::List(parent) => {
+                let key = Self::sibling(&path, *parent);
+                let (at, held) = self.seek(nodes, &key)?;
+                let entry = if held {
+                    Self::paging(nodes, &mut || self.directory.leaf(at))?
+                } else {
+                    None
+                };
+                let next = &mut self.next;
+                let Container::List(list) = &mut self.nodes[handle as usize].body else {
+                    return Err(Error::mismatch("a sibling list of no list"));
+                };
+                let Some((_, entry)) = entry else {
+                    list.missing(*parent);
+                    return Ok(());
+                };
+                let data = entry
+                    .data()
+                    .and_then(|data| data.strip_prefix(&[SIBLING_ENTRY]))
+                    .ok_or_else(|| Error::mismatch("a sibling entry of no tops"))?;
+                let mut tops = value::Reader::new(data);
+                let roots = Roots::read(&mut tops)?;
+                let inline = Inline::read(&mut tops)?;
+                tops.finish()?;
+                // A sibling list holding overrides or marks was restored at open (`Self::lists`),
+                // so one read here holds none but those `lists` names.
+                let held = roots
+                    .order
+                    .as_ref()
+                    .and_then(|top| {
+                        lists.and_then(|lists| lists.remove(&top.key.position.container))
+                    })
+                    .unwrap_or_default();
+                list.restore(*parent, nodes, (&roots, inline), next, Some(held))?;
+                for container in list.lazy() {
+                    self.lazy.insert(container, handle);
+                }
+                Ok(())
+            }
+            Miss::Placement(key) => {
+                let mut prefix = Self::run(&path, key);
+                let (at, held) = self.seek(nodes, &prefix)?;
+                prefix.truncate(prefix.len() - ID);
+                let entry = match at.checked_sub(u64::from(!held)) {
+                    Some(at) => Self::paging(nodes, &mut || self.directory.leaf(at))?,
+                    None => None,
+                };
+                let run = match entry {
+                    Some((_, entry)) => match entry.key().strip_prefix(&prefix[..]) {
+                        Some(first) => Some(Self::filed(first, entry.data())?),
+                        None => None,
+                    },
+                    None => None,
+                };
+                let Container::List(list) = &mut self.node(handle).body else {
+                    return Err(Error::mismatch("a run of no list"));
+                };
+                list.found(key, run);
+                Ok(())
+            }
+            _ => Err(Error::mismatch("a directory miss of no tree")),
+        }
+    }
+
+    /// Read in, from paged tree `handle`'s directory and its orders' pages, the path from
+    /// placement `key`'s node to its root (`List::climb`): a walk that looks a node up in a tree
+    /// walks its ancestors next, so the work it reaches runs again once, not once a level.
+    fn climb(&mut self, nodes: &dyn Nodes, handle: u32, key: &Id) -> Result<(), Error> {
+        loop {
+            let Container::List(list) = &self.held(handle).body else {
+                return Err(Error::mismatch("a climb of no tree"));
+            };
+            match list.climb(key) {
+                Err(Error::Unreached(container, miss)) => match miss {
+                    Miss::Placement(_) | Miss::List(_) => {
+                        self.page_in(nodes, handle, &miss, None)?;
+                    }
+                    miss => self.fill_order(nodes, container, &miss)?,
+                },
+                done => return done,
+            }
+        }
+    }
+
+    /// The run of placement keys a run's directory entry files: its first, read off its key past
+    /// `0x03`, its length and the list holding it.
+    fn filed(first: &[u8], data: Option<&[u8]>) -> Result<Filing, Error> {
+        let first = Id::decode(first).ok_or_else(|| Error::mismatch("a run keyed by no id"))?;
+        let data = data
+            .and_then(|data| data.strip_prefix(&[RUN_ENTRY]))
+            .ok_or_else(|| Error::mismatch("a run's entry of no run"))?;
+        let mut reader = value::Reader::new(data);
+        let len = reader.u32()?;
+        let parent = reader.option(&mut |reader| super::codec::read_key_id(reader))?;
+        reader.finish()?;
+        Ok((first, len, parent))
+    }
+
+    /// Read every sibling list and run paged tree `handle` leaves in the directory: what renders
+    /// the whole value reads every node.
+    fn unpage(&mut self, nodes: &dyn Nodes, handle: u32) -> Result<(), Error> {
+        let mut prefix = value::Writer::new();
+        Self::entry(&self.path(handle), &mut prefix);
+        let prefix = prefix.finish();
+        let mut from = prefix.clone();
+        from.push(SIBLING);
+        let (mut at, _) = self.seek(nodes, &from)?;
+        let mut siblings = Vec::new();
+        while let Some((_, entry)) = Self::paging(nodes, &mut || self.directory.leaf(at))? {
+            at += 1;
+            let Some(rest) = entry.key().strip_prefix(&prefix[..]) else {
+                break;
+            };
+            match rest.split_first() {
+                Some((&SIBLING, parent)) => {
+                    let parent = value::Reader::new(parent)
+                        .option(&mut |reader| super::codec::read_key_id(reader))?;
+                    siblings.push(parent);
+                }
+                Some((&RUN, first)) => {
+                    let (first, len, parent) = Self::filed(first, entry.data())?;
+                    if let Container::List(list) = &mut self.node(handle).body {
+                        list.keyed(first, len, parent);
+                    }
+                }
+                _ => break,
+            }
+        }
+        for parent in siblings {
+            let restored = match &self.held(handle).body {
+                Container::List(list) => list.restored(parent),
+                _ => true,
+            };
+            if !restored {
+                self.page_in(nodes, handle, &Miss::List(parent), None)?;
+            }
+        }
+        if let Container::List(list) = &mut self.node(handle).body {
+            list.unpage();
+        }
+        Ok(())
     }
 
     /// Restore the container directory entry `entry` names, or keep its sibling list in
@@ -1772,6 +2066,19 @@ impl Field {
                 let slot = self.located(&mut key)?;
                 key.finish()?;
                 self.restore(nodes, slot, rest, lists)
+            }
+            Some((&RUN_ENTRY, _)) => {
+                Self::unkeyed(&mut key, path)?;
+                if key.byte()? != RUN {
+                    return Err(Error::mismatch("a run's entry keyed by no list"));
+                }
+                let (first, len, parent) = Self::filed(key.rest(), Some(data))?;
+                let handle = self.handle(path)?;
+                let Container::List(list) = &mut self.node(handle).body else {
+                    return Err(Error::mismatch("a run's entry of no list"));
+                };
+                list.keyed(first, len, parent);
+                Ok(())
             }
             Some((&SIBLING_ENTRY, rest)) => {
                 Self::unkeyed(&mut key, path)?;

@@ -216,9 +216,42 @@ impl Samples {
             paged.drop_generation(0);
             paged.finish(&mut staged, None)?;
             Self::field(keys, &mut staged)?;
+            Self::tree(keys, &mut staged)?;
         }
         staged.apply(keys);
         Ok(())
+    }
+
+    /// A tree's pages: a node holding a child, so its directory files a sibling list beside the
+    /// root's and the runs naming which list holds each placement.
+    fn tree(keys: &mut Keys<'_>, staged: &mut Writes) -> Result<(), StorageError> {
+        let prefix = Self::prefix(keys, "outline")?;
+        let kind = Kind::Tree(Box::new(Kind::Map(vec![("n".to_owned(), Kind::Count)])));
+        let mut field = v2::Field::new(&kind).map_err(engine)?;
+        let child = Value::Object(Object::from([("n", Value::Float64(2.0))]));
+        let node = Value::Object(Object::from([
+            ("n", Value::Float64(1.0)),
+            ("children", Value::Array(vec![child])),
+        ]));
+        let writer = Writer::replica("replica");
+        let changes = Diff::edits(&field, &Value::Array(vec![node]), writer, 1).map_err(engine)?;
+        let placing = Placing {
+            writer,
+            base: 0,
+            pin: 0,
+            seq: 1,
+            own: true,
+            names: false,
+        };
+        field
+            .resolve(changes, &placing, &mut v2::Mint::new(writer, 1))
+            .map_err(engine)?;
+        let mut paged = Paged::new(keys, &prefix, 1);
+        paged.stamp(1);
+        field
+            .persist(&mut paged, &mut Hashes::default())
+            .map_err(engine)?;
+        paged.finish(staged, None)
     }
 
     /// Another kind's pages: a map whose set's pages its directory entry holds, beside an empty

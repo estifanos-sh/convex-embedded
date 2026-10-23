@@ -32,8 +32,14 @@ held in rows opens at its top as a text's does, read whole only by what reads th
 move places again keeps the leaf it rendered, so the root rebuilds it, and restores it, only when
 its containers changed; a field of another kind whose overlay the store keeps reads its canonical
 version only once an operation needs it, so a read or a write on that overlay opens one version, not
-two; a tree's sibling lists (each with the runs that file which list holds a placement) and those
-of the older version a pending record's after-image replays are still read whole. A text's view tree, plain or rich, opens at its top in the
+two; a tree opens at its root list: every other sibling list waits in its directory entry, and
+which list holds a placement is filed in the directory too, one entry a run of placement keys
+(`List::run`, a purge taking its keys out of the run), so a lookup of a node reads the run filing
+it, the sibling list it names (opened at its tops) and the same for each node above it
+(`Field::climb`), a root rebuilds a node whose children changed off the slot its leaf holds
+while its containers wait, and a sibling list holding history (`Field::lists`) is restored at
+open as an item holding history is; a render or a diff reads every sibling list and run; the
+older version a pending record's after-image replays is still read whole. A text's view tree, plain or rich, opens at its top in the
 same way: a view page is read where a walk or an edit's offsets step onto it (`Held::Stub`,
 `crates/sequence/src/v2/view.rs`), and its rope holds the chunks of the pages read, the rest holes,
 each a range of a subtree's scalars that an edit splits or trims without reading it; regenerating

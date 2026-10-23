@@ -80,7 +80,7 @@ type Arrival =
   | { readonly kind: "item"; readonly item: Id; readonly value: Value | undefined };
 
 /** A run of placement keys: its first, its length and the list holding it. */
-interface Keyed {
+export interface Keyed {
   readonly first: Id;
   readonly len: number;
   readonly parent: Id | undefined;
@@ -176,9 +176,18 @@ export class List {
    * unfiled once its expiry finds one holding none.
    */
   #writers = new Map<string, { readonly writer: Writer; readonly slots: Starts }>();
-  /** Each run of placement keys, found by its first. */
+  /**
+   * Each run of placement keys, found by its first. A tree's runs are filed in its field's
+   * directory (`entries`) and read back from it (`keyed`).
+   */
   #keys = new Slots<Keyed>();
   #keyed = new Ids();
+  /**
+   * The runs filed since the list was last written, and the firsts of those a purge retired, by
+   * their first's key: what a persist files in its directory and deletes there.
+   */
+  #unfiled = new Map<string, Keyed>();
+  #retired = new Map<string, Id>();
   /** Items whose leaf must be rebuilt before a root is read. */
   #stale = new Sorted<Id>(lists);
   /** Sibling lists changed since they were last written, by their parent (none for the root). */
@@ -216,6 +225,8 @@ export class List {
     );
     out.#keys = this.#keys.clone();
     out.#keyed = this.#keyed.clone();
+    out.#unfiled = new Map(this.#unfiled);
+    out.#retired = new Map(this.#retired);
     out.#stale = this.#stale.clone();
     out.#unsaved = this.#unsaved.clone();
     out.#containers = this.#containers.clone();
@@ -350,9 +361,59 @@ export class List {
     return content.value !== undefined ? content.value : this.value(content.item);
   }
 
-  /** File a run of placement keys under the list holding it: a tree's, whose lists `holder` tells apart. */
+  /**
+   * File a run of placement keys under the list holding it: a tree's, whose lists `holder` tells
+   * apart, filed in its field's directory by the next persist.
+   */
   #file(first: Id, len: number, parent: Id | undefined): void {
-    if (this.tree) this.#keyed.set(first, this.#keys.push({ first, len, parent }));
+    if (!this.tree) return;
+    const run = { first, len, parent };
+    this.#keyed.set(first, this.#keys.push(run));
+    this.#unfiled.set(first.key, run);
+    this.#retired.delete(first.key);
+  }
+
+  /**
+   * A run of keys a directory entry files: held from now on, but where the list filed or retired a
+   * run at its first since it was written, which is the one it holds.
+   */
+  keyed(first: Id, len: number, parent: Id | undefined): void {
+    if (this.#unfiled.has(first.key) || this.#retired.has(first.key)) return;
+    this.#keyed.set(first, this.#keys.push({ first, len, parent }));
+  }
+
+  /**
+   * Take placements `first..first + len`, which a purge took out of one sibling list, out of the
+   * runs filing them: each run they cover leaves, and what it holds past them is filed again.
+   */
+  #unindex(first: Id, len: number): void {
+    if (!this.tree) return;
+    const end = first.clock + len;
+    let at = first;
+    while (at.clock < end) {
+      const held = this.#holding(at);
+      if (held === undefined)
+        throw new EmbeddedInvariantError("sequence: a placement the list does not hold");
+      const past = held.first.clock + held.len;
+      this.#keyed.unfile(held.first, held.first);
+      this.#unfiled.delete(held.first.key);
+      this.#retired.set(held.first.key, held.first);
+      if (held.first.clock < first.clock)
+        this.#file(held.first, first.clock - held.first.clock, held.parent);
+      if (past > end) this.#file(new Id(first.writer, end), past - end, held.parent);
+      at = new Id(first.writer, past);
+    }
+  }
+
+  /**
+   * The runs a persist files in the directory since the list was last written, and the firsts of
+   * those it deletes there.
+   */
+  entries(): readonly [readonly Keyed[], readonly Id[]] {
+    const out = [[...this.#unfiled.values()], [...this.#retired.values()]] as const;
+    this.#unfiled = new Map();
+    this.#retired = new Map();
+    return out;
   }
 
   /** Placement `key`, where it stands, and its list, when the list holds it. */
@@ -1143,6 +1204,7 @@ export class List {
       if (tail !== undefined && tail[1].run.dropped === undefined) return false;
     }
     Collect.purge(this.#sibling(parent).order, first, len);
+    this.#unindex(first, len);
     return true;
   }
 
@@ -1240,9 +1302,10 @@ export class List {
   }
 
   /**
-   * A sibling list a persisted version holds, under `parent`: a tree's runs filed by key, its
-   * writers' overrides and marks; a plain list's values stay in its leaves; its pages are
-   * `inline`'s while its directory entry holds them. Given its overrides and marks as the store
+   * A sibling list a persisted version holds, under `parent`, with its writers' overrides and
+   * marks, reading its authors through the field's reclaims as the root list's entry holds them;
+   * a plain list's values stay in its leaves; its pages are `inline`'s while its directory entry
+   * holds them. Given its overrides and marks as the store
    * kept them (`lists`), a list's trees whose pages are rows are read only where a walk steps
    * (`Order.open`, `View.open`; a plain list's view whole, for the values its leaves hold), `locator` placing the
    * ids no loaded leaf holds, from the pages `nodes` holds read already; else they are read whole
@@ -1263,8 +1326,8 @@ export class List {
     }
     const lazy = this.tree || inline !== undefined ? undefined : lists;
     const order = Order.open(container, roots.order, lazy === undefined ? undefined : locator);
-    order.aliases = roots.aliases;
-    this.#aliases = roots.aliases;
+    if (parent === undefined) this.#aliases = roots.aliases;
+    order.aliases = this.#aliases;
     const view = View.open(container, roots.view);
     const orders = roots.order === undefined ? [] : [roots.order.key];
     const views = roots.view?.node.kind === "page" ? [roots.view.node.key] : [];
@@ -1282,7 +1345,6 @@ export class List {
       lazy === undefined
         ? Lane.indexed(order)
         : [new Held(OVERRIDE, lazy[0]), new Held(MARK, lazy[1])];
-    if (this.tree) for (const run of order.runs()) this.#file(run.first, run.len, parent);
     const sibling = new Sibling(parent, order, view, this.#owner);
     sibling.overrides = overrides;
     sibling.marks = marks;

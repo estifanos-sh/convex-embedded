@@ -105,7 +105,7 @@ export class Child {
     readonly summary: Summary,
     readonly lazy: Lazy,
     readonly bytes = 0,
-    readonly anchor: Id | undefined = undefined,
+    readonly anchor?: Id,
   ) {}
 }
 

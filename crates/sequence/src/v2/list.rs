@@ -325,6 +325,10 @@ impl Sibling {
     }
 }
 
+/// A run of placement keys as a tree's directory files it: its first, its length and the list
+/// holding it.
+pub type Filing = (Id, u32, Option<Id>);
+
 /// Where a moved item stood at the head before its move: its list and the item before it there.
 pub type Left = Option<(Option<Id>, Option<Id>)>;
 
@@ -375,8 +379,19 @@ pub struct List {
     /// Each writer's sibling lists, by slot, holding its overrides or own-authored-delete marks:
     /// left once its expiry finds one holding none.
     holding: Sorted<(Writer, u32), ()>,
-    /// Each run of placement keys, by its first: its length and the list holding it.
+    /// Each run of placement keys read or filed, by its first: its length and the list holding
+    /// it. A tree's runs are filed in its field's directory, read where a lookup steps while the
+    /// tree is `paged`.
     keys: Sorted<Id, (u32, Option<Id>)>,
+    /// The runs filed since the list was last written, and the firsts of those a purge retired,
+    /// which a persist files in its directory and deletes there.
+    unfiled: Sorted<Id, (u32, Option<Id>)>,
+    retired: Sorted<Id, ()>,
+    /// Opened at its tops (`Field::lazy`): a sibling list or a run of keys not held here is read
+    /// from the directory, where `absent` and `unheld` name those it found it holds none of.
+    paged: bool,
+    absent: Sorted<Option<Id>, ()>,
+    unheld: Sorted<Id, ()>,
     /// Items whose leaf must be rebuilt before a root is read.
     stale: Sorted<Id, ()>,
     /// Sibling lists changed since they were last written.
@@ -414,6 +429,10 @@ impl List {
             + self.history.heap()
             + self.holding.heap()
             + self.keys.heap()
+            + self.unfiled.heap()
+            + self.retired.heap()
+            + self.absent.heap()
+            + self.unheld.heap()
             + self.stale.heap()
             + self.unsaved.heap()
             + self.aliases.heap()
@@ -430,11 +449,18 @@ impl List {
             history: Sorted::default(),
             holding: Sorted::default(),
             keys: Sorted::default(),
+            unfiled: Sorted::default(),
+            retired: Sorted::default(),
+            paged: false,
+            absent: Sorted::default(),
+            unheld: Sorted::default(),
             stale: Sorted::default(),
             unsaved: Sorted::default(),
             aliases: Aliases::default(),
         };
-        list.sibling(None);
+        list.unsaved.insert(None, ());
+        list.siblings.insert(None, 0);
+        list.lists.push(Sibling::new(container, None));
         list
     }
 
@@ -444,21 +470,122 @@ impl List {
         if !self.tree {
             return Ok(None);
         }
-        self.keys
-            .below(key)
-            .filter(|(first, (len, _))| {
-                first.writer == key.writer && key.clock < first.clock + u64::from(*len)
-            })
-            .map(|(_, (_, parent))| parent)
-            .ok_or_else(|| Error::mismatch("a placement the list does not hold"))
+        Ok(self.run(key)?.2)
+    }
+
+    /// The run of placement keys holding `key`: its first, its length and its list.
+    fn run(&self, key: &Id) -> Result<Filing, Error> {
+        if let Some((first, (len, parent))) = self.keys.below(key).filter(|(first, (len, _))| {
+            first.writer == key.writer && key.clock < first.clock + u64::from(*len)
+        }) {
+            return Ok((first, len, parent));
+        }
+        if self.paged && self.unheld.below(key).is_none_or(|(held, ())| held != *key) {
+            return Err(Error::unreached(self.container, Miss::Placement(*key)));
+        }
+        Err(Error::mismatch("a placement the list does not hold"))
     }
 
     /// File a run of placement keys under the list holding it: a tree's, whose lists `holder`
-    /// tells apart.
+    /// tells apart, filed in its field's directory by the next persist.
     fn index(&mut self, first: Id, len: u32, parent: Option<Id>) {
         if self.tree {
             self.keys.insert(first, (len, parent));
+            self.unfiled.insert(first, (len, parent));
+            self.retired.remove(&first, &first);
         }
+    }
+
+    /// Take placements `first..first + len`, which a purge took out of one sibling list, out of
+    /// the runs filing them: each run they cover leaves, and what it holds past them is filed
+    /// again.
+    fn unindex(&mut self, first: &Id, len: u32) -> Result<(), Error> {
+        if !self.tree {
+            return Ok(());
+        }
+        let end = first.clock + u64::from(len);
+        let mut at = *first;
+        while at.clock < end {
+            let (held, count, parent) = self.run(&at)?;
+            let past = held.clock + u64::from(count);
+            self.keys.remove(&held, &held);
+            self.unfiled.remove(&held, &held);
+            self.retired.insert(held, ());
+            if held.clock < first.clock {
+                let before = u32::try_from(first.clock - held.clock).unwrap_or(u32::MAX);
+                self.index(held, before, parent);
+            }
+            if past > end {
+                let after = u32::try_from(past - end).unwrap_or(u32::MAX);
+                self.index(
+                    Id {
+                        writer: first.writer,
+                        clock: end,
+                    },
+                    after,
+                    parent,
+                );
+            }
+            at = Id {
+                writer: first.writer,
+                clock: past,
+            };
+        }
+        Ok(())
+    }
+
+    /// The runs a persist files in the directory since the list was last written, and the
+    /// firsts of those it deletes there.
+    pub fn entries(&mut self) -> (Vec<Filing>, Vec<Id>) {
+        let unfiled = std::mem::take(&mut self.unfiled)
+            .all()
+            .map(|(first, (len, parent))| (*first, *len, *parent))
+            .collect();
+        let retired = std::mem::take(&mut self.retired)
+            .all()
+            .map(|(first, ())| *first)
+            .collect();
+        (unfiled, retired)
+    }
+
+    /// The run of keys the directory files for a placement a lookup asked of a paged tree
+    /// (`Miss::Placement`), held from now on (`Self::keyed`), or with none the placement known
+    /// held by no list.
+    pub fn found(&mut self, key: &Id, run: Option<Filing>) {
+        if let Some((first, len, parent)) = run {
+            self.keyed(first, len, parent);
+        }
+        if self.run(key).is_err() {
+            self.unheld.insert(*key, ());
+        }
+    }
+
+    /// Whether the list was opened at its tops and reads its sibling lists and runs from the
+    /// directory where a lookup steps.
+    #[must_use]
+    pub const fn paged(&self) -> bool {
+        self.paged
+    }
+
+    /// Read the sibling lists and runs from the directory where a lookup steps (`Field::lazy`).
+    pub const fn page(&mut self) {
+        self.paged = true;
+    }
+
+    /// Every sibling list and run was read from the directory: none is looked up there again.
+    pub const fn unpage(&mut self) {
+        self.paged = false;
+    }
+
+    /// The directory holds no sibling list under `parent` (`Miss::List`).
+    pub fn missing(&mut self, parent: Option<Id>) {
+        self.absent.insert(parent, ());
+    }
+
+    /// Whether the list holds a sibling list under `parent`, restored.
+    #[must_use]
+    pub fn restored(&self, parent: Option<Id>) -> bool {
+        self.slot(parent).is_some()
     }
 
     fn slot(&self, parent: Option<Id>) -> Option<usize> {
@@ -468,16 +595,33 @@ impl List {
             .map(|(_, slot)| slot as usize)
     }
 
-    fn sibling(&mut self, parent: Option<Id>) -> &mut Sibling {
-        let slot = self.made(parent);
-        &mut self.lists[slot]
+    /// The slot of the sibling list under `parent`, none when the list holds none: of a paged
+    /// tree, one not restored is read from the directory first.
+    fn find(&self, parent: Option<Id>) -> Result<Option<usize>, Error> {
+        let slot = self.slot(parent);
+        if slot.is_none()
+            && self.paged
+            && self
+                .absent
+                .below(&parent)
+                .is_none_or(|(held, ())| held != parent)
+        {
+            return Err(Error::unreached(self.container, Miss::List(parent)));
+        }
+        Ok(slot)
+    }
+
+    fn sibling(&mut self, parent: Option<Id>) -> Result<&mut Sibling, Error> {
+        let slot = self.made(parent)?;
+        Ok(&mut self.lists[slot])
     }
 
     /// The slot of the sibling list under `parent`, made when the list holds none, and marked
     /// changed.
-    fn made(&mut self, parent: Option<Id>) -> usize {
+    fn made(&mut self, parent: Option<Id>) -> Result<usize, Error> {
+        let found = self.find(parent)?;
         self.unsaved.insert(parent, ());
-        if let Some(slot) = self.slot(parent) {
+        Ok(if let Some(slot) = found {
             slot
         } else {
             let container = if parent.is_none() {
@@ -491,7 +635,7 @@ impl List {
             self.siblings
                 .insert(parent, u32::try_from(slot).unwrap_or(u32::MAX));
             slot
-        }
+        })
     }
 
     /// Whether sibling list `sibling` holds no tombstone, dropped run, override or mark.
@@ -533,7 +677,7 @@ impl List {
     }
 
     fn held(&self, parent: Option<Id>) -> Result<&Sibling, Error> {
-        self.slot(parent)
+        self.find(parent)?
             .map(|slot| &self.lists[slot])
             .ok_or_else(|| Error::mismatch("a list the tree does not hold"))
     }
@@ -644,6 +788,20 @@ impl List {
         Ok(parent.filter(|_| spot.run.visible()))
     }
 
+    /// Walk from the node placement `key` places to its root, through the placements that
+    /// render: what a paged tree reads in on a lookup (`Field::climb`).
+    pub fn climb(&self, key: &Id) -> Result<(), Error> {
+        let Some((_, spot)) = found(self.spot(key))? else {
+            return Ok(());
+        };
+        let mut seen = HashSet::new();
+        let mut at = Some(Self::item(&spot));
+        while let Some(item) = at.filter(|item| seen.insert(*item)) {
+            at = self.parent(&item)?;
+        }
+        Ok(())
+    }
+
     /// Whether `node` stands under `ancestor`, or on a cycle, through the placements that render.
     fn under(&self, node: &Id, ancestor: &Id) -> Result<bool, Error> {
         let mut seen = HashSet::new();
@@ -744,7 +902,7 @@ impl List {
                 pending(item, value)
             })
             .collect::<Result<_, _>>()?;
-        self.sibling(parent).view.replace(rank, rank, leaves)?;
+        self.sibling(parent)?.view.replace(rank, rank, leaves)?;
         for item in items {
             self.stale.insert(*item, ());
         }
@@ -753,7 +911,7 @@ impl List {
     }
 
     fn hide(&mut self, parent: Option<Id>, from: u64, to: u64) -> Result<(), Error> {
-        let slot = self.made(parent);
+        let slot = self.made(parent)?;
         self.lists[slot].view.replace(from, to, Vec::new())?;
         self.note(slot, None);
         self.touched(parent);
@@ -764,12 +922,12 @@ impl List {
     /// first names it newest.
     fn link(&mut self, item: &Id, key: &Id) -> Result<(), Error> {
         let (parent, prev) = self.tail(item)?;
-        let order = &mut self.sibling(parent).order;
+        let order = &mut self.sibling(parent)?.order;
         order.update(prev.total, prev.total + 1, &mut |run| {
             run.extra().next = Some(*key);
         })?;
         let (parent, first) = self.spot(item)?;
-        let order = &mut self.sibling(parent).order;
+        let order = &mut self.sibling(parent)?.order;
         order.update(first.total, first.total + 1, &mut |run| {
             run.extra().latest = Some(*key);
         })?;
@@ -807,9 +965,9 @@ impl List {
             Arrival::Item(_, _, Some(leaf)) => leaf.data().map(Value::decode).transpose()?,
             Arrival::Values(_) => None,
         };
-        self.sibling(parent);
+        self.sibling(parent)?;
         let origin = self.origin(parent, left.as_ref())?;
-        let sibling = self.sibling(parent);
+        let sibling = self.sibling(parent)?;
         let frame = sibling.lane().frame(placing)?;
         let placement = sibling.lane().integrate(&frame, origin.as_ref(), placing)?;
         let tag = Tag::new(placing.seq, *op);
@@ -825,7 +983,7 @@ impl List {
         }
         sibling.lane().insert(&placement, run, left, placing)?;
         if placing.own {
-            let slot = self.made(parent);
+            let slot = self.made(parent)?;
             self.note(slot, Some(placing.writer));
         }
         self.index(first, len, parent);
@@ -843,7 +1001,7 @@ impl List {
                 self.link(&item, &first)?;
                 if let Some(leaf) = leaf {
                     let rank = placement.rank;
-                    self.sibling(parent).view.replace(rank, rank, vec![leaf])?;
+                    self.sibling(parent)?.view.replace(rank, rank, vec![leaf])?;
                     self.touched(parent);
                 } else {
                     let mut value = std::iter::once(carried.as_ref());
@@ -876,7 +1034,7 @@ impl List {
         if !spot.run.visible() {
             return Ok(None);
         }
-        self.sibling(parent)
+        self.sibling(parent)?
             .lane()
             .take(&spot, &spot, tag, retract)?;
         self.hide(parent, spot.visible, spot.visible + 1)?;
@@ -967,11 +1125,11 @@ impl List {
         settle: &mut Settle,
     ) -> Result<Vec<Placed>, Error> {
         let parent = self.holder(&range.first)?;
-        let sibling = self.sibling(parent);
+        let sibling = self.sibling(parent)?;
         let ends = Lane::ends(&sibling.order, &range.first, &range.last)?;
         let (intervals, passed) = sibling.lane().select(range, &ends, placing)?;
         if placing.own {
-            let slot = self.made(parent);
+            let slot = self.made(parent)?;
             self.note(slot, Some(placing.writer));
         }
         let mut moved = Vec::new();
@@ -989,7 +1147,7 @@ impl List {
         for interval in intervals {
             let tag = Tag::new(placing.seq, *op);
             *op += 1;
-            let sibling = self.sibling(parent);
+            let sibling = self.sibling(parent)?;
             let (low, high) = Lane::ends(&sibling.order, &interval.first, &interval.last)?;
             let (from, to) = Lane::ranks(&low, &high)?;
             sibling.lane().take(&low, &high, tag, true)?;
@@ -1157,7 +1315,7 @@ impl List {
         let depth = cursor.as_ref().map_or(0, |spot| spot.depth() + 1);
         let mut run = Run::new(revert, 1, canon, depth, tag);
         run.extra().item = Some(*item);
-        self.sibling(back)
+        self.sibling(back)?
             .order
             .insert_after(cursor.as_ref(), run)?;
         self.index(revert, 1, back);
@@ -1335,7 +1493,7 @@ impl List {
         rank: u64,
         placing: &Placing,
     ) -> Result<Option<Id>, Error> {
-        let sibling = self.sibling(parent);
+        let sibling = self.sibling(parent)?;
         let left = Resolve {
             order: &sibling.order,
             writer: placing.writer,
@@ -1358,7 +1516,7 @@ impl List {
             } => self.put(*parent, *left, items, tag, owner),
             ListOp::Retract(interval) => {
                 let parent = self.holder(&interval.first)?;
-                let sibling = self.sibling(parent);
+                let sibling = self.sibling(parent)?;
                 let (low, high) = Lane::ends(&sibling.order, &interval.first, &interval.last)?;
                 if !Lane::renders(&low, tag) || !Lane::renders(&high, tag) || high.total < low.total
                 {
@@ -1368,7 +1526,7 @@ impl List {
                 }
                 let covered = Lane::placed_before(&sibling.order, &low, &high, tag)?;
                 for (from, to) in covered.into_iter().rev() {
-                    let sibling = self.sibling(parent);
+                    let sibling = self.sibling(parent)?;
                     let ends = (
                         sibling.order.seek_visible(from)?,
                         sibling.order.seek_visible(to - 1)?,
@@ -1389,7 +1547,7 @@ impl List {
                     self.unplace(target, (*retract, false), tag)?;
                 } else if Lane::renders(&spot, tag) {
                     // A fold took it out since: the entry took it first.
-                    let list = self.made(parent);
+                    let list = self.made(parent)?;
                     self.lists[list].lane().take(&spot, &spot, tag, *retract)?;
                     self.note(list, None);
                 } else {
@@ -1448,7 +1606,7 @@ impl List {
                         ));
                     }
                     let retract = *retract;
-                    self.sibling(parent).order.update(
+                    self.sibling(parent)?.order.update(
                         spot.total,
                         spot.total + 1,
                         &mut |run: &mut Run| {
@@ -1464,7 +1622,7 @@ impl List {
             }
         }
         for parent in lists {
-            let list = self.made(parent);
+            let list = self.made(parent)?;
             let sibling = &mut self.lists[list];
             for held in sibling.overrides.take_at(writer, fold) {
                 let spot = sibling
@@ -1504,7 +1662,7 @@ impl List {
 
     /// Placement `key` of list `parent`, which the fold at `fold` placed, placed at `tag`.
     fn placed(&mut self, parent: Option<Id>, key: &Id, fold: u64, tag: Tag) -> Result<(), Error> {
-        let order = &mut self.sibling(parent).order;
+        let order = &mut self.sibling(parent)?.order;
         let spot = order
             .locate(key)?
             .ok_or_else(|| Error::mismatch("a promoted placement the overlay does not hold"))?;
@@ -1528,7 +1686,7 @@ impl List {
         fold: u64,
         tag: Tag,
     ) -> Result<(), Error> {
-        let order = &mut self.sibling(parent).order;
+        let order = &mut self.sibling(parent)?.order;
         let (low, high) = Lane::ends(order, &interval.first, &interval.last)?;
         let end = high.total + 1;
         let mut stretches: Vec<(u64, u64)> = Vec::new();
@@ -1586,7 +1744,7 @@ impl List {
     ) -> Result<Fresh, Error> {
         let mut cursor = match left {
             Some(id) => {
-                let spot = self.sibling(parent).order.locate(&id)?.ok_or_else(|| {
+                let spot = self.sibling(parent)?.order.locate(&id)?.ok_or_else(|| {
                     Error::mismatch("a placement after a key the list does not hold")
                 })?;
                 if !Lane::renders(&spot, tag) {
@@ -1631,7 +1789,7 @@ impl List {
                 run.extra().item = Some(*item);
             }
             let named = cursor.as_ref().map(|spot| spot.total);
-            let order = &mut self.sibling(parent).order;
+            let order = &mut self.sibling(parent)?.order;
             order.insert_after(cursor.as_ref(), run)?;
             // The left is the run's parent, which any branch reads as its left origin, so its
             // `named` rises to the placement, as the sequencer's raise did.
@@ -1668,7 +1826,7 @@ impl List {
                 }
             }
             let last = key.add(len - 1);
-            cursor = self.sibling(parent).order.locate(&last)?;
+            cursor = self.sibling(parent)?.order.locate(&last)?;
             at += len as usize;
         }
         Ok(fresh)
@@ -1706,6 +1864,26 @@ impl List {
             at = parent;
         }
         Ok(depth)
+    }
+
+    /// The slot bytes the leaf `item` renders holds, none while it holds none: a leaf a root
+    /// rebuilt is `tag ‖ item ‖ slot`, a tree's with its children's tree after it.
+    pub fn slotted(&self, item: &Id) -> Result<Option<Vec<u8>>, Error> {
+        let Some((parent, spot)) = found(self.tail(item))? else {
+            return Ok(None);
+        };
+        if !spot.run.visible() {
+            return Ok(None);
+        }
+        let Some((_, leaf)) = self.held(parent)?.view.leaf(spot.visible)? else {
+            return Ok(None);
+        };
+        let children = if self.tree { 32 } else { 0 };
+        let bytes = leaf.bytes();
+        let held = bytes
+            .get(1 + ID..bytes.len().saturating_sub(children))
+            .filter(|held| !held.is_empty() && bytes.get(1..=ID) == Some(&item.bytes()[..]));
+        Ok(held.map(<[u8]>::to_vec))
     }
 
     /// Rebuild every stale leaf from its slot (`slots`: each item's slot bytes, `0x00 ‖ val(v)`
@@ -1746,14 +1924,14 @@ impl List {
                 bytes.byte(0).value(&Value::Null);
             }
             if self.tree {
-                let children = match self.slot(Some(item)) {
+                let children = match self.find(Some(item))? {
                     Some(at) => self.lists[at].view.digest(hashes),
                     None => Digest::tree(None),
                 };
                 bytes.raw(&children);
             }
             let leaf = Leaf::new(&item.bytes()[..], &bytes.0, 1, data.map(Data::bytes))?;
-            self.sibling(parent)
+            self.sibling(parent)?
                 .view
                 .replace(spot.visible, spot.visible + 1, vec![leaf])?;
             if let (true, Some(node)) = (self.tree, parent) {
@@ -1822,7 +2000,7 @@ impl List {
     /// list holds together on its own.
     pub fn drop_ids(&mut self, first: &Id, len: u32, seq: u64) -> Result<(), Error> {
         let parent = self.holder(first)?;
-        let order = &mut self.sibling(parent).order;
+        let order = &mut self.sibling(parent)?.order;
         let mut at = 0;
         while at < len {
             let id = first.add(at);
@@ -1846,7 +2024,8 @@ impl List {
                 return Ok(false);
             }
         }
-        self.sibling(parent).order.purge(first, len)?;
+        self.sibling(parent)?.order.purge(first, len)?;
+        self.unindex(first, len)?;
         Ok(true)
     }
 
@@ -1959,12 +2138,14 @@ impl List {
         Ok(out)
     }
 
-    /// A sibling list a persisted version holds, under `parent`: a tree's runs filed by key, its
-    /// writers' overrides and marks; a plain list's values stay in its leaves; its pages are
-    /// `inline`'s while its directory entry holds them. Given its overrides and marks as the
-    /// store kept them (`lists`), a list's order whose pages are rows is read only where a walk
-    /// steps (`Order::lazy`, `Field::reach`); else it is read whole and they are read off its
-    /// runs.
+    /// A sibling list a persisted version holds, under `parent`, with its writers' overrides and
+    /// marks; a plain list's values stay in its leaves; its pages are `inline`'s while its
+    /// directory entry holds them. Given its overrides and marks as the store kept them
+    /// (`lists`), a list's order whose pages are rows is read only where a walk steps
+    /// (`Order::lazy`, `Field::reach`); else it is read whole and they are read off its runs.
+    /// Every sibling list reads its authors through the field's reclaims as the root list's
+    /// entry holds them, which a sibling list restored later than a reclaim also takes: a reclaim
+    /// writes again only the sibling lists restored.
     pub fn restore(
         &mut self,
         parent: Option<Id>,
@@ -1987,13 +2168,15 @@ impl List {
                 *next += 1;
                 *next - 1
             });
-        let lazy = lists.filter(|_| !self.tree);
+        let lazy = lists;
         let mut order = match lazy {
             Some(_) => Order::lazy(container, roots.order.as_ref())?,
             None => Order::open(container, nodes, roots.order.as_ref())?,
         };
-        order.aliases = roots.aliases.clone();
-        self.aliases = roots.aliases.clone();
+        if parent.is_none() {
+            self.aliases = roots.aliases.clone();
+        }
+        order.aliases = self.aliases.clone();
         // A view in rows is read where a walk steps; one in the entry is read with it.
         let partial = lazy.is_some() && !held && roots.view.is_some();
         let view = if partial {
@@ -2005,11 +2188,6 @@ impl List {
             Some(lists) => lists,
             None => Lane::indexed(&order)?,
         };
-        if self.tree {
-            for run in order.runs()? {
-                self.keys.insert(run.first, (run.len, parent));
-            }
-        }
         let writers: BTreeSet<Writer> = overrides
             .iter()
             .map(|held| held.writer)
@@ -2048,11 +2226,30 @@ impl List {
         Ok(())
     }
 
-    /// The sibling lists whose order or view is read in part, by their page containers.
+    /// The sibling lists whose order or view is read in part, by their page containers, and a
+    /// paged tree's own, under which it names a sibling list or a run it reads from the
+    /// directory.
     pub fn lazy(&self) -> impl Iterator<Item = u32> + '_ {
         self.siblings()
             .filter(|sibling| !sibling.order.complete() || sibling.partial)
             .map(|sibling| sibling.order.container)
+            .chain(self.paged.then_some(self.container))
+    }
+
+    /// A run of keys a directory entry files: held from now on, but where the list filed or
+    /// retired a run at its first since it was written, which is the one it holds.
+    pub fn keyed(&mut self, first: Id, len: u32, parent: Option<Id>) {
+        let kept = self
+            .unfiled
+            .below(&first)
+            .is_some_and(|(held, _)| held == first)
+            || self
+                .retired
+                .below(&first)
+                .is_some_and(|(held, ())| held == first);
+        if !kept {
+            self.keys.insert(first, (len, parent));
+        }
     }
 
     /// Read every view page not read yet: a whole-value read renders every item.

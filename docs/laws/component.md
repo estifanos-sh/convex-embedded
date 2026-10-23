@@ -32,7 +32,9 @@ Nothing is added to an app table's schema.
   another base or `since` replaces the row, leaving its old space's pages to collection
   (`foldSpaces`).
   A field of any other kind is its containers' trees under a directory, a view tree of one entry a
-  container or sibling list, keyed by its path, whose level-0 pages close about every page budget
+  container or sibling list, keyed by its path, and for a tree one entry a run of placement keys
+  naming the sibling list that holds them (keyed by the tree's path, `0x03` and the run's first,
+  filed as the run is placed, cut as a purge takes keys out of it), whose level-0 pages close about every page budget
   (24 KiB) by their entries' bytes (`Digest.sized`). A container whose level-0 pages fit the budget
   lives in its entry, a map's or set's as its leaves and top digest, a text's or sibling list's as
   its pages, so the directory's rows pack small containers as they pack its entries; past the

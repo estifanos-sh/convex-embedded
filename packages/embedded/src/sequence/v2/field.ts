@@ -28,7 +28,7 @@ import { Inline } from "./inline";
 import { find, Mapping, Members, whole } from "./keyed";
 import { FOLD } from "./integrate";
 import { Lane } from "./lane";
-import { List, Settle, UNWRITTEN, written } from "./list";
+import { type Keyed, List, Settle, UNWRITTEN, written } from "./list";
 import type { Mint } from "./mint";
 import type { Run } from "./run";
 import { Edit, type EditForm, type KeyedEdit, Op } from "./ops";
@@ -94,14 +94,16 @@ const isObject = (value: Value): value is { [key: string]: Value } =>
   !Array.isArray(value) &&
   !(value instanceof ArrayBuffer);
 
-/** A directory entry's first byte: a container's tops, or a sibling list's. */
+/** A directory entry's first byte: a container's tops, a sibling list's, or a tree's run of keys. */
 const CONTAINER = 0;
 const SIBLING_ENTRY = 1;
+const RUN_ENTRY = 2;
 /** A map's or set's entry form: the tops of its rows, or its leaves. */
 const ROWS = 0;
 const LEAVES = 1;
-/** The byte after a list's path in a sibling list's directory key. */
+/** The byte after a list's path in a sibling list's directory key, and in a run's. */
 const SIBLING = 2;
+const RUN = 3;
 
 /** The page keys a version's tops name. */
 const tops = (roots: Roots): PageKey[] => {
@@ -943,10 +945,10 @@ export class Field implements Base {
     }
   }
 
-  /** The path a directory key names, up to the end or a sibling list's `0x02`. */
+  /** The path a directory key names, up to the end, a sibling list's `0x02` or a run's `0x03`. */
   static #unkeyed(this: void, key: Reader): Path {
     const path: Path[number][] = [];
-    while (!key.done && key.rest[0] !== SIBLING)
+    while (!key.done && (key.rest[0] ?? SIBLING) < SIBLING)
       path.push(key.tag(2) === 0 ? { key: key.str() } : { item: Codec.readId(key) });
     return path;
   }
@@ -960,10 +962,39 @@ export class Field implements Base {
     });
   }
 
-  /** Set the directory's entry `key` to `data`, one filed `once` only when it holds none. */
-  #file(key: Uint8Array, data: Uint8Array, once: boolean): void {
+  /** A tree's run of placement keys' directory key: its list's key, then `0x03 ‖ first`. */
+  static #run(this: void, path: Path, first: Id): Uint8Array {
+    return Bytes.encode((out) => {
+      Field.#entry(out, path);
+      out.byte(RUN);
+      out.raw(first.bytes);
+    });
+  }
+
+  /** The run of placement keys a run's entry files: its first, read off its key, its length and its list. */
+  static #runOf(this: void, key: Reader, data: Uint8Array): Keyed {
+    if (data[0] !== RUN_ENTRY) return invariant("a run's entry of no run");
+    if (key.byte() !== RUN) return invariant("a run's entry keyed by no list");
+    const first = Codec.readId(key);
+    key.finish();
+    const tops = new Reader(data.subarray(1));
+    const len = tops.u32();
+    const parent = Codec.readOptId(tops);
+    tops.finish();
+    return { first, len, parent };
+  }
+
+  /**
+   * Set the directory's entry `key` to `data`, one filed `once` only when it holds none, and
+   * delete it for no data.
+   */
+  #file(key: Uint8Array, data: Uint8Array | undefined, once: boolean): void {
     const [at, held] = find(this.#directory, key, whole);
     if (once && held) return;
+    if (data === undefined) {
+      if (held) this.#directory.replace(at, at + 1, []);
+      return;
+    }
     this.#directory.replace(at, at + (held ? 1 : 0), [new Row(key, 1, key, data)]);
   }
 
@@ -981,7 +1012,7 @@ export class Field implements Base {
    */
   persist(nodes: Nodes, hashes: Hashes): Uint8Array {
     this.root(hashes);
-    const entries: (readonly [Uint8Array, Uint8Array, boolean])[] = [];
+    const entries: (readonly [Uint8Array, Uint8Array | undefined, boolean])[] = [];
     const lazy = this.#lazy;
     const next = { next: Math.max(this.#next, lazy?.next ?? 0) };
     const view = (item: Item | undefined): Uint8Array =>
@@ -1030,7 +1061,7 @@ export class Field implements Base {
             Inline.write(out, inline);
             break;
           }
-          case "list":
+          case "list": {
             for (const [parent, roots, inline] of body.list.persist(nodes, hashes, next))
               entries.push([
                 Field.#sibling(node.path, parent),
@@ -1041,7 +1072,21 @@ export class Field implements Base {
                 }),
                 false,
               ]);
+            const [runs, retired] = body.list.entries();
+            for (const run of runs)
+              entries.push([
+                Field.#run(node.path, run.first),
+                Bytes.encode((tops) => {
+                  tops.byte(RUN_ENTRY);
+                  tops.u32(run.len);
+                  Codec.optId(tops, run.parent);
+                }),
+                false,
+              ]);
+            for (const first of retired)
+              entries.push([Field.#run(node.path, first), undefined, false]);
             break;
+          }
           case "map":
             paged(body.map.view);
             break;
@@ -1138,6 +1183,7 @@ export class Field implements Base {
     field.#next = next;
     field.#directory = opened(0, nodes, top, "directory");
     const siblings: (readonly [Path, Id | undefined, Roots, Inline | undefined])[] = [];
+    const runs: (readonly [Path, Keyed])[] = [];
     for (const entry of field.#directory.all()) {
       const data = entry.data;
       if (data === undefined) return invariant("a directory entry with no tops");
@@ -1146,13 +1192,19 @@ export class Field implements Base {
       if (data[0] === CONTAINER) {
         key.finish();
         field.#restore(nodes, path, entry.key, data.subarray(1));
-      } else siblings.push([path, ...Field.#entryTops(key, data)]);
+      } else if (data[0] === RUN_ENTRY) runs.push([path, Field.#runOf(key, data)]);
+      else siblings.push([path, ...Field.#entryTops(key, data)]);
     }
     const cursor = { next: field.#next };
     for (const [path, parent, roots, inline] of siblings) {
       const body = field.#nodes.get(field.#handle(path)).body;
       if (body.kind !== "list") return invariant("a sibling entry of no list");
       body.list.restore(parent, nodes, [roots, inline], cursor);
+    }
+    for (const [path, run] of runs) {
+      const body = field.#nodes.get(field.#handle(path)).body;
+      if (body.kind !== "list") return invariant("a run's entry of no list");
+      body.list.keyed(run.first, run.len, run.parent);
     }
     field.#next = cursor.next;
     for (let handle = 0; handle < field.#nodes.length; handle++) field.#index(handle);
@@ -1367,6 +1419,26 @@ export class Field implements Base {
     return out;
   }
 
+  /** The runs of placement keys tree `path` files: the directory's entries past its path and `0x03`. */
+  #runs(path: Path): Keyed[] {
+    const prefix = Bytes.encode((key) => {
+      Field.#entry(key, path);
+      key.byte(RUN);
+    });
+    const out: Keyed[] = [];
+    const directory = this.#directory;
+    for (let [at] = find(directory, prefix, whole); at < directory.leaves; at++) {
+      const leaves: Leaf[] = [];
+      directory.span(at, at + 1, leaves);
+      const leaf = leaves[0];
+      if (leaf === undefined || !prefix.every((byte, index) => leaf.key[index] === byte)) break;
+      const key = new Reader(leaf.key);
+      Field.#unkeyed(key);
+      out.push(Field.#runOf(key, leaf.data ?? invariant("a directory entry with no tops")));
+    }
+    return out;
+  }
+
   /**
    * A container a directory entry names, `kind ‖ tops` (`data`), at `path` under the container its
    * path's prefix names: whole when the field is read whole, the directory's order (shorter paths
@@ -1487,7 +1559,7 @@ export class Field implements Base {
       case "tree": {
         const tree = kind.kind === "tree";
         const list = new List(fresh(), tree, kind.kind === "list" && kind.item.kind === "value");
-        if (lazy !== undefined)
+        if (lazy !== undefined) {
           for (const [parent, roots, held] of this.#siblings(path, tree))
             list.restore(
               parent,
@@ -1497,6 +1569,8 @@ export class Field implements Base {
               tree ? undefined : (listed?.get(written(roots) ?? UNWRITTEN) ?? UNLISTED),
               lazy.locator,
             );
+          if (tree) for (const run of this.#runs(path)) list.keyed(run.first, run.len, run.parent);
+        }
         body = { kind: "list", list };
         break;
       }

@@ -167,7 +167,7 @@ export class Item {
     readonly weight: number,
     readonly leaves: number,
     readonly bytes = 0,
-    readonly first: Uint8Array | undefined = undefined,
+    readonly first?: Uint8Array,
     /** For a mark view's page, how far past the weight before it its stretches reach (`Slot`). */
     readonly reach = 0,
   ) {}

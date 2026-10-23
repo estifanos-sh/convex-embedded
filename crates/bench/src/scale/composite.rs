@@ -20,9 +20,11 @@
 //!   text of 50,000 and 500,000 characters held by one item of a list of eight, opened cold:
 //!   flat, for the item's text opens at its tops and reads the pages the edit reaches
 //!   (`Text::paged`). The value the device then reads must be the deployment's.
-//! - `tree open edit` (a tree of eight children a node) and `list of texts with history open
-//!   edit` (each item's text holding a tombstone): one node's or item's edit on 800 and 8,000,
-//!   linear, for a tree's sibling lists and an item holding history are restored at open.
+//! - `tree open edit` (a tree of eight children a node): one node's edit on 800 and 8,000, flat,
+//!   for a tree opens at its root list and a lookup reads the runs and sibling lists on the path
+//!   from the node to its root (`List::page`).
+//! - `list of texts with history open edit` (each item's text holding a tombstone): one item's
+//!   edit on 800 and 8,000, linear, for an item holding history is restored at open.
 //! - `overlay parity <kind> remote`: the overlay the store keeps between operations against a fold
 //!   of every pending record on the same canonical version, after every step of a seeded history
 //!   of the device's writes, another writer's, the device's pushes (merged, and as Heads its run
@@ -858,28 +860,24 @@ fn open_cost(dir: &Path) -> Result<bool, StorageError> {
         let pages = format!("{gate} pages");
         pass &= super::flat(2, &pages, "pages read", 50_000, small.pages, large.pages);
     }
-    // A tree's sibling lists, and a list's items whose texts hold history, are restored at
-    // open (docs/laws/read-cost.md): held linear until they wait as list items do.
-    let restored = [
-        ("tree open edit", true),
-        ("list of texts with history open edit", false),
-    ];
-    for (gate, tree) in restored {
-        let run = |n| {
-            if tree {
-                tree_opened(dir, n)
-            } else {
-                history_opened(dir, n)
-            }
-        };
-        let small = run(800)?;
-        let large = run(8_000)?;
-        pass &= super::linear(2, gate, "allocations", 800, small.blocks, large.blocks);
-        let peak = format!("{gate} peak");
-        pass &= super::linear(2, &peak, "peak bytes", 800, small.peak, large.peak);
-        let pages = format!("{gate} pages");
-        pass &= super::linear(2, &pages, "pages read", 800, small.pages, large.pages);
-    }
+    let small = tree_opened(dir, 800)?;
+    let large = tree_opened(dir, 8_000)?;
+    let gate = "tree open edit";
+    pass &= super::flat(2, gate, "allocations", 800, small.blocks, large.blocks);
+    let peak = format!("{gate} peak");
+    pass &= super::flat(2, &peak, "peak bytes", 800, small.peak, large.peak);
+    let pages = format!("{gate} pages");
+    pass &= super::flat(2, &pages, "pages read", 800, small.pages, large.pages);
+    // A list's items whose texts hold history are restored at open (docs/laws/read-cost.md):
+    // held linear until they wait as list items do.
+    let small = history_opened(dir, 800)?;
+    let large = history_opened(dir, 8_000)?;
+    let gate = "list of texts with history open edit";
+    pass &= super::linear(2, gate, "allocations", 800, small.blocks, large.blocks);
+    let peak = format!("{gate} peak");
+    pass &= super::linear(2, &peak, "peak bytes", 800, small.peak, large.peak);
+    let pages = format!("{gate} pages");
+    pass &= super::linear(2, &pages, "pages read", 800, small.pages, large.pages);
     Ok(pass)
 }
 
