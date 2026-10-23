@@ -134,9 +134,9 @@ pub(crate) struct Meta {
     /// The version its checkpoint was written at.
     pub(crate) checkpoint: u64,
     /// The bytes of the steps logged since the checkpoint with the page bytes each one's answer
-    /// read replaying the steps before it, and the bytes the checkpoint wrote (none for a
-    /// field's first, which writes every page): the next is written once the first weighs as
-    /// much as the second.
+    /// read replaying the steps before it, and the bytes the checkpoint wrote (a composite
+    /// field's a step it covered; none for a field's first, which writes every page): the next
+    /// is written once the first weighs as much as the second.
     pub(crate) logged: u64,
     pub(crate) cost: u64,
     /// What its records of this replica come to (`Records`).

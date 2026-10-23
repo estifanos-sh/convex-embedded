@@ -12,6 +12,10 @@
 //! - `<kind> own apply pages` (a list and a map): the order pages that answer reads at 2,000 and
 //!   20,000 records pending, where both hold the list's orders as rows: flat, for a field's orders
 //!   open at their tops and read only the pages its entries reach (`Field::lazy`).
+//! - `<list> open edit` (a list of maps, of plain values, of maps holding a text or a rich
+//!   text): another writer's edit of one item answered on a field of 800 and 8,000 items opened
+//!   cold, in allocations, peak bytes and pages read: flat, for an item waits in the directory
+//!   until a walk names it (`Field::lazy`).
 //! - `overlay parity <kind> remote`: the overlay the store keeps between operations against a fold
 //!   of every pending record on the same canonical version, after every step of a seeded history
 //!   of the device's writes, another writer's, the device's pushes (merged, and as Heads its run
@@ -529,21 +533,38 @@ fn apply(
 }
 
 /// What one edit costs a field of `n` items, opened cold: a list of items (another writer's,
-/// placed in records of 200) the device holds canonical, then another writer's edit of the middle
-/// item answered.
-fn opened(dir: &Path, name: &str, kind: &Kind, n: usize) -> Result<Applied, StorageError> {
+/// placed in records of `batch`, fed `page` records an answer) the device holds canonical, then
+/// another writer's edit of the middle item answered. With `rich` an item's `s` is a rich text.
+fn opened(
+    dir: &Path,
+    (name, kind): (&str, &Kind),
+    n: usize,
+    (batch, page, rich): (usize, usize, bool),
+) -> Result<Applied, StorageError> {
     let mut bench = Bench::open(dir, &format!("scale-composite-open-{name}-{n}"), kind)?;
     // Each item carries 48 bytes besides its number, so at both sizes the list's pages are rows
-    // rather than its directory entry's and the two measure the same shape.
+    // rather than its directory entry's and the two measure the same shape; a rich item 8, so
+    // the value stays within Convex's bound at `10n`.
     let item = |at: usize| {
-        Value::Object(Object::from([
-            ("n", number(at)),
-            ("s", Value::String(format!("{at:048}"))),
-        ]))
+        let s = if rich {
+            let mark = Object::from([
+                ("from", Value::Float64(0.0)),
+                ("key", Value::String("b".to_owned())),
+                ("to", Value::Float64(4.0)),
+                ("value", Value::Boolean(true)),
+            ]);
+            Value::Object(Object::from([
+                ("marks", Value::Array(vec![Value::Object(mark)])),
+                ("text", Value::String(format!("{at:08}"))),
+            ]))
+        } else {
+            Value::String(format!("{at:048}"))
+        };
+        Value::Object(Object::from([("n", number(at)), ("s", s)]))
     };
     let mut held = 0;
     while held < n {
-        let to = (held + 200).min(n);
+        let to = (held + batch).min(n);
         bench.theirs(&|value| {
             let mut items = items(value);
             items.extend((held..to).map(item));
@@ -554,7 +575,7 @@ fn opened(dir: &Path, name: &str, kind: &Kind, n: usize) -> Result<Applied, Stor
     while usize::try_from(bench.store().fields().seq(&bench.field)?).unwrap_or(usize::MAX)
         < bench.log.len()
     {
-        match bench.feed(32)? {
+        match bench.feed(page)? {
             Fed::Applied { .. } => {}
             fed => return Err(StorageError::Invariant(format!("a feed: {fed:?}"))),
         }
@@ -588,19 +609,31 @@ fn opened(dir: &Path, name: &str, kind: &Kind, n: usize) -> Result<Applied, Stor
     })
 }
 
-/// The open-cost gates: one edit's answer on a field of `n` and `10n` items, opened cold.
+/// The open-cost gates: one edit's answer on a field of `n` and `10n` items, opened cold. An
+/// item holding a text costs more commands, so its records hold fewer items, and each answer
+/// feeds one, so the steps the canonical version logs past its checkpoint are the same at both
+/// sizes.
 fn open_cost(dir: &Path) -> Result<bool, StorageError> {
     let mut pass = true;
+    let texts = |text: Kind| {
+        Kind::List(Box::new(Kind::Map(vec![
+            ("n".to_owned(), Kind::Count),
+            ("s".to_owned(), text),
+        ])))
+    };
     let kinds = [
         (
             "list of maps",
             Kind::List(Box::new(Kind::Map(vec![("n".to_owned(), Kind::Count)]))),
+            (200, 32, false),
         ),
-        ("list", Kind::List(Box::new(Kind::Value))),
+        ("list", Kind::List(Box::new(Kind::Value)), (200, 32, false)),
+        ("list of texts", texts(Kind::Text), (50, 1, false)),
+        ("list of rich texts", texts(Kind::Rich), (50, 1, true)),
     ];
-    for (name, kind) in kinds {
-        let small = opened(dir, name, &kind, 800)?;
-        let large = opened(dir, name, &kind, 8_000)?;
+    for (name, kind, shape) in kinds {
+        let small = opened(dir, (name, &kind), 800, shape)?;
+        let large = opened(dir, (name, &kind), 8_000, shape)?;
         let gate = format!("{name} open edit");
         pass &= super::flat(2, &gate, "allocations", 800, small.blocks, large.blocks);
         let peak = format!("{gate} peak");

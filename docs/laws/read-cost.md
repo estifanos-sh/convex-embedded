@@ -18,11 +18,15 @@ where a walk steps onto it, an item it looks up found through the run index each
 (`FieldRuns`), and its overrides and own-authored-delete marks are the ones its version keeps
 beside its tops (`Meta::lists`), whether its pages are rows or its directory entry's (decoded
 only once a walk reads them); the directory of a field whose kind declares a list is read where a
-lookup steps (`View::lazy`), every list item's entries waiting there: an item whose containers
-stand in their directory entries alone (a map's or set's leaves, a count, a cell) is restored only
-once a walk names the item or a write's diff reads the value whole (`Field::whole`), and a render
-reads such an item off its entries without restoring it, while every other item, whose entries
-its version names beside its tops (`Field::lists`), is restored at open; a list's view held in
+lookup steps (`View::lazy`), every list item's entries waiting there: an item is restored only
+once a walk names the item, a write's diff reads the value whole (`Field::whole`) or a render
+reads it, which reads an item whose containers stand in their directory entries alone (a map's or
+set's leaves, a count, a cell) off its entries without restoring it and restores one holding a
+text or a list; an item holding a map's or set's rows, or a text or a list that may hold history
+(a tombstone, a dropped run, an override or an own-authored-delete mark), whose entries its
+version names beside its tops (`Field::lists`), is restored at open, so expiry and collection
+reach every container that holds history, and an edit of one item of a list whose items hold
+texts reads that item, never the others; a list's view held in
 rows opens at its top as a text's does, read whole only by what reads the whole value; an item a
 move places again keeps the leaf it rendered, so the root rebuilds it, and restores it, only when
 its containers changed; a field of another kind whose overlay the store keeps reads its canonical
@@ -65,7 +69,10 @@ factor, never the `n` records; the kept overlay it moved is written again in the
 every canonical page that step's checkpoint retired. The canonical version's own steps are logged
 past its checkpoint the same way: each weighs its bytes and the page bytes its answer read
 replaying the steps before it and projecting, which every later open reads again, and the next
-checkpoint is written once the steps weigh as much as the last checkpoint wrote. A field's first
+checkpoint is written once the steps weigh as much as the last checkpoint wrote; for a field of
+another kind, as much as it wrote a step it covered, since a step placing items that hold texts
+writes pages many times its own weight, so weighed whole each log would outgrow the one before it
+with the field's history. A field's first
 checkpoint writes every page and sets no weight, so the step after it is a checkpoint and the log
 never grows with the whole value. The first step after a field's first checkpoint so writes a
 checkpoint of its own, once per field. What takes a record out of the overlay other

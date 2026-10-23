@@ -103,11 +103,11 @@ pub struct Field {
     /// stepping onto an unread page names (`Error::Unreached`).
     lazy: Sorted<u32, u32>,
     /// The list items whose containers an open left in their directory entries, unread:
-    /// restored once a walk names the item (`Miss::Entry`) or the value is read whole
-    /// (`Self::whole`). Only an item whose containers all stand in their entries (a map's or
-    /// set's leaves, a count, a cell) waits, so none holds pages or history: every other item's
-    /// entries the store keeps named beside the tops (`Self::lists`), restored at open. None
-    /// while none waits, so a field read whole allocates no table for it.
+    /// restored once a walk names the item (`Miss::Entry`), a render reads it (`Self::read`,
+    /// for one holding a text or a list) or the value is read whole (`Self::whole`). Only an
+    /// item holding no map's or set's rows and no history waits: every other item's entries the
+    /// store keeps named beside the tops (`Self::lists`), restored at open. None while none
+    /// waits, so a field read whole allocates no table for it.
     unread: Option<Arc<Waiting>>,
 }
 
@@ -1275,26 +1275,28 @@ impl Field {
         out.finish()
     }
 
-    /// The directory key of every list item whose containers do not all stand in their entries
-    /// (a text, a list, a map's or set's rows): an open read in part restores those
-    /// ([`Self::lazy`]), and every other item waits in the directory. Each is restored in any
-    /// field that holds one, so the restored containers name them all.
+    /// The directory key of every list item holding a map's or set's rows, or a text or a list
+    /// that may hold history (a tombstone, a dropped run, an override or an own-authored-delete
+    /// mark): an open read in part restores those ([`Self::lazy`]), so expiry and collection
+    /// reach every container that holds history, and every other item waits in the directory.
+    /// Each is restored in any field that holds one, so the restored containers name them all.
     fn groups(&self) -> BTreeSet<Vec<u8>> {
         let mut out = BTreeSet::new();
         for handle in 0..u32::try_from(self.nodes.len()).unwrap_or(u32::MAX) {
-            let node = self.held(handle);
-            let standing = match &node.body {
-                Container::Count(..) | Container::Cell(..) => true,
-                Container::Map(_) | Container::Set(_) => node.inline,
-                Container::Text(_) | Container::List(_) => false,
-            };
             let mut at = handle;
             let mut item = false;
             while let Some((above, link)) = &self.held(at).parent {
                 item |= matches!(link, Link::Item(_));
                 at = *above;
             }
-            if standing || !item {
+            let node = self.held(handle);
+            let standing = !item
+                || match &node.body {
+                    Container::Count(..) | Container::Cell(..) => true,
+                    Container::Map(_) | Container::Set(_) => node.inline,
+                    Container::Text(_) | Container::List(_) => self.settled(handle),
+                };
+            if standing {
                 continue;
             }
             let path = self.path(handle);
@@ -1440,8 +1442,12 @@ impl Field {
         nodes: &dyn Nodes,
         list: u32,
         items: &[Id],
-        mut lists: Option<&mut BTreeMap<u32, super::text::Lists>>,
+        lists: Option<&mut BTreeMap<u32, super::text::Lists>>,
     ) -> Result<(), Error> {
+        // An item waits only while its containers hold no history (`Self::groups`), so one a walk
+        // restores holds no overrides or marks and its orders open at their tops.
+        let mut quiet = BTreeMap::new();
+        let mut lists = lists.or(Some(&mut quiet));
         let mut prefix = value::Writer::new();
         Self::entry(&self.path(list), &mut prefix);
         let mut prefix = prefix.finish();
@@ -1477,10 +1483,30 @@ impl Field {
     }
 
     /// Read every list view an open left in rows (`View::lazy`), and the directory's pages while
-    /// list items wait there: what renders the whole value reads every item it holds.
+    /// list items wait there, restoring each waiting item a render cannot read off its entries:
+    /// what renders the whole value reads every item it holds.
     pub fn read(&mut self, nodes: &dyn Nodes) -> Result<(), Error> {
-        if self.unread.is_some() {
+        if let Some(unread) = &self.unread {
             self.directory.read(nodes)?;
+            let lists: Vec<u32> = if Self::deferred(&self.shapes.get(0).kind) {
+                unread
+                    .lists
+                    .all()
+                    .map(|(list, ())| *list)
+                    .filter(|list| match &self.shapes.get(self.held(*list).shape).kind {
+                        Kind::List(item) => Self::sequenced(item),
+                        _ => true,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            for list in lists {
+                let items = self.waiting(nodes, list, false)?;
+                if !items.is_empty() {
+                    self.read_items(nodes, list, &items, None)?;
+                }
+            }
         }
         let lazy: Vec<(u32, u32)> = self.lazy.all().copied().collect();
         for (container, handle) in lazy {
@@ -1508,27 +1534,72 @@ impl Field {
         };
         let lists: Vec<u32> = unread.lists.all().map(|(list, ())| *list).collect();
         for list in lists {
-            let mut prefix = value::Writer::new();
-            Self::entry(&self.path(list), &mut prefix);
-            let mut prefix = prefix.finish();
-            prefix.push(1);
-            let (mut at, _) = self.seek(nodes, &prefix)?;
-            let mut items: Vec<Id> = Vec::new();
-            while let Some((_, entry)) = self.directory.leaf(at)? {
-                if !entry.key().starts_with(&prefix) {
-                    break;
-                }
-                if let Some((_, item, _)) = Self::first_item(entry.key())? {
-                    if items.last() != Some(&item) {
-                        items.push(item);
-                    }
-                }
-                at += 1;
-            }
+            let items = self.waiting(nodes, list, true)?;
             self.read_items(nodes, list, &items, None)?;
         }
         self.unread = None;
         Ok(())
+    }
+
+    /// List `list`'s items whose entries the directory holds: every one, or with `all` unset
+    /// only those holding a container that does not stand in its entries (a text, a list, a
+    /// map's or set's rows), which a render cannot read off them.
+    fn waiting(&self, nodes: &dyn Nodes, list: u32, all: bool) -> Result<Vec<Id>, Error> {
+        let mut prefix = value::Writer::new();
+        Self::entry(&self.path(list), &mut prefix);
+        let mut prefix = prefix.finish();
+        prefix.push(1);
+        let (mut at, _) = self.seek(nodes, &prefix)?;
+        let mut items: Vec<Id> = Vec::new();
+        while let Some((_, entry)) = Self::paging(nodes, &mut || self.directory.leaf(at))? {
+            if !entry.key().starts_with(&prefix) {
+                break;
+            }
+            at += 1;
+            let Some((_, item, _)) = Self::first_item(entry.key())? else {
+                continue;
+            };
+            if items.last() == Some(&item) || (!all && Self::standing(entry.data())) {
+                continue;
+            }
+            items.push(item);
+        }
+        Ok(items)
+    }
+
+    /// Whether `kind` holds a text, a list or a tree: what an item may hold that waits in the
+    /// directory but does not stand in its entries.
+    fn sequenced(kind: &Kind) -> bool {
+        match kind {
+            Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_) => true,
+            Kind::Map(fields) => fields.iter().any(|(_, kind)| Self::sequenced(kind)),
+            Kind::Set | Kind::Count | Kind::Cell | Kind::Value => false,
+        }
+    }
+
+    /// Whether `kind` declares a list whose items may hold what `sequenced` names, or a tree.
+    fn deferred(kind: &Kind) -> bool {
+        match kind {
+            Kind::List(item) => Self::sequenced(item),
+            Kind::Tree(_) => true,
+            Kind::Map(fields) => fields.iter().any(|(_, kind)| Self::deferred(kind)),
+            Kind::Text | Kind::Rich | Kind::Set | Kind::Count | Kind::Cell | Kind::Value => false,
+        }
+    }
+
+    /// Whether directory entry data `data` names a container that stands in its entry alone: a
+    /// map's or set's leaves, a count, a cell.
+    fn standing(data: Option<&[u8]>) -> bool {
+        let Some([CONTAINER, tag, rest @ ..]) = data else {
+            return false;
+        };
+        match *tag {
+            tag if tag == Kind::Count.tag() || tag == Kind::Cell.tag() => true,
+            tag if tag == Kind::Set.tag() || tag == Kind::Map(Vec::new()).tag() => {
+                rest.first() == Some(&LEAVES)
+            }
+            _ => false,
+        }
     }
 
     /// Before a persist that retires `keys`, which this field may share with the version that

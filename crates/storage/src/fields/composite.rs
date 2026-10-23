@@ -882,11 +882,20 @@ impl Composite {
         self.shed(keys, prefix, paged.retired())?;
         self.meta.lists = self.canonical.lists();
         // A field's first checkpoint writes every page it holds, which no later checkpoint
-        // does: weighing the log against it would let the log grow with the whole value.
+        // does: weighing the log against it would let the log grow with the whole value. A
+        // later one writes the pages each step it covers changed, which for a step placing items
+        // that hold texts outweigh its bytes many times over: weighed whole, each log would
+        // outgrow the one before it, with the field's history; weighed a step at a time, it
+        // stays the length the steps' own weight sets.
         self.meta.cost = if self.meta.checkpoint == 0 {
             0
         } else {
             paged.weight()
+                / self
+                    .meta
+                    .version
+                    .saturating_sub(self.meta.checkpoint)
+                    .max(1)
         };
         self.meta.checkpoint = self.meta.version;
         self.meta.logged = 0;
