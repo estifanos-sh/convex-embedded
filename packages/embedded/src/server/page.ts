@@ -1106,7 +1106,8 @@ export class Page {
       };
     });
     // A page whose reads cannot be registered is refused, typed and naming the limit, before the
-    // write that would cross it; it registers nothing, and the device asks for it again.
+    // write that would cross it. Its watch's run still read them, so Convex runs the watch again,
+    // and the page answers anew, once what it read changes.
     const oversize =
       refused === undefined
         ? Pages.oversize(

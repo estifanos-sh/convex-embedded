@@ -400,13 +400,6 @@ impl Standing {
     }
 }
 
-/// What falls due: a refused page read again, or a failed entry opened again.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Due {
-    Page(String),
-    Entry(String),
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
     Landed,
@@ -478,12 +471,12 @@ pub(crate) struct RowsLane {
     asking: Option<Asking>,
     pass: Pass,
     owed: bool,
-    /// The retries the clock asked for that have not landed yet: the lane fails until they do.
-    trying: BTreeSet<Due>,
-    /// Each refused page to read again and each entry held back after a failure, asked again when
-    /// the host's reconnect clock fires: a refusal is never a resting state, and what is refused
-    /// is asked again, ever less often, until it lands.
-    due: BTreeSet<Due>,
+    /// The entries the clock opened again that have not landed yet: the lane fails until they do.
+    trying: BTreeSet<String>,
+    /// Each entry the store refused even after a whole re-read, held back and opened again when
+    /// the host's reconnect clock fires, ever less often, until it lands. A page the deployment
+    /// refuses is never here: its watch answers again when Convex runs it again.
+    due: BTreeSet<String>,
     /// The deployment time each held page's landed answer was read at, by page, and the same
     /// pages ordered by it: the earliest is the time every held page has answered at or after.
     answered: BTreeMap<String, u64>,
@@ -625,7 +618,6 @@ impl RowsLane {
             self.fenced.remove(&(at, page_id.to_owned()));
         }
         self.parked.remove(page_id);
-        self.retried(&Due::Page(page_id.to_owned()));
         if let Some(at) = self.answered.remove(page_id) {
             self.answered_order.remove(&(at, page_id.to_owned()));
         }
@@ -725,7 +717,7 @@ impl RowsLane {
             self.orphans.remove(key);
             self.rereading.remove(key);
             self.regranting.remove(key);
-            self.retried(&Due::Entry(key.clone()));
+            self.retried(key);
             self.pins.remove(key);
             self.repinning.remove(key);
             // The key stays named: pages of it that restore finds later close there.
@@ -1017,49 +1009,39 @@ impl RowsLane {
             self.refusals
                 .insert(scope.clone(), Some(error.cause().into()));
         }
-        self.retry(Due::Entry(scope));
+        self.retry(scope);
     }
 
-    /// Schedules `retry` for the reconnect clock.
-    fn retry(&mut self, retry: Due) {
-        self.trying.remove(&retry);
-        self.due.insert(retry);
+    /// Schedules the entry `scope` for the reconnect clock.
+    fn retry(&mut self, scope: String) {
+        self.trying.remove(&scope);
+        self.due.insert(scope);
     }
 
-    /// Forgets `retry`: what it asked again landed, or left.
-    fn retried(&mut self, retry: &Due) {
-        self.due.remove(retry);
-        self.trying.remove(retry);
+    /// Forgets the entry `scope`'s retry: what it opened again landed, or left.
+    fn retried(&mut self, scope: &str) {
+        self.due.remove(scope);
+        self.trying.remove(scope);
     }
 
-    /// Whether a refused page or failed entry waits for the reconnect clock.
+    /// Whether a failed entry waits for the reconnect clock.
     #[must_use]
     pub(crate) fn retrying(&self) -> bool {
         !self.due.is_empty()
     }
 
-    /// Whether a refused page or failed entry has not landed since it failed.
+    /// Whether a failed entry has not landed since it failed.
     #[must_use]
     pub(crate) fn failing(&self) -> bool {
         !self.due.is_empty() || !self.trying.is_empty()
     }
 
-    /// The reconnect clock fired, or the network came up: a refused page is read again and a
-    /// failed entry opened.
+    /// The reconnect clock fired, or the network came up: a failed entry is opened again.
     pub(crate) fn retry_due(&mut self) {
-        for retry in std::mem::take(&mut self.due) {
-            self.trying.insert(retry.clone());
-            match retry {
-                Due::Page(page_id) => {
-                    if self.pages.contains_key(&page_id) {
-                        self.backlog.push_back(page_id);
-                    }
-                }
-                Due::Entry(scope) => {
-                    self.mark(&scope, Mark::Failed, false);
-                    self.reopen(scope);
-                }
-            }
+        for scope in std::mem::take(&mut self.due) {
+            self.trying.insert(scope.clone());
+            self.mark(&scope, Mark::Failed, false);
+            self.reopen(scope);
         }
     }
 
@@ -1109,7 +1091,7 @@ impl RowsLane {
         self.regranting.remove(&page.scope);
         let entry = page.scope.clone();
         let scope = page.primary().then(|| page.scope.clone());
-        self.retried(&Due::Entry(entry));
+        self.retried(&entry);
         self.landed.insert(page_id.to_owned());
         if let Some(scope) = scope {
             self.mark(&scope, Mark::Landed, true);
@@ -2451,7 +2433,6 @@ impl RowsLane {
                 PageAnswer::Rows {
                     page_id, mut page, ..
                 } => {
-                    self.retried(&Due::Page(page_id.clone()));
                     if held.primary() {
                         self.mark(&held.scope, Mark::Refused, false);
                     }
@@ -2465,13 +2446,14 @@ impl RowsLane {
                     refusal,
                     data,
                 } => {
-                    self.retry(Due::Page(page_id.clone()));
                     if held.primary() && self.mark(&held.scope, Mark::Refused, true) {
                         let why = Refused::answered(&refused, code, refusal, data);
                         self.refusals.insert(held.scope.clone(), Some(why));
                     }
-                    // The page stays held and is asked again: its part holds no page, so its
-                    // query loads, while the rows, files and fields it held stay in the store.
+                    // The page stays held, its part holding no page, so its query loads while the
+                    // rows, files and fields it held stay in the store. Nothing asks for it again:
+                    // its watch answers anew when Convex runs it again, once what the run read
+                    // changes or the deployment's functions do, as Convex reruns a query.
                     held.answer(Some(pull::PullResult {
                         skeleton: Value::Null,
                         rows: Vec::new(),
@@ -2488,15 +2470,17 @@ impl RowsLane {
                     if self.forget(&page_id) {
                         self.superseded.push(Self::key(&page_id));
                     } else if held.primary() {
-                        // An open the deployment did not grant holds nothing. The first, read
-                        // before the deployment had a key, made it: that answer is the event the
-                        // entry opens again on, and reads granted. One not granted again before
-                        // it lands waits for the reconnect clock.
-                        if self.regranting.insert(held.scope.clone()) {
-                            self.reopen(held.scope.clone());
-                        } else {
-                            self.retry(Due::Entry(held.scope.clone()));
+                        // An open the deployment did not grant holds nothing. Only one read before
+                        // the deployment had a key goes ungranted, and the hold that answered it
+                        // made the key, which no write removes: that answer is the event the
+                        // entry opens again on, and reads granted. A second is no answer the
+                        // deployment gives.
+                        if !self.regranting.insert(held.scope.clone()) {
+                            return Err(RemoteError::protocol(
+                                "embedded:page did not grant an open read under its own key",
+                            ));
                         }
+                        self.reopen(held.scope.clone());
                     }
                     None
                 }

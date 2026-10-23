@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 
 import { replicated } from "./embedded";
 
@@ -80,5 +80,24 @@ export const inserted = replicated.query({
       if (row !== null) found += 1;
     }
     return found;
+  },
+});
+
+/**
+ * `window`, refused while the control row `${run}:ctl` leads its body with `refuse`: rewriting
+ * that row refuses the page and answers it again.
+ */
+export const gated = replicated.query({
+  args: { run: v.string(), lo: v.number(), hi: v.number() },
+  handler: async (ctx, { run, lo, hi }) => {
+    const control = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", `${run}:ctl`).eq("n", 0))
+      .unique();
+    if (control?.body.startsWith("refuse") === true) throw new ConvexError("gated");
+    return await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run).gte("n", lo).lt("n", hi))
+      .collect();
   },
 });

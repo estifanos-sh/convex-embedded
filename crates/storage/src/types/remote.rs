@@ -203,8 +203,8 @@ impl ResultEntry {
     /// joined, each row path moved past the items of the parts before it, and `isDone` and
     /// `continueCursor` the last part's; any other result is the first part's. Its digest covers
     /// every part's. A part that holds no page beside others is a page the deployment has not
-    /// answered yet (pending, or refused and asked again): the parts are then not the
-    /// deployment's copy of the result, and there is none to join.
+    /// answered yet (pending, or refused until its watch answers again): the parts are then not
+    /// the deployment's copy of the result, and there is none to join.
     pub(crate) fn join(key: String, parts: Vec<Self>) -> Option<Self> {
         let whole = parts.len() == 1;
         let mut parts = parts.into_iter();
