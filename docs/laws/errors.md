@@ -108,7 +108,9 @@ opened where the store runs, and the core fetches a token when the deployment as
 a time), and the paginated watch of `usePaginatedQuery_experimental` ("Pages"). A browsing
 context without OPFS is refused `EMBEDDED_UNSUPPORTED` naming OPFS: the store is durable or it
 does not open ("Settlement and durability"). A device-only
-client's `url` is `EMBEDDED_OFFLINE`: it has no deployment.
+client's `url` is `EMBEDDED_OFFLINE`: it has no deployment. A device's run of `ctx.auth.signJwt` is refused
+`EMBEDDED_UNSUPPORTED` the same way: it signs with the deployment's key, which no device holds,
+and the deployment's run of the same mutation signs as Convex's does (`handlers/session.rs`).
 
 A failure crosses the core's wire as a record, never as text a host parses: `Failure` carries the
 code (an application's own error has none), the `refusal`, the words, the application error's

@@ -314,7 +314,9 @@ unplace's target), and applies only where they hold, so no op lands by position 
   device archives it as a `rejected` revision, and it is never retried; a later one ends the call
   at a record boundary ("Settlement and durability"). A device's own run of a replicated query
   or mutation, its nested `runQuery` and `runMutation` included, is held to the same limits and
-  to the scheduling ones (functions scheduled, their arguments' total bytes), counted as Convex
+  to the scheduling ones (functions scheduled, their arguments' total bytes) and the file ones
+  (files stored and read, and their bytes; a stored file's replay also reads the upload row it
+  answers by, which the prediction counts, `uploadBytesRead`), counted as Convex
   counts them (`crates/kernel/src/handlers/meter.rs`), and refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with
   Convex's own text as its message. Both meters read the generated `LIMITS` and one table of
   Convex's refusal text (`lib/limit.ts`). A replicated run in the engine (`crates/runtime`) is held

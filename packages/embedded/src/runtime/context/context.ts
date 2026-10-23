@@ -5,7 +5,7 @@ import { Database, Writer } from "./database";
 import { Disclosing } from "./disclosing";
 import { Effect, Op, type Port } from "./port";
 import { address, argsOf, Scheduler } from "./scheduler";
-import { Storage, StorageWriter } from "./storage";
+import { ActionStorage, Storage, StorageWriter } from "./storage";
 import { decodeValue } from "./values";
 
 type Visibility = "public" | "internal";
@@ -35,9 +35,11 @@ interface Parts {
   writer: Writer;
   storage: Storage;
   storageWriter: StorageWriter;
+  actionStorage: ActionStorage;
   scheduler: Scheduler;
   actionScheduler: Scheduler;
   getUserIdentity: () => Promise<unknown>;
+  signJwt: (options: unknown) => Promise<unknown>;
   runQuery: Call;
   runQueryFromQuery: Call;
   runMutation: Call;
@@ -49,7 +51,7 @@ interface Parts {
 
 /**
  * The `ctx` each kind of handler receives, as Convex's `invokeQuery`, `invokeMutation` and
- * `invokeAction` build it (`convex/server/impl/registration_impl.ts`, convex 1.47, Apache-2.0):
+ * `invokeAction` build it (`convex/server/impl/registration_impl.ts`, convex 1.48, Apache-2.0):
  * every member one port call or effect. A query's or a mutation's nested `runQuery` and
  * `runMutation` run the function here, inside the caller's run, between the port's `nest` and
  * `unnest`, which check its arguments and its result as the core checks a run's; an action's
@@ -81,9 +83,11 @@ export class Context {
       writer: new Writer(port, commitTs),
       storage: new Storage(port),
       storageWriter: new StorageWriter(port),
+      actionStorage: new ActionStorage(port),
       scheduler: new Scheduler(port, false),
       actionScheduler: new Scheduler(port, true),
       getUserIdentity: async () => await port.read(Op.identity, {}),
+      signJwt: async (options) => await port.read(Op.signJwt, options),
       runQuery: (reference, args, options) => this.nested("query", reference, args, options),
       runQueryFromQuery: (reference, args, options) => {
         if (options?.useStaleSnapshot === true) {
@@ -131,7 +135,7 @@ export class Context {
     if (kind === "mutation") {
       return {
         db: parts.writer.surface(),
-        auth,
+        auth: { getUserIdentity: parts.getUserIdentity, signJwt: parts.signJwt },
         storage: parts.storageWriter.surface(),
         scheduler: parts.scheduler.surface(),
         meta,
@@ -141,7 +145,7 @@ export class Context {
     }
     return {
       auth,
-      storage: parts.storageWriter.surface(),
+      storage: parts.actionStorage.surface(),
       scheduler: parts.actionScheduler.surface(),
       meta,
       runQuery: parts.actionQuery,

@@ -7,8 +7,8 @@ description: Convex file storage on the device, offline included, and how files 
 
 Convex's file storage works on the device, offline included: `ctx.storage.generateUploadUrl`,
 `getUrl`, `delete` and `getMetadata` in replicated functions, `ctx.storage.store` and `get` in a
-local action, and `ctx.db.system.get` and `ctx.db.system.query` on `_storage` and
-`_scheduled_functions`. A file stored offline has its `Id<"_storage">` at once and uploads when the
+mutation (convex 1.48) and in a local action, and `ctx.db.system.get` and `ctx.db.system.query`
+on `_storage` and `_scheduled_functions`. A file stored offline has its `Id<"_storage">` at once and uploads when the
 device reconnects, before any write that names it reaches the deployment. A page uploads through
 `UploadFetch`, a `fetch` that fulfills a device-local upload URL and forwards every other request,
 or stores the bytes in a device-only action, as the demo attaches a file to a document:
@@ -49,6 +49,13 @@ export const attach = local.action({
 ```
 
 `getUrl` answers a device-local URL while the device holds the bytes.
+
+A replicated mutation's `ctx.storage.store` stores its file with the mutation: a mutation that
+throws stores nothing, and its file reads back in the same run without counting as a file read.
+Offline, the file uploads when the device reconnects, before the mutation's replay, and the
+replay's `store` answers the file the device uploaded, so the deployment keeps one copy. Reads
+and stores count toward Convex's file limits (`filesRead`, `fileReadBytes`, `filesWritten`,
+`fileWriteBytes`) on the device as on the deployment.
 
 A file created on the deployment or on another device reaches the device through the rows that
 name it: when a held page's rows name it, the device downloads it, checks its size and sha256, and

@@ -1441,13 +1441,16 @@ impl Session<'_, '_> {
     fn system_document(&self, table: &str, local: &str) -> Result<Option<Object>, Fault> {
         Ok(match table {
             "_storage" if self.state.effects.deletes.contains(local) => None,
-            "_storage" => self
-                .env
-                .store
-                .file()
-                .read(local)
-                .map_err(typed)?
-                .map(|file| file_document(&file)),
+            "_storage" => match self.state.effects.files.get(local) {
+                Some((file, _)) => Some(file_document(file)),
+                None => self
+                    .env
+                    .store
+                    .file()
+                    .read(local)
+                    .map_err(typed)?
+                    .map(|file| file_document(&file)),
+            },
             "_scheduled_functions" => match self.state.effects.schedules.get(local) {
                 Some(job) => Some(self.job_document(job)),
                 None => self

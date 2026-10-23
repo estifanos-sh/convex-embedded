@@ -80,6 +80,9 @@ pub(crate) mod op {
     pub(crate) const BUILT: u32 = 30;
     pub(crate) const DISCLOSE: u32 = 31;
     pub(crate) const REVISION: u32 = 32;
+    pub(crate) const FILE_STORE: u32 = 33;
+    pub(crate) const FILE_GET: u32 = 34;
+    pub(crate) const SIGN_JWT: u32 = 35;
 }
 
 /// A page the store answered that is not its rows.
@@ -376,6 +379,13 @@ impl<'a, 'e> Session<'a, 'e> {
             op::BUILT => self.built(argument)?,
             op::DISCLOSE => self.disclose(argument),
             op::REVISION => self.revision(argument)?,
+            op::FILE_STORE => self.file_store(argument)?,
+            op::FILE_GET => self.file_get(argument)?,
+            op::SIGN_JWT => {
+                return Err(unsupported(
+                    "ctx.auth.signJwt() signs with the deployment's key, which a device does not hold: sign the token in a mutation the deployment runs.",
+                ))
+            }
             _ => {
                 return Err(fault(
                     "EMBEDDED_INVARIANT",
@@ -1361,6 +1371,9 @@ impl<'a, 'e> Session<'a, 'e> {
         storage_id: &str,
     ) -> Result<Option<storage::FileMetadata>, Fault> {
         self.state.tracker.table("_storage");
+        if let Some((metadata, _)) = self.state.effects.files.get(storage_id) {
+            return Ok((!self.state.effects.deletes.contains(storage_id)).then(|| metadata.clone()));
+        }
         let row = value::RowId::decode(storage_id);
         let filing = self.local_file(row)?;
         let local = filing.as_ref().map_or(storage_id, Filing::id);
@@ -1414,6 +1427,19 @@ impl<'a, 'e> Session<'a, 'e> {
 
     fn file_delete(&mut self, argument: &Value) -> Result<Value, Fault> {
         let storage_id = text(argument, "storageId").unwrap_or("");
+        if self.state.effects.files.contains(storage_id) {
+            if self.state.effects.deletes.contains(storage_id) {
+                return Err(fault(
+                    "EMBEDDED_INVALID_ARGUMENT",
+                    &format!("File {storage_id} not found"),
+                ));
+            }
+            self.state
+                .effects
+                .deletes
+                .push(storage_id, storage_id.to_owned());
+            return Ok(Value::Null);
+        }
         let local = self
             .local_file(value::RowId::decode(storage_id))?
             .map_or_else(|| storage_id.to_owned(), Filing::into_id);
@@ -1427,6 +1453,75 @@ impl<'a, 'e> Session<'a, 'e> {
         }
         self.state.effects.deletes.push(&local, local.clone());
         Ok(Value::Null)
+    }
+
+    /// `ctx.storage.store` in a mutation: the file, under an id the device mints, joins what the
+    /// run's commit stores, so a mutation that throws stores nothing (`docs/laws/files.md`).
+    fn file_store(&mut self, argument: &Value) -> Result<Value, Fault> {
+        let Some(Value::Bytes(bytes)) = argument.get("bytes") else {
+            return Err(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                "store() expects a Blob.",
+            ));
+        };
+        let mut hasher = value::Hasher::new(value::Domain::FILE);
+        hasher.fixed(bytes);
+        let sha256 = hasher.finish();
+        if let Some(expected) = text(argument, "sha256") {
+            let actual = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, sha256);
+            if expected != actual {
+                return Err(fault(
+                    "EMBEDDED_INVALID_ARGUMENT",
+                    &format!("Sha256 mismatch. Expected: {expected} Actual: {actual}"),
+                ));
+            }
+        }
+        self.state.meter.stored(bytes.len()).map_err(typed)?;
+        let mut bits = [0; 16];
+        bits.copy_from_slice(&self.env.entropy.read()[..16]);
+        let storage_id = value::Minted {
+            table: "_storage",
+            bits,
+        }
+        .text();
+        let now = self.env.now.now_ms();
+        let metadata = storage::FileMetadata {
+            storage_id: storage_id.clone(),
+            sha256: value::Hex::encode(&sha256),
+            size: i64::try_from(bytes.len()).unwrap_or(i64::MAX),
+            content_type: text(argument, "contentType")
+                .filter(|held| !held.is_empty())
+                .map(str::to_owned),
+            source: None,
+            created_time: now,
+            updated_time: now,
+        };
+        self.state
+            .effects
+            .files
+            .push(&storage_id, (metadata, bytes.clone()));
+        Ok(Value::String(storage_id))
+    }
+
+    /// `ctx.storage.get` in a mutation: a file the run stored answers the bytes it holds; any
+    /// other is read from the store, its bytes counted once, as Convex counts a download.
+    fn file_get(&mut self, argument: &Value) -> Result<Value, Fault> {
+        let storage_id = text(argument, "storageId").unwrap_or("");
+        if let Some((metadata, bytes)) = self.state.effects.files.get(storage_id) {
+            if self.state.effects.deletes.contains(storage_id) {
+                return Ok(Value::Null);
+            }
+            return Ok(blob(bytes.clone(), metadata.content_type.clone()));
+        }
+        let Some(metadata) = self.file_metadata_of(storage_id)? else {
+            return Ok(Value::Null);
+        };
+        if !self.state.fetched.contains(&metadata.storage_id) {
+            let size = usize::try_from(metadata.size).unwrap_or(usize::MAX);
+            self.state.meter.fetched(size).map_err(typed)?;
+            self.state.fetched.insert(metadata.storage_id.clone());
+        }
+        file_bytes(self.env.store, &metadata)
     }
 
     fn upload_url(&mut self) -> Value {
@@ -1468,6 +1563,44 @@ impl Port for Session<'_, '_> {
             Outcome::Exceeded(message) => Finished::Exceeded(message.to_owned()),
         });
     }
+}
+
+/// A file as `ctx.storage.get` answers it: `{ bytes, contentType }`.
+fn blob(bytes: Vec<u8>, content_type: Option<String>) -> Value {
+    let mut out = Object::new();
+    out.insert("bytes", Value::Bytes(bytes));
+    out.insert(
+        "contentType",
+        content_type.map_or(Value::Null, Value::String),
+    );
+    Value::Object(out)
+}
+
+/// The bytes of the file `metadata` describes, as `ctx.storage.get` answers them, or `null` when
+/// the store holds none.
+pub(crate) fn file_bytes(
+    store: &EmbeddedStore,
+    metadata: &storage::FileMetadata,
+) -> Result<Value, Fault> {
+    let Some(body) = store.file().body(&metadata.sha256).map_err(typed)? else {
+        return Ok(Value::Null);
+    };
+    let mut bytes = Vec::with_capacity(usize::try_from(body.size).unwrap_or(0));
+    let chunks = body
+        .size
+        .div_ceil(u64::try_from(body.chunk.max(1)).unwrap_or(1));
+    for index in 0..chunks {
+        let index = u32::try_from(index)
+            .map_err(|_| fault("EMBEDDED_INVARIANT", "a file of too many chunks"))?;
+        if !store
+            .file()
+            .read_chunk(body.content, index, &mut bytes, &mut |_, _| {})
+            .map_err(typed)?
+        {
+            return Ok(Value::Null);
+        }
+    }
+    Ok(blob(bytes, metadata.content_type.clone()))
 }
 
 /// What the engine throws a handler for `failure`.

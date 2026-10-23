@@ -5,7 +5,7 @@ import { LIMITS } from "./limits";
 
 /**
  * A limit Convex sets one transaction, under the name `ctx.meta.getTransactionMetrics` reports it
- * by (convex-js `src/server/meta.ts` `TransactionMetrics`, 1.46.0; convex-backend
+ * by (convex-js `src/server/meta.ts` `TransactionMetrics`, 1.48.0; convex-backend
  * `isolate/src/environment/udf/async_syscall.rs` `tx_metrics`).
  */
 export type Metric = keyof TransactionMetrics;
@@ -26,6 +26,10 @@ const PHRASES: Readonly<Record<Metric, string>> = {
   bytesWritten: "Too many bytes written",
   functionsScheduled: "Too many functions scheduled",
   scheduledFunctionArgsBytes: "Too large total size of the arguments of scheduled functions",
+  filesWritten: "Too many files stored",
+  fileWriteBytes: "Too large total size of the files stored",
+  filesRead: "Too many files read",
+  fileReadBytes: "Too large total size of the files read",
 };
 
 /** convex-backend `common/src/fmt.rs` `BYTE_UNITS`, largest first. */
@@ -43,7 +47,8 @@ const BYTE_UNITS: ReadonlyArray<readonly [number, string]> = [
  * and the text it refuses a transaction past one with, read from convex-backend at
  * `35d505238218a365d24b381a12c4410cc0716943` (`database/src/reads.rs` `record_read_document`,
  * `record_indexed_directly`, `database/src/writes.rs` `update`, `model/src/scheduled_jobs/mod.rs`
- * `check_scheduling_limits`). The device's meter refuses with it and the deployment's recognises
+ * `check_scheduling_limits`; at `868554ba04ea5fe1b4c4b88136146865eeee3432`,
+ * `isolate/src/environment/udf/async_syscall.rs` `file_storage_store`, `check_file_read_limits`). The device's meter refuses with it and the deployment's recognises
  * it, so both name a limit alike.
  */
 export class Limit {
@@ -56,6 +61,10 @@ export class Limit {
     "bytesWritten",
     "functionsScheduled",
     "scheduledFunctionArgsBytes",
+    "filesWritten",
+    "fileWriteBytes",
+    "filesRead",
+    "fileReadBytes",
   ];
 
   static readonly OF: Usage = {
@@ -66,6 +75,10 @@ export class Limit {
     bytesWritten: LIMITS.bytesWritten,
     functionsScheduled: LIMITS.functionsScheduled,
     scheduledFunctionArgsBytes: LIMITS.scheduledArgumentBytes,
+    filesWritten: LIMITS.filesWritten,
+    fileWriteBytes: LIMITS.fileWriteBytes,
+    filesRead: LIMITS.filesRead,
+    fileReadBytes: LIMITS.fileReadBytes,
   };
 
   /** Convex's text refusing a transaction past `limit` of `metric`. */
@@ -85,6 +98,12 @@ export class Limit {
         return `${phrase} by this mutation (limit: ${limit})`;
       case "scheduledFunctionArgsBytes":
         return `${phrase} from this mutation (limit: ${limit} bytes)`;
+      case "filesWritten":
+      case "filesRead":
+        return `${phrase} by this mutation (limit: ${limit})`;
+      case "fileWriteBytes":
+      case "fileReadBytes":
+        return `${phrase} by this mutation (limit: ${limit} bytes)`;
     }
   }
 

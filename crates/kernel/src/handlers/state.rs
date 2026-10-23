@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use binding::Failure;
 use runtime::RunId;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use storage::push::Checkpoint;
-use storage::{Bound, ColValue, JobCompletion, Order, ScheduledJob, TableDef};
+use storage::{Bound, ColValue, FileMetadata, JobCompletion, Order, ScheduledJob, TableDef};
 use value::{Object, Tag, Value, Writer};
 
 use super::meter::{Mark, Meter};
@@ -23,7 +23,7 @@ pub(crate) struct Frame {
     /// The point a nested mutation's failure rolls back to.
     pub(crate) mark: Option<(u32, Mark, EffectsMark, usize)>,
     /// The limits in force before this call narrowed them.
-    pub(crate) limits: Option<[u64; 7]>,
+    pub(crate) limits: Option<[u64; super::meter::COUNT]>,
     /// For a query run on a stale snapshot: whether the caller was a mutation, and the meter it
     /// held, which come back when the call ends.
     pub(crate) stale: Option<(bool, Meter)>,
@@ -37,14 +37,16 @@ pub(crate) struct Replay {
     pub(crate) checkpoints: Vec<Checkpoint>,
 }
 
-/// What a mutation defers to its outermost commit: the jobs, cancels and file deletes it carries,
-/// and the upload URLs its push counts.
+/// What a mutation defers to its outermost commit: the jobs, cancels, file deletes and files
+/// stored it carries, and the upload URLs its push counts.
 #[derive(Default)]
 pub(crate) struct Effects {
     pub(crate) schedules: Keyed<ScheduledJob>,
     pub(crate) cancels: Keyed<JobCompletion>,
     pub(crate) deletes: Keyed<String>,
     pub(crate) uploads: u32,
+    /// Each file stored, by the id the device minted for it: its metadata and bytes.
+    pub(crate) files: Keyed<(FileMetadata, Vec<u8>)>,
 }
 
 /// Items in the order they were pushed, each found by its id in O(1): the first pushed under an id
@@ -116,6 +118,7 @@ pub(crate) struct EffectsMark {
     cancels: usize,
     deletes: usize,
     uploads: u32,
+    files: usize,
 }
 
 impl Effects {
@@ -125,7 +128,29 @@ impl Effects {
             cancels: self.cancels.len(),
             deletes: self.deletes.len(),
             uploads: self.uploads,
+            files: self.files.len(),
         }
+    }
+
+    /// The files the run stored that it did not delete again, and the deletes of the files it
+    /// did not store, which its commit carries out.
+    pub(crate) fn files_kept(&mut self) -> (Vec<(FileMetadata, Vec<u8>)>, Vec<String>) {
+        let (files, unstored): (Vec<_>, Vec<_>) = self
+            .files
+            .take()
+            .into_iter()
+            .partition(|(file, _)| !self.deletes.contains(&file.storage_id));
+        let unstored: FxHashSet<String> = unstored
+            .into_iter()
+            .map(|(file, _)| file.storage_id)
+            .collect();
+        let deletes = self
+            .deletes
+            .take()
+            .into_iter()
+            .filter(|id| !unstored.contains(id))
+            .collect();
+        (files, deletes)
     }
 
     pub(crate) fn rewind(&mut self, mark: EffectsMark) {
@@ -133,6 +158,7 @@ impl Effects {
         self.cancels.truncate(mark.cancels);
         self.deletes.truncate(mark.deletes);
         self.uploads = mark.uploads;
+        self.files.truncate(mark.files);
     }
 }
 
@@ -344,6 +370,9 @@ pub(crate) struct State {
     pub(crate) next_stream: u64,
     pub(crate) paged: bool,
     pub(crate) effects: Effects,
+    /// The files the run read whose bytes it counted, by the device's id: Convex counts a
+    /// transaction's download of a file once.
+    pub(crate) fetched: FxHashSet<String>,
     pub(crate) replay: Option<Replay>,
     pub(crate) logs: usize,
     pub(crate) finished: Option<Finished>,
@@ -385,6 +414,7 @@ impl State {
             next_stream: 0,
             paged: false,
             effects: Effects::default(),
+            fetched: FxHashSet::default(),
             replay: None,
             logs: 0,
             finished: None,

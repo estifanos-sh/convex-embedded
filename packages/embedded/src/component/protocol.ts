@@ -11,7 +11,12 @@ import {
 } from "./joins";
 import { Pass } from "./pass";
 import { basesValidator } from "./sequenced/answers";
-import { Uploads, bindRequestValidator, reserveRequestValidator } from "./uploads";
+import {
+  Uploads,
+  bindRequestValidator,
+  carriedValidator,
+  reserveRequestValidator,
+} from "./uploads";
 import { mutation, query } from "./server";
 
 /** Reserve a replica's upload of one file: the file already bound to it, or `null` to upload. */
@@ -36,6 +41,20 @@ export const forget = mutation({
     await new Uploads(ctx).forget(args.storageId);
     return null;
   },
+});
+
+/**
+ * The files a replay carries as its device's run stored them, each as the upload its replica
+ * bound it to reserved it, or `null` when no upload of the replica holds it.
+ */
+export const carried = query({
+  args: {
+    identity: v.optional(v.string()),
+    replicaId: v.string(),
+    storageIds: v.array(v.string()),
+  },
+  returns: v.array(v.union(carriedValidator, v.null())),
+  handler: (ctx, { storageIds, ...owner }) => Uploads.carried(ctx.db, owner, storageIds),
 });
 
 /**
@@ -71,7 +90,12 @@ export const joined = query({
     v.object({
       counters: countersValidator,
       replay: v.optional(
-        v.object({ counter: v.number(), mutationTime: v.number(), randomSeed: v.string() }),
+        v.object({
+          counter: v.number(),
+          mutationTime: v.number(),
+          randomSeed: v.string(),
+          files: v.array(v.union(carriedValidator, v.null())),
+        }),
       ),
     }),
   ),
@@ -88,6 +112,7 @@ export const joined = query({
               counter: replay.counter,
               mutationTime: replay.mutationTime,
               randomSeed: replay.randomSeed,
+              files: replay.files,
             },
           }),
     };

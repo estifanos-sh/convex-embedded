@@ -91,7 +91,8 @@ export const LIMITS_DECLARATION = {
    * `stepArgumentBytes`: the arguments of a step the component schedules itself (a sequencer wake,
    * a field's reap, a pass's run), a `fieldRef` or a key at most; `detach*`, each collaborative field of a row a record deletes
    * (`component/sequenced/detached.ts`): its marker, head and first rendered document read, and
-   * its marker written.
+   * its marker written. `uploadBytesRead`: the upload row read for each file a record's run stores,
+   * which the replay answers that file by (`component/uploads.ts`).
    */
   replayDocumentsRead: 16,
   replayBytesRead: 16_384,
@@ -119,6 +120,7 @@ export const LIMITS_DECLARATION = {
   detachIndexRanges: 4,
   detachDocumentsWritten: 1,
   detachBytesWritten: 256,
+  uploadBytesRead: 512,
   /**
    * The sequenced protocol's bound on one record: the edits it carries across its fields
    * (docs/laws/fields.md).

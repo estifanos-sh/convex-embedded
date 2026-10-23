@@ -4,6 +4,7 @@ import { revisionValidator } from "../contract/revision";
 import { EmbeddedInvariantError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import type { Meter } from "./meter";
+import { carriedValidator } from "./uploads";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 
 /** One revision checkpoint a device's run made, in run order (docs/laws/settlement.md). */
@@ -28,27 +29,29 @@ export type Checkpoint = Infer<typeof checkpointValidator>;
 
 /**
  * How far a joined run has gone: the order its rows and values were first written in, and how many
- * rows it inserted, functions it scheduled, upload URLs it made, revisions it named, checkpoints
- * it took and times it handed its join values.
+ * rows it inserted, functions it scheduled, upload URLs it made, files it stored, revisions it
+ * named, checkpoints it took and times it handed its join values.
  */
 export const countersValidator = v.object({
   order: v.number(),
   inserts: v.number(),
   schedules: v.number(),
   uploads: v.number(),
+  files: v.number(),
   named: v.number(),
   checkpoint: v.number(),
   flushes: v.number(),
 });
 export type Counters = Infer<typeof countersValidator>;
 
-/** What a replay's nested calls read of it: its writer, record and clock. */
+/** What a replay's nested calls read of it: its writer, record, clock and the files it stored. */
 export const joinReplayValidator = v.object({
   writer: v.bytes(),
   since: v.number(),
   counter: v.number(),
   mutationTime: v.number(),
   randomSeed: v.string(),
+  files: v.array(v.union(carriedValidator, v.null())),
 });
 
 /** A row the run wrote: whether it inserted it (and its insert's ordinal), and wrote it plainly. */

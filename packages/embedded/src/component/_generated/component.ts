@@ -41,6 +41,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         string,
         Name
       >;
+      carried: FunctionReference<
+        "query",
+        "internal",
+        { identity?: string; replicaId: string; storageIds: Array<string> },
+        Array<{ sha256: string; size: number; storageId: string } | null>,
+        Name
+      >;
       checkpoint: FunctionReference<
         "query",
         "internal",
@@ -116,6 +123,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           flush: {
             counters: {
               checkpoint: number;
+              files: number;
               flushes: number;
               inserts: number;
               named: number;
@@ -181,6 +189,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           counters: {
             checkpoint: number;
+            files: number;
             flushes: number;
             inserts: number;
             named: number;
@@ -222,6 +231,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 }
             >;
             counter: number;
+            files: Array<{
+              sha256: string;
+              size: number;
+              storageId: string;
+            } | null>;
             mutationTime: number;
             randomSeed: string;
             since: number;
@@ -239,6 +253,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null | {
           counters: {
             checkpoint: number;
+            files: number;
             flushes: number;
             inserts: number;
             named: number;
@@ -248,6 +263,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           };
           replay?: {
             counter: number;
+            files: Array<{
+              sha256: string;
+              size: number;
+              storageId: string;
+            } | null>;
             mutationTime: number;
             randomSeed: string;
           };

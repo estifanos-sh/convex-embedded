@@ -148,6 +148,7 @@ impl Outbox<'_> {
                     reads: Vec::new(),
                     bases: Vec::new(),
                     uploads: 0,
+                    files: Vec::new(),
                     after_images,
                     unset: Vec::new(),
                     revision_checkpoints: Vec::new(),

@@ -1,4 +1,5 @@
-import { v } from "convex/values";
+import { makeFunctionReference } from "convex/server";
+import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated } from "./embedded";
 
@@ -75,4 +76,63 @@ export const urls = replicated.query({
       ),
     );
   },
+});
+
+const stored = makeFunctionReference<
+  "mutation",
+  { run: string; n: number; bytes: ArrayBuffer; type: string },
+  GenericId<"_storage">
+>("attachments:store");
+
+/** Row `n` of `run`, naming the file `bytes` stored by this mutation (`bench/stored.ts`). */
+export const store = replicated.mutation({
+  args: { run: v.string(), n: v.number(), bytes: v.bytes(), type: v.string() },
+  handler: async (ctx, { run, n, bytes, type }) => {
+    const file = await ctx.storage.store(new Blob([bytes], { type }));
+    await ctx.db.insert("attachments", { run, n, file });
+    return file;
+  },
+});
+
+/** Rows `n` and `n + 1` of `run`: one file stored here, the next by a nested call of `store`. */
+export const storeNested = replicated.mutation({
+  args: { run: v.string(), n: v.number(), first: v.bytes(), second: v.bytes() },
+  handler: async (ctx, { run, n, first, second }) => {
+    const file = await ctx.storage.store(new Blob([first]));
+    await ctx.db.insert("attachments", { run, n, file });
+    await ctx.runMutation(stored, { run, n: n + 1, bytes: second, type: "" });
+    return null;
+  },
+});
+
+/** Stores `bytes` and throws: the mutation stores nothing. */
+export const storeThenThrow = replicated.mutation({
+  args: { run: v.string(), n: v.number(), bytes: v.bytes() },
+  handler: async (ctx, { run, n, bytes }) => {
+    const file = await ctx.storage.store(new Blob([bytes]));
+    await ctx.db.insert("attachments", { run, n, file });
+    throw new ConvexError("thrown after storing");
+  },
+});
+
+/** The bytes and type of `file` as this mutation reads it, and the file reads its run counted. */
+export const read = replicated.mutation({
+  args: { file: v.id("_storage") },
+  handler: async (ctx, { file }) => {
+    const blob = await ctx.storage.get(file);
+    const { filesRead, fileReadBytes } = await ctx.meta.getTransactionMetrics();
+    return {
+      bytes: blob === null ? null : await blob.arrayBuffer(),
+      type: blob?.type ?? null,
+      filesRead: filesRead.used,
+      fileReadBytes: fileReadBytes.used,
+    };
+  },
+});
+
+/** A token this deployment signs for `subject`. */
+export const sign = replicated.mutation({
+  args: { subject: v.string() },
+  handler: async (ctx, { subject }) =>
+    await ctx.auth.signJwt({ claims: { sub: subject }, expiresInSeconds: 60 }),
 });

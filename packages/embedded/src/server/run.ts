@@ -10,6 +10,7 @@ import { Writer } from "../sequence/id";
 import type { Record as SequencedRecord } from "../sequence/op";
 import { Allocations } from "./allocation";
 import type { Counters } from "../component/joins";
+import type { Carried } from "../component/uploads";
 import type { Rows } from "../component/sequenced/answers";
 import { Bases } from "./bases";
 import { Deltas } from "./delta";
@@ -22,6 +23,7 @@ import type { Installation } from "./installation";
 import { assertReplicated, mutationCall, queryCall, replicatedRunQuery } from "./query";
 import type { MutationCtx } from "./replicated";
 import { type MutationRef, RevisionCapture } from "./revision";
+import { Stored } from "./stored";
 import { Transport } from "./transport";
 
 /** Every counter a join holds, which a run hands it again once any moved. */
@@ -30,6 +32,7 @@ const COUNTERS = [
   "inserts",
   "schedules",
   "uploads",
+  "files",
   "named",
   "checkpoint",
   "flushes",
@@ -42,12 +45,19 @@ type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unkn
 export interface Replayed {
   readonly replay: Replay;
   readonly record: SequencedRecord;
+  /** Each file the record carries as its device's run stored it, by ordinal. */
+  readonly files: ReadonlyArray<Carried | null>;
 }
 
 /** What a nested call starts from: its caller's join, as the join answered it. */
 export interface Joining extends Join {
   readonly counters: Counters;
-  readonly replay?: { counter: number; mutationTime: number; randomSeed: string };
+  readonly replay?: {
+    counter: number;
+    mutationTime: number;
+    randomSeed: string;
+    files: ReadonlyArray<Carried | null>;
+  };
 }
 
 /**
@@ -67,6 +77,7 @@ export class Run {
   readonly source: Bases;
   readonly schedules: Allocations;
   readonly uploads: Allocations;
+  readonly files: Stored;
   readonly revisions: RevisionCapture;
   readonly #stream: EntropyStream | undefined;
   readonly #time: number | undefined;
@@ -105,6 +116,7 @@ export class Run {
       pushed?.uploads ?? [],
       "Mutation produced missing, reordered, or unexpected upload URLs.",
     );
+    this.files = new Stored(ctx, replayed?.files ?? joining?.replay?.files ?? []);
     const carried = RevisionCapture.carried(pushed?.revisionCheckpoints ?? []);
     const id = joining?.id;
     const clock =
@@ -142,6 +154,7 @@ export class Run {
       ...this.capture.ledger.counters,
       schedules: this.schedules.count,
       uploads: this.uploads.count,
+      files: this.files.count,
       ...this.revisions.counters,
     };
   }
@@ -305,6 +318,7 @@ export class Run {
     );
     this.schedules.hold(counters.schedules);
     this.uploads.hold(counters.uploads);
+    this.files.hold(counters.files);
     this.revisions.hold(counters);
     this.#held = counters;
   }
@@ -368,6 +382,8 @@ export class Run {
         generateUploadUrl: () => this.uploads.noted(ctx.storage.generateUploadUrl()),
         getUrl: (id: GenericId<"_storage">) => ctx.storage.getUrl(id),
         getMetadata: (id: GenericId<"_storage">) => ctx.storage.getMetadata(id),
+        get: (id: GenericId<"_storage">) => ctx.storage.get(id),
+        store: (blob: Blob, options?: { sha256?: string }) => this.files.store(blob, options),
         // A file deleted through a replicated mutation forgets the upload it was bound to; a
         // delete anywhere else is invisible to the component and leaves it (`docs/laws/files.md`,
         // Upload).
@@ -421,6 +437,7 @@ export class Run {
             ...this.#record(),
             mutationTime: replayed.replay.pushed.mutationTime,
             randomSeed: replayed.replay.pushed.randomSeed,
+            files: [...replayed.files],
             checkpoints: replayed.replay.pushed.revisionCheckpoints.filter(
               ({ ordinal }) => ordinal >= counters.checkpoint,
             ),

@@ -964,6 +964,17 @@ fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<Boun
         }
     }
     let mut unresolved = false;
+    for file in &mut envelope.files {
+        match named(store, file)? {
+            Some(Filing::Minted { hosted: None, .. }) => unresolved = true,
+            Some(filing) => {
+                if let Some(hosted) = filing.hosted() {
+                    *file = hosted;
+                }
+            }
+            None => {}
+        }
+    }
     for checkpoint in &mut envelope.revision_checkpoints {
         if let Some(revision) = &mut checkpoint.revision {
             if !bind_ids(store, revision)? {
@@ -1043,12 +1054,17 @@ fn bind_ids(store: &EmbeddedStore, value: &mut value::Value) -> RemoteResult<boo
     }
 }
 
-/// Whether a file the record names, in its arguments or a revision it carries, is one whose
-/// upload this store still holds: the record waits for the upload to map it rather than go naming
-/// a file no replay will map.
+/// Whether a file the record names, in its arguments, the files its run stored or a revision it
+/// carries, is one whose upload this store still holds: the record waits for the upload to map it
+/// rather than go naming a file no replay will map.
 fn names_upload(store: &EmbeddedStore, envelope: &PushEnvelope) -> RemoteResult<bool> {
     if uploading(store, &envelope.args, &envelope.id_paths)? {
         return Ok(true);
+    }
+    for file in &envelope.files {
+        if store.upload().read(file)?.is_some() {
+            return Ok(true);
+        }
     }
     for checkpoint in &envelope.revision_checkpoints {
         if let Some(revision) = &checkpoint.revision {

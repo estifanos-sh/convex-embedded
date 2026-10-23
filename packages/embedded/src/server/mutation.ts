@@ -195,7 +195,16 @@ export class Mutation {
     const runtime = currentRuntime({ contractId: replay.contractId });
     const writer = Writer.replica(replay.replicaId).bytes.slice().buffer;
     const record = decodeRecord(new Uint8Array(pushed.record));
-    const run = new Run(ctx, this.installation, { replay, record });
+    const identity = await Identities.of(ctx);
+    const files =
+      pushed.files.length === 0
+        ? []
+        : await ctx.runQuery(component.protocol.carried, {
+            ...(identity === undefined ? {} : { identity }),
+            replicaId: replay.replicaId,
+            storageIds: pushed.files.map(({ storageId }) => storageId),
+          });
+    const run = new Run(ctx, this.installation, { replay, record, files });
     await run.handle(this.handler, authored);
     await run.drain();
     run.schedules.finish();
@@ -205,7 +214,6 @@ export class Mutation {
     const inserts = Inserts.match(pushed.inserts, capture.ledger.inserts());
     const writes = await new Writes(capture, run.source, this.installation).list(inserts.lineages);
     await run.close();
-    const identity = await Identities.of(ctx);
     const answered = await ctx.runMutation(component.sequencer.enqueue, {
       writer,
       ...(identity === undefined ? {} : { identity }),

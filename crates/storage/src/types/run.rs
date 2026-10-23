@@ -105,6 +105,9 @@ pub struct RunEffects {
     pub completes: Option<JobCompletion>,
     pub uploads: u32,
     pub checkpoints: Vec<crate::push::Checkpoint>,
+    /// The files its handler stored, in the order it stored them: each one's metadata, under the
+    /// id the device minted, and its bytes.
+    pub files: Vec<(super::FileMetadata, Vec<u8>)>,
 }
 
 /// How a run's handler ended.

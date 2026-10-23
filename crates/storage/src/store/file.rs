@@ -1,6 +1,6 @@
 use super::{
-    FileMetadata, FxHashSet, Holding, HostedFile, IdMapping, IdMappingContent, PendingDownload,
-    RemoteFile, RemoteFileState, RemoteMember, StorageError, Txn,
+    FileMetadata, FxHashSet, Holding, HostedFile, IdMapping, IdMappingContent, Lease,
+    PendingDownload, PendingUpload, RemoteFile, RemoteFileState, RemoteMember, StorageError, Txn,
 };
 
 impl Txn<'_> {
@@ -35,6 +35,37 @@ impl Txn<'_> {
             self.file_release_here(storage_id)?;
         }
         self.id_write(&deleted)
+    }
+
+    /// Files a file the device stored, whose bytes `stage` holds, inside the caller's commit: the
+    /// bytes published and held, the metadata, its minted id's mapping and its pending upload.
+    /// The caller forgets the stage once the commit lands.
+    pub(crate) fn file_store(
+        &self,
+        stage: u64,
+        metadata: &FileMetadata,
+    ) -> Result<(), StorageError> {
+        let (created_time, updated_time) = (metadata.created_time, metadata.updated_time);
+        let (sha256, _) = self.stage_publish(stage)?;
+        self.file_hold_here(&metadata.storage_id, &sha256)?;
+        self.file_meta_write(metadata)?;
+        self.id_write(&IdMapping {
+            table: "_storage".to_owned(),
+            local_id: metadata.storage_id.clone(),
+            mapping: IdMappingContent::Local,
+            created_time,
+            updated_time,
+        })?;
+        self.upload_write(&PendingUpload {
+            local_storage_id: metadata.storage_id.clone(),
+            sha256: metadata.sha256.clone(),
+            size: metadata.size,
+            content_type: metadata.content_type.clone(),
+            lease: Lease::Free,
+            receipt: None,
+            created_time,
+            updated_time,
+        })
     }
 
     pub(super) fn file_meta_write(&self, metadata: &FileMetadata) -> Result<(), StorageError> {

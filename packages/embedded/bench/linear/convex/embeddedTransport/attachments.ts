@@ -12,7 +12,18 @@ type $Mutation = RegisteredMutation<"internal", Record<string, unknown>, unknown
 /** A replicated query's transport: the internal query a page of it runs on the deployment. */
 type $Query = RegisteredQuery<"internal", Record<string, unknown>, unknown>;
 
-Transport.complete($app, "attachments", ["attach", "jot", "list", "renumber", "urls"]);
+Transport.complete($app, "attachments", [
+  "attach",
+  "jot",
+  "list",
+  "read",
+  "renumber",
+  "sign",
+  "store",
+  "storeNested",
+  "storeThenThrow",
+  "urls",
+]);
 
 export const attach: $Mutation = Reflect.get($app.attach, "__embeddedTransport");
 
@@ -20,7 +31,17 @@ export const jot: $Mutation = Reflect.get($app.jot, "__embeddedTransport");
 
 export const list: $Query = Reflect.get($app.list, "__embeddedTransport");
 
+export const read: $Mutation = Reflect.get($app.read, "__embeddedTransport");
+
 export const renumber: $Mutation = Reflect.get($app.renumber, "__embeddedTransport");
+
+export const sign: $Mutation = Reflect.get($app.sign, "__embeddedTransport");
+
+export const store: $Mutation = Reflect.get($app.store, "__embeddedTransport");
+
+export const storeNested: $Mutation = Reflect.get($app.storeNested, "__embeddedTransport");
+
+export const storeThenThrow: $Mutation = Reflect.get($app.storeThenThrow, "__embeddedTransport");
 
 export const urls: $Query = Reflect.get($app.urls, "__embeddedTransport");
 

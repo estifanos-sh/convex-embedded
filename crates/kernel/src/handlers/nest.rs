@@ -8,7 +8,7 @@
 use runtime::Kind;
 use value::{Object, Value};
 
-use super::meter::{Meter, METRICS};
+use super::meter::{Meter, COUNT, METRICS};
 use super::registry::{canonical, component, scope_of, Placement};
 use super::revision::RESTORE;
 use super::session::{fault, text, typed, unsupported, Fault, Session};
@@ -215,7 +215,7 @@ impl Session<'_, '_> {
     }
 
     /// The limits in force before the call's `transactionLimits` narrowed them, when it names any.
-    fn budget(&mut self, argument: &Value) -> Result<Option<[u64; 7]>, Fault> {
+    fn budget(&mut self, argument: &Value) -> Result<Option<[u64; COUNT]>, Fault> {
         let Some(budget) = argument.get("transactionLimits") else {
             return Ok(None);
         };

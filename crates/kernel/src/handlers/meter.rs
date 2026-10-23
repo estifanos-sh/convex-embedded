@@ -29,9 +29,16 @@ pub(crate) enum Metric {
     BytesWritten,
     FunctionsScheduled,
     ScheduledFunctionArgsBytes,
+    FilesWritten,
+    FileWriteBytes,
+    FilesRead,
+    FileReadBytes,
 }
 
-pub(crate) const METRICS: [Metric; 7] = [
+/// How many metrics Convex limits a transaction by.
+pub(crate) const COUNT: usize = 11;
+
+pub(crate) const METRICS: [Metric; COUNT] = [
     Metric::DocumentsRead,
     Metric::BytesRead,
     Metric::DatabaseQueries,
@@ -39,6 +46,10 @@ pub(crate) const METRICS: [Metric; 7] = [
     Metric::BytesWritten,
     Metric::FunctionsScheduled,
     Metric::ScheduledFunctionArgsBytes,
+    Metric::FilesWritten,
+    Metric::FileWriteBytes,
+    Metric::FilesRead,
+    Metric::FileReadBytes,
 ];
 
 /// Where a component's functions are named: a call of one the deployment runs in the component.
@@ -60,6 +71,10 @@ impl Metric {
             Self::BytesWritten => Limits::BYTES_WRITTEN,
             Self::FunctionsScheduled => Limits::FUNCTIONS_SCHEDULED,
             Self::ScheduledFunctionArgsBytes => Limits::SCHEDULED_ARGUMENT_BYTES,
+            Self::FilesWritten => Limits::FILES_WRITTEN,
+            Self::FileWriteBytes => Limits::FILE_WRITE_BYTES,
+            Self::FilesRead => Limits::FILES_READ,
+            Self::FileReadBytes => Limits::FILE_READ_BYTES,
         }) as u64
     }
 
@@ -73,6 +88,10 @@ impl Metric {
             Self::BytesWritten => "bytesWritten",
             Self::FunctionsScheduled => "functionsScheduled",
             Self::ScheduledFunctionArgsBytes => "scheduledFunctionArgsBytes",
+            Self::FilesWritten => "filesWritten",
+            Self::FileWriteBytes => "fileWriteBytes",
+            Self::FilesRead => "filesRead",
+            Self::FileReadBytes => "fileReadBytes",
         }
     }
 
@@ -100,6 +119,16 @@ impl Metric {
             }
             Self::ScheduledFunctionArgsBytes => format!(
                 "Too large total size of the arguments of scheduled functions from this mutation (limit: {limit} bytes)"
+            ),
+            Self::FilesWritten => {
+                format!("Too many files stored by this mutation (limit: {limit})")
+            }
+            Self::FileWriteBytes => format!(
+                "Too large total size of the files stored by this mutation (limit: {limit} bytes)"
+            ),
+            Self::FilesRead => format!("Too many files read by this mutation (limit: {limit})"),
+            Self::FileReadBytes => format!(
+                "Too large total size of the files read by this mutation (limit: {limit} bytes)"
             ),
         }
     }
@@ -205,10 +234,10 @@ pub(crate) struct Room {
     pub(crate) written: usize,
 }
 
-/// The metrics a nested mutation's rollback restores: its writes and schedules.
+/// The metrics a nested mutation's rollback restores: its writes, schedules and files stored.
 #[derive(Clone, Copy)]
 pub(crate) struct Mark {
-    written: [u64; 4],
+    written: [u64; 6],
 }
 
 /// The values a join holds, by table and row: each field's Convex JSON at its longest.
@@ -271,34 +300,34 @@ struct Replay {
 }
 
 pub(crate) struct Meter {
-    used: [u64; 7],
-    limits: [u64; 7],
+    used: [u64; COUNT],
+    limits: [u64; COUNT],
     limited: bool,
     points: FxHashMap<String, FxHashSet<String>>,
     spans: FxHashMap<String, FxHashMap<String, BTreeMap<End, End>>>,
     replay: Option<Replay>,
     /// What the replay is predicted to spend beyond `used`, held to Convex's own limits whatever
     /// a nested call narrowed `limits` to.
-    predicted: [u64; 7],
+    predicted: [u64; COUNT],
 }
 
 impl Meter {
     /// A meter held to Convex's limits when `limited`, else to none.
     pub(crate) fn new(limited: bool) -> Self {
-        let mut limits = [u64::MAX; 7];
+        let mut limits = [u64::MAX; COUNT];
         if limited {
             for metric in METRICS {
                 limits[metric.at()] = metric.limit();
             }
         }
         Self {
-            used: [0; 7],
+            used: [0; COUNT],
             limits,
             limited,
             points: FxHashMap::default(),
             spans: FxHashMap::default(),
             replay: None,
-            predicted: [0; 7],
+            predicted: [0; COUNT],
         }
     }
 
@@ -343,7 +372,7 @@ impl Meter {
     }
 
     /// Adds a cost by metric, as [`Self::predict`] does.
-    fn predict_all(&mut self, cost: [usize; 7]) -> Result<(), StorageError> {
+    fn predict_all(&mut self, cost: [usize; COUNT]) -> Result<(), StorageError> {
         self.predict(&METRICS.map(|metric| (metric, cost[metric.at()])))
     }
 
@@ -595,7 +624,7 @@ impl Meter {
         let bases = std::mem::take(&mut replay.bases);
         let component = usize::from(name.starts_with(COMPONENT));
         replay.effects += component;
-        let mut cost = [0_usize; 7];
+        let mut cost = [0_usize; COUNT];
         for (metric, added) in [
             (
                 Metric::DocumentsRead,
@@ -649,7 +678,7 @@ impl Meter {
         }
         let rows = std::mem::take(&mut replay.rows);
         let effects = std::mem::take(&mut replay.effects);
-        let mut cost = [0_usize; 7];
+        let mut cost = [0_usize; COUNT];
         let mut add = |metric: Metric, added: usize| {
             let at = &mut cost[metric.at()];
             *at = at.saturating_add(added);
@@ -703,6 +732,8 @@ impl Meter {
                 self.used[Metric::BytesWritten.at()],
                 self.used[Metric::FunctionsScheduled.at()],
                 self.used[Metric::ScheduledFunctionArgsBytes.at()],
+                self.used[Metric::FilesWritten.at()],
+                self.used[Metric::FileWriteBytes.at()],
             ],
         }
     }
@@ -713,6 +744,8 @@ impl Meter {
             Metric::BytesWritten,
             Metric::FunctionsScheduled,
             Metric::ScheduledFunctionArgsBytes,
+            Metric::FilesWritten,
+            Metric::FileWriteBytes,
         ]
         .into_iter()
         .zip(mark.written)
@@ -805,7 +838,7 @@ impl Meter {
     /// Runs a nested call under `budget`: each metric it names may grow by at most that much past
     /// what the transaction has spent, never past the limit in force. Answers the limits to
     /// restore with [`Self::restore`].
-    pub(crate) fn within(&mut self, budget: &[(Metric, u64)]) -> [u64; 7] {
+    pub(crate) fn within(&mut self, budget: &[(Metric, u64)]) -> [u64; COUNT] {
         let held = self.limits;
         for &(metric, amount) in budget {
             let narrowed = self.used[metric.at()].saturating_add(amount);
@@ -814,7 +847,7 @@ impl Meter {
         held
     }
 
-    pub(crate) fn restore(&mut self, limits: [u64; 7]) {
+    pub(crate) fn restore(&mut self, limits: [u64; COUNT]) {
         self.limits = limits;
     }
 
@@ -919,6 +952,43 @@ impl Meter {
         Ok(())
     }
 
+    /// A file the mutation stores, `size` bytes long, refused before it counts, as Convex checks
+    /// before it stores; the deployment's replay reads the upload its device bound the file to.
+    pub(crate) fn stored(&mut self, size: usize) -> Result<(), StorageError> {
+        self.reserve(&[
+            (Metric::FilesWritten, 1),
+            (Metric::FileWriteBytes, size as u64),
+        ])?;
+        self.charge(&[
+            (Metric::FilesWritten, 1),
+            (
+                Metric::FileWriteBytes,
+                i64::try_from(size).unwrap_or(i64::MAX),
+            ),
+        ])?;
+        if self.replay.is_none() {
+            return Ok(());
+        }
+        self.predict(&[
+            (Metric::DocumentsRead, 1),
+            (Metric::BytesRead, Limits::UPLOAD_BYTES_READ),
+            (Metric::DatabaseQueries, 1),
+        ])
+    }
+
+    /// A file the mutation reads, `size` bytes long, which it did not store: refused before it
+    /// counts, as Convex checks before it downloads.
+    pub(crate) fn fetched(&mut self, size: usize) -> Result<(), StorageError> {
+        self.reserve(&[(Metric::FilesRead, 1), (Metric::FileReadBytes, size as u64)])?;
+        self.charge(&[
+            (Metric::FilesRead, 1),
+            (
+                Metric::FileReadBytes,
+                i64::try_from(size).unwrap_or(i64::MAX),
+            ),
+        ])
+    }
+
     /// The meter of a query a mutation runs on a stale snapshot (convex-backend
     /// `clone_for_snapshot_query`): the limits in force and the functions scheduled carry over,
     /// its reads and writes start from none, and nothing it reads is charged to the mutation.
@@ -960,19 +1030,6 @@ impl Meter {
                     self.left(held),
                 ),
             );
-        }
-        for (name, limit) in [
-            ("filesWritten", Limits::FILES_WRITTEN),
-            ("fileWriteBytes", Limits::FILE_WRITE_BYTES),
-            ("filesRead", Limits::FILES_READ),
-            ("fileReadBytes", Limits::FILE_READ_BYTES),
-        ] {
-            let limit = if self.limited() {
-                limit as u64
-            } else {
-                u64::MAX
-            };
-            out.insert(name, metric(0, limit, limit));
         }
         Value::Object(out)
     }

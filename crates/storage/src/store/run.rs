@@ -501,19 +501,30 @@ impl Run {
 
 impl Run {
     /// The push the run queues, when its mutation is replicated: what it names beside what the
-    /// store derives from the commit (its bases, the fields its images' records change).
+    /// store derives from the commit (its bases, the fields its images' records change), and of
+    /// `effects`, the jobs and files it made and the revision checkpoints it takes.
     fn envelope(
         &self,
-        local_schedules: Vec<String>,
+        effects: &mut RunEffects,
         inserts: Vec<crate::push::Insert>,
         after_images: Vec<crate::push::Image>,
-        uploads: u32,
-        revision_checkpoints: Vec<crate::push::Checkpoint>,
         after_images_commit_ts: bool,
     ) -> Option<CommitPush> {
         let (Some(push), Some(args)) = (&self.push, &self.args) else {
             return None;
         };
+        let local_schedules = effects
+            .schedules
+            .iter()
+            .map(|job| job.job_id.clone())
+            .collect();
+        let uploads = effects.uploads;
+        let files = effects
+            .files
+            .iter()
+            .map(|(metadata, _)| metadata.storage_id.clone())
+            .collect();
+        let revision_checkpoints = std::mem::take(&mut effects.checkpoints);
         let now_ms = crate::clock::millis(self.time);
         Some(CommitPush {
             mutation_id: push.mutation_id.clone(),
@@ -543,6 +554,7 @@ impl Run {
                     .collect(),
                 bases: Vec::new(),
                 uploads,
+                files,
                 after_images,
                 unset: Vec::new(),
                 revision_checkpoints,
@@ -1117,15 +1129,46 @@ impl Txn<'_> {
                 commit_ts,
                 effects,
                 changes,
-            } => self
-                .atomic(|| self.run_commit(run, result, commit_ts, effects, changes))
-                .map(|mut finished| {
+            } => self.run_stage(&effects.files).and_then(|stages| {
+                let committed = self
+                    .atomic(|| self.run_commit(run, result, commit_ts, effects, changes, &stages));
+                for stage in stages {
+                    if committed.is_ok() {
+                        self.stage_forget(stage);
+                    } else {
+                        self.stage_discard(stage);
+                    }
+                }
+                committed.map(|mut finished| {
                     finished.maintenance = self.maintenance_owed();
                     finished
-                }),
+                })
+            }),
         };
         self.store().gate().delete();
         finished
+    }
+
+    /// Streams the bytes of each file the run stored into a stage of its own, which its commit
+    /// publishes; a failure drops the stages opened so far.
+    fn run_stage(
+        &self,
+        files: &[(crate::types::FileMetadata, Vec<u8>)],
+    ) -> Result<Vec<u64>, StorageError> {
+        let mut stages = Vec::with_capacity(files.len());
+        for (_, bytes) in files {
+            let opened = self.stage_open().and_then(|stage| {
+                stages.push(stage);
+                self.stage_append(stage, bytes)
+            });
+            if let Err(error) = opened {
+                for stage in stages {
+                    self.stage_discard(stage);
+                }
+                return Err(error);
+            }
+        }
+        Ok(stages)
     }
 
     fn run_fail(&self, mutation_id: &str, error: &str) -> Result<(), StorageError> {
@@ -1155,8 +1198,9 @@ impl Txn<'_> {
         mut run: Run,
         result: Option<Value>,
         result_commit_ts: bool,
-        effects: RunEffects,
+        mut effects: RunEffects,
         changes: bool,
+        stages: &[u64],
     ) -> Result<RunFinished, StorageError> {
         let Built {
             mut batch,
@@ -1167,23 +1211,15 @@ impl Txn<'_> {
             images_pending,
         } = self.run_batch(&mut run, changes)?;
         batch.id_mappings = std::mem::take(&mut run.mappings);
-        let local_schedules = effects
-            .schedules
-            .iter()
-            .map(|job| job.job_id.clone())
-            .collect();
+        let push = run.envelope(&mut effects, inserts, images, images_pending);
         batch.schedules = effects.schedules;
         batch.cancels = effects.cancels;
         batch.completes = effects.completes;
         batch.file_deletes = effects.file_deletes;
-        let push = run.envelope(
-            local_schedules,
-            inserts,
-            images,
-            effects.uploads,
-            effects.checkpoints,
-            images_pending,
-        );
+        batch.files_stored = !effects.files.is_empty();
+        for (stage, (metadata, _)) in stages.iter().zip(&effects.files) {
+            self.file_store(*stage, metadata)?;
+        }
         let mutation = match (&run.call, &run.args, result) {
             (Some(call), Some(args), Some(result)) => CommitMutation::Terminal {
                 call: MutationCall {

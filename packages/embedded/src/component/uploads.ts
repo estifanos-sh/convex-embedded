@@ -1,7 +1,18 @@
 import { v, type Infer } from "convex/values";
 
 import { hostedError } from "../lib/error";
-import type { MutationCtx } from "./server";
+import type { MutationCtx, QueryCtx } from "./server";
+
+/**
+ * A file a replay carries as one its device's run stored, as the upload its replica bound it to
+ * reserved it: its digest, lowercase hex, and size.
+ */
+export const carriedValidator = v.object({
+  storageId: v.string(),
+  sha256: v.string(),
+  size: v.number(),
+});
+export type Carried = Infer<typeof carriedValidator>;
 
 /** The upload of one file a replica stored, as its identity names it. */
 const uploadKey = {
@@ -112,6 +123,31 @@ export class Uploads {
     }
     await this.ctx.db.patch("uploads", held._id, { storageId: request.storageId });
     return request.storageId;
+  }
+
+  /**
+   * Of `storageIds`, in order, each file bound to an upload the caller's identity and replica
+   * reserved, as it reserved it, else `null`: a replay answers only its own device's files.
+   */
+  static async carried(
+    this: void,
+    db: QueryCtx["db"],
+    owner: { identity?: string | undefined; replicaId: string },
+    storageIds: readonly string[],
+  ): Promise<Array<Carried | null>> {
+    const out: Array<Carried | null> = [];
+    for (const storageId of storageIds) {
+      const bound = await db
+        .query("uploads")
+        .withIndex("by_storageid", (q) => q.eq("storageId", storageId))
+        .first();
+      out.push(
+        bound !== null && bound.identity === owner.identity && bound.replicaId === owner.replicaId
+          ? { storageId, sha256: bound.sha256, size: bound.size }
+          : null,
+      );
+    }
+    return out;
   }
 
   /** Forget the upload a deleted file was bound to. */

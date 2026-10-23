@@ -86,6 +86,12 @@ export const Op = {
    * the revision with its ids as this replica holds them.
    */
   revision: 32,
+  /** `1.0/storageStore` in a mutation: `{ bytes, contentType, sha256 }` to the storage id. */
+  fileStore: 33,
+  /** `1.0/storageGet` in a mutation: `{ storageId }` to `{ bytes, contentType }` or `null`. */
+  fileGet: 34,
+  /** `1.0/signJwt`: `{ claims, expiresInSeconds }`, which no device holds the key to answer. */
+  signJwt: 35,
 } as const;
 
 /** The effects an action awaits, each answered by the core with [`Engine::complete`]. */

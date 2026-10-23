@@ -55,6 +55,7 @@ export const LIMITS = {
   detachIndexRanges: 4,
   detachDocumentsWritten: 1,
   detachBytesWritten: 256,
+  uploadBytesRead: 512,
   recordCommands: 256,
   sequencerBatch: 32,
   sequencerRelay: 2000,

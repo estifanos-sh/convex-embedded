@@ -75,6 +75,9 @@ pub struct PushEnvelope {
     /// on, by `fieldRef`, as its commit found them.
     pub bases: Vec<(String, u64)>,
     pub uploads: usize,
+    /// Each file its run stored, by ordinal: the id the device minted, which binding to the
+    /// hosted id its upload answered rewrites.
+    pub files: Vec<String>,
     /// Each row the mutation wrote, by table and row id: the call names it by its hosted id.
     pub written: Vec<(String, String)>,
     /// The table and local row id of each row it wrote as the queue holds it, which binding to
@@ -147,6 +150,7 @@ impl PushEnvelope {
             mutation_time_hlc: push.mutation_time,
             local_schedule_ids: push.local_schedules,
             uploads,
+            files: push.files,
         })
     }
 
@@ -185,6 +189,21 @@ impl PushEnvelope {
         Json::Object(vec![
             ("args", Json::Value(&self.args)),
             ("bases", Json::List(bases)),
+            (
+                "files",
+                Json::List(
+                    self.files
+                        .iter()
+                        .enumerate()
+                        .map(|(at, storage_id)| {
+                            Json::Object(vec![
+                                ("ordinal", Json::Owned(ordinal(at))),
+                                ("storageId", Json::Text(storage_id)),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
             ("functionName", Json::Text(&self.function)),
             (
                 "idPaths",
@@ -254,6 +273,7 @@ impl PushEnvelope {
         let mut entry = vec![
             ("args", Json::Owned(Value::Object(value::Object::default()))),
             ("bases", Json::List(Vec::new())),
+            ("files", Json::List(Vec::new())),
             ("functionName", Json::Text(&self.function)),
             ("idPaths", Json::List(Vec::new())),
             ("inserts", Json::List(Vec::new())),

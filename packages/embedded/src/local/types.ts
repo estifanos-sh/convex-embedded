@@ -4,6 +4,7 @@ import type {
   DefaultArgsForOptionalValidator,
   GenericDataModel,
   ReturnValueForOptionalValidator,
+  StorageWriter,
 } from "convex/server";
 import type { GenericValidator, PropertyValidators } from "convex/values";
 
@@ -22,15 +23,16 @@ export type LocalQueryCtx<DataModel extends GenericDataModel> = Omit<
 >;
 
 /**
- * Local-mutation context without host storage; its scheduler schedules device-only functions with
- * the mutation's commit.
+ * Local-mutation context; its scheduler schedules device-only functions with the mutation's
+ * commit, and its storage is Convex's mutation storage, a file it stores uploading as any file the
+ * device stores.
  *
  * @typeParam DataModel Application data model.
  */
 export type LocalMutationCtx<DataModel extends GenericDataModel> = Omit<
   RuntimeMutationCtx<DataModel>,
   "scheduler" | "storage"
-> & { scheduler: ActionScheduler };
+> & { scheduler: ActionScheduler; storage: StorageWriter };
 
 /**
  * Local-action context: Convex's action context on the device. Each `runQuery` and `runMutation`

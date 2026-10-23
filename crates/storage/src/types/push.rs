@@ -224,6 +224,7 @@ pub struct Push {
     pub reads: Vec<Read>,
     pub bases: Vec<Base>,
     pub uploads: u32,
+    pub files: Vec<String>,
     pub after_images: Vec<Image>,
     pub unset: Vec<Unset>,
     pub revision_checkpoints: Vec<Checkpoint>,
@@ -255,6 +256,9 @@ impl Push {
             v0.encode(out);
         });
         out.u32(self.uploads);
+        out.list(&self.files, &mut |out, v0| {
+            out.str(v0);
+        });
         out.list(&self.after_images, &mut |out, v0| {
             v0.encode(out);
         });
@@ -282,6 +286,7 @@ impl Push {
             reads: input.list(&mut |input| Read::decode(input))?,
             bases: input.list(&mut |input| Base::decode(input))?,
             uploads: input.u32()?,
+            files: input.list(&mut |input| input.str())?,
             after_images: input.list(&mut |input| Image::decode(input))?,
             unset: input.list(&mut |input| Unset::decode(input))?,
             revision_checkpoints: input.list(&mut |input| Checkpoint::decode(input))?,

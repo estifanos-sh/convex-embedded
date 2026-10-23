@@ -138,11 +138,14 @@ pages are not bounded by them, as in Convex.
 ## Where the device differs
 
 A function on the device runs in QuickJS, from the pack the bundler compiles, with Convex's
-globals and Convex's errors for what Convex refuses. Two differences are deliberate:
+globals and Convex's errors for what Convex refuses. Three differences are deliberate:
 
 - **No WebAssembly.** `WebAssembly` is absent on the device, and the build refuses
   `EMBEDDED_DEFINITION` an application whose device functions import a `.wasm` file or read it.
   Put such work in a plain Convex function.
+- **No signing key.** `ctx.auth.signJwt` signs with the deployment's key, which never ships to
+  a device: the device's run of a mutation that calls it is refused `EMBEDDED_UNSUPPORTED`, and
+  the deployment's run signs as Convex's does. Sign tokens in a plain Convex mutation.
 - **No environment variables.** A deployment's secrets never ship to a device: `process.env`
   reads every name as `undefined` there. A replicated function's run on the deployment reads
   Convex's own.

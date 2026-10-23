@@ -56,6 +56,7 @@ extension Wire {
     static let detachIndexRanges: Int = 4
     static let detachDocumentsWritten: Int = 1
     static let detachBytesWritten: Int = 256
+    static let uploadBytesRead: Int = 512
     static let recordCommands: Int = 256
     static let sequencerBatch: Int = 32
     static let sequencerRelay: Int = 2000

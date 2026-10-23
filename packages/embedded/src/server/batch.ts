@@ -38,6 +38,11 @@ export const pushedValidator = v.object({
   /** One ordinal a function it scheduled, and an upload URL it made. */
   schedules: v.array(v.object({ ordinal: v.number() })),
   uploads: v.array(v.object({ ordinal: v.number() })),
+  /**
+   * Each file it stored, by the hosted id its upload bound, which the device sends only once the
+   * upload completed (docs/laws/files.md, Stored).
+   */
+  files: v.array(v.object({ ordinal: v.number(), storageId: v.string() })),
   revisionCheckpoints: v.array(checkpointValidator),
   /** The rows whose collaborative fields its run read or wrote, by hosted id. */
   reads: v.array(v.object({ table: v.string(), rowId: v.string() })),

@@ -460,6 +460,8 @@ pub struct WriteBatch<'a> {
     pub cancels: Vec<super::JobCompletion>,
     /// Files the batch deletes in its own commit, by the device's own storage id.
     pub file_deletes: Vec<String>,
+    /// Whether the commit stores files beside the batch, which changes what file reads watch.
+    pub files_stored: bool,
     /// Payload ordinals whose encoded document/column values require commit timestamp resolution.
     pub commit_ts_doc_writes: Vec<usize>,
 }
@@ -495,7 +497,7 @@ impl WriteBatch<'_> {
     /// every table a file read watches when it deletes a file.
     fn effects(&self) -> Vec<&'static str> {
         let mut tables = Vec::new();
-        if !self.file_deletes.is_empty() {
+        if !self.file_deletes.is_empty() || self.files_stored {
             tables.extend(STORAGE_TABLES);
         }
         if !self.schedules.is_empty() || !self.cancels.is_empty() || self.completes.is_some() {

@@ -4,8 +4,9 @@
  * from it (`crates/storage/src/types/push.rs` among them) and folds it into the
  * `storage` and `host` identities. The push endpoint's JSON is built from it only as the request is sent.
  *
- * An insert's, schedule's, upload's and revision checkpoint's ordinal is its place in its list, and
- * each names the record's own mutation. A `create` or `retain` checkpoint names the revision by the
+ * An insert's, schedule's, upload's, file's and revision checkpoint's ordinal is its place in its
+ * list, and each names the record's own mutation. `files` names, by the id the device minted, each
+ * file its run stored, which the device uploads before the record and the replay's `store` answers. A `create` or `retain` checkpoint names the revision by the
  * content address its device gave it, which the replay keeps. `bases` names, by `fieldRef`, the seq
  * each collaborative field of a row the run read, and each field it wrote, stood on, and its
  * `floor`, the lowest seq the field's pending records then stood on (their pins), which the
@@ -75,6 +76,7 @@ export const PUSH_DECLARATION = {
         reads: "Read[]",
         bases: "Base[]",
         uploads: "u32",
+        files: "str[]",
         afterImages: "Image[]",
         unset: "Unset[]",
         revisionCheckpoints: "Checkpoint[]",

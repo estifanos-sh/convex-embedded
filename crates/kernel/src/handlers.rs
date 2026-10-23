@@ -974,10 +974,12 @@ impl Handlers {
             }
         };
         let now_ms = cx.now.now_ms();
+        let (files, file_deletes) = state.effects.files_kept();
         let effects = RunEffects {
             schedules: state.effects.schedules.take(),
             cancels: state.effects.cancels.take(),
-            file_deletes: state.effects.deletes.take(),
+            file_deletes,
+            files,
             completes: call.options.job.as_ref().map(|job| JobCompletion {
                 job_id: job.clone(),
                 now_ms,
@@ -1646,31 +1648,6 @@ impl Handlers {
         let Some(metadata) = cx.store.file().read(&local).map_err(typed)? else {
             return Ok(Value::Null);
         };
-        let Some(body) = cx.store.file().body(&metadata.sha256).map_err(typed)? else {
-            return Ok(Value::Null);
-        };
-        let mut bytes = Vec::with_capacity(usize::try_from(body.size).unwrap_or(0));
-        let chunks = body
-            .size
-            .div_ceil(u64::try_from(body.chunk.max(1)).unwrap_or(1));
-        for index in 0..chunks {
-            let index = u32::try_from(index)
-                .map_err(|_| fault("EMBEDDED_INVARIANT", "a file of too many chunks"))?;
-            if !cx
-                .store
-                .file()
-                .read_chunk(body.content, index, &mut bytes, &mut |_, _| {})
-                .map_err(typed)?
-            {
-                return Ok(Value::Null);
-            }
-        }
-        let mut out = Object::new();
-        out.insert("bytes", Value::Bytes(bytes));
-        out.insert(
-            "contentType",
-            metadata.content_type.map_or(Value::Null, Value::String),
-        );
-        Ok(Value::Object(out))
+        session::file_bytes(cx.store, &metadata)
     }
 }

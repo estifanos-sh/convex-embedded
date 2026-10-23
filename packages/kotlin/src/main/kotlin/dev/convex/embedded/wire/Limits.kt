@@ -59,6 +59,7 @@ object Limits {
   const val detachIndexRanges: Long = 4L
   const val detachDocumentsWritten: Long = 1L
   const val detachBytesWritten: Long = 256L
+  const val uploadBytesRead: Long = 512L
   const val recordCommands: Long = 256L
   const val sequencerBatch: Long = 32L
   const val sequencerRelay: Long = 2000L

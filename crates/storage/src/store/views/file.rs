@@ -2,9 +2,7 @@ use base64::Engine as _;
 
 use super::scoped;
 use crate::arena::Arenas;
-use crate::store::{
-    FileMetadata, FileStoreInput, IdMapping, IdMappingContent, Lease, PendingUpload, StorageError,
-};
+use crate::store::{FileMetadata, FileStoreInput, StorageError};
 
 /// The bytes one digest names: their content id, size, and the bytes a chunk holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,30 +140,7 @@ impl File<'_> {
                 created_time,
                 updated_time,
             };
-            let mapping = IdMapping {
-                table: "_storage".to_owned(),
-                local_id: metadata.storage_id.clone(),
-                mapping: IdMappingContent::Local,
-                created_time,
-                updated_time,
-            };
-            let upload = PendingUpload {
-                local_storage_id: metadata.storage_id.clone(),
-                sha256: metadata.sha256.clone(),
-                size,
-                content_type: metadata.content_type.clone(),
-                lease: Lease::Free,
-                receipt: None,
-                created_time,
-                updated_time,
-            };
-            txn.atomic(|| {
-                txn.stage_publish(stage)?;
-                txn.file_hold_here(&metadata.storage_id, &sha256)?;
-                txn.file_meta_write(&metadata)?;
-                txn.id_write(&mapping)?;
-                txn.upload_write(&upload)
-            })?;
+            txn.atomic(|| txn.file_store(stage, &metadata))?;
             txn.stage_forget(stage);
             Ok(metadata)
         })

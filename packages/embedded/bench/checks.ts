@@ -34,6 +34,7 @@ import { EndedCheck } from "./ended";
 import { IdleCheck } from "./idle";
 import { SigninCheck } from "./signin";
 import { RefsCheck } from "./refs";
+import { StoredCheck } from "./stored";
 import { Device } from "./device";
 import { BrowserReplica, type Promotion } from "./tabs/replica";
 import { Verdict } from "./verdict";
@@ -71,6 +72,10 @@ import { Verdict } from "./verdict";
  * - `files`: one device stores files offline and names them in rows, reconnects, then stores one
  *   online and names it at once, and every device and the deployment agree on every row and every
  *   file's bytes (`files.ts`).
+ * - `stored`: docs/laws/files.md (Stored): a replicated mutation stores files online, offline and
+ *   in a nested call, and one that throws after storing stores none; the deployment keeps one copy
+ *   of each, the device's upload, every read by minted or hosted id answers the bytes, and the
+ *   device refuses `ctx.auth.signJwt` `EMBEDDED_UNSUPPORTED` (`stored.ts`).
  * - `nested`: docs/laws/settlement.md (nested calls): what a replicated mutation's run spends grows
  *   linearly with its nested calls, and a run whose texts and ledger pass Convex's 16 MiB of a
  *   function's arguments before a nested call lands (`nested.ts`).
@@ -224,7 +229,7 @@ const SPECS: Record<string, Spec> = {
   offline: { devices: 2, notes: 1, into: one, drain: true, network: true },
   restart: { devices: 2, notes: 1, into: one, restart: true },
   failover: { devices: 2, notes: 1, into: one, failover: FAILOVER },
-  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`, `nested.ts`, `unread.ts`, `signin.ts`, `refs.ts`, `idle.ts`, `held.ts`, `collect.ts`, `unions.ts`): the rest of this file
+  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`, `nested.ts`, `unread.ts`, `signin.ts`, `refs.ts`, `stored.ts`, `idle.ts`, `held.ts`, `collect.ts`, `unions.ts`): the rest of this file
   // never reads them.
   search: { devices: 3, notes: 0, into: one },
   files: { devices: 3, notes: 0, into: one },
@@ -236,6 +241,7 @@ const SPECS: Record<string, Spec> = {
   unread: { devices: 1, notes: 0, into: one },
   signin: { devices: 1, notes: 0, into: one },
   refs: { devices: 1, notes: 0, into: one },
+  stored: { devices: 1, notes: 0, into: one },
   idle: { devices: 1, notes: 0, into: one },
   ended: { devices: 1, notes: 0, into: one },
   reclaim: { devices: 1, notes: 0, into: one },
@@ -449,6 +455,8 @@ if (workload === "search") {
   await new SigninCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "refs") {
   await new RefsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "stored") {
+  await new StoredCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "idle") {
   await new IdleCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "ended") {
