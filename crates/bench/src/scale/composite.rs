@@ -16,6 +16,13 @@
 //!   text): another writer's edit of one item answered on a field of 800 and 8,000 items opened
 //!   cold, in allocations, peak bytes and pages read: flat, for an item waits in the directory
 //!   until a walk names it (`Field::lazy`).
+//! - `item <text> open edit` (a plain or a rich text): another writer's edit in the middle of a
+//!   text of 50,000 and 500,000 characters held by one item of a list of eight, opened cold:
+//!   flat, for the item's text opens at its tops and reads the pages the edit reaches
+//!   (`Text::paged`). The value the device then reads must be the deployment's.
+//! - `tree open edit` (a tree of eight children a node) and `list of texts with history open
+//!   edit` (each item's text holding a tombstone): one node's or item's edit on 800 and 8,000,
+//!   linear, for a tree's sibling lists and an item holding history are restored at open.
 //! - `overlay parity <kind> remote`: the overlay the store keeps between operations against a fold
 //!   of every pending record on the same canonical version, after every step of a seeded history
 //!   of the device's writes, another writer's, the device's pushes (merged, and as Heads its run
@@ -543,36 +550,73 @@ fn opened(
     n: usize,
     (batch, page, rich): (usize, usize, bool),
 ) -> Result<Applied, StorageError> {
-    let mut bench = Bench::open(dir, &format!("scale-composite-open-{name}-{n}"), kind)?;
     // Each item carries 48 bytes besides its number, so at both sizes the list's pages are rows
     // rather than its directory entry's and the two measure the same shape; a rich item 8, so
     // the value stays within Convex's bound at `10n`.
-    let item = |at: usize| {
+    let item = move |at: usize| {
         let s = if rich {
-            let mark = Object::from([
-                ("from", Value::Float64(0.0)),
-                ("key", Value::String("b".to_owned())),
-                ("to", Value::Float64(4.0)),
-                ("value", Value::Boolean(true)),
-            ]);
-            Value::Object(Object::from([
-                ("marks", Value::Array(vec![Value::Object(mark)])),
-                ("text", Value::String(format!("{at:08}"))),
-            ]))
+            rich_text(&format!("{at:08}"))
         } else {
             Value::String(format!("{at:048}"))
         };
         Value::Object(Object::from([("n", number(at)), ("s", s)]))
     };
-    let mut held = 0;
-    while held < n {
-        let to = (held + batch).min(n);
-        bench.theirs(&|value| {
+    let writes: Vec<Write> = (0..n)
+        .step_by(batch)
+        .map(|held| -> Write {
+            let to = (held + batch).min(n);
+            Box::new(move |value: &Value| {
+                let mut items = items(value);
+                items.extend((held..to).map(item));
+                Value::Array(items)
+            })
+        })
+        .collect();
+    cold(
+        dir,
+        (&format!("scale-composite-open-{name}-{n}"), kind),
+        &writes,
+        page,
+        &|value| {
             let mut items = items(value);
-            items.extend((held..to).map(item));
+            if let Some(Value::Object(fields)) = items.get_mut(n / 2) {
+                fields.insert("n", number(n + 1));
+            }
             Value::Array(items)
-        })?;
-        held = to;
+        },
+    )
+}
+
+/// A rich text value holding `text`, its first four characters bold.
+fn rich_text(text: &str) -> Value {
+    let mark = Object::from([
+        ("from", Value::Float64(0.0)),
+        ("key", Value::String("b".to_owned())),
+        ("to", Value::Float64(4.0)),
+        ("value", Value::Boolean(true)),
+    ]);
+    Value::Object(Object::from([
+        ("marks", Value::Array(vec![Value::Object(mark)])),
+        ("text", Value::String(text.to_owned())),
+    ]))
+}
+
+/// One write of another writer's handler.
+type Write = Box<dyn Fn(&Value) -> Value>;
+
+/// What one edit costs a field of `kind`, opened cold: another writer's `writes`, each its own
+/// record, fed `page` records an answer until the device holds them canonical, then its `edit`
+/// answered.
+fn cold(
+    dir: &Path,
+    (label, kind): (&str, &Kind),
+    writes: &[Write],
+    page: usize,
+    edit: &dyn Fn(&Value) -> Value,
+) -> Result<Applied, StorageError> {
+    let mut bench = Bench::open(dir, label, kind)?;
+    for write in writes {
+        bench.theirs(write.as_ref())?;
     }
     while usize::try_from(bench.store().fields().seq(&bench.field)?).unwrap_or(usize::MAX)
         < bench.log.len()
@@ -582,13 +626,7 @@ fn opened(
             fed => return Err(StorageError::Invariant(format!("a feed: {fed:?}"))),
         }
     }
-    bench.theirs(&|value| {
-        let mut items = items(value);
-        if let Some(Value::Object(fields)) = items.get_mut(n / 2) {
-            fields.insert("n", number(n + 1));
-        }
-        Value::Array(items)
-    })?;
+    bench.theirs(edit)?;
     let fields = bench.store().fields();
     let (entries, heads) = bench.page(32)?;
     let maintenance = bench.store().maintenance();
@@ -603,12 +641,176 @@ fn opened(
             )))
         }
     }
+    let held = fields.read(&bench.field)?;
+    let canonical = bench
+        .other
+        .overlay()
+        .and_then(|field| field.value())
+        .map_err(|error| engine(&error))?;
+    if held != canonical {
+        return Err(StorageError::Invariant(format!(
+            "{label}: the device reads another value than the deployment's"
+        )));
+    }
     Ok(Applied {
         blocks: usage.blocks,
         peak: usage.peak,
         pages: after.0 + after.1 - before.0 - before.1,
         read: 0,
     })
+}
+
+/// The path of tree node `at` in a tree each of whose nodes holds eight children: the first
+/// eight are roots, and node `at`'s parent is node `at / 8 - 1`.
+fn tree_path(at: usize) -> Vec<usize> {
+    if at < 8 {
+        return vec![at];
+    }
+    let mut path = tree_path(at / 8 - 1);
+    path.push(at % 8);
+    path
+}
+
+/// One edit of a tree of `n` nodes of eight children each, placed 50 a record.
+fn tree_opened(dir: &Path, n: usize) -> Result<Applied, StorageError> {
+    let kind = Kind::Tree(Box::new(Kind::Map(vec![("n".to_owned(), Kind::Count)])));
+    let writes: Vec<Write> = (0..n)
+        .step_by(50)
+        .map(|held| -> Write {
+            let to = (held + 50).min(n);
+            Box::new(move |value: &Value| {
+                let mut items = items(value);
+                for at in held..to {
+                    let path = tree_path(at);
+                    if let Some((_, parent)) = path.split_last() {
+                        if let Some(list) = siblings(&mut items, parent) {
+                            list.push(Value::Object(Object::from([("n", number(at))])));
+                        }
+                    }
+                }
+                Value::Array(items)
+            })
+        })
+        .collect();
+    cold(
+        dir,
+        (&format!("scale-composite-open-tree-{n}"), &kind),
+        &writes,
+        1,
+        &|value| {
+            let mut items = items(value);
+            let path = tree_path(n / 2);
+            if let Some((last, parent)) = path.split_last() {
+                if let Some(Value::Object(node)) =
+                    siblings(&mut items, parent).and_then(|list| list.get_mut(*last))
+                {
+                    node.insert("n", number(n + 1));
+                }
+            }
+            Value::Array(items)
+        },
+    )
+}
+
+/// One edit in the middle of a text of `len` characters held by the middle item of a list of
+/// eight, a rich text with `rich`.
+fn text_opened(dir: &Path, len: usize, rich: bool) -> Result<Applied, StorageError> {
+    let text = if rich { Kind::Rich } else { Kind::Text };
+    let kind = Kind::List(Box::new(Kind::Map(vec![
+        ("n".to_owned(), Kind::Count),
+        ("s".to_owned(), text),
+    ])));
+    let body = move |len: usize, at: usize| {
+        let mut text: String = (0..len)
+            .map(|at| char::from(b'a' + u8::try_from(at % 26).unwrap_or(0)))
+            .collect();
+        if at <= len {
+            text.insert(at, 'X');
+        }
+        if rich {
+            rich_text(&text)
+        } else {
+            Value::String(text)
+        }
+    };
+    let writes: Vec<Write> = vec![Box::new(move |_: &Value| {
+        Value::Array(
+            (0..8)
+                .map(|at| {
+                    let s = if at == 4 {
+                        body(len, usize::MAX)
+                    } else {
+                        body(8, usize::MAX)
+                    };
+                    Value::Object(Object::from([("n", number(at)), ("s", s)]))
+                })
+                .collect(),
+        )
+    })];
+    cold(
+        dir,
+        (
+            &format!("scale-composite-open-text-{}-{len}", u8::from(rich)),
+            &kind,
+        ),
+        &writes,
+        1,
+        &|value| {
+            let mut items = items(value);
+            if let Some(Value::Object(fields)) = items.get_mut(4) {
+                fields.insert("s", body(len, len / 2));
+            }
+            Value::Array(items)
+        },
+    )
+}
+
+/// One edit of a list of `n` items holding texts, each of which another writer's later record
+/// cut a character from, so each holds a tombstone.
+fn history_opened(dir: &Path, n: usize) -> Result<Applied, StorageError> {
+    let kind = Kind::List(Box::new(Kind::Map(vec![
+        ("n".to_owned(), Kind::Count),
+        ("s".to_owned(), Kind::Text),
+    ])));
+    let mut writes: Vec<Write> = Vec::new();
+    for held in (0..n).step_by(50) {
+        let to = (held + 50).min(n);
+        writes.push(Box::new(move |value: &Value| {
+            let mut items = items(value);
+            items.extend((held..to).map(|at| {
+                Value::Object(Object::from([
+                    ("n", number(at)),
+                    ("s", Value::String(format!("{at:048}"))),
+                ]))
+            }));
+            Value::Array(items)
+        }));
+    }
+    for held in (0..n).step_by(50) {
+        let to = (held + 50).min(n);
+        writes.push(Box::new(move |value: &Value| {
+            let mut items = items(value);
+            for at in held..to {
+                if let Some(Value::Object(fields)) = items.get_mut(at) {
+                    fields.insert("s", Value::String(format!("{at:047}")));
+                }
+            }
+            Value::Array(items)
+        }));
+    }
+    cold(
+        dir,
+        (&format!("scale-composite-open-history-{n}"), &kind),
+        &writes,
+        1,
+        &|value| {
+            let mut items = items(value);
+            if let Some(Value::Object(fields)) = items.get_mut(n / 2) {
+                fields.insert("n", number(n + 1));
+            }
+            Value::Array(items)
+        },
+    )
 }
 
 /// The open-cost gates: one edit's answer on a field of `n` and `10n` items, opened cold. An
@@ -642,6 +844,41 @@ fn open_cost(dir: &Path) -> Result<bool, StorageError> {
         pass &= super::flat(2, &peak, "peak bytes", 800, small.peak, large.peak);
         let pages = format!("{gate} pages");
         pass &= super::flat(2, &pages, "pages read", 800, small.pages, large.pages);
+    }
+    let texts: [(&str, bool); 2] = [
+        ("item text open edit", false),
+        ("item rich text open edit", true),
+    ];
+    for (gate, rich) in texts {
+        let small = text_opened(dir, 50_000, rich)?;
+        let large = text_opened(dir, 500_000, rich)?;
+        pass &= super::flat(2, gate, "allocations", 50_000, small.blocks, large.blocks);
+        let peak = format!("{gate} peak");
+        pass &= super::flat(2, &peak, "peak bytes", 50_000, small.peak, large.peak);
+        let pages = format!("{gate} pages");
+        pass &= super::flat(2, &pages, "pages read", 50_000, small.pages, large.pages);
+    }
+    // A tree's sibling lists, and a list's items whose texts hold history, are restored at
+    // open (docs/laws/read-cost.md): held linear until they wait as list items do.
+    let restored = [
+        ("tree open edit", true),
+        ("list of texts with history open edit", false),
+    ];
+    for (gate, tree) in restored {
+        let run = |n| {
+            if tree {
+                tree_opened(dir, n)
+            } else {
+                history_opened(dir, n)
+            }
+        };
+        let small = run(800)?;
+        let large = run(8_000)?;
+        pass &= super::linear(2, gate, "allocations", 800, small.blocks, large.blocks);
+        let peak = format!("{gate} peak");
+        pass &= super::linear(2, &peak, "peak bytes", 800, small.peak, large.peak);
+        let pages = format!("{gate} pages");
+        pass &= super::linear(2, &pages, "pages read", 800, small.pages, large.pages);
     }
     Ok(pass)
 }

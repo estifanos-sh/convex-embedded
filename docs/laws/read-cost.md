@@ -13,7 +13,7 @@ it holds until the answer's last page. A field read again is opened from its pag
 once an operation reads it, from the overlay's with the records past the newest one they fold
 placed on: a read or an edit with `n` records pending costs the value, the records past the kept
 pages and a logarithmic factor, never the `n` records. A field opens at its tops: the order tree of
-a plain text, and of each list and plain text a field of another kind holds in rows, is read only
+a plain text, and of each list and text a field of another kind holds in rows, is read only
 where a walk steps onto it, an item it looks up found through the run index each persist files
 (`FieldRuns`), and its overrides and own-authored-delete marks are the ones its version keeps
 beside its tops (`Meta::lists`), whether its pages are rows or its directory entry's (decoded
@@ -32,8 +32,8 @@ held in rows opens at its top as a text's does, read whole only by what reads th
 move places again keeps the leaf it rendered, so the root rebuilds it, and restores it, only when
 its containers changed; a field of another kind whose overlay the store keeps reads its canonical
 version only once an operation needs it, so a read or a write on that overlay opens one version, not
-two; a tree's, a composite's rich texts' and those of the older version a pending record's
-after-image replays are still read whole. A text's view tree, plain or rich, opens at its top in the
+two; a tree's sibling lists (each with the runs that file which list holds a placement) and those
+of the older version a pending record's after-image replays are still read whole. A text's view tree, plain or rich, opens at its top in the
 same way: a view page is read where a walk or an edit's offsets step onto it (`Held::Stub`,
 `crates/sequence/src/v2/view.rs`), and its rope holds the chunks of the pages read, the rest holes,
 each a range of a subtree's scalars that an edit splits or trims without reading it; regenerating
@@ -53,7 +53,9 @@ starts hold no rank, so an insert or a removal moves none of their leaves; a key
 stretches adds one leaf each for their right halves, placed by one descent that ranks the first
 scalars of that key's stretches it compares against, and the edits that meet one starts page
 rewrite it once. The starts are a function of the mark view, one leaf for each of its stretches'
-(key, first scalar), so a text's root digest, which names its value, does not hash them. A composite's texts' views are read whole. The deployment opens a field of another kind
+(key, first scalar), so a text's root digest, which names its value, does not hash them. A text a field of another kind holds in rows, plain or rich, opens the same way
+(`Text::paged`): an edit in one large text an item holds reads the pages it touches, and a render
+or a diff reads it whole (`Field::read`). The deployment opens a field of another kind
 in part too ("App tables and the component"): a batch reads the directory entries, view and order
 pages its records touch and the paths above them, a `B` its directory and views whole and its
 orders where its steps reach, and a compile what its `B`'s frame does not carry. The overlay's pages are written again as the

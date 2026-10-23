@@ -1219,9 +1219,9 @@ impl Field {
         Ok(field)
     }
 
-    /// [`Self::open`] with each list's and plain text's order whose pages are rows read only
-    /// where a walk steps (`reach`), its overrides and marks the ones `lists` holds
-    /// ([`Self::lists`]); a tree's and a rich text's are read whole.
+    /// [`Self::open`] with each list's order and each text's order, view and marks whose pages
+    /// are rows read only where a walk steps (`reach`), its overrides and marks the ones `lists`
+    /// holds ([`Self::lists`]); a tree's are read whole.
     pub fn lazy(kind: &Kind, nodes: &dyn Nodes, tops: &[u8], lists: &[u8]) -> Result<Self, Error> {
         let mut reader = value::Reader::new(lists);
         let mut held = BTreeMap::new();
@@ -1408,7 +1408,7 @@ impl Field {
         let complete = match &mut self.node(handle).body {
             Container::Text(text) => {
                 text.order.reach(nodes, miss)?;
-                text.order.complete()
+                text.complete()
             }
             Container::List(list) => {
                 list.reach(container, nodes, miss)?;
@@ -1551,6 +1551,10 @@ impl Field {
                     list.read(nodes)?;
                     list.lazy().all(|held| held != container)
                 }
+                Container::Text(text) => {
+                    text.read(nodes)?;
+                    text.complete()
+                }
                 _ => continue,
             };
             if complete {
@@ -1646,7 +1650,7 @@ impl Field {
             let complete = match &mut self.node(handle).body {
                 Container::Text(text) => {
                     text.reach_rows(nodes, keys)?;
-                    text.order.complete()
+                    text.complete()
                 }
                 Container::List(list) => {
                     list.reach_rows(nodes, keys)?;
@@ -1910,7 +1914,7 @@ impl Field {
                     (container, inline.is_none(), matches!(kind, Kind::Rich)),
                     lists,
                 )?;
-                if !text.order.complete() {
+                if !text.complete() {
                     self.lazy.insert(
                         container,
                         u32::try_from(self.nodes.len()).unwrap_or(u32::MAX),
@@ -1992,9 +1996,9 @@ impl Field {
         (container, paged, rich): (u32, bool, bool),
         lists: Option<&mut BTreeMap<u32, super::text::Lists>>,
     ) -> Result<Text, Error> {
-        if let (Some(lists), true, false) = (lists, paged, rich) {
+        if let (Some(lists), true) = (lists, paged) {
             let held = lists.remove(&container).unwrap_or_default();
-            return Text::lazy(container, nodes, roots, held, false);
+            return Text::paged(container, nodes, roots, held, rich);
         }
         let mut text = Text::open(
             container,

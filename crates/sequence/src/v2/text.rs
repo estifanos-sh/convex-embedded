@@ -324,6 +324,15 @@ impl Text {
         Ok(self.content.text())
     }
 
+    /// Whether every page a walk or a projection may step onto is read: its order's, its text's
+    /// (whose holes stand for its view's pages not read) and a rich text's marks'.
+    #[must_use]
+    pub fn complete(&self) -> bool {
+        self.order.complete()
+            && self.content.complete()
+            && self.rich.as_ref().is_none_or(Marks::whole)
+    }
+
     /// Fails on a text opened at its top and not read whole since.
     fn whole(&self) -> Result<(), Error> {
         if self.content.complete() {
@@ -603,8 +612,25 @@ impl Text {
         lists: (Held<Override>, Held<Mark>),
         rich: bool,
     ) -> Result<Self, Error> {
-        let mut text = Self::lazy(container, nodes, roots, lists, false)?;
-        text.order.load(nodes)?;
+        let (overrides, marks) = lists;
+        let mut order = Order::lazy(container, roots.order.as_ref())?;
+        order.aliases = roots.aliases.clone();
+        order.load(nodes)?;
+        let view = View::open(container, nodes, roots.view.as_ref())?;
+        let mut content = Rope::default();
+        for leaf in view.all() {
+            let text = Piece::decode(&leaf)?.text;
+            content.insert(content.len(), text);
+        }
+        let mut text = Self {
+            order,
+            view,
+            overrides,
+            marks,
+            rich: None,
+            content,
+            stretches: Stretches::default(),
+        };
         if rich {
             let view = View::open_of(container, Tree::Marks, nodes, roots.marks.as_ref())?;
             let starts = View::open_of(container, Tree::Starts, nodes, roots.starts.as_ref())?;
@@ -613,40 +639,9 @@ impl Text {
         Ok(text)
     }
 
-    /// [`Self::open`] with its order read only where a walk steps (`Order::lazy`, `reach`); a
-    /// rich text opens whole.
-    pub fn lazy(
-        container: u32,
-        nodes: &dyn Nodes,
-        roots: &Roots,
-        (overrides, marks): (Held<Override>, Held<Mark>),
-        rich: bool,
-    ) -> Result<Self, Error> {
-        if rich {
-            return Self::open(container, nodes, roots, (overrides, marks), rich);
-        }
-        let mut order = Order::lazy(container, roots.order.as_ref())?;
-        order.aliases = roots.aliases.clone();
-        let view = View::open(container, nodes, roots.view.as_ref())?;
-        let mut content = Rope::default();
-        for leaf in view.all() {
-            let text = Piece::decode(&leaf)?.text;
-            content.insert(content.len(), text);
-        }
-        Ok(Self {
-            order,
-            view,
-            overrides,
-            marks,
-            rich: None,
-            content,
-            stretches: Stretches::default(),
-        })
-    }
-
-    /// [`Self::lazy`] with its view and its text read only where a walk steps too (`View::lazy`,
-    /// `Rope::hollow`), and a rich text's order and marks as well: an answer reads the pages its
-    /// entries reach, and a whole-value read reads them all (`read`).
+    /// [`Self::open`] with its order, its view and its text read only where a walk steps
+    /// (`Order::lazy`, `View::lazy`, `Rope::hollow`), and a rich text's marks as well: an answer
+    /// reads the pages its entries reach, and a whole-value read reads them all (`read`).
     pub fn paged(
         container: u32,
         nodes: &dyn Nodes,
