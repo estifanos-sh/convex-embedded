@@ -366,7 +366,8 @@ fn disclosing(holding: &storage::Holding) -> storage::AuthoritativeRow {
 
 /// The allocations of one frame that answers nothing while `n` fields hold a snapshot the
 /// deployment refused under the capability they hold: each waits for a page to disclose another.
-/// The store holds a page whose rows disclose the fields, which keeps them as it restores them.
+/// The store holds a page whose rows disclose the fields, which keeps them as it restores them;
+/// the device did not create them, so each owes a snapshot rather than following from seq 0.
 fn refused(dir: &Path, n: usize) -> Result<u64, String> {
     let (store, entropy) = store(dir, &format!("refused-{n}"))?;
     (|| {
@@ -374,9 +375,7 @@ fn refused(dir: &Path, n: usize) -> Result<u64, String> {
         let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
         store.fields().bind(writer)?;
         for at in 0..n {
-            let field = field_at(at);
-            store.fields().create(&field)?;
-            store.fields().hold(&field, 5, Some([1; 16]))?;
+            store.fields().hold(&field_at(at), 5, Some([1; 16]))?;
         }
         let page = RemoteHeldPage {
             subscription: "page:s".to_owned(),

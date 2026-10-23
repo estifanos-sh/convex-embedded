@@ -456,6 +456,8 @@ impl Txn<'_> {
 
     /// `refusal`, raised on a field a held page disclosed that the device has not reached yet,
     /// counted: a mutation it refuses while the deployment is reachable waits for the field.
+    #[cold]
+    #[inline(never)]
     pub(super) fn loading(&self, refusal: StorageError) -> StorageError {
         self.store()
             .loads
