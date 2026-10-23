@@ -346,6 +346,23 @@ export const embeddedManifest = {
       visibility: "public",
     },
   },
+  refs: {
+    insert: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    keep: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    list: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+  },
   sequencer: {
     disclose: {
       kind: "query",
@@ -375,6 +392,11 @@ export const embeddedManifest = {
       visibility: "public",
     },
     read: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+    require: {
       kind: "query",
       placement: "replicated",
       visibility: "public",
@@ -495,7 +517,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "4f954eed4d52f8e45c6313c9ae3714699db83903c165b7729b9330441cf4fcbb";
+export const moduleGraphHash = "5006d292f3d8035c0272c31ffe6df519ec08de2565291c1b8ab118f782fd233f";
 
 // The SHA-256 of the device pack's manifest built from these sources, which the deployment names.
 export const packDigest = "d1d7acceec654920e04fb41003ea4301839a7f9f44e352fe7e0c4f0357a0bc06";
