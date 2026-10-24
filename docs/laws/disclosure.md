@@ -28,7 +28,9 @@ re-run the query, and a list page's work does not grow with the fields it never 
 each field its run reads (`cap(I, F, s)`, the deployment's keyed seal of the caller's identity, the
 field and the seq), and a field's feed and snapshot answer only a caller showing a capability of
 that field at or past the log's floor, so a field the application's queries withhold never reaches
-a device. A field at seq 0, one no write has started included, holds its kind's empty value, which
+a device. A field at seq 0, one no write has started included, holds its kind's empty value (the write
+that starts a field is placed in the transaction that starts it, "Fields", so no committed write
+stands behind a field at seq 0), which
 discloses nothing the schema does not, so every page holding its row discloses it at seq 0, read or
 not (with no `cap` while the deployment holds no secret, which the first field to start makes): the
 device holds it empty, as it holds a field of a row it inserts, and pins it at seq 0 as at any seq

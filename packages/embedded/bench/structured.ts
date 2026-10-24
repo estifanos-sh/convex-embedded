@@ -1,11 +1,12 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { ConvexHttpClient } from "convex/browser";
+import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
 import { fieldPending } from "../src/lib/error";
+import { record } from "../src/lib/record";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
@@ -37,7 +38,10 @@ const WRITES = ["add", "add", "move", "type", "type", "retitle", "remove"] as co
  * snapshot install is a round trip after the page) holds that field disclosed but not loaded,
  * so a write on it offline is refused `EMBEDDED_FIELD_PENDING` with nothing committed
  * (docs/laws/disclosure.md): the check counts such a refusal as the law's outcome, and the same
- * refusal on an online device, which waits for the field instead, as red. When every device is
+ * refusal on an online device, which waits for the field instead, as red. No write leaves a
+ * block's content empty, so a block answered `""`, by the deployment's own subscription or by a
+ * device's watch, is a value no write wrote that a later answer swaps (Principles 1 and 4: a
+ * seeded field is placed with its insert, docs/laws/fields.md), and red. When every device is
  * back online and idle, every device must show what the deployment shows. A red case reports its
  * seed and its steps.
  *
@@ -168,10 +172,23 @@ export class StructuredCheck {
       await replica.open(replicating);
       devices[device] = replica;
       online[device] = replicating;
-      stops[device] = replicating ? replica.watch(snapshot, { run }, () => {}) : () => {};
+      stops[device] = replicating
+        ? replica.watch(snapshot, { run }, blank(`device ${device}`))
+        : () => {};
     };
     const failures: string[] = [];
     let pending = 0;
+    const blanked = new Set<string>();
+    const blank = (by: string) => (answer: unknown) => {
+      const blocks = record(answer)?.["blocks"];
+      if (blanked.has(by) || !Array.isArray(blocks) || !blocks.includes("")) return;
+      blanked.add(by);
+      failures.push(
+        `seed ${seed}: ${by} answered a block "" no write wrote: ${JSON.stringify(answer)}`,
+      );
+    };
+    const watcher = new ConvexClient(url);
+    const unwatch = watcher.onUpdate(snapshot, { run }, blank("the deployment"));
     for (const device of devices.keys()) {
       await reopen(device, true);
       const held = await bounded(
@@ -256,6 +273,8 @@ export class StructuredCheck {
           ),
         )}`,
       );
+    unwatch();
+    await watcher.close();
     for (const [device, replica] of devices.entries()) {
       stops[device]?.();
       await replica.destroy();

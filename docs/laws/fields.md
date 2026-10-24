@@ -95,7 +95,11 @@ state has not landed yet is waited for while the deployment is reachable, the mu
 it lands, and refused `EMBEDDED_FIELD_PENDING` offline ("Disclosure"). A `replace` names every collaborative
 field (`EMBEDDED_INVALID_ARGUMENT` otherwise, as Convex refuses a missing field), so no field is
 dropped by a writer that never read it. A row's insert starts each field it names empty at seq 0
-under the row's lineage, the value it seeds being that field's first write. A record holds at most
+under the row's lineage, the value it seeds being that field's first write, placed in the
+transaction that starts the field: a hosted insert's by `sequencer.write`, a device's by its push
+(`Batch.start`), as a batch of its own would place it. So no committed write of a field stands
+unplaced at seq 0, and a read of the row after its insert reads the value it seeded, as Convex's
+read-your-writes holds; a write whose read found no head of its field starts it the same way. A record holds at most
 256 commands on the device and the deployment alike, the writes of its nested `runMutation` calls
 counted in it (`EMBEDDED_INADMISSIBLE` `limitExceeded` past that, which writes nothing). A mutation that throws on the device authors nothing.
 

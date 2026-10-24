@@ -1,6 +1,7 @@
-import type { Value } from "convex/values";
+import { ConvexError, type Value } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
+import { LIMITS } from "../../lib/limits";
 import type { Writer } from "../../sequence/id";
 import { decodeEdits } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
@@ -54,6 +55,27 @@ export class Batch {
       if (released !== undefined) await release.run(record.hex, released, meter);
     }
   }
+
+  /**
+   * Place the queued write `entry` of a field its push started, in the push's transaction, as a
+   * batch of its own would (docs/laws/fields.md). A push without the room a placement step keeps
+   * back is refused `limitExceeded`, as any record past a limit, so the placement never refuses
+   * the write for room the push spent: a fresh field's placement loads nothing past that.
+   */
+  async start(field: string, entry: Id<"queue">): Promise<void> {
+    const message = await new Meter(this.ctx).shortfall(Batch.#step);
+    if (message !== undefined)
+      throw new ConvexError({ code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", message });
+    await this.place(field, [entry]);
+  }
+
+  static readonly #step = Meter.plus(Meter.STEP, {
+    databaseQueries: 1,
+    documentsRead: 1,
+    documentsWritten: 1,
+    bytesRead: LIMITS.documentBytes,
+    bytesWritten: LIMITS.documentBytes,
+  });
 
   /**
    * Place a hosted write's `record` at the head in its mutation's own transaction (docs/laws/fields.md,

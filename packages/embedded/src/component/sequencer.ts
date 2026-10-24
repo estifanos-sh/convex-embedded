@@ -233,12 +233,12 @@ export const ahead = query({
 
 /**
  * The push of an admitted record: its run's writes compiled against the `B` each read (handed
- * over sealed), each field's write queued for its sequencer, and its receipt settled with what its
- * run did besides (`effects`). It writes only the replica's own rows and reads nothing another
- * replica's push or a sequencer batch writes, so pushes do not conflict, but for the oldest version
- * each `B` its read-ahead read on the push's snapshot stands on (`stood`, `Tops.stood`), which only
- * a floor moving past it deletes; its outcome is decided here, and each field's seq when its
- * sequencer places it.
+ * over sealed), each field's write queued for its sequencer, but one its run starts, placed here,
+ * and its receipt settled with what its run did besides (`effects`). It writes only the replica's
+ * own rows and the fields it starts, and reads nothing another replica's push or a sequencer batch
+ * writes, so pushes do not conflict, but for the oldest version each `B` its read-ahead read on the
+ * push's snapshot stands on (`stood`, `Tops.stood`), which only a floor moving past it deletes; its
+ * outcome is decided here, and each field's seq when its sequencer places it.
  */
 export const enqueue = mutation({
   args: {
@@ -289,15 +289,20 @@ export const enqueue = mutation({
     const base = new Base(ctx.db, await secret);
     const hex = new Writer(writer).hex;
     await new Insertions(ctx.db).insert(args.inserted, replicas.record.counter, args.root);
-    // A field the run's insert starts, or one its read found no head of, starts empty at seq 0.
+    // A field the run's insert starts, or one its read found no head of, starts empty at seq 0,
+    // and its write is placed in this transaction (docs/laws/fields.md): no committed write of a
+    // field stands unplaced at seq 0, which every page discloses as its kind's empty value.
     const fields = new Writes(ctx.db);
     const writes: Written[] = [];
+    const started = new Set<string>();
     for (const { field, kind, place, base: read, written, search } of args.writes) {
       if (read === undefined) {
         Compile.seed(kind, place, written);
-        await fields.create(field, kind, place, search);
-      } else if (read.token === "") await fields.fresh(field, kind, place, search);
-      else base.verify(writer, field, read);
+        if (await fields.create(field, kind, place, search)) started.add(field);
+      } else if (read.token === "") {
+        await fields.fresh(field, kind, place, search);
+        started.add(field);
+      } else base.verify(writer, field, read);
       writes.push({ field, kind, base: read ?? Base.empty(kind), written });
     }
     const compiled = await Compile.of(ctx.db, replicas.record, new Writer(writer), writes);
@@ -311,10 +316,11 @@ export const enqueue = mutation({
           base: write.base,
         })),
       );
-    // A moved release point rides the first queue row: the batch that places it collects below
-    // it. A call that queues nothing leaves the point unmoved, for the next that queues to carry.
-    const released =
-      compiled.queued.length > 0 && replicas.releases(args.released) ? args.released : undefined;
+    // A moved release point rides the first queue row the sequencer places: the batch that places
+    // it collects below it. A call that queues nothing for it leaves the point unmoved, for the
+    // next that does to carry.
+    const carrier = compiled.queued.findIndex((queued) => !started.has(queued.field));
+    const released = carrier >= 0 && replicas.releases(args.released) ? args.released : undefined;
     // The writes are independent: each field's record and queue row, and the wake after them.
     const queue = compiled.queued.map(async (queued, at) => {
       const record = await ctx.db.insert("records", {
@@ -336,16 +342,22 @@ export const enqueue = mutation({
         hex,
         counter: replicas.record.counter,
         needs: queued.needs,
-        ...(at === 0 && released !== undefined ? { released } : {}),
+        ...(at === carrier && released !== undefined ? { released } : {}),
       });
       for (const { writer: named, clock } of queued.named ?? [])
         await ctx.db.insert("queueNames", { field: queued.field, writer: named, clock, entry });
+      return entry;
     });
     const jobs =
       args.wake && compiled.queued.length > 0
         ? [ctx.scheduler.runAfter(0, internal.sequencer.wake, {})]
         : [];
-    await Promise.all([...queue, ...jobs]);
+    const [entries] = await Promise.all([Promise.all(queue), ...jobs]);
+    const batch = new Batch(ctx);
+    for (const [at, queued] of compiled.queued.entries()) {
+      const entry = entries[at];
+      if (entry !== undefined && started.has(queued.field)) await batch.start(queued.field, entry);
+    }
     return await follow(await replicas.settle(compiled.outcome, args.effects));
   },
 });

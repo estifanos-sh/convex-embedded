@@ -51,9 +51,11 @@ Nothing is added to an app table's schema.
   path to each entry, each tree's path to what it changes and each container's above it:
   O(t · log P) documents, the pages it decodes the same. A reclaim restores every container, once:
   the field keeps the reclaims it took and takes none again. Only a placement moves a field's head row and
-  writes its versions past seq 0: a sequencer batch, or a hosted write in its own transaction; a
+  writes its versions past seq 0: a sequencer batch, a hosted write in its own transaction, or a push placing the write of a field its run starts; a
   push writes its own records, queue rows and their `queueNames` rows (one for each id a queued text record names, indexed by field, writer and clock, deleted with the queue row), its replica's admission row, and, for a field its
-  run starts, the empty head and seq-0 version (`Writes.create`). The call's first read-ahead reads on
+  run starts, the empty head and seq-0 version (`Writes.create`) and the placement of its write there, which
+  reads and writes only that field's own rows (`Batch.start`; a push without the room a placement step keeps back is
+  refused `limitExceeded`, as any record past a limit). The call's first read-ahead reads on
   the push's own snapshot (`useStaleSnapshot`), so a batch that places or collects what it read
   meets no push; what that read stands on and another commit can move the push reads again in its
   transaction: its admission row (each record's settle, or `begin` at the call's end, with its
