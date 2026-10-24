@@ -5,6 +5,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
+import { fieldPending } from "../src/lib/error";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
@@ -31,8 +32,14 @@ const WRITES = ["add", "add", "move", "type", "type", "retitle", "remove"] as co
  * a position of the body's `e.list(v.id("blocks"))`, moved, typed into and deleted, the sheet's
  * collaborative title retitled, and devices going offline (reopening their store with no
  * deployment) and coming back. No step waits for another device's write to land, so writes cross
- * in flight and offline. When every device is back online and idle, every device must show what
- * the deployment shows. A red case reports its seed and its steps.
+ * in flight and offline. A device that goes offline after a page landed a row but before the
+ * state of a field the page discloses of it did (a block another device just added, whose
+ * snapshot install is a round trip after the page) holds that field disclosed but not loaded,
+ * so a write on it offline is refused `EMBEDDED_FIELD_PENDING` with nothing committed
+ * (docs/laws/disclosure.md): the check counts such a refusal as the law's outcome, and the same
+ * refusal on an online device, which waits for the field instead, as red. When every device is
+ * back online and idle, every device must show what the deployment shows. A red case reports its
+ * seed and its steps.
  *
  * Every wait, each step's mutation included, is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run
  * by `EMBEDDED_BENCH_GUARD_MS`; `EMBEDDED_STRUCTURED_SEEDS` (`2,5`) runs those cases alone. It prints
@@ -56,8 +63,14 @@ export class StructuredCheck {
     const started = performance.now();
     const cases = Math.max(4, Math.floor(scale / 20));
     const failures: string[] = [];
-    const results: { seed: number; devices: number; steps: number; ms: number; pass: boolean }[] =
-      [];
+    const results: {
+      seed: number;
+      devices: number;
+      steps: number;
+      pending: number;
+      ms: number;
+      pass: boolean;
+    }[] = [];
     const only = (process.env.EMBEDDED_STRUCTURED_SEEDS ?? "")
       .split(",")
       .filter(Boolean)
@@ -71,13 +84,14 @@ export class StructuredCheck {
         seed,
         devices: found.devices,
         steps: StructuredCheck.STEPS,
+        pending: found.pending,
         ms: performance.now() - begun,
         pass: found.failures.length === 0,
       };
       results.push(result);
       failures.push(...found.failures);
       console.log(
-        `structured case ${seed}: ${result.devices} devices, ${result.steps} steps, ${result.ms.toFixed(0)} ms, ${result.pass ? "pass" : "red"}`,
+        `structured case ${seed}: ${result.devices} devices, ${result.steps} steps, ${result.pending} refused pending offline, ${result.ms.toFixed(0)} ms, ${result.pass ? "pass" : "red"}`,
       );
     }
     const ended = performance.now();
@@ -127,7 +141,9 @@ export class StructuredCheck {
     return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * bound);
   }
 
-  private async case(seed: number): Promise<{ devices: number; failures: string[] }> {
+  private async case(
+    seed: number,
+  ): Promise<{ devices: number; pending: number; failures: string[] }> {
     const { url, stores, settleMs } = this.setting;
     this.state = seed;
     const count = 2 + this.draw(3);
@@ -155,6 +171,7 @@ export class StructuredCheck {
       stops[device] = replicating ? replica.watch(snapshot, { run }, () => {}) : () => {};
     };
     const failures: string[] = [];
+    let pending = 0;
     for (const device of devices.keys()) {
       await reopen(device, true);
       const held = await bounded(
@@ -163,7 +180,7 @@ export class StructuredCheck {
       );
       if (held === undefined) failures.push(`seed ${seed}: device ${device} never held the sheet`);
     }
-    if (failures.length > 0) return { devices: count, failures };
+    if (failures.length > 0) return { devices: count, pending, failures };
 
     const steps: Step[] = [];
     for (let step = 0; step < StructuredCheck.STEPS; step += 1) {
@@ -203,6 +220,10 @@ export class StructuredCheck {
             `seed ${seed}: step ${step} ${drawn.kind} on device ${device} never answered: ${JSON.stringify(devices[device]?.state()).slice(0, 300)}`,
           );
       } catch (error) {
+        if (!online[device] && fieldPending(error)) {
+          pending += 1;
+          continue;
+        }
         failures.push(
           `seed ${seed}: step ${step} ${drawn.kind} on device ${device} failed: ${String(error).slice(0, 200)}`,
         );
@@ -239,6 +260,6 @@ export class StructuredCheck {
       stops[device]?.();
       await replica.destroy();
     }
-    return { devices: count, failures };
+    return { devices: count, pending, failures };
   }
 }

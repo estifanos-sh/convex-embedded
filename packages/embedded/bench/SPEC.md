@@ -259,8 +259,10 @@ or queued with it, docs/laws/identity.md References, `bench/refs.ts`), `stored` 
 of its plain name, by another device or the deployment, after its write lands, after it wrote
 offline, and crossing it, `bench/plain.ts`), `structured` (seeded cases of 2 to 4 devices adding,
 moving, typing into and deleting blocks ordered by an `e.list(v.id("blocks"))` and retitling,
-going offline and back, that must all show what the deployment shows once idle,
-`bench/structured.ts`) and `typists-N` / `typists-N-fields-F` (N typists at human rates, typist i in
+going offline and back, that must all show what the deployment shows once idle; a write an offline
+device makes on a field its page disclosed but whose state had not landed is refused
+`EMBEDDED_FIELD_PENDING`, counted, never red, and the same refusal online is red,
+docs/laws/disclosure.md, `bench/structured.ts`) and `typists-N` / `typists-N-fields-F` (N typists at human rates, typist i in
 note i mod F). Every typed scalar is a marker naming its device and keystroke, so each report gives
 `visible` (keystroke → shown on another device) and what became of every keystroke in the
 deployment's final text (merged, Head, gone), and a check passes when every device's value, read
