@@ -41,7 +41,7 @@ Rules:
 
 - `component/pages.ts`, `grants.ts`, `collection.ts`,
   `model.ts`: `pages.md` (held pages, members, manifests).
-- `server/page.ts`, `pull.ts`, `query.ts`, `seek.ts`, `range.ts`, `position.ts`, `start.ts`:
+- `server/page.ts`, `pull.ts`, `query.ts`, `seek.ts`, `range.ts`, `position.ts`, `hosted.ts`:
   `pages.md`, `disclosure.md`.
 - `server/push.ts`, `batch.ts`, `mutation.ts`, `run.ts`, `bases.ts`, `capture.ts`, `inserts.ts`,
   `ledger.ts`, `component/protocol.ts` and `component/joins.ts` (joins): `settlement.md` (pushes, settlement, inserts, nested calls), `admission.md`,

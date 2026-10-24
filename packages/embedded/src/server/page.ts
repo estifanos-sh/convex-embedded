@@ -11,6 +11,7 @@ import {
 } from "convex/server";
 
 import { Meter } from "../component/meter";
+import type { Usage } from "../lib/limit";
 import { ReplicaId } from "../component/replicas";
 import { boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
 import { currentRuntime } from "../contract/wire";
@@ -39,7 +40,6 @@ import {
   type Start,
   unplaced,
 } from "./query";
-import { StartCursor } from "./start";
 import { runtimeRequestValidator } from "./batch";
 import { Identities } from "./identities";
 
@@ -282,6 +282,8 @@ interface Run {
   start?: Start;
   /** Its rows up to the boundary it measured, when it measured one. */
   measured?: Measured;
+  /** It spent its call's one Convex `paginate` (`Capture.journaled`). */
+  journaled?: true;
 }
 
 /** A run's result as a page part (`resultPart`). */
@@ -310,6 +312,13 @@ type Piece =
   | { input: PageInput; run?: undefined }
   | { input: PageInput; run: Run; named: Named; part: Part };
 
+/** What is left of a span past a run: where it starts, the rows it owes, and the pin it counts to. */
+interface Rest {
+  span: Span;
+  rows: number | undefined;
+  pin?: Boundary;
+}
+
 /** A piece of a tiling read by one run, ending at `endCursor`. */
 interface Tiled {
   span: Span;
@@ -319,8 +328,9 @@ interface Tiled {
 
 /**
  * The pages a replica holds: `read` (through `embedded:pull`) runs an open or a re-run of one
- * page at the query's snapshot, one run of its handler, which holds a piece of at most twice
- * `PAGE_ROWS` rows and leaves the rest of the page as one pending page its watch splits; the `embedded:page` mutation
+ * page at the query's snapshot, tiling it into pieces of at most twice `PAGE_ROWS` rows, one run
+ * of its handler each, and leaving what the call cannot take as one pending page its watch
+ * splits; the `embedded:page` mutation
  * `hold`s what a read answered, `ack`s what a replica took up of a watch's answer, and `close`s a
  * page; and `watch` answers a held page as it reads now, which Convex runs again whenever what it
  * read changes.
@@ -449,7 +459,7 @@ export class Page {
         order = before.order;
       }
     }
-    const boundary = cursor === null ? request.boundary : StartCursor.decode(cursor).boundary;
+    const boundary = cursor === null ? request.boundary : undefined;
     const span: Span = {
       query: request.functionName,
       args,
@@ -668,19 +678,20 @@ export class Page {
   }
 
   /**
-   * The pieces one run of `span`'s handler holds, the call's only paginated run, as Convex runs
-   * at most one in a query (`MultiplePaginatedDatabaseQueries`): the run's piece, and what is left
-   * of the span as one pending page its watch splits, so the device's re-run of it, on the split
-   * answer, takes the next run. A span whose end is pinned runs once to its end, as Convex runs a
-   * page with its `endCursor` again, and is one piece while that holds at most twice `PAGE_ROWS`
-   * rows; past that it is left pending with the rows it counted, and read `PAGE_ROWS` at a time
-   * while what it counted stays past twice that. Any other span reads `rows` when a count of at
-   * most twice `PAGE_ROWS` bounds it, else `PAGE_ROWS` (twice that with no count, to the range's
-   * end), never more than the device asked for. A run that holds the row `pin` names before its
-   * last is left pending to exactly that row's count, and a pin no run can count to (the handler
-   * refuses to, or it stands before the span) bounds nothing: the span is held by its count. Each
-   * row is read once, but for a span read again to its end or to the pin's row, so a tiling costs
-   * what it covers.
+   * The pieces `span` is held in, one run of its handler each, at the call's one snapshot. A page's
+   * run over an index spends no Convex `paginate` (`ProjectedQuery`), so the call runs one after
+   * another until the span is tiled; what it cannot take is one pending page its watch splits, so
+   * the device's re-run of it, on the split answer, goes on: the rest past a search, which spends
+   * the call's one `paginate` (`MultiplePaginatedDatabaseQueries`), or past the run the call's
+   * transaction no longer holds back as much as its largest run spent. A span whose end is pinned
+   * runs once to its end, as Convex runs a page with its `endCursor` again, and is one piece while
+   * that holds at most twice `PAGE_ROWS` rows; past that it is read `PAGE_ROWS` at a time with the
+   * rows it counted. Any other span reads `rows` when a count of at most twice `PAGE_ROWS` bounds
+   * it, else `PAGE_ROWS` (twice that with no count, to the range's end), never more than the device
+   * asked for. A run that holds the row `pin` names before its last reads the span again to
+   * exactly that row's count, and a pin no run can count to (the handler refuses to, or it stands
+   * before the span) bounds nothing: the span is held by its count. Each row is read once, but for
+   * a span read again to its end or to the pin's row, so a tiling costs what it covers.
    */
   private async tile(
     ctx: Reader,
@@ -688,29 +699,43 @@ export class Page {
     rows: number | undefined,
     pin?: Boundary,
   ): Promise<Piece[]> {
-    return await Promise.all(
-      (await this.pieces(ctx, span, rows, pin)).map(async (piece) => {
-        if ("input" in piece) return piece;
-        const { run } = piece;
-        const part = resultPart(run.result, run.rows);
-        const named = await this.named(ctx, run.rows);
-        return {
-          input: this.piece(piece.span, run, piece.endCursor, part, named),
-          run,
+    const pieces: Piece[] = [];
+    const meter = new Meter(ctx);
+    let most: Partial<Usage> = {};
+    let next: Rest | undefined = { span, rows, pin };
+    while (next !== undefined) {
+      const before = await meter.used();
+      const { tiled, rest, run } = await this.step(ctx, next.span, next.rows, next.pin);
+      if (tiled !== undefined) {
+        const part = resultPart(tiled.run.result, tiled.run.rows);
+        const named = await this.named(ctx, tiled.run.rows);
+        pieces.push({
+          input: this.piece(tiled.span, tiled.run, tiled.endCursor, part, named),
+          run: tiled.run,
           named,
           part,
-        };
-      }),
-    );
+        });
+      }
+      most = Meter.most(most, before, await meter.used());
+      if (
+        rest !== undefined &&
+        (run.journaled === true || !(await meter.reserve(Meter.plus(most, Meter.CALL))))
+      ) {
+        pieces.push({ input: this.pending(rest) });
+        break;
+      }
+      next = rest;
+    }
+    return pieces;
   }
 
-  /** The run `tile` holds `span`'s first piece by, with where it ends, and the rest pending. */
-  private async pieces(
+  /** One run over `span`: the piece it holds, if any, and the rest of the span past it. */
+  private async step(
     ctx: Reader,
     span: Span,
     rows: number | undefined,
     pin: Boundary | undefined,
-  ): Promise<Array<Tiled | { input: PageInput }>> {
+  ): Promise<{ tiled?: Tiled; rest?: Rest; run: Run }> {
     const asked = record(span.args.paginationOpts)?.numItems;
     const most = typeof asked === "number" ? asked : 2 * PAGE_ROWS;
     const size = Math.min(most, PAGE_ROWS);
@@ -718,12 +743,13 @@ export class Page {
       if (rows === undefined || rows <= 2 * PAGE_ROWS) {
         const run = await this.run(ctx, span, undefined);
         if (run.refused !== undefined || run.count <= 2 * PAGE_ROWS)
-          return [{ span, run, endCursor: span.end.endCursor }];
-        return [{ input: this.pending(span, Page.order(span, run), run.count) }];
+          return { tiled: { span, run, endCursor: span.end.endCursor }, run };
+        return { rest: { span: Page.ordered(span, run), rows: run.count }, run };
       }
       const at: Span = { ...span, end: undefined };
       const run = await this.run(ctx, at, size);
-      if (run.refused !== undefined) return [{ span, run, endCursor: span.end.endCursor }];
+      if (run.refused !== undefined)
+        return { tiled: { span, run, endCursor: span.end.endCursor }, run };
       const { paged, continueCursor } = run;
       if (
         paged === undefined ||
@@ -731,7 +757,7 @@ export class Page {
         run.isDone ||
         Page.reaches(paged, span.end)
       ) {
-        return [{ input: this.pending(span, Page.order(span, run), undefined) }];
+        return { rest: { span: Page.ordered(span, run), rows: undefined }, run };
       }
       const rest = {
         ...span,
@@ -739,10 +765,11 @@ export class Page {
         order: paged.order,
         near: paged.edge ?? undefined,
       };
-      return [
-        { span: at, run, endCursor: continueCursor },
-        { input: this.pending(rest, paged.order, rows - run.count) },
-      ];
+      return {
+        tiled: { span: at, run, endCursor: continueCursor },
+        rest: { span: rest, rows: rows - run.count },
+        run,
+      };
     }
     const numItems =
       pin !== undefined || (rows !== undefined && rows > 2 * PAGE_ROWS)
@@ -759,12 +786,12 @@ export class Page {
         if (span.cursor === null || span.near === undefined) pinned = undefined;
         else {
           const end = { endCursor: span.cursor, far: span.near, edge: span.near };
-          return [{ input: this.pending({ ...span, end }, Page.order(span, run), undefined) }];
+          return { rest: { span: Page.ordered({ ...span, end }, run), rows: undefined }, run };
         }
       } else if (measured.rows < run.count) {
-        return [{ input: this.pending(span, Page.order(span, run), measured.rows) }];
+        return { rest: { span: Page.ordered(span, run), rows: measured.rows }, run };
       } else if (measured.reached) {
-        return [{ span, run, endCursor: continueCursor }];
+        return { tiled: { span, run, endCursor: continueCursor }, run };
       }
     }
     const left = rows === undefined ? undefined : rows - run.count;
@@ -776,7 +803,7 @@ export class Page {
       run.count === 0 ||
       (pinned === undefined && left !== undefined && left <= 0)
     ) {
-      return [{ span, run, endCursor: run.isDone ? null : continueCursor }];
+      return { tiled: { span, run, endCursor: run.isDone ? null : continueCursor }, run };
     }
     const rest = {
       ...span,
@@ -784,15 +811,16 @@ export class Page {
       order: paged.order,
       near: paged.edge ?? undefined,
     };
-    return [
-      { span, run, endCursor: continueCursor },
-      { input: this.pending(rest, paged.order, left, pinned) },
-    ];
+    return {
+      tiled: { span, run, endCursor: continueCursor },
+      rest: { span: rest, rows: left, ...(pinned === undefined ? {} : { pin: pinned }) },
+      run,
+    };
   }
 
-  /** The order a run of `span` read in, or the one the span already holds. */
-  private static order(span: Span, run: Run): Order {
-    return run.paged?.order ?? span.order ?? "asc";
+  /** `span` in the order a run of it read, or the one it already holds. */
+  private static ordered(span: Span, run: Run): Span {
+    return { ...span, order: run.paged?.order ?? span.order ?? "asc" };
   }
 
   /** Whether a run from inside a pinned span read to its end, or past it. */
@@ -926,14 +954,12 @@ export class Page {
             ...span.args,
             paginationOpts: {
               ...options,
-              cursor: span.cursor === null ? null : StartCursor.decode(span.cursor).cursor,
+              cursor: span.cursor,
               numItems: numItems ?? options.numItems,
-              ...(span.end === undefined
-                ? {}
-                : { endCursor: StartCursor.decode(span.end.endCursor).cursor }),
+              ...(span.end === undefined ? {} : { endCursor: span.end.endCursor }),
             },
           };
-    const { rows, reads, refused, start, measured, ...ran } = await invokeQueryCapture(
+    const { rows, reads, refused, start, measured, journaled, ...ran } = await invokeQueryCapture(
       ctx,
       this.installation.component,
       span.query,
@@ -946,13 +972,7 @@ export class Page {
     );
     const answered = record(ran.result);
     const continueCursor =
-      typeof answered?.continueCursor === "string"
-        ? StartCursor.encode(answered.continueCursor, span.boundary)
-        : null;
-    const result =
-      answered === undefined || continueCursor === null
-        ? ran.result
-        : { ...answered, continueCursor };
+      typeof answered?.continueCursor === "string" ? answered.continueCursor : null;
     const isDone = answered?.isDone !== false;
     let paged: Run["paged"];
     let count = 0;
@@ -969,7 +989,7 @@ export class Page {
     return {
       span,
       numItems,
-      result,
+      result: ran.result,
       rows,
       paged,
       count,
@@ -978,6 +998,7 @@ export class Page {
       ...(refused === undefined ? {} : { refused }),
       ...(start === undefined ? {} : { start }),
       ...(measured === undefined ? {} : { measured }),
+      ...(journaled === undefined ? {} : { journaled }),
     };
   }
 
@@ -1011,8 +1032,9 @@ export class Page {
     };
   }
 
-  /** The rest of a tiling past the call's one run: held dirty, with nothing read yet. */
-  private pending(span: Span, order: Order, rows: number | undefined, pin?: Boundary): PageInput {
+  /** The rest of a tiling past the runs its call took: held dirty, with nothing read yet. */
+  private pending({ span, rows, pin }: Rest): PageInput {
+    const order = span.order ?? "asc";
     return {
       query: span.query,
       args: span.args,

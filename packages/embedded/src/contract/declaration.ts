@@ -42,7 +42,7 @@ export const WIRE_DECLARATION = {
         optional: ["after", "boundary", "end"],
       },
       rerun: {
-        fields: ["bases", "epoch", "kind", "pageIds", "replicaId", "runtime"],
+        fields: ["base", "epoch", "kind", "pageId", "replicaId", "runtime"],
       },
     },
     push: {

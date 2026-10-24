@@ -112,9 +112,10 @@ core combines them.
 
 ## Where the cost lives
 
-- Push batches carry up to Convex's array bound of records, or one after a failure. A page
-  re-run goes one page a request, one run of its query, as Convex runs one paginated read a
-  query; settled rows are released 256 a turn.
+- Push batches carry up to Convex's array bound of records, or one after a failure. An open or
+  a re-run goes one page a request, tiled in that request however many pieces it holds, since a
+  page's run seeks its index and spends none of Convex's one paginated read a query; settled rows
+  are released 256 a turn.
 - The scope and the re-run backlog are keyed maps, so a change finds the pages it reaches by
   lookup, not by walking every held page. Reconciling watches costs only the pages that came and
   went.

@@ -135,6 +135,7 @@ const transportResultValidator = v.union(
     reads: v.array(readValidator),
     start: v.optional(startValidator),
     measured: v.optional(measuredValidator),
+    journaled: v.optional(v.literal(true)),
   }),
   v.object({
     embeddedResult: v.literal("refused"),
@@ -142,6 +143,8 @@ const transportResultValidator = v.union(
     /** A `ConvexError`'s data as its Convex JSON text, which its caller rethrows whole. */
     data: v.optional(v.string()),
     reads: v.array(readValidator),
+    /** The run spent its call's one Convex `paginate` (`Capture.journaled`). */
+    journaled: v.optional(v.literal(true)),
   }),
   v.object({
     embeddedResult: v.literal("ineligible"),
@@ -269,6 +272,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           message: disclosed.message,
           ...("data" in disclosed ? await carried(ctx, name, disclosed.data) : {}),
           reads: ran.capture?.reads?.list() ?? [],
+          ...(ran.capture?.journaled === true ? { journaled: true as const } : {}),
         };
       }
       const { capture } = ran;
@@ -279,6 +283,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         reads: capture.reads?.list() ?? [],
         ...(capture.start === undefined ? {} : { start: capture.start }),
         ...(capture.measured === undefined ? {} : { measured: capture.measured }),
+        ...(capture.journaled ? { journaled: true as const } : {}),
       };
     },
   });
@@ -344,6 +349,8 @@ class QueryRun {
         undefined,
         transport !== undefined,
       );
+      // A pass's native `paginate` stays spent in the transaction the next pass runs in.
+      run.journaled = capture?.journaled ?? false;
       capture = run;
       run.pages = pages;
       run.seek = transport?.boundary;
@@ -379,7 +386,9 @@ class QueryRun {
                   );
                 }
                 run.reads?.add(nested.reads);
+                if (nested.journaled === true) run.journaled = true;
                 if (nested.embeddedResult === "refused") throw nestedRefusal(nested);
+                if (nested.reads.length > 0) run.page();
                 run.add(nested.rows);
                 return nested.result;
               },
@@ -451,6 +460,7 @@ export async function invokeQueryCapture(
   refused?: Refused;
   start?: Start;
   measured?: Measured;
+  journaled?: true;
 }> {
   const installation = componentIdentity(component);
   const result = transported(
@@ -477,6 +487,7 @@ export async function invokeQueryCapture(
       rows: [],
       reads: result.reads,
       refused: decodeRefused(result.message, result.data),
+      ...(result.journaled === undefined ? {} : { journaled: result.journaled }),
     };
   }
   return {
@@ -485,6 +496,7 @@ export async function invokeQueryCapture(
     reads: result.reads,
     ...(result.start === undefined ? {} : { start: result.start }),
     ...(result.measured === undefined ? {} : { measured: result.measured }),
+    ...(result.journaled === undefined ? {} : { journaled: result.journaled }),
   };
 }
 

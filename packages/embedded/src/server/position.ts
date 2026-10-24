@@ -3,11 +3,11 @@ import { Value } from "../client/value";
 import { IndexKey } from "./key";
 
 /**
- * Where a page past a device's boundary stands in its index: a key, every field's value past the
- * read's equality prefix, and whether it is a row's own key. A row's own key stands at it, and
- * one the boundary named without its row before every row holding those values. A page that ends
- * at a row hands on that row's key, so its successor seeks past it as its first page sought past
- * the boundary, and a pin is a key the page reads through.
+ * Where a page's run stands in its index: a key, every field's value past the read's equality
+ * prefix, and whether it is a row's own key. A row's own key stands at it, and one a device's
+ * boundary named without its row before every row holding those values. A page that ends at a
+ * row hands on that row's key, so its successor seeks past it as the page sought past its start,
+ * and a pin is a key the page reads through.
  */
 export class Position {
   constructor(

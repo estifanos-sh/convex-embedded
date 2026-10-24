@@ -29,6 +29,10 @@ type Reach = "stages" | "whole" | "none";
  * value on it, deepest first, so the last stage is the read's own range past the key's first
  * value. A seek reads each stage as its own Convex index range, lazily, and never the rows tied
  * with the key before it; the first stage alone holds rows at the key itself, which `past` drops.
+ * A pinned seek ends its stages at the pin the same way, mirrored: the stage whose prefix the pin
+ * shares reads short of the pin's value there, and the pin's own prefixes follow, deepest last, so
+ * its stream ends at the pin, as Convex's read of a page with its `endCursor` does, rather than at
+ * the row past it: a write past the pin runs the page's watch no more than Convex's would.
  * So a seek touches the rows it returns and at most `n + 1` range starts, and `n` is fixed by the
  * schema.
  */
@@ -47,6 +51,8 @@ export class Seek {
     private readonly bounds: Range,
     private readonly order: "asc" | "desc",
     private readonly reach: Reach,
+    /** Where a pinned page ends. */
+    private readonly end: Position | undefined,
   ) {
     this.near = at.near(order);
   }
@@ -63,9 +69,11 @@ export class Seek {
     fields: readonly string[];
     range: Range;
     order: "asc" | "desc";
+    end?: Position;
   }): Seek {
     const { at, names, equal, fields, range, order } = options;
-    const seek = (reach: Reach) => new Seek(at, names, equal, fields, range, order, reach);
+    const seek = (reach: Reach) =>
+      new Seek(at, names, equal, fields, range, order, reach, options.end);
     const [value] = at.key;
     if (Seek.#depth(at, fields) === 0) return seek("whole");
     const asc = order === "asc";
@@ -90,15 +98,74 @@ export class Seek {
   }
 
   /**
-   * The index ranges past the key, in the read's order. The deepest holds rows at the key itself
-   * too, which `past` tells apart.
+   * The index ranges past the key, in the read's order, and for a pinned seek up to the pin. The
+   * deepest holds rows at the key itself too, which `past` tells apart.
    */
   *stages(): Generator<RangeCallback> {
-    if (this.reach === "whole") yield (q) => this.#whole(q);
-    if (this.reach !== "stages") return;
+    if (this.reach === "none") return;
+    const pin = this.#pin();
+    if (this.reach === "whole") {
+      if (pin === undefined) {
+        yield (q) => this.#bounded(q, [], 0, this.#near(), this.#far());
+        return;
+      }
+      yield (q) => this.#bounded(q, [], 0, this.#near(), { value: pin[0], inclusive: false });
+      yield* this.#ending(pin, 1);
+      return;
+    }
+    const { key } = this.at;
     const depth = Seek.#depth(this.at, this.fields);
-    const deepest = Array.from({ length: depth }, (_, at) => at).reverse();
-    for (const [index, at] of deepest.entries()) yield (q) => this.#stage(q, at, index === 0);
+    const shared = pin === undefined ? undefined : Seek.#shared(key, pin, depth);
+    for (let at = depth - 1; at >= 0; at -= 1) {
+      const from = { value: key[at], inclusive: at === depth - 1 };
+      const fixed = key.slice(0, at);
+      if (pin === undefined || shared === undefined || at > shared) {
+        yield (q) => this.#bounded(q, fixed, at, from, at === 0 ? this.#far() : undefined);
+        continue;
+      }
+      // A stage of a prefix the pin shares past it reads past the pin: it holds no row of the page.
+      if (at < shared) continue;
+      yield (q) => this.#bounded(q, fixed, at, from, { value: pin[at], inclusive: false });
+      yield* this.#ending(pin, at + 1);
+      return;
+    }
+    if (pin !== undefined) yield* this.#ending(pin, depth);
+  }
+
+  /**
+   * The ranges from the pin's prefix of `from` values to the pin: for each deeper field, the rows
+   * holding the pin's values before it and short of the pin's value on it, then the rows holding
+   * the pin's every value but its id, which the page reads through the pin.
+   */
+  *#ending(pin: readonly unknown[], from: number): Generator<RangeCallback> {
+    for (let at = from; at < pin.length; at += 1) {
+      const fixed = pin.slice(0, at);
+      yield (q) => this.#bounded(q, fixed, at, undefined, { value: pin[at], inclusive: false });
+    }
+    yield (q) => this.#bounded(q, pin, pin.length, undefined, undefined);
+  }
+
+  /**
+   * The pin's values on the fields a range can bound, so the stages end where a page with its
+   * `endCursor` does and its watch runs again on no write past it, or none for a seek with no pin,
+   * or one with no value on such a field, which its stream reads through instead.
+   */
+  #pin(): readonly unknown[] | undefined {
+    const end = this.end?.key;
+    if (end === undefined) return undefined;
+    const pin = end.slice(0, this.fields.filter((field) => field !== "_id").length);
+    return pin.some((value) => value === undefined) ? undefined : pin;
+  }
+
+  /** How many leading values of `key`, up to `depth`, the pin holds too. */
+  static #shared(key: readonly unknown[], pin: readonly unknown[], depth: number): number {
+    let shared = 0;
+    while (
+      shared < Math.min(depth, pin.length) &&
+      IndexKey.compare(IndexKey.encode([key[shared]]), IndexKey.encode([pin[shared]])) === 0
+    )
+      shared += 1;
+    return shared;
   }
 
   /**
@@ -109,32 +176,31 @@ export class Seek {
     return Math.min(at.key.length, fields.filter((field) => field !== "_id").length);
   }
 
-  /** The stage that fixes the key's first `at` values and bounds the next past the key's. */
-  #stage(q: RangeBuilder, at: number, inclusive: boolean): IndexRange {
-    const { key } = this.at;
-    let built = this.#prefix(q);
-    for (const [index, field] of this.fields.slice(0, at).entries())
-      built = built.eq(field, key[index]);
-    const field = this.fields[at] ?? "";
-    const value = key[at];
-    const far = this.order === "asc" ? this.bounds.upper : this.bounds.lower;
-    if (this.order === "asc") {
-      built = inclusive ? built.gte(field, value) : built.gt(field, value);
-      if (at === 0 && far !== undefined)
-        built = far.inclusive ? built.lte(field, far.value) : built.lt(field, far.value);
-      return built;
-    }
-    if (at === 0 && far !== undefined)
-      built = far.inclusive ? built.gte(field, far.value) : built.gt(field, far.value);
-    return inclusive ? built.lte(field, value) : built.lt(field, value);
+  /** The range's own bound where the read starts, in its order. */
+  #near(): Range["lower"] {
+    return this.order === "asc" ? this.bounds.lower : this.bounds.upper;
   }
 
-  /** The read's own range: its equality prefix and its bounds on the first field past it. */
-  #whole(q: RangeBuilder): IndexRange {
+  /** The range's own bound where the read ends, in its order. */
+  #far(): Range["upper"] {
+    return this.order === "asc" ? this.bounds.upper : this.bounds.lower;
+  }
+
+  /**
+   * The range that fixes the first `fixed` fields to their values and bounds field `at` from
+   * `from` to `to` in the read's order. A read that fixes every field it may bound has no bound.
+   */
+  #bounded(
+    q: RangeBuilder,
+    fixed: readonly unknown[],
+    at: number,
+    from: Range["lower"],
+    to: Range["upper"],
+  ): IndexRange {
     let built = this.#prefix(q);
-    // A read bounds only the first field past its prefix; one that pins every field has no bound.
-    const field = this.fields[0] ?? "_id";
-    const { lower, upper } = this.bounds;
+    for (const [index, value] of fixed.entries()) built = built.eq(this.fields[index] ?? "", value);
+    const field = this.fields[at] ?? "_id";
+    const [lower, upper] = this.order === "asc" ? [from, to] : [to, from];
     if (lower !== undefined)
       built = lower.inclusive ? built.gte(field, lower.value) : built.gt(field, lower.value);
     if (upper !== undefined)

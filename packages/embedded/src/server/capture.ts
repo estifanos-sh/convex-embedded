@@ -81,6 +81,13 @@ export class Capture implements HostedWriter {
   measure: Boundary | undefined;
   /** What the paginated read counted up to that boundary. */
   measured: Measured | undefined;
+  /**
+   * Whether the run spent its call's one Convex `paginate` (a search, which no index range seeks):
+   * the call runs no other page after it.
+   */
+  journaled = false;
+  /** Whether the run read a page, itself or through a query it called. */
+  #paged = false;
   constructor(
     ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">,
     private readonly installation: Installation,
@@ -233,11 +240,27 @@ export class Capture implements HostedWriter {
     key: string,
     read: () => Promise<PaginationResult<GenericDocument>>,
   ): Promise<PaginationResult<GenericDocument>> {
+    if (this.writes === undefined) this.page();
     const held = this.pages.get(key);
     if (held !== undefined) return held;
     const page = await read();
     this.pages.set(key, page);
     return page;
+  }
+
+  /**
+   * Counts a page this query reads, its own or a nested query's: Convex runs one paginated read in
+   * a query, a nested query sharing its caller's (`MultiplePaginatedDatabaseQueries`), and refuses
+   * a second with its text, as the device does (`crates/kernel/src/handlers/query.rs`); a
+   * mutation may read any number.
+   */
+  page(): void {
+    if (this.#paged)
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "This query or mutation function ran multiple paginated queries. Convex only supports a single paginated query in each function.",
+      );
+    this.#paged = true;
   }
 
   /** A hosted row by its string id, or `null` when the id is not one of the table's. */

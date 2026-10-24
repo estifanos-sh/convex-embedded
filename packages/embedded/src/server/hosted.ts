@@ -16,6 +16,7 @@ import { canonicalJson } from "../lib/hash";
 import { Filter } from "../client/filter";
 import { Value } from "../client/value";
 import { Scan } from "../client/scan";
+import { LIMITS } from "../lib/limits";
 import { assertReplicatedIndex } from "../schema/define";
 import { fieldValue } from "../schema/field";
 import type { Capture } from "./capture";
@@ -149,7 +150,7 @@ export class ProjectedQuery implements HostedQuery {
     const filtered = predicates.length > 0;
     const asked = canonicalJson({ table: this.table, index, order, filtered, asked: options });
     const page =
-      boundary === undefined
+      this.capture.reads === undefined
         ? await this.capture.paginated(asked, () => this.inner.paginate(options))
         : await this.sought(boundary, options, asked);
     const measure = this.capture.measure;
@@ -201,11 +202,13 @@ export class ProjectedQuery implements HostedQuery {
   }
 
   /**
-   * A page run past a device's boundary. An index read seeks it (`Seek`): it reads the stages in
-   * order, each lazily, and stops once the page is full, or for a pinned page once a row passes
-   * the pin. A full page hands on its last row's key, and its successor seeks past that key as
-   * this page sought past the boundary. A search has no index range to narrow: Convex caps the
-   * rows it ranks, and its first run skips those before the boundary.
+   * A page's run. An index read seeks its start (`Seek`): the range's own start, the position its
+   * cursor names, or a device's boundary: it reads the stages in order, each lazily, and stops once
+   * the page is full, or for a pinned page once a row passes the pin. A full page hands on its last
+   * row's key, and its successor seeks past that key as this page sought past its start. So a
+   * page's run spends no Convex `paginate`, and one call runs as many pages as its limits hold. A
+   * search has no index range to seek: it spends its call's one `paginate`, its first run past a
+   * boundary skipping the rows Convex ranks before it.
    *
    * A boundary row that still holds the values the cursor read stands at its exact key. One the
    * deployment no longer has there (deleted, or moved by a write) stands before every row holding
@@ -213,24 +216,36 @@ export class ProjectedQuery implements HostedQuery {
    * row the page before it returned, and never skips one.
    */
   private async sought(
-    boundary: Boundary,
+    boundary: Boundary | undefined,
     options: PaginationOptions,
     asked: string,
   ): Promise<PaginationResult<GenericDocument>> {
     const first = options.cursor === null;
-    const { fields, near, key, exact } = await this.position(boundary);
-    // Only a page's first run starts at its boundary; a later one's start is its predecessor's.
-    this.capture.start = { cursor: null, near: near.slice().buffer };
     const rebuild = this.rebuild;
     if (rebuild === null) {
+      this.capture.journaled = true;
+      if (boundary === undefined || !first)
+        return await this.capture.paginated(asked, () => this.inner.paginate(options));
+      const { fields, near } = await this.position(boundary);
+      this.capture.start = { cursor: null, near: near.slice().buffer };
       return await this.capture.paginated(asked, async () => {
-        if (!first) return await this.inner.paginate(options);
         const skip = await this.before(this.make(), fields, near);
         const read = await this.inner.paginate({ ...options, numItems: options.numItems + skip });
         return { ...read, page: read.page.slice(skip) };
       });
     }
-    const from = options.cursor === null ? undefined : ProjectedQuery.at(options.cursor);
+    const refused = ProjectedQuery.sized(options.numItems);
+    if (refused !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
+    const fields = this.fields();
+    let at: Position;
+    if (options.cursor !== null) at = ProjectedQuery.at(options.cursor);
+    else if (boundary === undefined) at = new Position([], false);
+    else {
+      // Only a page's first run starts at its boundary; a later one's start is its predecessor's.
+      const { near, key, exact } = await this.position(boundary);
+      this.capture.start = { cursor: null, near: near.slice().buffer };
+      at = new Position(key, exact);
+    }
     const end =
       options.endCursor === undefined || options.endCursor === null
         ? undefined
@@ -239,14 +254,15 @@ export class ProjectedQuery implements HostedQuery {
       ?.fields(this.table, this.source.index, Range.record(undefined))
       .slice(0, this.source.range.equal.length);
     if (names === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "An embedded boundary positions only a page's read.");
+      throw hostedError("EMBEDDED_INVARIANT", "An embedded page seeks only a page's read.");
     const seek = Seek.open({
-      at: from ?? new Position(key, exact),
+      at,
       names,
       equal: this.source.range.equal,
       fields,
       range: this.source.range,
       order: this.source.order,
+      ...(end === undefined ? {} : { end }),
     });
     return await this.capture.paginated(asked, () =>
       this.staged(seek, rebuild, fields, options, end),
@@ -288,30 +304,39 @@ export class ProjectedQuery implements HostedQuery {
         if (!seek.past(row)) continue;
         if (pin !== undefined && this.past(row, fields, pin.near))
           return page(false, pin.end.encode());
-        const last = scan.last;
-        if (scan.spent && last !== undefined) return page(false, key(last).encode());
         scan.read(row);
-        if (!predicates.every((test) => test(row))) continue;
-        rows.push(row);
-        if (end === undefined && rows.length >= options.numItems)
-          return page(false, key(row).encode());
+        if (predicates.every((test) => test(row))) {
+          rows.push(row);
+          if (end === undefined && rows.length >= options.numItems)
+            return page(false, key(row).encode());
+        }
+        // Convex reads no further row once a page that is not full spent a limit, whether or not
+        // the range holds one (`IndexRange::start_next`), so neither does its stream here.
+        if (scan.spent) return page(false, key(row).encode());
       }
     if (end !== undefined) return page(false, end.encode());
-    scan.drained();
-    const read = scan.cut ? scan.last : undefined;
-    if (read !== undefined) return page(false, key(read).encode());
     const last = rows.at(-1);
     return page(true, (last === undefined ? seek.at : key(last)).encode());
   }
 
-  /** The position a cursor of a page past a boundary names. */
+  /**
+   * Convex's refusal of a page size its `queryPage` refuses, as the device words it
+   * (`crates/kernel/src/handlers/query.rs`), or `undefined` for one it reads.
+   */
+  private static sized(numItems: number): string | undefined {
+    if (typeof numItems !== "number" || !(numItems >= 0))
+      return `\`options.numItems\` must be a positive number. Received \`${String(numItems)}\`.`;
+    if (!Number.isInteger(numItems)) return "paginate: n must be a non-negative integer";
+    if (numItems === 0) return "Must request at least 1 document while paginating";
+    if (numItems > LIMITS.documentsRead) return `Requested too many items: ${numItems}`;
+    return undefined;
+  }
+
+  /** The position a cursor of a page's run names. */
   private static at(text: string): Position {
     const position = Position.decode(text);
     if (position === undefined)
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        "A page cursor names no position past its boundary.",
-      );
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A page cursor names no position.");
     return position;
   }
 
@@ -352,12 +377,18 @@ export class ProjectedQuery implements HostedQuery {
     key: unknown[];
     exact: boolean;
   }> {
-    const fields = this.capture.reads?.fields(this.table, this.source.index, this.source.range);
-    if (fields === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "An embedded boundary positions only a page's read.");
+    const fields = this.fields();
     const { at, exact, key } = await this.bound(fields, boundary);
     const near = this.source.order === "asc" ? at : exact ? IndexKey.below(at) : IndexKey.above(at);
-    return { fields: [...fields], near, key, exact };
+    return { fields, near, key, exact };
+  }
+
+  /** The index fields a page's read walks past its range's equality prefix. */
+  private fields(): string[] {
+    const fields = this.capture.reads?.fields(this.table, this.source.index, this.source.range);
+    if (fields === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "An embedded page positions only a page's read.");
+    return [...fields];
   }
 
   private past(row: GenericDocument, fields: readonly string[], near: Uint8Array): boolean {
