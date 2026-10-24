@@ -251,7 +251,28 @@ fn pairs(values: &[Option<Value>]) -> bool {
          encoded",
         paired.len()
     );
-    compared == 0 && keyed == 0 && read == 0
+    held(
+        "pairs compare",
+        "pairs apart from Convex",
+        checked,
+        compared,
+    ) & held("pairs keys", "key memcmp apart from Convex", checked, keyed)
+        & held(
+            "pairs read back",
+            "keys read back apart",
+            paired.len() as u64,
+            read,
+        )
+}
+
+/// A parity gate at its one size, held to none apart. Prints its line.
+fn held(name: &str, unit: &str, size: u64, apart: u64) -> bool {
+    let pass = apart == 0;
+    println!(
+        "{}",
+        super::gate("order", name, unit, (size, size), (apart, apart), "0", pass)
+    );
+    pass
 }
 
 fn plan(
@@ -330,16 +351,21 @@ impl Read<'_> {
                 Order::Desc => sorted.iter().rev().copied().collect(),
             };
             let apart = self.apart(&expected, &read);
+            let direction = match order {
+                Order::Asc => "asc",
+                Order::Desc => "desc",
+            };
             println!(
-                "order {label} {}: {} rows of {}, {apart} apart",
-                match order {
-                    Order::Asc => "asc",
-                    Order::Desc => "desc",
-                },
+                "order {label} {direction}: {} rows of {}, {apart} apart",
                 read.len(),
                 values.len()
             );
-            pass &= apart == 0;
+            pass &= held(
+                &format!("{label} {direction}"),
+                "rows apart from Convex",
+                values.len() as u64,
+                apart,
+            );
         }
         Ok(pass)
     }
@@ -365,7 +391,12 @@ impl Read<'_> {
             read.len(),
             values.len()
         );
-        Ok(apart == 0)
+        Ok(held(
+            "paged",
+            "rows apart from Convex",
+            values.len() as u64,
+            apart,
+        ))
     }
 
     fn bounds(&self, pivots: &[Option<Value>], label: &str) -> Result<bool, StorageError> {
@@ -425,7 +456,12 @@ impl Read<'_> {
             "order {label} bounds: {reads} reads at {} pivots, {rows} rows, {apart} apart",
             pivots.len()
         );
-        Ok(apart == 0)
+        Ok(held(
+            &format!("{label} bounds"),
+            "bounded reads apart from Convex",
+            reads,
+            apart,
+        ))
     }
 }
 

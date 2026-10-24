@@ -183,11 +183,11 @@ export class List {
   #keys = new Slots<Keyed>();
   #keyed = new Ids();
   /**
-   * The runs filed since the list was last written, and the firsts of those a purge retired, by
-   * their first's key: what a persist files in its directory and deletes there.
+   * The firsts of the runs filed since the list was last written, and of those a purge retired:
+   * what a persist files in its directory and deletes there. Shared with a clone, as `#keys` is.
    */
-  #unfiled = new Map<string, Keyed>();
-  #retired = new Map<string, Id>();
+  #unfiled = new Sorted<Id>(lists);
+  #retired = new Sorted<Id>(lists);
   /** Items whose leaf must be rebuilt before a root is read. */
   #stale = new Sorted<Id>(lists);
   /** Sibling lists changed since they were last written, by their parent (none for the root). */
@@ -225,8 +225,8 @@ export class List {
     );
     out.#keys = this.#keys.clone();
     out.#keyed = this.#keyed.clone();
-    out.#unfiled = new Map(this.#unfiled);
-    out.#retired = new Map(this.#retired);
+    out.#unfiled = this.#unfiled.clone();
+    out.#retired = this.#retired.clone();
     out.#stale = this.#stale.clone();
     out.#unsaved = this.#unsaved.clone();
     out.#containers = this.#containers.clone();
@@ -367,10 +367,9 @@ export class List {
    */
   #file(first: Id, len: number, parent: Id | undefined): void {
     if (!this.tree) return;
-    const run = { first, len, parent };
-    this.#keyed.set(first, this.#keys.push(run));
-    this.#unfiled.set(first.key, run);
-    this.#retired.delete(first.key);
+    this.#keyed.set(first, this.#keys.push({ first, len, parent }));
+    this.#unfiled.add(first);
+    this.#retired.delete(first);
   }
 
   /**
@@ -378,7 +377,7 @@ export class List {
    * run at its first since it was written, which is the one it holds.
    */
   keyed(first: Id, len: number, parent: Id | undefined): void {
-    if (this.#unfiled.has(first.key) || this.#retired.has(first.key)) return;
+    if (this.#unfiled.has(first) || this.#retired.has(first)) return;
     this.#keyed.set(first, this.#keys.push({ first, len, parent }));
   }
 
@@ -396,8 +395,8 @@ export class List {
         throw new EmbeddedInvariantError("sequence: a placement the list does not hold");
       const past = held.first.clock + held.len;
       this.#keyed.unfile(held.first, held.first);
-      this.#unfiled.delete(held.first.key);
-      this.#retired.set(held.first.key, held.first);
+      this.#unfiled.delete(held.first);
+      this.#retired.add(held.first);
       if (held.first.clock < first.clock)
         this.#file(held.first, first.clock - held.first.clock, held.parent);
       if (past > end) this.#file(new Id(first.writer, end), past - end, held.parent);
@@ -410,9 +409,16 @@ export class List {
    * those it deletes there.
    */
   entries(): readonly [readonly Keyed[], readonly Id[]] {
-    const out = [[...this.#unfiled.values()], [...this.#retired.values()]] as const;
-    this.#unfiled = new Map();
-    this.#retired = new Map();
+    const runs: Keyed[] = [];
+    for (const first of this.#unfiled.values()) {
+      const run = this.#holding(first);
+      if (run === undefined)
+        throw new EmbeddedInvariantError("sequence: an unfiled run the list does not hold");
+      runs.push(run);
+    }
+    const out = [runs, this.#retired.values()] as const;
+    this.#unfiled = new Sorted<Id>(lists);
+    this.#retired = new Sorted<Id>(lists);
     return out;
   }
 

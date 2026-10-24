@@ -68,6 +68,11 @@ export class Sorted<K> {
       this.#buckets.insert(at + 1, { keys: keys.splice(BUCKET), owner: this.#owner });
   }
 
+  has(key: K): boolean {
+    const held = this.#buckets.peek(this.#bucket(key));
+    return held !== undefined && this.#holds(held.keys, this.#find(held.keys, key), key);
+  }
+
   delete(key: K): void {
     const at = this.#bucket(key);
     const held = this.#buckets.peek(at);
