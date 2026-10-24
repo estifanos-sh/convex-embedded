@@ -1,18 +1,13 @@
-import { type Infer, v } from "convex/values";
+import type { Infer } from "convex/values";
 
 import { decodeRoots } from "../../sequence/v2/roots";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Roots as Tops2 } from "../../sequence/v2/text";
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../server";
+import type { stoodValidator } from "./answers";
 import { Bytes } from "./bytes";
 import { Segments } from "./segments";
-
-/**
- * Each field a record's read-ahead read on the push's snapshot (`sequencer.prepare`), with the
- * oldest seq its `B` reads (`needs`), which its settle reads again.
- */
-export const stoodValidator = v.array(v.object({ field: v.string(), needs: v.number() }));
 
 /**
  * A field's versions (docs/laws/component.md, `versions`): one a batch, by seq. A version is

@@ -10,7 +10,6 @@ import type {
 } from "convex/server";
 
 import { Meter } from "../component/meter";
-import { stood } from "../component/sequenced/answers";
 import { currentRuntime } from "../contract/wire";
 import { EmbeddedDefinitionError, errorMessage, hostedError } from "../lib/error";
 import { type HostedIds, validateJson } from "../client/validate";
@@ -241,7 +240,7 @@ export class Mutation {
       inserted: inserts.taken.flatMap(({ ordinal, table, id, localId }) =>
         localId === undefined ? [] : [{ table, id, ordinal, lineage: localId }],
       ),
-      stood: stood(replay.ahead),
+      stood: replay.stood,
     });
     await this.#detach(ctx, capture);
     // The answer discloses only the rows this run of the handler wrote: a row the device's run

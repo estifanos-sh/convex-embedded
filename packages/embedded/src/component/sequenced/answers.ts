@@ -153,8 +153,14 @@ export const readValidator = v.array(
 );
 export type Read = Infer<typeof readValidator>;
 
+/**
+ * Each field a record's read-ahead read on the push's snapshot (`sequencer.prepare`), with the
+ * oldest seq its `B` reads (`needs`), which its settle reads again.
+ */
+export const stoodValidator = v.array(v.object({ field: v.string(), needs: v.number() }));
+
 /** Each field of `read` with the oldest seq its `B` reads (`Tops.stood`). */
-export function stood(read: Read | undefined): { field: string; needs: number }[] {
+export function stood(read: Read | undefined): Infer<typeof stoodValidator> {
   return (read ?? []).flatMap((row) =>
     row.fields.map(({ ref, base }) => ({ field: ref, needs: base.needs })),
   );

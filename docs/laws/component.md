@@ -58,7 +58,8 @@ Nothing is added to an app table's schema.
   meets no push; what that read stands on and another commit can move the push reads again in its
   transaction: its admission row (each record's settle, or `begin` at the call's end, with its
   pins, when no record ran), and in each record's settle the oldest version its `B` stands on
-  (`Tops.stood`), which only a floor passing it deletes. A hosted write's record has no row or queue entry; a replica's record, merged or
+  (`Tops.stood`), which only a floor passing it deletes, read once in the call: a record whose
+  version an earlier record's settle in the call read does not read it again. A hosted write's record has no row or queue entry; a replica's record, merged or
   Head, stays, since that replica's later pushes fold on it while its device names it pending: a
   push that moves the replica's release point (the lowest counter its device still names, kept on
   the admission row) carries it on its first queue row, and the batch that places that row deletes

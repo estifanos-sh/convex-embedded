@@ -1,7 +1,12 @@
 import { type Infer, v } from "convex/values";
 
 import { checkpointValidator, countersValidator } from "../component/joins";
-import { answerValidator, basesValidator, readValidator } from "../component/sequenced/answers";
+import {
+  answerValidator,
+  basesValidator,
+  readValidator,
+  stoodValidator,
+} from "../component/sequenced/answers";
 import type { Envelope } from "../component/sequenced/claim";
 import { pinAnswerValidator, pinValidator } from "../component/sequenced/pins";
 import { changeValidator } from "../component/model";
@@ -129,6 +134,11 @@ export const replayValidator = v.object({
   wake: v.boolean(),
   /** Each read row's `B`, as the batch's prepare read it ahead, while it holds. */
   ahead: v.optional(readValidator),
+  /**
+   * The oldest version each `B` of `ahead` stands on that no record before it in the call read in
+   * the transaction, which its settle reads (`Tops.stood`).
+   */
+  stood: stoodValidator,
 });
 export type Replay = Infer<typeof replayValidator>;
 

@@ -195,6 +195,12 @@ export class Push {
     let folded = 0;
     /** The records answered without running, from what the read-ahead read on the snapshot. */
     let unrun = 0;
+    /**
+     * The versions the settles of this call's records read in the transaction (`Tops.stood`): the
+     * transaction's read of one already conflicts with the commit that deletes it, so no later
+     * record of the call reads it again.
+     */
+    const settled = new Set<string>();
     for (const [at, pushed] of request.records.entries()) {
       const push = envelopes[at];
       if (push === undefined) break;
@@ -284,6 +290,7 @@ export class Push {
       }
       const { args, ...rest } = pushed;
       const ahead = predicted ? prepared.reads[at - prepared.from] : undefined;
+      const standing = stood(ahead).filter((top) => !settled.has(Push.#top(top)));
       try {
         assertReplicated(manifest, pushed.functionName, "mutation");
         const authored = recordOf(args) ?? {};
@@ -308,12 +315,14 @@ export class Push {
                   pending: request.pending,
                   wake: !woken,
                   ...(ahead === undefined ? {} : { ahead }),
+                  stood: standing,
                 },
               },
             },
             { transactionLimits: limits },
           ),
         );
+        for (const top of standing) settled.add(Push.#top(top));
         predicted &&= answer.outcome === "merge";
         woken ||= answer.outcome === "merge" || answer.outcome === "head";
         answers.push(answer);
@@ -322,7 +331,8 @@ export class Push {
         const limit = await Push.#limit(meter, error);
         if (limit !== undefined && at > 0) break;
         const refusal = await Push.#refusal(ctx, error, limit);
-        answers.push(await this.#refuse(ctx, request, writer, pushed, push, refusal, stood(ahead)));
+        answers.push(await this.#refuse(ctx, request, writer, pushed, push, refusal, standing));
+        for (const top of standing) settled.add(Push.#top(top));
       }
     }
     if (answers.length < request.records.length && answers.length > folded)
@@ -423,6 +433,10 @@ export class Push {
     return (await meter.shortfall(load)) === undefined;
   }
 
+  static #top(this: void, { field, needs }: { field: string; needs: number }): string {
+    return `${needs}:${field}`;
+  }
+
   /** Half of each limit `left` names. */
   static #half(this: void, left: Usage): { [limit: string]: number } {
     return Object.fromEntries(
@@ -447,7 +461,7 @@ export class Push {
    * record runs the push has written nothing it reads, so it reads what the transaction would. What
    * a later commit could change under it the transaction reads again: the admission row its
    * answers stand on (`begin`), and the oldest version each record's `B` stands on, in the
-   * record's settle (`stood`). A later segment reads what the call's records wrote, so it reads
+   * record's settle (`stood`), once in the call. A later segment reads what the call's records wrote, so it reads
    * in the transaction.
    */
   async #prepare(

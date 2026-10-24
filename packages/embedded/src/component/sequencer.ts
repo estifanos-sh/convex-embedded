@@ -20,6 +20,7 @@ import {
   type Read,
   readValidator,
   rowsValidator,
+  stoodValidator,
 } from "./sequenced/answers";
 import { Base } from "./sequenced/base";
 import type { Folded } from "./sequenced/branch";
@@ -51,7 +52,7 @@ import { Snapshots } from "./sequenced/snapshots";
 import { Store } from "./sequenced/store";
 import { Sweeps } from "./sequenced/sweeps";
 import { Texts } from "./sequenced/texts";
-import { stoodValidator, Tops } from "./sequenced/tops";
+import { Tops } from "./sequenced/tops";
 import { Writes } from "./sequenced/writes";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./server";
 
