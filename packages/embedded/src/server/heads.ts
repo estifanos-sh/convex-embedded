@@ -115,7 +115,8 @@ export class Heads implements Source {
     const out = new Map<string, Row>();
     const rows = Heads.rows(this.installation, table, rowIds);
     const builds = new Set(built);
-    for (const batch of Heads.batches(rows, rows[0]?.fields.length ?? 1)) {
+    // A row reads its lineage and starts, and each field it builds (`sequencer.render`).
+    for (const batch of Heads.batches(rows, 1 + builds.size)) {
       const answers = await this.ctx.runQuery(this.installation.component.sequencer.render, {
         rows: batch,
         built: [...built],

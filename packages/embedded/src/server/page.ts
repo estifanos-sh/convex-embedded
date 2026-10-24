@@ -721,10 +721,10 @@ export class Page {
         rest !== undefined &&
         (run.journaled === true || !(await meter.reserve(Meter.plus(most, Meter.CALL))))
       ) {
-        pieces.push({ input: this.pending(rest) });
+        pieces.push({ input: this.pending(Page.learned(rest, run)) });
         break;
       }
-      next = rest;
+      next = rest === undefined ? undefined : Page.learned(rest, run);
     }
     return pieces;
   }
@@ -816,6 +816,16 @@ export class Page {
       rest: { span: rest, rows: left, ...(pinned === undefined ? {} : { pin: pinned }) },
       run,
     };
+  }
+
+  /**
+   * `rest` building the collaborative fields `run`, its predecessor over the same query, read:
+   * a run that reads another goes again with it built (`Disclosure`), so this only spares a
+   * render of fields no run of the span reads.
+   */
+  private static learned(rest: Rest, run: Run): Rest {
+    if (run.refused !== undefined || run.rows.length === 0) return rest;
+    return { ...rest, span: { ...rest.span, built: Page.built(run.rows) } };
   }
 
   /** `span` in the order a run of it read, or the one it already holds. */
@@ -1042,6 +1052,7 @@ export class Page {
       ...(span.boundary === undefined ? {} : { boundary: span.boundary }),
       endCursor: span.end?.endCursor ?? null,
       ...this.bounds(span, order),
+      ...(span.built === undefined ? {} : { built: [...span.built] }),
       ...(rows === undefined ? {} : { rows }),
       ...(pin === undefined ? {} : { pin }),
       members: [],

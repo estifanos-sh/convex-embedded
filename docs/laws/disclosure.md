@@ -16,8 +16,9 @@ in every row the store answered with it that holds it unread (a page's rows, a s
 page whose rows the handler reads costs one read of the store, not one a row; a row gone since the
 run read it reads as the run found it. On the deployment a mutation's row carries every field's
 `B`, one call a read batch, and a query's row the rendered value at its head of each field its run
-builds: those its page's last run read (`built`, kept on the page), every field it declares for a
-run no page holds. The deployment has no store to read on the calling thread, so a first read of a
+builds: those its page's last run read (`built`, kept on the page), those the run before it read
+for a piece of a tiling past its first (a pending piece keeping them as its `built`), every field
+it declares for the first run of a page no record holds. The deployment has no store to read on the calling thread, so a first read of a
 field its run did not build ends the run, which goes again with that field built: up to the read it
 reads what the run before it read, its one paginated read the one that run took, so a handler may
 branch on a collaborative value before it paginates. On the device a run goes again only where the
