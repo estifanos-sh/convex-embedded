@@ -13,9 +13,6 @@ use crate::{
     ConvexArgs, RemoteError, RemoteResult,
 };
 
-/// Pages one re-run mutation takes; the deployment refuses more.
-pub const PAGE_BATCH: usize = storage::WIRE_PAGE_BATCH;
-
 /// What a page read or a page request answered: its pages, or the epoch the deployment holds
 /// pages at when the replica is at another (`{ kind: "epoch" }`).
 #[derive(Debug, Clone, PartialEq)]
@@ -53,10 +50,10 @@ pub enum PageRequest {
         end: Option<Value>,
     },
     Rerun {
-        page_ids: Vec<String>,
-        /// The base the store holds each page at, by `page_ids`: a page held at another base than
-        /// the deployment's is answered every body.
-        bases: Vec<Option<i64>>,
+        page_id: String,
+        /// The base the store holds the page at: a page held at another base than the
+        /// deployment's is answered every body.
+        base: Option<i64>,
     },
     Close {
         page_id: String,
@@ -163,30 +160,11 @@ impl PageRequest {
                 }
                 "open"
             }
-            Self::Rerun { page_ids, bases } => {
-                if page_ids.len() > PAGE_BATCH {
-                    return Err(RemoteError::protocol(
-                        "embedded:page re-runs too many pages",
-                    ));
-                }
-                request = request
-                    .value(
-                        "pageIds",
-                        Value::Array(page_ids.iter().cloned().map(Value::String).collect()),
-                    )
-                    .value(
-                        "bases",
-                        Value::Array(
-                            bases
-                                .iter()
-                                .map(|base| {
-                                    base.map_or(Value::Null, |base| {
-                                        Value::Float64(Number::encode(base))
-                                    })
-                                })
-                                .collect(),
-                        ),
-                    );
+            Self::Rerun { page_id, base } => {
+                request = request.text("pageId", page_id).value(
+                    "base",
+                    base.map_or(Value::Null, |base| Value::Float64(Number::encode(base))),
+                );
                 "rerun"
             }
             Self::Close { page_id } | Self::Watch { page_id } => {
@@ -431,7 +409,7 @@ impl Watch {
             if let Some(Answered::Rebase(epoch)) = Answered::<()>::rebase(&fields)? {
                 return Ok(Watched::Rebase(epoch));
             }
-            fields.only(&["split", "pageId"])?;
+            fields.only(&["split", "pageId", "base"])?;
             return Ok(Watched::Split);
         }
         PageAnswer::decode_one(value, true).map(|answer| Watched::Page(Box::new(answer)))

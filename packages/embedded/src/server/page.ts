@@ -14,10 +14,10 @@ import { Meter } from "../component/meter";
 import { ReplicaId } from "../component/replicas";
 import { boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
 import { currentRuntime } from "../contract/wire";
-import { WIRE_PAGE_BATCH, WIRE_PAGE_ROWS } from "../contract/generated";
+import { WIRE_PAGE_ROWS } from "../contract/generated";
 import { hashDocument, hashValue } from "../lib/hash";
 import { Domain } from "../lib/domain";
-import { Limit, type Usage } from "../lib/limit";
+import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { record } from "../lib/record";
 import { unbase64 } from "../lib/base64";
@@ -45,13 +45,7 @@ import { Identities } from "./identities";
 
 /** Rows per page: a page, opened or re-run, past twice this splits into pieces of this. */
 export const PAGE_ROWS = WIRE_PAGE_ROWS;
-/** Pages one re-run mutation takes. */
-export const PAGE_BATCH = WIRE_PAGE_BATCH;
-/** Pieces one re-run of a page writes before it leaves the rest as one pending page. */
-export const MAX_PIECES = 8;
-/** Pieces one open holds before it leaves the rest as one pending page its watch splits. */
-export const OPEN_PIECES = 32;
-/** What one run of a page's handler may read, so `PAGE_BATCH` runs fit one mutation. */
+/** What one run of a page's handler may read. */
 export const PAGE_LIMITS = {
   bytesRead: 2 * 1_024 * 1_024,
   databaseQueries: 512,
@@ -79,13 +73,13 @@ export const openValidator = v.object({
 export const rerunValidator = v.object({
   kind: v.literal("rerun"),
   ...scope,
-  pageIds: v.array(v.string()),
+  pageId: v.string(),
   /**
-   * The base the replica holds each page at, by `pageIds`: a page it holds at another base than
-   * the deployment's is answered every body, since the members it was acknowledged at are not
-   * the ones its store holds.
+   * The base the replica holds the page at: a page it holds at another base than the
+   * deployment's is answered every body, since the members it was acknowledged at are not the
+   * ones its store holds.
    */
-  bases: v.array(v.union(v.number(), v.null())),
+  base: v.union(v.number(), v.null()),
 });
 
 const { members: _members, ...registeredFields } = pageInputValidator.fields;
@@ -210,14 +204,16 @@ const watchedRows = {
  * hash differs, carried whole, and the rows it no longer returns) and of the result part it last
  * acknowledged (the part whole when its `resultHash` differs, else none), against the base it
  * names, or that the page was closed, refused, or no longer fits one page (`split`), which the
- * replica re-runs through `embedded:page` to tile. It costs what changed, never the page.
+ * replica re-runs through `embedded:page` to tile. A split names the page's base, so a re-run that
+ * holds the page pending again, under its own id, is a new answer. It costs what changed, never
+ * the page.
  */
 export const watchedValidator = v.union(
   v.object({ ...watchedRows, ...resultPartValidator.fields }),
   v.object(watchedRows),
   closedValidator,
   refusedValidator,
-  v.object({ pageId: v.string(), split: v.literal(true) }),
+  v.object({ pageId: v.string(), split: v.literal(true), base: v.number() }),
   epochValidator,
 );
 
@@ -322,9 +318,9 @@ interface Tiled {
 }
 
 /**
- * The pages a replica holds: `read` (through `embedded:pull`) runs an open or a re-run at the
- * query's snapshot, tiling what it runs into pieces of at most twice `PAGE_ROWS` and leaving what
- * one mutation should not hold as a pending page its watch splits; the `embedded:page` mutation
+ * The pages a replica holds: `read` (through `embedded:pull`) runs an open or a re-run of one
+ * page at the query's snapshot, one run of its handler, which holds a piece of at most twice
+ * `PAGE_ROWS` rows and leaves the rest of the page as one pending page its watch splits; the `embedded:page` mutation
  * `hold`s what a read answered, `ack`s what a replica took up of a watch's answer, and `close`s a
  * page; and `watch` answers a held page as it reads now, which Convex runs again whenever what it
  * read changes.
@@ -466,7 +462,7 @@ export class Page {
     const pin = typeof numItems === "number" ? request.end : undefined;
     // A page pinned at the range's end reads to it, whatever its count.
     const count = pin === null || typeof numItems !== "number" ? undefined : numItems;
-    return await this.tile(ctx, span, count, OPEN_PIECES, pin ?? undefined);
+    return await this.tile(ctx, span, count, pin ?? undefined);
   }
 
   /** Each piece's answer, named by `ids` in order; the first names what the page no longer holds. */
@@ -512,7 +508,7 @@ export class Page {
       // No registration is granted before the deployment has a key, which the hold this answer
       // asks for makes: the read runs no page and answers each closed, and the replica opens it
       // again once the hold is answered.
-      const named = request.kind === "open" ? [""] : request.pageIds;
+      const named = request.kind === "open" ? [""] : [request.pageId];
       return {
         pages: named.map((pageId) => ({ pageId, closed: true as const })),
         registration: { scope, grant: "", groups: named.map((closed) => ({ closed })) },
@@ -528,29 +524,16 @@ export class Page {
       groups.push({ pages: Page.registered(pieces, answered) });
       pages.push(...answered);
     } else {
-      if (request.pageIds.length > PAGE_BATCH) {
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          `An embedded page re-run takes at most ${PAGE_BATCH} pages.`,
-        );
-      }
-      const { epoch, pages: held } = await ctx.runQuery(rows.read, {
-        ...scope,
-        pageIds: request.pageIds,
-      });
+      const {
+        epoch,
+        pages: [page],
+      } = await ctx.runQuery(rows.read, { ...scope, pageIds: [request.pageId] });
       if (epoch !== request.epoch) return { kind: "epoch", epoch };
-      for (const [index, page] of held.entries()) {
-        const pageId = request.pageIds[index] ?? "";
-        if (page === null) {
-          groups.push({ closed: pageId });
-          pages.push({ pageId, closed: true });
-          continue;
-        }
-        const { pieces, prior, removed } = await this.reread(
-          ctx,
-          page,
-          request.bases[index] ?? null,
-        );
+      if (page === null || page === undefined) {
+        groups.push({ closed: request.pageId });
+        pages.push({ pageId: request.pageId, closed: true });
+      } else {
+        const { pieces, prior, removed } = await this.reread(ctx, page, request.base);
         const answered = await this.answers(ctx, request.runtime, pieces, [], prior, removed);
         groups.push({ replaces: page._id, pages: Page.registered(pieces, answered) });
         pages.push(...answered);
@@ -685,28 +668,28 @@ export class Page {
   }
 
   /**
-   * The pieces `span` is held in, `rows` long when a count bounds it: it is read `PAGE_ROWS` at a
-   * time from its start, each run a piece, until a run reaches its end (the count, the range's
-   * end, the pinned end it may read past, or the row `pin` names, which each run counts its rows
-   * up to); the runs that fit twice `PAGE_ROWS` with that last one are run again as one final
-   * piece, pinned where the span ends. A run that holds the pin's row before its last is read
-   * again to exactly it, and a pin no run can count to (the handler refuses to, or it stands
-   * before the span) bounds nothing: the span is held by its count. A span longer than `budget`
-   * pieces holds `budget` of them and leaves the rest as one pending page, owing what is left of
-   * the count. Each row is read at most twice, but for the run read again to the pin's row, and
-   * no run starts before the span does, so a tiling costs what it covers. A span whose end is
-   * pinned is run once to its end, as Convex runs a page with its `endCursor` again, and tiled only
-   * when that run holds more rows than one piece does.
+   * The pieces one run of `span`'s handler holds, the call's only paginated run, as Convex runs
+   * at most one in a query (`MultiplePaginatedDatabaseQueries`): the run's piece, and what is left
+   * of the span as one pending page its watch splits, so the device's re-run of it, on the split
+   * answer, takes the next run. A span whose end is pinned runs once to its end, as Convex runs a
+   * page with its `endCursor` again, and is one piece while that holds at most twice `PAGE_ROWS`
+   * rows; past that it is left pending with the rows it counted, and read `PAGE_ROWS` at a time
+   * while what it counted stays past twice that. Any other span reads `rows` when a count of at
+   * most twice `PAGE_ROWS` bounds it, else `PAGE_ROWS` (twice that with no count, to the range's
+   * end), never more than the device asked for. A run that holds the row `pin` names before its
+   * last is left pending to exactly that row's count, and a pin no run can count to (the handler
+   * refuses to, or it stands before the span) bounds nothing: the span is held by its count. Each
+   * row is read once, but for a span read again to its end or to the pin's row, so a tiling costs
+   * what it covers.
    */
   private async tile(
     ctx: Reader,
     span: Span,
     rows: number | undefined,
-    budget: number,
     pin?: Boundary,
   ): Promise<Piece[]> {
     return await Promise.all(
-      (await this.pieces(ctx, span, rows, budget, pin)).map(async (piece) => {
+      (await this.pieces(ctx, span, rows, pin)).map(async (piece) => {
         if ("input" in piece) return piece;
         const { run } = piece;
         const part = resultPart(run.result, run.rows);
@@ -721,143 +704,95 @@ export class Page {
     );
   }
 
-  /** The runs `tile` holds `span` in, each with where it ends, before any is hashed. */
+  /** The run `tile` holds `span`'s first piece by, with where it ends, and the rest pending. */
   private async pieces(
     ctx: Reader,
     span: Span,
     rows: number | undefined,
-    budget: number,
     pin: Boundary | undefined,
   ): Promise<Array<Tiled | { input: PageInput }>> {
-    if (span.end !== undefined && rows === undefined && pin === undefined) {
-      const run = await this.run(ctx, span, undefined);
-      if (run.refused === undefined && run.count <= 2 * PAGE_ROWS)
-        return [{ span, run, endCursor: span.end.endCursor }];
-    }
-    const runs: Array<{ span: Span; run: Run }> = [];
-    let at: Span = { ...span, end: undefined };
-    let left = rows;
-    let last: Run | undefined;
-    let pinned = pin;
-    let found: Span["end"];
     const asked = record(span.args.paginationOpts)?.numItems;
-    const size = typeof asked === "number" ? Math.min(asked, PAGE_ROWS) : PAGE_ROWS;
-    const meter = new Meter(ctx);
-    let before = await meter.used();
-    let most: Partial<Usage> = {};
-    for (;;) {
-      const numItems = left === undefined || pinned !== undefined ? size : Math.min(left, size);
-      const run = await this.run(ctx, at, numItems, { measure: pinned });
-      const after = await meter.used();
-      most = Meter.most(most, before, after);
-      before = after;
-      if (pinned !== undefined) {
-        const { measured } = run;
-        if (measured === undefined || run.refused !== undefined) pinned = undefined;
-        else if (measured.reached || measured.rows < run.count) {
-          const previous = measured.rows === 0 ? runs.pop() : undefined;
-          const ending =
-            previous?.run ??
-            (measured.rows === 0
-              ? undefined
-              : measured.rows === run.count
-                ? run
-                : await this.run(ctx, at, measured.rows));
-          found = ending === undefined ? undefined : Page.ending(ending);
-          if (found !== undefined && ending !== undefined) {
-            if (previous !== undefined) at = previous.span;
-            last = ending;
-            break;
-          }
-          if (previous !== undefined) runs.push(previous);
-          pinned = undefined;
-        }
+    const most = typeof asked === "number" ? asked : 2 * PAGE_ROWS;
+    const size = Math.min(most, PAGE_ROWS);
+    if (span.end !== undefined) {
+      if (rows === undefined || rows <= 2 * PAGE_ROWS) {
+        const run = await this.run(ctx, span, undefined);
+        if (run.refused !== undefined || run.count <= 2 * PAGE_ROWS)
+          return [{ span, run, endCursor: span.end.endCursor }];
+        return [{ input: this.pending(span, Page.order(span, run), run.count) }];
       }
+      const at: Span = { ...span, end: undefined };
+      const run = await this.run(ctx, at, size);
+      if (run.refused !== undefined) return [{ span, run, endCursor: span.end.endCursor }];
       const { paged, continueCursor } = run;
       if (
         paged === undefined ||
         continueCursor === null ||
-        run.refused !== undefined ||
         run.isDone ||
-        run.count === 0 ||
-        (pinned === undefined && left !== undefined && run.count >= left) ||
-        (span.end !== undefined && Page.reaches(paged, span.end))
+        Page.reaches(paged, span.end)
       ) {
-        last = run;
-        break;
+        return [{ input: this.pending(span, Page.order(span, run), undefined) }];
       }
-      runs.push({ span: at, run });
-      left = left === undefined ? undefined : left - run.count;
-      at = { ...at, cursor: continueCursor, order: paged.order, near: paged.edge ?? undefined };
-      if (runs.length === budget) break;
-      // The next run, and the final piece read again over up to two runs' rows, must fit what the
-      // transaction has left of Convex's limits; the rest of the span is left pending.
-      if (!(await meter.reserve(Meter.plus(Meter.plus(most, most), Meter.plus(most, Meter.CALL)))))
-        break;
-    }
-    const whole = ({ span: piece, run }: { span: Span; run: Run }): Tiled => ({
-      span: piece,
-      run,
-      endCursor: run.continueCursor,
-    });
-    if (last === undefined) {
+      const rest = {
+        ...span,
+        cursor: continueCursor,
+        order: paged.order,
+        near: paged.edge ?? undefined,
+      };
       return [
-        ...runs.map(whole),
-        { input: this.pending({ ...at, end: span.end }, at.order ?? "asc", left) },
+        { span: at, run, endCursor: continueCursor },
+        { input: this.pending(rest, paged.order, rows - run.count) },
       ];
     }
-    const exact =
-      span.end === undefined &&
-      found === undefined &&
-      (last.paged === undefined ||
-        last.continueCursor === null ||
-        last.refused !== undefined ||
-        last.isDone ||
-        (left !== undefined && last.count >= left));
-    let tail = runs.length;
-    let rest = last.count;
-    while (tail > 0 && rest + (runs[tail - 1]?.run.count ?? 0) <= 2 * PAGE_ROWS) {
-      tail -= 1;
-      rest += runs[tail]?.run.count ?? 0;
-    }
-    const { paged, continueCursor, isDone } = last;
-    const end =
-      span.end ??
-      found ??
-      (!exact || isDone || paged === undefined || continueCursor === null
-        ? undefined
-        : {
-            endCursor: continueCursor,
-            far: paged.order === "asc" ? paged.hi : paged.lo,
-            edge: paged.edge,
-          });
-    const head = runs.slice(0, tail).map(whole);
-    if (end === undefined || (exact && tail === runs.length)) {
-      // A tail that reaches the range's end has no end to pin, so it merges only into one run the
-      // device's own `numItems` reads to that end; otherwise its pieces stay as they were read.
-      const most = Math.min(2 * PAGE_ROWS + 1, typeof asked === "number" ? asked : Infinity);
-      if (tail < runs.length && rest <= most) {
-        const merged = runs[tail]?.span ?? at;
-        const final = await this.run(ctx, merged, most);
-        if (final.isDone && final.refused === undefined) {
-          return [...head, { span: merged, run: final, endCursor: null }];
+    const numItems =
+      pin !== undefined || (rows !== undefined && rows > 2 * PAGE_ROWS)
+        ? size
+        : Math.min(most, rows ?? 2 * PAGE_ROWS);
+    const run = await this.run(ctx, span, numItems, { measure: pin });
+    let pinned = pin;
+    const { paged, continueCursor, measured } = run;
+    if (pinned !== undefined) {
+      if (measured === undefined || run.refused !== undefined) pinned = undefined;
+      else if (measured.rows === 0) {
+        // The piece before ends at the pin's row: what is left is the empty span to it, which the
+        // next run reads as one piece ending where this one starts.
+        if (span.cursor === null || span.near === undefined) pinned = undefined;
+        else {
+          const end = { endCursor: span.cursor, far: span.near, edge: span.near };
+          return [{ input: this.pending({ ...span, end }, Page.order(span, run), undefined) }];
         }
+      } else if (measured.rows < run.count) {
+        return [{ input: this.pending(span, Page.order(span, run), measured.rows) }];
+      } else if (measured.reached) {
+        return [{ span, run, endCursor: continueCursor }];
       }
-      const endCursor = last.isDone ? null : last.continueCursor;
-      return [...head, ...runs.slice(tail).map(whole), { span: at, run: last, endCursor }];
     }
-    const merged = { ...(runs[tail]?.span ?? at), end };
-    const final = await this.run(ctx, merged, undefined);
-    return [...head, { span: merged, run: final, endCursor: end.endCursor }];
+    const left = rows === undefined ? undefined : rows - run.count;
+    if (
+      paged === undefined ||
+      continueCursor === null ||
+      run.refused !== undefined ||
+      run.isDone ||
+      run.count === 0 ||
+      (pinned === undefined && left !== undefined && left <= 0)
+    ) {
+      return [{ span, run, endCursor: run.isDone ? null : continueCursor }];
+    }
+    const rest = {
+      ...span,
+      cursor: continueCursor,
+      order: paged.order,
+      near: paged.edge ?? undefined,
+    };
+    return [
+      { span, run, endCursor: continueCursor },
+      { input: this.pending(rest, paged.order, left, pinned) },
+    ];
   }
 
-  /** The end a run that stops at a pinned row gives a span: past its last row. */
-  private static ending(run: Run): Span["end"] {
-    const { paged, continueCursor } = run;
-    if (paged === undefined || continueCursor === null || run.refused !== undefined)
-      return undefined;
-    const far = paged.order === "asc" ? paged.hi : paged.lo;
-    return { endCursor: continueCursor, far, edge: paged.edge };
+  /** The order a run of `span` read in, or the one the span already holds. */
+  private static order(span: Span, run: Run): Order {
+    return run.paged?.order ?? span.order ?? "asc";
   }
 
   /** Whether a run from inside a pinned span read to its end, or past it. */
@@ -891,14 +826,15 @@ export class Page {
     if (epoch !== request.epoch) return { kind: "epoch", epoch };
     const pageId = request.pageId;
     if (page === null || page === undefined) return { pageId, closed: true };
-    if (page.dirty && page.members.length === 0) return { pageId, split: true };
+    if (page.dirty && page.members.length === 0) return { pageId, split: true, base: page.base };
     const { pieces, prior, removed } = await this.reread(ctx, page, page.base);
     const [only] = pieces;
-    if (pieces.length !== 1 || only?.run === undefined) return { pageId, split: true };
+    if (pieces.length !== 1 || only?.run === undefined)
+      return { pageId, split: true, base: page.base };
     const { run, part } = only;
     if (run.refused !== undefined) return { pageId, ...Page.refused(run.refused), removed };
     if (run.continueCursor !== page.endCursor && page.endCursor !== null) {
-      return { pageId, split: true };
+      return { pageId, split: true, base: page.base };
     }
     return {
       pageId,
@@ -928,7 +864,6 @@ export class Page {
     };
   }
 
-  /** A held page's span run again, and what it held that the run no longer returns. */
   /**
    * `page` run again over its span: its pieces, the first at a base no replica holding `page` can
    * hold, the members a replica holding `page` at `base` holds (none at another base, so every
@@ -936,7 +871,7 @@ export class Page {
    */
   private async reread(ctx: Reader, page: HeldPage, base: number | null) {
     const span = Page.span(page);
-    const pieces = (await this.tile(ctx, span, page.rows, MAX_PIECES)).map((piece, index) =>
+    const pieces = (await this.tile(ctx, span, page.rows, page.pin)).map((piece, index) =>
       index === 0 ? { ...piece, input: { ...piece.input, base: page.base + 2 } } : piece,
     );
     const members = page.members.map(
@@ -1076,8 +1011,8 @@ export class Page {
     };
   }
 
-  /** The rest of a tiling too long for one mutation: held dirty, with nothing read yet. */
-  private pending(span: Span, order: Order, rows: number | undefined): PageInput {
+  /** The rest of a tiling past the call's one run: held dirty, with nothing read yet. */
+  private pending(span: Span, order: Order, rows: number | undefined, pin?: Boundary): PageInput {
     return {
       query: span.query,
       args: span.args,
@@ -1086,6 +1021,7 @@ export class Page {
       endCursor: span.end?.endCursor ?? null,
       ...this.bounds(span, order),
       ...(rows === undefined ? {} : { rows }),
+      ...(pin === undefined ? {} : { pin }),
       members: [],
       base: 0,
       dirty: true,

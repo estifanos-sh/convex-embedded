@@ -104,7 +104,7 @@ export class ProcessClient extends EmbeddedClient {
     this.tracer.close(opening);
     const close = async (): Promise<void> => {
       for (const stop of stops) stop?.();
-      runner.close?.();
+      await runner.close?.();
       await store.remote.close().catch(() => undefined);
       await store.close();
     };

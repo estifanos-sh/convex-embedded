@@ -14,7 +14,7 @@ use super::{
     RemoteSubscription,
 };
 use crate::{
-    page::{Answered, PageAnswer, PageRead, PageRequest, Taken, Watch, Watched, PAGE_BATCH},
+    page::{Answered, PageAnswer, PageRead, PageRequest, Taken, Watch, Watched},
     protocol, pull,
     push::ReplicaId,
     sync::{ConvexError, FunctionResult, QueryId, SubscriberId, Timestamp, Value},
@@ -36,6 +36,8 @@ const ORPHAN_KEY: &str = "orphan:";
 /// One segment of a page's position among its entry's pages.
 const SEGMENT: usize = 4;
 const FIRST: &str = "0000";
+/// Watch answers one take-up holds; the rest wait, untaken, for the turns after it.
+const TAKE_UP: usize = 6;
 
 /// Why an entry's query is refused: its text, and the Embedded code and refusal the deployment
 /// typed the refusal with, or the `ConvexError` data the application threw, when it did.
@@ -322,7 +324,7 @@ enum Then {
         held: Box<HeldPage>,
     },
     Rerun {
-        batch: Vec<String>,
+        page_id: String,
     },
     /// A watch answer's rows are acknowledged: the page's watch is taken up again once the
     /// results reach the acknowledgement's commit.
@@ -362,10 +364,10 @@ struct Opening {
     late: Option<VecDeque<String>>,
 }
 
-/// What a take puts on the wire: the pages it closes, then the batch it re-runs.
+/// What a take puts on the wire: the pages it closes, then the page it re-runs.
 struct Work {
     closing: VecDeque<String>,
-    batch: Vec<String>,
+    rerun: Option<String>,
 }
 
 /// Where a later page continues a held one, as `ends` and `lasts` file it.
@@ -1069,11 +1071,7 @@ impl RowsLane {
     fn withheld(&mut self, pulls: &mut PullLane, then: Then, why: Refused) {
         match then {
             Then::Open { held } => self.withhold(held.scope, why),
-            Then::Rerun { batch } => {
-                for page_id in &batch {
-                    self.discard(pulls, page_id);
-                }
-            }
+            Then::Rerun { page_id } => self.discard(pulls, &page_id),
             Then::Remove { .. } | Then::Close { .. } | Then::Ack { .. } => {}
         }
     }
@@ -1360,7 +1358,7 @@ impl RowsLane {
         self.drive(session, pulls)
     }
 
-    /// Takes up the next batch the watches answered, one at a time: a batch is re-run only once every
+    /// Takes up the next batch the watches answered, one at a time: a page is re-run only once every
     /// page write the lane staged has landed, so no answer is ever written over one still queued.
     /// A rebase it meets opens the scope's pages again.
     pub(crate) fn advance(
@@ -1625,8 +1623,8 @@ impl RowsLane {
     }
 
     /// What the watches answered since the lane last looked: their answers are taken up at once,
-    /// and the next batch of pages to re-run comes back as the work it needs, the pages to close
-    /// and the batch to re-run, when it needs the deployment.
+    /// and the next page to re-run comes back as the work it needs, the pages to close and the
+    /// page to re-run, when it needs the deployment.
     fn take(
         &mut self,
         session: &mut Session,
@@ -1665,20 +1663,18 @@ impl RowsLane {
                 return Ok(None);
             }
         }
-        let mut batch = Vec::with_capacity(PAGE_BATCH);
-        while batch.len() < PAGE_BATCH {
-            let Some(page_id) = self.backlog.pop_front() else {
-                break;
-            };
+        let mut rerun = None;
+        while let Some(page_id) = self.backlog.pop_front() {
             if self.pages.contains_key(&page_id) {
-                batch.push(page_id);
+                rerun = Some(page_id);
+                break;
             }
         }
         let closing = self.plan().into();
-        Ok(Some(Work { closing, batch }))
+        Ok(Some(Work { closing, rerun }))
     }
 
-    /// Puts a take's next request on the wire: the pages it closes, then the batch it re-runs.
+    /// Puts a take's next request on the wire: the pages it closes, then the page it re-runs.
     /// The work left, or nothing once it is done.
     fn work(&mut self, session: &mut Session, mut work: Work) -> RemoteResult<Option<Work>> {
         if let Some(page_id) = work.closing.pop_front() {
@@ -1691,18 +1687,14 @@ impl RowsLane {
             )?;
             return Ok(Some(work));
         }
-        if work.batch.is_empty() {
+        let Some(page_id) = work.rerun.take() else {
             return Ok(None);
-        }
-        let batch = std::mem::take(&mut work.batch);
-        let request = PageRequest::Rerun {
-            bases: batch
-                .iter()
-                .map(|page_id| self.pages.get(page_id).and_then(|held| held.base))
-                .collect(),
-            page_ids: batch.clone(),
         };
-        self.request(session, &request, Then::Rerun { batch })?;
+        let request = PageRequest::Rerun {
+            base: self.pages.get(&page_id).and_then(|held| held.base),
+            page_id: page_id.clone(),
+        };
+        self.request(session, &request, Then::Rerun { page_id })?;
         Ok(Some(work))
     }
 
@@ -1784,11 +1776,8 @@ impl RowsLane {
                 // A re-run read each page as it stands now: an answer its watch gave from before
                 // the re-run's commit (a pending page's split) is acted on only once the results
                 // reach that commit, so no page is re-run twice for one split.
-                if let Then::Rerun { batch } = &then {
-                    let fence = session.base.max_observed_timestamp();
-                    for page_id in batch {
-                        self.fence(page_id.clone(), fence);
-                    }
+                if let Then::Rerun { page_id } = &then {
+                    self.fence(page_id.clone(), session.base.max_observed_timestamp());
                 }
                 let snapshot = if read.is_none() { at } else { snapshot };
                 let value = match result {
@@ -1865,7 +1854,7 @@ impl RowsLane {
                 }
                 self.apply(session, pulls, owned)
             }
-            Then::Rerun { batch } => self.rerun(session, pulls, &batch, answers),
+            Then::Rerun { page_id } => self.rerun(session, pulls, &page_id, answers),
             Then::Ack { page_id } => {
                 self.fence(page_id, session.base.max_observed_timestamp());
                 Ok(RemoteTick::default())
@@ -1905,13 +1894,13 @@ impl RowsLane {
         Ok(())
     }
 
-    /// Takes up a re-run's answers: each answered page of `batch`, and each piece a split of one
-    /// left, positioned after it.
+    /// Takes up a re-run's answers: the page re-run, and each piece its split left, positioned
+    /// after it.
     fn rerun(
         &mut self,
         session: &mut Session,
         pulls: &mut PullLane,
-        batch: &[String],
+        page_id: &str,
         answers: Vec<PageAnswer>,
     ) -> RemoteResult<RemoteTick> {
         let mut held: Option<HeldPage> = None;
@@ -1920,7 +1909,7 @@ impl RowsLane {
         let mut owned = Vec::with_capacity(answers.len());
         let mut answers = answers.into_iter().peekable();
         while let Some(answer) = answers.next() {
-            if batch.iter().any(|id| id == answer.page_id()) {
+            if answer.page_id() == page_id {
                 held = self.pages.get(answer.page_id()).map(HeldPage::asked);
                 parent = held
                     .as_ref()
@@ -1930,9 +1919,7 @@ impl RowsLane {
                 pieces += 1;
                 page.position = self.piece(&page.scope, &parent, pieces);
             }
-            let more = answers
-                .peek()
-                .is_some_and(|next| !batch.iter().any(|id| id == next.page_id()));
+            let more = answers.peek().is_some_and(|next| next.page_id() != page_id);
             let Some(page) = (if more { held.clone() } else { held.take() }) else {
                 return Err(RemoteError::protocol(
                     "embedded:page answered a page the replica does not hold",
@@ -2120,9 +2107,7 @@ impl RowsLane {
         let mut rebase = None;
         let mut settled = Vec::new();
         let mut fault = None;
-        // A take-up holds one batch of answers and the history they need; the rest wait,
-        // untaken, for the turns after it.
-        while answers.0.len() < PAGE_BATCH {
+        while answers.0.len() < TAKE_UP {
             let Some(page_id) = self.untaken.pop_first() else {
                 break;
             };

@@ -800,7 +800,7 @@ export class EmbeddedClient implements QuerySource {
       return {
         close: async () => {
           stop();
-          runner.close?.();
+          await runner.close?.();
         },
         release: async () => stop(),
         runner,

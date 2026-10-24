@@ -50,6 +50,8 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
   private runtime: RuntimeIdentity | undefined;
   private application: Promise<Application> | undefined;
   private readonly closing = new Once();
+  /** The exits of threads let go of while still running, each still closing its store. */
+  private readonly leaving = new Set<Promise<void>>();
 
   constructor(private readonly init: ThreadRunnerInit) {
     super();
@@ -58,13 +60,14 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
   /**
    * Loads the application here, naming its device-only functions in this realm, and opens a
    * thread over the store, resolving once its init is answered; a thread whose open failed is
-   * replaced by the next `open`.
+   * replaced by the next `open`, once the thread let go of has exited and released the store.
    */
   async open(): Promise<void> {
     this.ensureOpen();
     const application = await (this.application ??= this.load());
     this.runtime = application.identity.runtime(this.init.path);
     this.error = undefined;
+    await Promise.all(this.leaving);
     const link = this.spawn(true);
     this.link = link;
     await link.ready;
@@ -113,13 +116,17 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
   /**
    * Ends the current thread: its watches, and the store it holds. It waits for the thread's close
    * answer, which comes once the store closed, and then for the thread's exit, or for its failure,
-   * and rejects with the failure either one names.
+   * and rejects with the failure either one names. A thread let go of earlier is waited for too:
+   * its store's owner lease lasts until it exits.
    */
   private async end(): Promise<void> {
     for (const watch of this.watches.values()) watch.stopped = true;
     this.watches.clear();
     const link = this.link;
-    if (!link) return;
+    if (!link) {
+      await Promise.all(this.leaving);
+      return;
+    }
     link.closing = true;
     // A thread that ended on its own before it read the close answers nothing; its exit is the end.
     const answered = this.request(link, { op: "close" });
@@ -228,6 +235,8 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
     link.stop();
     if (link.gone || link.closing) return;
     link.closing = true;
+    this.leaving.add(link.exited);
+    void link.exited.then(() => this.leaving.delete(link.exited));
     link.thread.postMessage({ id: this.nextId++, op: "close" });
     link.thread.unref();
   }

@@ -85,7 +85,8 @@ export interface Runner {
     delete(table: string, id: string, options?: RunOptions): Promise<void>;
     clear(options?: RunOptions): Promise<void>;
   };
-  close?(): void;
+  /** Ends the runtime; a runner that ends asynchronously resolves once it has. */
+  close?(): Promise<void> | void;
   /** Syncs the store's log: every write committed before it is durable once it resolves. */
   flush(): Promise<void>;
   readonly trace: Trace;

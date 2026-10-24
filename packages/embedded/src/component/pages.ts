@@ -49,8 +49,14 @@ const pageFields = {
   lo: v.optional(v.bytes()),
   hi: v.optional(v.bytes()),
   edge: v.optional(v.union(v.bytes(), v.null())),
-  /** The rows a pending open still owes past `cursor`, which its re-run reads by count. */
+  /**
+   * What a pending page counts past `cursor`: the rows an open still owes, which its re-run reads
+   * by count, or, with an end, the rows its last run counted to it, which its re-run reads
+   * `PAGE_ROWS` at a time while they are more than twice that.
+   */
   rows: v.optional(v.number()),
+  /** The row a pending open's device pinned its end past, which its re-run counts its rows to. */
+  pin: v.optional(boundaryValidator),
   /** A device's boundary the page starts past, until a run resolves it to `cursor`. */
   boundary: v.optional(boundaryValidator),
   /**

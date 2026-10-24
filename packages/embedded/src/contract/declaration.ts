@@ -81,12 +81,11 @@ export const WIRE_DECLARATION = {
   },
   /**
    * What one request may carry or ask for, which the device and the deployment each enforce: rows
-   * per page, pages per re-run, and the characters of a settlement's reason.
+   * per page and the characters of a settlement's reason.
    */
   requests: {
     owner: "server",
     pageRows: 64,
-    pageBatch: 6,
     reasonChars: 512,
   },
 } as const;

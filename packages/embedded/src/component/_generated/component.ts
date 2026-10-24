@@ -522,6 +522,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             lo?: ArrayBuffer;
             members: Array<{ hash: string; id: string; table: string }>;
             order?: "asc" | "desc";
+            pin?: {
+              rowId: string;
+              values: Array<
+                { field: string; value: any } | { field: string; missing: true }
+              >;
+            };
             query: string;
             replicaId: string;
             result?: string;
@@ -583,6 +589,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             lo?: ArrayBuffer;
             members: Array<{ hash: string; id: string; table: string }>;
             order?: "asc" | "desc";
+            pin?: {
+              rowId: string;
+              values: Array<
+                { field: string; value: any } | { field: string; missing: true }
+              >;
+            };
             query: string;
             result?: string;
             rows?: number;

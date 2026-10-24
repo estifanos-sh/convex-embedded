@@ -186,8 +186,18 @@ the base the device holds each page at, and its answer leaves out the bodies of 
 the page's members hold only when that is the deployment's base; at another, every body goes, as
 the members it was acknowledged at are not the ones the store holds. Keeping the base costs a
 number on the page record and on the store's record of the page, never a walk of the members. The device reads a page it opens, and re-runs one its watch answered `split`,
-through `embedded:pull` (`open`, `rerun`) at one snapshot, which tiles it, and `embedded:page`
-`hold` then registers the pages that read answered: page records, which no write reaches, so the
+through `embedded:pull` (`open`, `rerun`, one page each) at one snapshot. A read runs the page's
+query once, since Convex runs at most one paginated read in a query and a nested query shares its
+caller's (`MultiplePaginatedDatabaseQueries`): the run's rows are one piece of at most twice
+`PAGE_ROWS` rows, `PAGE_ROWS` while the device's count owes more, and what is left of the page is
+one pending page, whose watch answers `split`, so the device re-runs it on that answer, never on a
+clock, one run a read, until the page is tiled. A page whose end is pinned runs once to its end,
+as Convex runs a page with its `endCursor`, and past twice `PAGE_ROWS` rows is held pending with
+the rows it counted and read `PAGE_ROWS` at a time while they are more than twice that; a run
+that reads the row the device pinned an open's end past before its last leaves the page pending
+to exactly that row's count. A watch runs its page once and answers `split`, with the page's base,
+when that run is not the whole page: a re-run that leaves the page pending again under its own id
+moves its base, so its watch answers anew and the device takes the next run on that answer. `embedded:page` `hold` then registers the pages that read answered: page records, which no write reaches, so the
 registration reads no row a writer writes; the device keeps each current by its watch alone. The read's registration names each
 page's record but not its members, which the device rebuilds from the page's answer: each row its
 `members` names, with the member hash of the row the answer carried, and a row the answer
