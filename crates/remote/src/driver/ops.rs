@@ -37,6 +37,9 @@ pub(crate) enum Waiter {
     /// The reset an identity read answered `resetting` begins, whose answer moves nothing: the
     /// identity read answering again is what ends the wait.
     Reset,
+    /// The `embedded:pull identity` read a refusal of a reset makes when no identity read is
+    /// outstanding: the stamp may have moved since the last answer, which said no reset runs.
+    Stamp,
 }
 
 /// What a host operation's completion continues.
@@ -123,12 +126,8 @@ pub struct Operations {
     /// until a newer one comes.
     parked: Vec<(SubscriberId, Waiter, u64)>,
     /// The round trips the deployment refused while its state is reset to this build's contract,
-    /// in request order, each sent again once a parked identity read answers that it ended.
+    /// in request order, each sent again once an identity read answers that no reset runs.
     held: Vec<(Waiter, UdfPath, SerializedArgs)>,
-    /// The first request numbered after the identity read last answered that no reset runs: a
-    /// refusal of a round trip numbered below it was read before that answer, and a failed
-    /// mutation's answer and a transition are sent apart, so it can arrive after the answer.
-    ended: SessionRequestSeqNumber,
     mutations: BTreeMap<SessionRequestSeqNumber, Waiter>,
     /// The claims of the POSTs unanswered, kept whole so a walk's step shares them.
     posts: Arc<[UploadClaim]>,
@@ -432,30 +431,29 @@ impl Operations {
         self.parked.push((subscriber, waiter, stamp));
     }
 
-    /// Takes a round trip numbered `request` the deployment refused while its state is reset:
-    /// answered back when the identity read already answered that the reset ended after it was
-    /// sent, so it goes again at once; held to send again once the identity read so answers.
-    pub(crate) fn hold(
-        &mut self,
-        request: SessionRequestSeqNumber,
-        waiter: Waiter,
-        path: UdfPath,
-        args: SerializedArgs,
-    ) -> Option<(Waiter, UdfPath, SerializedArgs)> {
-        if request < self.ended {
-            return Some((waiter, path, args));
-        }
+    /// Holds a round trip the deployment refused while its state is reset, to send again once an
+    /// identity read answers that no reset runs.
+    pub(crate) fn hold(&mut self, waiter: Waiter, path: UdfPath, args: SerializedArgs) {
         self.held.push((waiter, path, args));
-        None
     }
 
-    /// The identity read answered that no reset runs while `next` numbers the next request: the
-    /// held round trips, taken off the table in request order.
-    pub(crate) fn held(
-        &mut self,
-        next: SessionRequestSeqNumber,
-    ) -> Vec<(Waiter, UdfPath, SerializedArgs)> {
-        self.ended = next;
+    /// Whether an identity read is outstanding: its token asked for, its query unanswered, or
+    /// parked until a reset ends.
+    pub(crate) fn reading(&self) -> bool {
+        !self.parked.is_empty()
+            || self
+                .host
+                .values()
+                .any(|host| matches!(host, Host::Identity { .. }))
+            || self
+                .queries
+                .iter()
+                .any(|(_, waiter)| matches!(waiter, Waiter::Identity { .. } | Waiter::Stamp))
+    }
+
+    /// The held round trips, taken off the table in request order: an identity read answered that
+    /// no reset runs.
+    pub(crate) fn held(&mut self) -> Vec<(Waiter, UdfPath, SerializedArgs)> {
         std::mem::take(&mut self.held)
     }
 

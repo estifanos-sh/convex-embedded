@@ -646,6 +646,17 @@ impl RemoteDriver {
                     }
                     Received::Nothing => {}
                 }
+                // A refusal of a reset while no identity read is outstanding means the stamp moved
+                // since the last answer said no reset runs: a reset begun since, or this refusal
+                // sent apart from and after that answer, as Convex sends a failed mutation's
+                // answer (`crates/sync/src/worker.rs`, its `select_biased!`). The read tells them
+                // apart, and its answer holds or sends the round trips held meanwhile.
+                if self.session.base.resetting()
+                    && self.ended.is_none()
+                    && !self.session.ops.reading()
+                {
+                    self.session.stamp()?;
+                }
             }
             Input::Closed { socket, reason } => {
                 if !self.session.ops.socket(socket)? {
@@ -949,13 +960,7 @@ impl RemoteDriver {
             return Ok(());
         }
         if let Some((path, args)) = refused {
-            if let Some(again) = self
-                .session
-                .ops
-                .hold(answered.request_id, waiter, path, args)
-            {
-                self.session.resend(vec![again])?;
-            }
+            self.session.ops.hold(waiter, path, args);
             return Ok(());
         }
         self.continued(waiter, answered.result, at, tick)
@@ -973,17 +978,13 @@ impl RemoteDriver {
             else {
                 break;
             };
-            if matches!(waiter, Waiter::Identity { .. })
+            if matches!(waiter, Waiter::Identity { .. } | Waiter::Stamp)
                 && Session::resetting(results.get(&subscriber))
             {
                 let stamp = results.stamp(&subscriber).unwrap_or_default();
                 self.session.ops.park(subscriber, waiter, stamp);
                 self.session.reset()?;
                 continue;
-            }
-            if matches!(waiter, Waiter::Identity { .. }) {
-                let held = self.session.ops.held(self.session.base.next_request());
-                self.session.resend(held)?;
             }
             let Some(result) = self.session.base.take(subscriber) else {
                 continue;
@@ -1036,6 +1037,10 @@ impl RemoteDriver {
                 self.answer(call, Ok(Answered::Mutation(ActionEnd::Answered(result))));
             }
             Waiter::Reset => {}
+            // While the session authenticates in place, the host's identity read is outstanding
+            // and sends the held round trips once it answers which partition they belong to.
+            Waiter::Stamp if self.authenticating => {}
+            Waiter::Stamp => self.session.resend()?,
             Waiter::Identity { call } => {
                 let answer = Session::identity_answer(&result);
                 let leaving = self.authenticating
@@ -1065,6 +1070,9 @@ impl RemoteDriver {
                     self.downloads.abandon(&mut self.session);
                 }
                 let answer = answer.map(|(accepted, _)| accepted);
+                if answer.is_ok() {
+                    self.session.resend()?;
+                }
                 self.attach = if answer.is_ok() {
                     Retry::Clear
                 } else {

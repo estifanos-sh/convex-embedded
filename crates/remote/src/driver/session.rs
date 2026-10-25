@@ -18,8 +18,7 @@ use crate::{
     store::Store,
     sync::{
         Answered, AuthenticationToken, ClientMessage, FunctionResult, SerializedArgs,
-        ServerMessage, SessionId, SessionRequestSeqNumber, SubscriberId, SyncClient, UdfPath,
-        Value,
+        ServerMessage, SessionId, SessionRequestSeqNumber, SubscriberId, SyncClient, Value,
     },
     ConvexArgs, RemoteError, RemoteResult, RemoteTick,
 };
@@ -608,10 +607,8 @@ impl Session {
 
     /// Sends again, each under a new request number, the round trips the deployment refused while
     /// its state was reset (`Operations::hold`).
-    pub(crate) fn resend(
-        &mut self,
-        refused: Vec<(Waiter, UdfPath, SerializedArgs)>,
-    ) -> RemoteResult<()> {
+    pub(crate) fn resend(&mut self) -> RemoteResult<()> {
+        let refused = self.ops.held();
         if refused.is_empty() {
             return Ok(());
         }
@@ -699,8 +696,17 @@ impl Session {
     }
 
     fn identity_read(&mut self, call: u64) -> RemoteResult<()> {
+        self.read(Waiter::Identity { call })
+    }
+
+    /// Reads the identity again for the stamp alone (`Waiter::Stamp`).
+    pub(crate) fn stamp(&mut self) -> RemoteResult<()> {
+        self.read(Waiter::Stamp)
+    }
+
+    fn read(&mut self, waiter: Waiter) -> RemoteResult<()> {
         self.query(
-            Waiter::Identity { call },
+            waiter,
             protocol::pull_function()?,
             protocol::identity_args(&[CURRENT_WIRE_CONTRACT_ID]),
         )?;

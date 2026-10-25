@@ -105,11 +105,17 @@ carrying every write they had not sent ("The outbox"). Precisely:
   query it holds (one expecting its own contract) as no answer: the query stays subscribed, its
   subscribers keep what they held, loading where they held nothing, and its next answer is the
   reset's end (`crates/remote/src/sync/client.rs`, `apply`); a page, push or other round trip of its
-  own so refused is held, and sent again under a new request number once its identity read answers
-  that the reset ended (`Operations::hold`); one sent before that answer whose refusal arrives
-  after it (a failed mutation's answer and a transition are sent apart) is sent again at once. A hosted mutation an application called is answered the
-  refusal, as Convex's client would be. The background passes (batches, floors, sweeps, detached and
-  page passes) do nothing until it ends.
+  own so refused is held, and sent again under a new request number once an identity read answers
+  that no reset runs (`Operations::hold`). A hosted mutation an application called is answered the
+  refusal, as Convex's client would be. Any such refusal arriving while no identity read is
+  outstanding, its last answer having said no reset runs, is the event that the stamp moved: the
+  device reads its identity again, once for that refusal and the others that arrive before the read
+  answers (`Waiter::Stamp`), and the answer holds or sends what is held as above. That covers a
+  reset begun after the device's identity read was answered, which it would otherwise never see,
+  and a refusal Convex sent after the answer that the reset ended: a failed mutation's answer
+  carries no timestamp and its worker sends it apart from the transitions
+  (`crates/sync/src/worker.rs` in convex-backend, its `select_biased!`). The background passes
+  (batches, floors, sweeps, detached and page passes) do nothing until it ends.
 - Once it ends, the stamp is current, every collaborative field of every app row is its kind's empty
   value at seq 0 under the `fieldRef` its row's lineage names (no head stands, "Disclosure"), every
   plain column is as it was, and every revision is kept. A device reads that state from its emptied

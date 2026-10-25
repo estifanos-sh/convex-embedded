@@ -92,10 +92,14 @@ class Sent {
  *    every collaborative field is its kind's empty value, the searched copy is emptied; a write
  *    after it lands, and another fresh device converges on it. Each refusal of the device's own
  *    round trips reaches it only after the identity answer that the reset ended (`Tamper.late`),
- *    an order Convex may send them in, which must not leave a round trip held.
+ *    an order Convex may send them in: the device reads its identity once more for them, and
+ *    none is left held.
  * 2. `held`: the stamp says a reset runs and no slice is scheduled: a hosted query and a hosted
  *    mutation are refused `EMBEDDED_PROTOCOL_MISMATCH`, and the next device's reset schedules the
  *    slice again, which runs it to the end; a write that device makes before it ends lands after.
+ * 3. `standing`: a device whose identity read answered `current` stays open while the operator's
+ *    stamp says a reset runs again: the refusal of its next write is the only event it sees, and it
+ *    reads its identity again once, revives the reset, and its write lands after.
  */
 export class ResetCheck {
   constructor(private readonly setting: Setting) {}
@@ -247,6 +251,25 @@ export class ResetCheck {
     await reviver.destroy();
     phase = "held slices";
     const heldSlices = await ResetCheck.slices(log, heldSince, hosted);
+
+    phase = "standing";
+    const standingSent = new Sent();
+    const standingDevice = device("standing", { taps: { sent: standingSent.tap } });
+    await standingDevice.open(true);
+    await standingDevice.idle();
+    const restamped = ResetCheck.current(live);
+    await ResetCheck.stamp({ wire: CURRENT_WIRE_CONTRACT_ID, resetting: true });
+    const standingRun = `${run}:standing`;
+    await standingDevice.mutation(seed, { run: standingRun, n: 0, text: WORD });
+    diagnose = () =>
+      `: the standing device sent ${standingSent.identities} identity reads and ${standingSent.resets} resets, and is ${JSON.stringify(standingDevice.state())}`;
+    phase = "standing reset";
+    await restamped;
+    phase = "standing push";
+    await standingDevice.idle();
+    diagnose = () => "";
+    await standingDevice.destroy();
+    const standingRows = (await hosted.query(rows, { run: standingRun })) as Kinds[];
     await live.close();
     clearTimeout(guard);
 
@@ -276,8 +299,8 @@ export class ResetCheck {
       `before a reset began a hosted read answered ${staleRead}, a hosted write ${staleWrite}, and the standing was ${standingRefused}: not refused, nothing begun`,
     );
     check(
-      detectSent.identities === 1 && detectSent.resets === 1,
-      `the device read its identity ${detectSent.identities} times and began ${detectSent.resets} resets, not once each`,
+      detectSent.identities === (detectLate > 0 ? 2 : 1) && detectSent.resets === 1,
+      `the device read its identity ${detectSent.identities} times and began ${detectSent.resets} resets after ${detectLate} late refusals, not once each and once more for the late ones`,
     );
     check(detected.length >= 2, `the reset ran in ${detected.length} slices, not several`);
     check(
@@ -308,13 +331,21 @@ export class ResetCheck {
     check(queryCode === MISMATCH, `a hosted query during the reset answered ${queryCode}`);
     check(mutationCode === MISMATCH, `a hosted mutation during the reset answered ${mutationCode}`);
     check(
-      heldSent.identities === 1 && heldSent.resets === 2,
-      `the reviving device read its identity ${heldSent.identities} times and sent ${heldSent.resets} resets, not one for the stalled answer and one for the running one`,
+      heldSent.identities === (heldLate > 0 ? 2 : 1) && heldSent.resets === 2,
+      `the reviving device read its identity ${heldSent.identities} times after ${heldLate} late refusals and sent ${heldSent.resets} resets, not one for the stalled answer and one for the running one`,
     );
     check(heldSlices.length >= 1, "no slice ran after the held reset was begun again");
     check(
       heldAfter.every(empty),
       `after the held reset the rows read ${JSON.stringify(heldAfter)}`,
+    );
+    check(
+      standingSent.identities === 2,
+      `the standing device read its identity ${standingSent.identities} times, not once on opening and once for the reset begun under it`,
+    );
+    check(
+      standingRows.length === 1 && standingRows[0]?.text === WORD,
+      `the standing device's write made during the reset left ${JSON.stringify(standingRows)}`,
     );
 
     const total = (slices: readonly Slice[]) =>
@@ -358,6 +389,7 @@ export class ResetCheck {
         slices: heldSlices,
         total: total(heldSlices),
       },
+      standing: { sent: { identities: standingSent.identities, resets: standingSent.resets } },
       check: { pass: failures.length === 0, failures },
     };
     console.log(`check reset: ${JSON.stringify({ ...report, rows: undefined })}`);

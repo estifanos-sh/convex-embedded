@@ -91,6 +91,9 @@ pub struct SyncClient {
     /// The mutations the deployment refused while its state is reset to this build's contract,
     /// until their owner takes them ([`Self::refused`]) to send again once the reset ends.
     refused: BTreeMap<SessionRequestSeqNumber, (UdfPath, SerializedArgs)>,
+    /// A query or mutation was refused while the deployment's state is reset to this build's
+    /// contract since [`Self::resetting`] last took it.
+    resetting: bool,
 }
 
 impl Default for SyncClient {
@@ -125,6 +128,7 @@ impl SyncClient {
             withheld: BTreeMap::new(),
             paused: None,
             refused: BTreeMap::new(),
+            resetting: false,
         }
     }
 
@@ -293,6 +297,11 @@ impl SyncClient {
         request: SessionRequestSeqNumber,
     ) -> Option<(UdfPath, SerializedArgs)> {
         self.refused.remove(&request)
+    }
+
+    /// Whether a refusal of a reset to this build's contract arrived since the last call.
+    pub fn resetting(&mut self) -> bool {
+        std::mem::take(&mut self.resetting)
     }
 
     /// Numbers the session's requests from `next`, past every request an earlier client of the
@@ -642,6 +651,7 @@ impl SyncClient {
                 ) = (&result, message)
                 {
                     if crate::protocol::resetting(error) {
+                        self.resetting = true;
                         self.refused.insert(request_id, (udf_path, args));
                     }
                 }
@@ -722,6 +732,7 @@ impl SyncClient {
         self.older_queries.remove(&query_id);
         if matches!(&result, FunctionResult::ConvexError(error) if crate::protocol::resetting(error))
         {
+            self.resetting = true;
             return;
         }
         if self.keys.contains_key(&query_id) {
