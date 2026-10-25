@@ -71,6 +71,17 @@ export default defineEmbeddedSchema({
    * store which rows hold it before its handler reads one.
    */
   cards: replicatedTable({ n: v.number(), note: v.optional(e.text()) }).index("by_n", ["n"]),
+  /**
+   * The `stored` check's nested files (`linear/convex/folders.ts`): storage ids in a record of a
+   * union with plain strings, in an array of objects, and in an optional object.
+   */
+  folders: replicatedTable({
+    run: v.string(),
+    n: v.number(),
+    values: v.record(v.string(), v.union(v.string(), v.id("_storage"))),
+    pages: v.array(v.object({ file: v.id("_storage"), caption: v.string() })),
+    cover: v.optional(v.object({ file: v.optional(v.id("_storage")) })),
+  }).index("by_run", ["run", "n"]),
   // The product checks (`bench/checks.ts`). A flag a run's hosted seed writes and no device
   // holds, so a keystroke's handler runs one way on its device and another on the deployment.
   flags: replicatedTable({ run: v.string() }).index("by_run", ["run"]),

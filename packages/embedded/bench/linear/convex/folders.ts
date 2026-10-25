@@ -1,0 +1,75 @@
+import { v } from "convex/values";
+
+import { replicated } from "./embedded";
+
+const folder = {
+  values: v.record(v.string(), v.union(v.string(), v.id("_storage"))),
+  pages: v.array(v.object({ file: v.id("_storage"), caption: v.string() })),
+  cover: v.optional(v.object({ file: v.optional(v.id("_storage")) })),
+};
+
+/** Row `n` of `run`, its storage ids where its arguments type them. */
+export const nest = replicated.mutation({
+  args: { run: v.string(), n: v.number(), ...folder },
+  handler: async (ctx, { run, n, values, pages, cover }) => {
+    await ctx.db.insert("folders", {
+      run,
+      n,
+      values,
+      pages,
+      ...(cover === undefined ? {} : { cover }),
+    });
+    return null;
+  },
+});
+
+/**
+ * Row `n` of `run` from arguments that type nothing: only the table's validator says where its
+ * storage ids sit, so the device's wait for their uploads cannot be read off the arguments.
+ */
+export const nestLoose = replicated.mutation({
+  args: { run: v.string(), n: v.number(), folder: v.any() },
+  handler: async (ctx, { run, n, folder: held }) => {
+    await ctx.db.insert("folders", { run, n, ...held });
+    return null;
+  },
+});
+
+/** The rows of `run`, by `n`, each with every value it holds at a nested position and what `_storage` holds of it. */
+export const list = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const rows = await ctx.db
+      .query("folders")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    return await Promise.all(
+      rows.map(async ({ n, values, pages, cover }) => {
+        const held: [string, string][] = [
+          ...Object.entries(values).map(([key, value]): [string, string] => [
+            `values/${key}`,
+            value,
+          ]),
+          ...pages.map(({ file }, at): [string, string] => [`pages/${at}`, file]),
+          ...(cover?.file === undefined ? [] : [["cover", cover.file] as [string, string]]),
+        ];
+        return {
+          n,
+          held: await Promise.all(
+            held.map(async ([at, value]) => {
+              const id = ctx.db.system.normalizeId("_storage", value);
+              const stored = id === null ? null : await ctx.db.system.get("_storage", id);
+              return {
+                at,
+                value,
+                file: id,
+                sha256: stored?.sha256 ?? null,
+                size: stored?.size ?? null,
+              };
+            }),
+          ),
+        };
+      }),
+    );
+  },
+});

@@ -49,20 +49,6 @@ impl Row {
     }
 }
 
-/// The JSON pointer's position in `value`, when it holds one.
-fn pointer<'v>(value: &'v Value, path: &str) -> Option<&'v Value> {
-    let mut at = value;
-    for segment in path.split('/').skip(1) {
-        let name = segment.replace("~1", "/").replace("~0", "~");
-        at = match at {
-            Value::Object(fields) => fields.get(&name)?,
-            Value::Array(items) => items.get(name.parse::<usize>().ok()?)?,
-            _ => return None,
-        };
-    }
-    Some(at)
-}
-
 impl Session<'_, '_> {
     /// Decorates the arguments of a component `rev` mutation a replicated mutation calls: the
     /// revision's content address, and with a replay the checkpoint that names it.
@@ -103,7 +89,6 @@ impl Session<'_, '_> {
                 row_id: expected.id,
                 rev_id: Some(rev_id),
                 revision: None,
-                id_paths: Vec::new(),
             });
             let mut named = Object::new();
             named.insert("createdAt", Value::Float64(replay.created_at));
@@ -140,7 +125,6 @@ impl Session<'_, '_> {
                         row_id: displaced.id,
                         rev_id: None,
                         revision: None,
-                        id_paths: Vec::new(),
                     });
                 }
                 Ok(Value::Null)
@@ -151,7 +135,6 @@ impl Session<'_, '_> {
                 let revision = argument.get("revision").cloned().unwrap_or(Value::Null);
                 let local = self.revision_local(revision)?;
                 let table = text(&local, "table").unwrap_or("").to_owned();
-                let id_paths = self.revision_paths(&table, &local);
                 if let Some(replay) = &mut self.state.replay {
                     replay.checkpoints.push(Checkpoint {
                         operation: "restore".to_owned(),
@@ -159,7 +142,6 @@ impl Session<'_, '_> {
                         table,
                         rev_id: None,
                         revision: Some(local.clone()),
-                        id_paths,
                     });
                 }
                 Ok(local)
@@ -269,23 +251,5 @@ impl Session<'_, '_> {
             }
         }
         Ok(local)
-    }
-
-    /// Where the revision's value names a local id, which a push maps to its hosted one.
-    fn revision_paths(&self, table: &str, revision: &Value) -> Vec<String> {
-        let (Some(walk), Some(value)) = (self.table_walk(table), revision.get("value")) else {
-            return Vec::new();
-        };
-        let mut paths = Vec::new();
-        walk.references(value, "", &mut paths);
-        paths
-            .into_iter()
-            .filter(|path| {
-                pointer(value, path)
-                    .and_then(Value::as_str)
-                    .is_some_and(|id| value::Minted::decode(id).is_some())
-            })
-            .map(|path| format!("/value{path}"))
-            .collect()
     }
 }

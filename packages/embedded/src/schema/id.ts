@@ -172,8 +172,9 @@ export class Walk {
         trail.pop();
       }
     }
+    if (!this.#children || this.#fields.has("children")) return;
     const children = object.children;
-    if (this.#children && !this.#fields.has("children") && Array.isArray(children)) {
+    if (Array.isArray(children)) {
       trail.push("children");
       for (let index = 0; index < children.length; index += 1) {
         trail.push(index);

@@ -1058,7 +1058,7 @@ fn bind_ids(store: &EmbeddedStore, value: &mut value::Value) -> RemoteResult<boo
 /// carries, is one whose upload this store still holds: the record waits for the upload to map it
 /// rather than go naming a file no replay will map.
 fn names_upload(store: &EmbeddedStore, envelope: &PushEnvelope) -> RemoteResult<bool> {
-    if uploading(store, &envelope.args, &envelope.id_paths)? {
+    if uploading(store, &envelope.args)? {
         return Ok(true);
     }
     for file in &envelope.files {
@@ -1068,7 +1068,7 @@ fn names_upload(store: &EmbeddedStore, envelope: &PushEnvelope) -> RemoteResult<
     }
     for checkpoint in &envelope.revision_checkpoints {
         if let Some(revision) = &checkpoint.revision {
-            if uploading(store, revision, &checkpoint.id_paths)? {
+            if uploading(store, revision)? {
                 return Ok(true);
             }
         }
@@ -1076,13 +1076,19 @@ fn names_upload(store: &EmbeddedStore, envelope: &PushEnvelope) -> RemoteResult<
     Ok(false)
 }
 
-/// Whether an id path of `args` names a file whose upload this store still holds.
-fn uploading(store: &EmbeddedStore, args: &value::Value, paths: &[String]) -> RemoteResult<bool> {
-    for path in paths {
-        let Some(id) = args.pointer(path).and_then(value::Value::as_str) else {
-            continue;
-        };
-        if id.starts_with("_storage|") && store.upload().read(id)?.is_some() {
+/// Whether `value` names, at any position, a file whose upload this store still holds. The
+/// device's own uploads decide it, never a validator: a minted `_storage` id sits wherever the
+/// application put it, in a field typed `v.string()` or `v.any()` as in one typed
+/// `v.id("_storage")`, and a string no upload of this store holds is not a file it waits for.
+fn uploading(store: &EmbeddedStore, value: &value::Value) -> RemoteResult<bool> {
+    let mut files = Vec::new();
+    value.held_minted(&mut |id| {
+        if id.starts_with("_storage|") {
+            files.push(id);
+        }
+    });
+    for id in files {
+        if store.upload().read(id)?.is_some() {
             return Ok(true);
         }
     }

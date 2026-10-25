@@ -177,7 +177,6 @@ pub struct Checkpoint {
     pub row_id: String,
     pub rev_id: Option<String>,
     pub revision: Option<Value>,
-    pub id_paths: Vec<String>,
 }
 
 impl Checkpoint {
@@ -191,9 +190,6 @@ impl Checkpoint {
         out.option(self.revision.as_ref(), &mut |out, v0| {
             Value::write(v0, out);
         });
-        out.list(&self.id_paths, &mut |out, v0| {
-            out.str(v0);
-        });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -203,7 +199,6 @@ impl Checkpoint {
             row_id: input.id()?,
             rev_id: input.option(&mut |input| input.str())?,
             revision: input.option(&mut |input| Value::read(input))?,
-            id_paths: input.list(&mut |input| input.str())?,
         })
     }
 }

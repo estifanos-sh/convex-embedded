@@ -4,9 +4,14 @@ import { dirname, join } from "node:path";
 
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
+import type { GenericId } from "convex/values";
 
 import { EmbeddedInvariantError } from "../src/lib/error";
+import { Minted } from "../src/lib/minted";
+import { Walk } from "../src/schema/id";
+import schema from "./linear/convex/schema";
 import { Footprint } from "./linear/footprint";
+import * as files from "./linear/local/files";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
@@ -20,6 +25,9 @@ const read = makeFunctionReference<"mutation">("attachments:read");
 const sign = makeFunctionReference<"mutation">("attachments:sign");
 const list = makeFunctionReference<"query">("attachments:list");
 const copies = makeFunctionReference<"query">("storage:copies");
+const nest = makeFunctionReference<"mutation">("folders:nest");
+const nestLoose = makeFunctionReference<"mutation">("folders:nestLoose");
+const folders = makeFunctionReference<"query">("folders:list");
 
 /** Each file the check stores, by its row: its size, and whether the device is offline. */
 const FILES = [
@@ -31,10 +39,34 @@ const FILES = [
 ] as const;
 /** The row a mutation that throws after storing would have named. */
 const THROWN = 9;
+/**
+ * The files the `nested` stage stores offline, each by the row of `folders` that names it and
+ * where: row 0 from arguments typed as the table is, row 1 from arguments typed `v.any()`.
+ */
+const NESTED = [
+  { n: 0, at: "values/photo", size: 2048 },
+  { n: 0, at: "pages/0", size: 3 * 4096 + 1 },
+  { n: 0, at: "pages/1", size: 9 },
+  { n: 0, at: "cover", size: 777 },
+  { n: 1, at: "values/scan", size: 4096 },
+  { n: 1, at: "pages/0", size: 333 },
+] as const;
+/** The entries of each of a folder's `values` and `pages` whose walk is counted, then ten times as many. */
+const WALKED = 8;
 
 type Listed = { n: number; file: string | null; sha256: string | null; size: number | null };
 type Read = { bytes: ArrayBuffer | null; type: string | null; filesRead: number };
 type Walked = { stored: boolean; scheduled: boolean };
+type Folder = {
+  n: number;
+  held: {
+    at: string;
+    value: string;
+    file: GenericId<"_storage"> | null;
+    sha256: string | null;
+    size: number | null;
+  }[];
+};
 
 /**
  * The `stored` product check: docs/laws/files.md (Stored) for `ctx.storage.store` and
@@ -59,7 +91,13 @@ type Walked = { stored: boolean; scheduled: boolean };
  * bytes its device stored, the deployment storing each digest once (the replay answered the
  * device's upload rather than storing a second copy) and none for the throwing mutation; every read
  * answers the stored bytes and counts one file read; the device refuses `signJwt`; and every walk
- * of step 5 lists the file and the job its own run wrote, on the device as on the deployment. Waits are
+ * of step 5 lists the file and the job its own run wrote, on the device as on the deployment; in
+ * step 6 the deployment's rows name each file by its hosted id, of the bytes stored, once each,
+ * and keep both strings as written, the device's rows are the deployment's, the second device
+ * holds every file's bytes, and the first, offline, still reads each file its held rows name, by
+ * its minted id and its hosted id. The report counts the property reads of the schema walk
+ * (`schema/id.ts`) over a folder of `WALKED` and of ten times `WALKED` entries, and over a row of
+ * a table typing no id. Waits are
  * bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard; it writes
  * `PREFIX.backend.SCALE.stored.json` and exits 1 when red.
  */
@@ -201,6 +239,153 @@ export class StoredCheck {
       if (!walk.stored || !walk.scheduled)
         failures.push(`walked: the ${by} run's walks list its own ${JSON.stringify(walk)}`);
 
+    stage = "nested";
+    const salt = (index: number) => `${run}-nested-${index}`;
+    const unwatchFolders = device.watch<Folder[]>(folders, { run }, () => {});
+    device.network.cut();
+    const ids: GenericId<"_storage">[] = [];
+    for (const [index, { size }] of NESTED.entries())
+      ids.push(await device.action(files.fileSalted, { bytes: size, salt: salt(index) }));
+    const unnamed = await device.action(files.fileSalted, {
+      bytes: 500,
+      salt: salt(NESTED.length),
+    });
+    const stranger = Minted.text("_storage", new Uint8Array(randomBytes(16)));
+    const nestedErrors = [
+      await failed(() =>
+        device.mutation(nest, {
+          run,
+          n: 0,
+          values: { photo: ids[0], label: "plain", stranger },
+          pages: [
+            { file: ids[1], caption: "one" },
+            { file: ids[2], caption: "two" },
+          ],
+          cover: { file: ids[3] },
+        }),
+      ),
+      await failed(() =>
+        device.mutation(nestLoose, {
+          run,
+          n: 1,
+          folder: { values: { scan: ids[4] }, pages: [{ file: ids[5], caption: "loose" }] },
+        }),
+      ),
+    ];
+    for (const error of nestedErrors)
+      if (error !== undefined) failures.push(`nested: the device's run failed ${error}`);
+    device.network.raise();
+    await bounded("the nested files to settle", device.idle());
+    const nestedThere = (await hosted.query(folders, { run })) as Folder[];
+    const named = (n: number, at: string) =>
+      nestedThere.find((row) => row.n === n)?.held.find((held) => held.at === at);
+    const nestedHosted: (GenericId<"_storage"> | null | undefined)[] = [];
+    for (const [index, { n, at, size }] of NESTED.entries()) {
+      const held = named(n, at);
+      nestedHosted.push(held?.file);
+      if (
+        held === undefined ||
+        held.value.startsWith("_storage|") ||
+        held.sha256 !== StoredCheck.#salted(size, salt(index)).toString("base64") ||
+        held.size !== size
+      )
+        failures.push(`nested: row ${n} at ${at} names ${JSON.stringify(held ?? null)}`);
+    }
+    if (named(0, "values/label")?.value !== "plain")
+      failures.push(`nested: the plain string reads ${JSON.stringify(named(0, "values/label"))}`);
+    const strange = named(0, "values/stranger");
+    if (strange?.value !== stranger || strange.sha256 !== null)
+      failures.push(`nested: the stranger string reads ${JSON.stringify(strange ?? null)}`);
+    const nestedCopies = (await hosted.query(copies, {
+      sha256: NESTED.map(({ size }, index) =>
+        StoredCheck.#salted(size, salt(index)).toString("base64"),
+      ),
+    })) as number[];
+    if (nestedCopies.some((count) => count !== 1))
+      failures.push(`nested: the deployment stores copies ${JSON.stringify(nestedCopies)}`);
+    // `file` is each side's `normalizeId`, which on the device reads a minted spelling as an id.
+    const values = (rows: Folder[]) =>
+      JSON.stringify(
+        rows.map(({ n, held }) => [
+          n,
+          held.map(({ at, value, sha256, size }) => [at, value, sha256, size]),
+        ]),
+      );
+    const nestedHere = (await device.query(folders, { run })) as Folder[];
+    if (values(nestedHere) !== values(nestedThere))
+      failures.push(`nested: the device holds ${JSON.stringify(nestedHere)}`);
+
+    const digests = async (
+      on: Replica,
+      by: readonly (GenericId<"_storage"> | null | undefined)[],
+    ) =>
+      await Promise.all(
+        by.map(async (id) =>
+          id === null || id === undefined ? null : await on.action(files.fileDigest, { id }),
+        ),
+      );
+    const wanted = NESTED.map(({ size }, index) =>
+      StoredCheck.#salted(size, salt(index)).toString("hex"),
+    );
+    const matches = (held: (string | null)[]) => held.every((digest, at) => digest === wanted[at]);
+    const second = new Replica(join(stores, `stored-${run}-second`, "store.db"), url);
+    await second.open(true);
+    const unwatchSecond = second.watch<Folder[]>(folders, { run }, () => {});
+    await bounded("the second device to settle", second.idle());
+    let received = await digests(second, nestedHosted);
+    const deadline = performance.now() + settleMs;
+    while (!matches(received) && performance.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      received = await digests(second, nestedHosted);
+    }
+    second.network.cut();
+    const receivedOffline = await digests(second, nestedHosted);
+    if (!matches(receivedOffline))
+      failures.push(`nested: the second device holds ${JSON.stringify(receivedOffline)}`);
+    unwatchSecond();
+    await second.destroy();
+
+    device.network.cut();
+    const keptMinted = await digests(device, ids);
+    const keptHosted = await digests(device, nestedHosted);
+    const unnamedHeld = await digests(device, [unnamed]);
+    device.network.raise();
+    if (!matches(keptMinted))
+      failures.push(`nested: the device reads by minted id ${JSON.stringify(keptMinted)}`);
+    if (!matches(keptHosted))
+      failures.push(`nested: the device reads by hosted id ${JSON.stringify(keptHosted)}`);
+    unwatchFolders();
+
+    const tables = schema.analysis.storeSchema.tables;
+    const walkOf = (name: string) =>
+      Walk.compile(tables.find((table) => table.name === name)?.document);
+    const folder = (entries: number) => ({
+      run,
+      n: 0,
+      values: Object.fromEntries(
+        Array.from({ length: entries }, (_, at) => [`k${at}`, at % 2 === 0 ? ids[0] : "plain"]),
+      ),
+      pages: Array.from({ length: entries }, (_, at) => ({ file: ids[1], caption: `c${at}` })),
+      cover: { file: ids[3] },
+    });
+    const walk = {
+      folder: StoredCheck.#walked(walkOf("folders"), folder(WALKED)),
+      folder10x: StoredCheck.#walked(walkOf("folders"), folder(10 * WALKED)),
+      attachment: StoredCheck.#walked(walkOf("attachments"), { run, n: 0, file: ids[0] }),
+      untyped: StoredCheck.#walked(walkOf("flags"), { run }),
+    };
+    if (walk.untyped.reads !== 0)
+      failures.push(`nested: the walk of a row typing no id reads ${walk.untyped.reads} times`);
+    const nested = {
+      errors: nestedErrors,
+      copies: nestedCopies,
+      received: receivedOffline,
+      keptMinted,
+      keptHosted,
+      unnamedHeld: unnamedHeld[0],
+      walk,
+    };
+
     unwatch();
     await device.destroy();
     clearTimeout(guard);
@@ -232,6 +417,7 @@ export class StoredCheck {
       deviceSign: refused,
       deploymentSign: signed,
       walks,
+      nested,
       check: { pass: failures.length === 0, failures },
     };
     console.log(JSON.stringify({ ...report, rows: undefined }));
@@ -241,5 +427,44 @@ export class StoredCheck {
       writeFileSync(path, JSON.stringify(report, null, 2));
     }
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /** The SHA-256 of the file `fileSalted` stores of `bytes` bytes salted `salt`. */
+  static #salted(this: void, bytes: number, salt: string): Buffer {
+    const page = `convex-embedded ${salt} `.padEnd(4096, ".");
+    return createHash("sha256")
+      .update(page.repeat(Math.floor(bytes / page.length)) + page.slice(0, bytes % page.length))
+      .digest();
+  }
+
+  /**
+   * The property reads the schema walk makes of `value` (every trap of a proxy over each object it
+   * reaches), and the ids it finds.
+   */
+  static #walked(this: void, walk: Walk, value: unknown): { reads: number; found: number } {
+    let reads = 0;
+    const wrap = (held: unknown): unknown =>
+      typeof held !== "object" || held === null
+        ? held
+        : new Proxy(held, {
+            get: (target, key, receiver) => {
+              reads += 1;
+              return wrap(Reflect.get(target, key, receiver));
+            },
+            has: (target, key) => {
+              reads += 1;
+              return Reflect.has(target, key);
+            },
+            ownKeys: (target) => {
+              reads += 1;
+              return Reflect.ownKeys(target);
+            },
+            getOwnPropertyDescriptor: (target, key) => {
+              reads += 1;
+              return Reflect.getOwnPropertyDescriptor(target, key);
+            },
+          });
+    const found = walk.references(wrap(value)).length;
+    return { reads, found };
   }
 }

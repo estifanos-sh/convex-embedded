@@ -57,7 +57,6 @@ export const PUSH_DECLARATION = {
         rowId: "id",
         revId: "str?",
         revision: "value?",
-        idPaths: "str[]",
       },
     },
     Push: {

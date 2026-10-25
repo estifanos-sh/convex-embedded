@@ -484,8 +484,6 @@ pub struct RevisionCheckpoint {
     pub rev_id: Option<String>,
     /// The revision a restore of a refused write carries: the deployment never held one it denied.
     pub revision: Option<Value>,
-    /// Where `revision` names a local id; the push maps each to its hosted id.
-    pub id_paths: Vec<String>,
 }
 
 impl RevisionCheckpoint {
@@ -511,7 +509,6 @@ impl RevisionCheckpoint {
             row_id: checkpoint.row_id,
             rev_id: checkpoint.rev_id,
             revision: checkpoint.revision,
-            id_paths: checkpoint.id_paths,
         }
     }
 }
