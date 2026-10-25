@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { replicated } from "./embedded";
+import { replicated } from "./embeddedTransport/files.replicated";
 import { attachmentUrl } from "./lib/attachments";
 
 export const generateUploadUrl = replicated.mutation({

@@ -26,12 +26,14 @@ const entry = {
   "devtools/index": "src/devtools.ts",
   "internal/device": "src/server/device/index.ts",
   "internal/local": "src/local/generated.ts",
+  "internal/replicated": "src/server/module.ts",
   "internal/transport": "src/server/transport.ts",
   local: "src/local.ts",
   "native/index": "src/native.ts",
   node: "src/node.ts",
   "node/worker": "src/node/worker.ts",
   schema: "src/schema.ts",
+  table: "src/table.ts",
   server: "src/server.ts",
   test: "src/test.ts",
   unplugin: "src/unplugin.ts",
@@ -78,6 +80,9 @@ const main = defineConfig({
   // A component's modules ship as `.js`, the names Convex deploys its functions from.
   outputOptions: {
     entryFileNames: (chunk) => (COMPONENT.has(chunk.name) ? "[name].js" : "[name].mjs"),
+    codeSplitting: {
+      groups: [{ name: "table", test: /src[\\/]schema[\\/](table|meta|shape)\.ts$/ }],
+    },
   },
   deps: { neverBundle },
 });

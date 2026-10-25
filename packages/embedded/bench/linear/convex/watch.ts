@@ -1,7 +1,7 @@
 import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
-import { replicated } from "./embedded";
+import { replicated } from "./embeddedTransport/watch.replicated";
 
 /** `count` rows of `run` from `from` (0 unless named), each body `bytes` long. */
 export const seed = replicated.mutation({

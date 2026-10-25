@@ -15,6 +15,16 @@ export class Lexical {
   readonly exports: readonly string[];
   /** Whether the module re-exports another with `export *`. */
   readonly star: boolean;
+  /**
+   * The function references the module spells through `api` or `internal` from Convex's generated
+   * `_generated/api`, each as the static path of its chain (`api.documents.read` is
+   * `["documents", "read"]`), cut at its first computed segment. An empty path names every
+   * function: a bare `api`, a namespace import of `_generated/api`, a re-export of it, or
+   * `makeFunctionReference` given anything but a string literal. `anyApi` from `convex/server`
+   * spells a chain as `api` does, and `makeFunctionReference("lib/notes:list")` names
+   * `["lib", "notes", "list"]`.
+   */
+  readonly references: ReadonlyArray<readonly string[]>;
 
   private constructor(
     readonly source: string,
@@ -66,6 +76,7 @@ export class Lexical {
     }
     this.exports = [...exports].sort();
     this.star = star;
+    this.references = references(module, program);
   }
 
   /**
@@ -77,6 +88,141 @@ export class Lexical {
     const parsed = parseSync(file, source);
     return parsed.errors.length === 0 ? new Lexical(source, parsed) : undefined;
   }
+}
+
+const GENERATED_API = /(?:^|\/)_generated\/api(?:\.[cm]?[jt]s)?$/;
+/** Keys under which a node holds a type, never a value a reference is spelled in. */
+const TYPE_KEYS = new Set([
+  "returnType",
+  "superTypeArguments",
+  "typeAnnotation",
+  "typeArguments",
+  "typeParameters",
+]);
+const TYPE_DECLARATIONS = new Set([
+  "ImportDeclaration",
+  "TSDeclareFunction",
+  "TSInterfaceDeclaration",
+  "TSTypeAliasDeclaration",
+]);
+
+function references(
+  { staticExports, staticImports }: ParseResult["module"],
+  program: ParseResult["program"],
+): string[][] {
+  const found: string[][] = [];
+  const roots = new Set<string>();
+  const named = new Set<string>();
+  for (const { entries, moduleRequest } of staticImports) {
+    const api = GENERATED_API.test(moduleRequest.value);
+    const server = moduleRequest.value === "convex/server";
+    for (const { importName, isType, localName } of entries) {
+      if (isType) continue;
+      if (api && importName.kind === "NamespaceObject") found.push([]);
+      if (
+        (api && (importName.name === "api" || importName.name === "internal")) ||
+        (server && importName.name === "anyApi")
+      )
+        roots.add(localName.value);
+      if (server && importName.name === "makeFunctionReference") named.add(localName.value);
+    }
+  }
+  for (const { entries } of staticExports)
+    if (
+      entries.some(
+        ({ isType, moduleRequest }) => !isType && GENERATED_API.test(moduleRequest?.value ?? ""),
+      )
+    )
+      found.push([]);
+  if (roots.size === 0 && named.size === 0) return found;
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const child of node) visit(child);
+      return;
+    }
+    if (typeof node !== "object" || node === null) return;
+    const type: unknown = Reflect.get(node, "type");
+    if (typeof type === "string" && TYPE_DECLARATIONS.has(type)) return;
+    if (type === "Identifier") {
+      const name = String(Reflect.get(node, "name"));
+      if (roots.has(name) || named.has(name)) found.push([]);
+      return;
+    }
+    if (type === "CallExpression" && named.has(identifier(Reflect.get(node, "callee")) ?? "")) {
+      const args: unknown = Reflect.get(node, "arguments");
+      const [first, ...rest]: unknown[] = Array.isArray(args) ? args : [];
+      const name = literal(first);
+      if (name === undefined) {
+        found.push([]);
+        visit(first);
+      } else {
+        const at = name.indexOf(":");
+        found.push([
+          ...(at < 0 ? name : name.slice(0, at)).split("/"),
+          at < 0 ? "default" : name.slice(at + 1),
+        ]);
+      }
+      visit(rest);
+      return;
+    }
+    if (type === "MemberExpression") {
+      member(node);
+      return;
+    }
+    const keyed =
+      (type === "Property" || type === "PropertyDefinition" || type === "MethodDefinition") &&
+      Reflect.get(node, "computed") !== true;
+    for (const [key, child] of Object.entries(node)) {
+      if (TYPE_KEYS.has(key) || (keyed && key === "key")) continue;
+      visit(child);
+    }
+  };
+  // A chain read from its root outward: a tracked root's static segments are its path, and the
+  // computed segments' own expressions are visited for the references they spell.
+  const member = (outer: object): void => {
+    const chain: object[] = [];
+    let at: unknown = outer;
+    while (
+      typeof at === "object" &&
+      at !== null &&
+      Reflect.get(at, "type") === "MemberExpression"
+    ) {
+      chain.unshift(at);
+      at = Reflect.get(at, "object");
+    }
+    const root =
+      typeof at === "object" && at !== null && Reflect.get(at, "type") === "Identifier"
+        ? String(Reflect.get(at, "name"))
+        : undefined;
+    if (root === undefined || !roots.has(root)) visit(at);
+    const path: string[] = [];
+    let cut = root === undefined || !roots.has(root);
+    for (const link of chain) {
+      const property: unknown = Reflect.get(link, "property");
+      const computed = Reflect.get(link, "computed") === true;
+      if (computed) visit(property);
+      if (cut) continue;
+      const segment = computed ? literal(property) : identifier(property);
+      if (segment === undefined) cut = true;
+      else path.push(segment);
+    }
+    if (root !== undefined && roots.has(root)) found.push(path);
+  };
+  visit(program);
+  return found;
+}
+
+function identifier(node: unknown): string | undefined {
+  if (typeof node !== "object" || node === null) return undefined;
+  const name: unknown = Reflect.get(node, "name");
+  return typeof name === "string" ? name : undefined;
+}
+
+function literal(node: unknown): string | undefined {
+  if (typeof node !== "object" || node === null || Reflect.get(node, "type") !== "Literal")
+    return undefined;
+  const value: unknown = Reflect.get(node, "value");
+  return typeof value === "string" ? value : undefined;
 }
 
 function named(name: ExportExportName): string | undefined {

@@ -3,7 +3,7 @@ import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 
 import { components } from "./_generated/api";
-import { replicated, revisions } from "./embedded";
+import { replicated, revisions } from "./embeddedTransport/rev.replicated";
 
 const history = revisions("documents");
 const { rev } = components.embedded;

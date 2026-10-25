@@ -1,4 +1,4 @@
-export { defineEmbedded, Embedded } from "./define";
+export { defineEmbedded, Embedded, Module } from "./define";
 export {
   revisionOriginValidator,
   revisionPageValidator,

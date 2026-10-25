@@ -2,7 +2,7 @@ import { makeFunctionReference } from "convex/server";
 import { type GenericId, type Value, v } from "convex/values";
 
 import { Apps } from "../../walker/apps";
-import { replicated, revisions } from "./embedded";
+import { replicated, revisions } from "./embeddedTransport/kinds.replicated";
 
 // The `kinds` product check (`bench/checks.ts`): `crates/bench/src/merge/apps.rs`'s edit mix, each edit
 // a replicated mutation that reads one field of the run's row, applies the mix's mutation to it

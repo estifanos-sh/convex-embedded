@@ -9,7 +9,12 @@ export const VIRTUAL_IDENTITY_MODULE_ID = "virtual:convex-embedded/identity";
 export const VIRTUAL_SERVER_MODULE_ID = "virtual:convex-embedded/server";
 /** The package's server entry, as an application's Convex modules import it. */
 export const SERVER_ENTRY = "@estifanos-sh/convex-embedded/server";
-/** What a device's build reads for `SERVER_ENTRY`: the replicated builders, never the endpoints. */
+/** The entry an application module's generated builders import (`server/module.ts`). */
+export const MODULE_ENTRY = "@estifanos-sh/convex-embedded/internal/replicated";
+/**
+ * What a device's build reads for `SERVER_ENTRY` and `MODULE_ENTRY`: the replicated builders,
+ * never the endpoints.
+ */
 export const DEVICE_SERVER_ENTRY = "@estifanos-sh/convex-embedded/internal/device";
 
 /** The virtual modules a host bundler serves for one bundle, rendered on demand. */

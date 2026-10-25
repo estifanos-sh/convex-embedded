@@ -1,7 +1,7 @@
 import { makeFunctionReference } from "convex/server";
 import { type GenericId, v } from "convex/values";
 
-import { replicated } from "./embedded";
+import { replicated } from "./embeddedTransport/nests.replicated";
 
 // The `nested` check (`bench/nested.ts`): a replicated mutation whose nested calls each write a
 // row, the deployment's run joining them to its record (docs/laws/settlement.md), at two scales,

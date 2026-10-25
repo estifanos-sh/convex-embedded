@@ -13,6 +13,7 @@ import type { Layout } from "./plugin";
 import { Project } from "./project";
 import {
   DEVICE_SERVER_ENTRY,
+  MODULE_ENTRY,
   SERVER_ENTRY,
   Virtual,
   VIRTUAL_IDENTITY_MODULE_ID,
@@ -177,7 +178,8 @@ class Metro {
     if (moduleName === VIRTUAL_IDENTITY_MODULE_ID) {
       return this.forward(context, this.identityPath, platform);
     }
-    if (moduleName === SERVER_ENTRY) return this.forward(context, DEVICE_SERVER_ENTRY, platform);
+    if (moduleName === SERVER_ENTRY || moduleName === MODULE_ENTRY)
+      return this.forward(context, DEVICE_SERVER_ENTRY, platform);
     if (moduleName.startsWith(Virtual.source.prefix)) {
       const source = Virtual.source.decode(moduleName);
       if (source === undefined || !this.files.has(source)) {

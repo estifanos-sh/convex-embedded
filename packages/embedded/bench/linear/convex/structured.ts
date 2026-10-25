@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 
-import { replicated } from "./embedded";
+import { replicated } from "./embeddedTransport/structured.replicated";
 
 // The `plain` and `structured` product checks (`bench/plain.ts`, `bench/structured.ts`): every
 // write names the run's one sheet and its blocks by position, so a device and the deployment run

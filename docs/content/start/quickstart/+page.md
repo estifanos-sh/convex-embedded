@@ -105,18 +105,22 @@ const embedded = defineEmbedded({
 });
 
 export const { page, push, pull } = embedded;
-
-export const { replicated, revisions } = embedded;
 ```
 
 Devices replicate through `embedded:page`, `embedded:push` and `embedded:pull`, so the module is
-`convex/embedded.ts` and exports `page`, `push` and `pull` under these names.
+`convex/embedded.ts` and exports `page`, `push` and `pull` under these names. Its manifest names
+every function a device may run, which a device's write or page names.
 `convex/embedded.generated.ts` does not exist yet: the bundler writes it in step 9. Commit it, and
 never edit it by hand.
 
 **5. Write functions.** `replicated.query` and `replicated.mutation` take a Convex definition and
 run on the device, against its store, and on the deployment, which runs a device's mutation again
-when the write reaches it. In `convex/documents.ts`:
+when the write reaches it. A module imports `replicated` (and `revisions`) from its own generated
+builders, `convex/embeddedTransport/<module>.replicated.ts`, which the bundler writes in step 9
+over that module's functions and the ones its handlers can call, so a change to one module leaves
+every other module's deployed bundle as it was; a module that imports `convex/embedded.ts`
+instead fails the build. In `convex/documents.ts`, which imports
+`./embeddedTransport/documents.replicated`:
 
 <!-- sample: demos/notes/convex/documents.ts -->
 

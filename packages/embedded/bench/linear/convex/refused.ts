@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 
-import { replicated } from "./embedded";
+import { replicated } from "./embeddedTransport/refused.replicated";
 
 /** `count` rows of `run` from `from` (0 unless named). */
 export const seed = replicated.mutation({

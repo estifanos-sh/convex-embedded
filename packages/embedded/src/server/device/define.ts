@@ -16,6 +16,13 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
 }
 
 /**
+ * One application module's builders as a device's build reads them, which the bundler substitutes
+ * for the deployment's (`../module.ts`) that the module's generated
+ * `embeddedTransport/<module>.replicated.ts` imports; a device's registration reads no manifest.
+ */
+export class Module<Schema extends EmbeddedSchema = EmbeddedSchema> extends Embedded<Schema> {}
+
+/**
  * The device build's `defineEmbedded`, which the bundler substitutes for the application's own
  * (`./server`) in the bundle a device runs; the options are the same.
  */

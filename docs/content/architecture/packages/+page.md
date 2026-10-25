@@ -83,7 +83,9 @@ order of Convex's own runtime. The bundler compiles it into the pack's `shim` se
 exports: `pull` (a query), `push` and `page` (mutations). A replicated function registers twice:
 as a plain Convex function, whose `ctx.db` captures reads and renders collaborative fields, and as
 an internal transport the device's records replay through. The generated
-`embeddedTransport/<module>.ts` in the application exports each transport.
+`embeddedTransport/<module>.ts` in the application exports each transport, and
+`embeddedTransport/<module>.replicated.ts` builds the module's `replicated` and `revisions`
+through `server/module.ts`, without the endpoints.
 
 **`component/`.** The Convex component `embedded`: the sequencer (`sequencer.ts` and
 `sequenced/`: records, the base `B`, merge and Head, placement, the log, retention), the rows of
@@ -101,8 +103,8 @@ server. No device path imports it.
 application files, builds the device bundles and runs the `pack` binary to compile them to
 bytecode. `vite.ts`, `unplugin.ts` and `metro.ts` adapt it to each bundler.
 
-**`schema/`.** `defineEmbeddedSchema`, `replicatedTable` and `localTable`, the value builders, and
-field disclosure.
+**`schema/`.** `defineEmbeddedSchema`, `replicatedTable` and `localTable` (`schema/table.ts`, which
+the `/table` entry exports alone), the value builders, and field disclosure.
 
 **`contract/`.** The declarations `tools/generate.ts` derives code and identities from; see
 [contracts and generated code](/architecture/contracts).

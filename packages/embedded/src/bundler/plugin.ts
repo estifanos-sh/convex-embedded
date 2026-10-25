@@ -5,6 +5,7 @@ import { Bundle } from "./bundle";
 import { Project, type ProjectInput } from "./project";
 import { ShellWorker } from "./shell";
 import {
+  MODULE_ENTRY,
   SERVER_ENTRY,
   Virtual,
   VIRTUAL_IDENTITY_MODULE_ID,
@@ -89,7 +90,7 @@ export class Plugin implements Bundler {
   resolve(id: string, importer?: string): Promise<string | null> | string | null {
     if (id === VIRTUAL_MODULE_ID) return RESOLVED_REGISTRY;
     if (id === VIRTUAL_IDENTITY_MODULE_ID) return RESOLVED_IDENTITY;
-    if (id === SERVER_ENTRY) return RESOLVED_SERVER;
+    if (id === SERVER_ENTRY || id === MODULE_ENTRY) return RESOLVED_SERVER;
     const source = Virtual.source.decode(id);
     if (source !== undefined)
       return this.use((bundle) => (bundle.files.has(source) ? source : null));

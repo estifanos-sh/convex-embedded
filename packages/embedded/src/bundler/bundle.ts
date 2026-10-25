@@ -82,6 +82,11 @@ export class Bundle {
    * runtime identity: no checkout path, timestamp, or package version enters it.
    */
   readonly moduleGraphHash: string;
+  /**
+   * The function references each device-capable module's import closure spells, by its Convex
+   * module id (`ModuleGraph.reach`).
+   */
+  readonly reach: Record<string, ReadonlyArray<readonly string[]>>;
   /** The schema file plus every source a device entrypoint reaches, as a host watches them. */
   readonly files: ReadonlySet<string>;
   /** The checked-in generated files; `write()` writes them beside the schema. */
@@ -99,6 +104,12 @@ export class Bundle {
     this.localModules = scan.localModules;
     this.manifest = scan.manifest;
     this.files = new Set([project.schemaPath, ...graph.files]);
+    this.reach = Object.fromEntries(
+      Object.entries(this.modules).map(([moduleId, file]) => [
+        moduleId,
+        graph.reach.get(file) ?? [],
+      ]),
+    );
     const localImports = new Map<string, string>();
     for (const { file } of Object.values(this.localModules)) {
       const extension = path.extname(file);
@@ -159,7 +170,8 @@ export class Bundle {
             `Convex module ${file} must not import ${LOCAL_ENTRYPOINT}; device-only functions live under the bundler local directories`,
           );
         }
-        if (project.generated(file, specifier)) continue;
+        if (project.generated(file, specifier) || project.builders(file, specifier) !== undefined)
+          continue;
         let target: string | undefined;
         try {
           target = resolver.resolve(file, specifier);

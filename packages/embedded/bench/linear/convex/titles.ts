@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 
-import { replicated } from "./embedded";
+import { replicated } from "./embeddedTransport/titles.replicated";
 
 /** The most rows one search answers in the `search` check. */
 const RESULTS = 25;

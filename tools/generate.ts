@@ -152,8 +152,12 @@ const applications = async (): Promise<string[]> => {
       root: join(root, app),
     });
     const bundle = await Bundle.open(project);
-    if (process.env.CONVEX_EMBEDDED_PACKER) await bundle.compile();
+    // The device bundle a compile builds imports each module's generated builders.
     await bundle.generated.write();
+    if (process.env.CONVEX_EMBEDDED_PACKER) {
+      await bundle.compile();
+      await bundle.generated.write();
+    }
   }
   return [...new Set([...before.keys(), ...listed()])].filter(
     (path) => read(path) !== before.get(path),

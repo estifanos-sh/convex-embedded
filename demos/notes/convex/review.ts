@@ -1,6 +1,6 @@
 import { ConvexError, v } from "convex/values";
 
-import { replicated } from "./embedded";
+import { replicated } from "./embeddedTransport/review.replicated";
 
 const statusValidator = v.union(v.literal("draft"), v.literal("review"), v.literal("published"));
 

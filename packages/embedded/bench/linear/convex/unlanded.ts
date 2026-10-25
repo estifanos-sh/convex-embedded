@@ -1,6 +1,6 @@
 import { ConvexError, v } from "convex/values";
 
-import { replicated } from "./embedded";
+import { replicated } from "./embeddedTransport/unlanded.replicated";
 
 /** Row `n` of `run` as a detail view shows it, or `null`. */
 export const row = replicated.query({

@@ -30,7 +30,6 @@ import {
 import type { Capture } from "./capture";
 import type { Installation } from "./installation";
 import { Inserts } from "./inserts";
-import { assertReplicated } from "./query";
 import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
 import { SearchCopy } from "./search";
@@ -101,7 +100,6 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
           "EMBEDDED_UNSUPPORTED",
           `Embedded mutation replication cannot invoke internal mutation ${name}.`,
         );
-      assertReplicated(installation.manifest, name, "mutation");
       return await run.replay(guarded, name, authored, transport.replay);
     },
   });

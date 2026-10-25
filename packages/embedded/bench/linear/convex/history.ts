@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 
-import { replicated, revisions } from "./embedded";
+import { replicated, revisions } from "./embeddedTransport/history.replicated";
 
 const history = revisions("notes");
 

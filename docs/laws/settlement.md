@@ -45,7 +45,16 @@ and a call of it from a client or a function no replicated mutation runs is a ho
 naming an internal mutation is refused `EMBEDDED_UNSUPPORTED`, as a device calls only public
 functions, and one naming a function the deployment's manifest does not hold (a deployment older
 or newer than the device's bundle) `EMBEDDED_INVALID_ARGUMENT` with Convex's text for a call of a
-function a deployment lacks; either settles the record `rejected`, kept on its device. A
+function a deployment lacks; either settles the record `rejected`, kept on its device. The push
+and page endpoints (`convex/embedded.ts`) hold the whole manifest, the only one a record or page
+is checked against. A module's replicated functions run on the manifest of its generated
+builders (`embeddedTransport/<module>.replicated.ts`, which the module imports `replicated` and
+`revisions` from): its own functions and every one a reference in its import closure can name,
+read from the text (`api.x.y`, `internal.x.y`, `anyApi.x.y`, `makeFunctionReference("x:y")`);
+a chain cut by a computed segment names every function under its static part, and a bare `api`
+or a reference built from anything but a literal names every function. A nested call is checked
+against that manifest, which holds every target the handlers reach, so a module's deployed bundle
+changes only when its own functions, or the placements of the ones it reaches, do. A
 transport module refuses, as Convex analyzes a deploy, an application module the bundler did not
 generate it from (`Transport.complete`), so a deploy made before the bundler regenerated it fails
 instead of leaving a replicated function no record reaches. A record applies or is

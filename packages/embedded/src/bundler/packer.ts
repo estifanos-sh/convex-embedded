@@ -218,12 +218,17 @@ function rev(file: string): Plugin {
   };
 }
 
-/** What a device's build reads for the package's server entry: the replicated builders alone. */
+/**
+ * What a device's build reads for the package's server entry and for the entry a module's
+ * generated builders import: the replicated builders alone.
+ */
 function server(): Plugin {
   return {
     name: "convex-embedded-device-server",
     setup(build) {
-      build.onResolve({ filter: /^@estifanos-sh\/convex-embedded\/server$/ }, async (args) => {
+      // `SERVER_ENTRY` and `MODULE_ENTRY`.
+      const filter = /^@estifanos-sh\/convex-embedded\/(?:server|internal\/replicated)$/;
+      build.onResolve({ filter }, async (args) => {
         const resolved = await build.resolve(DEVICE_SERVER_ENTRY, {
           kind: args.kind,
           resolveDir: args.resolveDir,

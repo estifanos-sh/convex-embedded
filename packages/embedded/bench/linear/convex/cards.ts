@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 
-import { replicated } from "./embedded";
+import { replicated } from "./embeddedTransport/cards.replicated";
 
 /** Card `n`, holding `note` when one is given. */
 export const seed = replicated.mutation({

@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 
-import { replicated } from "./embedded";
+import { replicated } from "./embeddedTransport/folders.replicated";
 
 const folder = {
   values: v.record(v.string(), v.union(v.string(), v.id("_storage"))),

@@ -1,6 +1,6 @@
 import { ConvexError, v } from "convex/values";
 
-import { replicated } from "./embedded";
+import { replicated } from "./embeddedTransport/reads.replicated";
 
 /** Row `n` of `run` holding `body`. */
 export const insert = replicated.mutation({

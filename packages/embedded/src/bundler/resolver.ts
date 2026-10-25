@@ -46,6 +46,17 @@ export class Resolver {
   }
 
   /**
+   * Whether `specifier` from `importer` names a package linked into the workspace: a project file
+   * by `locate`, yet another package's code rather than the application's.
+   */
+  linked(importer: string, specifier: string): boolean {
+    if (specifier.startsWith(".") || specifier.startsWith("#") || path.isAbsolute(specifier))
+      return false;
+    const { path: file } = this.#factory.resolveFileSync(importer, specifier);
+    return file?.includes(NODE_MODULES) === true;
+  }
+
+  /**
    * The project file `specifier` names from `importer`, `undefined` for a package import.
    *
    * @throws When a relative, absolute, or `#` specifier names no file.

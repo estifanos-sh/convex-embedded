@@ -1,7 +1,7 @@
 import { makeFunctionReference } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 
-import { replicated } from "./embedded";
+import { replicated } from "./embeddedTransport/attachments.replicated";
 
 /** Row `n` of `run`, naming `file` when it is given. */
 export const attach = replicated.mutation({

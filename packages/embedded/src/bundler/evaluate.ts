@@ -47,7 +47,7 @@ interface PluginBuild {
   ): void;
   onLoad(
     options: { filter: RegExp; namespace: string },
-    callback: () => { contents: string; loader: "js" },
+    callback: () => { contents: string; loader: "js"; resolveDir?: string },
   ): void;
   resolve(
     specifier: string,
@@ -83,6 +83,7 @@ interface Esbuild {
 }
 
 const CONTRACT = "convex-embedded-contract";
+const BUILDERS = "convex-embedded-builders";
 const NODE_MODULES = `${path.sep}node_modules${path.sep}`;
 /** The checked-in contract, which the modules under evaluation may import before it exists. */
 const CONTRACT_STUB = "export const embeddedManifest = {}; export const local = undefined;";
@@ -244,7 +245,12 @@ export class Evaluator {
    */
   private reached({ inputs }: Metafile): string[] {
     return Object.entries(inputs)
-      .filter(([input, { format }]) => format !== undefined && !input.startsWith(`${CONTRACT}:`))
+      .filter(
+        ([input, { format }]) =>
+          format !== undefined &&
+          !input.startsWith(`${CONTRACT}:`) &&
+          !input.startsWith(`${BUILDERS}:`),
+      )
       .map(([input]) => this.spelled(path.resolve(this.project.root, input)))
       .filter((file) => file.startsWith(this.project.root) && !file.includes(NODE_MODULES));
   }
@@ -275,6 +281,8 @@ export class Evaluator {
         // `./embedded.generated` names the contract with no extension, which `stem` would strip.
         if (target === this.generated || stem(target) === this.generated)
           return { namespace: CONTRACT, path: this.project.generatedPath };
+        if (this.project.builders(importer, specifier) !== undefined)
+          return { namespace: BUILDERS, path: target };
       }
       const { covered, file } = this.resolver.locate(importer, specifier);
       if (file !== undefined) return source(file);
@@ -293,6 +301,16 @@ export class Evaluator {
     build.onLoad({ filter: /.*/, namespace: CONTRACT }, () => ({
       contents: CONTRACT_STUB,
       loader: "js",
+    }));
+    // A module's generated builders, which the bundler writes from what this evaluation finds:
+    // the builders over the schema alone, which register a function as the generated ones do.
+    build.onLoad({ filter: /.*/, namespace: BUILDERS }, () => ({
+      contents: `import { Module } from "@estifanos-sh/convex-embedded/internal/replicated";
+import schema from ${JSON.stringify(this.project.schemaPath)};
+export const { replicated, revisions } = new Module({ component: {}, schema });
+`,
+      loader: "js",
+      resolveDir: this.project.convexDir,
     }));
   }
 

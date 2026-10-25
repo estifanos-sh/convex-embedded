@@ -72,6 +72,8 @@ export interface EmbeddedGeneratedSchema extends EmbeddedSchemaAnalysis {
   runtimeStoreSchema: StoreSchema;
 }
 
+/** The suffix of a module's generated builders beside its transport module. */
+const BUILDERS = ".replicated";
 const SOURCE_EXTENSIONS = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const DECLARATION_EXTENSIONS = /\.d\.(?:ts|mts|cts)$/;
 const TS_EXTENSIONS = /\.(?:ts|tsx|mts|cts)$/;
@@ -180,6 +182,27 @@ export class Project {
    */
   static codegen(this: void, file: string): boolean {
     return path.resolve(file).split(path.sep).includes("_generated");
+  }
+
+  /** The Convex module id of `file`, or `undefined` for a file outside the Convex directory. */
+  convexModuleId(file: string): string | undefined {
+    return inside(file, this.convexDir) ? Project.moduleId(this.convexDir, file) : undefined;
+  }
+
+  /**
+   * The generated builders of the replicated module `moduleId`, beside its transport module: two
+   * dots in its name, so Convex deploys it as no module of its own (`entries`).
+   */
+  buildersPath(moduleId: string): string {
+    return path.join(this.transportDir, `${moduleId}${BUILDERS}.ts`);
+  }
+
+  /** The module whose generated builders `specifier` names from `importer`, if it names any. */
+  builders(importer: string, specifier: string): string | undefined {
+    if (!specifier.startsWith(".") && !path.isAbsolute(specifier)) return undefined;
+    const base = path.resolve(path.dirname(importer), specifier).replace(/\.[cm]?[jt]sx?$/, "");
+    if (!base.endsWith(BUILDERS) || !inside(base, this.transportDir)) return undefined;
+    return posix(path.relative(this.transportDir, base.slice(0, -BUILDERS.length)));
   }
 
   /** Whether `file` is a generated transport module, which the bundler writes and never scans. */
