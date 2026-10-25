@@ -51,6 +51,12 @@ impl Run<'_> {
         self.store.read(|txn| txn.run_delta(table))
     }
 
+    /// Whether the run inserted the row `id` of the replicated table `table`.
+    #[must_use]
+    pub fn minted(&self, table: &str, id: &str) -> bool {
+        self.store.read(|txn| txn.run_minted(table, id))
+    }
+
     /// A point the run can roll back to, as a nested mutation's failure rolls back its writes.
     #[expect(
         clippy::redundant_closure_for_method_calls,

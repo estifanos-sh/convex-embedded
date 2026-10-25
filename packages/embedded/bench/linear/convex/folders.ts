@@ -73,3 +73,35 @@ export const list = replicated.query({
     );
   },
 });
+
+/**
+ * Row `n` of `run` holding what `normalizeId` answers for each of `ids`, then for the row it
+ * inserts, each keyed by its place and the string `null` for a `null`: the deployment's replay
+ * writes its own answers, so the row the deployment holds is what Convex answered for the
+ * arguments the device's push carried.
+ */
+export const normalized = replicated.mutation({
+  args: {
+    run: v.string(),
+    n: v.number(),
+    ids: v.array(
+      v.object({
+        table: v.union(v.literal("_storage"), v.literal("folders"), v.literal("attachments")),
+        id: v.string(),
+      }),
+    ),
+  },
+  handler: async (ctx, { run, n, ids }) => {
+    const row = await ctx.db.insert("folders", { run, n, values: {}, pages: [] });
+    const answers = [
+      ...ids.map(({ table, id }) =>
+        table === "_storage" ? ctx.db.system.normalizeId(table, id) : ctx.db.normalizeId(table, id),
+      ),
+      ctx.db.normalizeId("folders", row),
+    ];
+    await ctx.db.patch(row, {
+      values: Object.fromEntries(answers.map((answer, at) => [`${at}`, answer ?? "null"])),
+    });
+    return answers;
+  },
+});

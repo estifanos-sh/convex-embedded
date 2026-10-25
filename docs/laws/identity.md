@@ -215,7 +215,7 @@ unplace's target), and applies only where they hold, so no op lands by position 
   their lineage, so a settlement rewrites no push and a keystroke records nothing. A write that
   names a minted id whose row or file is filed under its hosted id stores the hosted id, and a call
   handed one (`get`, `normalizeId`, a write, any argument at any position) reaches it by its
-  lineage, so an id an application kept still names its row (an id is decoded once where it enters
+  lineage, so an id an application kept still names its row; `normalizeId` answers a minted spelling of a table the deployment holds (`_storage` and `_scheduled_functions` among them) only when this device minted it, its run or its store, and `null` for one it never minted, as the deployment does for that string; a hosted id it answers unless the table's number, or the table another number names, says it is another table's, as Convex's `normalizeId` checks the format and the table's number and never that the document exists (an id is decoded once where it enters
   the store, `value::RowId`, and every lookup of a row by one goes through `store.id().resolve`); an insert that leaves the device
   unsettled drops its records. A row whose insert never settles and is never dropped keeps its
   records while the outbox holds the write that inserts it, which bounds them. The fields a

@@ -658,26 +658,48 @@ impl<'a, 'e> Session<'a, 'e> {
                 Some(row @ value::RowId::Minted { table: minted, .. })
                     if minted == table || minted == name =>
                 {
-                    Value::String(
-                        self.env
-                            .store
-                            .id()
-                            .resolve(minted, row)
-                            .map_err(typed)?
-                            .into_id(),
-                    )
+                    let filing = self.env.store.id().resolve(minted, row).map_err(typed)?;
+                    // A minted spelling of a table the deployment holds is an id only once this
+                    // device minted it: one it never minted reaches the deployment as written,
+                    // where `normalizeId` answers `null` (docs/laws/identity.md, References).
+                    let replicated = def
+                        .as_ref()
+                        .is_none_or(|def| def.placement == TablePlacement::Replicated);
+                    if replicated
+                        && matches!(filing, Filing::Unbound { .. })
+                        && !self.minted_here(minted, id)
+                    {
+                        Value::Null
+                    } else {
+                        Value::String(filing.into_id())
+                    }
                 }
                 _ => Value::Null,
             });
         };
-        if let Some(local) = self.mapped(name, row)? {
-            return Ok(Value::String(local));
-        }
-        let number = self.env.store.id().hosted().number(name).map_err(typed)?;
-        if number.is_some_and(|number| number != held) {
+        let ids = self.env.store.id();
+        let number = ids.hosted().number(name).map_err(typed)?;
+        let owner = match number {
+            Some(_) => None,
+            None => ids.owner(row).map_err(typed)?,
+        };
+        if number.is_some_and(|number| number != held) || owner.is_some_and(|owner| owner != name) {
             return Ok(Value::Null);
         }
-        Ok(Value::String(id.to_owned()))
+        Ok(Value::String(
+            self.mapped(name, row)?.unwrap_or_else(|| id.to_owned()),
+        ))
+    }
+
+    /// Whether this run minted `id` of `table`: a row it inserted, a file it stored or a job it
+    /// scheduled, none filed before its commit.
+    fn minted_here(&self, table: &str, id: &str) -> bool {
+        self.state.mutation
+            && match table {
+                "_storage" => self.state.effects.files.contains(id),
+                "_scheduled_functions" => self.state.effects.schedules.contains(id),
+                _ => self.env.store.run().minted(table, id),
+            }
     }
 
     fn function_metadata(&self) -> Value {

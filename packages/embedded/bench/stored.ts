@@ -28,6 +28,7 @@ const copies = makeFunctionReference<"query">("storage:copies");
 const nest = makeFunctionReference<"mutation">("folders:nest");
 const nestLoose = makeFunctionReference<"mutation">("folders:nestLoose");
 const folders = makeFunctionReference<"query">("folders:list");
+const normalized = makeFunctionReference<"mutation">("folders:normalized");
 
 /** Each file the check stores, by its row: its size, and whether the device is offline. */
 const FILES = [
@@ -51,9 +52,14 @@ const NESTED = [
   { n: 1, at: "values/scan", size: 4096 },
   { n: 1, at: "pages/0", size: 333 },
 ] as const;
+/** The row of `folders` the `nested` stage's first `normalized` run writes; the second writes the next. */
+const NORMALIZED = 2;
 /** The entries of each of a folder's `values` and `pages` whose walk is counted, then ten times as many. */
 const WALKED = 8;
 
+type Asked = { table: "_storage" | "folders" | "attachments"; id: string };
+/** What `folders:normalized` answers: each id's `normalizeId`, then that of the row it inserted. */
+type Normalized = (string | null)[];
 type Listed = { n: number; file: string | null; sha256: string | null; size: number | null };
 type Read = { bytes: ArrayBuffer | null; type: string | null; filesRead: number };
 type Walked = { stored: boolean; scheduled: boolean };
@@ -153,7 +159,7 @@ export class StoredCheck {
     const digest = (n: number) => createHash("sha256").update(held(n)).digest("base64");
     const same = (answer: ArrayBuffer | null, n: number) =>
       answer !== null && Buffer.from(answer).equals(Buffer.from(held(n)));
-    // A file no held page's row names leaves the device once uploaded (files.md, Hosted).
+    // The run's rows stay on the device while it holds the page that lists them (pages.md).
     const unwatch = device.watch<Listed[]>(list, { run }, () => {});
     await bounded("the device to come online", device.idle());
 
@@ -274,6 +280,17 @@ export class StoredCheck {
     ];
     for (const error of nestedErrors)
       if (error !== undefined) failures.push(`nested: the device's run failed ${error}`);
+    const strangerRow = Minted.text("folders", new Uint8Array(randomBytes(16)));
+    const pendingAsked: Asked[] = [
+      { table: "_storage", id: stranger },
+      { table: "_storage", id: ids[0] },
+      { table: "folders", id: strangerRow },
+    ];
+    const pending = (await device.mutation(normalized, {
+      run,
+      n: NORMALIZED,
+      ids: pendingAsked,
+    })) as Normalized;
     device.network.raise();
     await bounded("the nested files to settle", device.idle());
     const nestedThere = (await hosted.query(folders, { run })) as Folder[];
@@ -303,17 +320,70 @@ export class StoredCheck {
     })) as number[];
     if (nestedCopies.some((count) => count !== 1))
       failures.push(`nested: the deployment stores copies ${JSON.stringify(nestedCopies)}`);
-    // `file` is each side's `normalizeId`, which on the device reads a minted spelling as an id.
-    const values = (rows: Folder[]) =>
-      JSON.stringify(
-        rows.map(({ n, held }) => [
-          n,
-          held.map(({ at, value, sha256, size }) => [at, value, sha256, size]),
-        ]),
-      );
+    const values = (rows: Folder[]) => JSON.stringify(rows.filter(({ n }) => n < NORMALIZED));
     const nestedHere = (await device.query(folders, { run })) as Folder[];
     if (values(nestedHere) !== values(nestedThere))
       failures.push(`nested: the device holds ${JSON.stringify(nestedHere)}`);
+
+    // Each answer the device's run gave, offline and then online, against the deployment's replay
+    // of the same push: an id the device minted while its file or row is filed under it answers
+    // that minted id there and the hosted id here, and every other answer is the same string.
+    const answered = (n: number) =>
+      (nestedThere.find((row) => row.n === n)?.held ?? []).map(({ value }) =>
+        value === "null" ? null : value,
+      );
+    const pendingThere = answered(NORMALIZED);
+    const pendingWanted = [null, nestedHosted[0] ?? "", null, pendingThere[3] ?? ""];
+    if (
+      JSON.stringify(pendingThere) !== JSON.stringify(pendingWanted) ||
+      JSON.stringify(pending) !== JSON.stringify([null, ids[0], null, pending[3]]) ||
+      pending[3] === null ||
+      !pending[3].startsWith("folders|") ||
+      pendingThere[3] === null
+    )
+      failures.push(
+        `normalize: offline the device answers ${JSON.stringify(pending)}, the deployment ${JSON.stringify(pendingThere)}`,
+      );
+    const hostedRow = pendingThere[3] ?? strangerRow;
+    const hostedFile = nestedHosted[0] ?? stranger;
+    const settledAsked: Asked[] = [
+      { table: "_storage", id: stranger },
+      { table: "_storage", id: ids[0] },
+      { table: "_storage", id: hostedFile },
+      { table: "_storage", id: hostedRow },
+      { table: "folders", id: strangerRow },
+      { table: "folders", id: pending[3] ?? strangerRow },
+      { table: "folders", id: hostedRow },
+      { table: "folders", id: hostedFile },
+      { table: "attachments", id: hostedRow },
+    ];
+    const settled = (await device.mutation(normalized, {
+      run,
+      n: NORMALIZED + 1,
+      ids: settledAsked,
+    })) as Normalized;
+    await bounded("the normalized run to settle", device.idle());
+    const settledThere = ((await hosted.query(folders, { run })) as Folder[])
+      .find((row) => row.n === NORMALIZED + 1)
+      ?.held.map(({ value }) => (value === "null" ? null : value));
+    const settledWanted = [
+      null,
+      hostedFile,
+      hostedFile,
+      null,
+      null,
+      hostedRow,
+      hostedRow,
+      null,
+      null,
+    ];
+    if (
+      JSON.stringify(settled.slice(0, -1)) !== JSON.stringify(settledWanted) ||
+      JSON.stringify(settledThere?.slice(0, -1)) !== JSON.stringify(settledWanted)
+    )
+      failures.push(
+        `normalize: online the device answers ${JSON.stringify(settled)}, the deployment ${JSON.stringify(settledThere ?? null)}`,
+      );
 
     const digests = async (
       on: Replica,
@@ -354,6 +424,8 @@ export class StoredCheck {
       failures.push(`nested: the device reads by minted id ${JSON.stringify(keptMinted)}`);
     if (!matches(keptHosted))
       failures.push(`nested: the device reads by hosted id ${JSON.stringify(keptHosted)}`);
+    if (unnamedHeld[0] !== StoredCheck.#salted(500, salt(NESTED.length)).toString("hex"))
+      failures.push(`nested: the device reads its unnamed file as ${unnamedHeld[0]}`);
     unwatchFolders();
 
     const tables = schema.analysis.storeSchema.tables;
@@ -383,6 +455,7 @@ export class StoredCheck {
       keptMinted,
       keptHosted,
       unnamedHeld: unnamedHeld[0],
+      normalized: { pending, pendingThere, settled, settledThere },
       walk,
     };
 

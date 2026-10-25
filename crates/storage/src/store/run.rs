@@ -657,6 +657,14 @@ impl Txn<'_> {
         self.with_run(&mut |run| Ok(run.delta.get(table).copied().unwrap_or(0)))
     }
 
+    pub(super) fn run_minted(&self, table: &str, id: &str) -> bool {
+        self.store()
+            .run
+            .lock()
+            .as_ref()
+            .is_some_and(|run| run.mapped.contains(&key(table, id)))
+    }
+
     pub(super) fn run_mark(&self) -> Result<u32, StorageError> {
         self.with_run(&mut |run| Ok(run.mark()))
     }
