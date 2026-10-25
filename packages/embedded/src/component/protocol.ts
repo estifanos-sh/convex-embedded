@@ -18,19 +18,26 @@ import {
   reserveRequestValidator,
 } from "./uploads";
 import { mutation, query } from "./server";
+import { Stamp } from "./stamp";
 
 /** Reserve a replica's upload of one file: the file already bound to it, or `null` to upload. */
 export const reserve = mutation({
   args: { request: reserveRequestValidator },
   returns: v.union(v.string(), v.null()),
-  handler: (ctx, args) => new Uploads(ctx).reserve(args.request),
+  handler: async (ctx, args) => {
+    await Stamp.admit(ctx);
+    return await new Uploads(ctx).reserve(args.request);
+  },
 });
 
 /** Bind the file an upload URL stored to its reservation, answering the file bound. */
 export const bind = mutation({
   args: { request: bindRequestValidator },
   returns: v.string(),
-  handler: (ctx, args) => new Uploads(ctx).bind(args.request),
+  handler: async (ctx, args) => {
+    await Stamp.admit(ctx);
+    return await new Uploads(ctx).bind(args.request);
+  },
 });
 
 /** Forget the upload a file deleted through a replicated mutation was bound to. */
@@ -38,6 +45,7 @@ export const forget = mutation({
   args: { storageId: v.string() },
   returns: v.null(),
   handler: async (ctx, args) => {
+    await Stamp.admit(ctx);
     await new Uploads(ctx).forget(args.storageId);
     return null;
   },
@@ -54,7 +62,10 @@ export const carried = query({
     storageIds: v.array(v.string()),
   },
   returns: v.array(v.union(carriedValidator, v.null())),
-  handler: (ctx, { storageIds, ...owner }) => Uploads.carried(ctx.db, owner, storageIds),
+  handler: async (ctx, { storageIds, ...owner }) => {
+    await new Stamp(ctx.db).ensure();
+    return await Uploads.carried(ctx.db, owner, storageIds);
+  },
 });
 
 /**
@@ -75,7 +86,10 @@ export const join = mutation({
     ),
   },
   returns: v.string(),
-  handler: async (ctx, { counters, replay }) => await new Joins(ctx.db).open(counters, replay),
+  handler: async (ctx, { counters, replay }) => {
+    await Stamp.admit(ctx);
+    return await new Joins(ctx.db).open(counters, replay);
+  },
 });
 
 /**

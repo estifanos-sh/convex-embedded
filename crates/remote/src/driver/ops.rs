@@ -10,7 +10,7 @@ use storage::{EmbeddedStore, UploadClaim};
 
 use super::clock::{Close, Reconnect};
 use super::uploads::Posted;
-use crate::sync::{QueryResults, SessionRequestSeqNumber, SubscriberId};
+use crate::sync::{QueryResults, SerializedArgs, SessionRequestSeqNumber, SubscriberId, UdfPath};
 use crate::upload::RemoteUploadReply;
 use crate::{RemoteError, RemoteResult};
 
@@ -34,6 +34,9 @@ pub(crate) enum Waiter {
     Action { call: u64 },
     /// The mutation the host's call `call` runs on the deployment.
     Mutation { call: u64 },
+    /// The reset an identity read answered `resetting` begins, whose answer moves nothing: the
+    /// identity read answering again is what ends the wait.
+    Reset,
 }
 
 /// What a host operation's completion continues.
@@ -116,6 +119,12 @@ pub struct Operations {
     host: BTreeMap<OpId, Host>,
     /// Each lane holds at most one round trip, so this is as long as the lanes are many.
     queries: Vec<(SubscriberId, Waiter)>,
+    /// The identity reads answered `resetting`, each subscribed with the stamp of that answer
+    /// until a newer one comes.
+    parked: Vec<(SubscriberId, Waiter, u64)>,
+    /// The round trips the deployment refused while its state is reset to this build's contract,
+    /// in request order, each sent again once a parked identity read answers that it ended.
+    held: Vec<(Waiter, UdfPath, SerializedArgs)>,
     mutations: BTreeMap<SessionRequestSeqNumber, Waiter>,
     /// The claims of the POSTs unanswered, kept whole so a walk's step shares them.
     posts: Arc<[UploadClaim]>,
@@ -176,6 +185,8 @@ impl Operations {
             matches!(host, Host::Post(_) | Host::Lent(_) | Host::Admission { .. })
         });
         self.queries.clear();
+        self.parked.clear();
+        self.held.clear();
         self.mutations.clear();
     }
 
@@ -412,6 +423,32 @@ impl Operations {
         waiter
     }
 
+    /// Holds `waiter` on its query until `subscriber`'s result is newer than `stamp`.
+    pub(crate) fn park(&mut self, subscriber: SubscriberId, waiter: Waiter, stamp: u64) {
+        self.parked.push((subscriber, waiter, stamp));
+    }
+
+    /// Holds a round trip the deployment refused while its state is reset, to send again.
+    pub(crate) fn hold(&mut self, waiter: Waiter, path: UdfPath, args: SerializedArgs) {
+        self.held.push((waiter, path, args));
+    }
+
+    /// The held round trips, taken off the table in request order.
+    pub(crate) fn held(&mut self) -> Vec<(Waiter, UdfPath, SerializedArgs)> {
+        std::mem::take(&mut self.held)
+    }
+
+    /// A parked round trip whose query answered anew, taken off the table.
+    pub(crate) fn unparked(&mut self, results: &QueryResults) -> Option<(SubscriberId, Waiter)> {
+        let at = self.parked.iter().position(|(subscriber, _, stamp)| {
+            results
+                .stamp(subscriber)
+                .is_some_and(|newer| newer > *stamp)
+        })?;
+        let (subscriber, waiter, _) = self.parked.swap_remove(at);
+        Some((subscriber, waiter))
+    }
+
     /// A query round trip whose result has arrived, taken off the table.
     pub(crate) fn ready(&mut self, results: &QueryResults) -> Option<(SubscriberId, Waiter)> {
         let at = self
@@ -439,12 +476,23 @@ impl Operations {
             }
             _ => true,
         });
+        self.parked.retain(|(subscriber, waiter, _)| match waiter {
+            Waiter::Identity { call } => {
+                calls.push((*call, Some(*subscriber)));
+                false
+            }
+            _ => true,
+        });
         calls
     }
 
     /// Entries outstanding, of every kind.
     pub(crate) fn len(&self) -> usize {
-        self.host.len() + self.queries.len() + self.mutations.len()
+        self.host.len()
+            + self.queries.len()
+            + self.parked.len()
+            + self.held.len()
+            + self.mutations.len()
     }
 }
 

@@ -72,6 +72,9 @@ const pushRequestValidator = v.union(
     hold: v.string(),
     cap: v.optional(v.string()),
   }),
+  // The reset of the component's state to this contract (docs/laws/contracts.md, Reset), which a
+  // device whose identity read answered `resetting` begins.
+  v.object({ kind: v.literal("reset"), runtime: runtimeRequestValidator }),
 );
 
 const uploadAnswerValidator = v.union(
@@ -139,6 +142,10 @@ export class Push {
             return await this.open(ctx, request);
           case "close":
             return await this.close(ctx, request);
+          case "reset":
+            currentRuntime(request.runtime);
+            await ctx.runMutation(this.installation.component.contracts.reset, {});
+            return null;
         }
       },
     });

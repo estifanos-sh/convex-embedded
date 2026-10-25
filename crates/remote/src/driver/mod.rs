@@ -939,12 +939,17 @@ impl RemoteDriver {
         let Some(waiter) = self.session.ops.answered(answered.request_id) else {
             return Ok(());
         };
-        if matches!(waiter, Waiter::Push) {
+        let refused = self.session.base.refused(answered.request_id);
+        if refused.is_none() && matches!(waiter, Waiter::Push) {
             self.rows.pushed(answered.ts);
         }
         if let Waiter::Mutation { call } = waiter {
             self.hosted
                 .answered(&mut self.session, call, answered.result, answered.ts);
+            return Ok(());
+        }
+        if let Some((path, args)) = refused {
+            self.session.ops.hold(waiter, path, args);
             return Ok(());
         }
         self.continued(waiter, answered.result, at, tick)
@@ -953,11 +958,34 @@ impl RemoteDriver {
     /// Takes up each query round trip whose result a transition brought.
     fn ready(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         while self.ended.is_none() {
-            let Some((subscriber, waiter)) =
-                self.session.ops.ready(self.session.base.latest_results())
+            let results = self.session.base.latest_results();
+            let Some((subscriber, waiter)) = self
+                .session
+                .ops
+                .unparked(results)
+                .or_else(|| self.session.ops.ready(results))
             else {
                 break;
             };
+            if matches!(waiter, Waiter::Identity { .. })
+                && Session::resetting(results.get(&subscriber))
+            {
+                let stamp = results.stamp(&subscriber).unwrap_or_default();
+                self.session.ops.park(subscriber, waiter, stamp);
+                self.session.reset()?;
+                continue;
+            }
+            if matches!(waiter, Waiter::Identity { .. }) {
+                let held = self.session.ops.held();
+                if !held.is_empty() {
+                    for (held, path, args) in held {
+                        let at = self.session.clock.wall_ms();
+                        let request = self.session.base.mutation(path, args, at);
+                        self.session.ops.mutation(request, held);
+                    }
+                    self.session.need()?;
+                }
+            }
             let Some(result) = self.session.base.take(subscriber) else {
                 continue;
             };
@@ -1008,6 +1036,7 @@ impl RemoteDriver {
             Waiter::Mutation { call } => {
                 self.answer(call, Ok(Answered::Mutation(ActionEnd::Answered(result))));
             }
+            Waiter::Reset => {}
             Waiter::Identity { call } => {
                 let answer = Session::identity_answer(&result);
                 let leaving = self.authenticating

@@ -208,6 +208,13 @@ A replica's pages are collected in metered slices: a page's stale generations (`
 retired epoch or replica's pages (`Collection`, through the pages' own indexes), each page's
 members forgotten with it.
 
+A rotation of the wire contract collects every table above at once ("Contracts", Reset): the
+reset's slices delete every field's state, every replica's pins, holds, pages and admission and
+every pass's marker, a meter at a time, heads first, and no pass, push or read runs on what they
+leave until the last slice stamps the state current. It waits for nothing: no pin, hold or queued
+record outlives the contract that wrote it, since no device of that contract is admitted once the
+release lands.
+
 ## Scheduled jobs
 
 A scheduled job that succeeded, failed or was canceled stays in the store for exactly as long as

@@ -216,7 +216,9 @@ impl Table {
         layout
     }
 
-    /// What every generation holds, as the store contract digests it.
+    /// What every generation holds, as the store contract digests it. The wire contract is part
+    /// of it: a rotation resets the deployment's state (docs/laws/contracts.md, Reset), so a store
+    /// holding what an older contract replicated is emptied at open, as one of another layout is.
     pub(crate) fn generation_manifest() -> Vec<String> {
         let mut manifest = Self::layout(&Self::GENERATION);
         manifest.push(
@@ -226,6 +228,7 @@ impl Table {
             )
             .to_owned(),
         );
+        manifest.push(format!("wire={}", crate::CURRENT_WIRE_CONTRACT_ID));
         manifest
     }
 

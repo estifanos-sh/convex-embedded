@@ -1,6 +1,12 @@
-use storage::{WIRE_ENDPOINT_PAGE, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
+use storage::{
+    CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PAGE, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH,
+};
 
-use crate::{config::RemoteFunction, sync::Value, ConvexArgs, RemoteResult};
+use crate::{
+    config::RemoteFunction,
+    sync::{ConvexError, Value},
+    ConvexArgs, RemoteResult,
+};
 
 pub(crate) fn pull_function() -> RemoteResult<RemoteFunction> {
     RemoteFunction::parse(WIRE_ENDPOINT_PULL)
@@ -29,4 +35,16 @@ pub(crate) fn identity_args(contract_ids: &[&str]) -> ConvexArgs {
         ),
     ]);
     ::value::Object::from([("request".to_owned(), Value::Object(request))])
+}
+
+/// Whether a refusal is the deployment's state being reset to the contract this build speaks
+/// (docs/laws/contracts.md, Reset): `EMBEDDED_PROTOCOL_MISMATCH` expecting this contract, which a
+/// query answers until the reset's last slice re-runs it.
+pub(crate) fn resetting(error: &ConvexError) -> bool {
+    let Value::Object(data) = &error.data else {
+        return false;
+    };
+    data.get("code") == Some(&Value::String("EMBEDDED_PROTOCOL_MISMATCH".to_owned()))
+        && matches!(data.get("expected"), Some(Value::Array(expected))
+            if expected.iter().any(|id| id.as_str() == Some(CURRENT_WIRE_CONTRACT_ID)))
 }

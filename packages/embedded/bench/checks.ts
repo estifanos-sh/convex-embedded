@@ -17,6 +17,7 @@ import { HeldCheck } from "./held";
 import { RefusedCheck } from "./refused";
 import { WithheldCheck } from "./withheld";
 import { MismatchCheck } from "./mismatch";
+import { ResetCheck } from "./reset";
 import { WatchCheck } from "./watch";
 import { DemandCheck } from "./demand";
 import { LargeCheck } from "./large";
@@ -130,6 +131,11 @@ import { Verdict } from "./verdict";
  *   directions: every held query and query call answers `EMBEDDED_PROTOCOL_MISMATCH`, a write is
  *   kept unsent, one connection and one identity read per connection event, and the write lands
  *   once the store opens on a build of the deployment's contract (`mismatch.ts`).
+ * - `reset`: docs/laws/contracts.md (Reset): the component's stamp names another wire contract;
+ *   a fresh device begins the reset once and holds its identity read until it ends, the reset runs
+ *   in counted slices, a hosted watch answers no mix of old and reset state, every collaborative
+ *   field reads empty and every plain column stands, the searched copy is emptied, and a held reset
+ *   refuses hosted calls `EMBEDDED_PROTOCOL_MISMATCH` until a device begins it again (`reset.ts`).
  * - `collect`: a hosted mutation deletes notes a device holds whole: once the device releases its
  *   pins, every document of their fields is collected, the kept note's fields stay, and a
  *   retained revision still restores (`collect.ts`).
@@ -272,6 +278,7 @@ const SPECS: Record<string, Spec> = {
   refused: { devices: 1, notes: 0, into: one },
   withheld: { devices: 1, notes: 0, into: one },
   mismatch: { devices: 1, notes: 0, into: one },
+  reset: { devices: 1, notes: 0, into: one },
   demand: { devices: 1, notes: 0, into: one },
   "overlap-open": { devices: 1, notes: 0, into: one },
   "overlap-change": { devices: 1, notes: 0, into: one },
@@ -507,6 +514,8 @@ if (workload === "search") {
   await new WithheldCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "mismatch") {
   await new MismatchCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "reset") {
+  await new ResetCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (
   workload === "demand" ||
   workload === "overlap-open" ||

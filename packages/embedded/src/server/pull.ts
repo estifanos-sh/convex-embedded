@@ -61,6 +61,12 @@ const pullReturnsValidator = v.union(
     identity: v.any(),
     identityKey: v.string().optional(),
     contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
+    /**
+     * The component's state is another contract's, or being reset to this one (docs/laws/contracts.md,
+     * Reset), `stalled` once the reset's slice ended without scheduling the next: the device sends
+     * `reset` on each such answer and waits for this read to answer again.
+     */
+    resetting: v.optional(v.union(v.literal(true), v.literal("stalled"))),
     deployment: v.object({
       name: v.string(),
       region: v.union(v.string(), v.null()),
@@ -121,10 +127,12 @@ export class Pull {
       const identity = await ctx.auth.getUserIdentity();
       // A device answers `ctx.meta.getDeploymentMetadata()` with what its deployment answers here.
       const { name, region, class: deploymentClass } = await ctx.meta.getDeploymentMetadata();
+      const standing = await ctx.runQuery(component.contracts.read, {});
       return {
         identity,
         ...(identity ? { identityKey: Identities.key(identity.tokenIdentifier) } : {}),
         contractId,
+        ...(standing === "current" ? {} : { resetting: standing === "stalled" ? "stalled" : true }),
         deployment: { name, region, class: deploymentClass },
       };
     }

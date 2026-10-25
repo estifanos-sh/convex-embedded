@@ -496,6 +496,17 @@ export default defineSchema({
   epochs: defineTable({ epoch: v.number() }),
 
   /**
+   * The wire contract the component's state was written under, one document (`Stamp`): while
+   * `resetting`, the reset (`Reset`) is clearing the state another contract wrote, its next slice
+   * `job`.
+   */
+  contracts: defineTable({
+    wire: v.string(),
+    resetting: v.boolean(),
+    job: v.optional(v.id("_scheduled_functions")),
+  }),
+
+  /**
    * A replica's upload of one file it stored (`Uploads`): reserved by its local id, digest and
    * size before the deployment hands out an upload URL, and bound to the `_storage` file that URL
    * stored once its digest and size match. A replica holds at most one unbound reservation.

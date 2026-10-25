@@ -54,6 +54,7 @@ import { Sweeps } from "./sequenced/sweeps";
 import { Texts } from "./sequenced/texts";
 import { Tops } from "./sequenced/tops";
 import { Writes } from "./sequenced/writes";
+import { Stamp } from "./stamp";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./server";
 
 // The sequencer's functions (docs/laws/retention.md): the push, the driver that places every
@@ -101,6 +102,7 @@ export const prepare = query({
     pages: v.array(v.number()),
   }),
   handler: async (ctx, { writer, identity, records }) => {
+    await new Stamp(ctx.db).ensure();
     const claimed = records.map((pushed) => Replicas.claim(writer, pushed));
     const replicaId = records[0]?.push.replicaId ?? "";
     // Before any field or receipt exists there is no secret, and nothing to seal or hand out.
@@ -194,6 +196,7 @@ export const ahead = query({
   },
   returns: readValidator,
   handler: async (ctx, { rows, from }) => {
+    await new Stamp(ctx.db).ensure();
     const lineages = new Map<string, string>();
     let replay;
     let bound: Map<string, number>;
@@ -278,6 +281,7 @@ export const enqueue = mutation({
   },
   returns: answerValidator,
   handler: async (ctx, args) => {
+    await Stamp.admit(ctx);
     await Tops.stood(ctx.db, args.stood);
     const writer = Bytes.of(args.writer);
     const secret = Secret.open(ctx.db);
@@ -381,6 +385,7 @@ export const refuse = mutation({
   },
   returns: answerValidator,
   handler: async (ctx, args) => {
+    await Stamp.admit(ctx);
     await Tops.stood(ctx.db, args.stood);
     const replicas = await Replicas.open(ctx.db, Secret.open(ctx.db), args);
     const outcome = args.error.code === "EMBEDDED_REJECTED" ? "rejected" : "limitExceeded";
@@ -405,6 +410,7 @@ export const begin = mutation({
   },
   returns: v.array(pinAnswerValidator),
   handler: async (ctx, { writer, identity, pins }) => {
+    await Stamp.admit(ctx);
     const hex = new Writer(Bytes.of(writer)).hex;
     await Replicas.row(ctx.db, hex);
     if (pins.length === 0) return [];
@@ -423,6 +429,7 @@ export const fold = mutation({
   args: { writer: v.bytes(), since: v.number(), counters: v.array(v.number()) },
   returns: v.null(),
   handler: async (ctx, { writer, since, counters }) => {
+    await Stamp.admit(ctx);
     const author = new Writer(Bytes.of(writer));
     // Only a text's record keeps its floor (`pin`): the fields it names are the call's texts, found
     // without reading a head, which every sequencer batch writes.
@@ -450,6 +457,7 @@ export const floor = internalMutation({
   args: { fields: v.array(v.string()) },
   returns: v.null(),
   handler: async (ctx, { fields }) => {
+    if ((await new Stamp(ctx.db).read()) !== "current") return null;
     const meter = new Meter(ctx);
     const retention = new Retention(ctx);
     for (const [at, field] of fields.entries()) {
@@ -469,6 +477,7 @@ export const owe = internalMutation({
   args: { field: v.string(), floor: v.number() },
   returns: v.null(),
   handler: async (ctx, { field, floor }) => {
+    if ((await new Stamp(ctx.db).read()) !== "current") return null;
     await new Sweeps(ctx).owe(field, floor);
     return null;
   },
@@ -484,6 +493,7 @@ export const collect = internalMutation({
   args: { field: v.string() },
   returns: v.null(),
   handler: async (ctx, { field }) => {
+    if ((await new Stamp(ctx.db).read()) !== "current") return null;
     await new Sweeps(ctx).step(field);
     return null;
   },
@@ -499,6 +509,7 @@ export const unpin = mutation({
   args: { replicaId: v.string() },
   returns: v.null(),
   handler: async (ctx, { replicaId }) => {
+    await Stamp.admit(ctx);
     const writer = Writer.replica(replicaId).hex;
     const meter = new Meter(ctx);
     const more =
@@ -517,6 +528,7 @@ export const hosted = query({
   args: { rows: rowsValidator },
   returns: readValidator,
   handler: async (ctx, { rows }) => {
+    await new Stamp(ctx.db).ensure();
     const base = new Base(ctx.db, undefined);
     const lineages = await new Lineage(ctx.db).of(
       rows.map(({ table, rowId }) => ({ table, id: rowId })),
@@ -564,6 +576,7 @@ export const write = mutation({
   },
   returns: v.null(),
   handler: async (ctx, { writes }) => {
+    await Stamp.admit(ctx);
     const fields = new Writes(ctx.db);
     const placed: string[] = [];
     for (const { field, kind, place, base: read, written, search } of writes) {
@@ -612,6 +625,7 @@ export const wake = internalMutation({
   args: {},
   returns: v.null(),
   handler: async (ctx) => {
+    if ((await new Stamp(ctx.db).read()) !== "current") return null;
     const driver = await ctx.db.query("sequencers").first();
     if (driver === null) return null;
     if (driver.running) {
@@ -717,6 +731,7 @@ export const sequence = internalMutation({
   args: { field: v.string(), ids: v.array(v.id("queue")) },
   returns: v.null(),
   handler: async (ctx, { field, ids }) => {
+    if ((await new Stamp(ctx.db).read()) !== "current") return null;
     await new Batch(ctx).place(field, ids);
     await new Detached(ctx).wake(field);
     return null;
@@ -735,6 +750,7 @@ export const disclose = query({
   args: { field: v.string(), identity: v.optional(v.string()) },
   returns: capabilityValidator,
   handler: async (ctx, { field, identity }) => {
+    await new Stamp(ctx.db).ensure();
     const doc = await new Fields(ctx.db).row(field);
     if (doc === null) throw new EmbeddedInvariantError("sequencer: a disclosure of no field");
     return { seq: doc.seq, cap: (await Capabilities.open(ctx.db)).cap(identity, field, doc.seq) };
@@ -770,6 +786,7 @@ export const render = query({
     }),
   ),
   handler: async (ctx, { rows, built, identity }) => {
+    await new Stamp(ctx.db).ensure();
     const rendered = new Rendered(ctx.db);
     const secret = await Secret.find(ctx.db);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
@@ -835,6 +852,7 @@ export const feed = query({
     kept: v.number(),
   }),
   handler: async (ctx, { field, identity, after, limit, seq, cap }) => {
+    await new Stamp(ctx.db).ensure();
     // A field with no head yet answers nothing past seq 0 until its start, which this read's range
     // holds, so the feed runs again then.
     const doc = await new Fields(ctx.db).row(field);
@@ -907,6 +925,7 @@ export const open = mutation({
     capability: capabilityValidator,
   }),
   handler: async (ctx, { field, writer, pending, identity, seq, cap }) => {
+    await Stamp.admit(ctx);
     const doc = await new Fields(ctx.db).row(field);
     const capabilities = await Capabilities.open(ctx.db);
     // An open serves the head, not the log below it, so a capability of this caller and field
@@ -947,6 +966,7 @@ export const read = query({
   args: { ...holdArgs, after: v.bytes() },
   returns: v.object({ pages: v.array(v.bytes()), next: v.bytes(), done: v.boolean() }),
   handler: async (ctx, args) => {
+    await new Stamp(ctx.db).ensure();
     const hold = await new Snapshots(ctx.db).held(args);
     if (hold === null)
       throw new EmbeddedInvariantError("sequencer: a snapshot read after its close");
@@ -986,6 +1006,7 @@ export const close = mutation({
   args: holdArgs,
   returns: v.null(),
   handler: async (ctx, args) => {
+    await Stamp.admit(ctx);
     const hold = await new Snapshots(ctx.db).held(args);
     if (hold === null) return null;
     await ctx.db.delete(hold._id);
@@ -1003,6 +1024,7 @@ export const detach = mutation({
   args: { rows: deletedValidator },
   returns: v.null(),
   handler: async (ctx, { rows }) => {
+    await Stamp.admit(ctx);
     await new Detached(ctx).rows(rows);
     return null;
   },
@@ -1013,6 +1035,7 @@ export const reap = internalMutation({
   args: { field: v.string() },
   returns: v.null(),
   handler: async (ctx, { field }) => {
+    if ((await new Stamp(ctx.db).read()) !== "current") return null;
     await new Detached(ctx).step(field);
     return null;
   },

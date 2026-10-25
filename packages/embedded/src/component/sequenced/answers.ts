@@ -159,9 +159,14 @@ export type Read = Infer<typeof readValidator>;
  */
 export const stoodValidator = v.array(v.object({ field: v.string(), needs: v.number() }));
 
-/** Each field of `read` with the oldest seq its `B` reads (`Tops.stood`). */
+/**
+ * Each field of `read` with the oldest seq its `B` reads (`Tops.stood`); a field no head holds
+ * reads none, its `B` empty and unsealed (`Base.empty`).
+ */
 export function stood(read: Read | undefined): Infer<typeof stoodValidator> {
   return (read ?? []).flatMap((row) =>
-    row.fields.map(({ ref, base }) => ({ field: ref, needs: base.needs })),
+    row.fields.flatMap(({ ref, base }) =>
+      base.token === "" ? [] : [{ field: ref, needs: base.needs }],
+    ),
   );
 }

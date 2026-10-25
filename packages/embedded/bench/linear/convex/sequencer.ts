@@ -36,3 +36,15 @@ export const disclose = queryGeneric({
 // Convex keeps this module's evaluated context for the next call it serves, so a warm call
 // evaluates no module (the embedded server and its engine); the module keeps no state.
 export const experimental_reuseContext = true;
+
+/** Writes nothing: a call the `reset` check waits to see in the function log, after every slice's. */
+export const mark = mutationGeneric({
+  args: {},
+  handler: () => null,
+});
+
+/** Where the component's state stands against the deployment's wire contract. */
+export const standing = queryGeneric({
+  args: {},
+  handler: (ctx) => ctx.runQuery(components.embedded.contracts.read, {}),
+});

@@ -23,6 +23,16 @@ import type { FunctionReference } from "convex/server";
  */
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
+    contracts: {
+      read: FunctionReference<
+        "query",
+        "internal",
+        {},
+        "current" | "resetting" | "stalled" | "stale",
+        Name
+      >;
+      reset: FunctionReference<"mutation", "internal", {}, null, Name>;
+    };
     protocol: {
       bind: FunctionReference<
         "mutation",

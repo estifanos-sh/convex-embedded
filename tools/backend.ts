@@ -95,7 +95,12 @@ export class Backend {
           "--disable-beacon",
           join(scratch, "db.sqlite3"),
         ],
-        { stdio: ["ignore", log, log] },
+        // A plan's write rate (4 MiB/s) is throughput, not a transaction's semantics: the `reset`
+        // check seeds more than one slice reads in one burst.
+        {
+          stdio: ["ignore", log, log],
+          env: { ...process.env, MAX_BYTES_WRITTEN_PER_SECOND: String(1 << 30) },
+        },
       );
     const backend = new Backend(`http://127.0.0.1:${cloud}`, key, scratch, start);
     try {

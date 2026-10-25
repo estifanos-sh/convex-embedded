@@ -56,6 +56,18 @@ export class Tops {
     return (await this.row(seq)).seq;
   }
 
+  /**
+   * Whether any version of the field is held: none once a reset cleared it, or before any batch
+   * placed it. Read by the oldest, which a batch's newer versions never move.
+   */
+  async held(): Promise<boolean> {
+    this.#oldest ??= this.db
+      .query("versions")
+      .withIndex("by_field_and_seq", (q) => q.eq("field", this.field))
+      .first();
+    return (await this.#oldest) !== null;
+  }
+
   /** The newest version at or below `seq`, or the oldest held when none is. */
   async row(seq: number): Promise<Doc<"versions">> {
     const below = await this.#below(seq);

@@ -8,6 +8,7 @@ import { Grants } from "./grants";
 import { Pages, pageInputValidator, pageValidator, scopeValidator } from "./pages";
 import { Joins } from "./joins";
 import { Pass } from "./pass";
+import { Stamp } from "./stamp";
 import { internalMutation, mutation, query } from "./server";
 
 /** A re-run mutation reads and writes at most this many pages. */
@@ -27,6 +28,7 @@ export const read = query({
   args: { ...scopeValidator, pageIds: v.array(v.id("pages")) },
   returns: v.object({ epoch: v.number(), pages: v.array(v.union(pageDocument, v.null())) }),
   handler: async (ctx, { pageIds, ...scope }) => {
+    await new Stamp(ctx.db).ensure();
     if (pageIds.length > MAX_PAGES)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "An embedded page read names too many pages.");
     const pages = new Pages(ctx);
@@ -43,15 +45,20 @@ export const write = mutation({
     grant: v.optional(v.string()),
   },
   returns: v.array(v.id("pages")),
-  handler: async (ctx, { replaces, pages, grant, ...scope }) =>
-    await new Pages(ctx).write(scope, replaces, pages, grant),
+  handler: async (ctx, { replaces, pages, grant, ...scope }) => {
+    await Stamp.admit(ctx);
+    return await new Pages(ctx).write(scope, replaces, pages, grant);
+  },
 });
 
 /** The grant of a registration `digest` read under the scope, or `null` before the key exists. */
 export const sign = query({
   args: { ...scopeValidator, digest: v.string() },
   returns: v.union(v.string(), v.null()),
-  handler: async (ctx, { digest, ...scope }) => await new Grants(ctx).sign(scope, digest),
+  handler: async (ctx, { digest, ...scope }) => {
+    await new Stamp(ctx.db).ensure();
+    return await new Grants(ctx).sign(scope, digest);
+  },
 });
 
 /** Whether the deployment has a key: before it does, no read's registration is granted. */
@@ -69,6 +76,7 @@ export const redeem = mutation({
   args: { ...scopeValidator, digest: v.string(), grant: v.string() },
   returns: v.boolean(),
   handler: async (ctx, { digest, grant, ...scope }) => {
+    await Stamp.admit(ctx);
     const grants = new Grants(ctx);
     if (await grants.verify(scope, digest, grant)) return true;
     await grants.open();
@@ -87,6 +95,7 @@ export const acknowledge = mutation({
   },
   returns: v.null(),
   handler: async (ctx, { pageId, base, changed, removed, result, ...scope }) => {
+    await Stamp.admit(ctx);
     await new Pages(ctx).acknowledge(scope, pageId, base, changed, removed, result);
     return null;
   },
@@ -95,7 +104,10 @@ export const acknowledge = mutation({
 export const close = mutation({
   args: { ...scopeValidator, pageId: v.id("pages") },
   returns: v.boolean(),
-  handler: async (ctx, { pageId, ...scope }) => await new Pages(ctx).delete(scope, pageId),
+  handler: async (ctx, { pageId, ...scope }) => {
+    await Stamp.admit(ctx);
+    return await new Pages(ctx).delete(scope, pageId);
+  },
 });
 
 /** One step of the pass `key` names (`Pass`). */
@@ -103,6 +115,7 @@ export const pass = internalMutation({
   args: { key: v.string() },
   returns: v.null(),
   handler: async (ctx, { key }) => {
+    if ((await new Stamp(ctx.db).read()) !== "current") return null;
     await new Pass(ctx).run(key, async (work) => {
       switch (work.pass) {
         case "prune":
@@ -131,6 +144,7 @@ export const rotate = mutation({
   args: {},
   returns: v.number(),
   handler: async (ctx) => {
+    await Stamp.admit(ctx);
     const { from, to } = await new Pages(ctx).rotate();
     await new Pass(ctx).start({ pass: "release", selection: { epoch: from } });
     return to;
@@ -146,6 +160,7 @@ export const remove = mutation({
   args: { identity: v.optional(v.string()), replicaId: v.string() },
   returns: v.null(),
   handler: async (ctx, selection) => {
+    await Stamp.admit(ctx);
     await new Pass(ctx).start({ pass: "release", selection });
     await ctx.scheduler.runAfter(0, api.sequencer.unpin, { replicaId: selection.replicaId });
     return null;

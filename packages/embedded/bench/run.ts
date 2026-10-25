@@ -117,6 +117,7 @@ const CHECKS = [
   "refused",
   "withheld",
   "mismatch",
+  "reset",
   "demand",
   "overlap-open",
   "overlap-change",
@@ -725,6 +726,11 @@ const backendRace = async (
         ...built,
         EMBEDDED_LINEAR_STORES: stores,
         EMBEDDED_BENCH_URL: backend.url,
+        // The `reset` check writes a component table as an operator does, `convex import`
+        // against this backend.
+        ...backend.env,
+        EMBEDDED_BENCH_PROJECT: project,
+        EMBEDDED_BENCH_CONVEX: workspace.bin("convex"),
       });
       // The check `restart` asks for the backend's restart over its channel, and is answered
       // once the backend answers again.

@@ -10,6 +10,7 @@
 
 import type * as bounds from "../bounds.js";
 import type * as collection from "../collection.js";
+import type * as contracts from "../contracts.js";
 import type * as definitions from "../definitions.js";
 import type * as grants from "../grants.js";
 import type * as joins from "../joins.js";
@@ -20,6 +21,7 @@ import type * as pages from "../pages.js";
 import type * as pass from "../pass.js";
 import type * as protocol from "../protocol.js";
 import type * as replicas from "../replicas.js";
+import type * as reset from "../reset.js";
 import type * as rev from "../rev.js";
 import type * as revision from "../revision.js";
 import type * as rows from "../rows.js";
@@ -74,6 +76,7 @@ import type * as sequenced_tracks from "../sequenced/tracks.js";
 import type * as sequenced_writes from "../sequenced/writes.js";
 import type * as sequencer from "../sequencer.js";
 import type * as server from "../server.js";
+import type * as stamp from "../stamp.js";
 import type * as time from "../time.js";
 import type * as uploads from "../uploads.js";
 
@@ -87,6 +90,7 @@ import { anyApi, componentsGeneric } from "convex/server";
 const fullApi: ApiFromModules<{
   bounds: typeof bounds;
   collection: typeof collection;
+  contracts: typeof contracts;
   definitions: typeof definitions;
   grants: typeof grants;
   joins: typeof joins;
@@ -97,6 +101,7 @@ const fullApi: ApiFromModules<{
   pass: typeof pass;
   protocol: typeof protocol;
   replicas: typeof replicas;
+  reset: typeof reset;
   rev: typeof rev;
   revision: typeof revision;
   rows: typeof rows;
@@ -151,6 +156,7 @@ const fullApi: ApiFromModules<{
   "sequenced/writes": typeof sequenced_writes;
   sequencer: typeof sequencer;
   server: typeof server;
+  stamp: typeof stamp;
   time: typeof time;
   uploads: typeof uploads;
 }> = anyApi as any;

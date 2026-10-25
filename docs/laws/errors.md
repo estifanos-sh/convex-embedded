@@ -120,4 +120,6 @@ words. A refusal of a handler's port call reaches the handler as an `Error` carr
 `refusal` as properties, which a throw that lets it through keeps; no text marks it. A native call that answers no record (open, close, delete) hands its host the same record
 as one JSON object of code, refusal and message. `EMBEDDED_RUNTIME` is the code of every failure
 of the device-local runtime itself, a tab running another version of the application among them:
-`EMBEDDED_PROTOCOL_MISMATCH` names only a device's wire contract against a deployment's.
+`EMBEDDED_PROTOCOL_MISMATCH` names only a wire contract against another: a device's against a
+deployment's, or, until a reset ends, the state a deployment's component holds against its code's
+("Contracts", Reset), which a hosted call of the state is refused with meanwhile.

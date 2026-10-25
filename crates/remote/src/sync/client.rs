@@ -88,6 +88,9 @@ pub struct SyncClient {
     /// From [`Self::pause`] until the next `Authenticate` is queued: the mutations and actions
     /// requested meanwhile, which no socket takes before the identity they were made for.
     paused: Option<BTreeSet<SessionRequestSeqNumber>>,
+    /// The mutations the deployment refused while its state is reset to this build's contract,
+    /// until their owner takes them ([`Self::refused`]) to send again once the reset ends.
+    refused: BTreeMap<SessionRequestSeqNumber, (UdfPath, SerializedArgs)>,
 }
 
 impl Default for SyncClient {
@@ -121,6 +124,7 @@ impl SyncClient {
             authenticated: false,
             withheld: BTreeMap::new(),
             paused: None,
+            refused: BTreeMap::new(),
         }
     }
 
@@ -280,6 +284,15 @@ impl SyncClient {
         };
         self.request(request_id, &message);
         self.mutations.insert(request_id, (message, at));
+    }
+
+    /// The mutation numbered `request` the deployment refused while its state was reset to this
+    /// build's contract, taken out: its owner sends it again under a new number, or drops it.
+    pub fn refused(
+        &mut self,
+        request: SessionRequestSeqNumber,
+    ) -> Option<(UdfPath, SerializedArgs)> {
+        self.refused.remove(&request)
     }
 
     /// Numbers the session's requests from `next`, past every request an earlier client of the
@@ -620,9 +633,18 @@ impl SyncClient {
                 if let Some(ts) = ts {
                     self.observe(ts);
                 }
-                let Some((_, at)) = self.mutations.remove(&request_id) else {
+                let Some((message, at)) = self.mutations.remove(&request_id) else {
                     return Err("Invalid request id from server".to_owned());
                 };
+                if let (
+                    FunctionResult::ConvexError(error),
+                    ClientMessage::Mutation { udf_path, args, .. },
+                ) = (&result, message)
+                {
+                    if crate::protocol::resetting(error) {
+                        self.refused.insert(request_id, (udf_path, args));
+                    }
+                }
                 self.handed.remove(&request_id);
                 if let Some(ts) = ts {
                     self.committed.insert(request_id, (ts, at));
@@ -669,7 +691,9 @@ impl SyncClient {
     }
 
     /// A result reaches its subscribers only while the query is still in the local set; one the
-    /// deployment computed before learning of an unsubscribe is dropped.
+    /// deployment computed before learning of an unsubscribe is dropped. A refusal while the
+    /// deployment's state is reset to this build's contract reaches none: the query re-runs when
+    /// the reset ends, and its subscribers keep what they held until then.
     fn apply(&mut self, modification: StateModification) {
         let (query_id, result) = match modification {
             StateModification::QueryUpdated {
@@ -696,6 +720,10 @@ impl SyncClient {
             }
         };
         self.older_queries.remove(&query_id);
+        if matches!(&result, FunctionResult::ConvexError(error) if crate::protocol::resetting(error))
+        {
+            return;
+        }
         if self.keys.contains_key(&query_id) {
             self.results.write(query_id, result);
         }

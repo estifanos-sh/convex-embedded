@@ -33,7 +33,7 @@ keyed domain, and one `Hex`.
 and fails unless both languages' `Hasher` reproduce it. The generated call table (`crates/binding/src/call.rs`, `src/storage/call.ts`) holds both sides of
 every transport, the host's ABIs included, to `BINDING_DECLARATION`'s operations. A store's physical layout is not a contract: the store derives its layout identity at
 runtime from the manifests of its keyspaces (each table's name and tag, the key and record
-encodings) and the bytes its record codecs write (`StoreContract`): a
+encodings, and the `wire` identity, "Reset") and the bytes its record codecs write (`StoreContract`): a
 record of every kind, and of every enum variant, optional branch and bootstrap state a codec
 writes differently, is written from fixed values by the product's own writers
 (`storage::Samples`, `crates/storage/src/store/records.rs`; each enum's samples a chain through a
@@ -63,6 +63,59 @@ Do not add compatibility aliases, numeric identity forms, hand-maintained protoc
 translation paths for retired layouts; an incompatible artifact or store is rebuilt. The outbox
 is the one exception (Principle 9 names it): each of its versions is read by every later version,
 and a change to what it holds is a new version that every later version also reads.
+
+## Reset
+
+A rotation of the `wire` identity resets the deployment's state: nothing a component holds is
+read across contracts. The component stamps the contract its state was written under (`contracts`,
+one row, `component/stamp.ts`), and the store's layout identity names the `wire` identity too
+(`Table::generation_manifest`), so a release's devices open their stores emptied, their outboxes
+carrying every write they had not sent ("The outbox"). Precisely:
+
+- Detection is an event. From a release whose stamp the component's state does not carry (it names
+  another contract, or none), every call that reads or writes that state is refused as below, so no
+  device of this contract reads the older one's state into its store and no write lands on state the
+  reset then clears; a component holding none of that state is current under any stamp, and its
+  first mutation stamps it (`Stamp.admit`). A refusal rolls its transaction back, so no refused call
+  can begin the reset: the identity read (`embedded:pull` `identity`) answers `resetting` while the
+  state is not current, `stalled` once the slice the stamp names has failed, been canceled or gone
+  (`Reset.stalled`, whose read of that job is run again when the job's state moves), and a device
+  sends `embedded:push` `reset` (`contracts.reset`: `Stamp.begin`, then `Reset.revive`) on each such
+  answer, which begins the reset or schedules its slice again, and holds its identity read
+  subscribed until that read answers otherwise, which is the reset's last slice moving the stamp
+  (`crates/remote/src/driver/ops.rs`, `park`). Convex offers a component no hook at deploy, so no
+  call sooner can begin it, and a deployment no device of the release reaches stays refused.
+- The reset (`component/reset.ts`) is metered slices, each a mutation that deletes what its meter
+  allows and schedules the next with `ctx.scheduler`, until no table it clears holds a row; a slice
+  that stops inside a table leaves the rest for the next to find by the same read, so no cursor is
+  kept. It clears, heads first, every table a contract shaped: the sequenced fields' heads, rendered
+  values and starts, floors, sweeps, detached markers, snapshot holds, pins, queue and its names,
+  records, placements, log pages, versions, standing tracks, fold cursors and spaces, id index,
+  retirement entries and pages; each writer's admission, receipts and ancestry; every replica's
+  pages, members and redemptions; uploads; every pass's marker; and the joins. It keeps what no
+  contract shapes: each row's lineage (`insertions`, `mints`, `minters`, and the lineage rows of
+  `rendered`), the revisions, the deployment's secret, the row-sync epoch and the driver's row. Of
+  the app's tables it writes only a searched text's copy, emptied through the handle its head held,
+  as the placement that empties the text writes it. The stamp names the slice scheduled (`job`),
+  which is how a stalled reset is told apart.
+- Until it ends, every component call that reads or writes that state (a hosted read or write, a
+  page, a hold, a push, a feed or snapshot, an upload) is refused `EMBEDDED_PROTOCOL_MISMATCH` with
+  `expected` naming this contract, writing nothing, so no read sees state partly cleared; a query so
+  refused reads the stamp, so its next run is the reset's end. A device takes such a refusal of a
+  query it holds (one expecting its own contract) as no answer: the query stays subscribed, its
+  subscribers keep what they held, loading where they held nothing, and its next answer is the
+  reset's end (`crates/remote/src/sync/client.rs`, `apply`); a page, push or other round trip of its
+  own so refused is held, and sent again under a new request number once its identity read answers
+  that the reset ended (`Operations::hold`). A hosted mutation an application called is answered the
+  refusal, as Convex's client would be. The background passes (batches, floors, sweeps, detached and
+  page passes) do nothing until it ends.
+- Once it ends, the stamp is current, every collaborative field of every app row is its kind's empty
+  value at seq 0 under the `fieldRef` its row's lineage names (no head stands, "Disclosure"), every
+  plain column is as it was, and every revision is kept. A device reads that state from its emptied
+  store's first pages; a write its outbox replays is a push like any other, and one that writes a
+  collaborative field starts it from the value it writes ("Fields"): a record that read such a field
+  at seq 0 reads its `B` as the kind's empty value, standing on no version (`Reads`, `stood`), as a
+  field no head ever held does.
 
 ## The outbox
 

@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     chunk::TransitionChunkDecoder,
+    codec::Object,
     config::{RemoteConfig, RemoteFunction, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY},
     protocol,
     push::ReplicaId,
@@ -685,6 +686,24 @@ impl Session {
             protocol::pull_function()?,
             protocol::identity_args(&[CURRENT_WIRE_CONTRACT_ID]),
         )?;
+        Ok(())
+    }
+
+    /// Whether `embedded:pull identity` answered that the deployment's state is another wire
+    /// contract's, or being reset to this one, its reset running or stalled
+    /// (docs/laws/contracts.md, Reset).
+    pub(crate) fn resetting(result: Option<&FunctionResult>) -> bool {
+        matches!(result, Some(FunctionResult::Value(value)) if value.get("resetting").is_some_and(|resetting| *resetting != Value::Null))
+    }
+
+    /// Begins the reset an identity read answered `resetting`: a deployment whose reset runs, or
+    /// whose state is current, does nothing.
+    pub(crate) fn reset(&mut self) -> RemoteResult<()> {
+        let args = Object::default()
+            .text("kind", "reset")
+            .value("runtime", self.config.runtime.value())
+            .request();
+        self.mutation(Waiter::Reset, protocol::push_function()?, args)?;
         Ok(())
     }
 

@@ -8,6 +8,7 @@ import { Base } from "./base";
 import type { Folded } from "./branch";
 import { Fields } from "./fields";
 import { Lineage } from "./lineage";
+import { Tops } from "./tops";
 
 /**
  * What a record's handler reads of collaborative fields (docs/laws/component.md): each row's
@@ -86,7 +87,7 @@ export class Reads {
       }
       if (head === null) return Base.empty(kind);
       base = head;
-    }
+    } else if (base === 0 && !(await new Tops(this.db, ref).held())) return Base.empty(kind);
     return this.base.seal(
       this.writer.bytes,
       ref,

@@ -121,3 +121,8 @@ Nothing is added to an app table's schema.
   is read at its head, which only a run that reads otherwise than its device's does.
 - A page whose run read a field runs again whenever the field's sequencer moves it, since the
   rendered value it read is rewritten; a field its run did not read moves it only at its start.
+- The component's state is one wire contract's (`contracts`, `component/stamp.ts`): a release
+  that rotates the contract clears it, every table above but a row's lineage, in the slices of a
+  reset ("Contracts", Reset), and until the reset ends no call reads or writes it. So every
+  collaborative field restarts at its kind's empty value at seq 0, and no state one contract wrote
+  is read by another's code.

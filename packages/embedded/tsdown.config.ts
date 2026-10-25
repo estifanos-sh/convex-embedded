@@ -17,6 +17,7 @@ const entry = {
   "bun/worker": "src/bun/worker.ts",
   "component/convex.config": "src/component/convex.config.ts",
   "component/_generated/component": "src/component/_generated/component.ts",
+  "component/contracts": "src/component/contracts.ts",
   "component/protocol": "src/component/protocol.ts",
   "component/sequencer": "src/component/sequencer.ts",
   "component/rev": "src/component/rev.ts",
@@ -41,6 +42,7 @@ const entry = {
 const COMPONENT = new Set([
   "component/convex.config",
   "component/schema",
+  "component/contracts",
   "component/protocol",
   "component/rev",
   "component/rows",
