@@ -309,6 +309,11 @@ pub(crate) struct Meter {
     /// What the replay is predicted to spend beyond `used`, held to Convex's own limits whatever
     /// a nested call narrowed `limits` to.
     predicted: [u64; COUNT],
+    /// The run is a page's, held to its limits ([`Self::pages`]).
+    page: bool,
+    /// The documents and bytes a page's paginated read yielded, which count toward Convex's limits
+    /// alone.
+    paged: [u64; 2],
 }
 
 impl Meter {
@@ -328,7 +333,25 @@ impl Meter {
             spans: FxHashMap::default(),
             replay: None,
             predicted: [0; COUNT],
+            page: false,
+            paged: [0; 2],
         }
+    }
+
+    /// Holds a replicated query's run to what the deployment's run of its page may read
+    /// (`server/page.ts`, `PAGE_LIMITS`), so a query the deployment refuses `limitExceeded` is
+    /// refused here too (docs/laws/identity.md, Bounds). Its paginated read is the exception: the
+    /// deployment reads its rows as pieces of the page, each a run of its own ([`Self::paged`]).
+    pub(crate) fn pages(&mut self) {
+        for (metric, limit) in [
+            (Metric::DocumentsRead, Limits::PAGE_DOCUMENTS_READ),
+            (Metric::BytesRead, Limits::PAGE_BYTES_READ),
+            (Metric::DatabaseQueries, Limits::PAGE_INDEX_RANGES),
+        ] {
+            let held = &mut self.limits[metric.at()];
+            *held = (*held).min(limit as u64);
+        }
+        self.page = true;
     }
 
     /// Holds the run to its record's replay from here on, starting with what the push holds back
@@ -877,6 +900,52 @@ impl Meter {
             ),
             (Metric::BytesRead, i64::try_from(size).unwrap_or(i64::MAX)),
         ])
+    }
+
+    /// `rows` rows a paginated read yielded, `size` their size in bytes: a page's count toward
+    /// Convex's limits alone, any other run's as every read's do.
+    pub(crate) fn paged(
+        &mut self,
+        table: &str,
+        rows: usize,
+        size: usize,
+    ) -> Result<(), StorageError> {
+        if !self.page {
+            return self.rows(table, rows, size);
+        }
+        if table.starts_with('_') {
+            return Ok(());
+        }
+        for (at, (metric, added)) in [(Metric::DocumentsRead, rows), (Metric::BytesRead, size)]
+            .into_iter()
+            .enumerate()
+        {
+            self.paged[at] = self.paged[at].saturating_add(added as u64);
+            if self.used[metric.at()].saturating_add(self.paged[at]) > metric.limit() {
+                return Err(refuse(metric, metric.limit()));
+            }
+        }
+        Ok(())
+    }
+
+    /// The documents and bytes a paginated read may still yield: within Convex's limits beside
+    /// what the run read for a page's, within the limits in force for any other run.
+    pub(crate) fn paged_residual(&self) -> (usize, usize) {
+        if !self.page {
+            return self.residual();
+        }
+        let left = |metric: Metric, paged: u64| {
+            usize::try_from(
+                metric
+                    .limit()
+                    .saturating_sub(self.used[metric.at()].saturating_add(paged)),
+            )
+            .unwrap_or(usize::MAX)
+        };
+        (
+            left(Metric::DocumentsRead, self.paged[0]),
+            left(Metric::BytesRead, self.paged[1]),
+        )
     }
 
     /// A point read of `id` in `table`: one read of its id index, charged once.

@@ -36,6 +36,7 @@ import { EndedCheck } from "./ended";
 import { IdleCheck } from "./idle";
 import { SigninCheck } from "./signin";
 import { RefsCheck } from "./refs";
+import { ReadsCheck } from "./reads";
 import { StoredCheck } from "./stored";
 import { ReloadCheck } from "./reload";
 import { Device } from "./device";
@@ -95,6 +96,12 @@ import { Verdict } from "./verdict";
  * - `refs`: docs/laws/identity.md (References): an id a device minted offline, held in an
  *   argument validated `v.string()` and stored as a string, reaches the deployment as the row's
  *   hosted id, whether its row settled before the write naming it or queued with it (`refs.ts`).
+ * - `reads`: Principle 1 and docs/laws/pages.md (a device's own write reads back at once): offline,
+ *   a held watch, a query call and a store reopened answer the device's commit, a built view
+ *   joined with a rewritten row, an unindexed read with an inserted row and a refused watch with
+ *   the row that lifts its refusal, and keep answering it once healed; and identity.md (Bounds):
+ *   a device run past a page's read limit is refused `limitExceeded` as the deployment's is
+ *   (`reads.ts`).
  * - `idle`: replication reads `online` and `idle` only once nothing is queued, in flight or owed:
  *   a fresh signed-out store holding no query gets there, and a watched page's `ack` and the
  *   watch's answer after it hold it back (`idle.ts`).
@@ -243,7 +250,7 @@ const SPECS: Record<string, Spec> = {
   offline: { devices: 2, notes: 1, into: one, drain: true, network: true },
   restart: { devices: 2, notes: 1, into: one, restart: true },
   failover: { devices: 2, notes: 1, into: one, failover: FAILOVER },
-  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`, `nested.ts`, `unread.ts`, `signin.ts`, `refs.ts`, `stored.ts`, `idle.ts`, `held.ts`, `collect.ts`, `unions.ts`): the rest of this file
+  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`, `nested.ts`, `unread.ts`, `signin.ts`, `refs.ts`, `reads.ts`, `stored.ts`, `idle.ts`, `held.ts`, `collect.ts`, `unions.ts`): the rest of this file
   // never reads them.
   search: { devices: 3, notes: 0, into: one },
   files: { devices: 3, notes: 0, into: one },
@@ -255,6 +262,7 @@ const SPECS: Record<string, Spec> = {
   unread: { devices: 1, notes: 0, into: one },
   signin: { devices: 1, notes: 0, into: one },
   refs: { devices: 1, notes: 0, into: one },
+  reads: { devices: 1, notes: 0, into: one },
   stored: { devices: 1, notes: 0, into: one },
   idle: { devices: 1, notes: 0, into: one },
   ended: { devices: 1, notes: 0, into: one },
@@ -472,6 +480,8 @@ if (workload === "search") {
   await new SigninCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "refs") {
   await new RefsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "reads") {
+  await new ReadsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "stored") {
   await new StoredCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reload") {

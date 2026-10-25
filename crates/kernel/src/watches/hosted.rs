@@ -826,7 +826,7 @@ impl Watches {
                 let store = Arc::clone(&self.store);
                 let mut outcome = Err(StorageError::Ended);
                 let job = store.job(&mut |_| {
-                    outcome = self.landed(watch, scoped, lens);
+                    outcome = self.landed(watch, reads, scoped, lens);
                 });
                 match job.and(outcome) {
                     Ok(Ok(landed)) => self.failed(watch, reads, answer_of(done), landed),
@@ -851,12 +851,53 @@ impl Watches {
     ) -> Result<Result<Served, binding::CoreAnswer>, StorageError> {
         if scoped {
             self.scoping(watch, lens);
+            if !reads.waiting && self.own(watch, reads, lens)? {
+                return Ok(Ok(Served {
+                    cache: None,
+                    complete: true,
+                    local: true,
+                }));
+            }
             if let Some(refused) = self.refusal(watch) {
                 return Ok(Err(refused));
             }
         }
         self.serve(watch, (bytes, value), reads, scoped, lens)
             .map(Ok)
+    }
+
+    /// Whether the run read a row a write of this device still stands on, or one the deployment
+    /// never received: the device's own commit answers it then, over the deployment's copy and its
+    /// refusal alike, as Convex invalidates a read on any write to a document it read
+    /// (docs/laws/pages.md). A refusal the deployment gave before that write refused what the
+    /// write since changed, so it is dropped, never handed again once the write settles. Each row
+    /// is asked of the store once, then again only once a write of this device reaches it, or
+    /// while it is an edit.
+    fn own(&mut self, watch: Watch, reads: &Reads, lens: &Lens<'_>) -> Result<bool, StorageError> {
+        let store = Arc::clone(&self.store);
+        let Some(entry) = self.watched.get_mut(&watch) else {
+            return Ok(false);
+        };
+        let view = &mut entry.view;
+        let moved = view.edits.refresh(&store, lens.partition)?;
+        if let Some(reading) = view
+            .retained
+            .as_mut()
+            .and_then(|kept| kept.reading.as_mut())
+        {
+            reading.touch(&store, &moved)?;
+        }
+        if !view.edits.read(&store, &reads.set.docs)? {
+            return Ok(false);
+        }
+        if let Some(held) = view
+            .described
+            .as_ref()
+            .and_then(|described| described.held.as_ref())
+        {
+            self.hosts.refusals.remove(held.key());
+        }
+        Ok(true)
     }
 
     /// `describe`, reporting a failure once per distinct message and holding the watch's
@@ -946,11 +987,12 @@ impl Watches {
     }
 
     /// Whether the deployment's copy of what `watch` reads has landed for a run that threw, or
-    /// the deployment's refusal of it: a watch of the device alone or one whose subscription is
-    /// not formed has no copy to wait for.
+    /// the deployment's refusal of it: a watch of the device alone, one whose subscription is not
+    /// formed, and one whose run read the device's own write have no copy to wait for.
     fn landed(
         &mut self,
         watch: Watch,
+        reads: &Reads,
         scoped: bool,
         lens: &Lens<'_>,
     ) -> Result<Result<bool, binding::CoreAnswer>, StorageError> {
@@ -960,6 +1002,9 @@ impl Watches {
         let Some(key) = self.scoping(watch, lens) else {
             return Ok(Ok(true));
         };
+        if self.own(watch, reads, lens)? {
+            return Ok(Ok(true));
+        }
         if let Some(refused) = self.refusal(watch) {
             return Ok(Err(refused));
         }
@@ -1033,7 +1078,7 @@ impl Watches {
 
     /// The retained result `kept` read back over the run that returned `bytes`, which the run
     /// decoded to `value` when it did: the value is decoded once a run, and the store asked only of
-    /// the rows a write since reached (`edits`).
+    /// the rows a write since reached (`edits`, refreshed by [`Self::own`]).
     fn answer(
         &mut self,
         watch: Watch,
@@ -1052,12 +1097,8 @@ impl Watches {
             &decoded
         };
         let store = Arc::clone(&self.store);
-        let moved = edits.refresh(&store, lens.partition)?;
         let reading = match &mut kept.reading {
-            Some(reading) => {
-                reading.touch(&store, &moved)?;
-                reading
-            }
+            Some(reading) => reading,
             None => kept.reading.insert(Reading::new(&kept.entry, &store)?),
         };
         let standing = reading.stands(&store, edits, (reads.foreign, &reads.misses), value)?;

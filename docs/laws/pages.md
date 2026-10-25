@@ -95,10 +95,19 @@ A row counts as changed while a write of this device to it is pending, whatever 
 left, a write that restores the deployment's value included: Convex invalidates a read on any write
 to the document it read, not on a changed value. The watch runs again and answers what that run
 returns; whether the answer then shows an edit is that run's output against the deployment's copy,
-compared by bytes, never a second notion of a write that restores. Reading a retained result back
-over a rerun asks the store only of the rows a write of this device reached since the last run
-read it back, and of the edits still pending among its rows, never of every row it returns; the
-run's value is decoded once.
+compared by bytes, never a second notion of a write that restores. A run that read such a row, or
+one the deployment never received (the device's own insert), answers itself, online and offline,
+over the deployment's copy and over the deployment's refusal of the query alike
+(`crates/kernel/src/watches/hosted.rs`, `own`): a value the handler builds around a row, a read the
+store cannot answer whole (a read with no index), and a query the deployment refused that the
+device's write lets return all show the device's commit, as its query calls and a store opened
+again do. Once the write settles, a page's watch answer from before the commit of the push the
+deployment answered is taken up only once the results reach that commit
+(`crates/remote/src/driver/rows.rs`, `pushed`), as Convex's client holds a mutation's result
+until a transition reaches it: no answer older than the device's settled write replaces it.
+Reading a retained result back over a rerun asks the store only of the rows a write of this device
+reached since the last run read it back, and of the edits still pending among its rows, never of
+every row it returns; the run's value is decoded once.
 
 A page answers from its rows and each collaborative field's head ("App tables and the component"),
 read with the rows' collaborative values in one call a read batch: the lineage id of a row a replica

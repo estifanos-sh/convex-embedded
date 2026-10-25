@@ -102,6 +102,12 @@ export default defineEmbeddedSchema({
     "run",
     "n",
   ]),
+  // The `reads` check's rows (`bench/reads.ts`): a head row, its detail, an optional marker and
+  // a bulk run, which the check's queries read by index, by id and unindexed.
+  reads: replicatedTable({ run: v.string(), n: v.number(), body: v.string() }).index("by_run", [
+    "run",
+    "n",
+  ]),
   // The `refused` check's rows (`bench/refused.ts`), a page of which the device's store refuses
   // while the bench tampers with its answers.
   refused: replicatedTable({

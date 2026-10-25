@@ -19,6 +19,7 @@ import { WIRE_PAGE_ROWS } from "../contract/generated";
 import { hashDocument, hashValue } from "../lib/hash";
 import { Domain } from "../lib/domain";
 import { Limit } from "../lib/limit";
+import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { record } from "../lib/record";
 import { unbase64 } from "../lib/base64";
@@ -47,9 +48,9 @@ import { Identities } from "./identities";
 export const PAGE_ROWS = WIRE_PAGE_ROWS;
 /** What one run of a page's handler may read. */
 export const PAGE_LIMITS = {
-  bytesRead: 2 * 1_024 * 1_024,
-  databaseQueries: 512,
-  documentsRead: 2_048,
+  bytesRead: LIMITS.pageBytesRead,
+  databaseQueries: LIMITS.pageIndexRanges,
+  documentsRead: LIMITS.pageDocumentsRead,
 };
 
 const scope = { replicaId: v.string(), epoch: v.number(), runtime: runtimeRequestValidator };

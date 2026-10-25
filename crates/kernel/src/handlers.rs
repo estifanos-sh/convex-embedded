@@ -667,6 +667,9 @@ impl Handlers {
             },
             request,
         );
+        if call.kind == Kind::Query && placement == Placement::Replicated {
+            state.meter.pages();
+        }
         let mut time = cx.now.wall_ms();
         if call.kind == Kind::Mutation {
             match Self::start(cx.store, &mut state, call, &name, &args, &paths, placement) {

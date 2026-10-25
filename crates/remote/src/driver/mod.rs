@@ -939,6 +939,9 @@ impl RemoteDriver {
         let Some(waiter) = self.session.ops.answered(answered.request_id) else {
             return Ok(());
         };
+        if matches!(waiter, Waiter::Push) {
+            self.rows.pushed(answered.ts);
+        }
         if let Waiter::Mutation { call } = waiter {
             self.hosted
                 .answered(&mut self.session, call, answered.result, answered.ts);

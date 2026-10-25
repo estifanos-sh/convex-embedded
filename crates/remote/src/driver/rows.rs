@@ -502,6 +502,10 @@ pub(crate) struct RowsLane {
     /// The newest fence a re-run or an `ack` set: until the results reach it, the deployment's
     /// write is not yet one the watches have answered after.
     through: Option<Timestamp>,
+    /// The commit of the newest push the deployment answered. A watch's answer from before it
+    /// does not hold the writes that push settled on the device, so it is taken up only once the
+    /// results reach it, as Convex's client holds a mutation's result until a transition does.
+    pushed: Option<Timestamp>,
     /// Pages whose watch split or answered against a base the store does not hold, that no
     /// re-run has taken up yet.
     backlog: Backlog,
@@ -1223,6 +1227,7 @@ impl RowsLane {
         self.backlog.clear();
         self.fences.clear();
         self.through = None;
+        self.pushed = None;
     }
 
     /// The session connected again, which runs every query again as Convex's client does: each
@@ -2140,6 +2145,11 @@ impl RowsLane {
         }
     }
 
+    /// The deployment answered a push it committed at `at`.
+    pub(crate) fn pushed(&mut self, at: Option<Timestamp>) {
+        self.pushed = self.pushed.max(at);
+    }
+
     /// Looks at `page_id`'s watch again: what it waited on has ended.
     fn unpark(&mut self, page_id: &str) {
         if self.parked.remove(page_id) {
@@ -2172,13 +2182,12 @@ impl RowsLane {
             self.parked.insert(page_id.to_owned());
             return Ok(());
         }
-        if let Some(fence) = self.fences.get(page_id) {
-            if let Some(at) = fence.filter(|at| session.base.version().ts < *at) {
-                self.fenced.insert((at, page_id.to_owned()));
-                return Ok(());
-            }
-            self.fences.remove(page_id);
+        let fence = self.fences.get(page_id).copied().flatten().max(self.pushed);
+        if let Some(at) = fence.filter(|at| session.base.version().ts < *at) {
+            self.fenced.insert((at, page_id.to_owned()));
+            return Ok(());
         }
+        self.fences.remove(page_id);
         match results.get(&watch.subscriber_id) {
             Some(FunctionResult::Value(_)) => {}
             Some(result) => return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, result)),

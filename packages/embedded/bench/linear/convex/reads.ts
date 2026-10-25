@@ -1,0 +1,85 @@
+import { ConvexError, v } from "convex/values";
+
+import { replicated } from "./embedded";
+
+/** Row `n` of `run` holding `body`. */
+export const insert = replicated.mutation({
+  args: { run: v.string(), n: v.number(), body: v.string() },
+  handler: async (ctx, { run, n, body }) => await ctx.db.insert("reads", { run, n, body }),
+});
+
+/** Rows `from` to `from + count` of `run`, each holding `x`. */
+export const bulk = replicated.mutation({
+  args: { run: v.string(), from: v.number(), count: v.number() },
+  handler: async (ctx, { run, from, count }) => {
+    for (let n = from; n < from + count; n += 1)
+      await ctx.db.insert("reads", { run, n, body: "x" });
+    return null;
+  },
+});
+
+/** Rewrites row `n` of `run`'s body. */
+export const bump = replicated.mutation({
+  args: { run: v.string(), n: v.number(), body: v.string() },
+  handler: async (ctx, { run, n, body }) => {
+    const row = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .unique();
+    if (row !== null) await ctx.db.patch(row._id, { body });
+    return null;
+  },
+});
+
+/**
+ * The head row `id` as an object the handler builds, beside its detail's body (row 1 of its run):
+ * a value naming the head's `_id` that is no stored row, as an application's view of a record
+ * joined with what it holds elsewhere is.
+ */
+export const view = replicated.query({
+  args: { id: v.id("reads") },
+  handler: async (ctx, { id }) => {
+    const head = await ctx.db.get(id);
+    if (head === null) return null;
+    const detail = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", head.run).eq("n", 1))
+      .unique();
+    return { _id: head._id, run: head.run, detail: detail?.body ?? null };
+  },
+});
+
+/** Every row of `run`, read with no index. */
+export const all = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    await ctx.db
+      .query("reads")
+      .filter((q) => q.eq(q.field("run"), run))
+      .collect(),
+});
+
+/** The marker row 2 of `run`'s body, refused while it is absent. */
+export const gated = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const marker = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", 2))
+      .unique();
+    if (marker === null) throw new ConvexError("gated");
+    return marker.body;
+  },
+});
+
+/** How many of the first `count` rows of `run` exist. */
+export const heavy = replicated.query({
+  args: { run: v.string(), count: v.number() },
+  handler: async (ctx, { run, count }) =>
+    (
+      await ctx.db
+        .query("reads")
+        .withIndex("by_run", (q) => q.eq("run", run))
+        .take(count)
+    ).length,
+});

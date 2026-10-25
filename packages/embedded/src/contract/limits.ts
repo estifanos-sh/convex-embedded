@@ -70,6 +70,15 @@ export const LIMITS_DECLARATION = {
   callIndexRanges: 128,
   fieldIndexRanges: 32,
   /**
+   * What one run of a page's query may read beside the rows of its paginated read, which the
+   * deployment tiles into pieces (`server/page.ts`, the page's `transactionLimits`). A device's
+   * run of a replicated query is held to the same, so a query the deployment refuses
+   * `limitExceeded` is refused on the device too (docs/laws/identity.md, Bounds).
+   */
+  pageDocumentsRead: 2048,
+  pageBytesRead: 2_097_152,
+  pageIndexRanges: 512,
+  /**
    * The most the deployment's replay of a record spends beyond what its handler's own reads and
    * writes count (docs/laws/identity.md, Bounds; `server/mutation.ts` `replay`), which a device's
    * meter adds to its run of a record it will push, so a run the replay would carry past a Convex

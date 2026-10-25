@@ -950,6 +950,8 @@ impl Session<'_, '_> {
             stream.limit.unwrap_or(usize::MAX)
         };
         let mut plan = self.plan_of(&stream, take)?;
+        let (rows, bytes) = self.state.meter.paged_residual();
+        plan.budget = Budget { rows, bytes };
         plan.page = Some(PageLimits {
             rows: options.rows,
             bytes: options.bytes,
@@ -966,7 +968,7 @@ impl Session<'_, '_> {
             Some(read) => {
                 self.state
                     .meter
-                    .rows(&stream.def.name, read.read, read.bytes)
+                    .paged(&stream.def.name, read.read, read.bytes)
                     .map_err(typed)?;
                 self.state.tracker.read_range(stream.index.is_some());
                 for field in &read.disclosed {

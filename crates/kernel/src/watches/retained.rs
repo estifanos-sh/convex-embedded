@@ -12,6 +12,7 @@ use storage::{
 use value::{Object, Value};
 
 use crate::handlers::rows;
+use crate::handlers::tracker::ReadDocs;
 
 /// The local row a hosted id names, and whether the device deleted it.
 #[derive(Clone)]
@@ -146,9 +147,9 @@ impl Reading {
     }
 }
 
-/// Whether each row a watch's runs returned is a local edit ([`edited`]), kept between its runs:
-/// a row is asked of the store once, then again only once a write of this device reaches it, or
-/// while it is an edit, so a rerun that returns R rows of which Δ were written asks of those Δ
+/// Whether each row a watch's runs read or returned is a local edit ([`edited`]), kept between its
+/// runs: a row is asked of the store once, then again only once a write of this device reaches it,
+/// or while it is an edit, so a rerun that reads R rows of which Δ were written asks of those Δ
 /// and the edits standing, never of all R.
 #[derive(Default)]
 pub(super) struct Edits {
@@ -224,6 +225,22 @@ impl Edits {
             }
         }
         Ok(edited)
+    }
+
+    /// Whether any row `docs` names is a local edit.
+    pub(super) fn read(
+        &mut self,
+        store: &EmbeddedStore,
+        docs: &[ReadDocs],
+    ) -> Result<bool, StorageError> {
+        for read in docs {
+            for id in &read.ids {
+                if self.edited(store, id, false)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Whether the run returned the row `id`.
