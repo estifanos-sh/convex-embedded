@@ -115,6 +115,7 @@ const CHECKS = [
   "watch",
   "refused",
   "withheld",
+  "mismatch",
   "demand",
   "overlap-open",
   "overlap-change",

@@ -321,10 +321,17 @@ again after a failure once the reconnect clock lets it, after the store moved to
 partition, and under a `start` whose options differ, and holds every start while the store holds
 an identity and no provider holds the session, so a session never signs a held identity out before
 a client sets or clears its source. The last client that replicates leaving stops replication, as
-a `stop` does. Two failures end replication until
-the next `start`, reported once by the `ended` effect: a deployment this build cannot speak to
-(`EMBEDDED_PROTOCOL_MISMATCH`). A store that ended is not one: the core reopens it and starts
-replication again on the new instance.
+a `stop` does. One failure ends replication, reported once by the `ended` effect: a deployment
+this build cannot speak to (`EMBEDDED_PROTOCOL_MISMATCH`). It is decided once a connection: the socket closes and no reconnect
+clock runs for it, and only an event connects again, the host's next `start` or its network coming
+back up after it went down, each reading the identity once more. Until one is accepted, every
+answer that waits on the deployment is that error (`pages.md`), and every write the device commits
+stays in its outbox, unsent and counted in flight, until a session the deployment accepts carries
+it, which for a deployment on another contract is the store opened by a build of that contract.
+The error's `data` is the deployment's: `expected` names the contracts the deployment speaks and
+`received` the ones the device offered; contract ids are digests, so neither says which side is
+newer. A store that ended is not one: the core reopens it and starts replication again on the new
+instance.
 
 Inbound frames are bounded by the driver taking them. A host queues each frame its socket
 received under the driver's number for the socket, and the driver takes the next only on the

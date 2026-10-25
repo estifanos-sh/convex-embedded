@@ -16,6 +16,7 @@ import { FilesCheck } from "./files";
 import { HeldCheck } from "./held";
 import { RefusedCheck } from "./refused";
 import { WithheldCheck } from "./withheld";
+import { MismatchCheck } from "./mismatch";
 import { WatchCheck } from "./watch";
 import { DemandCheck } from "./demand";
 import { LargeCheck } from "./large";
@@ -117,6 +118,10 @@ import { Verdict } from "./verdict";
  *   hold matches no grant reports the deployment's refusal once, typed, after one read and one
  *   hold, goes out again on no device write, and opens once more on a reconnect, which it then
  *   answers (`withheld.ts`).
+ * - `mismatch`: docs/laws/contracts.md (a deployment of another wire contract), in both
+ *   directions: every held query and query call answers `EMBEDDED_PROTOCOL_MISMATCH`, a write is
+ *   kept unsent, one connection and one identity read per connection event, and the write lands
+ *   once the store opens on a build of the deployment's contract (`mismatch.ts`).
  * - `collect`: a hosted mutation deletes notes a device holds whole: once the device releases its
  *   pins, every document of their fields is collected, the kept note's fields stay, and a
  *   retained revision still restores (`collect.ts`).
@@ -254,6 +259,7 @@ const SPECS: Record<string, Spec> = {
   watch: { devices: 1, notes: 0, into: one },
   refused: { devices: 1, notes: 0, into: one },
   withheld: { devices: 1, notes: 0, into: one },
+  mismatch: { devices: 1, notes: 0, into: one },
   demand: { devices: 1, notes: 0, into: one },
   "overlap-open": { devices: 1, notes: 0, into: one },
   "overlap-change": { devices: 1, notes: 0, into: one },
@@ -475,6 +481,8 @@ if (workload === "search") {
   await new RefusedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "withheld") {
   await new WithheldCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "mismatch") {
+  await new MismatchCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (
   workload === "demand" ||
   workload === "overlap-open" ||

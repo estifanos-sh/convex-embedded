@@ -17,6 +17,7 @@ impl From<RemoteError> for Failure {
                 RemoteError::Storage(error) => error.refusal().map(str::to_owned),
                 _ => None,
             },
+            data: error.data().cloned(),
             ..Self::coded(error.code(), error.message())
         }
     }

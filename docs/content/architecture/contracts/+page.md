@@ -63,7 +63,9 @@ frame bytes or the bytecode changes, and never for a comment or formatting.
 
 - **Wire.** The device's first request on a session is `embedded:pull` with `kind: "identity"`,
   carrying its wire identity; a deployment serving another refuses with
-  `EMBEDDED_PROTOCOL_MISMATCH`, which the core treats as terminal. Every push, page and pull
+  `EMBEDDED_PROTOCOL_MISMATCH`, which the core treats as terminal for the connection: every query
+  that reads the deployment's copy answers that error, writes stay queued on the device, and only
+  a new `start` or the network coming back up reads the identity again. Every push, page and pull
   request carries the identity again.
 - **Storage.** `Artifact.decode` compares the artifact's `bindingContractId` and `contractId` with
   the package's before using it, and refuses with `EMBEDDED_RUNTIME`.

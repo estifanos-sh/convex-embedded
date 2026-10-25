@@ -1,3 +1,4 @@
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { record } from "../../src/lib/record";
 
 /**
@@ -12,20 +13,77 @@ import { record } from "../../src/lib/record";
 export type Breaks = "rows" | "members";
 
 /**
+ * Which side the `mismatch` check builds against another wire contract, `FOREIGN`:
+ * - `device`: every contract id the device sends names it, as a device built against another
+ *   contract sends, so the deployment answers its identity read `EMBEDDED_PROTOCOL_MISMATCH`.
+ * - `deployment`: each identity answer the device receives is the refusal a deployment built
+ *   against it answers this device's contract with.
+ */
+export type Speaks = "device" | "deployment";
+
+/** A wire contract no build of this tree speaks. */
+export const FOREIGN = "0".repeat(64);
+
+/**
  * A fault in the frames the deployment sends, for the `refused` and `withheld` checks alone. No
  * deployment answers so, and no value a deployment holds makes the store refuse a page or a hold
  * fail its grant, so only a fault reaches those paths. Shipped code never reaches this file.
  */
 export class Tamper {
   breaks: Breaks | null = null;
+  speaks: Speaks | null = null;
   /** The frames altered. */
   tampered = 0;
 
+  /** `text` as the deployment receives it. */
+  sent(text: string): string {
+    if (this.speaks !== "device" || !text.includes("contractId")) return text;
+    const frame: unknown = JSON.parse(text);
+    if (!foreign(frame)) return text;
+    this.tampered += 1;
+    return JSON.stringify(frame);
+  }
+
   /** `text` as the device receives it. */
   frame(text: string): string {
+    if (this.speaks === "deployment") return this.refuse(text);
     if (this.breaks === null) return text;
     const frame: unknown = JSON.parse(text);
     if (!this.alter(frame, this.breaks)) return text;
+    this.tampered += 1;
+    return JSON.stringify(frame);
+  }
+
+  /** `text` with each identity answer it carries the refusal a deployment of `FOREIGN` answers. */
+  private refuse(text: string): string {
+    const frame = record(JSON.parse(text));
+    const modifications = frame?.modifications;
+    if (frame?.type !== "Transition" || !Array.isArray(modifications)) return text;
+    let found = false;
+    frame.modifications = modifications.map((modification: unknown) => {
+      const fields = record(modification);
+      const value = record(fields?.value);
+      if (fields?.type !== "QueryUpdated" || typeof value?.contractId !== "string") {
+        return modification;
+      }
+      if (!("deployment" in value)) return modification;
+      found = true;
+      const message = "Embedded identity request has no supported wire contract.";
+      return {
+        type: "QueryFailed",
+        queryId: fields.queryId,
+        errorMessage: message,
+        logLines: [],
+        journal: null,
+        errorData: {
+          code: "EMBEDDED_PROTOCOL_MISMATCH",
+          expected: [FOREIGN],
+          message,
+          received: [CURRENT_WIRE_CONTRACT_ID],
+        },
+      };
+    });
+    if (!found) return text;
     this.tampered += 1;
     return JSON.stringify(frame);
   }
@@ -48,4 +106,26 @@ export class Tamper {
     for (const field of Object.values(fields)) found = this.alter(field, breaks) || found;
     return found;
   }
+}
+
+/** Names `FOREIGN` for every contract id `value` holds; whether it held one. */
+function foreign(value: unknown): boolean {
+  if (Array.isArray(value)) {
+    let found = false;
+    for (const item of value) found = foreign(item) || found;
+    return found;
+  }
+  const fields = record(value);
+  if (fields === undefined) return false;
+  let found = false;
+  for (const [key, field] of Object.entries(fields)) {
+    if (key === "contractId" && typeof field === "string") {
+      fields[key] = FOREIGN;
+      found = true;
+    } else if (key === "contractIds" && Array.isArray(field)) {
+      fields[key] = [FOREIGN];
+      found = true;
+    } else found = foreign(field) || found;
+  }
+  return found;
 }

@@ -8,7 +8,7 @@ import type { LocalFunctionReturns, PublicLocalAction } from "../../src/local/ty
 import type { EmbeddedClient, LocalArgs, Watch } from "../../src/client/client";
 import { handle } from "../../src/client/handle";
 import type { Attributes, Span } from "../../src/client/trace";
-import type { Breaks } from "./tamper";
+import type { Breaks, Speaks } from "./tamper";
 import { Threaded, type Instruments } from "./threaded";
 
 /** What a product check's device drives: its store on a host, replicating while online. */
@@ -199,6 +199,16 @@ export class Replica implements ReplicaPort {
   /** Arms or disarms the received frames' tamper (`tamper.ts`); answers the frames it altered. */
   tamper(breaks: Breaks | null): Promise<number> {
     return this.opened.tamper(breaks);
+  }
+
+  /** Builds `speaks` against another wire contract, or neither on `null` (`tamper.ts`). */
+  speaks(speaks: Speaks | null): Promise<void> {
+    return this.opened.speaks(speaks);
+  }
+
+  /** Hands the core the network's change, as a browser's `online` and `offline` events do. */
+  online(online: boolean): Promise<void> {
+    return this.opened.online(online);
   }
 
   /** Arms the store thread's fault: every store turn from the next on throws. */

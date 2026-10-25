@@ -18,8 +18,9 @@ use crate::client::{exited, Client, Negotiation, Report, NOBODY};
 use crate::watches::Link;
 use crate::{done, failed, ClientState, Core};
 
-/// The failure no restart outlives: a deployment this build cannot speak to. A store that ended
-/// is not one: the core reopens it and starts replication again on the new instance.
+/// The failure no restart outlives: a deployment this build cannot speak to, decided once a
+/// connection. A store that ended is not one: the core reopens it and starts replication again on
+/// the new instance.
 const TERMINAL: [&str; 1] = ["EMBEDDED_PROTOCOL_MISMATCH"];
 
 #[derive(Default)]
@@ -104,6 +105,20 @@ impl Core {
             self.restart();
         }
         self.outbox.settle(call, CoreAnswer::Done);
+    }
+
+    /// The network's change. A terminal failure is decided once a connection: the network coming
+    /// back up after it went down is the event that connects again and reads the identity anew.
+    pub(crate) fn network(&mut self, online: bool) {
+        if online && !self.operations().online() && self.replication.terminal.is_some() {
+            self.replication.terminal = None;
+            self.hosted.stir();
+        }
+    }
+
+    /// The failure replication ended by, which every answer that waits on the deployment is.
+    pub(crate) const fn mismatched(&self) -> Option<&Failure> {
+        self.replication.terminal.as_ref()
     }
 
     /// Takes the host's `stop`, answered once the client has ended.
@@ -439,6 +454,7 @@ impl Core {
             failure: failure.clone(),
         });
         self.replication.terminal = Some(failure);
+        self.hosted.refused();
         self.restart();
     }
 
@@ -568,6 +584,7 @@ impl Core {
         }
         if reach {
             let online = self.watches.online();
+            self.watches.refuse(self.replication.terminal.as_ref());
             self.watches.link(link);
             if online != self.watches.online() {
                 self.calls.landed();

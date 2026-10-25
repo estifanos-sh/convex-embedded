@@ -8,8 +8,14 @@ once the deployment's copy of what it reads has landed, and is loading (`undefin
 `useQuery`) until then; a device that replicates is connected from the moment it starts to, since
 no event has yet said the deployment is out of reach, and offline only once its replication reports
 `offline`, `error` or `closed`. While it is offline, it answers from the store, which is then the
-device's whole truth. A query with no hosted subscription (local-only) answers from the store as
-ever. A query call answers as Convex's client does, with the first answer of a watch the core
+device's whole truth. A deployment that cannot speak to this build (`EMBEDDED_PROTOCOL_MISMATCH`,
+replication's terminal `error`) is no such reach: it answered, and its answer is the refusal, so
+every watch with a hosted subscription, and every watch, call and mutation of the deployment's own,
+answers that error, as Convex's client answers a query the deployment fails (`useQuery` throws it,
+`onUpdate`'s error callback receives it), until a session reads an identity the deployment accepts;
+none renders the store's rows as a stand-in for the copy it cannot have
+(`crates/kernel/src/watches/hosted.rs`, `refuse`). A query with no hosted subscription (local-only)
+answers from the store as ever. A query call answers as Convex's client does, with the first answer of a watch the core
 opens for it (`crates/kernel/src/dispatch.rs`, `first_answer`), so online it too loads until the
 deployment's copy lands, a row the device never held as much as any other, never answering from
 what the store holds of it. A run that throws waits as one that returns does: online, an

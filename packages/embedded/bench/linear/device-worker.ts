@@ -20,7 +20,7 @@ import { Allocations } from "./allocations";
 import { benchApplication } from "./application";
 import { Fault } from "./fault";
 import { Outage } from "./outage";
-import { Tamper } from "./tamper";
+import { Tamper, type Speaks } from "./tamper";
 import type { Asked, Told } from "./threaded";
 
 const require = createRequire(import.meta.url);
@@ -45,6 +45,8 @@ export interface DeviceWorkerData {
   readonly down?: boolean;
   /** Whether uploads ride a paced uplink, each answer held until the main thread answers it. */
   readonly posts?: boolean;
+  /** The side built against another wire contract from the first connection (`tamper.ts`). */
+  readonly speaks?: Speaks;
 }
 
 /**
@@ -115,6 +117,7 @@ class DeviceHost implements ThreadHost {
     this.calls = Calls.wrap(this.artifact.module);
     this.fault = Fault.wrap(this.artifact.module);
     this.tapped = data.taps !== undefined;
+    this.tamper.speaks = data.speaks ?? null;
     this.outage = new Outage(this.tap(new WsDialer()), data.down === true);
     this.performers = {
       dialer: this.outage,
@@ -170,6 +173,12 @@ class DeviceHost implements ThreadHost {
       case "tamper":
         this.tamper.breaks = asked.breaks;
         return this.reply(asked.id, this.tamper.tampered);
+      case "speaks":
+        this.tamper.speaks = asked.speaks;
+        return this.reply(asked.id, this.tamper.tampered);
+      case "online":
+        await this.opened.remote.network(asked.online);
+        return this.reply(asked.id, null);
       case "network":
         if (asked.cut === true) this.outage.cut();
         else this.outage.down = asked.down;
@@ -237,8 +246,9 @@ class DeviceHost implements ThreadHost {
         });
         return {
           send: (message) => {
-            told("sent", message);
-            line.send(message);
+            const text = this.tamper.sent(message);
+            told("sent", text);
+            line.send(text);
           },
           close: (code, reason) => line.close(code, reason),
         };
@@ -300,6 +310,9 @@ function decodeData(input: unknown): DeviceWorkerData | undefined {
       : { taps: { sent: taps.sent === true, received: taps.received === true } }),
     ...(fields?.down === true ? { down: true } : {}),
     ...(fields?.posts === true ? { posts: true } : {}),
+    ...(fields?.speaks === "device" || fields?.speaks === "deployment"
+      ? { speaks: fields.speaks }
+      : {}),
   };
 }
 

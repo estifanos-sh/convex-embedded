@@ -833,7 +833,7 @@ impl PushLane {
             None => fields.bind(writer)?,
             Some(bound) if bound == writer => {}
             Some(_) => {
-                return Err(RemoteError::DeploymentMismatch(
+                return Err(RemoteError::mismatch(
                     "the store's records are another deployment's or replica's".to_owned(),
                 ))
             }
@@ -850,7 +850,7 @@ impl PushLane {
         while let Some(item) = queued.take() {
             let mut envelope = PushEnvelope::decode(item)?;
             if envelope.runtime.contract_id != runtime.contract_id {
-                return Err(RemoteError::DeploymentMismatch(format!(
+                return Err(RemoteError::mismatch(format!(
                     "queued mutation {} uses wire contract {} (this app uses {}); local data was preserved, so update the app before replaying it",
                     envelope.mutation_id, envelope.runtime.contract_id, runtime.contract_id
                 )));

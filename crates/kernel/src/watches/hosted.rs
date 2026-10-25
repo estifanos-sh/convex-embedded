@@ -141,6 +141,8 @@ pub(super) struct Hosts {
     /// The store replicates: its watches read the deployment's copy.
     replicates: bool,
     link: Link,
+    /// The deployment cannot speak to this build: what every watch that reads its copy answers.
+    mismatch: Option<binding::Failure>,
     scope: Scope,
     scoped: BTreeSet<Watch>,
     /// Scoped watches whose subscription is to be formed at the next write. One that cannot be
@@ -243,6 +245,16 @@ impl Watches {
         if online != self.online() {
             self.again_all();
         }
+    }
+
+    /// Moves why the deployment cannot speak to this build; every watch answers again when it
+    /// moves.
+    pub(crate) fn refuse(&mut self, mismatch: Option<&binding::Failure>) {
+        if self.hosts.mismatch.as_ref() == mismatch {
+            return;
+        }
+        self.hosts.mismatch = mismatch.cloned();
+        self.again_all();
     }
 
     /// A replication client started: it holds none of the scope.
@@ -788,6 +800,15 @@ impl Watches {
             return Shown::Loading;
         };
         let scoped = self.rescope(watch);
+        // The deployment answered that it cannot speak to this build: that is the copy a watch
+        // that reads one answers, as Convex's client answers a query the deployment failed.
+        if let Some(failure) = self.hosts.mismatch.as_ref().filter(|_| scoped) {
+            let shown = Shown::Error(binding::CoreAnswer::Failed {
+                failure: failure.clone(),
+            });
+            self.anchor(watch, &reads.anchors);
+            return shown;
+        }
         let shown = match done {
             Done::Returned(bytes) => {
                 let store = Arc::clone(&self.store);

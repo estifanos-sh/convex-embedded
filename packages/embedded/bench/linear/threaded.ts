@@ -6,7 +6,7 @@ import { ThreadRunner, type ThreadStart } from "../../src/node/runner";
 import type { Counts } from "../ab/pairs";
 import { benchApplication } from "./application";
 import type { DeviceWorkerData } from "./device-worker";
-import type { Breaks } from "./tamper";
+import type { Breaks, Speaks } from "./tamper";
 
 /** What the main thread asks the bench's store thread over its probe port. */
 export type Asked =
@@ -16,6 +16,10 @@ export type Asked =
   | { readonly op: "fault"; readonly id: number }
   /** Arms or disarms the frames' tamper (`tamper.ts`), answered with the frames it altered. */
   | { readonly op: "tamper"; readonly id: number; readonly breaks: Breaks | null }
+  /** Builds a side against another wire contract, or neither on `null` (`tamper.ts`). */
+  | { readonly op: "speaks"; readonly id: number; readonly speaks: Speaks | null }
+  /** Hands the core the network's change, as a browser's `online` and `offline` events do. */
+  | { readonly op: "online"; readonly id: number; readonly online: boolean }
   | { readonly op: "network"; readonly down: boolean; readonly cut?: boolean }
   | {
       readonly op: "holds" | "read";
@@ -54,6 +58,8 @@ export interface Instruments {
   };
   /** Whether the network starts down. */
   readonly down?: boolean;
+  /** The side built against another wire contract from the first connection. */
+  readonly speaks?: Speaks;
   /** Each upload over a paced uplink: its size and POST, answered to the device after `answered`. */
   readonly posts?: {
     readonly posted: (size: number, post: [number, number]) => void;
@@ -187,6 +193,16 @@ export class Threaded {
     return typeof tampered === "number" ? tampered : 0;
   }
 
+  /** Builds `speaks` against another wire contract, or neither on `null`. */
+  async speaks(speaks: Speaks | null): Promise<void> {
+    await this.ask((id) => ({ id, op: "speaks", speaks }));
+  }
+
+  /** Hands the core the network's change, answered once the core took it. */
+  async online(online: boolean): Promise<void> {
+    await this.ask((id) => ({ id, online, op: "online" }));
+  }
+
   /** Stops handing the main thread the socket's frames. */
   untap(): void {
     this.probe?.postMessage({ op: "untap" } satisfies Asked);
@@ -218,7 +234,7 @@ export class Threaded {
     const { port1, port2 } = new MessageChannel();
     this.probe = port1;
     port1.on("message", (told: Told) => void this.told(port1, told));
-    const { taps, posts } = this.instruments;
+    const { taps, posts, speaks } = this.instruments;
     const data: DeviceWorkerData = {
       path,
       probe: port2,
@@ -228,6 +244,7 @@ export class Threaded {
         : { taps: { sent: taps.sent !== undefined, received: taps.received !== undefined } }),
       ...(this.down ? { down: true } : {}),
       ...(posts === undefined ? {} : { posts: true }),
+      ...(speaks === undefined ? {} : { speaks }),
     };
     return { data, transfer: [port2] };
   }

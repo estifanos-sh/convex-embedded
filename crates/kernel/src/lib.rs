@@ -1046,6 +1046,9 @@ impl Core {
     /// Hands the client an input that answers one of its own effects, or keeps what a client that
     /// ended left behind: a POST's answer is kept for its receipt, the rest is stale.
     fn give(&mut self, input: CoreInput<'_>) {
+        if let CoreInput::Network { online } = input {
+            self.network(online);
+        }
         match input {
             input @ CoreInput::Uploaded { .. } if matches!(self.client, ClientState::Idle(_)) => {
                 self.posted.push_back(input.owned());

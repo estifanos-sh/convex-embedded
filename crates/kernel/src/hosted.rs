@@ -272,6 +272,13 @@ impl Hosted {
         self.ended();
     }
 
+    /// Replication ended for good: every watch of the deployment's queries answers why at the next
+    /// send, and is subscribed again once a session starts.
+    pub(crate) fn refused(&mut self) {
+        self.unsent = self.queries.keys().copied().collect();
+        self.stirred = true;
+    }
+
     /// A session started or its driver ended: the actions waiting for a session are sent again.
     pub(crate) fn ended(&mut self) {
         self.waiting.append(&mut self.sessions);
@@ -367,6 +374,7 @@ impl Core {
                     self.hosted.sessions.push(Asked { args, ..asked });
                 }
                 (_, Deployed::Unreachable) => self.outbox.settle(asked.call, unreachable()),
+                (_, Deployed::Refused) => self.outbox.settle(asked.call, self.mismatch()),
             }
         }
     }
@@ -383,6 +391,10 @@ impl Core {
             }
             if matches!(deployed, Deployed::None) {
                 self.outbox.settle(asked.call, undeployed());
+                continue;
+            }
+            if matches!(deployed, Deployed::Refused) {
+                self.outbox.settle(asked.call, self.mismatch());
                 continue;
             }
             let running = matches!(&self.client, ClientState::Active(client) if client.running());
@@ -465,6 +477,10 @@ impl Core {
                         }
                     }
                 }
+                (_, Deployed::Refused) => {
+                    let at = self.watches.at();
+                    self.outbox.publish(watch, at, Some(self.mismatch()));
+                }
                 _ => {
                     self.hosted.unsent.insert(watch);
                 }
@@ -472,10 +488,18 @@ impl Core {
         }
     }
 
+    /// What a call or watch that waits on the deployment answers once replication ended for good.
+    fn mismatch(&self) -> CoreAnswer {
+        self.mismatched().map_or_else(unreachable, crate::failed)
+    }
+
     /// Whether a deployment is configured, and whether a session to it runs or starts now.
     fn deployed(&mut self, now: Time) -> Deployed {
         if !self.configured() {
             return Deployed::None;
+        }
+        if self.mismatched().is_some() {
+            return Deployed::Refused;
         }
         let running = matches!(&self.client, ClientState::Active(client) if !client.ended());
         if running || self.startable(now) {
@@ -491,6 +515,8 @@ enum Deployed {
     None,
     Starting,
     Unreachable,
+    /// Replication ended for good: the deployment cannot speak to this build.
+    Refused,
 }
 
 /// The answer a deployment's function's end is to the call or watch that made it: the

@@ -45,7 +45,7 @@ pub(crate) fn parse_identity_response(
         .map(str::to_owned);
     let Some(contract_id) = accepted_contract else {
         let received = received.map_or_else(|| "missing".to_owned(), ToString::to_string);
-        return Err(RemoteError::DeploymentMismatch(format!(
+        return Err(RemoteError::mismatch(format!(
             "embedded:pull identity contract mismatch: expected one of {expected_contract_ids:?}, received {received}"
         )));
     };
@@ -732,16 +732,23 @@ pub(crate) fn function_result_error(function_name: &str, result: &FunctionResult
         FunctionResult::ErrorMessage(message) => {
             RemoteError::Protocol(format!("{function_name} failed: {message}"))
         }
-        FunctionResult::ConvexError(error) => {
-            let message = format!(
+        FunctionResult::ConvexError(error) => match convex_error_code(&error.data) {
+            Some("EMBEDDED_PROTOCOL_MISMATCH") => RemoteError::DeploymentMismatch {
+                message: format!(
+                    "{function_name} failed: {}",
+                    error
+                        .data
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&error.message)
+                ),
+                data: Some(Box::new(error.data.clone())),
+            },
+            _ => RemoteError::Protocol(format!(
                 "{function_name} failed: {} data={:?}",
                 error.message, error.data
-            );
-            match convex_error_code(&error.data) {
-                Some("EMBEDDED_PROTOCOL_MISMATCH") => RemoteError::DeploymentMismatch(message),
-                _ => RemoteError::Protocol(message),
-            }
-        }
+            )),
+        },
     }
 }
 
