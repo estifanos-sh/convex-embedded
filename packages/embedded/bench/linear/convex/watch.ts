@@ -1,3 +1,4 @@
+import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
 import { replicated } from "./embedded";
@@ -99,5 +100,27 @@ export const gated = replicated.query({
       .query("watch")
       .withIndex("by_run", (q) => q.eq("run", run).gte("n", lo).lt("n", hi))
       .collect();
+  },
+});
+
+/** The rows of `run` in `n` order, a page at a time. */
+export const paged = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) =>
+    await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts),
+});
+
+/** `paged`, each row wrapped in an object of its own, as a list that shapes its items returns. */
+export const wrapped = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) => {
+    const result = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts);
+    return { ...result, page: result.page.map((row) => ({ row, n: row.n })) };
   },
 });

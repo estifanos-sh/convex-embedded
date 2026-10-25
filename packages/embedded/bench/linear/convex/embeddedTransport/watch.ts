@@ -12,7 +12,16 @@ type $Mutation = RegisteredMutation<"internal", Record<string, unknown>, unknown
 /** A replicated query's transport: the internal query a page of it runs on the deployment. */
 type $Query = RegisteredQuery<"internal", Record<string, unknown>, unknown>;
 
-Transport.complete($app, "watch", ["bump", "gated", "inserted", "points", "seed", "window"]);
+Transport.complete($app, "watch", [
+  "bump",
+  "gated",
+  "inserted",
+  "paged",
+  "points",
+  "seed",
+  "window",
+  "wrapped",
+]);
 
 export const bump: $Mutation = Reflect.get($app.bump, "__embeddedTransport");
 
@@ -20,11 +29,15 @@ export const gated: $Query = Reflect.get($app.gated, "__embeddedTransport");
 
 export const inserted: $Query = Reflect.get($app.inserted, "__embeddedTransport");
 
+export const paged: $Query = Reflect.get($app.paged, "__embeddedTransport");
+
 export const points: $Query = Reflect.get($app.points, "__embeddedTransport");
 
 export const seed: $Mutation = Reflect.get($app.seed, "__embeddedTransport");
 
 export const window: $Query = Reflect.get($app.window, "__embeddedTransport");
+
+export const wrapped: $Query = Reflect.get($app.wrapped, "__embeddedTransport");
 
 // Convex keeps this module's evaluated context for the next call it serves; the module keeps no
 // state.

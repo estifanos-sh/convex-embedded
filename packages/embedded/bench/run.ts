@@ -122,6 +122,8 @@ const CHECKS = [
   "overlap-open",
   "overlap-change",
   "reopen",
+  "paged",
+  "persisted",
   "collect",
   "large",
   "unions",

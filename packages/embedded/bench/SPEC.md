@@ -235,7 +235,11 @@ released, so the field's floor passes its base while it is away, `sequencer:stat
 its records stand on the oldest version kept, where every one is an intended Head), `late` (a
 device whose store first opens with no deployment URL inserts its note and types into it, then
 starts replicating), `hosted` (two devices type while the deployment
-types through the same mutation, run by no device), `kinds`
+types through the same mutation, run by no device), `paged` (a held paginated list of `--scales`
+rows in pages of 500, plain and with its items wrapping their rows: each page's rows cross the wire
+once, `bench/paged.ts`), `persisted` (`--scales` held queries whose pages all answer on a reconnect,
+acknowledged in a round trip, while a mutation, a held and an unheld query and a new pagination
+session each answer within the settle bound), `kinds`
 (`crates/bench/src/merge/apps.rs`'s edit mix on a row of every kind), `files` (one device
 stores files offline and names each in a row, comes back, then stores a large file and names it at
 once, posting it over an uplink paced to 10 MiB/s while another device types into a note it watches,

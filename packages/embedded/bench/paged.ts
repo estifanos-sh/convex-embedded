@@ -1,0 +1,356 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+import { ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
+import type { Value } from "convex/values";
+
+import { SignIn } from "../../../demos/notes/lib/signin";
+import { Replica } from "./linear/replica";
+import { type Json, record } from "./runner/json.ts";
+import type { Setting } from "./search";
+import { Verdict } from "./verdict";
+
+const seed = makeFunctionReference<"mutation">("watch:seed");
+const bump = makeFunctionReference<"mutation">("watch:bump");
+const paged = makeFunctionReference<"query">("watch:paged");
+const wrapped = makeFunctionReference<"query">("watch:wrapped");
+const gated = makeFunctionReference<"query">("watch:gated");
+
+/** Rows a seed mutation writes, within Convex's writes a transaction. */
+const SEED = 500;
+/** `paged`'s rows a page, and each row's body, so a page is about 750 KB as a Ledger list's is. */
+const PAGE = 500;
+const BODY = 1500;
+/** `persisted`'s held queries' body: small, as the count of queries is what it measures. */
+const SMALL = 40;
+/** The rows a page of `persisted`'s paginated list holds. */
+const LISTED = 40;
+
+type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
+
+/**
+ * The page-protocol counts: what a held paged query and a store holding many pages cost on the
+ * wire, against the private backend `run.ts --venue backend` deployed the bench's application to,
+ * one device on the addon in this process.
+ *
+ * - `paged`: the device holds `scale` rows of `watch:paged` in pages of `PAGE`, each page watched
+ *   from the previous page's cursor as a paginated list loads them, and as many of `watch:wrapped`,
+ *   whose items wrap their rows. Each page's rows cross the wire once (docs/laws/pages.md, Held):
+ *   the report counts every `embedded:pull` open by the page it opens, the opens whose answer
+ *   carried rows (a replica's first open, made before it holds a grant, is answered closed),
+ *   whether it carried a pinned `end`, and the bytes its answers carried.
+ * - `persisted`: the device holds `scale` queries (`watch:gated`, each a row of its own and the
+ *   control row every one reads) and three pages of a paginated list, closes, the deployment
+ *   rewrites the control row, and the device opens online again, signing in as it does: its
+ *   restored pages' watches all answer, each owing an `ack`. A mutation, a held query, a query it
+ *   holds no page of and a new pagination session of the list each answer within the settle
+ *   bound (Principle 4: a query never waits behind the pages' catch-up but for its own data), and
+ *   the report counts the `ack`s and their round trips.
+ *
+ * It writes `PREFIX.backend.SCALE.WORKLOAD.json` and exits 1 when red.
+ */
+export class PagedCheck {
+  constructor(
+    private readonly setting: Setting,
+    private readonly workload: string,
+  ) {}
+
+  async run(): Promise<void> {
+    const { url, scale, out, stores, settleMs, guardMs } = this.setting;
+    const verdict = new Verdict(out, scale, this.workload);
+    let stage = "seed";
+    const guard = setTimeout(
+      () =>
+        verdict.fail(
+          `${this.workload} stalled past its guard at ${stage}: ${JSON.stringify(device.state())} ${JSON.stringify(wire.report())}`,
+        ),
+      guardMs,
+    );
+    const run = crypto.randomUUID().slice(0, 8);
+    const hosted = new ConvexHttpClient(url);
+    const bytes = this.workload === "paged" ? BODY : SMALL;
+    /** Seeds `count` rows of `into` from `from`. */
+    const seeded = async (into: string, count: number, from = 0) => {
+      for (let at = from; at < from + count; at += SEED) {
+        const args = { run: into, count: Math.min(SEED, from + count - at), bytes, from: at };
+        // The local backend writes at most 4 MiB a second: a seed past it waits out the second.
+        while (
+          await hosted.mutation(seed, args).then(
+            () => false,
+            (error: unknown) => {
+              if (String(error).includes("TooManyWrites")) return true;
+              throw error;
+            },
+          )
+        )
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    };
+    // Each paged query reads rows of its own, so neither finds the other's on the device.
+    const runs = { paged: run, wrapped: `${run}:wrapped` };
+    await seeded(run, scale);
+    if (this.workload === "paged") await seeded(runs.wrapped, scale);
+    await hosted.mutation(seed, { run: `${run}:ctl`, count: 1, bytes: SMALL });
+    const wire = new Wire();
+    const device = new Replica(join(stores, `${this.workload}-${run}.db`), url, {
+      taps: { sent: (text) => wire.sent(text), received: (text) => wire.received(text) },
+    });
+    const failures: string[] = [];
+    const bounded = async <T>(what: string, wait: Promise<T>): Promise<T | undefined> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), settleMs);
+      });
+      const started = performance.now();
+      const answer = await Promise.race([wait.then((value) => ({ value })), late]);
+      clearTimeout(timer);
+      if (answer === undefined)
+        failures.push(
+          `${what}: no answer within ${settleMs} ms, the latest tick ${JSON.stringify(
+            device.latest.get("remote.tick"),
+          )}, the connection ${JSON.stringify(device.state())}`,
+        );
+      else wire.note(`${what} ms`, Math.round(performance.now() - started));
+      return answer?.value;
+    };
+    stage = "open";
+    await device.open(true);
+    if (this.workload === "paged") {
+      for (const [name, query] of [
+        ["paged", paged],
+        ["wrapped", wrapped],
+      ] as const) {
+        let cursor: string | null = null;
+        for (let k = 0; ; k += 1) {
+          stage = `${name} page ${k}`;
+          const args: Record<string, Value> = {
+            run: runs[name],
+            paginationOpts: { numItems: PAGE, cursor },
+          };
+          device.watch(query, args, () => {});
+          const answer: Page | undefined = await bounded(
+            stage,
+            device.until<Page>(query, args, (page) => page.page.length > 0 || page.isDone),
+          );
+          if (answer === undefined || answer.isDone) break;
+          cursor = answer.continueCursor;
+        }
+        stage = `${name} idle`;
+        await bounded(stage, device.idle());
+      }
+      const opens = wire.opens();
+      for (const [page, held] of Object.entries(opens))
+        if (held.carried !== 1)
+          failures.push(`page ${page} carried its rows ${held.carried} times`);
+    } else {
+      const window = (n: number) => ({ run, lo: n, hi: n + 1 });
+      const signIn = new SignIn(`persisted-${run}`);
+      const auth = () =>
+        new Promise<boolean>((admitted) =>
+          device.auth(
+            async () => await signIn.token(performance.timeOrigin + performance.now()),
+            admitted,
+          ),
+        );
+      stage = "signin";
+      if (!(await auth())) failures.push("signin: the deployment did not admit the token");
+      /** Page `cursor` of a paginated list whose items wrap their rows, in pagination session `id`. */
+      const listed = (id: number, cursor: string | null) => ({
+        run,
+        paginationOpts: { numItems: LISTED, cursor, id },
+      });
+      stage = "hold";
+      for (let n = 0; n < scale; n += 1) {
+        device.watch(gated, window(n), () => {});
+        await device.until<unknown[]>(gated, window(n), (rows) => rows.length === 1);
+      }
+      let cursor: string | null = null;
+      for (let k = 0; k < 3; k += 1) {
+        device.watch(wrapped, listed(1, cursor), () => {});
+        const page: Page = await device.until<Page>(
+          wrapped,
+          listed(1, cursor),
+          (held) => !held.isDone,
+        );
+        cursor = page.continueCursor;
+      }
+      await device.idle();
+      stage = "closed";
+      await device.close();
+      await hosted.mutation(bump, { run: `${run}:ctl`, n: 0, body: "changed" });
+      wire.reset();
+      stage = "reopen";
+      // As an application starts: it signs in at once and asks its queries before the deployment
+      // has admitted the token.
+      await device.open(true);
+      const admitted = auth();
+      stage = "held query";
+      const written = bounded("mutation", device.mutation(bump, { run, n: 1, body: "signed in" }));
+      const held = bounded(stage, device.query(gated, window(0)));
+      const unheld = bounded("unheld query", device.query(gated, window(scale)));
+      // As a paginated list mounted again starts a new pagination session: a new subscription.
+      const list = bounded("new list", device.query(wrapped, listed(2, null)));
+      await held;
+      await unheld;
+      await list;
+      await written;
+      stage = "admitted";
+      await bounded(stage, admitted);
+      stage = "new watch";
+      await seeded(run, 1, scale + 1);
+      await bounded(
+        stage,
+        device.until<unknown[]>(gated, window(scale + 1), (rows) => rows.length === 1),
+      );
+      stage = "idle";
+      await bounded(stage, device.idle());
+    }
+    await device.close();
+    clearTimeout(guard);
+    const report = {
+      browser: "node",
+      rows: [],
+      scale,
+      workload: this.workload,
+      ...wire.report(),
+      check: { pass: failures.length === 0, failures },
+    };
+    console.log(JSON.stringify(report));
+    if (out !== undefined) {
+      const file = `${out}.backend.${scale}.${this.workload}.json`;
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, JSON.stringify(report, null, 2));
+    }
+    if (failures.length > 0) verdict.fail(failures.join("; "));
+  }
+}
+
+/** The frames the device sent and received, counted by what the page protocol asked. */
+class Wire {
+  /** Each `embedded:pull` open on the wire, by query id: the page it opens and its pin. */
+  private readonly reads = new Map<number, { page: string; end: boolean }>();
+  private readonly pages = new Map<
+    string,
+    { opens: number; carried: number; pinned: number; bytes: number }
+  >();
+  private readonly mutations = new Map<number, string>();
+  /** When each `ack` went and when the last answer came, for the round trip and the device's gap. */
+  private readonly acked = new Map<number, number>();
+  private answeredAt: number | undefined;
+  private readonly counts = new Map<string, number>();
+  /** The first frames since the last reset, each cut short, for reading a run by hand. */
+  private readonly sequence: string[] = [];
+
+  reset(): void {
+    this.sequence.length = 0;
+    this.reads.clear();
+    this.pages.clear();
+    this.mutations.clear();
+    this.counts.clear();
+    this.acked.clear();
+    this.answeredAt = undefined;
+  }
+
+  note(label: string, value: number): void {
+    this.counts.set(label, (this.counts.get(label) ?? 0) + value);
+  }
+
+  opens(): Record<string, { opens: number; carried: number; pinned: number; bytes: number }> {
+    return Object.fromEntries(this.pages);
+  }
+
+  report(): Json {
+    return {
+      counts: Object.fromEntries(this.counts),
+      pages: this.opens(),
+      sequence: this.sequence,
+    };
+  }
+
+  private trace(text: string): void {
+    if (this.sequence.length < 400) this.sequence.push(text.slice(0, 700));
+  }
+
+  sent(text: string): void {
+    this.trace(`> ${text}`);
+    const frame: unknown = JSON.parse(text);
+    if (!record(frame)) return;
+    this.note(`sent ${String(frame.type)}`, 1);
+    this.note("sent bytes", text.length);
+    if (frame.type === "Connect") this.reads.clear();
+    if (frame.type === "Mutation" && typeof frame.requestId === "number") {
+      const kind = Wire.kind(frame.args);
+      this.mutations.set(frame.requestId, kind);
+      if (kind === "ack") {
+        const now = performance.now();
+        this.acked.set(frame.requestId, now);
+        if (this.answeredAt !== undefined) this.note("ack gap ms", now - this.answeredAt);
+      }
+      this.note(`sent ${String(frame.udfPath)} ${kind}`, 1);
+    }
+    if (frame.type !== "ModifyQuerySet" || !Array.isArray(frame.modifications)) return;
+    for (const change of frame.modifications) {
+      if (!record(change) || change.type !== "Add" || typeof change.queryId !== "number") continue;
+      const kind = Wire.kind(change.args);
+      this.note(`add ${String(change.udfPath)} ${kind}`.trim(), 1);
+      if (change.udfPath !== "embedded:pull" || kind !== "open") continue;
+      const request = Wire.request(change.args);
+      const args = record(request) && record(request.args) ? request.args : {};
+      const options = record(args.paginationOpts) ? args.paginationOpts : {};
+      const boundary =
+        record(request) && record(request.boundary) ? request.boundary.rowId : undefined;
+      const page = `${String(record(request) ? request.functionName : "")} ${
+        typeof options.cursor === "string"
+          ? options.cursor.slice(-16)
+          : typeof boundary === "string"
+            ? `after ${boundary.slice(-8)}`
+            : "first"
+      }`;
+      const end = record(request) && request.end !== undefined;
+      this.reads.set(change.queryId, { page, end });
+      const held = this.pages.get(page) ?? { opens: 0, carried: 0, pinned: 0, bytes: 0 };
+      held.opens += 1;
+      if (end) held.pinned += 1;
+      this.pages.set(page, held);
+    }
+  }
+
+  received(text: string): void {
+    this.trace(`< ${text}`);
+    const frame: unknown = JSON.parse(text);
+    if (!record(frame)) return;
+    this.note(`received ${String(frame.type)}`, 1);
+    this.note("received bytes", text.length);
+    if (frame.type === "MutationResponse" && typeof frame.requestId === "number") {
+      this.note(`answered ${this.mutations.get(frame.requestId) ?? "?"}`, 1);
+      const sent = this.acked.get(frame.requestId);
+      if (sent !== undefined) {
+        this.answeredAt = performance.now();
+        this.note("ack round trip ms", this.answeredAt - sent);
+      }
+    }
+    if (frame.type !== "Transition" || !Array.isArray(frame.modifications)) return;
+    for (const change of frame.modifications) {
+      if (!record(change) || typeof change.queryId !== "number") continue;
+      const read = this.reads.get(change.queryId);
+      if (read === undefined || change.type !== "QueryUpdated") continue;
+      const held = this.pages.get(read.page);
+      if (held === undefined) continue;
+      held.bytes += JSON.stringify(change.value).length;
+      const pages = record(change.value) ? change.value.pages : undefined;
+      if (Array.isArray(pages) && pages.some((page) => record(page) && page.closed !== true))
+        held.carried += 1;
+    }
+  }
+
+  private static request(args: unknown): unknown {
+    const first: unknown = Array.isArray(args) ? args[0] : undefined;
+    return record(first) && record(first.request) ? first.request : first;
+  }
+
+  private static kind(args: unknown): string {
+    const request = Wire.request(args);
+    return record(request) && typeof request.kind === "string" ? request.kind : "";
+  }
+}

@@ -13,6 +13,8 @@ use super::{
     subscription::{Disclosure, HeldWrite, PendingRemoteWrite, PullLane, RemoteWrite, WriteQueue},
     RemoteSubscription,
 };
+use value::Limits;
+
 use crate::{
     page::{Answered, PageAnswer, PageRead, PageRequest, Taken, Watch, Watched},
     protocol, pull,
@@ -140,7 +142,7 @@ pub(crate) struct HeldPage {
 }
 
 /// Where a later page can continue a held one: its continue cursor while it is not done, and the
-/// row its last item is.
+/// row the page ends at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct End {
     cursor: String,
@@ -153,16 +155,22 @@ impl End {
             return None;
         }
         let cursor = result.skeleton.get("continueCursor")?.as_str()?.to_owned();
-        let last = result
-            .rows
-            .iter()
-            .filter_map(|row| match RowsLane::item(&row.path)? {
-                (index, "") => Some((index, row.row_id.as_str())),
-                _ => None,
-            })
-            .max_by_key(|(index, _)| *index)
-            .map(|(_, row)| row.to_owned());
+        let last = Self::row(&cursor);
         Some(Self { cursor, last })
+    }
+
+    /// The row the deployment's `cursor` names: the last field of the index key it spells
+    /// (`server/position.ts`), which is the row's `_id`. The cursor, not the items, says where
+    /// the page ends: an item that wraps its row, or names several, holds it under a path of
+    /// its own, and the device pins the row its own cursor names alike.
+    fn row(cursor: &str) -> Option<String> {
+        let body = storage::json::object(cursor).ok()?;
+        let key = storage::json::array(body.get("k")?.get()).ok()?;
+        let field = storage::json::array(key.last()?.get()).ok()?;
+        match storage::json::value(field.first()?.get()).ok()? {
+            Value::String(row) => Some(row),
+            _ => None,
+        }
     }
 }
 
@@ -326,10 +334,12 @@ enum Then {
     Rerun {
         page_id: String,
     },
-    /// A watch answer's rows are acknowledged: the page's watch is taken up again once the
-    /// results reach the acknowledgement's commit.
+    /// Watch answers' rows are acknowledged, every page the lane owes in one request: each page
+    /// the deployment applied (the first `acknowledged`) has its watch taken up again once the
+    /// results reach the acknowledgement's commit, and the rest stay owed.
     Ack {
-        page_id: String,
+        pages: Vec<(String, Taken)>,
+        acknowledged: usize,
     },
 }
 
@@ -1657,16 +1667,42 @@ impl RowsLane {
         if let Some(fault) = fault {
             return Err(fault);
         }
-        while let Some((page_id, taken)) = self.acks.pop_first() {
-            self.unpark(&page_id);
-            if self.pages.contains_key(&page_id) {
-                let request = PageRequest::Ack {
-                    page_id: page_id.clone(),
-                    taken,
-                };
-                self.request(session, &request, Then::Ack { page_id })?;
-                return Ok(None);
+        // Every page owed goes in one request, as many as Convex takes as one function's
+        // arguments; the rest stay owed for the next.
+        let replica = session.replica()?;
+        let frame = PageRequest::Ack { pages: Vec::new() }.args(
+            &session.config.runtime,
+            replica.as_str(),
+            self.epoch,
+        )?;
+        let room = Limits::FUNCTION_ARGUMENT_BYTES.saturating_sub(Value::Object(frame).size());
+        let mut used = 0;
+        let mut pages = Vec::new();
+        let mut named = Vec::new();
+        let mut owed = std::mem::take(&mut self.acks).into_iter();
+        while let Some((page_id, taken)) = owed.next() {
+            if !self.pages.contains_key(&page_id) {
+                self.unpark(&page_id);
+                continue;
             }
+            let page = taken.page(&page_id);
+            used += page.size();
+            if !named.is_empty() && (named.len() == Limits::ARRAY_ITEMS || used > room) {
+                self.acks.insert(page_id, taken);
+                self.acks.extend(owed);
+                break;
+            }
+            self.unpark(&page_id);
+            named.push(page);
+            pages.push((page_id, taken));
+        }
+        if !pages.is_empty() {
+            let then = Then::Ack {
+                pages,
+                acknowledged: 0,
+            };
+            self.request(session, &PageRequest::Ack { pages: named }, then)?;
+            return Ok(None);
         }
         let mut rerun = None;
         while let Some(page_id) = self.backlog.pop_front() {
@@ -1746,7 +1782,7 @@ impl RowsLane {
         };
         let Asking {
             replica,
-            then,
+            mut then,
             step,
         } = asking;
         let answers = match step {
@@ -1800,9 +1836,18 @@ impl RowsLane {
                     }
                     result => return Err(function_result_error(PAGE_ENDPOINT, &result)),
                 };
-                let answered = match read {
-                    Some(read) => read.answers(value)?,
-                    None => PageAnswer::decode(value)?,
+                let answered = match (read, &mut then) {
+                    (Some(read), _) => read.answers(value)?,
+                    (None, Then::Ack { acknowledged, .. }) => {
+                        match PageAnswer::acknowledged(value)? {
+                            Answered::Pages(count) => {
+                                *acknowledged = count;
+                                Answered::Pages(Vec::new())
+                            }
+                            Answered::Rebase(epoch) => Answered::Rebase(epoch),
+                        }
+                    }
+                    (None, _) => PageAnswer::decode(value)?,
                 };
                 match answered {
                     Answered::Pages(answers) => answers
@@ -1860,8 +1905,22 @@ impl RowsLane {
                 self.apply(session, pulls, owned)
             }
             Then::Rerun { page_id } => self.rerun(session, pulls, &page_id, answers),
-            Then::Ack { page_id } => {
-                self.fence(page_id, session.base.max_observed_timestamp());
+            Then::Ack {
+                pages,
+                acknowledged,
+            } => {
+                let at = session.base.max_observed_timestamp();
+                for (index, (page_id, taken)) in pages.into_iter().enumerate() {
+                    if index < acknowledged {
+                        self.fence(page_id, at);
+                        continue;
+                    }
+                    let mut owed = taken;
+                    if let Some(later) = self.acks.remove(&page_id) {
+                        owed.then(later);
+                    }
+                    self.acks.insert(page_id, owed);
+                }
                 Ok(RemoteTick::default())
             }
         }
@@ -2533,13 +2592,6 @@ impl RowsLane {
             result: None,
             read_at: None,
         }
-    }
-
-    /// The item a row path under `/page/<index>` lies in, and the rest of the path.
-    fn item(path: &str) -> Option<(usize, &str)> {
-        let rest = path.strip_prefix("/page/")?;
-        let (index, tail) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-        Some((index.parse::<usize>().ok()?, tail))
     }
 
     fn stage(

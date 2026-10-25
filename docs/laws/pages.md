@@ -169,9 +169,13 @@ nor moved costs nothing, whatever the page holds. An open or a re-run reads the 
 included, and names every member. Those members are what the device last told the deployment it
 holds: once the store holds an answer that carried a body, dropped a row or carried its part, the
 device sends `embedded:page` `ack` with what that answer changed: each row it carried, with its
-member hash, each row it no longer returns, and the digest of the part it carried. The deployment
-applies them to the members the answer was made against, so the watch's next answer carries only
-what changed after, and an `ack` costs what the answer changed, never the page: the deployment keeps
+member hash, each row it no longer returns, and the digest of the part it carried. One `ack` names
+every page the device owes one, as many as Convex takes as one function's arguments, so a store
+whose held pages all answered on a reconnect is acknowledged in a round trip, never one a page; the
+deployment applies them in order while its transaction holds back as much as the largest one
+spent, the first always, answers how many it applied, and the device sends the rest in the next.
+The deployment applies each to the members the answer was made against, so the watch's next answer
+carries only what changed after, and an `ack` costs what the answers changed, never the pages: the deployment keeps
 a page's members in buckets of about `PAGE_ROWS` (the rows of one page piece) by a hash of each
 row's table and id, so an `ack` rewrites the buckets of the rows it names and the page record's
 base, never the page's other members. The `ack` writes what the watch read, so Convex runs the watch

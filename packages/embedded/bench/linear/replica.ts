@@ -67,11 +67,15 @@ export class Replica implements ReplicaPort {
   /** The latest refusal a watch answered, for a workload that reports why it stalled. */
   refused: string | undefined;
 
+  /** The attributes of the latest closed span of each name. */
+  readonly latest = new Map<string, Attributes>();
+
   /** Each `settled` event the client's ticks published, in order. */
   readonly settled: Attributes[] = [];
 
   private count(span: Span): void {
     if (span.end === undefined) return;
+    this.latest.set(span.name, span.attributes);
     for (const event of span.events)
       if (event.name === "settled" && event.attributes !== undefined)
         this.settled.push(event.attributes);

@@ -477,16 +477,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          base: number;
-          changed: Array<{ hash: string; rowId: string; table: string }>;
           epoch: number;
           identity?: string;
-          pageId: string;
-          removed: Array<{ rowId: string; table: string }>;
+          pages: Array<{
+            base: number;
+            changed: Array<{ hash: string; rowId: string; table: string }>;
+            pageId: string;
+            removed: Array<{ rowId: string; table: string }>;
+            result?: string;
+          }>;
           replicaId: string;
-          result?: string;
         },
-        null,
+        number,
         Name
       >;
       close: FunctionReference<

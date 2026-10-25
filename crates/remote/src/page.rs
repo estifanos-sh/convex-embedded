@@ -62,11 +62,12 @@ pub enum PageRequest {
     Watch {
         page_id: String,
     },
-    /// What a watching replica took up from one page's answer, which the deployment answers
-    /// later reads of the page against.
+    /// What a watching replica took up from its pages' answers, which the deployment answers
+    /// later reads of each page against. It applies them in order while its transaction holds
+    /// back as much as the largest one spent, and answers how many it applied.
     Ack {
-        page_id: String,
-        taken: Taken,
+        /// Each page as [`Taken::page`] names it.
+        pages: Vec<Value>,
     },
     /// Holds what a watching replica's read answered, under the registration it named.
     Hold {
@@ -104,6 +105,32 @@ impl Taken {
             self.removed.remove(&key);
             self.changed.insert(key, hash);
         }
+    }
+
+    /// The page `page_id` as an `ack` names it: what its answer changed, at the base it was made
+    /// against.
+    #[must_use]
+    pub fn page(&self, page_id: &str) -> Value {
+        let page = Object::default()
+            .text("pageId", page_id)
+            .number("base", self.base)
+            .value(
+                "changed",
+                Self::rows(
+                    self.changed
+                        .iter()
+                        .map(|(key, hash)| (key, Some(hash.as_str()))),
+                ),
+            )
+            .value(
+                "removed",
+                Self::rows(self.removed.iter().map(|key| (key, None))),
+            );
+        match &self.result {
+            Some(result) => page.text("result", result),
+            None => page,
+        }
+        .finish()
     }
 
     fn rows<'a>(rows: impl Iterator<Item = (&'a (String, String), Option<&'a str>)>) -> Value {
@@ -175,26 +202,8 @@ impl PageRequest {
                     "watch"
                 }
             }
-            Self::Ack { page_id, taken } => {
-                request = request
-                    .text("pageId", page_id)
-                    .number("base", taken.base)
-                    .value(
-                        "changed",
-                        Taken::rows(
-                            taken
-                                .changed
-                                .iter()
-                                .map(|(key, hash)| (key, Some(hash.as_str()))),
-                        ),
-                    )
-                    .value(
-                        "removed",
-                        Taken::rows(taken.removed.iter().map(|key| (key, None))),
-                    );
-                if let Some(result) = &taken.result {
-                    request = request.text("result", result);
-                }
+            Self::Ack { pages } => {
+                request = request.value("pages", Value::Array(pages.clone()));
                 "ack"
             }
             Self::Hold { registration } => {
@@ -495,6 +504,17 @@ impl PageAnswer {
             | Self::Closed { page_id }
             | Self::Refused { page_id, .. } => page_id,
         }
+    }
+
+    /// How many of an `ack`'s pages the deployment applied, in order (`{ acknowledged }`).
+    pub fn acknowledged(value: Value) -> RemoteResult<Answered<usize>> {
+        let mut fields = Fields::open(value, "embedded:page ack result")?;
+        if let Some(Answered::Rebase(epoch)) = Answered::<()>::rebase(&fields)? {
+            return Ok(Answered::Rebase(epoch));
+        }
+        let acknowledged = fields.index("acknowledged")?;
+        fields.only(&[])?;
+        Ok(Answered::Pages(acknowledged))
     }
 
     /// Every page an `embedded:page` result answers, in order.

@@ -14,6 +14,7 @@ import { Replica, type ReplicaPort } from "./linear/replica";
 import { CollectCheck } from "./collect";
 import { FilesCheck } from "./files";
 import { HeldCheck } from "./held";
+import { PagedCheck } from "./paged";
 import { RefusedCheck } from "./refused";
 import { WithheldCheck } from "./withheld";
 import { MismatchCheck } from "./mismatch";
@@ -256,7 +257,7 @@ const SPECS: Record<string, Spec> = {
   offline: { devices: 2, notes: 1, into: one, drain: true, network: true },
   restart: { devices: 2, notes: 1, into: one, restart: true },
   failover: { devices: 2, notes: 1, into: one, failover: FAILOVER },
-  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`, `nested.ts`, `unread.ts`, `signin.ts`, `refs.ts`, `reads.ts`, `stored.ts`, `idle.ts`, `held.ts`, `collect.ts`, `unions.ts`): the rest of this file
+  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`, `nested.ts`, `unread.ts`, `signin.ts`, `refs.ts`, `reads.ts`, `stored.ts`, `idle.ts`, `held.ts`, `paged.ts`, `collect.ts`, `unions.ts`): the rest of this file
   // never reads them.
   search: { devices: 3, notes: 0, into: one },
   files: { devices: 3, notes: 0, into: one },
@@ -284,6 +285,8 @@ const SPECS: Record<string, Spec> = {
   "overlap-change": { devices: 1, notes: 0, into: one },
   reopen: { devices: 1, notes: 0, into: one },
   reload: { devices: 1, notes: 0, into: one },
+  paged: { devices: 1, notes: 0, into: one },
+  persisted: { devices: 1, notes: 0, into: one },
   collect: { devices: 1, notes: 0, into: one },
   large: { devices: 1, notes: 0, into: one },
   unions: { devices: 1, notes: 0, into: one },
@@ -523,6 +526,8 @@ if (workload === "search") {
   workload === "reopen"
 ) {
   await new DemandCheck({ url, scale, operations, out, stores, settleMs, guardMs }, workload).run();
+} else if (workload === "paged" || workload === "persisted") {
+  await new PagedCheck({ url, scale, operations, out, stores, settleMs, guardMs }, workload).run();
 } else if (workload === "held") {
   await new HeldCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "large") {

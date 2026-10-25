@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 
 import { hostedError } from "../lib/error";
+import type { Usage } from "../lib/limit";
 import { api } from "./_generated/api";
 import { Meter } from "./meter";
 import { Collection } from "./collection";
@@ -84,20 +85,39 @@ export const redeem = mutation({
   },
 });
 
+/**
+ * Applies what a replica took up of its pages' answers, in order, while the transaction holds back
+ * as much as the largest one applied spent past a step's reserve, as a read tiles a page: the
+ * first always, so each call moves on. How many it applied; the replica sends the rest again.
+ */
 export const acknowledge = mutation({
   args: {
     ...scopeValidator,
-    pageId: v.id("pages"),
-    base: v.number(),
-    changed: v.array(v.object({ table: v.string(), rowId: v.string(), hash: v.string() })),
-    removed: v.array(v.object({ table: v.string(), rowId: v.string() })),
-    result: v.optional(v.string()),
+    pages: v.array(
+      v.object({
+        pageId: v.id("pages"),
+        base: v.number(),
+        changed: v.array(v.object({ table: v.string(), rowId: v.string(), hash: v.string() })),
+        removed: v.array(v.object({ table: v.string(), rowId: v.string() })),
+        result: v.optional(v.string()),
+      }),
+    ),
   },
-  returns: v.null(),
-  handler: async (ctx, { pageId, base, changed, removed, result, ...scope }) => {
+  returns: v.number(),
+  handler: async (ctx, { pages, ...scope }) => {
     await Stamp.admit(ctx);
-    await new Pages(ctx).acknowledge(scope, pageId, base, changed, removed, result);
-    return null;
+    const meter = new Meter(ctx);
+    const held = new Pages(ctx);
+    let most: Partial<Usage> = {};
+    let acknowledged = 0;
+    for (const { pageId, base, changed, removed, result } of pages) {
+      if (acknowledged > 0 && !(await meter.reserve(Meter.plus(Meter.STEP, most)))) break;
+      const before = await meter.used();
+      await held.acknowledge(scope, pageId, base, changed, removed, result);
+      most = Meter.most(most, before, await meter.used());
+      acknowledged += 1;
+    }
+    return acknowledged;
   },
 });
 

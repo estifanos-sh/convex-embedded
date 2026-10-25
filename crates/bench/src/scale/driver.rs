@@ -1151,7 +1151,7 @@ impl Deployment {
                 self.transition(new, &updates);
             }
             Some("Mutation") => {
-                let mut again = None;
+                let mut again = Vec::new();
                 let request = &frame["args"][0]["request"];
                 let id = frame["requestId"].as_u64().unwrap_or(0);
                 let result = match request["kind"].as_str() {
@@ -1162,25 +1162,26 @@ impl Deployment {
                         format!(r#"{{"held":[{{"pageId":"pg{at}"}}]}}"#)
                     }
                     Some("ack") => {
-                        self.acks += 1;
+                        let pages = request["pages"].as_array().map_or(&[][..], Vec::as_slice);
+                        self.acks += pages.len();
                         self.acked = frame.to_string().len();
-                        let page = request["pageId"].as_str().unwrap_or("").to_owned();
-                        let hash = request["changed"][0]["hash"].as_str().unwrap_or("");
-                        let base = self.bases.entry(page.clone()).or_default();
-                        if Some(*base) == request["base"].as_i64() {
-                            *base += 1;
-                            // The watch runs again over the moved base; an answer the ack did not
-                            // take up goes again, made against it.
-                            again = self
-                                .latest
-                                .get(&page)
-                                .filter(|(_, answer)| {
+                        for page in pages {
+                            let id = page["pageId"].as_str().unwrap_or("").to_owned();
+                            let hash = page["changed"][0]["hash"].as_str().unwrap_or("");
+                            let base = self.bases.entry(id.clone()).or_default();
+                            if Some(*base) == page["base"].as_i64() {
+                                *base += 1;
+                                // The watch runs again over the moved base; an answer the ack did
+                                // not take up goes again, made against it.
+                                if let Some(answer) = self.latest.get(&id).filter(|(_, answer)| {
                                     !answer.contains(&format!(r#""plainHash":"{hash}""#))
                                         && !answer.contains(&format!(r#""hash":"{hash}""#))
-                                })
-                                .cloned();
+                                }) {
+                                    again.push(answer.clone());
+                                }
+                            }
                         }
-                        r#"{"pages":[]}"#.to_owned()
+                        format!(r#"{{"acknowledged":{}}}"#, pages.len())
                     }
                     _ => "{}".to_owned(),
                 };
@@ -1188,8 +1189,8 @@ impl Deployment {
                     r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{result}}}"#
                 );
                 self.feed(&text);
-                if let Some(again) = again {
-                    self.transition(self.version.0, &[again]);
+                if !again.is_empty() {
+                    self.transition(self.version.0, &again);
                 }
             }
             _ => {}

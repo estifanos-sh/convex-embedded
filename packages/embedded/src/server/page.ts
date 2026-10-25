@@ -125,20 +125,25 @@ const pageRequestValidator = v.union(
   v.object({ kind: v.literal("hold"), ...scope, registration: registrationValidator }),
   v.object({ kind: v.literal("close"), ...scope, pageId: v.string() }),
   /**
-   * What a watching replica's store took up of a watched page's answer, against the members and
-   * part the answer was made against, at the `base` it named: each row whose body it carried,
-   * with that body's hash, each row it no longer returns, and the digest of the part it carried.
-   * It costs what the answer changed, never the page.
+   * What a watching replica's store took up of its watched pages' answers, each against the
+   * members and part its answer was made against, at the `base` it named: each row whose body it
+   * carried, with that body's hash, each row it no longer returns, and the digest of the part it
+   * carried. It costs what the answers changed, never the pages, and is answered how many of
+   * them, in order, the deployment applied.
    */
   v.object({
     kind: v.literal("ack"),
     ...scope,
-    pageId: v.string(),
-    base: v.number(),
-    changed: v.array(v.object({ ...ackRowValidator.fields, hash: v.string() })),
-    removed: v.array(ackRowValidator),
-    /** The digest of the result part the answer carried, when it carried one. */
-    result: v.optional(v.string()),
+    pages: v.array(
+      v.object({
+        pageId: v.string(),
+        base: v.number(),
+        changed: v.array(v.object({ ...ackRowValidator.fields, hash: v.string() })),
+        removed: v.array(ackRowValidator),
+        /** The digest of the result part the answer carried, when it carried one. */
+        result: v.optional(v.string()),
+      }),
+    ),
   }),
   /** Releases every page of the replica named, as a cleared store's leftover. */
   v.object({ kind: v.literal("remove"), ...scope }),
@@ -243,7 +248,11 @@ export const readValidator = v.object({
 
 type Held = Infer<typeof heldValidator>;
 type Snapshot = Infer<typeof readValidator> | Infer<typeof epochValidator>;
-type Answered = { pages: PageResult[] } | { held: Held[] } | Infer<typeof epochValidator>;
+type Answered =
+  | { pages: PageResult[] }
+  | { held: Held[] }
+  | { acknowledged: number }
+  | Infer<typeof epochValidator>;
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
 type HeldPage = { _id: string; members: Member[] } & PageInput;
@@ -345,6 +354,7 @@ export class Page {
       returns: v.union(
         v.object({ pages: v.array(pageResultValidator) }),
         v.object({ held: v.array(heldValidator) }),
+        v.object({ acknowledged: v.number() }),
         epochValidator,
       ),
       handler: async (ctx, { request }) => await this.serve(ctx, request),
@@ -386,15 +396,11 @@ export class Page {
       return { pages: [{ pageId: request.pageId, closed: true }] };
     }
     if (request.kind === "ack") {
-      await ctx.runMutation(rows.acknowledge, {
+      const acknowledged = await ctx.runMutation(rows.acknowledge, {
         ...scope,
-        pageId: request.pageId,
-        base: request.base,
-        changed: request.changed,
-        removed: request.removed,
-        ...(request.result === undefined ? {} : { result: request.result }),
+        pages: request.pages,
       });
-      return { pages: [] };
+      return { acknowledged };
     }
     return { held: await this.hold(ctx, scope, request.registration) };
   }
