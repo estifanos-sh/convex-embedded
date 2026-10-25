@@ -18,6 +18,8 @@ type WebpackCompiler = Parameters<NonNullable<UnpluginOptions["webpack"]>>[0];
 type RspackCompiler = Parameters<NonNullable<UnpluginOptions["rspack"]>>[0];
 type PluginBuild = Parameters<NonNullable<NonNullable<UnpluginOptions["esbuild"]>["setup"]>>[0];
 type BuildResult = Parameters<Parameters<PluginBuild["onEnd"]>[0]>[0];
+type BuildApp = NonNullable<NonNullable<UnpluginOptions["vite"]>["buildApp"]>;
+type ViteBuilder = Parameters<Extract<BuildApp, { handler: unknown }>["handler"]>[0];
 
 type State = { kind: "on"; base: string } | { kind: "off" };
 
@@ -69,6 +71,43 @@ export class ShellWorker {
       Hex.encode(version.finish()),
       kept.map((file) => file.path),
     );
+  }
+
+  /**
+   * Writes the shell into each browser environment's output once a Vite app's build has ended,
+   * from the files on disk: HTML a later writer (a prerender, a `buildApp` plugin) leaves there
+   * is precached with the bundle, and so is the public directory Vite copies in.
+   */
+  async vite(builder: ViteBuilder): Promise<void> {
+    if (!this.on) return;
+    const environments = Object.values(builder.environments);
+    // Vite builds every environment after the last `buildApp` hook when none has built one, which
+    // is after this hook: it builds them here as Vite would.
+    if (environments.every((environment) => !environment.isBuilt))
+      for (const environment of environments) await builder.build(environment);
+    for (const { config } of environments)
+      if (config.consumer === "client")
+        await this.write(path.resolve(config.root, config.build.outDir));
+  }
+
+  /**
+   * Writes the shell into `dir` over every file under it. A precompressed copy (`x.br`, `x.gz`
+   * beside `x`) is left out: the server answers `x` with it, and the browser never asks for it.
+   */
+  async write(dir: string): Promise<void> {
+    const paths = (await readdir(dir, { recursive: true, withFileTypes: true }))
+      .filter((entry) => entry.isFile())
+      .map((entry) =>
+        path.relative(dir, path.join(entry.parentPath, entry.name)).split(path.sep).join("/"),
+      )
+      .filter((file) => ShellWorker.cached(file));
+    const written = new Set(paths);
+    const files = await Promise.all(
+      paths
+        .filter((file) => !/\.(?:br|gz)$/.test(file) || !written.has(file.slice(0, -3)))
+        .map(async (file) => ({ bytes: await readFile(path.join(dir, file)), path: file })),
+    );
+    await writeFile(path.join(dir, Shell.FILE), this.render(files));
   }
 
   /** Emits the shell into a webpack compilation once every other asset, the HTML included, is in. */

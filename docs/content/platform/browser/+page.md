@@ -55,7 +55,11 @@ threefold) and `Cache-Control: public, max-age=31536000, immutable`; the browser
 before the device verifies it.
 
 A build emits an app-shell service worker over the build's files, which the client registers, so
-the app loads with no network once it has loaded once; a dev server emits none.
+the app loads with no network once it has loaded once; a dev server emits none. Vite writes it once
+the build has ended (the `buildApp` hook `vite build` runs), over every file in each browser
+environment's output directory, so a page a prerender writes there is served offline too: list
+`convexEmbedded` after a framework plugin that prerenders, such as TanStack Start's. Vite's
+single-environment `build()` runs no `buildApp` and emits no worker.
 
 OPFS provides durable storage, and the store needs it. A browser context that cannot provide it
 (no OPFS, an insecure context, blocked site data, a private window) refuses the client with

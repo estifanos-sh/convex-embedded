@@ -8,8 +8,9 @@ const PACKAGE = "@estifanos-sh/convex-embedded";
 const VIRTUAL_IMPORTERS = new Set([`${PACKAGE}/browser`, `${PACKAGE}/native`]);
 
 type VitePlugin = {
+  buildApp?: unknown;
   config?: (this: { meta?: { rolldownVersion?: string } }) => Record<string, unknown>;
-  generateBundle?: (this: unknown, ...args: unknown[]) => void;
+  enforce?: "pre" | "post";
   name: string;
   transformIndexHtml?: {
     handler: () => Array<{
@@ -40,9 +41,7 @@ type VitePlugin = {
  */
 export function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin[] {
   // unplugin's Vite output is a Vite plugin; it declares its own copy of the plugin type.
-  const plugin: VitePlugin = convexEmbeddedUnplugin.vite(options) as VitePlugin;
-  // A worker graph's output lands inside the app's, so only the app's emits the shell.
-  const worker: VitePlugin = { ...plugin, generateBundle: undefined };
+  const { buildApp, ...plugin }: VitePlugin = convexEmbeddedUnplugin.vite(options) as VitePlugin;
   return [
     {
       name: "convex-embedded:vite-config",
@@ -79,13 +78,17 @@ export function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin
           ssr: { external: entries(), noExternal: [PACKAGE] },
           worker: {
             format: "es",
-            plugins: () => [worker],
+            plugins: () => [plugin],
             ...output,
           },
         };
       },
     },
     plugin,
+    // The shell lists the files on disk once the build has ended, so its `buildApp` runs after
+    // every plugin's but a `post` plugin listed after this one: a framework's prerender is
+    // `post` too (TanStack Start), and is listed before.
+    { buildApp, enforce: "post", name: "convex-embedded:shell" },
   ];
 }
 

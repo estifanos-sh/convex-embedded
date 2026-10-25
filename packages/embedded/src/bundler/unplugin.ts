@@ -7,7 +7,7 @@ import { Plugin, type Host, type Layout } from "./plugin";
 import { Shell } from "../browser/shell";
 import { Virtual, VIRTUAL_IDENTITY_MODULE_ID, VIRTUAL_MODULE_ID } from "./virtual";
 
-/** What a Rollup-family bundler hands `generateBundle`: every chunk and asset it will write. */
+/** What Rollup or Rolldown hands `generateBundle`: every chunk and asset it will write. */
 type OutputBundle = Record<
   string,
   { fileName: string } & (
@@ -61,8 +61,8 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions, meta) => 
   const open = () => {
     plugin.open().catch(() => {});
   };
-  // Post order: Vite writes the HTML entry and each worker's own output in its own
-  // `generateBundle`, and the precache must name them.
+  // Post order: an HTML plugin writes its page in its own `generateBundle`, and the precache must
+  // name it.
   const generateBundle = {
     order: "post" as const,
     handler(this: EmitContext, _options: unknown, bundle: OutputBundle) {
@@ -109,7 +109,7 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions, meta) => 
         if (dev) shell.off();
         else shell.configure(config.base);
       },
-      generateBundle,
+      buildApp: { order: "post" as const, handler: (builder) => shell.vite(builder) },
       configureServer(server) {
         server.watcher.add(plugin.project.convexDir);
         for (const dir of plugin.project.localDirs) server.watcher.add(dir);

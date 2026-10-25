@@ -7,8 +7,13 @@ wrote but source maps and paths with a segment starting `.` (Vite's `.vite/manif
 browser `ConvexEmbeddedClient` registers it with `updateViaCache: "none"` once its local
 runtime's open settles (ready or failed), so the precache never contends with the device pack's
 first placement for the network. Embedded owns the
-origin's service worker. A dev server or watch build emits none, and its client unregisters one
-an earlier build left, so nothing answers its modules but the dev server. esbuild tells a plugin
+origin's service worker. Vite writes it when the app's build ends, after every environment and
+every `buildApp` hook before it (a prerender's included), over the files then under each browser
+environment's output directory: the public directory's among them, and a precompressed copy
+(`x.br` or `x.gz` beside `x`) left out, which the server answers `x` with and the browser never
+asks for. Vite's single-environment `build()` runs no `buildApp` and emits none. A dev server
+or watch build emits none, and its client unregisters one an earlier build left, so nothing
+answers its modules but the dev server. esbuild tells a plugin
 nothing of watch or serve (its `PluginBuild` names neither; evanw/esbuild#2823), so every esbuild
 build, `context().watch()` and `serve()` included, emits the shell, and a page there runs the
 build before last until the new build's worker takes over (Update). Metro builds native
