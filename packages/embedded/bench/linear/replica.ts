@@ -99,6 +99,11 @@ export class Replica implements ReplicaPort {
     this.client().setAuth(token, changed);
   }
 
+  /** Signs the device out, as an application's `clearAuth` does. */
+  signOut(): void {
+    this.client().clearAuth();
+  }
+
   /** Runs a device-only action of the bench's application. */
   action<Action extends PublicLocalAction>(
     reference: Action,

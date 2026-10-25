@@ -124,6 +124,7 @@ const CHECKS = [
   "reopen",
   "paged",
   "persisted",
+  "resumed",
   "collect",
   "large",
   "unions",

@@ -376,7 +376,7 @@ impl PullFile {
     }
 
     fn count(fields: &mut Fields, name: &str) -> RemoteResult<i64> {
-        let count = fields.index(name)?;
+        let count = fields.count(name)?;
         i64::try_from(count).map_err(|_| fields.invalid(name, "a count within i64"))
     }
 }

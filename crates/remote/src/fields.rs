@@ -128,9 +128,10 @@ impl Fields {
         .ok_or_else(|| self.invalid(name, "an integer"))
     }
 
-    /// A counter, clock or seq: a nonnegative integer.
+    /// A counter, clock, seq or time in milliseconds: a nonnegative integer, decoded as 64 bits
+    /// since `usize` is 32 on wasm32.
     pub(crate) fn count(&mut self, name: &str) -> RemoteResult<u64> {
-        u64::try_from(self.index(name)?).map_err(|_| self.invalid(name, "a count"))
+        u64::try_from(self.integer(name)?).map_err(|_| self.invalid(name, "a count"))
     }
 
     /// A count the result may omit.

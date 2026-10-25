@@ -104,6 +104,16 @@ export class BrowserReplica implements ReplicaPort {
     ] as const);
   }
 
+  /** Signs the calling tab in as `name`; resolves with whether the identity was admitted. */
+  signIn(name: string): Promise<boolean> {
+    return this.calling().evaluate((held) => tab.signIn(held), name);
+  }
+
+  /** Signs the calling tab out. */
+  async signOut(): Promise<void> {
+    await this.calling().evaluate(() => tab.signOut());
+  }
+
   until(
     reference: FunctionReference<"query">,
     args: Record<string, Value>,

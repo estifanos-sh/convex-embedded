@@ -239,7 +239,12 @@ types through the same mutation, run by no device), `paged` (a held paginated li
 rows in pages of 500, plain and with its items wrapping their rows: each page's rows cross the wire
 once, `bench/paged.ts`), `persisted` (`--scales` held queries whose pages all answer on a reconnect,
 acknowledged in a round trip, while a mutation, a held and an unheld query and a new pagination
-session each answer within the settle bound), `kinds`
+session each answer within the settle bound), `resumed` (the `paged` lists of `--scales` rows held,
+then the store closed and opened again as an application starts and loads them: unchanged, it
+receives no row body, with 1% of the rows changed it receives only those, signed in as a new user
+it reads that partition whole, and closed signed in, opened, signed out and signed in again it
+receives no row body in either partition; docs/laws/pages.md Catch-up, identity.md Identity
+partition, `bench/paged.ts`), `kinds`
 (`crates/bench/src/merge/apps.rs`'s edit mix on a row of every kind), `files` (one device
 stores files offline and names each in a row, comes back, then stores a large file and names it at
 once, posting it over an uplink paced to 10 MiB/s while another device types into a note it watches,
@@ -287,11 +292,14 @@ open, which it must report as `offline`; `failover`, a device of two tabs whose 
 every 25 keystrokes (closing, and in Chromium crashing in turn) while the tab that types follows
 it, which must take the store with every write in flight (`tabs.md`, Failover and Handoff), each
 promotion reported with whether its store opened and why not; `reload`, a device holding 2,997 rows
-whose last write stored a file ending its page four ways (a reload offline, a reload online, a
-navigation, a hidden and shown page), its next client opening as the page renders those rows: it
+whose last write stored a file ending its page five ways (a reload offline, a reload online, a
+navigation, a hidden and shown page, and a navigation after which the page signs out and another
+user signs in), its next client opening as the page renders those rows: it
 must open, or be refused `StoreHeldError` typed when WebKit had not yet
-closed every store file the ended worker held and open again on the page's `online`, throw nothing
-on the page, read the row with no watch refusing, and land the write once (settlement.md, `bench/reload.ts`); and `restart`, devices typing while
+closed every store file the ended worker held and open again on the page's `online` (or, signing
+in, on that call), admit the identity signed in, throw nothing
+on the page, read the row with no watch refusing, and land the write once, with the bytes the
+deployment sent through its hop while it took up its rows and after each reopen reported (settlement.md, identity.md, `bench/reload.ts`); and `restart`, devices typing while
 `run.ts` restarts the backend on its ports and storage, each of which must lose the deployment and
 reconnect on its backoff. A browser's store lives in its leader's worker, which answers a page no
 field reads, so a browser device owes a write while its replication is not online and idle; every

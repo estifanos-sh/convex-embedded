@@ -16,6 +16,8 @@ const bump = makeFunctionReference<"mutation">("watch:bump");
 const paged = makeFunctionReference<"query">("watch:paged");
 const wrapped = makeFunctionReference<"query">("watch:wrapped");
 const gated = makeFunctionReference<"query">("watch:gated");
+const store = makeFunctionReference<"mutation">("attachments:store");
+const stored = makeFunctionReference<"query">("attachments:list");
 
 /** Rows a seed mutation writes, within Convex's writes a transaction. */
 const SEED = 500;
@@ -47,6 +49,13 @@ type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
  *   holds no page of and a new pagination session of the list each answer within the settle
  *   bound (Principle 4: a query never waits behind the pages' catch-up but for its own data), and
  *   the report counts the `ack`s and their round trips.
+ * - `resumed`: the device holds `paged`'s two lists, closes, and opens again as an application
+ *   starts, loading each list page by page from the cursors it answers: unchanged, no row body
+ *   crosses the wire (pages.md, Catch-up); with 1% of each list's rows rewritten meanwhile, only
+ *   those. It then signs in as a user of its own, whose partition reads them whole, closes,
+ *   opens, signs out and signs in again as an application's login does: neither partition it
+ *   held receives a row body (identity.md, Identity partition). The report holds each phase's
+ *   counts.
  *
  * It writes `PREFIX.backend.SCALE.WORKLOAD.json` and exits 1 when red.
  */
@@ -69,7 +78,7 @@ export class PagedCheck {
     );
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
-    const bytes = this.workload === "paged" ? BODY : SMALL;
+    const bytes = this.workload === "persisted" ? SMALL : BODY;
     /** Seeds `count` rows of `into` from `from`. */
     const seeded = async (into: string, count: number, from = 0) => {
       for (let at = from; at < from + count; at += SEED) {
@@ -90,7 +99,7 @@ export class PagedCheck {
     // Each paged query reads rows of its own, so neither finds the other's on the device.
     const runs = { paged: run, wrapped: `${run}:wrapped` };
     await seeded(run, scale);
-    if (this.workload === "paged") await seeded(runs.wrapped, scale);
+    if (this.workload !== "persisted") await seeded(runs.wrapped, scale);
     await hosted.mutation(seed, { run: `${run}:ctl`, count: 1, bytes: SMALL });
     const wire = new Wire();
     const device = new Replica(join(stores, `${this.workload}-${run}.db`), url, {
@@ -114,16 +123,18 @@ export class PagedCheck {
       else wire.note(`${what} ms`, Math.round(performance.now() - started));
       return answer?.value;
     };
+    let phases: Json = {};
     stage = "open";
     await device.open(true);
-    if (this.workload === "paged") {
+    /** Loads both lists page by page as a mounted paginated list does, each page from the cursor the one before answered. */
+    const load = async (phase: string) => {
       for (const [name, query] of [
         ["paged", paged],
         ["wrapped", wrapped],
       ] as const) {
         let cursor: string | null = null;
         for (let k = 0; ; k += 1) {
-          stage = `${name} page ${k}`;
+          stage = `${phase}${name} page ${k}`;
           const args: Record<string, Value> = {
             run: runs[name],
             paginationOpts: { numItems: PAGE, cursor },
@@ -136,13 +147,120 @@ export class PagedCheck {
           if (answer === undefined || answer.isDone) break;
           cursor = answer.continueCursor;
         }
-        stage = `${name} idle`;
+        stage = `${phase}${name} idle`;
         await bounded(stage, device.idle());
       }
+    };
+    if (this.workload === "paged") {
+      await load("");
       const opens = wire.opens();
       for (const [page, held] of Object.entries(opens))
         if (held.carried !== 1)
           failures.push(`page ${page} carried its rows ${held.carried} times`);
+    } else if (this.workload === "resumed") {
+      await load("");
+      const hold = wire.report();
+      const reopen = async (phase: string): Promise<Json> => {
+        await device.close();
+        wire.reset();
+        stage = `${phase} reopen`;
+        await device.open(true);
+        await load(`${phase} `);
+        return wire.report();
+      };
+      const unchanged = await reopen("unchanged");
+      const bodies = (report: Json) =>
+        record(report) && record(report.counts) && typeof report.counts["row bodies"] === "number"
+          ? report.counts["row bodies"]
+          : 0;
+      if (bodies(unchanged) > 0)
+        failures.push(`an unchanged reopen received ${bodies(unchanged)} row bodies`);
+      await device.close();
+      const changed = Math.max(1, Math.floor(scale / 100));
+      for (const name of ["paged", "wrapped"] as const)
+        for (let k = 0; k < changed; k += 1)
+          await hosted.mutation(bump, {
+            run: runs[name],
+            n: Math.floor((k * scale) / changed),
+            body: `changed ${k}`,
+          });
+      const moved = await reopen("changed");
+      if (bodies(moved) > 2 * changed)
+        failures.push(
+          `a reopen after ${2 * changed} rows changed received ${bodies(moved)} row bodies`,
+        );
+      // As an application that signs in on start: a partition of its own, then, reopened, the
+      // signed-out partition the device held first and the signed-in one again.
+      const signIn = new SignIn(`resumed-${run}`);
+      const signedIn = () =>
+        new Promise<boolean>((admitted) =>
+          device.auth(
+            async () => await signIn.token(performance.timeOrigin + performance.now()),
+            admitted,
+          ),
+        );
+      wire.reset();
+      stage = "signin";
+      if (!(await signedIn())) failures.push("signin: the deployment did not admit the token");
+      await load("signed in ");
+      const fresh = wire.report();
+      await device.close();
+      wire.reset();
+      stage = "signed out reopen";
+      await device.open(true);
+      device.signOut();
+      await load("signed out ");
+      const out = wire.report();
+      wire.reset();
+      stage = "signin again";
+      if (!(await signedIn()))
+        failures.push("signin again: the deployment did not admit the token");
+      await load("signed in again ");
+      const again = wire.report();
+      // The user who leaves stores a file in a row the next user's list also reads.
+      stage = "stored";
+      const file = new Uint8Array(1024);
+      crypto.getRandomValues(file);
+      await device.mutation(store, { run, n: 0, bytes: file.buffer, type: "image/png" });
+      await bounded(stage, device.idle());
+      for (const [phase, report] of [
+        ["signed out", out],
+        ["signed in again", again],
+      ] as const)
+        if (bodies(report) > 0)
+          failures.push(`a ${phase} reopen received ${bodies(report)} row bodies`);
+      // As a login screen after a handoff: the store opened as the user who left, signed out, and
+      // another user signs in, whose partition reads the lists whole.
+      await device.close();
+      wire.reset();
+      stage = "relogin reopen";
+      await device.open(true);
+      device.signOut();
+      const other = new SignIn(`resumed-${run}-other`);
+      stage = "relogin";
+      const admitted = await bounded(
+        stage,
+        new Promise<boolean>((changed) =>
+          device.auth(
+            async () => await other.token(performance.timeOrigin + performance.now()),
+            changed,
+          ),
+        ),
+      );
+      if (admitted !== true) failures.push("relogin: the other user was not admitted");
+      await load("relogin ");
+      stage = "relogin list";
+      await bounded(
+        stage,
+        device.until<{ n: number; file: string | null }[]>(stored, { run }, (rows) =>
+          rows.some((row) => row.n === 0 && row.file !== null),
+        ),
+      );
+      stage = "relogin idle";
+      await bounded(stage, device.idle());
+      const relogin = wire.report();
+      wire.reset();
+      phases = { hold, unchanged, changed: moved, fresh, out, again, relogin };
     } else {
       const window = (n: number) => ({ run, lo: n, hi: n + 1 });
       const signIn = new SignIn(`persisted-${run}`);
@@ -214,6 +332,7 @@ export class PagedCheck {
       scale,
       workload: this.workload,
       ...wire.report(),
+      phases,
       check: { pass: failures.length === 0, failures },
     };
     console.log(JSON.stringify(report));
@@ -264,7 +383,7 @@ class Wire {
     return {
       counts: Object.fromEntries(this.counts),
       pages: this.opens(),
-      sequence: this.sequence,
+      sequence: [...this.sequence],
     };
   }
 
@@ -333,6 +452,10 @@ class Wire {
     if (frame.type !== "Transition" || !Array.isArray(frame.modifications)) return;
     for (const change of frame.modifications) {
       if (!record(change) || typeof change.queryId !== "number") continue;
+      const value = record(change.value) ? change.value : {};
+      for (const page of Array.isArray(value.pages) ? value.pages : [value])
+        if (record(page) && Array.isArray(page.changes))
+          this.note("row bodies", page.changes.length);
       const read = this.reads.get(change.queryId);
       if (read === undefined || change.type !== "QueryUpdated") continue;
       const held = this.pages.get(read.page);

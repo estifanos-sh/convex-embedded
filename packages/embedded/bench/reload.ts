@@ -41,11 +41,12 @@ function decodeListed(value: unknown): Listed[] {
 
 /**
  * How a trial ends the page that held the store: `offline` and `online` load it again with the
- * deployment cut or reachable, `navigate` goes to another of the application's addresses, and
- * `suspend` hides and shows the page in place.
+ * deployment cut or reachable, `navigate` goes to another of the application's addresses,
+ * `suspend` hides and shows the page in place, and `relogin` navigates as `navigate` does, then
+ * signs out and signs in as another user, as a login screen after a handoff does.
  */
-type Mode = "offline" | "online" | "navigate" | "suspend";
-const MODES: readonly Mode[] = ["offline", "online", "navigate", "suspend"];
+type Mode = "offline" | "online" | "navigate" | "suspend" | "relogin";
+const MODES: readonly Mode[] = ["offline", "online", "navigate", "suspend", "relogin"];
 
 /** One trial's outcome: the reopen, what the page threw, and the write once back online. */
 interface Trial {
@@ -64,6 +65,10 @@ interface Trial {
   readonly rethrown?: string;
   /** Whether the deployment holds the write once, once the network returned. */
   readonly landed: boolean;
+  /** Whether the identity signed in after the reopen was admitted (`relogin`). */
+  readonly admitted?: boolean;
+  /** The bytes the deployment sent from the reopen until the device was idle again. */
+  readonly received: number;
 }
 
 /**
@@ -74,6 +79,8 @@ interface Trial {
 class Hop {
   private readonly live = new Set<Socket>();
   private down = false;
+  /** The bytes the deployment sent the device through the hop. */
+  received = 0;
   private server: Server | undefined;
 
   constructor(private readonly target: URL) {}
@@ -92,6 +99,9 @@ class Hop {
       }
       inbound.pipe(outbound);
       outbound.pipe(inbound);
+      outbound.on("data", (chunk: Buffer) => {
+        this.received += chunk.length;
+      });
       inbound.on("close", () => outbound.destroy());
       outbound.on("close", () => inbound.destroy());
     });
@@ -130,13 +140,16 @@ class Hop {
  *    while it renders the rows (`?render=`). It must open, or be refused `StoreHeldError` when
  *    WebKit had not yet closed every store file the ended worker held (`browser/opfs.ts`), throw
  *    nothing on the page, and read the stored row by a call and by a watch that never refuses;
- * 3. the hop is raised; a held open must open again on the page's `online` (the browser's network
+ * 3. in `relogin`, the page signs out and another user signs in, whose identity must be admitted,
+ *    a held open opening again on that call;
+ * 4. the hop is raised; a held open must open again on the page's `online` (the browser's network
  *    blinking off and on), and the deployment must hold the row once, naming a file of the stored
  *    bytes.
  *
  * It counts the held reopens per mode, and fails on a refusal other than held or untyped, a held
- * page that stayed failed, a page error, a reopened page missing its row or a watch rethrowing, or
- * a lost write. Waits are bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard; it writes
+ * page that stayed failed, a sign-in never admitted, a page error, a reopened page missing its row or a watch rethrowing, or
+ * a lost write, and reports the bytes the deployment sent through the hop while the device took up
+ * its rows and in each trial from the reopen until idle again. Waits are bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard; it writes
  * `PREFIX.backend.SCALE.reload.json` and exits 1 when red.
  */
 export class ReloadCheck {
@@ -156,11 +169,20 @@ export class ReloadCheck {
       () => verdict.fail(`the reload check stalled past its guard at ${stage}`),
       guardMs,
     );
+    let current: BrowserReplica | undefined;
     const settles = <T>(waited: Promise<T>, what: string): Promise<T> =>
       Promise.race([
         waited,
         new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error(`${what} did not settle`)), settleMs),
+          setTimeout(
+            () =>
+              reject(
+                new Error(
+                  `${what} did not settle: ${JSON.stringify(current?.state())} ${current?.fault ?? ""}`,
+                ),
+              ),
+            settleMs,
+          ),
         ),
       ]);
     const started = performance.now();
@@ -171,6 +193,8 @@ export class ReloadCheck {
       await hosted.mutation(seed, { run, count: Math.min(PAGE, ROWS - at), bytes: BODY, from: at });
 
     const results: Trial[] = [];
+    /** The bytes each mode's device received while it took up its rows. */
+    const held: Record<string, number> = {};
     let n = 0;
     for (const mode of MODES) {
       const hop = new Hop(new URL(url));
@@ -182,9 +206,12 @@ export class ReloadCheck {
         1,
         `?render=${ROWS}`,
       );
+      current = device;
       try {
         stage = `${mode} held`;
         await device.open(true);
+        if (mode === "relogin" && !(await settles(device.signIn(`a-${run}`), "the first sign-in")))
+          throw new Error("the deployment did not admit the first sign-in");
         let holding = 0;
         for (let lo = 0; lo < ROWS; lo += PAGE) {
           const args = { run, lo, hi: lo + PAGE };
@@ -197,6 +224,7 @@ export class ReloadCheck {
         }
         if (holding !== ROWS) throw new Error(`the device held ${holding} of ${ROWS} rows`);
         await settles(device.idle(), "idle");
+        held[mode] = hop.received;
         for (let trial = 0; trial < this.trials; trial += 1) {
           n += 1;
           stage = `${mode} trial ${trial} write`;
@@ -210,21 +238,35 @@ export class ReloadCheck {
           const bytes = new Uint8Array(SIGNATURE);
           crypto.getRandomValues(bytes);
           await device.mutation(store, { run, n, bytes: bytes.buffer, type: "image/png" });
+          // A write the signed-in user leaves unsent stays in their partition until they sign in
+          // again (identity.md, Partition switch), so `relogin` lets it land before the next user.
+          if (mode === "relogin") await settles(device.idle(), "the write landing");
 
           stage = `${mode} trial ${trial} reopen`;
           const before = device.thrown.length;
+          const sent = hop.received;
           device.refused = undefined;
           let refusal: string | undefined;
           if (mode === "suspend") await device.suspend();
           else
             refusal = await settles(
-              device.reload(mode === "navigate" ? n : undefined),
+              device.reload(mode === "navigate" || mode === "relogin" ? n : undefined),
               "the reopen",
             );
           const held =
             refusal?.startsWith("EMBEDDED_STORAGE ConvexEmbeddedStoreHeldError") === true;
           let revived = false;
-          if (held) {
+          let admitted: boolean | undefined;
+          if (mode === "relogin") {
+            // As an application's login screen after a handoff: it signs out, then another user
+            // signs in, and a held open opens again on that call.
+            stage = `${mode} trial ${trial} relogin`;
+            await device.signOut();
+            admitted = await settles(device.signIn(`b-${run}-${n}`), "the sign-in").catch(
+              () => false,
+            );
+            revived = held && admitted;
+          } else if (held) {
             stage = `${mode} trial ${trial} revive`;
             hop.raise();
             await device.reconnect();
@@ -266,6 +308,8 @@ export class ReloadCheck {
             listed,
             ...(rethrown === undefined ? {} : { rethrown }),
             landed,
+            ...(admitted === undefined ? {} : { admitted }),
+            received: hop.received - sent,
           };
           results.push(result);
           console.error(`reload: ${this.browser} ${mode} ${trial}: ${JSON.stringify(result)}`);
@@ -287,6 +331,7 @@ export class ReloadCheck {
         held: count((trial) => trial.held),
         untyped: count((trial) => !trial.opened && !trial.held),
         dead: count((trial) => trial.held && !trial.revived),
+        unadmitted: count((trial) => trial.admitted === false),
         threw: count((trial) => trial.thrown.length > 0),
         unlisted: count((trial) => (trial.opened || trial.revived) && !trial.listed),
         rethrown: count((trial) => trial.rethrown !== undefined),
@@ -297,6 +342,8 @@ export class ReloadCheck {
       console.error(`reload: ${tally.held} ${of} reopens met store files an ended worker held`);
       if (tally.untyped > 0) failures.push(`${tally.untyped} ${of} reopens failed other than held`);
       if (tally.dead > 0) failures.push(`${tally.dead} ${of} held pages stayed failed`);
+      if (tally.unadmitted > 0)
+        failures.push(`${tally.unadmitted} ${of} sign-ins after the reopen were never admitted`);
       if (tally.threw > 0) failures.push(`${tally.threw} ${of} reopens threw on the page`);
       if (tally.unlisted > 0) failures.push(`${tally.unlisted} ${of} reopens missed the row`);
       if (tally.rethrown > 0) failures.push(`${tally.rethrown} ${of} reopens had a watch refuse`);
@@ -319,6 +366,7 @@ export class ReloadCheck {
       rows: [row],
       scale,
       counts,
+      held,
       trials: results,
       check: { pass: failures.length === 0, failures },
     };

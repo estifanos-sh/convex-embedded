@@ -2,6 +2,7 @@ import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
 import { makeFunctionReference } from "convex/server";
 import { jsonToConvex, type Value } from "convex/values";
 
+import { SignIn } from "../../../../demos/notes/lib/signin";
 import type { EmbeddedConnectionState } from "../../src/client/connection";
 import { handle } from "../../src/client/handle";
 
@@ -61,6 +62,22 @@ export class Tab {
     };
     this.watches.set(id, watch.onUpdate(answer));
     answer();
+  }
+
+  /** Signs in as `name`, as an application's `setAuth`; resolves with its `onChange`. */
+  signIn(name: string): Promise<boolean> {
+    const signIn = new SignIn(name);
+    return new Promise((changed) =>
+      this.opened().setAuth(
+        async () => await signIn.token(performance.timeOrigin + performance.now()),
+        changed,
+      ),
+    );
+  }
+
+  /** Signs out, as an application's `clearAuth`. */
+  signOut(): void {
+    this.opened().clearAuth();
   }
 
   unwatch(id: number): void {
