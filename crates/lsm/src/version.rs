@@ -213,6 +213,8 @@ pub(crate) struct Version {
     pub(crate) commits: u64,
     /// Whether the engine closed and let go of what it held.
     pub(crate) closed: bool,
+    /// Which keys the segments' filters hold (`Options::filtered`).
+    pub(crate) filtered: fn(&[u8]) -> bool,
 }
 
 impl Version {
@@ -255,7 +257,7 @@ impl Version {
             }
         }
         let mut live = false;
-        let hash = filter::hash(key);
+        let hash = filter::probe(key, self.filtered);
         for segment in self.segments.iter() {
             let held = segment.read(key, hash, admit, &mut |value| {
                 if let Some(value) = value {
@@ -311,7 +313,7 @@ impl Version {
                 last,
                 remaining: keys.len() - at,
             };
-            let hash = filter::hash(key);
+            let hash = filter::probe(key, self.filtered);
             for (segment, block) in self.segments.iter().zip(&mut held) {
                 let found =
                     segment.read_near(key, hash, block, reach, &mut seeks, &mut |value| {

@@ -1,9 +1,10 @@
 //! A table's full-text indexes, inside its documents' partition ([`super::documents`]) under
 //! `[SEARCH][index]`, each kept in the transaction that writes the row:
 //!
-//! - postings: `[POSTINGS][term][id]` → the term's frequency in the row;
-//! - terms: `[TERMS][id][term]` → the same frequency, so a rewrite, delete or edit of a row moves
-//!   the postings of the terms it changes, term by term, without the row's old data;
+//! - postings: `[POSTINGS][term][id]` → the term's frequency in the row, read only by ranges: a
+//!   rewrite or delete of a row tokenizes the row it replaces ([`Layout::entry`] over the stored
+//!   bytes, the one function that indexed them) for the terms it held, and an edit of a searched
+//!   collaborative text reads the postings of the terms its window moved;
 //! - heads: `[HEADS][id]` → the row's creation time, token count and filter values, which a query
 //!   reads for each row its postings name;
 //! - totals: `[TOTALS]` → how many rows the index holds and their tokens, BM25's `N` and length sum;
@@ -22,11 +23,10 @@ use super::Keys;
 use crate::data::Data;
 use crate::error::StorageError;
 
-const POSTINGS: u8 = 0;
-const TERMS: u8 = 1;
-const TOTALS: u8 = 2;
-const HEADS: u8 = 3;
-const DOCUMENTS: u8 = 4;
+pub(crate) const POSTINGS: u8 = 0;
+const TOTALS: u8 = 1;
+const HEADS: u8 = 2;
+const DOCUMENTS: u8 = 3;
 
 /// A token of this many UTF-8 bytes or more is dropped (Tantivy's `RemoveLongFilter::limit(32)`
 /// keeps a token only while it is shorter than its limit).
@@ -125,17 +125,19 @@ pub(crate) struct Entry {
 impl Layout {
     /// The entry of a row whose fields `fields` hands out, each name and its value's encoding: a
     /// search field that holds no string has no tokens, and a filter value that is no scalar
-    /// matches no filter.
+    /// matches no filter. `text`, when given, is the searched text in place of the row's field: a
+    /// collaborative text's rendered text, which the row does not carry.
     pub(crate) fn entry(
         &self,
         fields: &mut dyn Iterator<Item = (&str, &[u8])>,
         creation_time: f64,
+        text: Option<&str>,
     ) -> Entry {
-        let mut text = None;
+        let mut field = None;
         let mut filters = vec![None; self.filters.len()];
         for (name, value) in fields {
-            if Data::head(&self.field) == name {
-                text = Data::at(&self.field, value).ok().flatten();
+            if text.is_none() && Data::head(&self.field) == name {
+                field = Data::at(&self.field, value).ok().flatten();
             }
             for (filter, held) in self.filters.iter().zip(&mut filters) {
                 if Data::head(&filter.field) == name {
@@ -143,9 +145,9 @@ impl Layout {
                 }
             }
         }
-        let text = text.and_then(Data::text).unwrap_or_default();
+        let field = field.and_then(Data::text).unwrap_or_default();
         Entry::new(
-            &text,
+            text.unwrap_or(&*field),
             creation_time,
             filters
                 .into_iter()
@@ -175,18 +177,24 @@ impl Layout {
     }
 }
 
+/// Each distinct term of `text` with its frequency, in term order, and its token count.
+pub(crate) fn terms(text: &str) -> (Vec<(String, u32)>, u32) {
+    let mut words = tokens(text);
+    let length = u32::try_from(words.len()).unwrap_or(u32::MAX);
+    words.sort_unstable();
+    let mut terms: Vec<(String, u32)> = Vec::new();
+    for word in words {
+        match terms.last_mut() {
+            Some((last, count)) if *last == word => *count += 1,
+            _ => terms.push((word, 1)),
+        }
+    }
+    (terms, length)
+}
+
 impl Entry {
     pub(crate) fn new(text: &str, creation_time: f64, filters: Vec<Vec<u8>>) -> Self {
-        let mut words = tokens(text);
-        let length = u32::try_from(words.len()).unwrap_or(u32::MAX);
-        words.sort_unstable();
-        let mut terms: Vec<(String, u32)> = Vec::new();
-        for word in words {
-            match terms.last_mut() {
-                Some((last, count)) if *last == word => *count += 1,
-                _ => terms.push((word, 1)),
-            }
-        }
+        let (terms, length) = terms(text);
         Self {
             head: Head {
                 creation_time,
@@ -258,7 +266,7 @@ fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], StorageError> {
     Ok(*field)
 }
 
-/// A posting's or a row's term frequency.
+/// A posting's term frequency.
 fn frequency(bytes: &[u8]) -> Result<u32, StorageError> {
     let mut input = value::Reader::new(bytes);
     let frequency = input.u32().map_err(|_| corrupt())?;
@@ -570,10 +578,6 @@ impl<'k, 't> Search<'k, 't> {
         super::documents::id_field(self.base.clone().tag(HEADS), self.table, id)
     }
 
-    fn terms_key(&self, id: &str) -> Key {
-        super::documents::id_field(self.base.clone().tag(TERMS), self.table, id)
-    }
-
     fn posting_key(&self, term: &str, id: &str) -> Key {
         super::documents::id_field(self.base.clone().tag(POSTINGS).text(term), self.table, id)
     }
@@ -588,31 +592,6 @@ impl<'k, 't> Search<'k, 't> {
         held.transpose()
     }
 
-    /// The terms the index holds for `id`, with their frequencies, in term order.
-    pub(crate) fn terms(&mut self, id: &str) -> Result<Vec<(String, u32)>, StorageError> {
-        let key = self.terms_key(id);
-        let skip = key.as_bytes().len();
-        let end = key.end();
-        let mut out = Vec::new();
-        let mut failed = None;
-        self.keys.visit(
-            Bound::Included(key.as_bytes()),
-            Bound::Excluded(&end),
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |key, value| {
-                let read = Fields::new(key, skip)
-                    .text()
-                    .and_then(|term| Ok((term, frequency(value)?)));
-                match read {
-                    Ok(term) => out.push(term),
-                    Err(error) => failed = Some(error),
-                }
-            },
-        )?;
-        failed.map_or(Ok(out), Err)
-    }
-
     pub(crate) fn totals(&mut self) -> Result<Totals, StorageError> {
         let key = self.base.clone().tag(TOTALS);
         let mut totals = Ok(Totals::default());
@@ -622,7 +601,7 @@ impl<'k, 't> Search<'k, 't> {
     }
 
     /// Moves each term of `id` by its count in `delta` and its length by `length`, reading only
-    /// those terms; `id` unindexed stays so.
+    /// those terms' postings; `id` unindexed stays so.
     pub(crate) fn adjust(
         &mut self,
         id: &str,
@@ -635,7 +614,7 @@ impl<'k, 't> Search<'k, 't> {
         let mut before = Vec::with_capacity(delta.len());
         let mut after = Vec::with_capacity(delta.len());
         for (term, by) in delta {
-            let key = self.terms_key(id).text(term);
+            let key = self.posting_key(term, id);
             let mut held = None;
             self.keys
                 .read_with(key.as_bytes(), &mut |value| held = Some(frequency(value)))?;
@@ -653,21 +632,18 @@ impl<'k, 't> Search<'k, 't> {
         self.change(id, Some(&stored), Some(&head), &before, &after)
     }
 
-    /// Makes the index hold `entry` for `id`, whose head it holds as `stored`, or nothing once it
-    /// is `None`; only the terms whose frequency changes move.
+    /// Makes the index hold `entry` for `id`, whose head it holds as `stored` with the terms
+    /// `before`, or nothing once it is `None`; only the terms whose frequency changes move.
     pub(crate) fn write(
         &mut self,
         id: &str,
         stored: Option<&Head>,
+        before: &[(String, u32)],
         entry: Option<&Entry>,
     ) -> Result<(), StorageError> {
-        let before = if stored.is_some() {
-            self.terms(id)?
-        } else {
-            Vec::new()
-        };
+        let before = if stored.is_some() { before } else { &[] };
         let terms = entry.map_or(&[][..], |entry| entry.terms.as_slice());
-        self.change(id, stored, entry.map(|entry| &entry.head), &before, terms)
+        self.change(id, stored, entry.map(|entry| &entry.head), before, terms)
     }
 
     /// Moves `id` from `before` (its terms under `was`) to `terms` under `head`: each term whose
@@ -702,14 +678,10 @@ impl<'k, 't> Search<'k, 't> {
                 continue;
             }
             let posting = self.posting_key(term, id).into_bytes();
-            let listed = self.terms_key(id).text(term).into_bytes();
             if after == 0 {
                 self.keys.delete(posting);
-                self.keys.delete(listed);
             } else {
-                let frequency = varint(u64::from(after));
-                self.keys.write(posting, frequency.clone());
-                self.keys.write(listed, frequency);
+                self.keys.write(posting, varint(u64::from(after)));
             }
             if before == 0 || after == 0 {
                 self.hold(term, after > 0)?;

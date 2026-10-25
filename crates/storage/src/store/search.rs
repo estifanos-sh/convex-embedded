@@ -20,7 +20,30 @@ struct Staged<'s> {
     deleted: &'s [String],
 }
 
-impl Staged<'_> {
+/// Rows a mutation's staged writes replace, each with the terms an index holds of it.
+type Replaced<'s> = Vec<(&'s str, Vec<(String, u32)>)>;
+
+impl<'s> Staged<'s> {
+    /// Each row the staged ones replace or delete, with the terms the index `name` holds of it
+    /// while it holds it.
+    fn replacing(
+        &self,
+        documents: &mut crate::keyspace::documents::Documents<'_, '_>,
+        name: &str,
+        texts: &mut crate::keyspace::documents::Texts<'_>,
+    ) -> Result<Replaced<'s>, StorageError> {
+        let mut out = Vec::with_capacity(self.rows.len() + self.deleted.len());
+        for row in self
+            .rows
+            .iter()
+            .map(|row| row.id.as_str())
+            .chain(self.deleted.iter().map(String::as_str))
+        {
+            out.push((row, documents.terms(name, row, texts)?));
+        }
+        Ok(out)
+    }
+
     fn holds(&self, id: &str) -> bool {
         self.rows
             .binary_search_by(|row| row.id.as_str().cmp(id))
@@ -81,7 +104,7 @@ impl Txn<'_> {
             let Ok(mut fields) = value::Entries::new(row.fields) else {
                 return Err(unsatisfiable("a staged document is not an object", &row.id));
             };
-            entries.push(layout.entry(&mut fields, row.creation_time));
+            entries.push(layout.entry(&mut fields, row.creation_time, None));
         }
         let staged = Staged {
             rows: &spec.staged,
@@ -285,26 +308,22 @@ impl Txn<'_> {
         let mut scored: Vec<(String, Weight)> = Vec::new();
         let mut empty = false;
         let identity = self.identity_key.read();
-        self.documents_run(runtime, &identity, &mut |documents| {
+        self.texts_documents(runtime, &mut |documents, texts| {
+            let replacing = staged.replacing(documents, index, texts)?;
             documents
                 .search(index, &mut |search| {
                     let mut totals = search.totals()?;
                     // The rows the staged ones replace, each term the query may score that they
                     // hold counted out of its document frequency.
                     let mut replaced: BTreeMap<String, u64> = BTreeMap::new();
-                    for row in staged
-                        .rows
-                        .iter()
-                        .map(|row| row.id.as_str())
-                        .chain(staged.deleted.iter().map(String::as_str))
-                    {
-                        let Some(held) = search.head(row)? else {
+                    for (row, stored) in &replacing {
+                        let Some(head) = search.head(row)? else {
                             continue;
                         };
-                        totals.remove(&held);
-                        for (term, _) in search.terms(row)? {
-                            if terms.exact(&term) || terms.expands(&term) {
-                                *replaced.entry(term).or_default() += 1;
+                        totals.remove(&head);
+                        for (term, _) in stored {
+                            if terms.exact(term) || terms.expands(term) {
+                                *replaced.entry(term.clone()).or_default() += 1;
                             }
                         }
                     }

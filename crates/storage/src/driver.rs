@@ -261,6 +261,7 @@ impl Driver {
             backlog: BACKLOG,
             cache: CACHE,
             reserved: 2,
+            filtered: crate::keyspace::documents::filtered,
             ..lsm::Options::default()
         }
     }

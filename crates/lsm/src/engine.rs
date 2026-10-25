@@ -24,7 +24,7 @@ pub const STEP: usize = segment::WRITE;
 const REPLAYED: u64 = 3;
 
 /// How an engine runs; `Options::default()` is what the store runs with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct Options {
     /// Log bytes past which a commit folds the log into a segment, bounding replay and the
     /// memtable.
@@ -38,6 +38,10 @@ pub struct Options {
     pub files: usize,
     /// Files of a fixed pool its owner keeps beside the engine's, which no bound of it counts on.
     pub reserved: usize,
+    /// Whether a segment's Bloom filter holds `key`: a key only ever read by range needs none,
+    /// and a point read of a key it leaves out searches each segment's blocks without one. A
+    /// function of the key's bytes alone, the same for every segment a store holds.
+    pub filtered: fn(&[u8]) -> bool,
 }
 
 impl Default for Options {
@@ -47,6 +51,7 @@ impl Default for Options {
             cache: 32 * 1024 * 1024,
             files: 12,
             reserved: 0,
+            filtered: |_| true,
         }
     }
 }
@@ -328,7 +333,7 @@ impl Engine {
             next,
             commits: 0,
         };
-        let current = Mutex::new(Arc::new(Self::captured(&state)));
+        let current = Mutex::new(Arc::new(Self::captured(&state, options.filtered)));
         Ok(Self {
             name: name.to_owned(),
             options,
@@ -354,8 +359,9 @@ impl Engine {
     }
 
     /// What `state` holds, as a version readers pin.
-    fn captured(state: &State) -> Version {
+    fn captured(state: &State, filtered: fn(&[u8]) -> bool) -> Version {
         Version {
+            filtered,
             live: state.live.clone(),
             frozen: state.frozen.as_ref().map(|frozen| frozen.mem.clone()),
             segments: state.segments.iter().cloned().collect(),
@@ -368,7 +374,7 @@ impl Engine {
     /// Publishes what `state` holds to readers, and lets go of each replaced segment no pinned
     /// version still reads.
     fn publish(&self, state: &mut State) {
-        let version = Arc::new(Self::captured(state));
+        let version = Arc::new(Self::captured(state, self.options.filtered));
         // The replaced version may hold the last reference to a folded memtable: it is dropped
         // after the pin's lock is released, and before the sweep counts the segments it held.
         let replaced = std::mem::replace(
@@ -881,7 +887,13 @@ impl Engine {
         }
         let keys = mem.as_ref().map_or(0, |mem| mem.memtable.len())
             + members.iter().map(|segment| segment.keys()).sum::<usize>();
-        let builder = match Builder::open(self.io.as_ref(), &self.name, id, keys) {
+        let builder = match Builder::open(
+            self.io.as_ref(),
+            &self.name,
+            id,
+            keys,
+            self.options.filtered,
+        ) {
             Ok(builder) => builder,
             Err(error) => {
                 self.io.retire(&Segment::name(&self.name, id)).ok();
@@ -1011,7 +1023,8 @@ impl Engine {
                     self.carry(&mut job.builder, &members)?;
                 }
                 if value.is_none() && !job.oldest {
-                    job.builder.hide(Self::hidden(older, key, &mut held)?);
+                    job.builder
+                        .hide(Self::hidden(older, key, self.options.filtered, &mut held)?);
                 }
                 written += cost;
                 job.read += cost as u64;
@@ -1060,9 +1073,10 @@ impl Engine {
     fn hidden(
         older: &[Arc<Segment>],
         key: &[u8],
+        filtered: fn(&[u8]) -> bool,
         held: &mut [Option<(usize, Arc<segment::Block>)>],
     ) -> Result<u64, Error> {
-        let hash = filter::hash(key);
+        let hash = filter::probe(key, filtered);
         for (segment, block) in older.iter().zip(held) {
             if let Some(work) = segment.weigh(key, hash, block)? {
                 return Ok(work);

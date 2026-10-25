@@ -254,19 +254,26 @@ impl Txn<'_> {
         let runtime = self.store().runtime(row.table)?;
         let fielded = !runtime.merged.is_empty();
         let identity = self.identity_key.read();
-        let rekeyed = self.driver.keys(&mut |keys| {
-            let rekeyed = keys.id_mapping_rekey(&identity, row.table, row.minted, row.hosted)?;
-            if rekeyed {
-                keys.revisions_rekey(&identity, row.table, row.minted, row.hosted)?;
-                if fielded {
-                    keys.fields_rekey(&identity, row.table, row.minted, row.hosted)?;
-                }
+        // The document leaves before its fields move, so the search indexes over a collaborative
+        // text drop the terms of the text its minted id renders.
+        let rekeyed = self.texts_run(row.table, &mut |keys, texts| {
+            if !keys.id_mapping_rekey(&identity, row.table, row.minted, row.hosted)? {
+                return Ok(None);
             }
-            Ok(rekeyed)
+            let mut documents = keys.documents(row.table, &identity, &runtime.layout);
+            let doc = documents.read(row.minted)?;
+            if doc.is_some() {
+                documents.delete(row.minted, texts)?;
+            }
+            keys.revisions_rekey(&identity, row.table, row.minted, row.hosted)?;
+            if fielded {
+                keys.fields_rekey(&identity, row.table, row.minted, row.hosted)?;
+            }
+            Ok(Some(doc))
         })?;
-        if !rekeyed {
+        let Some(doc) = rekeyed else {
             return Ok(None);
-        }
+        };
         if fielded {
             self.store()
                 .fields
@@ -274,13 +281,6 @@ impl Txn<'_> {
                 .forget(&identity, row.table, row.minted);
         }
         drop(identity);
-        let doc = self.documents(&runtime, |documents| {
-            let doc = documents.read(row.minted)?;
-            if doc.is_some() {
-                documents.delete(row.minted)?;
-            }
-            Ok(doc)
-        })?;
         self.origin_rekey(row)?;
         let held = self.refs_take(row.table, row.minted)?;
         Ok(Some((doc.map(|doc| (runtime, doc)), held)))
@@ -340,7 +340,11 @@ impl Txn<'_> {
         } else {
             return Ok(false);
         };
-        self.documents(runtime, |documents| documents.write(id, data, false))?;
+        let mut data = Some(data);
+        self.texts_documents(runtime, &mut |documents, texts| match data.take() {
+            Some(data) => documents.write(id, data, false, texts),
+            None => Ok(()),
+        })?;
         Ok(true)
     }
 

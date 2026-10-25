@@ -67,24 +67,33 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   spelled term's, then the terms the last token prefixes in byte order until it has the first
   `64 − spelled − filters` some row holds, never their postings. It then reads the postings of the
   terms it scores, the head of each row they name, the index's totals and the rows it returns,
-  never the table; a mutation's search also reads the stored terms of each row it staged over,
-  which it counts out of those frequencies. A row's write costs its own terms, and a write that
+  never the table; a mutation's search also reads the stored row of each row it staged over and
+  tokenizes it (or renders a searched collaborative text) for the terms it counts out of those
+  frequencies. A row's write costs its own terms, and a write that
   leaves the searched field, every filter field and the creation time as they were reads and
   writes nothing of the index. It ranks document at a time: the scored terms' postings are merged
   in row order, a chunk of each at a time, each row's score summed over its terms in byte order,
   and only the best 1024 rows (`MAX_CANDIDATE_REVISIONS`) are held, so its memory is the terms and
   those rows, never every row it matches.
-  The index keeps postings `[term][row] → frequency`, each row's terms `[row][term] → frequency`,
-  each term's document frequency `[term] → rows`, and each row's head (creation time, length,
-  filter values), frequencies, counts, lengths and widths as varints, so a rewrite moves only the
-  terms whose frequency changed and the frequencies of the terms it adds or drops.
+  The index keeps postings `[term][row] → frequency`, each term's document frequency `[term] →
+  rows`, and each row's head (creation time, length, filter values), frequencies, counts, lengths
+  and widths as varints, and no list of a row's terms: a rewrite or delete tokenizes the row it
+  replaces, read as it stands, with the one function that indexed it, its stored bytes the only
+  input, so the terms it finds are exactly those the index holds of the row. A rewrite moves only
+  the terms whose frequency changed and the frequencies of the terms it adds or drops. Postings
+  are read only by ranges and an edit's point reads of the terms its window moved, so the
+  engine's Bloom filters leave them out, as they leave out index entries and the creation order.
 
 - Collaborative text: a `searchIndex` may name a collaborative text (`e.text()`) as its search
   field; its filter fields stay plain. The device indexes the field's rendered text, the overlay
   a read renders, in the transaction that moves it (`store/fields.rs` `index`): a mutation's
   record on the overlay, an answer page applied, a refused record leaving it, a snapshot
   installed; it keeps the row's creation time and filter values, and a write of the row's plain
-  fields moves those and keeps the text's terms. The deployment keeps a searched text's rendered
+  fields moves those and keeps the text's terms. The index holds exactly the terms of the text
+  the store renders for the row: a row written where the index holds none of it takes its
+  text's terms, rendered as it stands, a row deleted drops them, rendered the same way, and a
+  field released (the Held law) drops its terms with it; a row filed under its hosted id leaves
+  its minted id before its field moves, so each id's terms are rendered from the field it names. The deployment keeps a searched text's rendered
   text, and nothing else of a collaborative field, as a plain string in the app row
   (`v.optional(v.string())` in the hosted schema), written by the placement that moves the text
   through the application's generated mutation, so Convex's own index covers the sequenced
@@ -94,8 +103,8 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   before the operation and after it, two versions of one rope sharing every subtree the
   operation left, are told apart by walking both from either end a shared subtree at a time,
   and the window between widened on either side to the nearest character that is not
-  alphanumeric (`Rope::window`, `crates/sequence/src/v2/rope.rs`); only the terms whose count
-  that window moved, the row's length and the totals are read and written. So indexing an edit
+  alphanumeric (`Rope::window`, `crates/sequence/src/v2/rope.rs`); only the postings of the terms
+  whose count that window moved, the row's length and the totals are read and written. So indexing an edit
   reads and writes keys, and reads text, bounded by the words it changed and the paths to them,
   never by the text's length or its terms; a text built whole (a snapshot, a repair that replaced
   a prediction) shares nothing with the text before it and is compared whole, and only the terms

@@ -108,7 +108,8 @@ consecutive frames, and cuts the rest.
 
 - **Log frame**: length, checksum, sequence, then write, delete and range-delete ops.
 - **Segment**: 4 KiB blocks with a restart every 16 entries, then a table of the block index,
-  range deletions, a blocked Bloom filter (10 bits a key) and the segment's id, then a footer.
+  range deletions, a blocked Bloom filter (10 bits a key, over the keys the owner's
+  `Options::filtered` admits) and the segment's id, then a footer.
 - **Manifest**: two 4096-byte slots, each holding its version, generation, the log ids and the
   segment ids; the newest valid slot wins.
 
@@ -137,7 +138,7 @@ power-cut table) governs this crate:
 
 - **Commit:** one frame append and a skip-list insert, O(log n) in the memtable.
 - **Point read:** the memtables, then each segment newest first: a Bloom probe (one 64-byte
-  line), a binary search of the block index, and a walk of at most 16 entries in one block.
+  line; none for a key the filters leave out), a binary search of the block index, and a walk of at most 16 entries in one block.
   Blocks come through a CLOCK cache. `read_many` shares block lookups across ascending keys.
 - **Segments:** about log₃(stored bytes / backlog) + 1 of them, so a read touches a logarithmic
   number of files.

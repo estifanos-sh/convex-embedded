@@ -14,9 +14,10 @@
 //! sixteen bytes after another, and any other id its text after a third. A declared column is its value's order key (`ColValue::write_key_in`) as a byte field, so
 //! keys order as the values do; in a column the schema types as ids of one table, an id that
 //! table's runtime minted is its sixteen bytes there too, and any other text sorts among them as
-//! its text does. The row keeps no copy of its index keys: an update or delete
+//! its text does. The row keeps no copy of its index keys or search terms: an update or delete
 //! derives the old ones from the stored data, so an entry the write leaves unchanged is not
-//! rewritten.
+//! rewritten. A search index over a collaborative text holds the terms of the field's rendered
+//! text ([`Texts`]), which the row does not carry.
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -29,6 +30,16 @@ use super::names::Kind;
 use super::Keys;
 use crate::data::Data;
 use crate::error::StorageError;
+
+/// The rendered text of the searched collaborative text `field` of row `id` (called with the
+/// keys, the id and the field), which a search index over it holds the terms of; `None` while
+/// the store holds no such field.
+pub(crate) type Texts<'a> =
+    dyn FnMut(&Keys<'_>, &str, &str) -> Result<Option<String>, StorageError> + 'a;
+
+/// The terms each search index held of a row, as its stored bytes give them: `None` for an index
+/// whose terms follow a collaborative text, or that the write leaves as it stands.
+type Held = Vec<Option<Vec<(String, u32)>>>;
 use crate::types::{ColValue, TableDef};
 
 pub(crate) const DOCUMENTS: u8 = 0x10;
@@ -292,6 +303,16 @@ fn cmp_created(created: &[u8], id: &[u8], other: &[u8]) -> Ordering {
         .then_with(|| id.cmp(other.get(created.len()..).unwrap_or_default()))
 }
 
+/// A row write as its search indexes take it: the document written, or `None` for a delete; the
+/// terms the stored row gave each index ([`Layout::held`]); which indexes it leaves as they stand;
+/// and whether it inserts.
+struct Written<'w> {
+    doc: Option<&'w Doc>,
+    terms: &'w Held,
+    kept: &'w [bool],
+    insert: bool,
+}
+
 /// One document a scan found: its creation time, and where its key and its id lie in the scan's
 /// [`Found`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -317,6 +338,26 @@ impl Layout {
             .search
             .iter()
             .map(|index| index.read(&mut old.clone()) == index.read(&mut new.clone()))
+            .collect())
+    }
+
+    /// The terms each search index `kept` does not mark holds of the row stored as `held` (its
+    /// creation time's eight bytes, then its data), derived by [`super::search::Layout::entry`],
+    /// the function that indexed those bytes.
+    fn held(&self, held: &[u8], kept: &[bool]) -> Result<Held, StorageError> {
+        if self.search.is_empty() {
+            return Ok(Vec::new());
+        }
+        let time = stored_time(held)?;
+        let fields = self.data.entries(held.get(8..).unwrap_or_default())?;
+        Ok(self
+            .search
+            .iter()
+            .enumerate()
+            .map(|(at, index)| {
+                (!index.merged && !kept.get(at).copied().unwrap_or(false))
+                    .then(|| index.entry(&mut fields.clone(), time, None).terms)
+            })
             .collect())
     }
 
@@ -617,6 +658,27 @@ pub(crate) struct Documents<'k, 't> {
 }
 
 /// The prefix of `generation`'s documents.
+/// Whether the engine's Bloom filters hold `key`: every key but those of the documents' range
+/// keyspaces, the creation order, index entries and search postings, which reads scan and never
+/// look up one at a time but for an edit's postings of a searched collaborative text.
+pub(crate) fn filtered(key: &[u8]) -> bool {
+    let ranged = || -> Result<bool, StorageError> {
+        let mut fields = Fields::new(key, 1);
+        for _ in 0..3 {
+            fields.ordinal()?;
+        }
+        Ok(match fields.tag()? {
+            ORDER | INDEX => true,
+            SEARCH => {
+                fields.ordinal()?;
+                fields.tag()? == super::search::POSTINGS
+            }
+            _ => false,
+        })
+    };
+    key.first() != Some(&DOCUMENTS) || !ranged().unwrap_or(false)
+}
+
 fn generation_key(generation: i64) -> Key {
     Key::new(DOCUMENTS).ordinal(generation.cast_unsigned())
 }
@@ -859,19 +921,25 @@ impl Documents<'_, '_> {
         reason = "a row that holds the bytes and one that holds nothing differ"
     )]
     /// With `unless`, `kept` is set to which search indexes hold of `unless` what they hold of
-    /// the row ([`Layout::kept`]).
+    /// the row ([`Layout::kept`]); `terms` to the terms each other one holds of it.
     fn fetch_keys(
         &mut self,
         key: &Key,
         unless: Option<&Doc>,
         kept: &mut Vec<bool>,
+        terms: &mut Held,
     ) -> Result<Option<Option<Doc>>, StorageError> {
         let layout = self.layout;
         let mut held = None;
         let mut same = false;
         self.keys.read_with(key.as_bytes(), &mut |value| {
             let Some(doc) = unless else {
-                held = Some(layout.data.keys(value));
+                held = Some(
+                    layout
+                        .held(value, &[])
+                        .map(|read| *terms = read)
+                        .and_then(|()| layout.data.keys(value)),
+                );
                 return;
             };
             if doc.value() == value {
@@ -881,7 +949,11 @@ impl Documents<'_, '_> {
             held = Some(
                 layout
                     .kept(doc, value)
-                    .map(|mask| *kept = mask)
+                    .and_then(|mask| {
+                        *terms = layout.held(value, &mask)?;
+                        *kept = mask;
+                        Ok(())
+                    })
                     .and_then(|()| layout.data.keys(value)),
             );
         })?;
@@ -931,18 +1003,25 @@ impl Documents<'_, '_> {
     /// Writes `doc` under `id`, replacing what the id held; of its index and order entries, only
     /// those whose keys change are deleted and written. An insert names an id the runtime minted
     /// in this transaction, which no row holds, so nothing is read.
-    pub(crate) fn write(&mut self, id: &str, doc: Doc, insert: bool) -> Result<(), StorageError> {
+    pub(crate) fn write(
+        &mut self,
+        id: &str,
+        doc: Doc,
+        insert: bool,
+        texts: &mut Texts<'_>,
+    ) -> Result<(), StorageError> {
         let prefix = self
             .partition(true)?
             .ok_or_else(|| decoded("a partition"))?;
         let row = self.row_key(&prefix, id);
         let mut kept = Vec::new();
+        let mut terms = Vec::new();
         let old = if insert {
             None
         } else {
             // A write of the bytes the row holds (a collaborative field's edit, which the row
             // does not carry) changes no entry: nothing is written.
-            let Some(old) = self.fetch_keys(&row, Some(&doc), &mut kept)? else {
+            let Some(old) = self.fetch_keys(&row, Some(&doc), &mut kept, &mut terms)? else {
                 return Ok(());
             };
             old
@@ -971,7 +1050,13 @@ impl Documents<'_, '_> {
             }
             None => self.write_order(&prefix, id, creation_time),
         }
-        self.search_write(&prefix, id, Some(&doc), &kept, insert)?;
+        let written = Written {
+            doc: Some(&doc),
+            terms: &terms,
+            kept: &kept,
+            insert,
+        };
+        self.search_write(&prefix, id, &written, texts)?;
         if old.is_none() {
             self.keys.rows_count_add(self.identity, self.table, 1)?;
         }
@@ -984,8 +1069,14 @@ impl Documents<'_, '_> {
         self.keys.write(key.into_bytes(), Vec::new());
     }
 
-    /// Writes every index entry of `doc`, for a partition whose entries were dropped.
-    pub(crate) fn index(&mut self, id: &str, doc: &Doc) -> Result<(), StorageError> {
+    /// Writes every index entry of `doc`, which the row holds, for a partition whose entries were
+    /// dropped.
+    pub(crate) fn index(
+        &mut self,
+        id: &str,
+        doc: &Doc,
+        texts: &mut Texts<'_>,
+    ) -> Result<(), StorageError> {
         let prefix = self
             .partition(true)?
             .ok_or_else(|| decoded("a partition"))?;
@@ -996,12 +1087,24 @@ impl Documents<'_, '_> {
             let entry = self.index_key(base, index, id, doc);
             self.keys.write(entry.into_bytes(), Vec::new());
         }
-        self.search_write(&prefix, id, Some(doc), &[], false)
+        let terms = self.layout.held(doc.value(), &[])?;
+        let written = Written {
+            doc: Some(doc),
+            terms: &terms,
+            kept: &[],
+            insert: false,
+        };
+        self.search_write(&prefix, id, &written, texts)
     }
 
     /// Replaces the data of the document `id` holds, keeping its columns; `false` when it holds
     /// none.
-    pub(crate) fn update_data(&mut self, id: &str, data: &[u8]) -> Result<bool, StorageError> {
+    pub(crate) fn update_data(
+        &mut self,
+        id: &str,
+        data: &[u8],
+        texts: &mut Texts<'_>,
+    ) -> Result<bool, StorageError> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(false);
         };
@@ -1013,7 +1116,14 @@ impl Documents<'_, '_> {
         }
         let doc = Doc::of(held.creation_time(), data);
         let kept = self.layout.kept(&doc, held.value())?;
-        self.search_write(&prefix, id, Some(&doc), &kept, false)?;
+        let terms = self.layout.held(held.value(), &kept)?;
+        let written = Written {
+            doc: Some(&doc),
+            terms: &terms,
+            kept: &kept,
+            insert: false,
+        };
+        self.search_write(&prefix, id, &written, texts)?;
         let row = self.row_key(&prefix, id);
         self.keys.write(row.into_bytes(), doc.into_value());
         Ok(true)
@@ -1021,12 +1131,16 @@ impl Documents<'_, '_> {
 
     /// Deletes the document `id` holds with its index and order entries; `false` when it holds
     /// none.
-    pub(crate) fn delete(&mut self, id: &str) -> Result<bool, StorageError> {
+    pub(crate) fn delete(&mut self, id: &str, texts: &mut Texts<'_>) -> Result<bool, StorageError> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(false);
         };
         let row = self.row_key(&prefix, id);
-        let Some(old) = self.fetch_keys(&row, None, &mut Vec::new())?.flatten() else {
+        let mut terms = Vec::new();
+        let Some(old) = self
+            .fetch_keys(&row, None, &mut Vec::new(), &mut terms)?
+            .flatten()
+        else {
             return Ok(false);
         };
         for index in &self.layout.indexes {
@@ -1035,7 +1149,13 @@ impl Documents<'_, '_> {
                 self.keys.delete(entry.into_bytes());
             }
         }
-        self.search_write(&prefix, id, None, &[], false)?;
+        let written = Written {
+            doc: None,
+            terms: &terms,
+            kept: &[],
+            insert: false,
+        };
+        self.search_write(&prefix, id, &written, texts)?;
         let order = self.order_key(&prefix, old.creation_time(), id);
         self.keys.delete(order.into_bytes());
         let row = self.row_key(&prefix, id);
@@ -1302,44 +1422,69 @@ impl Documents<'_, '_> {
         Ok(ordinal.map(|ordinal| prefix.clone().tag(SEARCH).ordinal(ordinal)))
     }
 
-    /// Makes every search index hold `doc` for `id`, or nothing once it is `None`; an insert's
-    /// row holds no entry to read. An index `kept` marks ([`Layout::kept`]) is left as it stands,
-    /// unread.
+    /// Makes every search index hold `written.doc` for `id`, or nothing once it is `None`; an
+    /// insert's row holds no entry to read. An index `kept` marks ([`Layout::kept`]) is left as it
+    /// stands, unread. A plain index's old terms are those the stored row gave (`terms`); an index
+    /// over a collaborative text holds its rendered text's terms, which a write of the row keeps:
+    /// they are read from the text only as the row's entry is made or dropped.
     fn search_write(
         &mut self,
         prefix: &Key,
         id: &str,
-        doc: Option<&Doc>,
-        kept: &[bool],
-        insert: bool,
+        written: &Written<'_>,
+        texts: &mut Texts<'_>,
     ) -> Result<(), StorageError> {
         let layout = self.layout;
         if layout.search.is_empty() {
             return Ok(());
         }
+        let doc = written.doc;
         let fields = doc.map(|doc| layout.data.entries(doc.data())).transpose()?;
         for (at, index) in layout.search.iter().enumerate() {
-            if kept.get(at).copied().unwrap_or(false) {
+            if written.kept.get(at).copied().unwrap_or(false) {
                 continue;
             }
             let Some(base) = self.search_base(prefix, index, doc.is_some())? else {
                 continue;
             };
-            let entry = doc
-                .zip(fields.clone())
-                .map(|(doc, mut fields)| index.entry(&mut fields, doc.creation_time()));
+            let stored = if written.insert {
+                None
+            } else {
+                super::search::Search::new(self.keys, base.clone(), self.table, self.identity)
+                    .head(id)?
+            };
+            let text = if index.merged && stored.is_some() != doc.is_some() {
+                texts(self.keys, id, &index.field)?
+            } else {
+                None
+            };
+            let entry = doc.zip(fields.clone()).map(|(doc, mut fields)| {
+                index.entry(
+                    &mut fields,
+                    doc.creation_time(),
+                    index.merged.then(|| text.as_deref().unwrap_or_default()),
+                )
+            });
             let mut search = super::search::Search::new(self.keys, base, self.table, self.identity);
-            let stored = if insert { None } else { search.head(id)? };
-            // A collaborative text's terms follow its edits; a write of its row moves the head.
-            if let (Some(entry), Some(stored), true) = (&entry, &stored, index.merged) {
-                let head = super::search::Head {
-                    length: stored.length,
-                    ..entry.head.clone()
-                };
-                search.change(id, Some(stored), Some(&head), &[], &[])?;
+            if index.merged {
+                if let (Some(entry), Some(stored)) = (&entry, &stored) {
+                    let head = super::search::Head {
+                        length: stored.length,
+                        ..entry.head.clone()
+                    };
+                    search.change(id, Some(stored), Some(&head), &[], &[])?;
+                } else {
+                    let (before, _) = super::search::terms(text.as_deref().unwrap_or_default());
+                    search.write(id, stored.as_ref(), &before, entry.as_ref())?;
+                }
                 continue;
             }
-            search.write(id, stored.as_ref(), entry.as_ref())?;
+            let before = written
+                .terms
+                .get(at)
+                .and_then(Option::as_deref)
+                .unwrap_or_default();
+            search.write(id, stored.as_ref(), before, entry.as_ref())?;
         }
         Ok(())
     }
@@ -1374,6 +1519,37 @@ impl Documents<'_, '_> {
                 .adjust(id, &delta, length)?;
         }
         Ok(())
+    }
+
+    /// The terms the search index `name` holds of row `id` while it holds the row: those the
+    /// stored row gives ([`super::search::Layout::entry`] over its bytes), or, over a collaborative
+    /// text, those of the text `texts` renders.
+    pub(crate) fn terms(
+        &mut self,
+        name: &str,
+        id: &str,
+        texts: &mut Texts<'_>,
+    ) -> Result<Vec<(String, u32)>, StorageError> {
+        let layout = self.layout;
+        let Some(index) = layout.search.iter().find(|index| index.name == name) else {
+            return Ok(Vec::new());
+        };
+        if index.merged {
+            let text = texts(self.keys, id, &index.field)?;
+            return Ok(super::search::terms(text.as_deref().unwrap_or_default()).0);
+        }
+        let Some(prefix) = self.partition(false)? else {
+            return Ok(Vec::new());
+        };
+        let key = self.row_key(&prefix, id);
+        let mut terms = Ok(Vec::new());
+        self.keys.read_with(key.as_bytes(), &mut |value| {
+            terms = stored_time(value).and_then(|time| {
+                let mut fields = layout.data.entries(value.get(8..).unwrap_or_default())?;
+                Ok(index.entry(&mut fields, time, None).terms)
+            });
+        })?;
+        terms
     }
 
     /// Runs `work` on the search index named `name` of this partition; `None` when the partition

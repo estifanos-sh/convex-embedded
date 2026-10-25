@@ -10,8 +10,8 @@
 //! entries are followed by each restart's offset `[u32]` and their count `[u32]`, so a read finds
 //! a key in a block as it lies in the file, by a search of its restarts and a walk of one run,
 //! and the cache keeps blocks as they lie. Then the segment's table, laid out as a read uses it
-//! ([`crate::index`]): its block index, range deletions, Bloom filter over every key it holds,
-//! the work its entries stand for ([`Segment::work`]), the bytes its deletions hide in older
+//! ([`crate::index`]): its block index, range deletions, Bloom filter over the keys it holds that
+//! `Options::filtered` admits, the work its entries stand for ([`Segment::work`]), the bytes its deletions hide in older
 //! segments ([`Segment::hidden`]) and the segment's own id, which an open checks against the id it
 //! was asked for, so a file never stands for another segment; then a
 //! footer `[table offset u64][table length u32][table checksum u32][magic u32]`.
@@ -81,10 +81,11 @@ pub(crate) struct Builder {
     restarts: Vec<u32>,
     /// Entries in the open block.
     entries: usize,
-    /// Every key's bits, set as it is pushed into a filter sized for the most keys the builder
-    /// was opened for, and folded to the keys pushed once they are all in.
+    /// The bits of every key `filtered` admits, set as it is pushed into a filter sized for the
+    /// most keys the builder was opened for, and folded to those keys once they are all in.
     filter: Filter,
-    /// Keys pushed.
+    filtered: fn(&[u8]) -> bool,
+    /// Keys pushed that the filter holds.
     count: usize,
     work: u64,
     hidden: u64,
@@ -147,8 +148,15 @@ enum Part {
 const SYNC_EVERY: u64 = 8 * 1024 * 1024;
 
 impl Builder {
-    /// A builder of segment `id`, which will hold at most `keys` keys.
-    pub(crate) fn open(io: &dyn Io, base: &str, id: u64, keys: usize) -> Result<Self, Error> {
+    /// A builder of segment `id`, whose filter will hold at most `keys` keys, those `filtered`
+    /// admits.
+    pub(crate) fn open(
+        io: &dyn Io,
+        base: &str,
+        id: u64,
+        keys: usize,
+        filtered: fn(&[u8]) -> bool,
+    ) -> Result<Self, Error> {
         let file = io.open(&Segment::name(base, id))?;
         file.truncate(0)?;
         Ok(Self {
@@ -164,6 +172,7 @@ impl Builder {
             restarts: Vec::new(),
             entries: 0,
             filter: Filter::sized(keys),
+            filtered,
             count: 0,
             work: 0,
             hidden: 0,
@@ -206,8 +215,10 @@ impl Builder {
 
     /// Appends an entry; entries come sorted and unique by key.
     pub(crate) fn push(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<(), Error> {
-        self.filter.insert(filter::hash(key));
-        self.count += 1;
+        if (self.filtered)(key) {
+            self.filter.insert(filter::hash(key));
+            self.count += 1;
+        }
         self.work += (key.len() + value.map_or(0, <[u8]>::len) + 9) as u64;
         let before = self.block.len();
         if before == 0 {
@@ -965,7 +976,7 @@ impl Segment {
     pub(crate) fn weigh(
         &self,
         key: &[u8],
-        hash: u64,
+        hash: Option<u64>,
         held: &mut Option<(usize, Arc<Block>)>,
     ) -> Result<Option<u64>, Error> {
         let table = &self.table;
@@ -1003,7 +1014,7 @@ impl Segment {
         })
     }
 
-    /// The most keys it holds, as its filter's size bounds them.
+    /// The most keys its filter holds, as its size bounds them.
     pub(crate) fn keys(&self) -> usize {
         self.table.keys()
     }
@@ -1019,7 +1030,7 @@ impl Segment {
     pub(crate) fn read(
         &self,
         key: &[u8],
-        hash: u64,
+        hash: Option<u64>,
         admit: Admit,
         visit: &mut dyn FnMut(Option<&[u8]>),
     ) -> Result<bool, Error> {
@@ -1040,7 +1051,7 @@ impl Segment {
     pub(crate) fn read_near(
         &self,
         key: &[u8],
-        hash: u64,
+        hash: Option<u64>,
         held: &mut Option<Run>,
         reach: Reach<'_>,
         seeks: &mut usize,

@@ -300,9 +300,13 @@ impl Txn<'_> {
             &table.merged,
         )?;
         // The partition's entries were dropped as materialization entered it, so the write,
-        // which skips entries whose keys it leaves unchanged, may not write them.
-        self.documents(&table, |documents| documents.index(&row.id, &doc))?;
-        self.doc_put(&table, &row.id, doc, false)
+        // which skips entries whose keys it leaves unchanged, may not write them: they are
+        // written again once the row holds the document, whose search terms they derive.
+        let held = doc.clone();
+        self.doc_put(&table, &row.id, doc, false)?;
+        self.texts_documents(&table, &mut |documents, texts| {
+            documents.index(&row.id, &held, texts)
+        })
     }
 
     /// Whether the candidate takes a synced row's document from the source: the row is the

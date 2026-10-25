@@ -125,7 +125,7 @@ is a refusal, never a deletion.
   a cap, bounded by one engine step of bodies, and lays the open run's staged rows over the stored
   ones. Rows are counted before filters, as Convex counts them.
 - **Search:** postings keyed by term then id; a query reads one key a term; an update moves only
-  the changed terms.
+  the changed terms, found by tokenizing the row it replaces.
 - **Fields:** a read costs the value it returns times a logarithm; a write touches the pages its
   edits reach (`fields/paged.rs`, `steps.rs`).
 - **Outbox:** an append is one write; opening reads both files; compaction is linear in live bytes,

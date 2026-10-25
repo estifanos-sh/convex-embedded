@@ -11,7 +11,7 @@ use super::{
 };
 use crate::data::{Records, Sink};
 use crate::fields::Kinds;
-use crate::keyspace::documents::{Bodies, Doc, Documents, Found, Layout, Path, Scan};
+use crate::keyspace::documents::{Bodies, Doc, Documents, Found, Layout, Path, Scan, Texts};
 use crate::types::{Bound, IdMapping, IdMappingContent, RowKey};
 
 pub(super) struct TableRuntime {
@@ -814,8 +814,8 @@ impl Txn<'_> {
         let data = &table.layout.data;
         let doc = data.stored(&doc_write.data, doc_write.creation_time, &table.merged)?;
         if data_only {
-            if !self.documents(table, |documents| {
-                documents.update_data(&doc_write.id, doc.data())
+            if !self.texts_documents(table, &mut |documents, texts| {
+                documents.update_data(&doc_write.id, doc.data(), texts)
             })? {
                 return Err(StorageError::Unsatisfiable(format!(
                     "data-only update target was missing: {} {}",
@@ -837,7 +837,27 @@ impl Txn<'_> {
         insert: bool,
     ) -> Result<(), StorageError> {
         self.creation_time_note(doc.creation_time());
-        self.documents(table, |documents| documents.write(id, doc, insert))
+        let mut doc = Some(doc);
+        self.texts_documents(table, &mut |documents, texts| match doc.take() {
+            Some(doc) => documents.write(id, doc, insert, texts),
+            None => Ok(()),
+        })
+    }
+
+    /// Runs `work` on `table`'s documents in this store's identity partition, with the rendered
+    /// texts of its collaborative fields at hand for the search indexes over them.
+    pub(super) fn texts_documents<T>(
+        &self,
+        table: &TableRuntime,
+        work: &mut dyn FnMut(&mut Documents<'_, '_>, &mut Texts<'_>) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        let identity = self.identity_key.read();
+        self.texts_run(&table.def.name, &mut |keys, texts| {
+            work(
+                &mut keys.documents(&table.def.name, &identity, &table.layout),
+                texts,
+            )
+        })
     }
 
     pub(super) fn write_delete(
@@ -846,6 +866,8 @@ impl Txn<'_> {
         table: &TableRuntime,
     ) -> Result<(), StorageError> {
         debug_assert!(Ident::decode(&delete.table).is_ok());
-        self.documents(table, |documents| documents.delete(&delete.id).map(drop))
+        self.texts_documents(table, &mut |documents, texts| {
+            documents.delete(&delete.id, texts).map(drop)
+        })
     }
 }

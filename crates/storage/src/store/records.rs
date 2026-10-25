@@ -643,7 +643,7 @@ fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         .data
         .doc(&value::Value::Object(fields).encode(), 1.5, &[])?;
     keys.documents(TABLE, IDENTITY, &layout)
-        .write(ROW, doc, false)
+        .write(ROW, doc, false, &mut |_, _, _| Ok(None))
 }
 
 /// Writes one record of `table` through its keyspace writer. A table its writer fills beside

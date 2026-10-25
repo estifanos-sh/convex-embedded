@@ -46,6 +46,12 @@ pub(crate) fn hash(key: &[u8]) -> u64 {
     hash ^ (hash >> 31)
 }
 
+/// What a point read of `key` probes a filter with: its hash, or `None` for a key `filtered`
+/// leaves out of every filter, which no filter can rule out.
+pub(crate) fn probe(key: &[u8], filtered: fn(&[u8]) -> bool) -> Option<u64> {
+    filtered(key).then(|| hash(key))
+}
+
 impl Filter {
     /// The lines a filter over `keys` keys calls for.
     fn lines(keys: usize) -> usize {

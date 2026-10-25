@@ -19,7 +19,9 @@ use crate::fields::{
     Authored, Disclosed, Fed, Field, Held, Meta, Pinned, Prefix, Renames, Replica, Status, Unsent,
     Writes,
 };
+use crate::keyspace::documents::Texts;
 use crate::keyspace::fields::Place;
+use crate::keyspace::search::Moved;
 use crate::keyspace::Keys;
 use crate::types::push::Image;
 use crate::types::AuthoritativeApplyResult;
@@ -254,6 +256,50 @@ impl Txn<'_> {
                 None
             },
         ))
+    }
+
+    /// The rendered text of the collaborative text at `place`, as [`Self::searched`] reads it;
+    /// `None` while the store holds no such field, or it is no text.
+    fn text(
+        &self,
+        keys: &Keys<'_>,
+        touched: &mut Touched,
+        identity: &Arc<str>,
+        place: (&str, &str, &str),
+    ) -> Result<Option<String>, StorageError> {
+        let prefix = Self::prefix(keys, identity, place)?;
+        let Some(held) = self.take(keys, touched, identity, place, &prefix)? else {
+            return Ok(None);
+        };
+        Ok(held.text((keys, &prefix))?.map(|rope| rope.text()))
+    }
+
+    /// Runs `work` over the store's keys with the rendered texts of `table`'s collaborative fields
+    /// at hand ([`Texts`]), which a row write reads for the search indexes over them; a field it
+    /// read that is still installing goes back among the residents, as [`Self::fields_run`] puts
+    /// it.
+    pub(super) fn texts_run<T>(
+        &self,
+        table: &str,
+        work: &mut dyn FnMut(&mut Keys<'_>, &mut Texts<'_>) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        let identity = self.identity();
+        let mut touched = Touched::default();
+        let out = self.driver.keys(&mut |keys| {
+            let mut texts = |keys: &Keys<'_>, row: &str, field: &str| {
+                self.text(keys, &mut touched, &identity, (table, row, field))
+            };
+            work(keys, &mut texts)
+        });
+        if !touched.0.is_empty() {
+            let mut residents = self.store().fields.lock();
+            for (key, field) in touched.0 {
+                if field.installing() {
+                    residents.put(key, field);
+                }
+            }
+        }
+        out
     }
 
     /// Indexes, in the transaction that moved it, what the field at `place` did to its rendered
@@ -943,9 +989,10 @@ impl Txn<'_> {
     }
 
     /// Forgets a field no held page discloses any more (the Held law): its meta, pages, copy,
-    /// events, state and records leave the store, and the after-images of its refused writes
-    /// stay. A field one of this replica's records is still pending in is kept, and answers
-    /// `false`: it is released once they resolve.
+    /// events, state and records leave the store, with its text's terms in the search indexes
+    /// over it, and the after-images of its refused writes stay. A field one of this replica's
+    /// records is still pending in is kept, and answers `false`: it is released once they
+    /// resolve.
     pub(crate) fn fields_release(&self, field: &Field<'_>) -> Result<bool, StorageError> {
         let identity = self.identity();
         let place = Self::place(field);
@@ -956,6 +1003,16 @@ impl Txn<'_> {
             };
             if held.pending() > 0 {
                 return Ok(false);
+            }
+            // The search indexes over the text hold its terms only while the store holds it.
+            if let (true, Some(text)) = txn.searched((&*keys, &prefix), held, place.0, place.2)? {
+                let runtime = txn.store().runtime(place.0)?;
+                keys.documents(place.0, &identity, &runtime.layout)
+                    .search_moved(
+                        place.2,
+                        place.1,
+                        &Moved::Edits(vec![(text.text(), String::new())]),
+                    )?;
             }
             touched.0.clear();
             keys.delete(prefix.meta.clone());

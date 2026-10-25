@@ -371,16 +371,17 @@ impl Index {
         base + usize::from(u64::from_le_bytes(words[base]) < word)
     }
 
-    /// Whether the segment may hold `key`, whose filter hash is `hash`: a key outside its range
-    /// is ruled out by two comparisons, before the filter's probes.
-    pub(crate) fn may_hold(&self, key: &[u8], hash: u64) -> bool {
+    /// Whether the segment may hold `key`, whose filter hash is `hash` (`None` for a key the
+    /// filter leaves out): a key outside its range is ruled out by two comparisons, before the
+    /// filter's probes.
+    pub(crate) fn may_hold(&self, key: &[u8], hash: Option<u64>) -> bool {
         self.count > 0
             && self.order(0, key) != Ordering::Greater
             && key <= &self.bytes[self.last.clone()]
-            && Filter::holds(&self.bytes[self.filter.clone()], hash)
+            && hash.is_none_or(|hash| Filter::holds(&self.bytes[self.filter.clone()], hash))
     }
 
-    /// The most keys it holds, as its filter's size bounds them.
+    /// The most keys its filter holds, as its size bounds them.
     pub(crate) fn keys(&self) -> usize {
         Filter::bounds(self.filter.len())
     }
