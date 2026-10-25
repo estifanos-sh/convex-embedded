@@ -20,18 +20,19 @@ struct Staged<'s> {
     deleted: &'s [String],
 }
 
-/// Rows a mutation's staged writes replace, each with the terms an index holds of it.
-type Replaced<'s> = Vec<(&'s str, Vec<(String, u32)>)>;
+/// Rows a mutation's staged writes replace, each by its number, with the terms an index holds of
+/// it, in the order of their numbers.
+type Replaced = Vec<crate::keyspace::documents::Indexed>;
 
-impl<'s> Staged<'s> {
-    /// Each row the staged ones replace or delete, with the terms the index `name` holds of it
-    /// while it holds it.
+impl Staged<'_> {
+    /// Each row the store holds that the staged ones replace or delete, with the terms the index
+    /// `name` holds of it.
     fn replacing(
         &self,
         documents: &mut crate::keyspace::documents::Documents<'_, '_>,
         name: &str,
         texts: &mut crate::keyspace::documents::Texts<'_>,
-    ) -> Result<Replaced<'s>, StorageError> {
+    ) -> Result<Replaced, StorageError> {
         let mut out = Vec::with_capacity(self.rows.len() + self.deleted.len());
         for row in self
             .rows
@@ -39,8 +40,11 @@ impl<'s> Staged<'s> {
             .map(|row| row.id.as_str())
             .chain(self.deleted.iter().map(String::as_str))
         {
-            out.push((row, documents.terms(name, row, texts)?));
+            if let Some(indexed) = documents.indexed(name, row, texts)? {
+                out.push(indexed);
+            }
         }
+        out.sort_unstable_by_key(|(number, _)| *number);
         Ok(out)
     }
 
@@ -283,7 +287,6 @@ impl Txn<'_> {
         staged: &Staged<'_>,
     ) -> Result<(Vec<Ranked>, usize), StorageError> {
         let terms = Terms::new(query);
-        let excluded = |id: &str| staged.holds(id);
         let filters = wanted
             .iter()
             .enumerate()
@@ -310,6 +313,11 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         self.texts_documents(runtime, &mut |documents, texts| {
             let replacing = staged.replacing(documents, index, texts)?;
+            let excluded = |number: u64| {
+                replacing
+                    .binary_search_by_key(&number, |(held, _)| *held)
+                    .is_ok()
+            };
             documents
                 .search(index, &mut |search| {
                     let mut totals = search.totals()?;
@@ -317,7 +325,7 @@ impl Txn<'_> {
                     // hold counted out of its document frequency.
                     let mut replaced: BTreeMap<String, u64> = BTreeMap::new();
                     for (row, stored) in &replacing {
-                        let Some(head) = search.head(row)? else {
+                        let Some(head) = search.head(*row)? else {
                             continue;
                         };
                         totals.remove(&head);
@@ -389,7 +397,7 @@ impl Txn<'_> {
 fn merged(
     search: &mut search::Search<'_, '_>,
     scored: &[(String, Weight)],
-    excluded: &dyn Fn(&str) -> bool,
+    excluded: &dyn Fn(u64) -> bool,
     wanted: &[(usize, Vec<u8>)],
     ranking: &mut Ranking,
 ) -> Result<(), StorageError> {
@@ -401,29 +409,19 @@ fn merged(
     for cursor in &mut cursors {
         heads.push(search.next(cursor, excluded)?);
     }
-    while let Some(row) = heads
-        .iter()
-        .filter_map(|head| head.as_ref().map(|(row, _)| row))
-        .min()
-        .cloned()
-    {
-        let mut id = None;
+    while let Some(number) = heads.iter().flatten().map(|hit| hit.number).min() {
         let mut frequencies = Vec::new();
         for (at, head) in heads.iter_mut().enumerate() {
-            if head.as_ref().is_some_and(|(held, _)| *held == row) {
-                if let Some((_, hit)) = head.take() {
-                    frequencies.push((at, hit.frequency));
-                    id = Some(hit.id);
-                }
+            if let Some(hit) = head.take_if(|hit| hit.number == number) {
+                frequencies.push((at, hit.frequency));
                 if let Some(cursor) = cursors.get_mut(at) {
                     *head = search.next(cursor, excluded)?;
                 }
             }
         }
-        let Some(id) = id else { break };
-        let head = search
-            .head(&id)?
-            .ok_or_else(|| unsatisfiable("a posting has no head", &id))?;
+        let (head, id) = search
+            .named(number)?
+            .ok_or_else(|| unsatisfiable("a posting has no head", &number.to_string()))?;
         if !head.admits(wanted) {
             continue;
         }

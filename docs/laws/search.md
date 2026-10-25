@@ -76,9 +76,14 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   and only the best 1024 rows (`MAX_CANDIDATE_REVISIONS`) are held, so its memory is the terms and
   those rows, never every row it matches.
   The index keeps postings `[term][row] → frequency`, each term's document frequency `[term] →
-  rows`, and each row's head (creation time, length, filter values), frequencies, counts, lengths
-  and widths as varints, and no list of a row's terms: a rewrite or delete tokenizes the row it
-  replaces, read as it stands, with the one function that indexed it, its stored bytes the only
+  rows`, and each row's head `[row] →` its id, creation time, length and filter values,
+  frequencies, counts, lengths and widths as varints, and no list of a row's terms. A row there
+  is its number: a searched table's row takes the next one at insert, kept beside the table's
+  row count (so an insert reads and writes no more keys), and carries it in its stored value
+  after its creation time, so a rewrite or delete finds its index keys by the read of the row it
+  already does, and a query learns each row's id from its head; a number is never
+  taken twice, even once the table holds no row. Rows, index entries and the creation order
+  stay keyed by id. A rewrite or delete tokenizes the row it replaces, read as it stands, with the one function that indexed it, its stored bytes the only
   input, so the terms it finds are exactly those the index holds of the row. A rewrite moves only
   the terms whose frequency changed and the frequencies of the terms it adds or drops. Postings
   are read only by ranges and an edit's point reads of the terms its window moved, so the
@@ -103,8 +108,9 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   before the operation and after it, two versions of one rope sharing every subtree the
   operation left, are told apart by walking both from either end a shared subtree at a time,
   and the window between widened on either side to the nearest character that is not
-  alphanumeric (`Rope::window`, `crates/sequence/src/v2/rope.rs`); only the postings of the terms
-  whose count that window moved, the row's length and the totals are read and written. So indexing an edit
+  alphanumeric (`Rope::window`, `crates/sequence/src/v2/rope.rs`); only the row's number (one
+  read of its row), the postings of the terms whose count that window moved, the row's length
+  and the totals are read and written. So indexing an edit
   reads and writes keys, and reads text, bounded by the words it changed and the paths to them,
   never by the text's length or its terms; a text built whole (a snapshot, a repair that replaced
   a prediction) shares nothing with the text before it and is compared whole, and only the terms

@@ -1,12 +1,13 @@
 //! A table's full-text indexes, inside its documents' partition ([`super::documents`]) under
 //! `[SEARCH][index]`, each kept in the transaction that writes the row:
 //!
-//! - postings: `[POSTINGS][term][id]` → the term's frequency in the row, read only by ranges: a
-//!   rewrite or delete of a row tokenizes the row it replaces ([`Layout::entry`] over the stored
+//! - postings: `[POSTINGS][term][number]` → the term's frequency in the row, the row by the
+//!   number its table gave it, which the row carries ([`super::documents`]), read only by ranges:
+//!   a rewrite or delete of a row tokenizes the row it replaces ([`Layout::entry`] over the stored
 //!   bytes, the one function that indexed them) for the terms it held, and an edit of a searched
 //!   collaborative text reads the postings of the terms its window moved;
-//! - heads: `[HEADS][id]` → the row's creation time, token count and filter values, which a query
-//!   reads for each row its postings name;
+//! - heads: `[HEADS][number]` → the row's id, creation time, token count and filter values, which
+//!   a query reads for each row its postings name;
 //! - totals: `[TOTALS]` → how many rows the index holds and their tokens, BM25's `N` and length sum;
 //! - documents: `[DOCUMENTS][term]` → how many rows hold the term, its document frequency, so a
 //!   query weighs and chooses its terms a key each, never by their postings.
@@ -222,14 +223,13 @@ pub(crate) fn filter_key(value: Option<&[u8]>, ids: Option<&str>) -> Vec<u8> {
 }
 
 impl Head {
-    fn encode(&self) -> Vec<u8> {
-        let mut out = self.creation_time.to_bits().to_be_bytes().to_vec();
-        value::Writer::varint(&mut out, u64::from(self.length));
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.creation_time.to_bits().to_be_bytes());
+        value::Writer::varint(out, u64::from(self.length));
         for filter in &self.filters {
-            value::Writer::varint(&mut out, filter.len() as u64);
+            value::Writer::varint(out, filter.len() as u64);
             out.extend_from_slice(filter);
         }
-        out
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
@@ -366,17 +366,11 @@ impl Terms {
     }
 }
 
-/// One row holding a term: its id and the term's frequency in it.
-#[derive(Clone, Debug)]
+/// One row holding a term: its number and the term's frequency in it.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Hit {
-    pub(crate) id: String,
+    pub(crate) number: u64,
     pub(crate) frequency: u32,
-}
-
-impl Hit {
-    pub(crate) const fn new(id: String, frequency: u32) -> Self {
-        Self { id, frequency }
-    }
 }
 
 /// A ranked row: its id, score, creation time, and the internal id of the hosted id the store
@@ -543,7 +537,7 @@ pub(crate) struct Postings {
     upper: Vec<u8>,
     skip: usize,
     from: Option<Vec<u8>>,
-    buffer: std::collections::VecDeque<(Vec<u8>, Hit)>,
+    buffer: std::collections::VecDeque<Hit>,
     done: bool,
 }
 
@@ -574,20 +568,30 @@ impl<'k, 't> Search<'k, 't> {
         self.keys.id_mapping_internal(self.identity, self.table, id)
     }
 
-    fn head_key(&self, id: &str) -> Key {
-        super::documents::id_field(self.base.clone().tag(HEADS), self.table, id)
+    fn head_key(&self, number: u64) -> Key {
+        self.base.clone().tag(HEADS).ordinal(number)
     }
 
-    fn posting_key(&self, term: &str, id: &str) -> Key {
-        super::documents::id_field(self.base.clone().tag(POSTINGS).text(term), self.table, id)
+    fn posting_key(&self, term: &str, number: u64) -> Key {
+        self.base.clone().tag(POSTINGS).text(term).ordinal(number)
     }
 
-    /// The head the index holds for `id`.
-    pub(crate) fn head(&mut self, id: &str) -> Result<Option<Head>, StorageError> {
-        let key = self.head_key(id);
+    /// The head the index holds for the row `number`.
+    pub(crate) fn head(&mut self, number: u64) -> Result<Option<Head>, StorageError> {
+        Ok(self.named(number)?.map(|(head, _)| head))
+    }
+
+    /// The head the index holds for the row `number`, and the row's id.
+    pub(crate) fn named(&mut self, number: u64) -> Result<Option<(Head, String)>, StorageError> {
+        let key = self.head_key(number);
+        let table = self.table;
         let mut held = None;
         self.keys.read_with(key.as_bytes(), &mut |value| {
-            held = Some(Head::decode(value));
+            let mut fields = Fields::new(value, 0);
+            held = Some(
+                super::documents::read_id(&mut fields, table)
+                    .and_then(|id| Ok((Head::decode(fields.rest())?, id))),
+            );
         })?;
         held.transpose()
     }
@@ -600,21 +604,21 @@ impl<'k, 't> Search<'k, 't> {
         totals
     }
 
-    /// Moves each term of `id` by its count in `delta` and its length by `length`, reading only
-    /// those terms' postings; `id` unindexed stays so.
+    /// Moves each term of `row`, its number and id, by its count in `delta` and its length by
+    /// `length`, reading only those terms' postings; a row unindexed stays so.
     pub(crate) fn adjust(
         &mut self,
-        id: &str,
+        row: (u64, &str),
         delta: &[(String, i64)],
         length: i64,
     ) -> Result<(), StorageError> {
-        let Some(stored) = self.head(id)? else {
+        let Some(stored) = self.head(row.0)? else {
             return Ok(());
         };
         let mut before = Vec::with_capacity(delta.len());
         let mut after = Vec::with_capacity(delta.len());
         for (term, by) in delta {
-            let key = self.posting_key(term, id);
+            let key = self.posting_key(term, row.0);
             let mut held = None;
             self.keys
                 .read_with(key.as_bytes(), &mut |value| held = Some(frequency(value)))?;
@@ -629,28 +633,30 @@ impl<'k, 't> Search<'k, 't> {
             length: u32::try_from((i64::from(stored.length) + length).max(0)).unwrap_or(u32::MAX),
             ..stored.clone()
         };
-        self.change(id, Some(&stored), Some(&head), &before, &after)
+        self.change(row, Some(&stored), Some(&head), &before, &after)
     }
 
-    /// Makes the index hold `entry` for `id`, whose head it holds as `stored` with the terms
-    /// `before`, or nothing once it is `None`; only the terms whose frequency changes move.
+    /// Makes the index hold `entry` for `row`, its number and id, whose head it holds as `stored`
+    /// with the terms `before`, or nothing once it is `None`; only the terms whose frequency
+    /// changes move.
     pub(crate) fn write(
         &mut self,
-        id: &str,
+        row: (u64, &str),
         stored: Option<&Head>,
         before: &[(String, u32)],
         entry: Option<&Entry>,
     ) -> Result<(), StorageError> {
         let before = if stored.is_some() { before } else { &[] };
         let terms = entry.map_or(&[][..], |entry| entry.terms.as_slice());
-        self.change(id, stored, entry.map(|entry| &entry.head), before, terms)
+        self.change(row, stored, entry.map(|entry| &entry.head), before, terms)
     }
 
-    /// Moves `id` from `before` (its terms under `was`) to `terms` under `head`: each term whose
-    /// frequency differs is written or deleted, then the head and totals.
+    /// Moves the row `number`, whose id is `id`, from `before` (its terms under `was`) to `terms`
+    /// under `head`: each term whose frequency differs is written or deleted, then the head and
+    /// totals.
     pub(crate) fn change(
         &mut self,
-        id: &str,
+        (number, id): (u64, &str),
         was: Option<&Head>,
         head: Option<&Head>,
         before: &[(String, u32)],
@@ -677,7 +683,7 @@ impl<'k, 't> Search<'k, 't> {
             if before == after {
                 continue;
             }
-            let posting = self.posting_key(term, id).into_bytes();
+            let posting = self.posting_key(term, number).into_bytes();
             if after == 0 {
                 self.keys.delete(posting);
             } else {
@@ -694,11 +700,14 @@ impl<'k, 't> Search<'k, 't> {
         if let Some(was) = was {
             totals.remove(was);
         }
-        let key = self.head_key(id).into_bytes();
+        let key = self.head_key(number).into_bytes();
         match head {
             Some(head) => {
                 totals.add(head);
-                self.keys.write(key, head.encode());
+                let mut value =
+                    super::documents::id_field(Key::default(), self.table, id).into_bytes();
+                head.encode(&mut value);
+                self.keys.write(key, value);
             }
             None => self.keys.delete(key),
         }
@@ -753,16 +762,15 @@ impl<'k, 't> Search<'k, 't> {
         }
     }
 
-    /// The next posting of `postings` whose row `excluded` does not name: the row's key past the
-    /// term, by which every term's postings are ordered alike, and its hit. A chunk of keys is
-    /// read at a time, so a cursor holds a chunk, never a term's postings.
+    /// The next posting of `postings` whose row `excluded` does not name, in the order of the
+    /// rows' numbers, which every term's postings share. A chunk of keys is read at a time, so a
+    /// cursor holds a chunk, never a term's postings.
     pub(crate) fn next(
         &mut self,
         postings: &mut Postings,
-        excluded: &dyn Fn(&str) -> bool,
-    ) -> Result<Option<(Vec<u8>, Hit)>, StorageError> {
+        excluded: &dyn Fn(u64) -> bool,
+    ) -> Result<Option<Hit>, StorageError> {
         const CHUNK: usize = 256;
-        let table = self.table;
         while postings.buffer.is_empty() && !postings.done {
             let start = postings
                 .from
@@ -782,13 +790,11 @@ impl<'k, 't> Search<'k, 't> {
                         return;
                     }
                     last = Some(key.to_vec());
-                    let row = key.get(skip..).unwrap_or_default().to_vec();
-                    let mut fields = Fields::new(key, skip);
-                    let read = super::documents::read_id(&mut fields, table).and_then(|id| {
-                        if excluded(&id) {
-                            return Ok(());
+                    let read = Fields::new(key, skip).ordinal().and_then(|number| {
+                        if !excluded(number) {
+                            let frequency = frequency(value)?;
+                            buffer.push_back(Hit { number, frequency });
                         }
-                        buffer.push_back((row, Hit::new(id, frequency(value)?)));
                         Ok(())
                     });
                     if let Err(error) = read {

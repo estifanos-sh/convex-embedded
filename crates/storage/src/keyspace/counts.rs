@@ -1,7 +1,8 @@
 //! Counts a subsystem keeps beside the rows it counts, so reading one is a single key:
 //! `[Counts][identity][name]` → the count. Each is written in the transaction that adds or
 //! removes a counted row, and lives in the generation that holds those rows. A table's documents
-//! count in `[DocumentCounts][identity][table]`, a table no candidate carries, so a candidate's
+//! count in `[DocumentCounts][identity][table]`, beside the number its last inserted row took
+//! ([`super::documents`]), a table no candidate carries, so a candidate's
 //! materialization recounts them as it writes the rows.
 
 use super::record::{Record, Values};
@@ -84,23 +85,45 @@ impl Keys<'_> {
         self.count_held(&key)
     }
 
+    /// The rows the count at `key` holds, and the number its table's last inserted row took.
+    fn rows_held(&mut self, key: &[u8]) -> Result<(i64, i64), StorageError> {
+        let Some(bytes) = self.read(key)? else {
+            return Ok((0, 0));
+        };
+        let mut values = Values::new(&bytes);
+        Ok((values.int()?, values.int()?))
+    }
+
+    /// Moves the rows `identity` holds of `table` by `delta`, and answers the number the table's
+    /// last inserted row took: a row added takes the next. The numbers never start again, even
+    /// once the table holds no row, so no number a search key held names a later row.
     pub(crate) fn rows_count_add(
         &mut self,
         identity: &str,
         table: &str,
         delta: i64,
-    ) -> Result<(), StorageError> {
+    ) -> Result<u64, StorageError> {
         let key = self.rows_key(identity, table)?;
-        self.shift(key, delta)
+        let (held, last) = self.rows_held(&key)?;
+        let last = if delta > 0 {
+            last.saturating_add(1)
+        } else {
+            last
+        };
+        let rows = held.saturating_add(delta).max(0);
+        self.write(key, Record::default().int(rows).int(last).into_bytes());
+        Ok(last.cast_unsigned())
     }
 
+    /// Counts no row of `table`, keeping the number its last inserted row took.
     pub(crate) fn rows_count_clear(
         &mut self,
         identity: &str,
         table: &str,
     ) -> Result<(), StorageError> {
         let key = self.rows_key(identity, table)?;
-        self.delete(key);
+        let (_, last) = self.rows_held(&key)?;
+        self.write(key, Record::default().int(0).int(last).into_bytes());
         Ok(())
     }
 }

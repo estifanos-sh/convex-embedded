@@ -54,6 +54,8 @@ pub(crate) struct Data {
     id: u32,
     /// The declared columns, in ascending order of the top-level field each reads.
     columns: Vec<Column>,
+    /// Whether the table is searched, so each row carries its number after its creation time.
+    numbered: bool,
 }
 
 /// A declared column: the dotted path of the field it reads, its place in declaration order, and
@@ -97,7 +99,27 @@ impl Data {
             shape: Arc::new(Shape::new(names)),
             id: SHAPES.fetch_add(1, Ordering::Relaxed),
             columns,
+            numbered: !table.search_indexes.is_empty(),
         }
+    }
+
+    pub(crate) const fn numbered(&self) -> bool {
+        self.numbered
+    }
+
+    /// The number a stored row `value` carries, when the table is searched, and its data, both
+    /// past its creation time.
+    pub(crate) fn split<'v>(
+        &self,
+        value: &'v [u8],
+    ) -> Result<(Option<u64>, &'v [u8]), StorageError> {
+        let data = value.get(8..).ok_or_else(decoded_time)?;
+        if !self.numbered {
+            return Ok((None, data));
+        }
+        let mut input = Reader::new(data);
+        let number = input.u64().map_err(refused)?;
+        Ok((Some(number), input.rest()))
     }
 
     pub(crate) const fn id(&self) -> u32 {
@@ -323,10 +345,15 @@ impl Data {
             .map_err(refused)?;
         let bytes = out.finish();
         let stored = bytes.len();
-        Ok(Doc { bytes, stored })
+        Ok(Doc {
+            bytes,
+            stored,
+            number: None,
+        })
     }
 
-    /// The row `value` stores, with its declared columns' order keys, as a write takes it.
+    /// The document `value` holds, its creation time then its data, with its declared columns'
+    /// order keys, as a write takes it.
     pub(crate) fn restored(&self, value: &[u8]) -> Result<Doc, StorageError> {
         let data = value.get(8..).ok_or_else(decoded_time)?;
         let mut bytes = Vec::with_capacity(value.len() + 17 * self.columns.len());
@@ -335,17 +362,22 @@ impl Data {
         Ok(Doc {
             bytes,
             stored: value.len(),
+            number: None,
         })
     }
 
-    /// The creation time and declared columns' order keys of the document stored as `value`, its
-    /// creation time first: nothing else of it is copied out.
+    /// The creation time, number and declared columns' order keys of the document stored as
+    /// `value`, its creation time first: nothing else of it is copied out.
     pub(crate) fn keys(&self, value: &[u8]) -> Result<Doc, StorageError> {
-        let (time, data) = value.split_at_checked(8).ok_or_else(decoded_time)?;
+        let (number, data) = self.split(value)?;
         let mut bytes = Vec::with_capacity(8 + data.len() + 17 * self.columns.len());
-        bytes.extend_from_slice(time);
+        bytes.extend_from_slice(value.get(..8).unwrap_or_default());
         self.cols(&mut self.entries(data)?, &mut bytes)?;
-        Ok(Doc { bytes, stored: 8 })
+        Ok(Doc {
+            bytes,
+            stored: 8,
+            number,
+        })
     }
 
     /// Appends to `out` where each declared column's order key starts and ends, four bytes each,

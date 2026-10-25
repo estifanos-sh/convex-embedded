@@ -2,8 +2,10 @@
 //! `[DOCUMENTS][generation][table][identity]`, each a [`Key::ordinal`] (the table and identity by
 //! the ordinals [`super::names`] assigns them):
 //!
-//! - rows, by id: `[ROWS][id]` → the creation time's `f64` bits and the document's data, so a
-//!   point read is one read;
+//! - rows, by id: `[ROWS][id]` → the creation time's `f64` bits, then, in a table a search index
+//!   reads, the row's number as a varint (the number its search keys name it by, taken at insert
+//!   beside the table's row count, [`super::counts`]), then the document's data, so a point read
+//!   is one read;
 //! - the default order: `[ORDER][creation time][id]` → empty, so reading a table in creation
 //!   order is one scan of the entries and a read of each row;
 //! - index entries: `[INDEX][index][column…]` → empty, the index by its ordinal and the columns
@@ -40,6 +42,9 @@ pub(crate) type Texts<'a> =
 /// The terms each search index held of a row, as its stored bytes give them: `None` for an index
 /// whose terms follow a collaborative text, or that the write leaves as it stands.
 type Held = Vec<Option<Vec<(String, u32)>>>;
+
+/// A stored row's number and the terms a search index holds of it.
+pub(crate) type Indexed = (u64, Vec<(String, u32)>);
 use crate::types::{ColValue, TableDef};
 
 pub(crate) const DOCUMENTS: u8 = 0x10;
@@ -85,14 +90,16 @@ pub(crate) struct Layout {
     pub(crate) data: Data,
 }
 
-/// A stored document in one buffer: the value its row holds (its creation time's eight bytes,
-/// then its data) and, for a document a write or its index keys are read from, where each
-/// declared column's order key starts and ends, four bytes each, then the keys.
+/// A stored document in one buffer: its creation time's eight bytes, then its data, and, for a
+/// document a write or its index keys are read from, where each declared column's order key
+/// starts and ends, four bytes each, then the keys; beside it, the number its row carries.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Doc {
     pub(crate) bytes: Vec<u8>,
-    /// Where the stored value ends and the columns begin.
+    /// Where the creation time and data end and the columns begin.
     pub(crate) stored: usize,
+    /// The row's number in its table, which a searched table's search keys name it by.
+    pub(crate) number: Option<u64>,
 }
 
 /// What a read hands each document whose body it reads, in its hits' order, as it reads it: what
@@ -303,10 +310,11 @@ fn cmp_created(created: &[u8], id: &[u8], other: &[u8]) -> Ordering {
         .then_with(|| id.cmp(other.get(created.len()..).unwrap_or_default()))
 }
 
-/// A row write as its search indexes take it: the document written, or `None` for a delete; the
-/// terms the stored row gave each index ([`Layout::held`]); which indexes it leaves as they stand;
-/// and whether it inserts.
+/// A row write as its search indexes take it: the row's number and the document written, or
+/// `None` for a delete; the terms the stored row gave each index ([`Layout::held`]); which indexes
+/// it leaves as they stand; and whether it inserts.
 struct Written<'w> {
+    number: Option<u64>,
     doc: Option<&'w Doc>,
     terms: &'w Held,
     kept: &'w [bool],
@@ -323,13 +331,10 @@ pub(crate) struct Hit {
 }
 
 impl Layout {
-    /// Which search indexes hold of a row written as `doc` what they hold of it stored as `held`
-    /// (its creation time's eight bytes, then its data): each whose creation time and the fields it
+    /// Which search indexes hold of a row written as `doc` what they hold of it stored with the
+    /// creation time's eight bytes `time` and `data`: each whose creation time and the fields it
     /// reads stand as they were. Compared on the bytes, so nothing is tokenized or read.
-    fn kept(&self, doc: &Doc, held: &[u8]) -> Result<Vec<bool>, StorageError> {
-        let Some((time, data)) = held.split_at_checked(8) else {
-            return Ok(Vec::new());
-        };
+    fn kept(&self, doc: &Doc, time: &[u8], data: &[u8]) -> Result<Vec<bool>, StorageError> {
         if self.search.is_empty() || doc.value().get(..8) != Some(time) {
             return Ok(Vec::new());
         }
@@ -341,15 +346,14 @@ impl Layout {
             .collect())
     }
 
-    /// The terms each search index `kept` does not mark holds of the row stored as `held` (its
-    /// creation time's eight bytes, then its data), derived by [`super::search::Layout::entry`],
-    /// the function that indexed those bytes.
-    fn held(&self, held: &[u8], kept: &[bool]) -> Result<Held, StorageError> {
+    /// The terms each search index `kept` does not mark holds of the row stored created at `time`
+    /// with `data`, derived by [`super::search::Layout::entry`], the function that indexed those
+    /// bytes.
+    fn held(&self, time: f64, data: &[u8], kept: &[bool]) -> Result<Held, StorageError> {
         if self.search.is_empty() {
             return Ok(Vec::new());
         }
-        let time = stored_time(held)?;
-        let fields = self.data.entries(held.get(8..).unwrap_or_default())?;
+        let fields = self.data.entries(data)?;
         Ok(self
             .search
             .iter()
@@ -359,6 +363,30 @@ impl Layout {
                     .then(|| index.entry(&mut fields.clone(), time, None).terms)
             })
             .collect())
+    }
+
+    /// [`Documents::fetch_keys`] of the row stored as `value`.
+    fn compared(
+        &self,
+        value: &[u8],
+        unless: Option<&Doc>,
+        kept: &mut Vec<bool>,
+        terms: &mut Held,
+    ) -> Result<Option<Doc>, StorageError> {
+        let (_, data) = self.data.split(value)?;
+        let (bytes, time) = (value.get(..8).unwrap_or_default(), stored_time(value)?);
+        match unless {
+            None => *terms = self.held(time, data, &[])?,
+            Some(doc) if doc.value().get(..8) == Some(bytes) && doc.data() == data => {
+                return Ok(None);
+            }
+            Some(doc) => {
+                let mask = self.kept(doc, bytes, data)?;
+                *terms = self.held(time, data, &mask)?;
+                *kept = mask;
+            }
+        }
+        self.data.keys(value).map(Some)
     }
 
     pub(crate) fn new(def: &TableDef, document: Option<&value::Value>) -> Self {
@@ -561,12 +589,12 @@ fn column(key: Key, table: &str, column: &Column, value: &ColValue) -> Key {
 }
 
 impl Doc {
-    fn decode(value: &[u8]) -> Result<Self, StorageError> {
-        stored_time(value)?;
-        Ok(Self {
-            bytes: value.to_vec(),
-            stored: value.len(),
-        })
+    /// The document a row of a table whose rows `codec` encodes stores as `value`.
+    fn decode(value: &[u8], codec: &Data) -> Result<Self, StorageError> {
+        let (number, data) = codec.split(value)?;
+        let mut doc = Self::of(stored_time(value)?, data);
+        doc.number = number;
+        Ok(doc)
     }
 
     /// The document `data` holds, created at `creation_time`, with no column keys.
@@ -577,6 +605,7 @@ impl Doc {
         Self {
             bytes,
             stored: 8 + data.len(),
+            number: None,
         }
     }
 
@@ -588,13 +617,21 @@ impl Doc {
         self.bytes.get(8..self.stored).unwrap_or_default()
     }
 
-    /// The value its row holds.
+    /// Its creation time's eight bytes, then its data.
     fn value(&self) -> &[u8] {
         self.bytes.get(..self.stored).unwrap_or_default()
     }
 
-    fn into_value(mut self) -> Vec<u8> {
+    /// The value its row holds: its creation time, the row's `number` when it has one, then its
+    /// data.
+    fn into_row(mut self, number: Option<u64>) -> Vec<u8> {
         self.bytes.truncate(self.stored);
+        if let Some(number) = number {
+            value::Writer::varint(&mut self.bytes, number);
+            if let Some(tail) = self.bytes.get_mut(8..) {
+                tail.rotate_right(value::Writer::width(number));
+            }
+        }
         self.bytes
     }
 
@@ -705,9 +742,9 @@ impl<'t> Keys<'t> {
         self.delete_range(prefix.as_bytes().to_vec(), prefix.end());
     }
 
-    /// The documents of `table` in `generation` past `after`, the key of a document an earlier
-    /// page returned, until they reach `bytes` (at least one), all in one identity's partition,
-    /// with that identity; `None` past the last. Partitions go in order and each one's rows in id order: its rows are one range,
+    /// The documents of `table` in `generation`, whose rows `codec` encodes, past `after`, the key
+    /// of a document an earlier page returned, until they reach `bytes` (at least one), all in one
+    /// identity's partition, with that identity; `None` past the last. Partitions go in order and each one's rows in id order: its rows are one range,
     /// and its order and index entries are skipped by one seek past the partition.
     pub(crate) fn documents_rows(
         &mut self,
@@ -715,6 +752,7 @@ impl<'t> Keys<'t> {
         table: &str,
         after: Option<&[u8]>,
         bytes: usize,
+        codec: &Data,
     ) -> Result<Option<(String, Vec<Stored>)>, StorageError> {
         let table_name = table;
         let Some(ordinal) = self.name(Kind::Table, table)? else {
@@ -727,7 +765,12 @@ impl<'t> Keys<'t> {
         if let Some(after) = after {
             let held = identity(after)?;
             let partition = table.clone().ordinal(held);
-            let found = self.stored_rows(&partition, table_name, Bound::Excluded(after), bytes)?;
+            let found = self.stored_rows(
+                &partition,
+                (table_name, codec),
+                Bound::Excluded(after),
+                bytes,
+            )?;
             if !found.is_empty() {
                 return Ok(Some((self.named(Kind::Identity, held)?, found)));
             }
@@ -749,7 +792,12 @@ impl<'t> Keys<'t> {
             let held = identity(&first)?;
             let partition = table.clone().ordinal(held);
             let start = partition.clone().tag(ROWS).into_bytes();
-            let found = self.stored_rows(&partition, table_name, Bound::Included(&start), bytes)?;
+            let found = self.stored_rows(
+                &partition,
+                (table_name, codec),
+                Bound::Included(&start),
+                bytes,
+            )?;
             if !found.is_empty() {
                 return Ok(Some((self.named(Kind::Identity, held)?, found)));
             }
@@ -760,7 +808,7 @@ impl<'t> Keys<'t> {
     fn stored_rows(
         &mut self,
         partition: &Key,
-        table: &str,
+        (table, codec): (&str, &Data),
         lower: Bound<&[u8]>,
         bytes: usize,
     ) -> Result<Vec<Stored>, StorageError> {
@@ -786,7 +834,7 @@ impl<'t> Keys<'t> {
                     let stored = read_id(&mut Fields::new(key, width), table).and_then(|id| {
                         Ok(Stored {
                             id,
-                            doc: Doc::decode(value)?,
+                            doc: Doc::decode(value, codec)?,
                             key: key.to_vec(),
                         })
                     });
@@ -907,10 +955,23 @@ impl Documents<'_, '_> {
 
     fn fetch(&mut self, prefix: &Key, id: &str) -> Result<Option<Doc>, StorageError> {
         let key = self.row_key(prefix, id);
+        let codec = &self.layout.data;
         let mut doc = None;
-        self.keys
-            .read_with(key.as_bytes(), &mut |value| doc = Some(Doc::decode(value)))?;
+        self.keys.read_with(key.as_bytes(), &mut |value| {
+            doc = Some(Doc::decode(value, codec));
+        })?;
         doc.transpose()
+    }
+
+    /// The number the row `id` carries, when the store holds it.
+    fn number(&mut self, prefix: &Key, id: &str) -> Result<Option<u64>, StorageError> {
+        let key = self.row_key(prefix, id);
+        let codec = &self.layout.data;
+        let mut number = Ok(None);
+        self.keys.read_with(key.as_bytes(), &mut |value| {
+            number = codec.split(value).map(|(number, _)| number);
+        })?;
+        number
     }
 
     /// The creation time and declared columns' order keys of the row at `key`, read from the
@@ -931,36 +992,13 @@ impl Documents<'_, '_> {
     ) -> Result<Option<Option<Doc>>, StorageError> {
         let layout = self.layout;
         let mut held = None;
-        let mut same = false;
         self.keys.read_with(key.as_bytes(), &mut |value| {
-            let Some(doc) = unless else {
-                held = Some(
-                    layout
-                        .held(value, &[])
-                        .map(|read| *terms = read)
-                        .and_then(|()| layout.data.keys(value)),
-                );
-                return;
-            };
-            if doc.value() == value {
-                same = true;
-                return;
-            }
-            held = Some(
-                layout
-                    .kept(doc, value)
-                    .and_then(|mask| {
-                        *terms = layout.held(value, &mask)?;
-                        *kept = mask;
-                        Ok(())
-                    })
-                    .and_then(|()| layout.data.keys(value)),
-            );
+            held = Some(layout.compared(value, unless, kept, terms));
         })?;
-        if same {
-            return Ok(None);
+        match held {
+            Some(read) => read.map(|doc| doc.map(Some)),
+            None => Ok(Some(None)),
         }
-        held.transpose().map(Some)
     }
 
     pub(crate) fn read(&mut self, id: &str) -> Result<Option<Doc>, StorageError> {
@@ -981,14 +1019,15 @@ impl Documents<'_, '_> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(());
         };
+        let codec = &self.layout.data;
         let mut key = prefix.tag(ROWS);
         let width = key.as_bytes().len();
         for id in ids {
             key = id_field(key, self.table, id);
             let mut visited = Ok(());
             self.keys.read_with(key.as_bytes(), &mut |value| {
-                visited = stored_time(value)
-                    .and_then(|time| found(id, time, value.get(8..).unwrap_or_default()));
+                visited =
+                    stored_time(value).and_then(|time| found(id, time, codec.split(value)?.1));
             })?;
             visited?;
             key.truncate(width);
@@ -1050,17 +1089,21 @@ impl Documents<'_, '_> {
             }
             None => self.write_order(&prefix, id, creation_time),
         }
+        let number = if let Some(old) = &old {
+            old.number
+        } else {
+            let number = self.keys.rows_count_add(self.identity, self.table, 1)?;
+            self.layout.data.numbered().then_some(number)
+        };
         let written = Written {
+            number,
             doc: Some(&doc),
             terms: &terms,
             kept: &kept,
             insert,
         };
         self.search_write(&prefix, id, &written, texts)?;
-        if old.is_none() {
-            self.keys.rows_count_add(self.identity, self.table, 1)?;
-        }
-        self.keys.write(row.into_bytes(), doc.into_value());
+        self.keys.write(row.into_bytes(), doc.into_row(number));
         Ok(())
     }
 
@@ -1087,8 +1130,9 @@ impl Documents<'_, '_> {
             let entry = self.index_key(base, index, id, doc);
             self.keys.write(entry.into_bytes(), Vec::new());
         }
-        let terms = self.layout.held(doc.value(), &[])?;
+        let terms = self.layout.held(doc.creation_time(), doc.data(), &[])?;
         let written = Written {
+            number: self.number(&prefix, id)?,
             doc: Some(doc),
             terms: &terms,
             kept: &[],
@@ -1115,9 +1159,11 @@ impl Documents<'_, '_> {
             return Ok(true);
         }
         let doc = Doc::of(held.creation_time(), data);
-        let kept = self.layout.kept(&doc, held.value())?;
-        let terms = self.layout.held(held.value(), &kept)?;
+        let time = held.value().get(..8).unwrap_or_default();
+        let kept = self.layout.kept(&doc, time, held.data())?;
+        let terms = self.layout.held(held.creation_time(), held.data(), &kept)?;
         let written = Written {
+            number: held.number,
             doc: Some(&doc),
             terms: &terms,
             kept: &kept,
@@ -1125,7 +1171,7 @@ impl Documents<'_, '_> {
         };
         self.search_write(&prefix, id, &written, texts)?;
         let row = self.row_key(&prefix, id);
-        self.keys.write(row.into_bytes(), doc.into_value());
+        self.keys.write(row.into_bytes(), doc.into_row(held.number));
         Ok(true)
     }
 
@@ -1150,6 +1196,7 @@ impl Documents<'_, '_> {
             }
         }
         let written = Written {
+            number: old.number,
             doc: None,
             terms: &terms,
             kept: &[],
@@ -1224,7 +1271,7 @@ impl Documents<'_, '_> {
             lsm::Order::Asc
         };
         let skip = base.as_bytes().len();
-        let (table, path) = (self.table, scan.path);
+        let (table, path, codec) = (self.table, scan.path, &self.layout.data);
         let mut out = Found::new(&columns);
         let mut failed = None;
         let mut spent = 0usize;
@@ -1248,11 +1295,11 @@ impl Documents<'_, '_> {
                         cut = true;
                         return;
                     }
-                    spent = spent.saturating_add(value.len());
                     let index = out.hits.len() - 1;
-                    match stored_time(value)
-                        .and_then(|_| visit(&out, index, value.get(8..).unwrap_or_default()))
-                    {
+                    match codec.split(value).and_then(|(_, data)| {
+                        spent = spent.saturating_add(8 + data.len());
+                        visit(&out, index, data)
+                    }) {
                         Ok(on) => cut = !on,
                         Err(error) => failed = Some(error),
                     }
@@ -1439,6 +1486,10 @@ impl Documents<'_, '_> {
             return Ok(());
         }
         let doc = written.doc;
+        let number = written
+            .number
+            .ok_or_else(|| decoded("a searched row's number"))?;
+        let row = (number, id);
         let fields = doc.map(|doc| layout.data.entries(doc.data())).transpose()?;
         for (at, index) in layout.search.iter().enumerate() {
             if written.kept.get(at).copied().unwrap_or(false) {
@@ -1451,7 +1502,7 @@ impl Documents<'_, '_> {
                 None
             } else {
                 super::search::Search::new(self.keys, base.clone(), self.table, self.identity)
-                    .head(id)?
+                    .head(number)?
             };
             let text = if index.merged && stored.is_some() != doc.is_some() {
                 texts(self.keys, id, &index.field)?
@@ -1472,10 +1523,10 @@ impl Documents<'_, '_> {
                         length: stored.length,
                         ..entry.head.clone()
                     };
-                    search.change(id, Some(stored), Some(&head), &[], &[])?;
+                    search.change(row, Some(stored), Some(&head), &[], &[])?;
                 } else {
                     let (before, _) = super::search::terms(text.as_deref().unwrap_or_default());
-                    search.write(id, stored.as_ref(), &before, entry.as_ref())?;
+                    search.write(row, stored.as_ref(), &before, entry.as_ref())?;
                 }
                 continue;
             }
@@ -1484,7 +1535,7 @@ impl Documents<'_, '_> {
                 .get(at)
                 .and_then(Option::as_deref)
                 .unwrap_or_default();
-            search.write(id, stored.as_ref(), before, entry.as_ref())?;
+            search.write(row, stored.as_ref(), before, entry.as_ref())?;
         }
         Ok(())
     }
@@ -1507,6 +1558,7 @@ impl Documents<'_, '_> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(());
         };
+        let mut number = None;
         for index in layout
             .search
             .iter()
@@ -1515,41 +1567,57 @@ impl Documents<'_, '_> {
             let Some(base) = self.search_base(&prefix, index, false)? else {
                 continue;
             };
-            super::search::Search::new(self.keys, base, self.table, self.identity)
-                .adjust(id, &delta, length)?;
+            if number.is_none() {
+                number = self.number(&prefix, id)?;
+            }
+            let Some(number) = number else {
+                return Ok(());
+            };
+            super::search::Search::new(self.keys, base, self.table, self.identity).adjust(
+                (number, id),
+                &delta,
+                length,
+            )?;
         }
         Ok(())
     }
 
-    /// The terms the search index `name` holds of row `id` while it holds the row: those the
-    /// stored row gives ([`super::search::Layout::entry`] over its bytes), or, over a collaborative
-    /// text, those of the text `texts` renders.
-    pub(crate) fn terms(
+    /// The number of row `id` and the terms the search index `name` holds of it, while the store
+    /// holds the row: the terms the stored row gives ([`super::search::Layout::entry`] over its
+    /// bytes), or, over a collaborative text, those of the text `texts` renders.
+    pub(crate) fn indexed(
         &mut self,
         name: &str,
         id: &str,
         texts: &mut Texts<'_>,
-    ) -> Result<Vec<(String, u32)>, StorageError> {
+    ) -> Result<Option<Indexed>, StorageError> {
         let layout = self.layout;
         let Some(index) = layout.search.iter().find(|index| index.name == name) else {
-            return Ok(Vec::new());
+            return Ok(None);
+        };
+        let Some(prefix) = self.partition(false)? else {
+            return Ok(None);
         };
         if index.merged {
+            let Some(number) = self.number(&prefix, id)? else {
+                return Ok(None);
+            };
             let text = texts(self.keys, id, &index.field)?;
-            return Ok(super::search::terms(text.as_deref().unwrap_or_default()).0);
+            return Ok(Some((
+                number,
+                super::search::terms(text.as_deref().unwrap_or_default()).0,
+            )));
         }
-        let Some(prefix) = self.partition(false)? else {
-            return Ok(Vec::new());
-        };
         let key = self.row_key(&prefix, id);
-        let mut terms = Ok(Vec::new());
+        let mut indexed = Ok(None);
         self.keys.read_with(key.as_bytes(), &mut |value| {
-            terms = stored_time(value).and_then(|time| {
-                let mut fields = layout.data.entries(value.get(8..).unwrap_or_default())?;
-                Ok(index.entry(&mut fields, time, None).terms)
+            indexed = layout.data.split(value).and_then(|(number, data)| {
+                let mut fields = layout.data.entries(data)?;
+                let terms = index.entry(&mut fields, stored_time(value)?, None).terms;
+                Ok(number.map(|number| (number, terms)))
             });
         })?;
-        terms
+        indexed
     }
 
     /// Runs `work` on the search index named `name` of this partition; `None` when the partition
@@ -1637,6 +1705,7 @@ impl Documents<'_, '_> {
                 Some(key)
             })
             .collect();
+        let codec = &self.layout.data;
         let (mut failed, mut read, mut next, mut going) = (None, 0usize, 0usize, true);
         self.keys.read_many(&keys, &mut |at, value| {
             if failed.is_some() || !going {
@@ -1649,10 +1718,10 @@ impl Documents<'_, '_> {
                 return;
             }
             next += 1;
-            read = read.saturating_add(value.len());
-            match stored_time(value)
-                .and_then(|_| visit(held, start + at, value.get(8..).unwrap_or_default()))
-            {
+            match codec.split(value).and_then(|(_, data)| {
+                read = read.saturating_add(8 + data.len());
+                visit(held, start + at, data)
+            }) {
                 Ok(on) => going = on,
                 Err(error) => failed = Some(error),
             }
