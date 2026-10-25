@@ -139,6 +139,7 @@ export class Coordinator {
         return;
       }
       if (!runtime) {
+        if (request.op === "depart") return global.close?.();
         return answer(
           request.id,
           new EmbeddedInvariantError(
@@ -219,6 +220,8 @@ export class Coordinator {
         );
       case "program":
         return this.program.resolve(request.program);
+      case "depart":
+        return this.depart();
     }
     if (this.closing.started) return this.refuse(request.id, new EmbeddedClosedError());
     if (request.op === "reset" && (this.erasing !== undefined || this.state.kind === "leader")) {
@@ -280,6 +283,19 @@ export class Coordinator {
       this.dead(toError(error));
       throw error;
     }
+  }
+
+  /**
+   * The page is leaving. A leader closes every store file's handle in this task, then ends as a
+   * close does, its store lock released once its teardown has run; a promotion under way closes
+   * its files in that teardown. WebKit can grant a lock of a worker it ends before that worker's
+   * handles have closed (`Opfs`), so the next owner is granted the store only after its files
+   * closed. A page that leaves before this frame is handled ends the worker unclosed, and the next
+   * owner may meet `StoreHeldError`.
+   */
+  private depart(): void {
+    if (this.state.kind === "leader") this.state.leader.runtime.drop();
+    void this.shutdown();
   }
 
   private post(response: WorkerResponse): void {

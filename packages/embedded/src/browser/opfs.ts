@@ -1,4 +1,9 @@
-import { EmbeddedError, EmbeddedInvariantError, StorageUnavailableError } from "../lib/error";
+import {
+  EmbeddedError,
+  EmbeddedInvariantError,
+  StorageUnavailableError,
+  StoreHeldError,
+} from "../lib/error";
 import { record } from "../lib/record";
 import type { Attributes } from "../client/trace";
 import type { WasmInstance } from "./instance";
@@ -90,10 +95,16 @@ const HELD_ACCESS_HANDLE: ReadonlySet<string | undefined> = new Set([
  * The origin-private file system as this package reaches it. The page asks it to persist and to
  * delete a database's files; the worker opens the same root and keeps every opened file's
  * exclusive sync access handle here under the numeric handle the WASM imports address it by.
- * Acquisition retries within one budget per root, because a predecessor worker releases its
- * handles asynchronously. Once the root has answered, a file's failure is contention or a
- * transient fault (WebKit's `UnknownError` names "an unknown transient reason"), never a context
- * without OPFS, which only the root's refusal is: a context without OPFS does not open a store.
+ * A file is acquired once the scope's store lock is granted (`storeName`), but WebKit stops an
+ * ended worker's lock manager and its access handles in no fixed order (`ScriptExecutionContext::
+ * stopActiveDOMObjects` walks a `WeakHashSet`), each handle closing by a round trip through the
+ * page's main thread, so the lock can be granted while some of the predecessor's handles are still
+ * open, and nothing announces when the last closes: a leaving page has its worker `depart`, which
+ * closes them before its lock goes. Once the root has answered, a file's failure is that
+ * contention, left by a worker that ended without departing, or a transient fault (WebKit's
+ * `UnknownError` names "an unknown transient reason"), refused as `StoreHeldError`, never a
+ * context without OPFS, which only the root's refusal is: a context without OPFS does not open a
+ * store.
  */
 export class Opfs {
   private nextHandle = 0;
@@ -151,7 +162,7 @@ export class Opfs {
         if (result.status === "fulfilled") closeQuietly(result.value.sync);
       }
       this.close();
-      throw failure.reason;
+      throw refusal(failure.reason);
     }
     for (const result of acquired) {
       if (result.status === "fulfilled") this.hold(result.value.path, result.value.sync);
@@ -171,18 +182,22 @@ export class Opfs {
     instance: WasmInstance,
   ): Promise<void> {
     await locks().request(PLACING, async () => {
-      const root = await this.root();
-      await this.list(root, `${path}${PACK_SUFFIX}`, placements);
-      const sections = placements.filter(({ file }) => !file.endsWith(MANIFEST_SUFFIX));
-      const placed = await Promise.allSettled(
-        sections.map((placement) => this.place(root, placement, instance)),
-      );
-      const failure = placed.find((result) => result.status === "rejected");
-      if (failure !== undefined) throw failure.reason;
-      for (const placement of placements) {
-        if (placement.file.endsWith(MANIFEST_SUFFIX)) await this.place(root, placement, instance);
+      try {
+        const root = await this.root();
+        await this.list(root, `${path}${PACK_SUFFIX}`, placements);
+        const sections = placements.filter(({ file }) => !file.endsWith(MANIFEST_SUFFIX));
+        const placed = await Promise.allSettled(
+          sections.map((placement) => this.place(root, placement, instance)),
+        );
+        const failure = placed.find((result) => result.status === "rejected");
+        if (failure !== undefined) throw failure.reason;
+        for (const placement of placements) {
+          if (placement.file.endsWith(MANIFEST_SUFFIX)) await this.place(root, placement, instance);
+        }
+        await this.prune(root);
+      } catch (error) {
+        throw refusal(error);
       }
-      await this.prune(root);
     });
   }
 
@@ -459,6 +474,20 @@ async function download(
       cause,
     });
   }
+}
+
+/**
+ * A failure of the store's files as the client reports it: a file an ended worker still holds is
+ * `StoreHeldError`, any other refusal of the file system `EMBEDDED_STORAGE`, never a DOMException.
+ */
+function refusal(error: unknown): EmbeddedError {
+  if (error instanceof EmbeddedError) return error;
+  if (HELD_ACCESS_HANDLE.has(errorName(error))) return new StoreHeldError({ cause: error });
+  return new EmbeddedError(
+    "EMBEDDED_STORAGE",
+    `ConvexEmbeddedClient browser storage refused a store file: ${errorName(error) ?? String(error)}.`,
+    { cause: error },
+  );
 }
 
 function closeQuietly(sync: SyncAccessHandle): void {

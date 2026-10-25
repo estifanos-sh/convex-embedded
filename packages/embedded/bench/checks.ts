@@ -37,6 +37,7 @@ import { IdleCheck } from "./idle";
 import { SigninCheck } from "./signin";
 import { RefsCheck } from "./refs";
 import { StoredCheck } from "./stored";
+import { ReloadCheck } from "./reload";
 import { Device } from "./device";
 import { BrowserReplica, type Promotion } from "./tabs/replica";
 import { Verdict } from "./verdict";
@@ -136,6 +137,9 @@ import { Verdict } from "./verdict";
  *   follows it, which must take the store and keep its writes, docs/laws/tabs.md (Failover,
  *   Handoff). A promotion whose open failed is counted with its error, and the device opens again
  *   in fresh tabs so the rest still run.
+ * - `reload` (browsers): a device whose last write stored a file ends its page by a reload offline
+ *   or online, a navigation or a hide: the store must reopen with nothing thrown on the page, and
+ *   the write land once back (`reload.ts`).
  * - `kinds`: three devices apply `crates/bench/src/merge/apps.rs`'s edit mix to one row holding every
  *   kind: rich text, text, count, set, map, a document with a list, a tree, a cell and a list of
  *   row ids, and a page of blocks, each edit written by a nested mutation after a caught one that
@@ -264,6 +268,7 @@ const SPECS: Record<string, Spec> = {
   "overlap-open": { devices: 1, notes: 0, into: one },
   "overlap-change": { devices: 1, notes: 0, into: one },
   reopen: { devices: 1, notes: 0, into: one },
+  reload: { devices: 1, notes: 0, into: one },
   collect: { devices: 1, notes: 0, into: one },
   large: { devices: 1, notes: 0, into: one },
   unions: { devices: 1, notes: 0, into: one },
@@ -469,6 +474,15 @@ if (workload === "search") {
   await new RefsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "stored") {
   await new StoredCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "reload") {
+  if (browser === undefined || built === undefined)
+    throw new Error("reload runs on browser devices");
+  await new ReloadCheck(
+    { url, scale, operations, out, stores, settleMs, guardMs },
+    browser,
+    built,
+    Number(env.EMBEDDED_CHECKS_RELOADS ?? 20),
+  ).run();
 } else if (workload === "idle") {
   await new IdleCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "ended") {

@@ -65,6 +65,8 @@ export class BrowserReplica implements ReplicaPort {
     private readonly url: string,
     /** The tabs the device opens: a leader, and followers after it. */
     private readonly count: number,
+    /** The query each tab's page loads with (`bench/tabs/page.ts`). */
+    private readonly search = "",
   ) {}
 
   /** Opens the device's tabs, one after another, replicating when `online`. */
@@ -171,6 +173,42 @@ export class BrowserReplica implements ReplicaPort {
     return said.length === 0 ? undefined : said.join("; ");
   }
 
+  /** What the device's pages threw or logged as errors, in order. */
+  get thrown(): readonly string[] {
+    return this.errors;
+  }
+
+  /**
+   * Loads the calling tab again, or navigates it to the page's address `at` when one is given, with
+   * its client opening as the page loads, replicating with the deployment; resolves with the open's refusal (its code, or `untyped`, its name and message),
+   * or `undefined` once it opened.
+   */
+  async reload(at?: number): Promise<string | undefined> {
+    const page = this.calling();
+    this.states.delete(page);
+    const open = `open=${encodeURIComponent(this.url)}${at === undefined ? "" : `&at=${at}`}`;
+    await page.goto(`${this.origin}${this.search}${this.search === "" ? "?" : "&"}${open}`);
+    return (await page.evaluate(() => globalThis.opening)) ?? undefined;
+  }
+
+  /**
+   * The calling tab's page hidden and shown again in place, as a page entering and leaving the
+   * back-forward cache hears it: its client suspends its worker and starts another.
+   */
+  async suspend(): Promise<void> {
+    await this.calling().evaluate(() => {
+      dispatchEvent(new Event("pagehide"));
+      dispatchEvent(new Event("pageshow"));
+    });
+  }
+
+  /** The browser's network off and on again, which the page hears as `offline` and `online`. */
+  async reconnect(): Promise<void> {
+    const context = await this.launch();
+    await context.setOffline(true);
+    await context.setOffline(false);
+  }
+
   /** Takes the browser's network down or up, resolving once the calling tab's replication says so. */
   async network(online: boolean): Promise<void> {
     await (await this.launch()).setOffline(!online);
@@ -231,7 +269,7 @@ export class BrowserReplica implements ReplicaPort {
     page.on("console", (message) => {
       if (message.type() === "error") this.note(`console: ${message.text()}`);
     });
-    await page.goto(this.origin);
+    await page.goto(`${this.origin}${this.search}`);
     this.tabs.push(page);
     await page.evaluate((url) => tab.open(url), online ? this.url : null);
   }
@@ -271,7 +309,7 @@ export class BrowserReplica implements ReplicaPort {
   }
 
   /** Resolves once the calling tab's state satisfies `reached`. */
-  private reach(reached: (state: EmbeddedConnectionState) => boolean): Promise<void> {
+  reach(reached: (state: EmbeddedConnectionState) => boolean): Promise<void> {
     return new Promise((resolve) => {
       const check = () => {
         const state = this.state();

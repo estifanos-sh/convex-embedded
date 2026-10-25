@@ -289,10 +289,15 @@ export class QueryWatch {
     await previous.then((stop) => stop()).catch(() => undefined);
   }
 
-  /** Subscribes a detached watch on the client's current runner. */
+  /**
+   * Subscribes a detached watch on the client's current runner. It reads as loading until that
+   * runner answers: what the runner it left delivered, an error among it, is never handed out.
+   */
   attach(): void {
     if (!this.detached) return;
     this.detached = false;
+    this.value = undefined;
+    this.error = undefined;
     if (this.callbacks.size === 0) return;
     this.subscription = this.open();
   }

@@ -56,7 +56,7 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
   --workloads W,...         after load: hydrate, list, filter, point, detail, write, text, items,
                             page, files; with --venue backend the replication workloads and
                             product checks (converge, kinds, drain-text, ..., typists-N[-fields-F]),
-                            in the browsers converge, offline, failover, restart
+                            in the browsers converge, offline, failover, reload, restart
   --traces T,...            the merge race's traces (default the four sequential ones)
   --trace DIR               one Chromium trace per workload, with its hottest functions shown
   --cases C,...             the A/B cases to run, by name prefix (default every case)
@@ -132,7 +132,7 @@ const CHECKS = [
 const TYPISTS = /^typists-[1-9]\d*(-fields-[1-9]\d*)?$/;
 // The product checks on browser devices, in the order they run: `restart` last, so a function log
 // stream its restart breaks loses no other check's functions.
-const BROWSER_CHECKS = ["converge", "offline", "failover", "restart"];
+const BROWSER_CHECKS = ["converge", "offline", "failover", "reload", "restart"];
 // The workloads of the backend venue, in the order it runs them (bench/replication.ts).
 const REPLICATION = [
   "remote-edits",

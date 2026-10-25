@@ -471,7 +471,15 @@ access handle, which sets the file's bytes (File System Standard, `write()`; Chr
 file, outside the worker), and `flush()` only makes written bytes survive a power cut. So a
 terminated worker's acknowledged commits are in the file, as a crashed tab's are, and a mutation
 posted to it and not answered settles indeterminate. A browsing context without OPFS opens no
-store: the client is refused `EMBEDDED_UNSUPPORTED` naming OPFS and the check that failed.
+store: the client is refused `EMBEDDED_UNSUPPORTED` naming OPFS and the check that failed. A worker
+opens the store's files once the scope's store lock is granted, which WebKit can grant before an
+ended worker has closed all of its access handles, and no event says when it has. So a page that
+leaves (`pagehide`, `freeze`) or suspends tells its worker to `depart`: the worker closes every
+access handle in that task, before its store lock is released, and ends itself. Only a worker that
+never ran it (a crash, a killed tab) can still hold a file the next opens; such a file refuses the
+open `EMBEDDED_STORAGE` (`StoreHeldError`), never a raw DOMException,
+and the client opens again on the page's next `online`, `pageshow`, `resume`, `focus` or visible
+`visibilitychange`, its watches resubscribed on the store it opens.
 
 A Node or Bun client runs its store, the application's handlers and replication on a
 `worker_threads` Worker it owns, and its main thread holds none of them: it posts each call and

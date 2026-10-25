@@ -80,7 +80,8 @@ export function storageOwnerLockName(identity: RuntimeIdentity): string {
 /**
  * Held by the worker that opened the scope's store until it ends. A page's storage-owner lock
  * drops when the page unloads, before WebKit has ended that page's worker and closed the store's
- * access handles; the next owner's worker opens the files once this lock is granted.
+ * access handles; the next owner's worker opens the files once this lock is granted, which WebKit
+ * can grant before the last of them has closed (`Opfs`).
  */
 export function storeName(scope: string): string {
   return `${scope}:store`;

@@ -14,6 +14,8 @@ declare global {
   function tabRefused(watch: number, error: string): Promise<void>;
   /** Each connection state the tab's client published. */
   function tabState(state: EmbeddedConnectionState): Promise<void>;
+  /** The open `?open=` started as the page loaded: its refusal, or `undefined` once open. */
+  var opening: Promise<string | undefined> | undefined;
 }
 
 /**
@@ -30,8 +32,10 @@ export class Tab {
     const client = new ConvexEmbeddedClient(url === null ? {} : { url });
     client[handle].connection.subscribe((state) => void tabState(state));
     void tabState(client[handle].connection.get());
-    await client.open();
     this.client = client;
+    const opening = client.open();
+    for (let pass = 0; pass < 6 && rows > 0; pass += 1) setTimeout(() => render(rows), 0);
+    await opening;
   }
 
   mutation(name: string, args: string): Promise<unknown> {
@@ -92,4 +96,32 @@ function decodeArgs(text: string): Record<string, Value> {
   );
 }
 
+/**
+ * The rows `?render=N` names, rendered in a few passes while the client opens, as an application
+ * renders what it holds: the page's main thread is busy while its worker opens the store.
+ */
+function render(rows: number): void {
+  const list = document.createElement("ul");
+  for (let n = 0; n < rows; n += 1) {
+    const item = document.createElement("li");
+    item.textContent = `${n}: ${"x".repeat(64)}`;
+    list.append(item);
+  }
+  document.body.replaceChildren(list);
+}
+
+/** A refusal as the device process reads it: its code, or `untyped`, its name and message. */
+function described(error: unknown): string {
+  const { code, name, message } = Object(error);
+  return `${typeof code === "string" ? code : "untyped"} ${String(name)}: ${String(message)}`;
+}
+
+const search = new URLSearchParams(location.search);
+const rows = Number(search.get("render") ?? 0);
+
 globalThis.tab = new Tab();
+// An application's page opens its client as it loads, so its worker starts while the page that
+// unloaded may still be ending its own.
+const opens = search.get("open");
+if (opens !== null)
+  globalThis.opening = globalThis.tab.open(opens).then(() => undefined, described);

@@ -205,12 +205,13 @@ export class BrowserWorker {
       page()?.frame({ local: { status: "ready" } });
       worker = new Worker(trace, options.page, runner, opened, performers, () => opfs.close());
       return worker;
-    } catch (error) {
+    } catch (thrown) {
+      const error =
+        thrown instanceof EmbeddedError
+          ? thrown
+          : new EmbeddedError("EMBEDDED_RUNTIME", errorMessage(thrown), { cause: thrown });
       opening.event("degraded", {
-        kind:
-          error instanceof EmbeddedError && error.code === "EMBEDDED_STORE_INCOMPATIBLE"
-            ? "corrupt"
-            : "failed",
+        kind: error.code === "EMBEDDED_STORE_INCOMPATIBLE" ? "corrupt" : "failed",
         error: errorMessage(error),
       });
       trace.close(opening, error);

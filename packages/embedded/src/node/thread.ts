@@ -100,6 +100,7 @@ export class Thread {
         this.closeRequestId = request.id;
         void this.shutdown();
         return;
+      case "depart":
       case "owner":
       case "program":
         return this.refuse(

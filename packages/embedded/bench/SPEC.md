@@ -282,7 +282,12 @@ with the returning device's network going down and up (`context.setOffline`) whi
 open, which it must report as `offline`; `failover`, a device of two tabs whose leader tab ends
 every 25 keystrokes (closing, and in Chromium crashing in turn) while the tab that types follows
 it, which must take the store with every write in flight (`tabs.md`, Failover and Handoff), each
-promotion reported with whether its store opened and why not; and `restart`, devices typing while
+promotion reported with whether its store opened and why not; `reload`, a device holding 2,997 rows
+whose last write stored a file ending its page four ways (a reload offline, a reload online, a
+navigation, a hidden and shown page), its next client opening as the page renders those rows: it
+must open, or be refused `StoreHeldError` typed when WebKit had not yet
+closed every store file the ended worker held and open again on the page's `online`, throw nothing
+on the page, read the row with no watch refusing, and land the write once (settlement.md, `bench/reload.ts`); and `restart`, devices typing while
 `run.ts` restarts the backend on its ports and storage, each of which must lose the deployment and
 reconnect on its backoff. A browser's store lives in its leader's worker, which answers a page no
 field reads, so a browser device owes a write while its replication is not online and idle; every

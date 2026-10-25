@@ -110,6 +110,11 @@ export type WorkerRequest =
   /** Unanswered; without `program` the page's compile failed and the worker compiles its own. */
   | { id: number; op: "program"; program?: ProgramImage }
   | { id: number; op: "close" }
+  /**
+   * The page is leaving: the worker lets go of the store's files at once and then ends, so its
+   * store lock is released only after every file closed. Unanswered.
+   */
+  | { id: number; op: "depart" }
   /** Deletes the scope's store and reopens it; answered once this worker reaches the fresh one. */
   | { id: number; op: "reset" };
 

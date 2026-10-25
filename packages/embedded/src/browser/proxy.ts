@@ -1,6 +1,12 @@
 import { failed } from "../client/connection";
 import type { ConvexEmbeddedRemoteOptions } from "../client/client";
-import { EmbeddedClosedError, EmbeddedError, EmbeddedNotOpenError } from "../lib/error";
+import {
+  EmbeddedClosedError,
+  EmbeddedError,
+  EmbeddedNotOpenError,
+  StoreHeldError,
+} from "../lib/error";
+import { Signal } from "../lib/signal";
 import { randomId } from "../lib/random";
 import { storageOwnerLockName, workerName } from "./coordinator/protocol";
 import { runtimeScope, type BundleIdentity } from "../worker/identity";
@@ -26,10 +32,19 @@ export interface PageLockManager {
   ): Promise<T>;
 }
 
-type BrowserEvent = "freeze" | "offline" | "online" | "pagehide" | "pageshow" | "resume";
+type BrowserEvent =
+  | "focus"
+  | "freeze"
+  | "offline"
+  | "online"
+  | "pagehide"
+  | "pageshow"
+  | "resume"
+  | "visibilitychange";
 
 export interface BrowserGlobal {
   addEventListener?: (type: BrowserEvent, callback: () => void) => void;
+  document?: { visibilityState?: string };
   navigator?: { onLine?: boolean; locks?: PageLockManager };
   removeEventListener?: (type: BrowserEvent, callback: () => void) => void;
 }
@@ -43,6 +58,8 @@ export interface BrowserGlobal {
  */
 interface Link extends PortLink {
   owner: boolean;
+  /** The worker was told the page is leaving, and ends itself once its store's files closed. */
+  departed: boolean;
   readonly claim: PromiseWithResolvers<boolean>;
   readonly posted: PromiseWithResolvers<void>;
   readonly queued: AbortController;
@@ -62,9 +79,13 @@ declare const Worker:
  * under its own path. A generation is opened as storage owner or follower on the page's lock and
  * told when the lock arrives; it is terminated on page freeze and handoff and replaced on resume,
  * with the retained watches reattached. The worker's auth requests are answered from `auth`, and
- * the device's `online` and `offline` events are forwarded to the worker's remote.
+ * the device's `online` and `offline` events are forwarded to the worker's remote. A generation
+ * whose store files an ended worker still held (`StoreHeldError`) wakes its client on the page's
+ * next `online`, `pageshow`, `resume`, `focus` or visible `visibilitychange`, the events after
+ * which the files may be free, since none says when they are.
  */
 export class WorkerRunner extends PortRunner<Link> {
+  readonly woken = new Signal<void>(undefined);
   private runtime: RuntimeIdentity | undefined;
   private networkOnline: boolean | undefined;
   private readonly closing = new Once();
@@ -90,15 +111,24 @@ export class WorkerRunner extends PortRunner<Link> {
       this.started = WorkerRunner.source();
     } catch {}
     const suspend = () => this.suspend();
-    const resume = () => void this.resume();
+    const resume = () => {
+      void this.resume();
+      this.wake();
+    };
+    const wake = () => this.wake();
     this.listeners.set("freeze", suspend);
     this.listeners.set("pagehide", suspend);
     this.listeners.set("pageshow", resume);
     this.listeners.set("resume", resume);
-    if (init.remote !== undefined) {
-      this.listeners.set("online", () => this.hint(true));
-      this.listeners.set("offline", () => this.hint(false));
-    }
+    this.listeners.set("focus", wake);
+    this.listeners.set("visibilitychange", () => {
+      if (this.global.document?.visibilityState !== "hidden") this.wake();
+    });
+    this.listeners.set("online", () => {
+      if (init.remote !== undefined) this.hint(true);
+      this.wake();
+    });
+    if (init.remote !== undefined) this.listeners.set("offline", () => this.hint(false));
   }
 
   /**
@@ -144,6 +174,14 @@ export class WorkerRunner extends PortRunner<Link> {
     await new Opfs().delete(browserStoragePath(this.runtime?.storageId ?? browserStorageId()));
   }
 
+  get held(): boolean {
+    return this.state === "active" && StoreHeldError.decode(this.error) !== undefined;
+  }
+
+  private wake(): void {
+    if (this.held) this.woken.write(undefined);
+  }
+
   /** Tells the worker's remote the device's network hint, now and after every resume. */
   private async network(online: boolean): Promise<void> {
     this.networkOnline = online;
@@ -162,7 +200,13 @@ export class WorkerRunner extends PortRunner<Link> {
     }
     // A frozen page's tasks may never run again, so no flush or close could be awaited here, and
     // none is needed: every acknowledged commit's frame is already written to its OPFS file, which
-    // outlives the worker (docs/laws/settlement.md).
+    // outlives the worker (docs/laws/settlement.md). The worker is told to leave rather than
+    // terminated, so it closes the store's files before its store lock goes (`depart`).
+    const link = this.link;
+    if (link !== undefined) {
+      link.departed = true;
+      link.worker.postMessage({ id: this.nextId++, op: "depart" });
+    }
     this.terminate(
       new EmbeddedError("EMBEDDED_RUNTIME", "ConvexEmbeddedClient worker was suspended."),
     );
@@ -247,6 +291,7 @@ export class WorkerRunner extends PortRunner<Link> {
     worker.addEventListener("messageerror", onError);
     const link: Link = {
       claim: Promise.withResolvers<boolean>(),
+      departed: false,
       lock,
       owner: false,
       port: worker,
@@ -423,6 +468,7 @@ export class WorkerRunner extends PortRunner<Link> {
     link.posted.reject(error);
     link.queued.abort();
     link.released.resolve();
+    if (link.departed) return;
     link.worker.close?.();
     link.worker.terminate?.();
   }

@@ -113,6 +113,16 @@ export class Worker {
     if (this.state === "open") this.state = "abandoned";
   }
 
+  /**
+   * Abandons the store and lets go of what the host holds beside it now, in this task: the files'
+   * handles close before anything after it runs. Every acknowledged commit is already in its file
+   * (docs/laws/settlement.md), so nothing is lost without the store's close.
+   */
+  drop(): void {
+    this.abandon();
+    this.release();
+  }
+
   close(): Promise<void> {
     return this.closing.run(() => this.shutdown());
   }

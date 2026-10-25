@@ -298,6 +298,34 @@ export class StorageUnavailableError extends EmbeddedError {
   }
 }
 
+const STORE_HELD = "ConvexEmbeddedStoreHeldError";
+
+/**
+ * A store file the browser refused because a context that has ended still holds it: WebKit grants
+ * an ended worker's locks before it has closed every access handle that worker held, and no event
+ * says when it has. It crosses a worker by its name.
+ *
+ * @internal
+ */
+export class StoreHeldError extends EmbeddedError {
+  constructor(options?: ErrorOptions) {
+    super(
+      "EMBEDDED_STORAGE",
+      "ConvexEmbeddedClient browser storage is still held by a worker that has ended; the store opens again on the page's next network, visibility or focus event.",
+      options,
+    );
+    this.name = STORE_HELD;
+  }
+
+  static decode(this: void, error: unknown): EmbeddedError | undefined {
+    return error instanceof EmbeddedError &&
+      error.code === "EMBEDDED_STORAGE" &&
+      error.name === STORE_HELD
+      ? error
+      : undefined;
+  }
+}
+
 /** @internal */
 export class EmbeddedClosedError extends EmbeddedError {
   constructor(message = "ConvexEmbeddedClient has already been closed.") {

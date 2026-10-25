@@ -44,7 +44,7 @@ import {
 } from "../lib/error";
 import { handle } from "./handle";
 import { OtelMirror, type OpenTelemetry } from "./otel";
-import { Signal } from "../lib/signal";
+import { Signal, type Source } from "../lib/signal";
 import {
   connectionError,
   IDLE_SESSION,
@@ -93,6 +93,10 @@ export interface ConvexEmbeddedRemoteOptions {
 export interface EmbeddedRunner extends Runner {
   open?(): Promise<void>;
   reset?(): Promise<void>;
+  /** Fires on an event after which an open that failed may succeed if asked again. */
+  readonly woken?: Source<void>;
+  /** Whether it failed on store files an ended worker held, which a later open may find closed. */
+  readonly held?: boolean;
 }
 
 /** @internal */
@@ -193,6 +197,7 @@ export class EmbeddedClient implements QuerySource {
   private readonly log: ConvexLogger;
   private resetPromise: Promise<void> | undefined;
   private resetting: Promise<void> | undefined;
+  private reviving: Promise<void> | undefined;
   /**
    * The client's own spans and every runtime span published through it. The runner's spans are
    * forwarded only while this trace has a listener: a worker runtime posts each span it produces
@@ -328,6 +333,7 @@ export class EmbeddedClient implements QuerySource {
     this.settings = options;
     this.hosted = options.hosted;
     this.state.subscribe(() => this.converge());
+    options.runner?.woken?.subscribe(() => this.revive());
     if (options.otel) {
       const mirror = new OtelMirror(options.otel);
       this.tracer.subscribe((span) => mirror.span(span));
@@ -737,6 +743,32 @@ export class EmbeddedClient implements QuerySource {
     await this.delete();
     if (this.ended) throw new EmbeddedClosedError();
     if (!wasOpen) return this.start();
+    await this.relaunch(watches);
+  }
+
+  /**
+   * Opens the client again once its runner says the failure that ended its store may have passed,
+   * whether its open failed or a later generation did, or once the application calls it while its
+   * runner's store is held: every watch resubscribes on the store it opens. A reset in flight waits
+   * for it, and a wake while it runs joins it.
+   */
+  private revive(): void {
+    if (this.ended || !this.opened || this.resetPromise !== undefined) return;
+    if (this.reviving !== undefined) return;
+    const watches = Array.from(this.watches);
+    const reviving = (async () => {
+      const state = await this.started.catch(() => undefined);
+      await Promise.all(watches.map((watch) => watch.detach()));
+      await state?.release();
+      await this.relaunch(watches);
+    })().finally(() => {
+      this.reviving = undefined;
+    });
+    this.reviving = reviving;
+    this.resetting = reviving.catch(() => undefined);
+  }
+
+  private async relaunch(watches: readonly QueryWatch[]): Promise<void> {
     this.apply({
       local: { status: "starting" },
       replication: this.hosted === undefined ? { status: "disabled" } : { status: "starting" },
@@ -754,6 +786,7 @@ export class EmbeddedClient implements QuerySource {
 
   /** The client's state once any reset in flight has finished. */
   private async current(): Promise<ClientState> {
+    if (this.settings.runner?.held === true) this.revive();
     await this.resetting;
     return await this.started;
   }

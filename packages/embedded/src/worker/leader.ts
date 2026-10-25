@@ -251,6 +251,7 @@ export class Leader {
         case "close":
           this.disconnect(runner);
           return Promise.resolve(undefined);
+        case "depart":
         case "init":
         case "owner":
         case "program":
