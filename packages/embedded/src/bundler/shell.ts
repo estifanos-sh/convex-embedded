@@ -19,9 +19,17 @@ type RspackCompiler = Parameters<NonNullable<UnpluginOptions["rspack"]>>[0];
 type PluginBuild = Parameters<NonNullable<NonNullable<UnpluginOptions["esbuild"]>["setup"]>>[0];
 type BuildResult = Parameters<Parameters<PluginBuild["onEnd"]>[0]>[0];
 type BuildApp = NonNullable<NonNullable<UnpluginOptions["vite"]>["buildApp"]>;
-type ViteBuilder = Parameters<Extract<BuildApp, { handler: unknown }>["handler"]>[0];
+export type ViteBuilder = Parameters<Extract<BuildApp, { handler: unknown }>["handler"]>[0];
+export type ViteEnvironmentConfig = ViteBuilder["environments"][string]["config"];
 
-type State = { kind: "on"; base: string } | { kind: "off" };
+/**
+ * What writes a Vite build's shell: the app's end (`app`), or, in Vite's single-environment
+ * `build()`, which runs no `buildApp`, the bundle's close once its output is on disk (`written`;
+ * a failed bundle closes too, and writes nothing).
+ */
+type Vite = "bundle" | "written" | "app";
+
+type State = { kind: "on"; base: string; vite: Vite } | { kind: "off" };
 
 const CACHE_PREFIX = "convex-embedded-shell-";
 
@@ -35,11 +43,11 @@ const CACHE_PREFIX = "convex-embedded-shell-";
  * unregisters one an earlier build left on the origin.
  */
 export class ShellWorker {
-  private state: State = { kind: "on", base: "" };
+  private state: State = { kind: "on", base: "", vite: "bundle" };
 
   /** Serves the shell under `base`: an absolute path, or empty for document-relative. */
   configure(base: string): void {
-    this.state = { kind: "on", base: ShellWorker.base(base) };
+    this.state = { kind: "on", base: ShellWorker.base(base), vite: "bundle" };
   }
 
   /** Emits no shell: the build is a dev server or watch build. */
@@ -73,6 +81,22 @@ export class ShellWorker {
     );
   }
 
+  /** Starts a Vite app build (`buildApp`), whose end writes the shell. */
+  start(): void {
+    if (this.state.kind === "on") this.state = { ...this.state, vite: "app" };
+  }
+
+  /** Notes a Vite bundle's output on disk. */
+  wrote(): void {
+    if (this.state.kind === "on" && this.state.vite === "bundle")
+      this.state = { ...this.state, vite: "written" };
+  }
+
+  /** Writes the shell as a Vite bundle closes, when it wrote and no app build will. */
+  async close(config: ViteEnvironmentConfig): Promise<void> {
+    if (this.state.kind === "on" && this.state.vite === "written") await this.environment(config);
+  }
+
   /**
    * Writes the shell into each browser environment's output once a Vite app's build has ended,
    * from the files on disk: HTML a later writer (a prerender, a `buildApp` plugin) leaves there
@@ -85,16 +109,14 @@ export class ShellWorker {
     // is after this hook: it builds them here as Vite would.
     if (environments.every((environment) => !environment.isBuilt))
       for (const environment of environments) await builder.build(environment);
-    for (const { config } of environments)
-      if (config.consumer === "client")
-        await this.write(path.resolve(config.root, config.build.outDir));
+    for (const { config } of environments) await this.environment(config);
   }
 
   /**
    * Writes the shell into `dir` over every file under it. A precompressed copy (`x.br`, `x.gz`
    * beside `x`) is left out: the server answers `x` with it, and the browser never asks for it.
    */
-  async write(dir: string): Promise<void> {
+  private async write(dir: string): Promise<void> {
     const paths = (await readdir(dir, { recursive: true, withFileTypes: true }))
       .filter((entry) => entry.isFile())
       .map((entry) =>
@@ -180,6 +202,11 @@ export class ShellWorker {
       path: target,
       text: source,
     });
+  }
+
+  private async environment(config: ViteEnvironmentConfig): Promise<void> {
+    if (config.consumer === "client")
+      await this.write(path.resolve(config.root, config.build.outDir));
   }
 
   private static cached(file: string): boolean {

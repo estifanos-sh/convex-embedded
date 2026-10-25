@@ -109,7 +109,9 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions, meta) => 
         if (dev) shell.off();
         else shell.configure(config.base);
       },
-      buildApp: { order: "post" as const, handler: (builder) => shell.vite(builder) },
+      // Before any environment builds, so no bundle's close writes a shell the app's end writes.
+      buildApp: { order: "pre" as const, handler: async () => shell.start() },
+      api: { shell },
       configureServer(server) {
         server.watcher.add(plugin.project.convexDir);
         for (const dir of plugin.project.localDirs) server.watcher.add(dir);

@@ -8,10 +8,11 @@ browser `ConvexEmbeddedClient` registers it with `updateViaCache: "none"` once i
 runtime's open settles (ready or failed), so the precache never contends with the device pack's
 first placement for the network. Embedded owns the
 origin's service worker. Vite writes it when the app's build ends, after every environment and
-every `buildApp` hook before it (a prerender's included), over the files then under each browser
-environment's output directory: the public directory's among them, and a precompressed copy
-(`x.br` or `x.gz` beside `x`) left out, which the server answers `x` with and the browser never
-asks for. Vite's single-environment `build()` runs no `buildApp` and emits none. A dev server
+every other `buildApp` hook (a prerender's included, whatever the order the app lists its
+plugins in), over the files then under each browser environment's output directory: the public
+directory's among them, and a precompressed copy (`x.br` or `x.gz` beside `x`) left out, which
+the server answers `x` with and the browser never asks for. Vite's single-environment `build()`
+runs no `buildApp`: it writes the shell as the bundle closes, once its output is on disk. A dev server
 or watch build emits none, and its client unregisters one an earlier build left, so nothing
 answers its modules but the dev server. esbuild tells a plugin
 nothing of watch or serve (its `PluginBuild` names neither; evanw/esbuild#2823), so every esbuild
