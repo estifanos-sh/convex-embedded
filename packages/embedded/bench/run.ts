@@ -107,6 +107,7 @@ const CHECKS = [
   "unread",
   "signin",
   "refs",
+  "settled",
   "reads",
   "stored",
   "idle",
@@ -137,7 +138,7 @@ const CHECKS = [
 const TYPISTS = /^typists-[1-9]\d*(-fields-[1-9]\d*)?$/;
 // The product checks on browser devices, in the order they run: `restart` last, so a function log
 // stream its restart breaks loses no other check's functions.
-const BROWSER_CHECKS = ["converge", "offline", "failover", "reload", "restart"];
+const BROWSER_CHECKS = ["converge", "offline", "failover", "reload", "restart", "settled"];
 // The workloads of the backend venue, in the order it runs them (bench/replication.ts).
 const REPLICATION = [
   "remote-edits",

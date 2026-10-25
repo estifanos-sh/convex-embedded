@@ -1,0 +1,135 @@
+import { makeFunctionReference } from "convex/server";
+import { ConvexError, v } from "convex/values";
+
+import { replicated } from "./embedded";
+
+const touch = makeFunctionReference<"mutation", { id: string }>("settledJobs:touch");
+
+/** Rows `0` to `count` of `run`, each `pending`. */
+export const seed = replicated.mutation({
+  args: { run: v.string(), count: v.number() },
+  handler: async (ctx, { run, count }) => {
+    for (let n = 0; n < count; n += 1)
+      await ctx.db.insert("parents", { run, n, status: "pending" });
+    return null;
+  },
+});
+
+/** Row `n` of `run`, `pending`. */
+export const create = replicated.mutation({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => await ctx.db.insert("parents", { run, n, status: "pending" }),
+});
+
+/** Approves row `n` of `run`. */
+export const approve = replicated.mutation({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    const row = await ctx.db
+      .query("parents")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .unique();
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", n });
+    await ctx.db.patch(row._id, { status: "approved" });
+    await ctx.scheduler.runAfter(0, touch, { id: row._id });
+    return null;
+  },
+});
+
+/** A note on `parent`, refused as an application refuses a parent its lookup cannot find. */
+export const note = replicated.mutation({
+  args: { parent: v.id("parents"), body: v.string() },
+  handler: async (ctx, { parent, body }) => {
+    const held = await ctx.db.get(parent);
+    if (held === null) throw new ConvexError({ code: "NOT_FOUND", parent });
+    return await ctx.db.insert("children", { run: held.run, parent, body });
+  },
+});
+
+/** The parents of `run` in `n` order. */
+export const parents = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    await ctx.db
+      .query("parents")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect(),
+});
+
+/** The notes on `parent`, each as a list shows it: a value built around the row. */
+export const notes = replicated.query({
+  args: { parent: v.id("parents") },
+  handler: async (ctx, { parent }) =>
+    (
+      await ctx.db
+        .query("children")
+        .withIndex("by_parent", (q) => q.eq("parent", parent))
+        .collect()
+    ).map((row) => ({ body: `${row.body}` })),
+});
+
+/** Row `n` of `run` as a detail view shows the row a list links to: a value built around it. */
+export const one = replicated.query({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    const row = await ctx.db
+      .query("parents")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .unique();
+    return row === null ? null : { _id: `${row._id}`, n: row.n, status: `${row.status}` };
+  },
+});
+
+/**
+ * The parents of `run` as a list view shows them: values the handler builds around each row,
+ * which the deployment's retained result holds whole rather than the rows themselves.
+ */
+export const shown = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    (
+      await ctx.db
+        .query("parents")
+        .withIndex("by_run", (q) => q.eq("run", run))
+        .collect()
+    ).map((row) => ({ _id: `${row._id}`, n: row.n, status: `${row.status}` })),
+});
+
+/** Publishes `run`'s feed under a fresh `token`, as a calendar link is published or rotated. */
+export const publish = replicated.mutation({
+  args: { run: v.string(), token: v.string() },
+  handler: async (ctx, { run, token }) => {
+    const feed = await ctx.db
+      .query("feeds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .unique();
+    if (feed === null) await ctx.db.insert("feeds", { run, token });
+    else await ctx.db.patch(feed._id, { token });
+    return null;
+  },
+});
+
+/** Takes `run`'s feed down. */
+export const unpublish = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const feed = await ctx.db
+      .query("feeds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .unique();
+    if (feed !== null) await ctx.db.delete(feed._id);
+    return null;
+  },
+});
+
+/** `run`'s feed as its link shows it, or `null` while none is published. */
+export const feed = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const feed = await ctx.db
+      .query("feeds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .unique();
+    return feed === null ? null : { path: `/calendar/${feed.token}` };
+  },
+});

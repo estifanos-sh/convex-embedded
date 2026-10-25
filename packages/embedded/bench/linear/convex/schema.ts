@@ -97,6 +97,19 @@ export default defineEmbeddedSchema({
     "by_run",
     ["run", "n"],
   ),
+  // The `settled` check's rows (`bench/settled.ts`): a parent a device approves, and the notes
+  // that name it by id.
+  parents: replicatedTable({
+    run: v.string(),
+    n: v.number(),
+    status: v.string(),
+    touched: v.optional(v.number()),
+  }).index("by_run", ["run", "n"]),
+  feeds: replicatedTable({ run: v.string(), token: v.string() }).index("by_run", ["run"]),
+  children: replicatedTable({ run: v.string(), parent: v.id("parents"), body: v.string() }).index(
+    "by_parent",
+    ["parent"],
+  ),
   // The `watch` check's rows (`bench/watch.ts`): one page of plain rows, each changed once.
   watch: replicatedTable({ run: v.string(), n: v.number(), body: v.string() }).index("by_run", [
     "run",

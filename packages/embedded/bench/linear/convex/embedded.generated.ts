@@ -518,6 +518,70 @@ export const embeddedManifest = {
       visibility: "public",
     },
   },
+  settled: {
+    approve: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    create: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    feed: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+    note: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    notes: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+    one: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+    parents: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+    publish: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    seed: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    shown: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+    unpublish: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+  },
+  settledJobs: {
+    touch: {
+      kind: "mutation",
+      placement: "remote",
+      visibility: "internal",
+    },
+  },
   signin: {
     enroll: {
       kind: "mutation",
@@ -665,10 +729,10 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "4ee38ebf7b3fd34f6a0117a18329911d0fc44c097132905b1720e330d06b1cc1";
+export const moduleGraphHash = "1ef2d1f0a73e8b8084305369afef6c03a05446b550132155fb34c6ef60b8373e";
 
 // The SHA-256 of the device pack's manifest built from these sources, which the deployment names.
-export const packDigest = "06d494aaa1ce68af72d34596ff3906f7a6b0aea0c03b32320450c1fe0b9f1e40";
+export const packDigest = "b8333aba877e9ee26e3c7000b4ff16ca9e17f1dfc09528d1a051afc683635f61";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

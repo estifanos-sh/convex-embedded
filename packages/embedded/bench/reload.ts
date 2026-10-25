@@ -76,14 +76,18 @@ interface Trial {
  * ends every connection it carries and refuses new ones, so the browser's socket and HTTP both
  * fail while the page itself, served from another origin, still loads.
  */
-class Hop {
+export class Hop {
   private readonly live = new Set<Socket>();
   private down = false;
   /** The bytes the deployment sent the device through the hop. */
   received = 0;
   private server: Server | undefined;
 
-  constructor(private readonly target: URL) {}
+  /** `lag` delays what the deployment sends by that many milliseconds, in order. */
+  constructor(
+    private readonly target: URL,
+    private readonly lag = 0,
+  ) {}
 
   async open(): Promise<string> {
     const server = createServer((inbound) => {
@@ -98,10 +102,14 @@ class Hop {
         socket.on("error", () => undefined);
       }
       inbound.pipe(outbound);
-      outbound.pipe(inbound);
       outbound.on("data", (chunk: Buffer) => {
         this.received += chunk.length;
       });
+      if (this.lag === 0) outbound.pipe(inbound);
+      else
+        outbound.on("data", (chunk: Buffer) => {
+          setTimeout(() => inbound.write(chunk), this.lag);
+        });
       inbound.on("close", () => outbound.destroy());
       outbound.on("close", () => inbound.destroy());
     });
