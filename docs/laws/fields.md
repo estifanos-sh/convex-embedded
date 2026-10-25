@@ -5,7 +5,10 @@
 `list`, `tree`, `map` (`doc`), `set`, `count` and `cell`. A `record` is one replica's atomic write,
 across every field one mutation writes; an `edit` is one change it authors at a container's
 `path`, positional against the view it was authored on. An `entry` is one place in a field's log,
-its `seq`; an `op` is one canonical change in it, positional at the canonical state before it and
+its `seq`, the ordinal of the commit that placed it: a record's entry takes its commit's ordinal,
+and a drop takes none of its own but carries the ordinal of the commit it rides with, applied after
+that commit's records, so a replica holding an ordinal holds every entry at it ("Retention and
+recovery"); an `op` is one canonical change in it, positional at the canonical state before it and
 carrying the ids it expects. A `writer` authors records; an `Id` (its writer and clock) names a
 scalar or an item it minted. Text indexes count Unicode scalar values. None of these nouns is
 application surface: there is no standalone field API.

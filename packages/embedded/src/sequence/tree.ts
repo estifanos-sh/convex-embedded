@@ -25,6 +25,12 @@ const NODE_CHILDREN = 32;
 const NIL = -1;
 
 /** Each run's first key, and the leaf holding it. */
+
+/**
+ * Which end of its range a search answers from: the first run a test accepts, passing over one the
+ * range enters in its middle (`starts`) or not (`first`), or the last.
+ */
+type Toward = "first" | "starts" | "last";
 export interface Index<K> {
   /** The leaf filed under the last key at or before `key`. */
   floor(key: K): number | undefined;
@@ -916,10 +922,30 @@ export class Tree<U, S, T, K> {
     hit: (unit: U) => boolean,
     starts: boolean,
   ): number | undefined {
+    return this.#searched(from, upto, test, hit, starts ? "starts" : "first");
+  }
+
+  /** The end, within `from..to`, of the last run there `hit` accepts: `search` from the other end. */
+  searchLast(
+    from: number,
+    upto: number,
+    test: (sum: S) => boolean,
+    hit: (unit: U) => boolean,
+  ): number | undefined {
+    return this.#searched(from, upto, test, hit, "last");
+  }
+
+  #searched(
+    from: number,
+    upto: number,
+    test: (sum: S) => boolean,
+    hit: (unit: U) => boolean,
+    toward: Toward,
+  ): number | undefined {
     const total = this.total();
     const to = Math.min(upto, this.kind.items(total));
     if (from >= to || !test(total)) return undefined;
-    return this.#scan(nodeSlot(this.#root), this.#tag, 0, from, to, test, hit, starts);
+    return this.#scan(nodeSlot(this.#root), this.#tag, 0, from, to, test, hit, toward);
   }
 
   #scan(
@@ -930,40 +956,52 @@ export class Tree<U, S, T, K> {
     to: number,
     test: (sum: S) => boolean,
     hit: (unit: U) => boolean,
-    starts: boolean,
+    toward: Toward,
   ): number | undefined {
     const kind = this.kind;
     this.#steps += 1;
-    let at = start;
+    const last = toward === "last";
     if (!slot.leaf) {
       const held = this.#node(slot.handle);
-      for (let index = 0; index < held.children.length; index++) {
+      const count = held.children.length;
+      let at = start;
+      if (last) for (const sum of held.sums) at += kind.items(sum);
+      for (let step = 0; step < count; step++) {
+        const index = last ? count - 1 - step : step;
         const sum = held.sums[index] as S;
-        const end = at + kind.items(sum);
-        if (end > from && at < to && test(this.#seen(tag, sum))) {
+        const low = last ? at - kind.items(sum) : at;
+        const high = last ? at : at + kind.items(sum);
+        if (high > from && low < to && test(this.#seen(tag, sum))) {
           const inner = this.#within(held.tags[index] as T, tag);
           const child = held.children[index] as number;
           const found = this.#scan(
             held.leaves ? leafSlot(child) : nodeSlot(child),
             inner,
-            at,
+            low,
             from,
             to,
             test,
             hit,
-            starts,
+            toward,
           );
           if (found !== undefined) return found;
         }
-        at = end;
-        if (at >= to) break;
+        at = last ? low : high;
+        if (last ? at <= from : at >= to) break;
       }
       return undefined;
     }
     const empty = kind.empty(tag);
-    for (const unit of this.#leaf(slot.handle).units) {
-      const end = at + kind.len(unit);
-      if (end > from && at < to && !(starts && at < from)) {
+    const units = this.#leaf(slot.handle).units;
+    const count = units.length;
+    let at = start;
+    if (last) for (const unit of units) at += kind.len(unit);
+    for (let step = 0; step < count; step++) {
+      const unit = units[last ? count - 1 - step : step];
+      if (unit === undefined) break;
+      const low = last ? at - kind.len(unit) : at;
+      const high = last ? at : at + kind.len(unit);
+      if (high > from && low < to && !(toward === "starts" && low < from)) {
         let found: boolean;
         if (empty) found = hit(unit);
         else {
@@ -971,10 +1009,10 @@ export class Tree<U, S, T, K> {
           kind.apply(tag, copy);
           found = hit(copy);
         }
-        if (found) return Math.max(at, from);
+        if (found) return last ? Math.min(high, to) : Math.max(low, from);
       }
-      at = end;
-      if (at >= to) break;
+      at = last ? low : high;
+      if (last ? at <= from : at >= to) break;
     }
     return undefined;
   }

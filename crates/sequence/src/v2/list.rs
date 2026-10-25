@@ -687,7 +687,9 @@ impl List {
 
     /// Whether sibling list `sibling` holds `writer`'s overrides or own-authored-delete marks.
     fn kept(sibling: &Sibling, writer: Writer) -> bool {
-        sibling.overrides.of(writer).next().is_some() || sibling.marks.of(writer).next().is_some()
+        sibling.overrides.of(writer).next().is_some()
+            || sibling.marks.of(writer).next().is_some()
+            || sibling.order.own.of(writer).next().is_some()
     }
 
     /// File sibling list `slot` in `history` while it holds anything a sweep reads, and in
@@ -1051,7 +1053,7 @@ impl List {
             }
         };
         Ok(Placed {
-            scanned: placement.scanned,
+            visits: placement.visits,
             op: OpForm::List(ListOp::Place {
                 parent,
                 left: canon,
@@ -1079,7 +1081,7 @@ impl List {
             .take(&spot, &spot, tag, retract)?;
         self.hide(parent, spot.visible, spot.visible + 1)?;
         Ok(Some(Placed {
-            scanned: 0,
+            visits: 0,
             op: OpForm::List(ListOp::Unplace {
                 target: *key,
                 retract,
@@ -1193,7 +1195,7 @@ impl List {
             sibling.lane().take(&low, &high, tag, true)?;
             self.hide(parent, from, to)?;
             out.push(Placed {
-                scanned: 0,
+                visits: 0,
                 op: OpForm::List(ListOp::Retract(interval)),
                 rank: from,
                 len: to - from,
@@ -1362,7 +1364,7 @@ impl List {
         self.link(item, &revert)?;
         self.show(back, rank, &[*item], &mut std::iter::empty())?;
         out.push(Placed {
-            scanned: 0,
+            visits: 0,
             op: OpForm::List(ListOp::Place {
                 parent: back,
                 left: canon,
@@ -2099,8 +2101,17 @@ impl List {
         Ok(purged)
     }
 
-    /// Whether any sibling list holds `writer`'s overrides or own-authored-delete marks, as its
-    /// last expiry found them.
+    /// The writers whose overrides, marks or own runs a sibling list holds.
+    pub fn holders(&self) -> impl Iterator<Item = Writer> + '_ {
+        let mut last = None;
+        self.holding.all().filter_map(move |entry| {
+            let writer = entry.0 .0;
+            (last.replace(writer) != Some(writer)).then_some(writer)
+        })
+    }
+
+    /// Whether any sibling list holds `writer`'s overrides, own-authored-delete marks or own runs,
+    /// as its last expiry found them.
     #[must_use]
     pub fn keeps(&self, writer: Writer) -> bool {
         self.holding
@@ -2125,7 +2136,13 @@ impl List {
                     .marks
                     .of(writer)
                     .next()
-                    .is_some_and(|mark| mark.seq <= pin);
+                    .is_some_and(|mark| mark.seq <= pin)
+                || held
+                    .order
+                    .own
+                    .of(writer)
+                    .next()
+                    .is_some_and(|own| own.seq <= pin);
             if reached {
                 gone += self.lists[slot].lane().expire(writer, pin)?;
                 self.unsaved.insert(self.lists[slot].parent, ());
@@ -2170,6 +2187,7 @@ impl List {
                     marks: None,
                     starts: None,
                     aliases: aliases.clone(),
+                    own: sibling.order.own.clone(),
                 })
             })?;
             sibling.inline = inline.is_some();
@@ -2217,6 +2235,7 @@ impl List {
             self.aliases = roots.aliases.clone();
         }
         order.aliases = self.aliases.clone();
+        order.own = roots.own.clone();
         // A view in rows is read where a walk steps; one in the entry is read with it.
         let partial = lazy.is_some() && !held && roots.view.is_some();
         let view = if partial {
@@ -2232,6 +2251,7 @@ impl List {
             .iter()
             .map(|held| held.writer)
             .chain(marks.iter().map(|mark| mark.writer))
+            .chain(order.own.iter().map(|own| own.writer))
             .collect();
         // A lazy order reads its pages from the entry's until it is read whole: only they stay.
         let pages = inline.filter(|_| !order.complete()).map(|mut inline| {

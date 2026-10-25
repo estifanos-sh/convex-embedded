@@ -25,7 +25,7 @@ import { Backend } from "../../../tools/backend.ts";
 import { Functions, Verdicts, type Window } from "./runner/functions.ts";
 import { type Json, load, record, records } from "./runner/json.ts";
 import { Linear } from "./runner/linear.ts";
-import { Engine, Kinds, TRACES, mergeTable, traces } from "./runner/merge.ts";
+import { Engine, Kinds, Origin, TRACES, mergeTable, traces } from "./runner/merge.ts";
 import { Monitor, type Verdict } from "./runner/monitor.ts";
 import { profile, provenance, revisions, schedule, type Span } from "./runner/machine.ts";
 import { Scale } from "./runner/scale.ts";
@@ -175,6 +175,10 @@ const ENGINES = [
   [10, 1, false],
   [10, 64, false],
 ] as const;
+// The same-origin generator's sibling counts (spike S2), and the fragment bound its void
+// configuration places under.
+const ORIGINS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1000];
+const VOID = 1;
 const TRACE_TOP = 25;
 
 const workspace = new Workspace();
@@ -873,6 +877,11 @@ const engineParity = async (
       flags: ["v2", "rich", String(writers), String(k)],
       traced: false,
     })),
+    {
+      name: `void past ${VOID} fragments, 10 writers, 8 in flight`,
+      flags: ["v2", "void", String(VOID), "10", "8"],
+      traced: false,
+    },
   ];
   const failures: string[] = [];
   const ran = await Promise.all(
@@ -890,6 +899,18 @@ const engineParity = async (
   for (const { name, engine } of ran) {
     console.log(engine.table(histories).text);
     failures.push(...engine.failures.map((trace) => `${name}: ${trace}`));
+  }
+  for (const kind of ["append", "own", "mixed"]) {
+    const given = ["v2", "origin", kind, ORIGINS.join(",")];
+    const outputs = await Promise.all([
+      workspace.capture(harness, ["merge", "parity", ...given]),
+      workspace.capture("node", ["--no-warnings", runner, "wasi", wasm, ...given]),
+      workspace.capture("node", [runner, ...given]),
+    ]);
+    writeFileSync(at(prefix, `engine.origin.${kind}.jsonl`), outputs.join(""));
+    const origin = new Origin(outputs);
+    console.log(origin.table().text);
+    failures.push(...origin.failures);
   }
   fail("the v2 engine's ports part", failures);
 };

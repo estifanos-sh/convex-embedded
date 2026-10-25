@@ -5,7 +5,9 @@
  * - `v2 <writers> <k> <trace.json>...` replays each trace through the v2 engine's text, as
  *   `crates/bench/src/merge/parity.rs v2` does: writers typing records in turn, `k` in flight
  *   each (`walker/v2.ts`), one JSON line per trace whose digests must match; `v2 rich <writers> <k>
- *   <trace.json>...` replays them into a rich text, marking spans as it goes;
+ *   <trace.json>...` replays them into a rich text, marking spans as it goes; `v2 void <limit>
+ *   <writers> <k> <trace.json>...` voids a record whose placement exceeds `limit` fragments;
+ * - `v2 origin <append|own|mixed> <k,...>` runs the same-origin generator at each `k` (spike S2);
  * - `v2 scale <dir>` runs the quadratics audit's gates, each at `n` and `10n`, over the traces
  *   `crates/bench/src/merge/parity.rs scale <dir>` wrote (`walker/scale.ts`);
  * - `v2 kinds3 <kind> <writers> <steps> <every> <seed>...` types a field of another kind through the
@@ -60,6 +62,16 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
     );
 } else if (command === "v2" && rest[0] === "chains") {
   for (const line of Chains.lines()) process.stdout.write(`${line}\n`);
+} else if (command === "v2" && rest[0] === "origin" && rest.length > 2) {
+  const [, kind = "append", ks = "1"] = rest;
+  for (const line of Race.origin(ks.split(",").map(Number), kind))
+    process.stdout.write(`${JSON.stringify(line)}\n`);
+} else if (command === "v2" && rest[0] === "void" && rest.length > 4) {
+  const [, limit = "0", writers = "10", k = "8", ...paths] = rest;
+  for (const path of paths)
+    process.stdout.write(
+      `${JSON.stringify(Race.replay(path, Number(writers), Number(k), false, 0, Number(limit)))}\n`,
+    );
 } else if (command === "v2" && rest[0] === "rich" && rest.length > 3) {
   const [, writers = "10", k = "8", ...paths] = rest;
   for (const path of paths)

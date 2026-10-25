@@ -24,6 +24,7 @@ import { type Kind, Schema } from "../schema";
 import { Values } from "../values";
 import { Aliases } from "./aliases";
 import { Codec } from "./codec";
+import { Held, OWN } from "./held";
 import { Inline } from "./inline";
 import { find, Mapping, Members, whole } from "./keyed";
 import { FOLD } from "./integrate";
@@ -594,7 +595,7 @@ export class Field implements Base {
     } else if (form.kind === "keyed") {
       Field.#keyed(body, form.edit, Field.#claim(placing));
       op.next += 1;
-      placed = [{ op: { kind: "keyed", op: form.edit }, rank: 0, len: 0, scanned: 0 }];
+      placed = [{ op: { kind: "keyed", op: form.edit }, rank: 0, len: 0, visits: 0 }];
     } else return invariant("an edit its container does not take");
     this.#touch(handle);
     if (placing.own) this.#hold(handle, placing.writer);
@@ -881,7 +882,8 @@ export class Field implements Base {
       if (body.kind === "text")
         held =
           (body.text.overrides.of(writer)[0]?.placed.seq ?? Number.POSITIVE_INFINITY) <= pin ||
-          (body.text.marks.of(writer)[0]?.seq ?? Number.POSITIVE_INFINITY) <= pin;
+          (body.text.marks.of(writer)[0]?.seq ?? Number.POSITIVE_INFINITY) <= pin ||
+          (body.text.order.own.of(writer)[0]?.seq ?? Number.POSITIVE_INFINITY) <= pin;
       else held = body.kind === "list";
       let here = 0;
       let keeps = false;
@@ -893,7 +895,9 @@ export class Field implements Base {
       const after = this.#held(handle).body;
       if (after.kind === "text")
         keeps =
-          after.text.overrides.of(writer).length > 0 || after.text.marks.of(writer).length > 0;
+          after.text.overrides.of(writer).length > 0 ||
+          after.text.marks.of(writer).length > 0 ||
+          after.text.order.own.of(writer).length > 0;
       else if (after.kind === "list") keeps = after.list.keeps(writer);
       if (here > 0) this.#save(handle);
       if (!keeps) holding?.unfile(handle, handle);
@@ -1022,6 +1026,7 @@ export class Field implements Base {
         marks: undefined,
         starts: undefined,
         aliases: Aliases.empty,
+        own: new Held(OWN),
       });
     const changed = this.#changed.keys();
     this.#changed = new Starts();
@@ -1321,10 +1326,15 @@ export class Field implements Base {
     const body = this.#held(handle).body;
     if (body.kind !== "text" && body.kind !== "list") return;
     if (!this.#settled(handle)) this.#history.set(handle, 1);
-    const held = body.kind === "text" ? [body.text] : body.list.history();
-    for (const each of held)
-      for (const writer of [...each.overrides.writers(), ...each.marks.writers()])
-        this.#hold(handle, writer);
+    const writers =
+      body.kind === "text"
+        ? [
+            ...body.text.overrides.writers(),
+            ...body.text.marks.writers(),
+            ...body.text.order.own.writers(),
+          ]
+        : body.list.holders();
+    for (const writer of writers) this.#hold(handle, writer);
   }
 
   /**

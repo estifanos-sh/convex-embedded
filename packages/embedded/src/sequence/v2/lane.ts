@@ -9,7 +9,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Id, Writer } from "../id";
 import { Frame, type Override } from "./frame";
 import { Held, MARK, OVERRIDE } from "./held";
-import { Integrate, type Placement } from "./integrate";
+import { FOLD, Integrate, type Placement } from "./integrate";
 import type { Order, Spot } from "./order";
 import { type Interval, type Range, Resolve } from "./resolve";
 import type { Run } from "./run";
@@ -101,7 +101,14 @@ export class Lane {
     const under = run.under;
     const len = run.len;
     const at = placement.cursor === undefined ? 0 : placement.cursor.total + 1;
+    const owned = tag.seq < FOLD && held.order.author(run).equals(placing.writer);
     held.order.insertAfter(placement.cursor, run);
+    // A writer's records are placed in the order it authored them, on bases that never fall, so
+    // what it placed at or below this record's base no later record of it reads as its own.
+    if (owned) {
+      held.order.own.take(placing.writer, placing.base);
+      held.order.own.push({ writer: placing.writer, seq: tag.seq, first, len });
+    }
     if (placing.names) this.#name(at, len, placement.rank, origin, under, placing.seq);
     return { at, rank: placement.rank, canon };
   }
@@ -185,8 +192,9 @@ export class Lane {
   }
 
   /**
-   * Clear `writer`'s overrides and own-authored-delete marks its pin `pin` has reached: its
-   * overrides at or below the floor its branch stands on for that pin (`Frame.floor`).
+   * Clear `writer`'s overrides, own-authored-delete marks and own runs (`Order.own`) its pin `pin`
+   * has reached: its overrides at or below the floor its branch stands on for that pin
+   * (`Frame.floor`).
    */
   expire(writer: Writer, pin: number): number {
     const held = this.held;
@@ -220,7 +228,8 @@ export class Lane {
           run.settle();
         });
     }
-    return overrides.length + marks.length;
+    const own = held.order.own.take(writer, pin);
+    return overrides.length + marks.length + own.length;
   }
 
   /**
@@ -234,6 +243,7 @@ export class Lane {
     if (held.order.aliases.of(from).equals(to)) return;
     held.overrides.rename(from, to);
     held.marks.rename(from, to);
+    held.order.own.rename(from, to);
     held.order.aliases = held.order.aliases.add(from, to);
   }
 }

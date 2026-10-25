@@ -1,5 +1,6 @@
 import { Aliases } from "../../sequence/v2/aliases";
 import { Field } from "../../sequence/v2/field";
+import { Held, OWN } from "../../sequence/v2/held";
 import { encodeRoots } from "../../sequence/v2/roots";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Kind } from "../../sequence/schema";
@@ -68,6 +69,7 @@ export class Writes extends Fields {
         marks: undefined,
         starts: undefined,
         aliases: Aliases.empty,
+        own: new Held(OWN),
       };
       await this.db.insert("heads", {
         ...head,

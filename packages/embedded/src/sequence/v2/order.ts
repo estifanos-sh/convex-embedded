@@ -19,9 +19,9 @@ import { Id, type Writer } from "../id";
 import { Starts } from "../starts";
 import { type At, type Index, type Kind, type Slot, Tree } from "../tree";
 import { Aliases } from "./aliases";
+import { Held, OWN } from "./held";
 import { Codec } from "./codec";
 import type { Override } from "./frame";
-import type { Held } from "./held";
 import { Pack } from "./pack";
 import { Run } from "./run";
 import { Shelves } from "./shelves";
@@ -295,6 +295,11 @@ export class Order {
   #sizes: Map<number, number> | undefined;
   /** The field's reclaims, which a run's author is read through (`author`). */
   aliases = Aliases.empty;
+  /**
+   * Each writer's runs placed as its own past its pin, which a record of that writer at an older
+   * base knows (`Integrate.place`); persisted in the version's tops.
+   */
+  own = new Held(OWN);
 
   constructor(
     public container = 0,
@@ -311,6 +316,7 @@ export class Order {
     out.#where = this.#where.clone();
     out.#top = this.#top;
     out.aliases = this.aliases;
+    out.own = this.own.clone();
     return out;
   }
 
@@ -467,6 +473,19 @@ export class Order {
     starts: boolean,
   ): number | undefined {
     return this.#tree.search(from, to, test, hit, starts);
+  }
+
+  /**
+   * The end, within `from..to`, of the last run there `hit` accepts, descending only into subtrees
+   * whose summary `test` accepts.
+   */
+  last(
+    from: number,
+    to: number,
+    test: (summary: Summary) => boolean,
+    hit: (run: Run) => boolean,
+  ): number | undefined {
+    return this.#tree.searchLast(from, to, test, hit);
   }
 
   /** The end of the subtree of the item at `spot`: the first run that starts after it no deeper. */

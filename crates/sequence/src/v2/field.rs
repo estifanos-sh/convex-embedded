@@ -18,7 +18,6 @@ use crate::schema::Kind;
 use crate::shared::{Map as _, Slab as _, Slots, Sorted, ARC};
 use crate::values::Values;
 
-use super::aliases::Aliases;
 use super::held::Held;
 use super::inline::Inline;
 use super::integrate::FOLD;
@@ -482,7 +481,7 @@ impl Field {
                 Self::keyed(body, edit, Self::claim(placing))?;
                 *op += 1;
                 vec![Placed {
-                    scanned: 0,
+                    visits: 0,
                     op: OpForm::Keyed(edit.clone()),
                     rank: 0,
                     len: 0,
@@ -921,7 +920,13 @@ impl Field {
                             .marks
                             .of(writer)
                             .next()
-                            .is_some_and(|mark| mark.seq <= pin);
+                            .is_some_and(|mark| mark.seq <= pin)
+                        || text
+                            .order
+                            .own
+                            .of(writer)
+                            .next()
+                            .is_some_and(|own| own.seq <= pin);
                     let here = if reached {
                         text.expire(writer, pin)?
                     } else {
@@ -930,7 +935,8 @@ impl Field {
                     (
                         here,
                         text.overrides.of(writer).next().is_some()
-                            || text.marks.of(writer).next().is_some(),
+                            || text.marks.of(writer).next().is_some()
+                            || text.order.own.of(writer).next().is_some(),
                     )
                 }
                 Container::List(list) => {
@@ -1171,11 +1177,8 @@ impl Field {
             data.byte(CONTAINER);
             data.byte(tag);
             let view = |item: Option<super::view::Item>| Roots {
-                order: None,
                 view: item,
-                marks: None,
-                starts: None,
-                aliases: Aliases::default(),
+                ..Roots::default()
             };
             let held = node.inline;
             let mut paged = |trees: &mut View, data: &mut value::Writer| {
@@ -2170,13 +2173,9 @@ impl Field {
                 Container::Text(text) => {
                     writers.extend(text.overrides.iter().map(|held| held.writer));
                     writers.extend(text.marks.iter().map(|mark| mark.writer));
+                    writers.extend(text.order.own.iter().map(|own| own.writer));
                 }
-                Container::List(list) => {
-                    for sibling in list.history() {
-                        writers.extend(sibling.overrides.iter().map(|held| held.writer));
-                        writers.extend(sibling.marks.iter().map(|mark| mark.writer));
-                    }
-                }
+                Container::List(list) => writers.extend(list.holders()),
                 _ => continue,
             }
             if !self.settled(handle) {

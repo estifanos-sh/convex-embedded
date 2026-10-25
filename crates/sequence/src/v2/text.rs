@@ -30,7 +30,7 @@ use super::aliases::Aliases;
 use super::codec::Writers;
 use super::frame::{Frame, Override};
 use super::held::{Held, Track};
-use super::integrate::FOLD;
+use super::integrate::{Own, FOLD};
 use super::lane::Lane;
 use super::marks::{MarkEdit, MarkOp, Marks};
 use super::mint::Mint;
@@ -77,8 +77,8 @@ pub struct Placed {
     pub op: OpForm,
     pub rank: u64,
     pub len: u64,
-    /// The items integration compared it with: its placement's cost, for the cost report.
-    pub scanned: u64,
+    /// Order-tree nodes its placement's descents stepped onto: its cost, for the cost report.
+    pub visits: u64,
 }
 
 /// How an edit is placed: on whose branch, against what base, at what seq, whether the edit is
@@ -133,7 +133,7 @@ impl Track for Mark {
 }
 
 /// A version's tops as persisted: the order's, the view's, a rich text's mark view's and starts',
-/// and the field's reclaims.
+/// the field's reclaims, and the order's runs its writers placed as their own past their bases.
 #[derive(Clone, Debug, Default)]
 pub struct Roots {
     pub order: Option<Child>,
@@ -142,11 +142,13 @@ pub struct Roots {
     pub starts: Option<Item>,
     /// The field's reclaims (`Aliases`), which every author in its order is read through.
     pub aliases: Aliases,
+    /// `Order::own`.
+    pub own: Held<Own>,
 }
 
 impl Roots {
-    /// `opt(key summary lazy) opt(item) opt(item) opt(item) aliases`: what a snapshot's last page
-    /// names its pages by.
+    /// `opt(key summary lazy) opt(item) opt(item) opt(item) aliases own`: what a snapshot's last
+    /// page names its pages by.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = value::Writer::new();
@@ -159,6 +161,7 @@ impl Roots {
         out.option(self.marks.as_ref(), &mut |out, top| top.write(out));
         out.option(self.starts.as_ref(), &mut |out, top| top.write(out));
         self.aliases.write(&mut out);
+        write_own(&self.own, &mut out);
         out.finish()
     }
 
@@ -183,12 +186,14 @@ impl Roots {
         let marks = reader.option(&mut |reader| Item::read(reader))?;
         let starts = reader.option(&mut |reader| Item::read(reader))?;
         let aliases = Aliases::read(reader)?;
+        let own = read_own(reader)?;
         Ok(Self {
             order,
             view,
             marks,
             starts,
             aliases,
+            own,
         })
     }
 }
@@ -588,6 +593,7 @@ impl Text {
                 None => None,
             },
             aliases: self.order.aliases.clone(),
+            own: self.order.own.clone(),
         })
     }
 
@@ -615,6 +621,7 @@ impl Text {
         let (overrides, marks) = lists;
         let mut order = Order::lazy(container, roots.order.as_ref())?;
         order.aliases = roots.aliases.clone();
+        order.own = roots.own.clone();
         order.load(nodes)?;
         let view = View::open(container, nodes, roots.view.as_ref())?;
         let mut content = Rope::default();
@@ -659,6 +666,7 @@ impl Text {
         };
         let mut order = Order::lazy(container, roots.order.as_ref())?;
         order.aliases = roots.aliases.clone();
+        order.own = roots.own.clone();
         let view = View::lazy(container, Tree::View, nodes, roots.view.as_ref())?;
         let content = view
             .part()
@@ -1102,7 +1110,7 @@ impl Text {
         self.content.insert(placement.rank, text);
         self.stretches.mark(placement.rank, 0, u64::from(len));
         Ok(vec![Placed {
-            scanned: placement.scanned,
+            visits: placement.visits,
             op: OpForm::Text(TextOp::Insert {
                 left: canon,
                 first,
@@ -1145,7 +1153,7 @@ impl Text {
             let claim = if placing.seq >= FOLD { placing.seq } else { 0 };
             self.mark(&interval, &edit.key, edit.value.as_ref(), claim)?;
             out.push(Placed {
-                scanned: 0,
+                visits: 0,
                 op: OpForm::Mark(MarkOp {
                     interval,
                     key: edit.key.clone(),
@@ -1182,7 +1190,7 @@ impl Text {
             };
             let (rank, len) = self.delete(&low, &high, tag)?;
             out.push(Placed {
-                scanned: 0,
+                visits: 0,
                 op: OpForm::Text(TextOp::Delete(interval)),
                 rank,
                 len,
@@ -1438,6 +1446,34 @@ pub fn write_lists((overrides, marks): (&Held<Override>, &Held<Mark>), out: &mut
         ids.id(out, &mark.first);
         ids.id(out, &mark.last);
     }
+}
+
+/// A version's own runs (`Order::own`), their writers and ids one message's.
+pub fn write_own(own: &Held<Own>, out: &mut value::Writer) {
+    let mut ids = Writers::default();
+    out.count(own.len());
+    for held in own.iter() {
+        ids.writer(out, &held.writer);
+        out.u64(held.seq);
+        ids.id(out, &held.first);
+        out.u32(held.len);
+    }
+}
+
+/// The own runs [`write_own`] wrote.
+pub fn read_own(reader: &mut value::Reader<'_>) -> Result<Held<Own>, value::Refusal> {
+    let mut ids = Writers::default();
+    let count = reader.count()?;
+    let mut own = Vec::with_capacity(count.min(reader.rest().len()));
+    for _ in 0..count {
+        own.push(Own {
+            writer: ids.read_writer(reader)?,
+            seq: reader.u64()?,
+            first: ids.read_id(reader)?,
+            len: reader.u32()?,
+        });
+    }
+    Ok(own.into_iter().collect())
 }
 
 /// The overrides and marks [`write_lists`] wrote.

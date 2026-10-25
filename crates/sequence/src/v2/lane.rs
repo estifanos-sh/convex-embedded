@@ -9,7 +9,7 @@ use crate::id::Id;
 
 use super::frame::{Frame, Override};
 use super::held::Held;
-use super::integrate::{Integrate, Placement};
+use super::integrate::{Integrate, Own, Placement, FOLD};
 use super::order::{Order, Spot};
 use super::resolve::{Interval, Range, Resolve};
 use super::run::Run;
@@ -117,7 +117,20 @@ impl Lane<'_> {
         let under = run.under();
         let len = u64::from(run.len);
         let at = placement.cursor.as_ref().map_or(0, |spot| spot.total + 1);
+        let own = Own {
+            writer: placing.writer,
+            seq: tag.seq,
+            first,
+            len: run.len,
+        };
+        let owned = tag.seq < FOLD && self.order.author(&run) == placing.writer;
         self.order.insert_after(placement.cursor.as_ref(), run)?;
+        // A writer's records are placed in the order it authored them, on bases that never fall,
+        // so what it placed at or below this record's base no later record of it reads as its own.
+        if owned {
+            self.order.own.take(placing.writer, placing.base);
+            self.order.own.push(own);
+        }
         if placing.names {
             self.name(at, len, placement.rank, origin, under, placing.seq)?;
         }

@@ -22,7 +22,10 @@ use super::order::{Order, Spot};
 use super::tag::{Tag, Under};
 
 /// A descent over one segment's shared interval at its depth shift.
-type Search<'a> = dyn FnMut(&Order, u64, u64, i64) -> Result<Option<u64>, Error> + 'a;
+pub type Search<'a> = dyn FnMut(&Order, u64, u64, i64) -> Result<Option<u64>, Error> + 'a;
+
+/// A descent over a shared interval `low..high` answering the end of the last item it finds there.
+pub type Last<'a> = dyn FnMut(&Order, u64, u64) -> Result<Option<u64>, Error> + 'a;
 
 /// One override, as the container's index holds it: its writer, its run's first item, where its
 /// branch holds the run, when the run was placed, and the floor of the record that placed it.
@@ -272,6 +275,15 @@ impl Frame {
         (position < segment.at + (segment.to - segment.from)).then_some(index)
     }
 
+    /// The depth on the branch of the item at branch position `position`, given its shared spot.
+    #[must_use]
+    pub fn depth(&self, position: u64, spot: &Spot) -> u32 {
+        let shift = self
+            .by_branch(position)
+            .map_or(0, |index| self.all()[index].shift);
+        shifted(spot.run.depth, shift) + spot.offset
+    }
+
     /// The branch position of shared position `position`.
     #[must_use]
     pub fn branch(&self, position: u64) -> u64 {
@@ -321,6 +333,64 @@ impl Frame {
                 return Ok(self.total);
             };
             start = next.from;
+        }
+    }
+
+    /// The first branch position in `from..to` a descent over each segment's shared interval
+    /// there finds, segments in branch order, and whether it is where the interval starts: the
+    /// one place a descent may answer an item in its run's middle.
+    pub fn within(
+        &self,
+        order: &Order,
+        (from, to): (u64, u64),
+        search: &mut Search<'_>,
+    ) -> Result<Option<(u64, bool)>, Error> {
+        let Some(mut index) = self.by_branch(from) else {
+            return Ok(None);
+        };
+        while let Some(segment) = self.all().get(index) {
+            if segment.at >= to {
+                break;
+            }
+            let low = segment.from + from.saturating_sub(segment.at);
+            let high = segment.from + (to - segment.at).min(segment.to - segment.from);
+            if let Some(found) = search(order, low, high, segment.shift)? {
+                return Ok(Some((segment.at + found - segment.from, found == low)));
+            }
+            index += 1;
+        }
+        Ok(None)
+    }
+
+    /// The branch position right after the last item in `from..to` a descent over each segment's
+    /// shared interval there finds, segments from the last; the descent answers a shared end.
+    pub fn within_last(
+        &self,
+        order: &Order,
+        (from, to): (u64, u64),
+        search: &mut Last<'_>,
+    ) -> Result<Option<u64>, Error> {
+        if from >= to {
+            return Ok(None);
+        }
+        let Some(mut index) = self.by_branch(to - 1) else {
+            return Ok(None);
+        };
+        loop {
+            let segment = self.all()[index];
+            let length = segment.to - segment.from;
+            if segment.at + length <= from {
+                return Ok(None);
+            }
+            let low = segment.from + from.saturating_sub(segment.at);
+            let high = segment.from + (to - segment.at).min(length);
+            if let Some(found) = search(order, low, high)? {
+                return Ok(Some(segment.at + found - segment.from));
+            }
+            let Some(before) = index.checked_sub(1) else {
+                return Ok(None);
+            };
+            index = before;
         }
     }
 

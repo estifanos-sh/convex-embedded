@@ -19,7 +19,7 @@ import {
   Pages,
   type Position,
 } from "../../src/sequence/v2/store";
-import { Text } from "../../src/sequence/v2/text";
+import { type Roots, Text } from "../../src/sequence/v2/text";
 import { Hashes } from "../../src/sequence/v2/view";
 
 /** One `ids` row: a run's first clock and length, and its leaf's position. */
@@ -123,7 +123,7 @@ class Rows implements Nodes, Locator {
 }
 
 export class Shadow {
-  readonly #rows = new Rows();
+  readonly #rows: Rows;
   text: Text;
   /** Pages loaded, and by tree. */
   loads = 0;
@@ -131,8 +131,31 @@ export class Shadow {
   /** Placements run again after a load. */
   reruns = 0;
 
-  constructor(private readonly rich: boolean) {
-    this.text = rich ? Text.rich(0, this.#rows) : new Text(0, this.#rows);
+  constructor(
+    private readonly rich: boolean,
+    rows = new Rows(),
+  ) {
+    this.#rows = rows;
+    this.text = rich ? Text.rich(0, rows) : new Text(0, rows);
+  }
+
+  /** A text opened from this one's store at its last tops, every page unloaded. */
+  fork(roots: Roots): Shadow {
+    const fork = new Shadow(this.rich, this.#rows);
+    fork.text = Text.open(
+      0,
+      roots,
+      [...this.text.overrides],
+      [...this.text.marks],
+      this.rich,
+      this.#rows,
+    );
+    return fork;
+  }
+
+  /** The page store, which a cut's pages are read back from. */
+  get store(): Nodes {
+    return this.#rows;
   }
 
   /** Run `work` on a clone of the text, loading what it signals for and running it again. */
@@ -182,12 +205,13 @@ export class Shadow {
   }
 
   /** Persist the head at `seq` and open it again from its tops, every page unloaded. */
-  reopen(seq: number): void {
+  reopen(seq: number): Roots {
     const rows = this.#rows;
     rows.memory.stamp(seq);
     const roots = this.run((text) => text.persist(rows, new Hashes()));
     rows.memory.collect(seq);
     const text = this.text;
     this.text = Text.open(0, roots, [...text.overrides], [...text.marks], this.rich, rows);
+    return roots;
   }
 }

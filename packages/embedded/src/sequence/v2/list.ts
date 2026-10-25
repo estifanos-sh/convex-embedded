@@ -302,7 +302,11 @@ export class List {
 
   /** Whether sibling list `sibling` holds `writer`'s overrides or own-authored-delete marks. */
   static #kept(this: void, sibling: Sibling, writer: Writer): boolean {
-    return sibling.overrides.of(writer).length > 0 || sibling.marks.of(writer).length > 0;
+    return (
+      sibling.overrides.of(writer).length > 0 ||
+      sibling.marks.of(writer).length > 0 ||
+      sibling.order.own.of(writer).length > 0
+    );
   }
 
   /**
@@ -635,7 +639,7 @@ export class List {
       op: { kind: "list", op: { kind: "place", parent, left: canon, items: placed } },
       rank: placement.rank,
       len,
-      scanned: placement.scanned,
+      visits: placement.visits,
     };
   }
 
@@ -652,7 +656,7 @@ export class List {
       op: { kind: "list", op: { kind: "unplace", target: key, retract, fixup } },
       rank: spot.visible,
       len: 1,
-      scanned: 0,
+      visits: 0,
     };
   }
 
@@ -733,7 +737,7 @@ export class List {
         op: { kind: "list", op: { kind: "retract", interval } },
         rank: from,
         len: to - from,
-        scanned: 0,
+        visits: 0,
       });
     }
     if (placing.seq < FOLD)
@@ -879,7 +883,7 @@ export class List {
       },
       rank,
       len: 1,
-      scanned: 0,
+      visits: 0,
     });
     return out;
   }
@@ -1214,6 +1218,13 @@ export class List {
     return true;
   }
 
+  /** The writers whose overrides, marks or own runs a sibling list holds. */
+  holders(): Writer[] {
+    const out: Writer[] = [];
+    for (const held of this.#writers.values()) if (!held.slots.empty) out.push(held.writer);
+    return out;
+  }
+
   /**
    * Whether any sibling list holds `writer`'s overrides or own-authored-delete marks, as its last
    * expiry found them.
@@ -1233,7 +1244,8 @@ export class List {
       const held = this.#lists.get(slot);
       const reached =
         (held.overrides.of(writer)[0]?.placed.seq ?? Number.POSITIVE_INFINITY) <= pin ||
-        (held.marks.of(writer)[0]?.seq ?? Number.POSITIVE_INFINITY) <= pin;
+        (held.marks.of(writer)[0]?.seq ?? Number.POSITIVE_INFINITY) <= pin ||
+        (held.order.own.of(writer)[0]?.seq ?? Number.POSITIVE_INFINITY) <= pin;
       if (reached) {
         gone += this.#own(slot).lane().expire(writer, pin);
         this.#unsave(held.parent);
@@ -1300,6 +1312,7 @@ export class List {
         marks: undefined,
         starts: undefined,
         aliases: this.#aliases,
+        own: sibling.order.own.clone(),
       }));
       sibling.inline = inline !== undefined;
       out.push([parent, roots, inline]);
@@ -1334,6 +1347,7 @@ export class List {
     const order = Order.open(container, roots.order, lazy === undefined ? undefined : locator);
     if (parent === undefined) this.#aliases = roots.aliases;
     order.aliases = this.#aliases;
+    order.own = roots.own.clone();
     const view = View.open(container, roots.view);
     const orders = roots.order === undefined ? [] : [roots.order.key];
     const views = roots.view?.node.kind === "page" ? [roots.view.node.key] : [];
@@ -1367,7 +1381,8 @@ export class List {
     }
     this.#containers.set(container, slot);
     this.#note(slot, undefined);
-    for (const writer of [...overrides.writers(), ...marks.writers()]) this.#hold(slot, writer);
+    for (const writer of [...overrides.writers(), ...marks.writers(), ...order.own.writers()])
+      this.#hold(slot, writer);
   }
 
   /** Fill the unloaded page at `key`'s position, of the sibling list its container names. */

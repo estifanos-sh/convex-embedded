@@ -20,11 +20,17 @@ field's sequencer orders every record it places once, in the field's log (the ca
   point; a record names no other), and two writes into one gap are ordered by the seq they are
   placed at (`sequence/v2/integrate.ts`): canonical entries by `seq`, a replica's own unsequenced
   records after every sequenced entry (at `FOLD` plus their counter), in their author's order, and
-  an own record once answered at its `seq`. A placement's scan, from the item after its left origin
-  on its writer's branch, passes every item its record did not know (another writer's, placed past
-  its base) that stands in the left origin's subtree, and stops at the first item it knew or at the
-  first outside that subtree; an item a drop at or before its base took out is absent from it. It
-  never reads a later item's origins, so an entry placed before a record and applied after it lands
+  an own record once answered at its `seq`. A placement, from the item after its left origin on its
+  writer's branch, passes every item its record did not know (another writer's, placed past its
+  base) that stands in the left origin's subtree, and stops at the first item it knew or at the
+  first outside that subtree; an item a drop at or before its base took out is absent from it. The
+  order tree finds that stop by descents, never an item at a time (`sequence/v2/integrate.ts`):
+  its summaries hold each subtree's least depth and least placement seq (`earliest`), so one descent
+  finds the first item no deeper than the left origin or known by seq, and the writer's own runs
+  placed past its base (`Order::own`, persisted with the order's top and expired with its
+  overrides) are the items known only by author, each found by its id; the record stops at the
+  first of these, past the last present item before it. Its cost is the descents' depth, whatever
+  the number of siblings before it. It never reads a later item's origins, so an entry placed before a record and applied after it lands
   where the record would have passed it: a fold of pending records is the same whichever of it and
   an entry came first, and a device keeps its overlay by applying each entry to it. A replica may re-key a record as it learns its place and never reorders two. A
   scalar or item deleted renders nothing and still anchors its neighbours, a tombstone in the order

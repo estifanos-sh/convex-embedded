@@ -89,9 +89,9 @@ impl Order {
 }
 
 impl Lane<'_> {
-    /// Clear `writer`'s overrides and own-authored-delete marks its pin `pin` has reached: its
-    /// overrides at or below the floor its branch stands on for that pin (`Override::floor`).
-    /// Answers how many it cleared.
+    /// Clear `writer`'s overrides, own-authored-delete marks and own runs (`Order::own`) its pin
+    /// `pin` has reached: its overrides at or below the floor its branch stands on for that pin
+    /// (`Override::floor`). Answers how many it cleared.
     pub fn expire(&mut self, writer: Writer, pin: u64) -> Result<usize, Error> {
         let floor = Override::floor(self.overrides, writer, pin);
         let overrides = self.overrides.take(writer, floor);
@@ -130,7 +130,8 @@ impl Lane<'_> {
                 })?;
             }
         }
-        Ok(overrides.len() + marks.len())
+        let own = self.order.own.take(writer, pin);
+        Ok(overrides.len() + marks.len() + own.len())
     }
 }
 
@@ -157,6 +158,7 @@ impl Lane<'_> {
         }
         self.overrides.rename(from, to);
         self.marks.rename(from, to);
+        self.order.own.rename(from, to);
         self.order.aliases = self.order.aliases.add(from, to);
     }
 }

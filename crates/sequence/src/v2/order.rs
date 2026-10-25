@@ -22,6 +22,8 @@ use crate::shared::{Map as _, Slab as _, Slots, Sorted, ARC};
 use crate::tree::{At, Slot, Tree, Write};
 
 use super::aliases::Aliases;
+use super::held::Held;
+use super::integrate::Own;
 use super::pack::Pack;
 use super::run::Run;
 use super::store::{Key, Nodes, Page, Position, Span, BUDGET};
@@ -168,6 +170,9 @@ pub struct Order {
     forgotten: Vec<Slot>,
     /// The field's reclaims, which a run's author is read through (`author`).
     pub aliases: Aliases,
+    /// Each writer's runs placed as its own past its pin, which a record of that writer at an
+    /// older base knows (`Integrate::place`); persisted in the version's tops.
+    pub own: Held<Own>,
 }
 
 impl Default for Order {
@@ -202,6 +207,7 @@ impl Order {
             stubs: Sorted::default(),
             forgotten: Vec::new(),
             aliases: Aliases::default(),
+            own: Held::default(),
         }
     }
 
@@ -533,6 +539,7 @@ impl Order {
             + (self.leaves.len() + self.nodes.len()) * (ARC + ID)
             + self.stubs.heap()
             + self.aliases.heap()
+            + self.own.heap()
     }
 
     /// The tree's summary: its top's while its root is unread.
@@ -625,6 +632,21 @@ impl Order {
     ) -> Result<Option<u64>, Error> {
         self.ready()?;
         let found = self.tree.search((from, to), test, hit, starts);
+        self.walked()?;
+        Ok(found)
+    }
+
+    /// The end, within `from..to`, of the last run there `hit` accepts, descending only into
+    /// subtrees whose summary `test` accepts.
+    pub fn last(
+        &self,
+        from: u64,
+        to: u64,
+        test: &dyn Fn(&Summary) -> bool,
+        hit: &dyn Fn(&Run) -> bool,
+    ) -> Result<Option<u64>, Error> {
+        self.ready()?;
+        let found = self.tree.search_last((from, to), test, hit);
         self.walked()?;
         Ok(found)
     }

@@ -115,6 +115,14 @@ pub struct At {
     pub item: u32,
 }
 
+/// Which end of its range a search answers from: the first run a test accepts (passing over one
+/// the range enters in its middle, with `starts`), or the last.
+#[derive(Clone, Copy)]
+enum Toward {
+    First { starts: bool },
+    Last,
+}
+
 /// A slot of the tree: a leaf or a node.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Slot {
@@ -1111,10 +1119,31 @@ impl<U: Unit> Tree<U> {
     /// enters in its middle is passed over.
     pub fn search(
         &self,
-        (from, to): (u64, u64),
+        range: (u64, u64),
         test: &dyn Fn(&U::Sum) -> bool,
         hit: &dyn Fn(&U) -> bool,
         starts: bool,
+    ) -> Option<u64> {
+        self.searched(range, test, hit, Toward::First { starts })
+    }
+
+    /// The end, within `from..to`, of the last run there `hit` accepts: [`Self::search`] from
+    /// the range's other end.
+    pub fn search_last(
+        &self,
+        range: (u64, u64),
+        test: &dyn Fn(&U::Sum) -> bool,
+        hit: &dyn Fn(&U) -> bool,
+    ) -> Option<u64> {
+        self.searched(range, test, hit, Toward::Last)
+    }
+
+    fn searched(
+        &self,
+        (from, to): (u64, u64),
+        test: &dyn Fn(&U::Sum) -> bool,
+        hit: &dyn Fn(&U) -> bool,
+        toward: Toward,
     ) -> Option<u64> {
         let to = to.min(self.total().items());
         if from >= to || !test(&self.total()) {
@@ -1127,7 +1156,7 @@ impl<U: Unit> Tree<U> {
             (from, to),
             test,
             hit,
-            starts,
+            toward,
         )
     }
 
@@ -1140,43 +1169,69 @@ impl<U: Unit> Tree<U> {
         (from, to): (u64, u64),
         test: &dyn Fn(&U::Sum) -> bool,
         hit: &dyn Fn(&U) -> bool,
-        starts: bool,
+        toward: Toward,
     ) -> Option<u64> {
         self.step();
         if self.stub(slot) {
             self.fault.set(slot);
             return None;
         }
-        let mut at = start;
+        let last = matches!(toward, Toward::Last);
         match slot {
             Slot::Node(node) => {
                 let held = &self.nodes[wide(node)];
-                for ((child, sum), own) in held.children.iter().zip(&held.sums).zip(&held.tags) {
-                    let end = at + sum.items();
-                    if end > from && at < to && test(&tag.under(*sum)) {
-                        let mut inner = *own;
+                let count = held.children.len();
+                let mut at = if last {
+                    start + held.sums.iter().map(Total::items).sum::<u64>()
+                } else {
+                    start
+                };
+                for step in 0..count {
+                    let index = if last { count - 1 - step } else { step };
+                    let sum = &held.sums[index];
+                    let (low, high) = if last {
+                        (at - sum.items(), at)
+                    } else {
+                        (at, at + sum.items())
+                    };
+                    if high > from && low < to && test(&tag.under(*sum)) {
+                        let mut inner = held.tags[index];
                         inner.absorb(tag);
+                        let child = held.children[index];
                         let slot = if held.leaves {
-                            Slot::Leaf(*child)
+                            Slot::Leaf(child)
                         } else {
-                            Slot::Node(*child)
+                            Slot::Node(child)
                         };
                         if let Some(found) =
-                            self.scan(slot, &inner, at, (from, to), test, hit, starts)
+                            self.scan(slot, &inner, low, (from, to), test, hit, toward)
                         {
                             return Some(found);
                         }
                     }
-                    at = end;
-                    if at >= to {
+                    at = if last { low } else { high };
+                    if (last && at <= from) || (!last && at >= to) {
                         break;
                     }
                 }
             }
             Slot::Leaf(leaf) => {
-                for unit in &self.leaves[wide(leaf)].units {
-                    let end = at + u64::from(unit.len());
-                    if end > from && at < to && !(starts && at < from) {
+                let units = &self.leaves[wide(leaf)].units;
+                let count = units.len();
+                let mut at = if last {
+                    start + units.iter().map(|unit| u64::from(unit.len())).sum::<u64>()
+                } else {
+                    start
+                };
+                for step in 0..count {
+                    let unit = &units[if last { count - 1 - step } else { step }];
+                    let (low, high) = if last {
+                        (at - u64::from(unit.len()), at)
+                    } else {
+                        (at, at + u64::from(unit.len()))
+                    };
+                    let entered = matches!(toward, Toward::First { starts: true }) && low < from;
+                    if high > from && low < to && !entered {
                         let found = if tag.empty() {
                             hit(unit)
                         } else {
@@ -1185,11 +1240,11 @@ impl<U: Unit> Tree<U> {
                             hit(&unit)
                         };
                         if found {
-                            return Some(at.max(from));
+                            return Some(if last { high.min(to) } else { low.max(from) });
                         }
                     }
-                    at = end;
-                    if at >= to {
+                    at = if last { low } else { high };
+                    if (last && at <= from) || (!last && at >= to) {
                         break;
                     }
                 }

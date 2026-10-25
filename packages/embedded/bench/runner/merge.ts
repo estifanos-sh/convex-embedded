@@ -148,6 +148,46 @@ const KEYS = [
   "parted",
   "dropped",
   "purged",
+  "ordinals",
+  "opsDigest",
+  "voided",
+  "cuts",
+  "overlays",
+  "indexed",
+  "framed",
+  "visits",
+  "visitsMost",
+  "scanned",
+  "scannedMost",
+  "ownMost",
+] as const;
+/** The spike S2 checks (ARCHITECTURE.md §5 a, b, d, e, g) a line fails on when any parted. */
+const CHECKS = [
+  "cutsParted",
+  "forksParted",
+  "overlaysParted",
+  "dropsParted",
+  "indexParted",
+] as const;
+/** What the same-origin generator's lines must agree on across the ports. */
+const ORIGIN = [
+  "origin",
+  "k",
+  "records",
+  "text",
+  "root",
+  "indexed",
+  "indexParted",
+  "framed",
+  "visits",
+  "visitsMost",
+  "scanned",
+  "scannedMost",
+  "ownMost",
+  "summaries",
+  "indexBytes",
+  "parted",
+  "converged",
 ] as const;
 
 const lines = (output: string): Json[] =>
@@ -193,6 +233,7 @@ export class Engine {
         KEYS.every((key) => JSON.stringify(line[key]) === JSON.stringify(first[key])) &&
         line.parted === 0 &&
         line.rootsParted === 0 &&
+        CHECKS.every((key) => (line[key] ?? 0) === 0) &&
         (line.lazy ?? 0) === 0 &&
         line.converged === converged,
     );
@@ -230,6 +271,92 @@ export class Engine {
       rows,
       `v2 engine parity, ${this.config}: Rust native and wasm and TypeScript`,
       [1, 2, 5, 6, 7],
+    );
+  }
+}
+
+/**
+ * The same-origin generator run by each port: `k` devices' records at one left origin. A line
+ * agrees when every port printed it alike, the order's descents placed as the scan at every insert
+ * and the devices converged. A placement's visits are a fixed number of root-to-leaf descents, so
+ * what may grow with `k` is their depth: the most visits past those at `k = 2` stay within
+ * `2 log2 k + 2` less its value at 2, where the scan's comparisons grow as `k`.
+ */
+export class Origin {
+  readonly lines: readonly (readonly Json[])[];
+
+  constructor(outputs: readonly string[]) {
+    const ports = outputs.map(lines);
+    const count = Math.max(...ports.map((port) => port.length));
+    this.lines = Array.from({ length: count }, (_, index) =>
+      ports.map((port) => port[index]).filter((line): line is Json => line !== undefined),
+    );
+  }
+
+  /** The most visits of `kind`'s line at `k = 2`, from which a line's growth is counted. */
+  #floor(kind: unknown): number {
+    const line = this.lines.find((each) => each[0]?.origin === kind && each[0]?.k === 2);
+    return Number(line?.[0]?.visitsMost ?? 0);
+  }
+
+  #grown(first: Json): number {
+    return Number(first.visitsMost) - this.#floor(first.origin);
+  }
+
+  agrees(lines: readonly Json[]): boolean {
+    const [first] = lines;
+    if (first === undefined || lines.length !== PORTS.length) return false;
+    return (
+      lines.every((line) =>
+        ORIGIN.every((key) => JSON.stringify(line[key]) === JSON.stringify(first[key])),
+      ) &&
+      first.indexParted === 0 &&
+      first.parted === 0 &&
+      first.converged === `${text(first.k)}/${text(first.k)}` &&
+      (Number(first.k) < 2 || this.#grown(first) <= Number(first.bound) - 4)
+    );
+  }
+
+  get failures(): string[] {
+    return this.lines
+      .filter((each) => !this.agrees(each))
+      .map((each) => `origin ${text(each[0]?.origin)} k=${text(each[0]?.k)}`);
+  }
+
+  table(): Table {
+    const rows = this.lines.map((each) => {
+      const [first] = each;
+      return [
+        text(first?.origin),
+        text(first?.k),
+        text(first?.scanned),
+        text(first?.scannedMost),
+        text(first?.visitsMost),
+        first === undefined || Number(first.k) < 2 ? "" : text(this.#grown(first)),
+        text(first?.bound),
+        text(first?.ownMost),
+        text(first?.summaries),
+        text(first?.indexBytes),
+        this.agrees(each) ? "yes" : "no",
+      ];
+    });
+    return new Table(
+      [
+        "origin",
+        "k",
+        "scanned",
+        "most scanned",
+        "most visits",
+        "past k=2",
+        "2 log2 k + 2",
+        "most own",
+        "summaries",
+        "earliest bytes",
+        "agree",
+      ],
+      rows,
+      "same-origin placement: the scan's comparisons beside the order's descents",
+      [1, 2, 3, 4, 5, 6, 7, 8, 9],
     );
   }
 }

@@ -45,6 +45,11 @@ export class Summary {
      * the items wait for, never above: a drop's walk enters only subtrees it admits.
      */
     public due = Number.POSITIVE_INFINITY,
+    /**
+     * The oldest placement seq among the undropped items, `Infinity` when none: a placement descends
+     * only where an item every base at or past it knows stands (`Integrate.place`).
+     */
+    public earliest = Number.POSITIVE_INFINITY,
   ) {}
 
   static of(run: Run): Summary {
@@ -61,6 +66,7 @@ export class Summary {
     const last = run.placed.seq + (run.stride ? len - 1 : 0);
     this.newest = visible ? last : 0;
     this.latest = last;
+    this.earliest = run.dropped === undefined ? run.placed.seq : Number.POSITIVE_INFINITY;
     this.depth = run.depth;
     this.dropped = run.dropped ?? 0;
     this.removed = run.removed;
@@ -86,6 +92,7 @@ export class Summary {
     this.removed = other.removed;
     this.waits = other.waits;
     this.due = other.due;
+    this.earliest = other.earliest;
   }
 
   clone(): Summary {
@@ -100,6 +107,7 @@ export class Summary {
       this.removed,
       this.waits,
       this.due,
+      this.earliest,
     );
   }
 
@@ -114,6 +122,7 @@ export class Summary {
     this.removed = Math.max(this.removed, other.removed);
     this.waits = Math.min(this.waits, other.waits);
     this.due = Math.min(this.due, other.due);
+    this.earliest = Math.min(this.earliest, other.earliest);
   }
 
   write(out: Bytes): void {
@@ -122,6 +131,7 @@ export class Summary {
     out.count(this.undropped);
     out.count(this.newest);
     out.count(this.latest);
+    out.count(this.earliest === Number.POSITIVE_INFINITY ? 0 : this.earliest + 1);
     out.u32(this.depth);
     out.count(this.dropped);
     out.count(this.removed);
@@ -136,6 +146,7 @@ export class Summary {
     const undropped = number();
     const newest = number();
     const latest = number();
+    const earliest = number();
     const depth = reader.u32();
     const dropped = number();
     const removed = number();
@@ -152,6 +163,7 @@ export class Summary {
       removed,
       waits === 0 ? Number.POSITIVE_INFINITY : waits,
       due === 0 ? Number.POSITIVE_INFINITY : due,
+      earliest === 0 ? Number.POSITIVE_INFINITY : earliest - 1,
     );
   }
 

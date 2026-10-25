@@ -19,6 +19,7 @@ import type { Id, Writer } from "../id";
 import { Integrate } from "./integrate";
 import type { Order, Spot } from "./order";
 import type { Held } from "./held";
+import { DEEPEST } from "./summary";
 import { Tag, type Under } from "./tag";
 
 /**
@@ -201,6 +202,14 @@ export class Frame {
       : undefined;
   }
 
+  /** The depth on the branch of the item at branch position `position`, given its shared spot. */
+  depth(position: number, spot: Spot): number {
+    const index = this.#byBranch(position);
+    const shift = index === undefined ? 0 : (this.segments[index]?.shift ?? 0);
+    const depth = spot.run.depth + shift;
+    return (depth < 0 || depth > DEEPEST ? 0 : depth) + spot.offset;
+  }
+
   /** The branch position of shared position `position`. */
   branch(position: number): number {
     const segment = this.#byShared(position);
@@ -245,6 +254,61 @@ export class Frame {
       if (next === undefined) return this.total;
       start = next.from;
     }
+  }
+
+  /**
+   * The first branch position in `from..to` a descent over each segment's shared interval there
+   * finds, segments in branch order, and whether it is where the interval starts: the one place a
+   * descent may answer an item in its run's middle.
+   */
+  within(
+    from: number,
+    to: number,
+    search: (low: number, high: number, shift: number) => number | undefined,
+  ): readonly [number, boolean] | undefined {
+    let index = this.#byBranch(from);
+    if (index === undefined) return undefined;
+    for (
+      let segment = this.segments[index];
+      segment !== undefined;
+      segment = this.segments[index]
+    ) {
+      if (segment.at >= to) break;
+      const low = segment.from + Math.max(from - segment.at, 0);
+      const high = segment.from + Math.min(to - segment.at, segment.to - segment.from);
+      const found = search(low, high, segment.shift);
+      if (found !== undefined) return [segment.at + found - segment.from, found === low];
+      index += 1;
+    }
+    return undefined;
+  }
+
+  /**
+   * The branch position right after the last item in `from..to` a descent over each segment's
+   * shared interval there finds, segments from the last; the descent answers a shared end.
+   */
+  withinLast(
+    from: number,
+    to: number,
+    search: (low: number, high: number) => number | undefined,
+  ): number | undefined {
+    if (from >= to) return undefined;
+    let index = this.#byBranch(to - 1);
+    if (index === undefined) return undefined;
+    for (
+      let segment = this.segments[index];
+      segment !== undefined;
+      segment = this.segments[index]
+    ) {
+      const length = segment.to - segment.from;
+      if (segment.at + length <= from) break;
+      const low = segment.from + Math.max(from - segment.at, 0);
+      const high = segment.from + Math.min(to - segment.at, length);
+      const found = search(low, high);
+      if (found !== undefined) return segment.at + found - segment.from;
+      index -= 1;
+    }
+    return undefined;
   }
 
   /** The branch position where the segment holding `position` ends. */

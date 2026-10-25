@@ -17,6 +17,9 @@ pub struct Summary {
     /// The newest placement seq among all items, 0 when none: what an entry placed before it may
     /// not take (`Text::apply`).
     pub latest: u64,
+    /// The oldest placement seq among the undropped items, `u64::MAX` when none: a placement
+    /// descends only where an item every base at or past it knows stands (`Integrate::place`).
+    pub earliest: u64,
     /// The least depth of a run's first item, `u32::MAX` when empty.
     pub depth: u32,
     /// The newest drop seq among the dropped items, 0 when none.
@@ -53,6 +56,7 @@ impl Summary {
         undropped: 0,
         newest: 0,
         latest: 0,
+        earliest: u64::MAX,
         depth: u32::MAX,
         dropped: 0,
         removed: 0,
@@ -70,6 +74,11 @@ impl Summary {
             undropped: if run.dropped.is_some() { 0 } else { len },
             newest: if visible { run.tag(run.len - 1).seq } else { 0 },
             latest: run.tag(run.len - 1).seq,
+            earliest: if run.dropped.is_some() {
+                u64::MAX
+            } else {
+                run.tag(0).seq
+            },
             depth: run.depth,
             dropped: run.dropped.unwrap_or(0),
             removed: run.removed(),
@@ -89,6 +98,7 @@ impl Summary {
         self.undropped += other.undropped;
         self.newest = self.newest.max(other.newest);
         self.latest = self.latest.max(other.latest);
+        self.earliest = self.earliest.min(other.earliest);
         self.depth = self.depth.min(other.depth);
         self.dropped = self.dropped.max(other.dropped);
         self.removed = self.removed.max(other.removed);
@@ -187,6 +197,7 @@ impl Summary {
         out.u64(self.undropped);
         out.u64(self.newest);
         out.u64(self.latest);
+        out.u64(self.earliest.wrapping_add(1));
         out.u32(self.depth);
         out.u64(self.dropped);
         out.u64(self.removed);
@@ -205,6 +216,7 @@ impl Summary {
             undropped: reader.u64()?,
             newest: reader.u64()?,
             latest: reader.u64()?,
+            earliest: reader.u64()?.wrapping_sub(1),
             depth: reader.u32()?,
             dropped: reader.u64()?,
             removed: reader.u64()?,

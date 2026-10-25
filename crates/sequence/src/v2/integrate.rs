@@ -1,10 +1,21 @@
 //! Placement on a writer's branch (docs/laws/conflicts.md, Positions): two writes into one gap
-//! render in the order they were placed. The scan from the item after the left origin passes
-//! every item the record could not know (placed after its base by another writer, so before the
-//! record) that stands in the left origin's subtree, and stops at the first item it knows or at an
-//! item outside that subtree. An item a drop at or before the base took out is absent from the
-//! record and passed over (docs/laws/retention.md). The first item the record knew past its left
-//! is the one its author saw there, so a record names only its left origin.
+//! render in the order they were placed. From the item after the left origin a record passes
+//! every item it could not know (placed after its base by another writer, so before the record)
+//! that stands in the left origin's subtree, and stops at the first item it knows or at the
+//! subtree's end. An item a drop at or before the base took out is absent from the record and
+//! passed over (docs/laws/retention.md). The first item the record knew past its left is the one
+//! its author saw there, so a record names only its left origin.
+//!
+//! The order is the origin tree in pre-order, so the left origin's subtree is one interval and its
+//! children are its order children: the sibling index is the order tree itself. Known by seq is
+//! closed under the order parent (a parent was placed before its child, at a lower ordinal), so the
+//! stop is the first present item in the interval whose seq the base knows, one descent pruned by
+//! the summary's `earliest`, or one of the writer's own runs placed past the base (`Order::own`),
+//! which a record knows whatever their parents. A window drop (`dropped > base`) leaves its item
+//! present, which the same descent admits. The destination is the end of the last present item
+//! before the stop, one descent from the other end. Each descent is the order's per segment of
+//! the branch, so a framed placement, a clone and a tree opened from pages place alike, and none
+//! visits the siblings it passes.
 //!
 //! A placement reads only what its record knew and the parents of what it passes, never a later
 //! item's origins, so an entry placed before a record and applied after it lands where the record
@@ -12,10 +23,13 @@
 //! record resolves never depends on where a tombstone stands.
 
 use crate::error::Error;
-use crate::id::Id;
+use crate::id::{Id, Writer};
 
 use super::frame::Frame;
+use super::held::Track;
 use super::order::{Order, Spot};
+use super::run::Run;
+use super::summary::Summary;
 
 /// Where an insert lands: right after its visible left (`cursor`, its shared parent, where the
 /// order inserts it; the container's start when none), the visible items before it, its depth,
@@ -27,8 +41,40 @@ pub struct Placement {
     pub rank: u64,
     pub depth: u32,
     pub pred: Option<Id>,
-    /// Items the scan compared with.
-    pub scanned: u64,
+    /// Order-tree nodes the placement's descents stepped onto.
+    pub visits: u64,
+}
+
+/// A run a writer placed as its own past its pin, which a record of that writer at a base before
+/// it knows (`Order::own`, expired with the writer's overrides).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Own {
+    pub writer: Writer,
+    pub seq: u64,
+    pub first: Id,
+    pub len: u32,
+}
+
+impl Track for Own {
+    fn writer(&self) -> Writer {
+        self.writer
+    }
+
+    fn seq(&self) -> u64 {
+        self.seq
+    }
+
+    fn pin(&self) -> u64 {
+        self.seq
+    }
+
+    fn names(&self) -> [Option<Id>; 2] {
+        [None, None]
+    }
+
+    fn with(self, writer: Writer) -> Self {
+        Self { writer, ..self }
+    }
 }
 
 pub struct Integrate<'a> {
@@ -38,62 +84,132 @@ pub struct Integrate<'a> {
 }
 
 impl Integrate<'_> {
-    fn known(&self, spot: &Spot) -> bool {
-        known(
-            spot.tag().seq,
-            self.order.author(&spot.run),
-            self.base,
-            self.frame.writer,
-        )
-    }
-
-    fn absent(&self, spot: &Spot) -> bool {
-        absent(spot.run.dropped, self.base)
-    }
-
     fn spot(&self, id: &Id) -> Result<Spot, Error> {
         self.order
             .locate(id)?
             .ok_or_else(|| Error::mismatch("an origin the order does not hold"))
     }
 
-    fn position(&self, id: &Id) -> Result<u64, Error> {
-        Ok(self.frame.branch(self.spot(id)?.total))
+    /// The first branch position in `from..to` whose item `accept` takes, by descents `test`
+    /// and `hit` prune: the run a range enters in its middle is read at the item it enters on.
+    fn first(
+        &self,
+        (from, to): (u64, u64),
+        test: &dyn Fn(&Summary, i64) -> bool,
+        hit: &dyn Fn(&Run, i64) -> bool,
+        accept: &dyn Fn(&Spot) -> bool,
+    ) -> Result<Option<u64>, Error> {
+        let mut at = from;
+        while at < to {
+            let Some((found, entered)) =
+                self.frame
+                    .within(self.order, (at, to), &mut |order, low, high, shift| {
+                        order.find(
+                            low,
+                            high,
+                            &|summary| test(summary, shift),
+                            &|run| hit(run, shift),
+                            false,
+                        )
+                    })?
+            else {
+                return Ok(None);
+            };
+            // A run the descent found past where it started begins there, so `hit` read the item.
+            if !entered {
+                return Ok(Some(found));
+            }
+            let spot = self
+                .frame
+                .seek(self.order, found)?
+                .ok_or_else(|| Error::mismatch("a branch position past the order"))?;
+            if accept(&spot) {
+                return Ok(Some(found));
+            }
+            at = (found + u64::from(spot.run.len - spot.offset)).min(self.frame.span(found));
+        }
+        Ok(None)
     }
 
     /// Integrate an insert whose record resolved its left origin at `left`.
     pub fn place(&self, left: Option<&Spot>) -> Result<Placement, Error> {
+        let reads = self.order.reads();
+        let base = self.base;
         let total = self.frame.total();
-        let my_left = left.map(|spot| self.frame.branch(spot.total));
-        let start = my_left.map_or(0, |at| at + 1);
-        let mine = my_left.map_or(-1, signed);
-        let mut dest = start;
-        let mut at = start;
-        let mut scanned = 0u64;
-        while at < total {
-            let spot = self
-                .frame
-                .seek(self.order, at)?
-                .ok_or_else(|| Error::mismatch("a branch position past the order"))?;
-            if self.absent(&spot) {
-                at = self.frame.present(self.order, at, self.base)?;
-                continue;
+        let mine = left.map(|spot| self.frame.branch(spot.total));
+        let start = mine.map_or(0, |at| at + 1);
+        // The item right after the origin is the least stop any search answers: when the record
+        // knows it, by its seq or as its writer's own, none needs to run.
+        let first = match self.frame.seek(self.order, start)? {
+            Some(spot) if start < total => {
+                !absent(spot.run.dropped, base)
+                    && (seen(spot.tag().seq, base)
+                        || self.order.author(&spot.run) == self.frame.writer)
             }
-            if self.known(&spot) {
-                break;
+            _ => false,
+        };
+        // The first item past the left origin's subtree (one no deeper than it) or the record knows
+        // by its seq: one descent answers both.
+        let depth = match (mine, left) {
+            (Some(at), Some(spot)) => i64::from(self.frame.depth(at, spot)),
+            _ => i64::MIN,
+        };
+        let mut stop = if first {
+            start
+        } else {
+            self.first(
+                (start, total),
+                &|summary, shift| {
+                    i64::from(summary.depth) + shift <= depth
+                        || summary.earliest <= base
+                        || summary.latest >= FOLD
+                        || summary.dropped > base
+                },
+                &|run, shift| {
+                    i64::from(run.depth) + shift <= depth
+                        || (!absent(run.dropped, base) && seen(run.tag(0).seq, base))
+                },
+                &|spot| {
+                    i64::from(spot.depth()) <= depth
+                        || (!absent(spot.run.dropped, base) && seen(spot.tag().seq, base))
+                },
+            )?
+            .unwrap_or(total)
+        };
+        if stop > start {
+            let origin = left.map(Spot::id);
+            // What stands in the origin's subtree descends from it, so was placed no earlier.
+            let floor = left.map_or(base, |spot| base.max(spot.tag().seq.saturating_sub(1)));
+            for own in self.order.own.after(self.frame.writer, floor) {
+                let inside = origin.filter(|origin| {
+                    origin.writer == own.first.writer
+                        && origin.clock >= own.first.clock
+                        && origin.clock + 1 < own.first.clock + u64::from(own.len)
+                });
+                let at = match inside {
+                    Some(origin) => self.spot(&origin.add(1))?,
+                    None => self.spot(&own.first)?,
+                };
+                let at = self.frame.branch(at.total);
+                if at >= start && at < stop {
+                    stop = at;
+                }
             }
-            scanned += 1;
-            let theirs = match spot.parent() {
-                Some(parent) => signed(self.position(&parent)?),
-                None => -1,
-            };
-            if theirs < mine {
-                break;
-            }
-            let rest = u64::from(spot.run.len - spot.offset);
-            at = (at + rest).min(self.frame.span(at));
-            dest = at;
         }
+        let dest = if stop > start {
+            self.frame
+                .within_last(self.order, (start, stop), &mut |order, low, high| {
+                    order.last(
+                        low,
+                        high,
+                        &|summary| summary.undropped > 0 || summary.dropped > base,
+                        &|run| !absent(run.dropped, base),
+                    )
+                })?
+                .unwrap_or(start)
+        } else {
+            start
+        };
         // The item before the destination in the branch, as a shared spot: the left origin
         // when nothing was passed.
         let pred = match (dest, left) {
@@ -121,9 +237,14 @@ impl Integrate<'_> {
             depth: canon.as_ref().map_or(0, |spot| spot.depth() + 1),
             pred: pred.map(|spot| spot.id()),
             cursor: canon,
-            scanned,
+            visits: self.order.reads() - reads,
         })
     }
+}
+
+/// Whether a record at `base` knows a placement at `seq` by its seq alone.
+const fn seen(seq: u64, base: u64) -> bool {
+    seq <= base || seq >= FOLD
 }
 
 /// Placed seqs from here up are a `B`'s fold, past every entry: what a record folds there is its
@@ -146,8 +267,4 @@ pub fn known(
     writer: crate::id::Writer,
 ) -> bool {
     seq <= base || seq >= FOLD || run_writer == writer
-}
-
-fn signed(value: u64) -> i64 {
-    i64::try_from(value).unwrap_or(i64::MAX)
 }

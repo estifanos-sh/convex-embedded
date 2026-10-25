@@ -33,7 +33,7 @@ import { Writers } from "./codec";
 import { Collect } from "./collect";
 import { Frame, type Override } from "./frame";
 import { Held, MARK, OVERRIDE } from "./held";
-import { FOLD } from "./integrate";
+import { FOLD, type Own } from "./integrate";
 import { Lane } from "./lane";
 import { Marks } from "./marks";
 import type { Mint } from "./mint";
@@ -59,8 +59,8 @@ export interface Placed {
   readonly op: OpForm;
   readonly rank: number;
   readonly len: number;
-  /** The items integration compared it with: its placement's cost, for the cost report. */
-  readonly scanned: number;
+  /** Order-tree nodes its placement's descents stepped onto: its cost, for the cost report. */
+  readonly visits: number;
 }
 
 /**
@@ -267,6 +267,8 @@ export interface Roots {
   readonly starts: Item | undefined;
   /** The field's reclaims (`Aliases`), which every author in its order is read through. */
   readonly aliases: Aliases;
+  /** `Order.own`. */
+  readonly own: Held<Own>;
 }
 
 /**
@@ -485,6 +487,7 @@ export class Text {
       marks: this.rich?.view.persist(nodes, hashes),
       starts: this.rich?.starts.persist(nodes, hashes),
       aliases: this.order.aliases,
+      own: this.order.own.clone(),
     };
   }
 
@@ -555,6 +558,7 @@ export class Text {
     const text = new Text(container);
     text.order = Order.open(container, roots.order, locator);
     text.order.aliases = roots.aliases;
+    text.order.own = roots.own.clone();
     text.view = View.open(container, roots.view);
     text.overrides = new Held(OVERRIDE, overrides);
     text.marks = new Held(MARK, marks);
@@ -734,7 +738,7 @@ export class Text {
         op: { kind: "text", op: { kind: "insert", left: canon, first, text } },
         rank: placement.rank,
         len,
-        scanned: placement.scanned,
+        visits: placement.visits,
       },
     ];
   }
@@ -765,7 +769,7 @@ export class Text {
         op: { kind: "mark", op: new MarkOp(interval, edit.key, edit.value) },
         rank,
         len: last + 1 - rank,
-        scanned: 0,
+        visits: 0,
       });
     }
     return out;
@@ -811,7 +815,7 @@ export class Text {
           ? read
           : this.#ends(interval.first, interval.last);
       const [rank, len] = this.#delete(low, high, tag);
-      out.push({ op: { kind: "text", op: { kind: "delete", interval } }, rank, len, scanned: 0 });
+      out.push({ op: { kind: "text", op: { kind: "delete", interval } }, rank, len, visits: 0 });
     }
     return out;
   }

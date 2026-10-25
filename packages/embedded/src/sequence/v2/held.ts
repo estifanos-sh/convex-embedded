@@ -14,6 +14,7 @@
 import type { Id, Writer } from "../id";
 import { Starts } from "../starts";
 import type { Override } from "./frame";
+import type { Own } from "./integrate";
 import type { Mark } from "./text";
 
 /** What a container holds per writer, read off each entry. */
@@ -90,6 +91,30 @@ class Marked implements Track<Mark> {
 export const OVERRIDE: Track<Override> = new Overrides();
 
 export const MARK: Track<Mark> = new Marked();
+
+class Owned implements Track<Own> {
+  writer(held: Own): Writer {
+    return held.writer;
+  }
+
+  seq(held: Own): number {
+    return held.seq;
+  }
+
+  pin(held: Own): number {
+    return held.seq;
+  }
+
+  names(): readonly (Id | undefined)[] {
+    return [];
+  }
+
+  with(held: Own, writer: Writer): Own {
+    return { ...held, writer };
+  }
+}
+
+export const OWN: Track<Own> = new Owned();
 
 interface List<T> {
   readonly writer: Writer;

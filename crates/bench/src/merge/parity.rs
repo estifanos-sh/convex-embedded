@@ -151,6 +151,24 @@ fn scale(dir: &str) -> Result<(), String> {
 
 pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
     match arguments {
+        [command, origin, own, ks] if command == "v2" && origin == "origin" => {
+            let ks = ks
+                .split(',')
+                .map(|k| k.parse::<usize>().map_err(|error| format!("{k}: {error}")))
+                .collect::<Result<Vec<_>, _>>()?;
+            for line in v2::origin(&ks, own)? {
+                println!("{line}");
+            }
+            Ok(())
+        }
+        [command, void, limit, writers, k, traces @ ..] if command == "v2" && void == "void" => {
+            let number = |text: &str| text.parse::<usize>().map_err(|error| format!("{text}: {error}"));
+            let (limit, writers, k) = (number(limit)?, number(writers)?, number(k)?);
+            for trace in traces {
+                println!("{}", v2::replay(trace, writers, k, false, 0, Some(limit))?);
+            }
+            Ok(())
+        }
         [command, reclaims, every, rich, writers, k, traces @ ..]
             if command == "v2" && reclaims == "reclaims" && rich == "rich" =>
         {
@@ -158,7 +176,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
             let every = every.parse::<u64>().map_err(|error| format!("{every}: {error}"))?;
             let (writers, k) = (number(writers)?, number(k)?);
             for trace in traces {
-                println!("{}", v2::replay(trace, writers, k, true, every)?);
+                println!("{}", v2::replay(trace, writers, k, true, every, None)?);
             }
             Ok(())
         }
@@ -169,7 +187,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
             let every = every.parse::<u64>().map_err(|error| format!("{every}: {error}"))?;
             let (writers, k) = (number(writers)?, number(k)?);
             for trace in traces {
-                println!("{}", v2::replay(trace, writers, k, false, every)?);
+                println!("{}", v2::replay(trace, writers, k, false, every, None)?);
             }
             Ok(())
         }
@@ -177,7 +195,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
             let number = |text: &str| text.parse::<usize>().map_err(|error| format!("{text}: {error}"));
             let (writers, k) = (number(writers)?, number(k)?);
             for trace in traces {
-                println!("{}", v2::replay(trace, writers, k, true, 0)?);
+                println!("{}", v2::replay(trace, writers, k, true, 0, None)?);
             }
             Ok(())
         }
@@ -185,7 +203,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
             let number = |text: &str| text.parse::<usize>().map_err(|error| format!("{text}: {error}"));
             let (writers, k) = (number(writers)?, number(k)?);
             for trace in traces {
-                println!("{}", v2::replay(trace, writers, k, false, 0)?);
+                println!("{}", v2::replay(trace, writers, k, false, 0, None)?);
             }
             Ok(())
         }

@@ -47,16 +47,19 @@ A row a version replaced is read
 by no version from that one on, so collection never takes a row a retained version reads.
 
 Inside a text, a list or a tree, collection is a causal event (`component/sequenced/drops.ts`,
-`sequence/v2/collect.ts`). When a batch moves the floor, every writer's overrides and marks at or
-below it expire, and a tombstone whose delete and `named` watermark the floor has passed is
-dropped by an entry of the deployment's writer at its own seq, which takes it out of every view
-from that seq on, on every replica, as many runs as the batch's log page has room for, the rest in
+`sequence/v2/collect.ts`). When a batch moves the floor, every writer's overrides, marks and
+own runs (`Order::own`, "Conflicts", Positions) at or below it expire, and a tombstone whose delete
+and `named` watermark the floor has passed is dropped by an entry of the deployment's writer that
+carries the ordinal of the commit it rides with and applies after that commit's records ("Fields"),
+which takes it out of every view at that ordinal on, on every replica, as many runs as the batch's log page has room for, the rest in
 a later batch. In a text, no queued record may name it (`queueNames`: an insert's left origin and a range's
 ends, one row each beside the record's queue row and gone with it when it is placed, so a batch reads
 only the names of the runs it would drop); in a list or a tree, its
 delete or retraction stands at or below the oldest `needs` of the field's queued records. A record
 standing past the drop passes over it: it is absent from that record ("Conflicts", Positions). A dropped run's bytes
-are purged once the floor has passed its drop and its `named` watermark (the newest seq a
+are purged once the floor has reached its drop's ordinal (a commit earlier than a drop at a seq of
+its own would allow, and no later: a record based at that ordinal already reads the run absent) and
+passed its `named` watermark (the newest seq a
 placement made it readable at as an origin, or as a tombstone in the gap an insertion point
 opens), and, at a text's head, once its drop stands at or below the lowest floor of the text's
 standing overrides, unless an override carries or names it: the items it parents take its place under its
