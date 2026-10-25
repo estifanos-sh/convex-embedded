@@ -207,6 +207,7 @@ export class ResetCheck {
     for (let n = 0; n < ROWS; n += 1) await reader.mutation(seed, { run: held, n, text: `${n}` });
     await reader.until<Kinds[]>(rows, { run: held }, (answer) => answer.length === ROWS);
     await reader.idle();
+    diagnose = () => "";
     await reader.destroy();
     const heldSince = Date.now() / 1000;
     await ResetCheck.stamp({ wire: CURRENT_WIRE_CONTRACT_ID, resetting: true });
@@ -219,16 +220,24 @@ export class ResetCheck {
       () => undefined,
       (error: unknown) => ResetCheck.code(error),
     );
-    const revived = ResetCheck.current(live);
+    let standingRevived = false;
+    const revived = ResetCheck.current(live).then(() => {
+      standingRevived = true;
+    });
     const heldSent = new Sent();
     const reviver = device("reviver", heldSent);
     await reviver.open(true);
+    diagnose = () =>
+      `: the stamp ${standingRevived ? "read current again" : "did not read current again"}, the reviver sent ${heldSent.identities} identity reads and ${heldSent.resets} resets, and is ${JSON.stringify(reviver.state())}`;
+    phase = "held reset";
     await revived;
+    phase = "held answer";
     const heldAfter = await reviver.until<Kinds[]>(
       rows,
       { run: held },
       (answer) => answer.length === ROWS && answer.every((row) => row.text === ""),
     );
+    diagnose = () => "";
     await reviver.destroy();
     const heldSlices = await ResetCheck.slices(log, heldSince, hosted);
     await live.close();

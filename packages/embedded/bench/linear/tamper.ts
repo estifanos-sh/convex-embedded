@@ -15,7 +15,10 @@ export type Breaks = "rows" | "members";
 /**
  * Which side the `mismatch` check builds against another wire contract, `FOREIGN`:
  * - `device`: every contract id the device sends names it, as a device built against another
- *   contract sends, so the deployment answers its identity read `EMBEDDED_PROTOCOL_MISMATCH`.
+ *   contract sends, so the deployment answers its identity read `EMBEDDED_PROTOCOL_MISMATCH`; and
+ *   every contract id the device receives has this tree's and `FOREIGN` swapped, so the device
+ *   reads the deployment's refusal as one built against `FOREIGN` reads it: expecting another
+ *   contract, never its own, which a device takes as a reset of the deployment's state.
  * - `deployment`: each identity answer the device receives is the refusal a deployment built
  *   against it answers this device's contract with.
  */
@@ -47,11 +50,21 @@ export class Tamper {
   /** `text` as the device receives it. */
   frame(text: string): string {
     if (this.speaks === "deployment") return this.refuse(text);
+    if (this.speaks === "device") return this.swap(text);
     if (this.breaks === null) return text;
     const frame: unknown = JSON.parse(text);
     if (!this.alter(frame, this.breaks)) return text;
     this.tampered += 1;
     return JSON.stringify(frame);
+  }
+
+  /** `text` with this tree's wire contract and `FOREIGN` named in each other's place. */
+  private swap(text: string): string {
+    if (!text.includes(CURRENT_WIRE_CONTRACT_ID) && !text.includes(FOREIGN)) return text;
+    this.tampered += 1;
+    return text.replace(new RegExp(`${CURRENT_WIRE_CONTRACT_ID}|${FOREIGN}`, "g"), (id) =>
+      id === FOREIGN ? CURRENT_WIRE_CONTRACT_ID : FOREIGN,
+    );
   }
 
   /** `text` with each identity answer it carries the refusal a deployment of `FOREIGN` answers. */

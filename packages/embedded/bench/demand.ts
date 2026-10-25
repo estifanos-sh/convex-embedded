@@ -217,14 +217,14 @@ class Traffic {
   private readonly frames = new Map<string, { frames: number; bytes: number }>();
   /** Every frame past the setup, in order: its stage, direction, kind and bytes. */
   readonly sequence: string[] = [];
-  /** Acks answered whose transition to their commit has not arrived yet. */
+  /** Pages acknowledged whose transition to their commit has not arrived yet. */
   private owed = 0;
-  /** Acks answered and followed by their transition, not yet waited for. */
+  /** Pages acknowledged and followed by their transition, not yet waited for. */
   private settled = 0;
   private waiter: { count: number; done: () => void } | undefined;
 
   /**
-   * Resolves once `count` more acks are answered and the transition to each one's commit has
+   * Resolves once `count` more pages are acknowledged and the transition to each ack's commit has
    * arrived, which carries any page run the ack's write caused: `idle` does not wait for an ack.
    */
   async acked(count: number): Promise<void> {
@@ -286,7 +286,7 @@ class Traffic {
       }
     } else if (frame.type === "MutationResponse" && typeof frame.requestId === "number") {
       const kind = this.mutations.get(frame.requestId) ?? "?";
-      if (kind.endsWith(" ack")) this.owed += 1;
+      if (kind.endsWith(" ack")) this.owed += Traffic.acknowledged(frame.result);
       labels.push(`response ${kind} ${Traffic.shape(frame.result)}`.trim());
     } else labels.push(String(frame.type));
     this.count(`${stage} < ${labels.join(", ")}`, text.length);
@@ -305,6 +305,11 @@ class Traffic {
     const request = record(first) && record(first.request) ? first.request : first;
     const kind = record(request) && typeof request.kind === "string" ? request.kind : "";
     return `${String(path)}${kind === "" ? "" : ` ${kind}`}`;
+  }
+
+  /** The pages an ack applied: one ack names every page the device owes (docs/laws/pages.md). */
+  private static acknowledged(result: unknown): number {
+    return record(result) && typeof result.acknowledged === "number" ? result.acknowledged : 0;
   }
 
   /** What an answer carries: a watch's base, bodies, removals and part, a hold's closed pages. */
