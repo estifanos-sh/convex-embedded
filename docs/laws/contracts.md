@@ -106,7 +106,8 @@ carrying every write they had not sent ("The outbox"). Precisely:
   subscribers keep what they held, loading where they held nothing, and its next answer is the
   reset's end (`crates/remote/src/sync/client.rs`, `apply`); a page, push or other round trip of its
   own so refused is held, and sent again under a new request number once its identity read answers
-  that the reset ended (`Operations::hold`). A hosted mutation an application called is answered the
+  that the reset ended (`Operations::hold`); one sent before that answer whose refusal arrives
+  after it (a failed mutation's answer and a transition are sent apart) is sent again at once. A hosted mutation an application called is answered the
   refusal, as Convex's client would be. The background passes (batches, floors, sweeps, detached and
   page passes) do nothing until it ends.
 - Once it ends, the stamp is current, every collaborative field of every app row is its kind's empty

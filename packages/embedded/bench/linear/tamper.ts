@@ -28,14 +28,22 @@ export type Speaks = "device" | "deployment";
 export const FOREIGN = "0".repeat(64);
 
 /**
- * A fault in the frames the deployment sends, for the `refused` and `withheld` checks alone. No
+ * A fault in the frames the deployment sends, for the `refused` and `withheld` checks, and the
+ * order of the `reset` check's (`late`, an order a deployment may send in). No
  * deployment answers so, and no value a deployment holds makes the store refuse a page or a hold
  * fail its grant, so only a fault reaches those paths. Shipped code never reaches this file.
  */
 export class Tamper {
   breaks: Breaks | null = null;
   speaks: Speaks | null = null;
-  /** The frames altered. */
+  /**
+   * Whether each refusal of a reset (`EMBEDDED_PROTOCOL_MISMATCH` answering a mutation) reaches the
+   * device only after the identity answer that the reset ended, as Convex may send them: a failed
+   * mutation's answer and a transition are sent apart, so a refusal computed before the reset's
+   * last slice can arrive after the transition that slice caused.
+   */
+  late = false;
+  /** The frames altered or held back. */
   tampered = 0;
 
   /** `text` as the deployment receives it. */
@@ -56,6 +64,23 @@ export class Tamper {
     if (!this.alter(frame, this.breaks)) return text;
     this.tampered += 1;
     return JSON.stringify(frame);
+  }
+
+  /** The frames to hand the device on receiving `text`, in order, holding back in `withheld`. */
+  order(text: string, withheld: string[]): string[] {
+    if (!this.late) return [text];
+    const frame = record(JSON.parse(text));
+    if (
+      frame?.type === "MutationResponse" &&
+      frame.success === false &&
+      record(frame.errorData)?.code === "EMBEDDED_PROTOCOL_MISMATCH"
+    ) {
+      this.tampered += 1;
+      withheld.push(text);
+      return [];
+    }
+    if (withheld.length === 0 || !ended(frame)) return [text];
+    return [text, ...withheld.splice(0)];
   }
 
   /** `text` with this tree's wire contract and `FOREIGN` named in each other's place. */
@@ -119,6 +144,23 @@ export class Tamper {
     for (const field of Object.values(fields)) found = this.alter(field, breaks) || found;
     return found;
   }
+}
+
+/** Whether `frame` is a transition carrying an identity answer that names no reset. */
+function ended(frame: Record<string, unknown> | undefined): boolean {
+  const modifications = frame?.modifications;
+  if (frame?.type !== "Transition" || !Array.isArray(modifications)) return false;
+  return modifications.some((modification: unknown) => {
+    const fields = record(modification);
+    const value = record(fields?.value);
+    return (
+      fields?.type === "QueryUpdated" &&
+      value !== undefined &&
+      "deployment" in value &&
+      "contractId" in value &&
+      !("resetting" in value)
+    );
+  });
 }
 
 /** Names `FOREIGN` for every contract id `value` holds; whether it held one. */

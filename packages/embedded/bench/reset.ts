@@ -12,6 +12,7 @@ import { record, text } from "../src/lib/record";
 import { Footprint } from "./linear/footprint";
 import type { Row as Measured } from "./linear/measure";
 import { Replica } from "./linear/replica";
+import type { Instruments } from "./linear/threaded";
 import { FOREIGN } from "./linear/tamper";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
@@ -89,10 +90,12 @@ class Sent {
  *    every answer a hosted watch received is the old state, the refusal, or the reset state, never
  *    a mix; the device's first answer is the reset state; the app's plain columns and rows stand,
  *    every collaborative field is its kind's empty value, the searched copy is emptied; a write
- *    after it lands, and another fresh device converges on it.
+ *    after it lands, and another fresh device converges on it. Each refusal of the device's own
+ *    round trips reaches it only after the identity answer that the reset ended (`Tamper.late`),
+ *    an order Convex may send them in, which must not leave a round trip held.
  * 2. `held`: the stamp says a reset runs and no slice is scheduled: a hosted query and a hosted
  *    mutation are refused `EMBEDDED_PROTOCOL_MISMATCH`, and the next device's reset schedules the
- *    slice again, which runs it to the end.
+ *    slice again, which runs it to the end; a write that device makes before it ends lands after.
  */
 export class ResetCheck {
   constructor(private readonly setting: Setting) {}
@@ -114,12 +117,8 @@ export class ResetCheck {
     const hosted = new ConvexHttpClient(url);
     const live = new ConvexClient(url);
     const run = crypto.randomUUID().slice(0, 8);
-    const device = (name: string, sent?: Sent) =>
-      new Replica(
-        join(stores, `reset-${name}-${run}.db`),
-        url,
-        sent === undefined ? {} : { taps: { sent: sent.tap } },
-      );
+    const device = (name: string, instruments: Instruments = {}) =>
+      new Replica(join(stores, `reset-${name}-${run}.db`), url, instruments);
 
     const writer = device("writer");
     await writer.open(true);
@@ -158,7 +157,7 @@ export class ResetCheck {
     );
     const current = ResetCheck.current(live);
     const sent = new Sent();
-    const reader = device("reader", sent);
+    const reader = device("reader", { taps: { sent: sent.tap }, late: true });
     const firsts: Kinds[][] = [];
     await reader.open(true);
     const stopFirst = reader.watch<Kinds[]>(rows, { run }, (answer) => firsts.push(answer));
@@ -172,6 +171,7 @@ export class ResetCheck {
       (answer) => answer.length === ROWS && answer.every((row) => row.text === ""),
     );
     unwatch();
+    const detectLate = await reader.tamper(null);
     const resetMs = Math.round(performance.now() - started);
     const afterHosted = (await hosted.query(rows, { run })) as Kinds[];
     const searchedAfter = ((await hosted.query(titleSearch, { run, query: WORD })) as Json[])
@@ -200,6 +200,8 @@ export class ResetCheck {
       (answer) => JSON.stringify(answer) === JSON.stringify(edited),
     );
     await late.destroy();
+    phase = "slices";
+    diagnose = () => "";
     const detected = await ResetCheck.slices(log, since, hosted);
 
     phase = "held";
@@ -225,8 +227,9 @@ export class ResetCheck {
       standingRevived = true;
     });
     const heldSent = new Sent();
-    const reviver = device("reviver", heldSent);
+    const reviver = device("reviver", { taps: { sent: heldSent.tap }, late: true });
     await reviver.open(true);
+    await reviver.mutation(seed, { run: `${run}:late`, n: 0, text: WORD });
     diagnose = () =>
       `: the stamp ${standingRevived ? "read current again" : "did not read current again"}, the reviver sent ${heldSent.identities} identity reads and ${heldSent.resets} resets, and is ${JSON.stringify(reviver.state())}`;
     phase = "held reset";
@@ -237,8 +240,12 @@ export class ResetCheck {
       { run: held },
       (answer) => answer.length === ROWS && answer.every((row) => row.text === ""),
     );
+    phase = "held push";
+    await reviver.idle();
     diagnose = () => "";
+    const heldLate = await reviver.tamper(null);
     await reviver.destroy();
+    phase = "held slices";
     const heldSlices = await ResetCheck.slices(log, heldSince, hosted);
     await live.close();
     clearTimeout(guard);
@@ -339,6 +346,7 @@ export class ResetCheck {
       bulk: { rows: scale, chars: size },
       detect: {
         sent: detectSent,
+        late: detectLate,
         refusalsSeen: seen.filter((answer) => answer === MISMATCH).length,
         answersSeen: seen.length,
         slices: detected,
@@ -346,6 +354,7 @@ export class ResetCheck {
       },
       held: {
         sent: { identities: heldSent.identities, resets: heldSent.resets },
+        late: heldLate,
         slices: heldSlices,
         total: total(heldSlices),
       },
@@ -419,14 +428,18 @@ export class ResetCheck {
     await hosted.mutation(mark, {});
     const marked = () =>
       lines().filter((event) => event.identifier === "sequencer:mark").length > marks;
-    if (!marked())
-      await new Promise<void>((resolve) => {
-        const watcher = watch(dirname(log), () => {
-          if (!marked()) return;
-          watcher.close();
-          resolve();
-        });
+    // The watch is armed before the log is read: a line written between a read and a later watch
+    // wakes nothing, and nothing writes after the mark.
+    await new Promise<void>((resolve) => {
+      const watcher = watch(dirname(log), () => {
+        if (!marked()) return;
+        watcher.close();
+        resolve();
       });
+      if (!marked()) return;
+      watcher.close();
+      resolve();
+    });
     return lines()
       .filter(
         (event) => event.componentPath === "embedded" && event.identifier === "contracts:step",

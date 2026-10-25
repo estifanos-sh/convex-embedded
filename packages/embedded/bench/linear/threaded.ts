@@ -60,6 +60,8 @@ export interface Instruments {
   readonly down?: boolean;
   /** The side built against another wire contract from the first connection. */
   readonly speaks?: Speaks;
+  /** Whether each refusal of a reset reaches the device late (`Tamper.late`). */
+  readonly late?: boolean;
   /** Each upload over a paced uplink: its size and POST, answered to the device after `answered`. */
   readonly posts?: {
     readonly posted: (size: number, post: [number, number]) => void;
@@ -234,7 +236,7 @@ export class Threaded {
     const { port1, port2 } = new MessageChannel();
     this.probe = port1;
     port1.on("message", (told: Told) => void this.told(port1, told));
-    const { taps, posts, speaks } = this.instruments;
+    const { taps, posts, speaks, late } = this.instruments;
     const data: DeviceWorkerData = {
       path,
       probe: port2,
@@ -245,6 +247,7 @@ export class Threaded {
       ...(this.down ? { down: true } : {}),
       ...(posts === undefined ? {} : { posts: true }),
       ...(speaks === undefined ? {} : { speaks }),
+      ...(late === true ? { late } : {}),
     };
     return { data, transfer: [port2] };
   }

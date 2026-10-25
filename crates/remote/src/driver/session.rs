@@ -18,7 +18,8 @@ use crate::{
     store::Store,
     sync::{
         Answered, AuthenticationToken, ClientMessage, FunctionResult, SerializedArgs,
-        ServerMessage, SessionId, SessionRequestSeqNumber, SubscriberId, SyncClient, Value,
+        ServerMessage, SessionId, SessionRequestSeqNumber, SubscriberId, SyncClient, UdfPath,
+        Value,
     },
     ConvexArgs, RemoteError, RemoteResult, RemoteTick,
 };
@@ -603,6 +604,23 @@ impl Session {
         self.ops.mutation(request, waiter);
         self.need()?;
         Ok(request)
+    }
+
+    /// Sends again, each under a new request number, the round trips the deployment refused while
+    /// its state was reset (`Operations::hold`).
+    pub(crate) fn resend(
+        &mut self,
+        refused: Vec<(Waiter, UdfPath, SerializedArgs)>,
+    ) -> RemoteResult<()> {
+        if refused.is_empty() {
+            return Ok(());
+        }
+        for (waiter, path, args) in refused {
+            let at = self.clock.wall_ms();
+            let request = self.base.mutation(path, args, at);
+            self.ops.mutation(request, waiter);
+        }
+        self.need()
     }
 
     /// Asks for the token the host's identity call `call` authenticates with, or reads the

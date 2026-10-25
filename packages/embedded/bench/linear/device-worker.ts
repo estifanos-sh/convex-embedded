@@ -47,6 +47,8 @@ export interface DeviceWorkerData {
   readonly posts?: boolean;
   /** The side built against another wire contract from the first connection (`tamper.ts`). */
   readonly speaks?: Speaks;
+  /** Whether each refusal of a reset reaches the device late (`Tamper.late`). */
+  readonly late?: boolean;
 }
 
 /**
@@ -118,6 +120,7 @@ class DeviceHost implements ThreadHost {
     this.fault = Fault.wrap(this.artifact.module);
     this.tapped = data.taps !== undefined;
     this.tamper.speaks = data.speaks ?? null;
+    this.tamper.late = data.late === true;
     this.outage = new Outage(this.tap(new WsDialer()), data.down === true);
     this.performers = {
       dialer: this.outage,
@@ -235,13 +238,15 @@ class DeviceHost implements ThreadHost {
     };
     return {
       dial: (socket, url, headers, events) => {
+        const withheld: string[] = [];
         const line = dialer.dial(socket, url, headers, {
           open: () => events.open(),
           gone: (reason) => events.gone(reason),
-          message: (received) => {
-            const text = this.tamper.frame(received);
-            told("received", text);
-            return events.message(text);
+          message: async (received) => {
+            for (const text of this.tamper.order(this.tamper.frame(received), withheld)) {
+              told("received", text);
+              await events.message(text);
+            }
           },
         });
         return {
@@ -310,6 +315,7 @@ function decodeData(input: unknown): DeviceWorkerData | undefined {
       : { taps: { sent: taps.sent === true, received: taps.received === true } }),
     ...(fields?.down === true ? { down: true } : {}),
     ...(fields?.posts === true ? { posts: true } : {}),
+    ...(fields?.late === true ? { late: true } : {}),
     ...(fields?.speaks === "device" || fields?.speaks === "deployment"
       ? { speaks: fields.speaks }
       : {}),

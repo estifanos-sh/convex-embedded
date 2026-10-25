@@ -125,6 +125,10 @@ pub struct Operations {
     /// The round trips the deployment refused while its state is reset to this build's contract,
     /// in request order, each sent again once a parked identity read answers that it ended.
     held: Vec<(Waiter, UdfPath, SerializedArgs)>,
+    /// The first request numbered after the identity read last answered that no reset runs: a
+    /// refusal of a round trip numbered below it was read before that answer, and a failed
+    /// mutation's answer and a transition are sent apart, so it can arrive after the answer.
+    ended: SessionRequestSeqNumber,
     mutations: BTreeMap<SessionRequestSeqNumber, Waiter>,
     /// The claims of the POSTs unanswered, kept whole so a walk's step shares them.
     posts: Arc<[UploadClaim]>,
@@ -428,13 +432,30 @@ impl Operations {
         self.parked.push((subscriber, waiter, stamp));
     }
 
-    /// Holds a round trip the deployment refused while its state is reset, to send again.
-    pub(crate) fn hold(&mut self, waiter: Waiter, path: UdfPath, args: SerializedArgs) {
+    /// Takes a round trip numbered `request` the deployment refused while its state is reset:
+    /// answered back when the identity read already answered that the reset ended after it was
+    /// sent, so it goes again at once; held to send again once the identity read so answers.
+    pub(crate) fn hold(
+        &mut self,
+        request: SessionRequestSeqNumber,
+        waiter: Waiter,
+        path: UdfPath,
+        args: SerializedArgs,
+    ) -> Option<(Waiter, UdfPath, SerializedArgs)> {
+        if request < self.ended {
+            return Some((waiter, path, args));
+        }
         self.held.push((waiter, path, args));
+        None
     }
 
-    /// The held round trips, taken off the table in request order.
-    pub(crate) fn held(&mut self) -> Vec<(Waiter, UdfPath, SerializedArgs)> {
+    /// The identity read answered that no reset runs while `next` numbers the next request: the
+    /// held round trips, taken off the table in request order.
+    pub(crate) fn held(
+        &mut self,
+        next: SessionRequestSeqNumber,
+    ) -> Vec<(Waiter, UdfPath, SerializedArgs)> {
+        self.ended = next;
         std::mem::take(&mut self.held)
     }
 

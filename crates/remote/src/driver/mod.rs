@@ -949,7 +949,13 @@ impl RemoteDriver {
             return Ok(());
         }
         if let Some((path, args)) = refused {
-            self.session.ops.hold(waiter, path, args);
+            if let Some(again) = self
+                .session
+                .ops
+                .hold(answered.request_id, waiter, path, args)
+            {
+                self.session.resend(vec![again])?;
+            }
             return Ok(());
         }
         self.continued(waiter, answered.result, at, tick)
@@ -976,15 +982,8 @@ impl RemoteDriver {
                 continue;
             }
             if matches!(waiter, Waiter::Identity { .. }) {
-                let held = self.session.ops.held();
-                if !held.is_empty() {
-                    for (held, path, args) in held {
-                        let at = self.session.clock.wall_ms();
-                        let request = self.session.base.mutation(path, args, at);
-                        self.session.ops.mutation(request, held);
-                    }
-                    self.session.need()?;
-                }
+                let held = self.session.ops.held(self.session.base.next_request());
+                self.session.resend(held)?;
             }
             let Some(result) = self.session.base.take(subscriber) else {
                 continue;
