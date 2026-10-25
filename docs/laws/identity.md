@@ -232,7 +232,8 @@ unplace's target), and applies only where they hold, so no op lands by position 
   that inserts it, and the deployment, before a handler runs, maps each minted id at any position
   of its arguments to the hosted row a replay inserted for it through its insertions, leaving one
   no replay inserted as it came, a row it does not hold. A mutation's argument naming a hosted id
-  the device holds no row of is `EMBEDDED_UNSUPPORTED`.
+  the device holds no row of names a row the device's run reads as missing; online, a refusal
+  that follows is the deployment's to answer ("Settlement and durability", a refusal online).
   Localizing a row costs the references it holds, never the size of a table. A row the device wrote stays held by its write until it settles, and then until every held page has answered after the deployment committed it (an answer at the same time is no proof it was read after), and from then only while a held query lists it, so a row another device deletes before any of this device's pages lists it still leaves. A device's delete
   never erases the hosted id its row maps to: a settlement that maps the row while the deleting
   mutation runs is kept, so a later replay naming the row still binds to it.

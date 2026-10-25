@@ -120,6 +120,24 @@ by it as a hosted insert is, and reaches every device by sync. Collaborative fie
 never conflict: a record whose run compiles what it carries merges with every other writer's entry
 since its base, and one whose run writes otherwise is Head ("Fields"); nothing is sent again.
 
+A refusal online: online, a replicated mutation's outcome is the deployment's run; a device run
+that throws leaves nothing to replay, so the call goes to the deployment. A run that returns is
+decided there by its record's replay; one that throws commits and records nothing, so the call
+itself is sent, as a client's call of the mutation (a hosted run, `crates/kernel/src/dispatch.rs`,
+`decides`), and answers what the deployment answers, its value or its error; what it wrote reaches
+the device through the pages that hold it. Online the store is only part of what a handler reads
+(a row a released page showed has left the device, a row no held page lists was never on it), so
+the device's throw is no answer, as a query that showed a row is no proof a mutation finds it
+(Principle 1). The call is a barrier in the push queue, never in the run queue: it is sent once
+the pushes queued before it have settled, the pushes queued after it are sent once it is
+answered, so the deployment runs one client's mutations in order, and every mutation called after
+it runs on the device and resolves at once, as ever. Offline, or once the deployment is out of
+reach before the call was sent, the store is the device's whole truth: the mutation runs on the
+device again and its outcome is the answer. A call the deployment was sent waits for its answer as
+any hosted mutation does, and nothing else waits for it. A refusal of the device's own is not the
+handler's throw and stays the device's: a bound, a field held only as a manifest, what a device
+does not run (above and "Disclosure").
+
 Optimistic updates: `client.mutation(ref, args, { optimisticUpdate })` (and `useMutation`'s
 `withOptimisticUpdate`) runs the update as Convex's client runs it
 (`browser/sync/optimistic_updates_impl.ts`) only for a mutation the deployment runs, a plain

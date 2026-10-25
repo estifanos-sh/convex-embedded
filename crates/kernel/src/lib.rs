@@ -738,9 +738,11 @@ impl Core {
         }
     }
 
-    /// The receipts of each worker that ended while a call that keeps one ran go once it settled.
+    /// The receipts of each worker that ended while a call that keeps one ran go once it settled,
+    /// and the pushes behind a deferred mutation once the deployment answered it.
     fn coordinate(&mut self) {
         for call in self.outbox.ended() {
+            self.unbar(call);
             if let Some(worker) = self.scope.settled(call) {
                 self.receipts(&mut |store| store.mutation().receipt().keep(&worker, &[]));
             }
@@ -850,6 +852,7 @@ impl Core {
                 self.watches.replicates(local);
                 if online != self.watches.online() {
                     self.calls.landed();
+                    self.hosted.settled();
                 }
                 self.schedule.take(&input);
             }

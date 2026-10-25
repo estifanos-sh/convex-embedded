@@ -192,18 +192,48 @@ impl HeldPage<'_> {
 impl Envelope<'_> {
     /// The queued push after the one `previous` names by its commit sequence and mutation id, or
     /// the front when it names none, as the push lane sends it: each image what its write changed
-    /// against its row's queued base, never rebuilt whole.
+    /// against its row's queued base, never rebuilt whole. None past the barrier: those wait for
+    /// the call the deployment answers in its place (docs/laws/settlement.md, a refusal online).
     pub fn after(
         &self,
         previous: Option<(i64, &str)>,
     ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
-        self.store.read(|txn| txn.push_envelope_after(previous))
+        let barrier = self.barrier();
+        Ok(self
+            .store
+            .read(|txn| txn.push_envelope_after(previous))?
+            .filter(|queued| barrier.is_none_or(|barrier| queued.push.commit_seq <= barrier)))
     }
 
     /// Whether a queued push follows the one `previous` names, without reading it.
     pub fn follows(&self, previous: (i64, &str)) -> Result<bool, StorageError> {
         self.store
             .read(|txn| Ok(txn.push_watermark_after(Some(previous))?.is_some()))
+    }
+
+    /// The lowest and the highest commit sequence the queued pushes hold: none, and 0, for an
+    /// empty queue.
+    pub fn span(&self) -> Result<(Option<i64>, i64), StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver.keys(&mut |keys| {
+                Ok((
+                    keys.remote_seq_low(&identity)?,
+                    keys.remote_seq_high(&identity)?,
+                ))
+            })
+        })
+    }
+
+    /// Holds back every queued push past commit sequence `barrier`, or none.
+    pub fn hold(&self, barrier: Option<i64>) {
+        self.store.barrier.write(barrier);
+    }
+
+    /// The commit sequence no queued push past is sent, while one is held.
+    #[must_use]
+    pub fn barrier(&self) -> Option<i64> {
+        self.store.barrier.read()
     }
 }
 

@@ -199,7 +199,7 @@ export class CoreRunner implements Runner {
   ): Promise<unknown> {
     const answer = await this.store.calls.call(this.request("mutation", ref, args, options));
     try {
-      return await this.answers.value(answer);
+      return await this.answers.value(answer, undefined, "M");
     } finally {
       this.watches.changes.write({ change: new Change(), source: "local" });
     }

@@ -127,6 +127,7 @@ impl EmbeddedStore {
                 loads: super::AtomicU64::new(0),
                 stages: Guarded::new(super::content::Stages::default()),
                 shapes: Guarded::new(FxHashMap::default()),
+                barrier: Guarded::new(None),
             });
             match store.and_then(|store| store.admitted(selector_key).map(|()| store)) {
                 Err(error) if !wiped && unreadable(&error) => {

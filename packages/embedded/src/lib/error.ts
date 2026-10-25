@@ -254,8 +254,11 @@ export function deployedError(
   return error;
 }
 
-/** What failed on the deployment, as Convex's client prefixes its errors: a query or an action. */
-export type HostedSource = "Q" | "A";
+/**
+ * What failed on the deployment, as Convex's client prefixes its errors: a query, a mutation or
+ * an action.
+ */
+export type HostedSource = "Q" | "M" | "A";
 
 /** @internal */
 export class IndeterminateMutationError extends EmbeddedError {

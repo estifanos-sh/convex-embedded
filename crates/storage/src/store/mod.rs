@@ -143,6 +143,9 @@ pub struct EmbeddedStore {
     stages: Guarded<content::Stages>,
     /// Every shape a page has named, by id (`Txn::shape_id`).
     shapes: Guarded<FxHashMap<u32, Arc<[String]>>>,
+    /// The commit sequence the push lane sends no queued push past, while a call the
+    /// deployment answers in its place is unanswered (docs/laws/settlement.md, a refusal online).
+    barrier: Guarded<Option<i64>>,
 }
 
 fn durable_doc_data(table: &TableDef, data: value::Value) -> value::Value {

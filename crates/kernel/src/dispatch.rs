@@ -135,17 +135,68 @@ impl Core {
         }
         let mut advanced =
             self.start_call(now, call, &request, identity, partition, Pins::default());
-        if request.kind == CallKind::Mutation
-            && self.waits()
-            && advanced
+        if request.kind == CallKind::Mutation && self.waits() {
+            let ran = advanced
                 .settled
                 .iter()
-                .any(|settled| settled.call == call && settled.ran.loading)
-        {
-            advanced.settled.retain(|settled| settled.call != call);
-            self.calls.load(call, request);
+                .find(|settled| settled.call == call)
+                .map(|settled| &settled.ran);
+            if ran.is_some_and(|ran| ran.loading) {
+                advanced.settled.retain(|settled| settled.call != call);
+                self.calls.load(call, request);
+            } else if ran.is_some_and(|ran| self.decides(&request, &ran.done)) {
+                advanced.settled.retain(|settled| settled.call != call);
+                self.defer(call, request);
+            }
         }
         self.absorb(now, advanced);
+    }
+
+    /// Whether the deployment answers the application's call of a replicated mutation whose
+    /// device run ended `done` while the deployment is reachable: online its outcome is the
+    /// deployment's run, and a run that threw leaves nothing to replay (docs/laws/settlement.md,
+    /// a refusal online). The handler's throw is an application's error, a `ConvexError` or
+    /// Convex's refusal of an argument or write; any other code is the device's own refusal.
+    fn decides(&self, request: &CallRequest, done: &Done) -> bool {
+        let Done::Threw(failure) = done else {
+            return false;
+        };
+        let deployment = match failure.code.as_deref() {
+            None | Some("EMBEDDED_INVALID_ARGUMENT") => true,
+            Some(_) => false,
+        };
+        deployment
+            && !request.internal
+            && request.job.is_none()
+            && request.replay.is_none()
+            && self
+                .handlers
+                .as_ref()
+                .is_some_and(|handlers| handlers.replicated(&request.name))
+    }
+
+    /// Hands the call `call` to the deployment, a barrier in the push queue: it is sent once the
+    /// pushes queued before it settle, and the pushes queued after it wait for its answer. The
+    /// mutations called after it run on the device as ever.
+    fn defer(&mut self, call: u32, request: CallRequest) {
+        let Ok(args @ Value::Object(_)) = Value::decode(&request.args) else {
+            return self.outbox.settle(call, not_object());
+        };
+        let barrier = match self.store.remote().envelope().span() {
+            Ok((_, high)) => high,
+            Err(error) => {
+                return self.outbox.settle(
+                    call,
+                    CoreAnswer::Failed {
+                        failure: binding::Failure::from(error),
+                    },
+                )
+            }
+        };
+        self.hosted.defer(call, request.name.clone(), args, barrier);
+        self.store.remote().envelope().hold(self.hosted.barrier());
+        self.calls.defer(call, request);
+        self.outbox.track(call);
     }
 
     /// Whether the store is being set up for the pack an install named: the calls and watches

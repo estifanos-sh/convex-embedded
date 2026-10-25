@@ -109,6 +109,10 @@ pub(crate) struct Calls {
     /// is judged and runs again once a field lands or the deployment's reachability moves
     /// (docs/laws/disclosure.md).
     loading: VecDeque<Waiting>,
+    /// The mutations the deployment answers that it has not been sent yet, oldest first: each
+    /// runs on the device again once the deployment is out of reach (docs/laws/settlement.md, a
+    /// refusal online). No mutation waits behind them.
+    deferred: VecDeque<Waiting>,
     /// A field may have landed, or reachability moved, since the loading mutations last ran.
     landed: bool,
     /// The calls judged against a gate or the partition, which the scale gates count.
@@ -125,6 +129,7 @@ impl Calls {
             blocked: Blocked::default(),
             ready: Vec::new(),
             loading: VecDeque::new(),
+            deferred: VecDeque::new(),
             landed: false,
             visits: 0,
         }
@@ -147,6 +152,7 @@ impl Calls {
                 self.blocked.remove(call);
                 self.ready.retain(|ready| ready.call != call);
                 self.loading.retain(|waiting| waiting.call != call);
+                self.deferred.retain(|waiting| waiting.call != call);
             }
             _ => {}
         }
@@ -165,6 +171,7 @@ impl Calls {
                 .drain()
                 .into_iter()
                 .chain(self.loading.drain(..))
+                .chain(self.deferred.drain(..))
             {
                 outbox.settle(waiting.call, refused.clone());
             }
@@ -181,7 +188,10 @@ impl Calls {
 
     /// Whether no call waits to run: the store may close.
     pub(crate) fn quiet(&self) -> bool {
-        self.blocked.is_empty() && self.ready.is_empty() && self.loading.is_empty()
+        self.blocked.is_empty()
+            && self.ready.is_empty()
+            && self.loading.is_empty()
+            && self.deferred.is_empty()
     }
 
     /// `call` waits for a field a held page disclosed to land, or runs behind one that does.
@@ -192,6 +202,32 @@ impl Calls {
     /// Whether a mutation waits for a field to land: every mutation after it runs behind it.
     pub(crate) fn loading(&self) -> bool {
         !self.loading.is_empty()
+    }
+
+    /// `call` waits to be sent to the deployment, which answers it.
+    pub(crate) fn defer(&mut self, call: u32, request: CallRequest) {
+        self.deferred.push_back(Waiting { call, request });
+    }
+
+    /// `call` went to the deployment: only its answer ends it now.
+    pub(crate) fn sent(&mut self, call: u32) {
+        self.deferred.retain(|waiting| waiting.call != call);
+    }
+
+    /// The deployment went out of reach before `calls` were sent to it: each runs on the device
+    /// again.
+    pub(crate) fn recall(&mut self, calls: &[u32]) {
+        let (mut recalled, kept): (VecDeque<Waiting>, VecDeque<Waiting>) =
+            std::mem::take(&mut self.deferred)
+                .into_iter()
+                .partition(|waiting| calls.contains(&waiting.call));
+        self.deferred = kept;
+        if recalled.is_empty() {
+            return;
+        }
+        recalled.append(&mut self.loading);
+        self.loading = recalled;
+        self.landed = true;
     }
 
     /// A field may have landed, or the deployment's reachability moved: the loading mutations run
@@ -215,6 +251,7 @@ impl Calls {
         self.blocked = Blocked::default();
         self.ready.clear();
         self.loading.clear();
+        self.deferred.clear();
     }
 
     pub(crate) fn serves(&self, stand: &Stand) -> bool {

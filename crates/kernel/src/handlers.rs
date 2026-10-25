@@ -494,6 +494,14 @@ impl Handlers {
         !name.starts_with(LOCAL_PREFIX) && self.registry.get(canonical(name)).is_none()
     }
 
+    /// Whether `name` is a replicated mutation, which the deployment also runs as a client's call
+    /// of it.
+    pub(crate) fn replicated(&self, name: &str) -> bool {
+        self.registry.get(canonical(name)).is_some_and(|function| {
+            function.kind == Kind::Mutation && function.placement == Placement::Replicated
+        })
+    }
+
     pub(crate) fn local(&self, name: &str) -> bool {
         self.registry
             .get(canonical(name))

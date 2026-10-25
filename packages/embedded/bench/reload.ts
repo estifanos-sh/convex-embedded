@@ -81,6 +81,8 @@ export class Hop {
   private down = false;
   /** The bytes the deployment sent the device through the hop. */
   received = 0;
+  /** Resolved by the next bytes the device sends the deployment through the hop. */
+  private sending: (() => void)[] = [];
   private server: Server | undefined;
 
   /** `lag` delays what the deployment sends by that many milliseconds, in order. */
@@ -102,6 +104,9 @@ export class Hop {
         socket.on("error", () => undefined);
       }
       inbound.pipe(outbound);
+      inbound.on("data", () => {
+        for (const sent of this.sending.splice(0)) sent();
+      });
       outbound.on("data", (chunk: Buffer) => {
         this.received += chunk.length;
       });
@@ -118,6 +123,11 @@ export class Hop {
     const address = server.address();
     if (typeof address !== "object" || address === null) throw new Error("the hop has no port");
     return `http://127.0.0.1:${address.port}`;
+  }
+
+  /** Resolves once the device next sends the deployment bytes. */
+  sends(): Promise<void> {
+    return new Promise((sent) => this.sending.push(sent));
   }
 
   cut(): void {

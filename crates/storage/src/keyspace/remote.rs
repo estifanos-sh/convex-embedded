@@ -188,6 +188,17 @@ impl Keys<'_> {
         self.count_read(identity, Count::Envelopes)
     }
 
+    /// The lowest commit sequence a queued push envelope holds, if one is queued.
+    pub(crate) fn remote_seq_low(&mut self, identity: &str) -> Result<Option<i64>, StorageError> {
+        let queue = self.envelopes(identity)?;
+        let mut low = None;
+        self.queue_range(&queue, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
+            low = Some(fields.ordinal()?.cast_signed());
+            Ok(false)
+        })?;
+        Ok(low)
+    }
+
     /// The highest commit sequence a queued push envelope holds, or 0.
     pub(crate) fn remote_seq_high(&mut self, identity: &str) -> Result<i64, StorageError> {
         let queue = self.envelopes(identity)?;

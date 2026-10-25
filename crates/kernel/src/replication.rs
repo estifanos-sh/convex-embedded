@@ -334,6 +334,7 @@ impl Core {
                         self.calls.landed();
                     }
                     TickEvent::Settlement(settlement) => {
+                        self.hosted.settled();
                         for (table, id) in &settlement.mapped {
                             self.hosted.mapped(table, id);
                         }
@@ -588,6 +589,7 @@ impl Core {
             self.watches.link(link);
             if online != self.watches.online() {
                 self.calls.landed();
+                self.hosted.settled();
             }
         }
     }

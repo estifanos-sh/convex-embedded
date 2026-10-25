@@ -33,6 +33,7 @@ import { PinsCheck } from "./pins";
 import { ActionsCheck } from "./actions";
 import { ReclaimCheck } from "./reclaim";
 import { SearchCheck } from "./search";
+import { UnlandedCheck } from "./unlanded";
 import { UnreadCheck } from "./unread";
 import { EndedCheck } from "./ended";
 import { IdleCheck } from "./idle";
@@ -268,6 +269,7 @@ const SPECS: Record<string, Spec> = {
   nested: { devices: 1, notes: 0, into: one },
   ceiling: { devices: 1, notes: 0, into: one },
   unread: { devices: 1, notes: 0, into: one },
+  unlanded: { devices: 1, notes: 0, into: one },
   signin: { devices: 1, notes: 0, into: one },
   refs: { devices: 1, notes: 0, into: one },
   settled: { devices: 1, notes: 0, into: one },
@@ -489,6 +491,11 @@ if (workload === "search") {
   await new PartsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "unread") {
   await new UnreadCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "unlanded") {
+  await new UnlandedCheck(
+    { url, scale, operations, out, stores, settleMs, guardMs },
+    browser === undefined || built === undefined ? undefined : { name: browser, built },
+  ).run();
 } else if (workload === "signin") {
   await new SigninCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "refs") {
