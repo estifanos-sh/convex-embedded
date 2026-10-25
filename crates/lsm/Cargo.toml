@@ -12,6 +12,7 @@ publish.workspace = true
 doctest = false
 
 [dependencies]
+lz4_flex = { workspace = true }
 thiserror = { workspace = true }
 value = { workspace = true }
 

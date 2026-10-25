@@ -107,7 +107,8 @@ consecutive frames, and cuts the rest.
 ## Formats
 
 - **Log frame**: length, checksum, sequence, then write, delete and range-delete ops.
-- **Segment**: 4 KiB blocks with a restart every 16 entries, then a table of the block index,
+- **Segment**: 4 KiB blocks with a restart every 16 entries, each stored as one LZ4 block behind
+  its packed length, checksum and size, then a table of the block index,
   range deletions, a blocked Bloom filter (10 bits a key, over the keys the owner's
   `Options::filtered` admits) and the segment's id, then a footer.
 - **Manifest**: two 4096-byte slots, each holding its version, generation, the log ids and the

@@ -82,7 +82,9 @@ the old layout opens empty, as every layout change does before release (Contract
 **What it cost.** The engine is ours to keep: `crates/lsm` is about 6,800 lines and the typed
 keyspaces about 8,900. Open is 6–7 ms where IndexedDB opens in under 2. Block compression bought
 space (19.9 to 7.4 MiB) but cost load time (1,028 to 1,358 ms), and was removed again in favour of
-raw blocks and fewer syncs. Some designs were tried and reversed on measurement: keeping large
+raw blocks and fewer syncs. LZ4 blocks came back once device storage was the larger cost: a
+narrow row keeps 44% of its bytes and a wide one 77%, for 0 to 15% more ingest time
+(`docs/laws/size.md`). Some designs were tried and reversed on measurement: keeping large
 values only as their place in the log (WiscKey's separation) made every read of a recent value read
 a file on OPFS, and the values went back into the memtable.
 

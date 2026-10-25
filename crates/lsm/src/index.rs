@@ -292,6 +292,11 @@ impl Index {
         number.checked_sub(1).map_or(0, |before| self.end(before))
     }
 
+    /// The bytes every block takes in the file.
+    pub(crate) fn blocks(&self) -> u64 {
+        self.at(self.count)
+    }
+
     /// The bytes block `number` takes in the file.
     pub(crate) fn size(&self, number: usize) -> u32 {
         u32::try_from(self.end(number) - self.at(number)).unwrap_or(u32::MAX)

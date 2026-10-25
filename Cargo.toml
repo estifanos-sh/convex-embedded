@@ -130,6 +130,12 @@ futures-util = "0.3"
 getrandom04 = { version = "0.4", package = "getrandom" }
 jni = { version = "0.22", default-features = false }
 libc = "0.2"
+# The store's segment blocks (`crates/lsm/src/block.rs`): the block format alone, in safe code.
+lz4_flex = { version = "0.14", default-features = false, features = [
+  "std",
+  "safe-encode",
+  "safe-decode",
+] }
 # The runtime's `URL` and content types, the crates Convex's runtime parses them with.
 mime = "0.3.17"
 # `Request` and `Response` bodies read as multipart form data, parsed as Convex parses them.

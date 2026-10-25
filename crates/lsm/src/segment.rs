@@ -1,15 +1,14 @@
-//! An immutable sorted run. Blocks of entries, each `[length u32][checksum u32]` then the entries
-//! as they are and the block's restarts, all of which the checksum covers: nothing is compressed,
-//! since a fold and every merge level would search each block again, and the bytes a store keeps
-//! most of (file chunks, images) do not compress. An entry is
+//! An immutable sorted run. Blocks of entries, each `[length u32][checksum u32][size u32]` then
+//! the entries and the block's restarts packed ([`crate::block`]), `length` bytes of them, which
+//! the checksum covers, unpacking to `size` bytes. An entry is
 //! `[shared varint][suffix length varint][suffix][value varint]` and, when present, the
 //! value: the key is the first `shared` bytes of the key before it in the block then the suffix,
 //! so keys that share a table, partition and index prefix store it once per run of entries; the
 //! value varint is 0 for a deletion and the value's length plus one otherwise. Every
 //! `RESTART`th entry, from the first, shares nothing and so holds its whole key: a restart. The
 //! entries are followed by each restart's offset `[u32]` and their count `[u32]`, so a read finds
-//! a key in a block as it lies in the file, by a search of its restarts and a walk of one run,
-//! and the cache keeps blocks as they lie. Then the segment's table, laid out as a read uses it
+//! a key in a block unpacked, by a search of its restarts and a walk of one run, and the cache
+//! keeps blocks unpacked. Then the segment's table, laid out as a read uses it
 //! ([`crate::index`]): its block index, range deletions, Bloom filter over the keys it holds that
 //! `Options::filtered` admits, the work its entries stand for ([`Segment::work`]), the bytes its deletions hide in older
 //! segments ([`Segment::hidden`]) and the segment's own id, which an open checks against the id it
@@ -20,6 +19,7 @@ use std::cmp::Ordering;
 use std::ops::Bound;
 use std::sync::Arc;
 
+use crate::block;
 use crate::cache::Cache;
 use crate::checksum::Checksum;
 use crate::engine::Admit;
@@ -45,7 +45,9 @@ const FOOTER: usize = 20;
 /// Blocks of one input a merge's hot check looks at for one block it writes: an output block
 /// holds about one input block's entries, and a few more cover the edges of its range.
 const HOT: usize = 8;
-const MAGIC: u32 = 0x4c53_4d39;
+const MAGIC: u32 = 0x4c53_4d3a;
+/// A block's length, checksum and size.
+const HEADER: usize = 12;
 /// Entries from one restart to the next: a read of a key walks at most this many.
 const RESTART: usize = 16;
 
@@ -99,6 +101,8 @@ pub(crate) struct Builder {
     /// caches it when the blocks it replaces were hot.
     last_block: Vec<u8>,
     fresh: bool,
+    /// The block being closed, packed.
+    packed: Vec<u8>,
 }
 
 struct Tail {
@@ -181,6 +185,7 @@ impl Builder {
             tail: None,
             last_block: Vec::new(),
             fresh: false,
+            packed: Vec::with_capacity(BLOCK + 1024),
         })
     }
 
@@ -203,7 +208,7 @@ impl Builder {
         let Some(number) = self.blocks.len().checked_sub(1) else {
             return Ok(());
         };
-        let block = Arc::new(Block::open(self.last_block.clone(), 0)?);
+        let block = Arc::new(Block::open(self.last_block.clone())?);
         cache.warm(self.id, number, &block);
         Ok(())
     }
@@ -261,20 +266,23 @@ impl Builder {
             .extend_from_slice(&length(self.restarts.len()).to_le_bytes());
         self.restarts.clear();
         self.entries = 0;
-        let entries = &self.block;
+        block::pack(&self.block, &mut self.packed)?;
+        let packed = &self.packed;
         self.blocks.push(
             &self.first,
             self.at + self.out.len() as u64,
-            length(entries.len() + 8),
+            length(packed.len() + HEADER),
         );
         self.lasts.push(&self.last);
         self.out
-            .extend_from_slice(&length(entries.len()).to_le_bytes());
+            .extend_from_slice(&length(packed.len()).to_le_bytes());
         self.out
-            .extend_from_slice(&crate::checksum::of(entries).to_le_bytes());
-        self.out.extend_from_slice(entries);
+            .extend_from_slice(&crate::checksum::of(packed).to_le_bytes());
+        self.out
+            .extend_from_slice(&length(self.block.len()).to_le_bytes());
+        self.out.extend_from_slice(packed);
         self.fresh = true;
-        self.buffered += self.block.len();
+        self.buffered += packed.len();
         std::mem::swap(&mut self.block, &mut self.last_block);
         self.block.clear();
         if self.out.len() >= WRITE {
@@ -512,11 +520,9 @@ impl Builder {
     }
 }
 
-/// One block as the segment stores it: its entries and restarts, read in place.
+/// One block unpacked: its entries and restarts.
 pub(crate) struct Block {
     bytes: Vec<u8>,
-    /// Where its entries start in `bytes`, past the header they were read with.
-    start: usize,
     /// Where its entries end in `bytes`: its restarts follow.
     end: usize,
     restarts: usize,
@@ -549,8 +555,8 @@ fn common(a: &[u8], b: &[u8]) -> usize {
 }
 
 impl Block {
-    /// The block a segment stores in `bytes`: its header, entries and restarts.
-    fn decode(bytes: Vec<u8>) -> Result<Self, Error> {
+    /// The block a segment stores in `bytes`: its header, then its entries and restarts packed.
+    fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let word = |at: usize| -> Result<u32, Error> {
             let field = bytes
                 .get(at..at + 4)
@@ -558,37 +564,37 @@ impl Block {
                 .ok_or_else(|| malformed("truncated"))?;
             Ok(u32::from_le_bytes(field))
         };
-        let size = word(0)? as usize;
+        let packed = word(0)? as usize;
         let checksum = word(4)?;
-        let end = 8usize.checked_add(size).ok_or_else(|| malformed("size"))?;
-        let body = bytes.get(8..end).ok_or_else(|| malformed("truncated"))?;
+        let size = word(8)? as usize;
+        let end = HEADER
+            .checked_add(packed)
+            .ok_or_else(|| malformed("size"))?;
+        let body = bytes
+            .get(HEADER..end)
+            .ok_or_else(|| malformed("truncated"))?;
         if crate::checksum::of(body) != checksum {
             return Err(malformed("checksum"));
         }
-        let mut bytes = bytes;
-        bytes.truncate(end);
-        Self::open(bytes, 8)
+        Self::open(block::unpack(body, size)?)
     }
 
-    /// The block whose body starts at `start` of `bytes` and runs to their end: its entries,
-    /// then its restarts, which must each lie within the entries, in order, the first at their
-    /// start.
-    fn open(bytes: Vec<u8>, start: usize) -> Result<Self, Error> {
-        let body = bytes.get(start..).ok_or_else(|| malformed("truncated"))?;
-        let count = body
+    /// The block `bytes` hold: its entries, then its restarts, which must each lie within the
+    /// entries, in order, the first at their start.
+    fn open(bytes: Vec<u8>) -> Result<Self, Error> {
+        let count = bytes
             .len()
             .checked_sub(4)
-            .and_then(|at| body.get(at..))
+            .and_then(|at| bytes.get(at..))
             .and_then(|field| field.try_into().ok())
             .map(u32::from_le_bytes)
             .ok_or_else(|| malformed("no restart count"))? as usize;
         let end = count
             .checked_mul(4)
-            .and_then(|table| body.len().checked_sub(table + 4))
+            .and_then(|table| bytes.len().checked_sub(table + 4))
             .ok_or_else(|| malformed("restarts overrun the block"))?;
         let block = Self {
-            start,
-            end: start + end,
+            end,
             restarts: count,
             bytes,
         };
@@ -609,7 +615,7 @@ impl Block {
 
     /// The entries' bytes.
     fn entries(&self) -> &[u8] {
-        &self.bytes[self.start..self.end]
+        &self.bytes[..self.end]
     }
 
     /// Where restart `number` lies among the entries; `open` checked each.
@@ -680,7 +686,7 @@ impl Block {
         let stop = if low < self.restarts {
             self.restart(low)
         } else {
-            self.end - self.start
+            self.end
         };
         // The bytes the key before shares with `key`, and that key's length: a key sharing more
         // with the key before than that key shares with `key` orders as that key did, below.
@@ -734,7 +740,7 @@ impl Keyed {
     /// bound falls in up to the first key past the upper: a short scan rebuilds about the keys it
     /// returns, never the whole block's.
     fn new(block: Arc<Block>, lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> Result<Self, Error> {
-        let entries = block.end - block.start;
+        let entries = block.end;
         let mut at = match lower {
             Bound::Included(key) | Bound::Excluded(key) => {
                 let (mut low, mut high) = (0, block.restarts);
@@ -927,8 +933,9 @@ impl Segment {
     }
 
     /// The bytes a range deletion of `[lower, upper)` hides here: the blocks wholly within it,
-    /// by the block index, and the entries within it of the two blocks at its edges, by reading
-    /// them, so a range costs a search and two blocks at most. `held` is as [`Self::weigh`]'s.
+    /// by the block index, at the work the segment's packed bytes stand for on average, and the
+    /// entries within it of the two blocks at its edges, by reading them, so a range costs a
+    /// search and two blocks at most. `held` is as [`Self::weigh`]'s.
     pub(crate) fn spanned(
         &self,
         lower: &[u8],
@@ -938,7 +945,11 @@ impl Segment {
         let table = &self.table;
         let (first, end) = (table.bound(lower, false), table.bound(upper, false));
         let mut bytes = match end.checked_sub(1) {
-            Some(last) if last > first => table.at(last) - table.at(first),
+            Some(last) if last > first => {
+                let packed = u128::from(table.at(last) - table.at(first));
+                let work = packed * u128::from(self.work) / u128::from(table.blocks().max(1));
+                u64::try_from(work).unwrap_or(u64::MAX)
+            }
             _ => 0,
         };
         let starts = table.bound(lower, true) > first;
@@ -1117,7 +1128,7 @@ impl Segment {
             let bytes = buffer
                 .get(from..from + index.size(at) as usize)
                 .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?;
-            let block = Block::decode(bytes.to_vec()).map(Arc::new)?;
+            let block = Block::decode(bytes).map(Arc::new)?;
             self.cache.missed();
             self.cache.write(self.id, at, &block, false);
             blocks.push(block);
@@ -1131,7 +1142,7 @@ impl Segment {
         }
         let mut bytes = vec![0; table.size(number) as usize];
         self.file.read(table.at(number), &mut bytes)?;
-        let block = Block::decode(bytes).map(Arc::new)?;
+        let block = Block::decode(&bytes).map(Arc::new)?;
         self.cache.missed();
         if admit == Admit::Cache {
             self.cache.write(self.id, number, &block, false);
@@ -1244,7 +1255,7 @@ impl Blocks<'_> {
             .buffer
             .get(from..from + self.index.size(number) as usize)
             .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?;
-        let block = Block::decode(bytes.to_vec()).map(Arc::new)?;
+        let block = Block::decode(bytes).map(Arc::new)?;
         segment.cache.missed();
         if self.admit == Admit::Cache {
             segment

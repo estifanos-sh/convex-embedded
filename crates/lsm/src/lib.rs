@@ -14,6 +14,7 @@
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+mod block;
 mod cache;
 mod checksum;
 mod engine;

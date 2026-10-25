@@ -1755,6 +1755,7 @@ name = "lsm"
 version = "0.0.0"
 dependencies = [
  "libc",
+ "lz4_flex 0.14.0",
  "thiserror 2.0.21",
  "value",
 ]
@@ -1776,6 +1777,12 @@ checksum = "373f5eceeeab7925e0c1098212f2fbc4d416adec9d35051a6ab251e824c1854a"
 dependencies = [
  "twox-hash 2.1.5",
 ]
+
+[[package]]
+name = "lz4_flex"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ecbdfe44b1bd960b68170b417450a628c43f7cf56bb3c5317e61cb230ee7f226"
 
 [[package]]
 name = "matchers"
