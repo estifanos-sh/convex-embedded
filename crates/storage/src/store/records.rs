@@ -781,12 +781,8 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             }
         }
         Table::Memberships => {
-            keys.membership_write(
-                IDENTITY,
-                "subscription",
-                &member("hosted"),
-                &["body".to_owned()],
-            )?;
+            let page = keys.membership_enter(IDENTITY, "subscription")?;
+            keys.membership_write(IDENTITY, page, &member("hosted"), &["body".to_owned()])?;
         }
         Table::Results => {
             let entry = result();
@@ -997,6 +993,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::MutationsByOwner
         | Table::DirtyHeadsBySeq
         | Table::MembershipsByRow
+        | Table::Subscriptions
         | Table::IdMappingsDeletedByConvex
         | Table::UploadsByCreated
         | Table::FilesByCreated

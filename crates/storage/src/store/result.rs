@@ -89,10 +89,13 @@ impl Txn<'_> {
         };
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
+            let Some(held) = keys.membership_page(&identity, page)? else {
+                return Ok(vec![false; entry.rows.len()]);
+            };
             entry
                 .rows
                 .iter()
-                .map(|row| keys.membership_holds(&identity, page, &row.table, &row.row_id))
+                .map(|row| keys.membership_holds(&identity, held, &row.table, &row.row_id))
                 .collect()
         })
     }

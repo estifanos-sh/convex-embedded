@@ -144,22 +144,26 @@ impl ResultEntry {
             .flag(self.page.is_some())
             .value(&self.skeleton)
             .count(self.rows.len());
+        let (mut path, mut table) = ("", "");
         for (at, row) in self.rows.iter().enumerate() {
             record = record
-                .text(&row.path)
-                .text(&row.table)
+                .text_after(path, &row.path)
+                .text_after(table, &row.table)
                 .packed(&row.row_id)
                 .flag(!held.get(at).copied().unwrap_or(false));
+            (path, table) = (&row.path, &row.table);
         }
         record = record.count(self.fields.len());
+        let (mut path, mut table) = ("", "");
         for field in &self.fields {
             record = record
-                .text(&field.path)
-                .text(&field.table)
+                .text_after(path, &field.path)
+                .text_after(table, &field.table)
                 .text(&field.row_id)
                 .text(&field.field)
                 .int(i64::try_from(field.seq).unwrap_or(i64::MAX))
                 .text(&field.at);
+            (path, table) = (&field.path, &field.table);
         }
         record.bytes(&self.skeleton_hash)
     }
@@ -291,38 +295,44 @@ impl ResultEntry {
         values.flag()?;
         let skeleton = values.value()?;
         let mut unheld = FxHashSet::default();
-        let rows = (0..values.count()?)
-            .map(|_| {
-                let row = ResultRow {
-                    path: values.text()?,
-                    table: values.text()?,
-                    row_id: values.packed()?,
-                };
-                if values.flag()? {
-                    unheld.insert(RemoteMember {
-                        table: row.table.clone(),
-                        server_document_id: row.row_id.clone(),
-                    });
-                }
-                Ok(row)
-            })
-            .collect::<Result<_, StorageError>>()?;
-        let fields = (0..values.count()?)
-            .map(|_| {
-                Ok(ResultField {
-                    path: values.text()?,
-                    table: values.text()?,
-                    row_id: values.text()?,
-                    field: values.text()?,
-                    seq: u64::try_from(values.int()?).map_err(|_| StorageError::Decode {
-                        expected: "a field's seq",
-                        index: 0,
-                        got: "a negative number".to_owned(),
-                    })?,
-                    at: values.text()?,
-                })
-            })
-            .collect::<Result<_, StorageError>>()?;
+        let count = values.count()?;
+        let mut rows: Vec<ResultRow> = Vec::with_capacity(count);
+        for _ in 0..count {
+            let (path, table) = rows
+                .last()
+                .map_or(("", ""), |row| (row.path.as_str(), row.table.as_str()));
+            let row = ResultRow {
+                path: values.text_after(path)?,
+                table: values.text_after(table)?,
+                row_id: values.packed()?,
+            };
+            if values.flag()? {
+                unheld.insert(RemoteMember {
+                    table: row.table.clone(),
+                    server_document_id: row.row_id.clone(),
+                });
+            }
+            rows.push(row);
+        }
+        let count = values.count()?;
+        let mut fields: Vec<ResultField> = Vec::with_capacity(count);
+        for _ in 0..count {
+            let (path, table) = fields.last().map_or(("", ""), |field| {
+                (field.path.as_str(), field.table.as_str())
+            });
+            fields.push(ResultField {
+                path: values.text_after(path)?,
+                table: values.text_after(table)?,
+                row_id: values.text()?,
+                field: values.text()?,
+                seq: u64::try_from(values.int()?).map_err(|_| StorageError::Decode {
+                    expected: "a field's seq",
+                    index: 0,
+                    got: "a negative number".to_owned(),
+                })?,
+                at: values.text()?,
+            });
+        }
         let entry = Self {
             key,
             position,

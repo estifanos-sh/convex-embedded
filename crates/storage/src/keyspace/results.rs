@@ -236,8 +236,9 @@ impl Keys<'_> {
         let entry = self
             .keyed(Table::ResultsLeft, identity, &[key, position])?
             .into_bytes();
-        self.delete(entry);
-        Ok(())
+        // Every write of a part clears its mark, which is rarely set: a tombstone for each would
+        // pile up under the result's prefix, and every scan of it would step over them all.
+        self.delete_held(entry)
     }
 
     /// The positions of the parts of the result at `key` whose page left.

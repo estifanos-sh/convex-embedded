@@ -2,7 +2,7 @@
 //! `[IdMappings][identity][table][id]`, the id as a document key holds it (`id_field`):
 //!
 //! - a row's or file's mapping, under its local id: its state, the hosted id it maps to and its
-//!   times, and the head of the row the store adopted from the deployment under it when it holds
+//!   times (its update time as the time since its creation), and the head of the row the store adopted from the deployment under it when it holds
 //!   one (its projection), every hosted id held packed (`hosted`). A row's head lives in its
 //!   mapping, as it is found by hosted id and names the hosted id the mapping holds; a mapping
 //!   deleted takes its head with it. A row the store files under its hosted id is its own
@@ -66,12 +66,13 @@ fn decode<'b>(table: &str, id: &str, bytes: &'b [u8]) -> Result<Found<'b>, Stora
         },
         _ => return Err(unstated()),
     };
+    let created_time = values.int()?;
     let mapping = IdMapping {
         table: table.to_owned(),
         local_id: id.to_owned(),
         mapping,
-        created_time: values.int()?,
-        updated_time: values.int()?,
+        created_time,
+        updated_time: created_time.wrapping_add(values.int()?),
     };
     Ok(Found::Mapping(mapping, values.opt_bytes()?))
 }
@@ -105,7 +106,7 @@ fn encode(mapping: &IdMapping, head: Option<&[u8]>) -> Vec<u8> {
     };
     record
         .int(mapping.created_time)
-        .int(mapping.updated_time)
+        .int(mapping.updated_time.wrapping_sub(mapping.created_time))
         .opt_bytes(head)
         .into_bytes()
 }

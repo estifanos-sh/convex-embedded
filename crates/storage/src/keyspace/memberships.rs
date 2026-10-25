@@ -1,9 +1,12 @@
-//! Which rows each subscription holds: `[Memberships][identity][subscription][table][server id]`
-//! → the `fieldRef` of each collaborative field the page discloses of the row (docs/laws/pages.md,
-//! Held), and `[MembershipsByRow][identity][table][server id][subscription]` → empty, so a row
-//! finds the subscriptions holding it. A subscription and a server id are packed fields
-//! ([`Key::packed`]): a page's subscription is its digest's bytes. A page's part of its query's
-//! result holds no copy of these: its members are its page's membership.
+//! Which rows each subscription holds: `[Memberships][identity][page][table][server id]` → the
+//! `fieldRef` of each collaborative field the page discloses of the row (docs/laws/pages.md,
+//! Held), and `[MembershipsByRow][identity][table][server id][page]` → empty, so a row finds
+//! whether a subscription holds it. A server id is a packed field ([`Key::packed`]); `page` is
+//! the subscription's ordinal, which `[Subscriptions][identity][NAMES][subscription]` → the
+//! ordinal assigns while the subscription holds a row, from `[Subscriptions][identity][NEXT]` →
+//! the next ordinal: a subscription is a 32-byte digest, which every membership would otherwise
+//! repeat. A page's part of its query's result holds no copy of these: its members are its
+//! page's membership.
 
 use super::key::Key;
 use super::record::{Record, Values};
@@ -12,55 +15,116 @@ use super::Keys;
 use crate::error::StorageError;
 use crate::types::RemoteMember;
 
+const NAMES: u8 = 0;
+const NEXT: u8 = 1;
+
+#[cold]
+#[inline(never)]
+fn unnumbered() -> StorageError {
+    StorageError::Decode {
+        expected: "a subscription's ordinal",
+        index: 0,
+        got: "a negative ordinal".to_owned(),
+    }
+}
+
 impl Keys<'_> {
-    fn membership_key(
+    fn subscription_key(&self, identity: &str, subscription: &str) -> Result<Key, StorageError> {
+        Ok(self
+            .scoped(Table::Subscriptions, identity)?
+            .tag(NAMES)
+            .packed(subscription))
+    }
+
+    fn subscription_next_key(&self, identity: &str) -> Result<Key, StorageError> {
+        Ok(self.scoped(Table::Subscriptions, identity)?.tag(NEXT))
+    }
+
+    /// The ordinal `subscription` holds its rows under, if it holds any.
+    pub(crate) fn membership_page(
         &self,
         identity: &str,
         subscription: &str,
-        member: &RemoteMember,
-    ) -> Result<Key, StorageError> {
-        self.membership_row(
-            identity,
-            subscription,
-            &member.table,
-            &member.server_document_id,
-        )
+    ) -> Result<Option<u64>, StorageError> {
+        let key = self.subscription_key(identity, subscription)?;
+        let mut page = None;
+        self.read_with(key.as_bytes(), &mut |bytes| {
+            page = Some(Values::new(bytes).int());
+        })?;
+        page.transpose()?
+            .map(|page| u64::try_from(page).map_err(|_| unnumbered()))
+            .transpose()
+    }
+
+    /// The ordinal `subscription` holds its rows under, assigning it the next one when it holds
+    /// none. Ordinals are never handed out twice, so a freed one names no stale membership.
+    pub(crate) fn membership_enter(
+        &mut self,
+        identity: &str,
+        subscription: &str,
+    ) -> Result<u64, StorageError> {
+        if let Some(page) = self.membership_page(identity, subscription)? {
+            return Ok(page);
+        }
+        let next = self.subscription_next_key(identity)?.into_bytes();
+        let page = match self.read(&next)? {
+            Some(bytes) => Values::new(&bytes).int()?,
+            None => 1,
+        };
+        self.write(next, Record::default().int(page + 1).into_bytes());
+        let key = self.subscription_key(identity, subscription)?.into_bytes();
+        self.write(key, Record::default().int(page).into_bytes());
+        u64::try_from(page).map_err(|_| unnumbered())
+    }
+
+    /// Frees the ordinal of `subscription`, whose rows are under `page`, once it holds none.
+    pub(crate) fn membership_leave(
+        &mut self,
+        identity: &str,
+        subscription: &str,
+        page: u64,
+    ) -> Result<(), StorageError> {
+        let prefix = self.scoped(Table::Memberships, identity)?.ordinal(page);
+        if self.held(&prefix)? {
+            return Ok(());
+        }
+        let key = self.subscription_key(identity, subscription)?.into_bytes();
+        self.delete(key);
+        Ok(())
     }
 
     fn membership_row(
         &self,
         identity: &str,
-        subscription: &str,
+        page: u64,
         table: &str,
         server_document_id: &str,
     ) -> Result<Key, StorageError> {
-        let key = self
-            .scoped(Table::Memberships, identity)?
-            .packed(subscription);
+        let key = self.scoped(Table::Memberships, identity)?.ordinal(page);
         Ok(self.table_named(key, table)?.packed(server_document_id))
     }
 
     fn membership_row_key(
         &self,
         identity: &str,
-        subscription: &str,
+        page: u64,
         member: &RemoteMember,
     ) -> Result<Key, StorageError> {
         Ok(self
             .tabled(Table::MembershipsByRow, identity, &member.table)?
             .packed(&member.server_document_id)
-            .packed(subscription))
+            .ordinal(page))
     }
 
     pub(crate) fn membership_write(
         &mut self,
         identity: &str,
-        subscription: &str,
+        page: u64,
         member: &RemoteMember,
         fields: &[String],
     ) -> Result<(), StorageError> {
         let key = self
-            .membership_key(identity, subscription, member)?
+            .membership_row(identity, page, &member.table, &member.server_document_id)?
             .into_bytes();
         let mut record = Record::default().count(fields.len());
         for field in fields {
@@ -68,7 +132,7 @@ impl Keys<'_> {
         }
         self.write(key, record.into_bytes());
         let row = self
-            .membership_row_key(identity, subscription, member)?
+            .membership_row_key(identity, page, member)?
             .into_bytes();
         self.write(row, Vec::new());
         Ok(())
@@ -77,30 +141,31 @@ impl Keys<'_> {
     pub(crate) fn membership_delete(
         &mut self,
         identity: &str,
-        subscription: &str,
+        page: u64,
         member: &RemoteMember,
     ) -> Result<(), StorageError> {
         let key = self
-            .membership_key(identity, subscription, member)?
+            .membership_row(identity, page, &member.table, &member.server_document_id)?
             .into_bytes();
         self.delete(key);
         let row = self
-            .membership_row_key(identity, subscription, member)?
+            .membership_row_key(identity, page, member)?
             .into_bytes();
         self.delete(row);
         Ok(())
     }
 
-    /// Whether `subscription` holds `table`'s row `server_document_id`.
+    /// Whether the subscription whose rows are under `page` holds `table`'s row
+    /// `server_document_id`.
     pub(crate) fn membership_holds(
         &self,
         identity: &str,
-        subscription: &str,
+        page: u64,
         table: &str,
         server_document_id: &str,
     ) -> Result<bool, StorageError> {
         let key = self
-            .membership_row(identity, subscription, table, server_document_id)?
+            .membership_row(identity, page, table, server_document_id)?
             .into_bytes();
         self.read_with(&key, &mut |_| {})
     }
@@ -111,11 +176,12 @@ impl Keys<'_> {
         identity: &str,
         subscription: &str,
     ) -> Result<Vec<RemoteMember>, StorageError> {
-        let prefix = self
-            .scoped(Table::Memberships, identity)?
-            .packed(subscription);
-        let keys = &*self;
         let mut out = Vec::new();
+        let Some(page) = self.membership_page(identity, subscription)? else {
+            return Ok(out);
+        };
+        let prefix = self.scoped(Table::Memberships, identity)?.ordinal(page);
+        let keys = &*self;
         self.range(
             &prefix,
             None,
@@ -139,11 +205,12 @@ impl Keys<'_> {
         identity: &str,
         subscription: &str,
     ) -> Result<Vec<(RemoteMember, Vec<String>)>, StorageError> {
-        let prefix = self
-            .scoped(Table::Memberships, identity)?
-            .packed(subscription);
-        let keys = &*self;
         let mut out = Vec::new();
+        let Some(page) = self.membership_page(identity, subscription)? else {
+            return Ok(out);
+        };
+        let prefix = self.scoped(Table::Memberships, identity)?.ordinal(page);
+        let keys = &*self;
         self.range(
             &prefix,
             None,
@@ -170,55 +237,36 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// Every subscription holding a row, in order, one seek each.
+    /// Every subscription holding a row, in order.
     pub(crate) fn membership_subscriptions(
         &mut self,
         identity: &str,
     ) -> Result<Vec<String>, StorageError> {
-        let prefix = self.scoped(Table::Memberships, identity)?;
-        let mut out: Vec<String> = Vec::new();
-        loop {
-            let after = out.last().map(|last| prefix.clone().packed(last).end());
-            let mut next = None;
-            self.range(
-                &prefix,
-                after.as_deref(),
-                lsm::Order::Asc,
-                1,
-                &mut |mut fields, _| {
-                    next = Some(fields.packed()?);
-                    Ok(false)
-                },
-            )?;
-            match next {
-                Some(subscription) => out.push(subscription),
-                None => return Ok(out),
-            }
-        }
-    }
-
-    /// The subscriptions holding `table`'s row `server_document_id`, in order.
-    pub(crate) fn membership_row_subscriptions(
-        &mut self,
-        identity: &str,
-        table: &str,
-        server_document_id: &str,
-        limit: usize,
-    ) -> Result<Vec<String>, StorageError> {
-        let prefix = self
-            .tabled(Table::MembershipsByRow, identity, table)?
-            .packed(server_document_id);
+        let prefix = self.scoped(Table::Subscriptions, identity)?.tag(NAMES);
         let mut out = Vec::new();
         self.range(
             &prefix,
             None,
             lsm::Order::Asc,
-            limit,
+            usize::MAX,
             &mut |mut fields, _| {
                 out.push(fields.packed()?);
                 Ok(true)
             },
         )?;
         Ok(out)
+    }
+
+    /// Whether any subscription holds `table`'s row `server_document_id`.
+    pub(crate) fn membership_row_held(
+        &mut self,
+        identity: &str,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<bool, StorageError> {
+        let prefix = self
+            .tabled(Table::MembershipsByRow, identity, table)?
+            .packed(server_document_id);
+        self.held(&prefix)
     }
 }

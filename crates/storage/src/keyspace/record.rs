@@ -83,6 +83,22 @@ impl Record {
         self.bytes(value.as_bytes())
     }
 
+    /// Text after `previous`, the text the same column held in the entry before it: how many of
+    /// its leading bytes it shares with `previous`, then the rest. A list's paths and table names
+    /// repeat from one entry to the next, so each is written as the little that changes.
+    #[must_use]
+    pub(crate) fn text_after(self, previous: &str, value: &str) -> Self {
+        let mut shared = previous
+            .bytes()
+            .zip(value.bytes())
+            .take_while(|(left, right)| left == right)
+            .count();
+        while !value.is_char_boundary(shared) {
+            shared -= 1;
+        }
+        self.count(shared).text(&value[shared..])
+    }
+
     /// Text that is a deployment's document id held as its table number and sixteen bytes, any
     /// other as itself: [`Values::packed`] reads either back as the text it was.
     #[must_use]
@@ -173,6 +189,16 @@ pub(crate) struct Values<'a>(value::Reader<'a>);
 
 #[cold]
 #[inline(never)]
+fn unshared() -> StorageError {
+    StorageError::Decode {
+        expected: "a text column's shared prefix",
+        index: 0,
+        got: "a prefix the text before it does not hold".to_owned(),
+    }
+}
+
+#[cold]
+#[inline(never)]
 fn corrupt(_: value::Refusal) -> StorageError {
     StorageError::Decode {
         expected: "stored record",
@@ -204,6 +230,17 @@ impl<'a> Values<'a> {
 
     pub(crate) fn text(&mut self) -> Result<String, StorageError> {
         self.text_ref().map(str::to_owned)
+    }
+
+    /// A column [`Record::text_after`] wrote after `previous`.
+    pub(crate) fn text_after(&mut self, previous: &str) -> Result<String, StorageError> {
+        let shared = usize::try_from(self.int()?).map_err(|_| unshared())?;
+        let head = previous.get(..shared).ok_or_else(unshared)?;
+        let rest = self.text_ref()?;
+        let mut text = String::with_capacity(shared + rest.len());
+        text.push_str(head);
+        text.push_str(rest);
+        Ok(text)
     }
 
     pub(crate) fn flag(&mut self) -> Result<bool, StorageError> {

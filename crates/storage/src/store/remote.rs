@@ -1167,10 +1167,15 @@ impl Txn<'_> {
             });
         }
 
-        for member in &exited {
+        if !exited.is_empty() {
             self.driver.keys(&mut |keys| {
-                keys.membership_delete(&identity, subscription, member)?;
-                Ok(())
+                let Some(page) = keys.membership_page(&identity, subscription)? else {
+                    return Ok(());
+                };
+                for member in &exited {
+                    keys.membership_delete(&identity, page, member)?;
+                }
+                keys.membership_leave(&identity, subscription, page)
             })?;
         }
         if !exited.is_empty() && !stands {
@@ -1210,11 +1215,15 @@ impl Txn<'_> {
     ) -> Result<(Vec<RemoteMember>, Vec<RemoteMember>), StorageError> {
         let (mut entered, mut exited) = (Vec::new(), Vec::new());
         self.driver.keys(&mut |keys| {
+            let Some(page) = keys.membership_page(identity, subscription)? else {
+                entered.extend(carried.iter().map(|holding| holding.member.clone()));
+                return Ok(());
+            };
             for holding in carried {
                 let member = &holding.member;
                 if !keys.membership_holds(
                     identity,
-                    subscription,
+                    page,
                     &member.table,
                     &member.server_document_id,
                 )? {
@@ -1224,7 +1233,7 @@ impl Txn<'_> {
             for member in removed {
                 if keys.membership_holds(
                     identity,
-                    subscription,
+                    page,
                     &member.table,
                     &member.server_document_id,
                 )? {
@@ -1246,9 +1255,13 @@ impl Txn<'_> {
         held: &[&Holding],
         entered: &[RemoteMember],
     ) -> Result<(), StorageError> {
+        if held.is_empty() && entered.is_empty() {
+            return Ok(());
+        }
         self.driver.keys(&mut |keys| {
+            let page = keys.membership_enter(identity, subscription)?;
             for holding in held {
-                keys.membership_write(identity, subscription, &holding.member, &holding.fields)?;
+                keys.membership_write(identity, page, &holding.member, &holding.fields)?;
             }
             let carried = held
                 .iter()
@@ -1256,7 +1269,7 @@ impl Txn<'_> {
                 .collect::<FxHashSet<_>>();
             for member in entered {
                 if !carried.contains(member) {
-                    keys.membership_write(identity, subscription, member, &[])?;
+                    keys.membership_write(identity, page, member, &[])?;
                 }
             }
             Ok(())
@@ -1292,17 +1305,9 @@ impl Txn<'_> {
         member: &RemoteMember,
     ) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
-        Ok(!self
-            .driver
-            .keys(&mut |keys| {
-                keys.membership_row_subscriptions(
-                    &identity,
-                    &member.table,
-                    &member.server_document_id,
-                    1,
-                )
-            })?
-            .is_empty())
+        self.driver.keys(&mut |keys| {
+            keys.membership_row_held(&identity, &member.table, &member.server_document_id)
+        })
     }
 
     pub(super) fn remote_doc_id_read(
