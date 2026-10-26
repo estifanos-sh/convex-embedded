@@ -1,0 +1,322 @@
+import Combine
+import ConvexMobile
+import Foundation
+import Observation
+import os
+
+/// Any Convex value as JSON: what `v.any()` fields (a block's props, a mark's value, a revision's
+/// value) hold, decoded and written back unchanged.
+enum JSON: Codable, Equatable, ConvexEncodable {
+  case null
+  case bool(Bool)
+  case number(Double)
+  case string(String)
+  case array([JSON])
+  case object([String: JSON])
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    if container.decodeNil() {
+      self = .null
+    } else if let value = try? container.decode(Bool.self) {
+      self = .bool(value)
+    } else if let value = try? container.decode(Double.self) {
+      self = .number(value)
+    } else if let value = try? container.decode(String.self) {
+      self = .string(value)
+    } else if let value = try? container.decode([JSON].self) {
+      self = .array(value)
+    } else {
+      self = .object(try container.decode([String: JSON].self))
+    }
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.singleValueContainer()
+    switch self {
+    case .null: try container.encodeNil()
+    case .bool(let value): try container.encode(value)
+    case .number(let value): try container.encode(value)
+    case .string(let value): try container.encode(value)
+    case .array(let value): try container.encode(value)
+    case .object(let value): try container.encode(value)
+    }
+  }
+
+  subscript(key: String) -> JSON? {
+    if case .object(let fields) = self { fields[key] } else { nil }
+  }
+
+  var number: Double? {
+    if case .number(let value) = self { value } else { nil }
+  }
+
+  /// The value as a person reads it: text as it is, anything else as its JSON.
+  var shown: String {
+    switch self {
+    case .string(let text): text
+    case .null: "—"
+    default:
+      (try? JSONEncoder().encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+  }
+}
+
+/// A document as `documents:list`, `documents:search`, `documents:read` and `pins:pinned` return it.
+struct Summary: Decodable, Equatable, Identifiable {
+  let _id: String
+  let title: String
+  @ConvexFloat var updatedAt: Double
+
+  var id: String { _id }
+}
+
+/// One page of a paginated query.
+struct PageResult<Item: Decodable & Equatable>: Decodable, Equatable {
+  let page: [Item]
+  let isDone: Bool
+  let continueCursor: String
+}
+
+/// What a failure says to a person: the message, and the typed code when it carries one.
+func describe(_ error: Error) -> String {
+  guard let failure = error as? ClientError else { return error.localizedDescription }
+  switch failure {
+  case .EmbeddedError(let message, let code, _):
+    return "\(message) (\(code))"
+  case .ConvexError(let data):
+    let decoded = try? JSONDecoder().decode(JSON.self, from: Data(data.utf8))
+    if case .string(let code)? = decoded?["code"] { return code }
+    return decoded?.shown ?? data
+  case .ServerError(let message), .InternalError(let message):
+    return handlerMessage(message)
+  }
+}
+
+/// A handler's error message without the `Uncaught Error:` prefix and stack Convex adds to it.
+private func handlerMessage(_ message: String) -> String {
+  var text = message
+  for prefix in ["Uncaught ConvexError: ", "Uncaught Error: "] where text.hasPrefix(prefix) {
+    text.removeFirst(prefix.count)
+  }
+  let line = text.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? text
+  return line.trimmingCharacters(in: .whitespaces)
+}
+
+/// A query held for as long as this lives: loading until its first answer lands, then each answer
+/// the device's store delivers.
+@MainActor @Observable
+final class Live<Value: Decodable & Equatable> {
+  enum State: Equatable {
+    case loading
+    case ready(Value)
+    case failed(String)
+  }
+
+  private(set) var state: State = .loading
+  @ObservationIgnored var changed: (() -> Void)?
+  @ObservationIgnored private var subscription: AnyCancellable?
+  @ObservationIgnored private let name: String
+  @ObservationIgnored private var watched: ContinuousClock.Instant? = .now
+
+  @ObservationIgnored private let client: ConvexClient
+  @ObservationIgnored private let args: [String: ConvexEncodable?]
+
+  init(_ client: ConvexClient, _ name: String, _ args: [String: ConvexEncodable?] = [:]) {
+    self.name = name
+    self.client = client
+    self.args = args
+    subscribe()
+  }
+
+  /// Holds the query again after it failed: a failure ends a Convex subscription, and what made it
+  /// fail (a field the device held only as a manifest while offline) may be gone once the link is
+  /// back. A query still holding answers is left as it is.
+  func reopen() {
+    guard failure != nil else { return }
+    state = .loading
+    watched = .now
+    subscribe()
+  }
+
+  private func subscribe() {
+    subscription = client.subscribe(to: name, with: args, yielding: Value.self)
+      .receive(on: DispatchQueue.main)
+      .sink(
+        receiveCompletion: { [weak self] completion in
+          guard case .failure(let error) = completion else { return }
+          MainActor.assumeIsolated { self?.settle(.failed(describe(error))) }
+        },
+        receiveValue: { [weak self] value in
+          MainActor.assumeIsolated { self?.settle(.ready(value)) }
+        })
+  }
+
+  var value: Value? {
+    if case .ready(let value) = state { value } else { nil }
+  }
+
+  var failure: String? {
+    if case .failed(let message) = state { message } else { nil }
+  }
+
+  func close() {
+    subscription = nil
+  }
+
+  private func settle(_ next: State) {
+    if let watched {
+      self.watched = nil
+      Perf.watch(name, since: watched)
+    }
+    // An answer equal to the one held is not news: assigning it would render every view that reads it.
+    if next != state { state = next }
+    changed?()
+  }
+}
+
+/// A paginated query read as Convex's `usePaginatedQuery` reads one: the first page from the start,
+/// each later page from the cursor the one before it continued at, and the results the in-order
+/// prefix of the pages that have answered.
+@MainActor @Observable
+final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == String {
+  enum Status { case loadingFirstPage, canLoadMore, loadingMore, exhausted }
+
+  private(set) var results: [Item] = []
+  private(set) var status: Status = .loadingFirstPage
+  private(set) var failure: String?
+  @ObservationIgnored var changed: (() -> Void)?
+  @ObservationIgnored private var pages: [Live<PageResult<Item>>] = []
+  @ObservationIgnored private let open: (String?) -> Live<PageResult<Item>>
+
+  init(
+    _ client: ConvexClient, _ name: String, _ args: [String: ConvexEncodable?] = [:],
+    numItems: Double
+  ) {
+    open = { cursor in
+      var paged = args
+      paged["paginationOpts"] = ["numItems": numItems, "cursor": cursor] as [String: ConvexEncodable?]
+      return Live(client, name, paged)
+    }
+    add(nil)
+  }
+
+  /// Asks for the page after the last one, once that one has answered and more remain.
+  func loadMore() {
+    guard let last = pages.last?.value, !last.isDone else { return }
+    add(last.continueCursor)
+  }
+
+  func reopen() {
+    for page in pages { page.reopen() }
+  }
+
+  func close() {
+    for page in pages { page.close() }
+    pages = []
+  }
+
+  private func add(_ cursor: String?) {
+    let page = open(cursor)
+    page.changed = { [weak self] in self?.read() }
+    pages.append(page)
+    read()
+  }
+
+  private func read() {
+    var seen = Set<String>()
+    var items: [Item] = []
+    var failed: String?
+    var loading = false
+    for page in pages {
+      if failed == nil { failed = page.failure }
+      guard let result = page.value else {
+        loading = true
+        break
+      }
+      for item in result.page where seen.insert(item.id).inserted { items.append(item) }
+    }
+    let next: Status =
+      pages.first?.value == nil
+      ? .loadingFirstPage
+      : loading ? .loadingMore : (pages.last?.value?.isDone ?? false) ? .exhausted : .canLoadMore
+    if items != results { results = items }
+    if next != status { status = next }
+    if failed != failure { failure = failed }
+    changed?()
+  }
+}
+
+/// Where the replication socket stands: never yet open, open, or closed after it was.
+@MainActor @Observable
+final class Connection {
+  enum Link { case starting, online, offline }
+
+  private(set) var link: Link = .starting
+  /// Told each time the socket opens.
+  @ObservationIgnored var opened: (() -> Void)?
+  @ObservationIgnored private var subscription: AnyCancellable?
+
+  init(_ client: ConvexClient) {
+    subscription = client.watchWebSocketState()
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] state in
+        MainActor.assumeIsolated {
+          guard let self else { return }
+          self.link = state == .connected ? .online : self.link == .starting ? .starting : .offline
+          if state == .connected { self.opened?() }
+        }
+      }
+  }
+}
+
+/// The latencies the demo shows: each a span between two events the app saw, never a timer.
+@MainActor @Observable
+final class Perf {
+  enum Kind: String, CaseIterable {
+    case list = "list"
+    case open = "open"
+    case keystroke = "key→commit"
+    case search = "search"
+    case update = "write→list"
+  }
+
+  private(set) var samples: [Kind: [Double]] = [:]
+  @ObservationIgnored private let log = Logger(subsystem: "dev.convex.embedded.notes", category: "perf")
+  @ObservationIgnored let launched = ContinuousClock.now
+
+  func record(_ kind: Kind, since start: ContinuousClock.Instant) {
+    let elapsed = start.duration(to: .now)
+    let ms = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
+    samples[kind, default: []].append(ms)
+    log.notice("perf \(kind.rawValue, privacy: .public) \(ms, format: .fixed(precision: 2), privacy: .public) ms")
+  }
+
+  func last(_ kind: Kind) -> Double? { samples[kind]?.last }
+
+  func percentile(_ kind: Kind, _ fraction: Double) -> Double? {
+    guard let values = samples[kind]?.sorted(), !values.isEmpty else { return nil }
+    return values[min(values.count - 1, Int((Double(values.count) * fraction).rounded(.down)))]
+  }
+
+  func summary() -> String {
+    Kind.allCases.compactMap { kind in
+      guard let count = samples[kind]?.count, let median = percentile(kind, 0.5),
+        let p95 = percentile(kind, 0.95)
+      else { return nil }
+      return String(format: "%@ n=%d median=%.2f p95=%.2f", kind.rawValue, count, median, p95)
+    }.joined(separator: "; ")
+  }
+
+  /// A query's first answer, from its watch: logged only, per query name.
+  nonisolated static func watch(_ name: String, since start: ContinuousClock.Instant) {
+    let elapsed = start.duration(to: .now)
+    let ms = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
+    Logger(subsystem: "dev.convex.embedded.notes", category: "perf")
+      .notice("watch \(name, privacy: .public) \(ms, format: .fixed(precision: 2), privacy: .public) ms")
+  }
+
+  func report() {
+    log.notice("perf summary \(self.summary(), privacy: .public)")
+  }
+}
