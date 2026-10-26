@@ -46,6 +46,7 @@ import { HandshakeCheck } from "./handshake";
 import { ReadsCheck } from "./reads";
 import { StoredCheck } from "./stored";
 import { ReloadCheck } from "./reload";
+import { SessionCheck } from "./session";
 import { Device } from "./device";
 import { BrowserReplica, type Promotion } from "./tabs/replica";
 import { Verdict } from "./verdict";
@@ -167,6 +168,11 @@ import { Verdict } from "./verdict";
  * - `reload` (browsers): a device whose last write stored a file ends its page by a reload offline
  *   or online, a navigation or a hide: the store must reopen with nothing thrown on the page, and
  *   the write land once back (`reload.ts`).
+ * - `session` (browsers): one continuous day of the notes demo's production build on one profile,
+ *   against the demo's own functions on a private backend: online, an offline reload from the
+ *   shell, offline edits, a return whose first upgrade hangs, concurrent hosted edits, search and
+ *   paging, a leader handoff and a reload, every write once and the device equal to the
+ *   deployment after each (`session.ts`).
  * - `kinds`: three devices apply `crates/bench/src/merge/apps.rs`'s edit mix to one row holding every
  *   kind: rich text, text, count, set, map, a document with a list, a tree, a cell and a list of
  *   row ids, and a page of blocks, each edit written by a nested mutation after a caught one that
@@ -306,6 +312,7 @@ const SPECS: Record<string, Spec> = {
   "overlap-change": { devices: 1, notes: 0, into: one },
   reopen: { devices: 1, notes: 0, into: one },
   reload: { devices: 1, notes: 0, into: one },
+  session: { devices: 1, notes: 0, into: one },
   paged: { devices: 1, notes: 0, into: one },
   persisted: { devices: 1, notes: 0, into: one },
   resumed: { devices: 1, notes: 0, into: one },
@@ -544,6 +551,19 @@ if (workload === "search") {
     built,
     Number(env.EMBEDDED_CHECKS_RELOADS ?? 20),
   ).run();
+} else if (workload === "session") {
+  const demo = env.EMBEDDED_CHECKS_DEMO;
+  const deployed = env.EMBEDDED_CHECKS_DEMO_URL;
+  const port = Number(env.EMBEDDED_CHECKS_DEMO_PORT);
+  if (browser === undefined || demo === undefined || deployed === undefined || !port)
+    throw new Error(
+      "session runs on browser devices over EMBEDDED_CHECKS_DEMO, _DEMO_URL and _DEMO_PORT (run.ts)",
+    );
+  await new SessionCheck({ url, scale, operations, out, stores, settleMs, guardMs }, browser, {
+    url: deployed,
+    built: demo,
+    port,
+  }).run();
 } else if (workload === "idle") {
   await new IdleCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "ended") {

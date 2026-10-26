@@ -9,8 +9,14 @@ import { chromium, webkit, type BrowserContext, type Page } from "playwright";
 
 import type { EmbeddedConnectionState } from "../../src/client/connection";
 import type { ReplicaPort } from "../linear/replica";
+import { adapt } from "./app";
 
 const TYPES: Record<string, string> = {
+  ".html": "text/html",
+  ".css": "text/css",
+  ".svg": "image/svg+xml",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
   ".js": "text/javascript",
   ".mjs": "text/javascript",
   ".json": "application/json",
@@ -78,6 +84,11 @@ export class BrowserReplica implements ReplicaPort {
     private readonly count: number,
     /** The query each tab's page loads with (`bench/tabs/page.ts`). */
     private readonly search = "",
+    /**
+     * Whether `built` is an application's own build, whose `index.html` each tab loads and whose
+     * page is driven through the client it publishes (`bench/tabs/app.ts`).
+     */
+    private readonly app = false,
   ) {}
 
   /**
@@ -245,6 +256,11 @@ export class BrowserReplica implements ReplicaPort {
     });
   }
 
+  /** The calling tab, for a check that drives the application's own page. */
+  get page(): Page {
+    return this.calling();
+  }
+
   /** What the calling tab's client's `connectionState()` answers now. */
   connection(): Promise<ConnectionState> {
     return this.calling().evaluate(() => tab.connection());
@@ -257,9 +273,14 @@ export class BrowserReplica implements ReplicaPort {
     await context.setOffline(false);
   }
 
+  /** Takes the browser's network down or up, the page hearing `offline` or `online`. */
+  async link(online: boolean): Promise<void> {
+    await (await this.launch()).setOffline(!online);
+  }
+
   /** Takes the browser's network down or up, resolving once the calling tab's replication says so. */
   async network(online: boolean): Promise<void> {
-    await (await this.launch()).setOffline(!online);
+    await this.link(online);
     await this.reach(({ replication }) => replication.status === (online ? "online" : "offline"));
   }
 
@@ -388,12 +409,12 @@ export class BrowserReplica implements ReplicaPort {
       response.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
       response.setHeader("Cross-Origin-Opener-Policy", "same-origin");
       response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
-      if (path === "/") {
+      if (path === "/" && !this.app) {
         response.setHeader("Content-Type", "text/html");
         response.end(INDEX);
         return;
       }
-      const file = normalize(join(root, path));
+      const file = normalize(join(root, path === "/" ? "index.html" : path));
       if (!file.startsWith(root)) {
         response.statusCode = 404;
         response.end();
@@ -422,6 +443,7 @@ export class BrowserReplica implements ReplicaPort {
       if (new URLSearchParams(location.search).has("offline"))
         Object.defineProperty(navigator, "onLine", { configurable: true, get: () => false });
     });
+    if (this.app) await context.addInitScript(adapt);
     await context.exposeBinding("tabAnswered", (_source, id: number, answer: unknown) =>
       this.answers.get(id)?.(answer),
     );

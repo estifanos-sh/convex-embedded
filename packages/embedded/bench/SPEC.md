@@ -318,7 +318,19 @@ in or staying offline, on the application's next call, which answers the row), a
 on the page, read the row with no watch refusing, and land the write once, with the bytes the
 deployment sent through its hop while it took up its rows and after each reopen reported (settlement.md, identity.md, `bench/reload.ts`); and `restart`, devices typing while
 `run.ts` restarts the backend on its ports and storage, each of which must lose the deployment and
-reconnect on its backoff. A browser's store lives in its leader's worker, which answers a page no
+reconnect on its backoff; and `session`, one continuous day of the notes demo (`demos/notes/web`)
+on one profile: its production build (service worker, offline shell, precache) made against a
+hop's port and served as `bench/tabs` serves the bench's page, its own functions deployed to a
+private backend of their own, its client driven through the one its page publishes
+(`bench/tabs/app.ts`) and its search and list through its UI. It loads online and creates 60
+documents, reloads offline from the shell, edits offline (two edits of one row, an edit then a
+delete, a new row), returns with the hop holding the first upgrade and then carrying it while a
+plain Convex client edits the same rows, edits online beside that client, searches and loads
+every page of the list, and hands the store to a second tab and reloads; after each step every
+write stands once, the device equals the deployment once idle, `connectionState()` reads
+connected exactly when the hop carries a connection, every watch and the page's list answer and
+nothing is thrown or logged on the page, with each step's milliseconds, dials and events
+reported (docs/laws/offline-shell.md, settlement.md, tabs.md, `bench/session.ts`). A browser's store lives in its leader's worker, which answers a page no
 field reads, so a browser device owes a write while its replication is not online and idle; every
 verdict still reads its values from the store offline. The bench lives in
 `packages/embedded/bench` with its own `bench/vite.config.ts`; vitest and Playwright remain in the

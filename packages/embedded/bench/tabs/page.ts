@@ -9,7 +9,7 @@ import { handle } from "../../src/client/handle";
 
 declare global {
   /** The tab's client, which a product check's device process drives (`bench/tabs/replica.ts`). */
-  var tab: Tab;
+  var tab: Driver;
   /** Each answer a watch of the tab gave, handed to the device process. */
   function tabAnswered(watch: number, answer: unknown): Promise<void>;
   /** A watch's answer that was a refusal. */
@@ -22,12 +22,25 @@ declare global {
   var opening: Promise<string | undefined> | undefined;
 }
 
+/** What a device process calls on a tab, whichever application the tab loads. */
+export interface Driver {
+  open(url: string | null): Promise<void>;
+  connection(): ConnectionState;
+  mutation(name: string, args: string): Promise<unknown>;
+  query(name: string, args: string): Promise<unknown>;
+  watch(id: number, name: string, args: string): void;
+  signIn(name: string): Promise<boolean>;
+  signOut(): void;
+  unwatch(id: number): void;
+  close(): Promise<void>;
+}
+
 /**
  * One tab of a browser device: the bench's application through the package's browser client, as
  * an application's page holds it. Every tab of a device shares its origin's one store, led by one
  * tab's worker and followed by the others' (docs/laws/tabs.md).
  */
-export class Tab {
+export class Tab implements Driver {
   private client: ConvexEmbeddedClient | undefined;
   private readonly watches = new Map<number, () => void>();
 

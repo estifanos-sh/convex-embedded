@@ -57,7 +57,7 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             page, files; with --venue backend the replication workloads and
                             product checks (converge, kinds, drain-text, ..., typists-N[-fields-F]),
                             in the browsers converge, offline, failover, reload, unlanded,
-                            restart, settled, handshake
+                            restart, settled, handshake, session
   --traces T,...            the merge race's traces (default the four sequential ones)
   --trace DIR               one Chromium trace per workload, with its hottest functions shown
   --cases C,...             the A/B cases to run, by name prefix (default every case)
@@ -154,6 +154,7 @@ const BROWSER_CHECKS = [
   "restart",
   "settled",
   "handshake",
+  "session",
 ];
 // The workloads of the backend venue, in the order it runs them (bench/replication.ts).
 const REPLICATION = [
@@ -650,8 +651,14 @@ const browserRace = async (prefix: string): Promise<void> => {
   fail("the Linear bench", failed);
 };
 
-/** Deploy the bench's application to `backend` from a throwaway project in the build cache. */
-const deploy = async (backend: Backend): Promise<string> => {
+/**
+ * Deploy an application's functions (the bench's by default) to `backend` from a throwaway
+ * project in the build cache.
+ */
+const deploy = async (
+  backend: Backend,
+  functions = join(workspace.package, "bench/linear/convex"),
+): Promise<string> => {
   const cache = join(workspace.package, "node_modules/.cache");
   mkdirSync(cache, { recursive: true });
   const project = mkdtempSync(join(cache, "linear-backend-app-"));
@@ -662,7 +669,7 @@ const deploy = async (backend: Backend): Promise<string> => {
   writeFileSync(
     join(project, "convex.json"),
     JSON.stringify({
-      functions: relative(project, join(workspace.package, "bench/linear/convex")),
+      functions: relative(project, functions),
     }),
   );
   try {
@@ -676,6 +683,50 @@ const deploy = async (backend: Backend): Promise<string> => {
     throw error;
   }
   return project;
+};
+
+/**
+ * What the `session` check drives: the notes demo's functions on a private backend of their own,
+ * since the race's backend holds the bench's application, and the demo's production build made
+ * against a hop's port, which the check listens on.
+ */
+const demoVenue = async (): Promise<{
+  env: Record<string, string>;
+  close: () => Promise<void>;
+}> => {
+  // The build writes the pack digest the deployment names into the demo's generated module, so
+  // it runs before the deploy.
+  const hop = await port();
+  const built = join(workspace.package, "node_modules/.cache/session-build");
+  await workspace.must(workspace.vp, ["build", "--outDir", built, "--emptyOutDir"], {
+    cwd: join(workspace.root, "demos/notes/web"),
+    env: workspace.environment({ VITE_CONVEX_URL: `http://127.0.0.1:${hop}` }),
+  });
+  const backend = await Backend.open(
+    `demo-${process.pid}`,
+    workspace.bin("convex"),
+    workspace.package,
+  );
+  let project: string | undefined;
+  try {
+    project = await deploy(backend, join(workspace.root, "demos/notes/convex"));
+    const made = project;
+    return {
+      env: {
+        EMBEDDED_CHECKS_DEMO: built,
+        EMBEDDED_CHECKS_DEMO_URL: backend.url,
+        EMBEDDED_CHECKS_DEMO_PORT: String(hop),
+      },
+      close: async () => {
+        rmSync(made, { recursive: true, force: true });
+        await backend.close();
+      },
+    };
+  } catch (error) {
+    if (project !== undefined) rmSync(project, { recursive: true, force: true });
+    await backend.close();
+    throw error;
+  }
 };
 
 /** A workload's timed part in epoch seconds, else its whole process (`ran`). */
@@ -733,6 +784,7 @@ const backendRace = async (
     workspace.package,
   );
   let project: string | undefined;
+  const demo = browsers !== undefined && names.includes("session") ? await demoVenue() : undefined;
   try {
     project = await deploy(backend);
     const log = openSync(functions, "w");
@@ -755,6 +807,7 @@ const backendRace = async (
         ...backend.env,
         EMBEDDED_BENCH_PROJECT: project,
         EMBEDDED_BENCH_CONVEX: workspace.bin("convex"),
+        ...demo?.env,
       });
       // The check `restart` asks for the backend's restart over its channel, and is answered
       // once the backend answers again.
@@ -813,6 +866,7 @@ const backendRace = async (
     }
   } finally {
     if (project !== undefined) rmSync(project, { recursive: true, force: true });
+    await demo?.close();
     await backend.stop();
     try {
       counted = revisions(backend.database, spans);

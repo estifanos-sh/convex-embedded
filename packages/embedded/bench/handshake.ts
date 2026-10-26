@@ -1,106 +1,15 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { createConnection, createServer, type Server, type Socket } from "node:net";
 
 import type { ConnectionState } from "convex/browser";
 import { dirname, join } from "node:path";
 
+import { type Fault, Gate } from "./gate";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { BrowserReplica, type Observed } from "./tabs/replica";
 import { Verdict } from "./verdict";
-
-/**
- * How the hop treats a dial while it is down: `refuse` resets the connection as it is accepted,
- * as a host with no route or no listener does; `drop` accepts it and resets it once the device
- * sent its WebSocket upgrade request, before the handshake's answer; `hang` takes the upgrade
- * request and never answers it, as a route that lost its packets does.
- */
-type Fault = "refuse" | "drop" | "hang";
-
-/**
- * The device's one TCP hop to the deployment, which fails every dial as its `fault` says until it
- * is raised, and counts the dials it saw.
- */
-class Gate {
-  dials = 0;
-  private up = false;
-  private server: Server | undefined;
-  private readonly live = new Set<Socket>();
-  private waiters: { count: number; resolve: () => void }[] = [];
-  private failures = 0;
-
-  constructor(
-    private readonly target: URL,
-    private readonly fault: Fault,
-  ) {}
-
-  async open(): Promise<string> {
-    const server = createServer((inbound) => {
-      this.dials += 1;
-      inbound.on("error", () => undefined);
-      if (!this.up) {
-        if (this.fault === "refuse") this.fail(inbound);
-        else if (this.fault === "drop") inbound.once("data", () => this.fail(inbound));
-        else {
-          this.live.add(inbound);
-          inbound.once("data", () => this.failed(inbound));
-        }
-        return;
-      }
-      const outbound = createConnection(Number(this.target.port), this.target.hostname);
-      outbound.on("error", () => undefined);
-      for (const socket of [inbound, outbound]) {
-        this.live.add(socket);
-        socket.on("close", () => this.live.delete(socket));
-      }
-      inbound.pipe(outbound);
-      outbound.pipe(inbound);
-      inbound.on("close", () => outbound.destroy());
-      outbound.on("close", () => inbound.destroy());
-    });
-    this.server = server;
-    await new Promise<void>((listening) => server.listen(0, "127.0.0.1", listening));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("the hop has no port");
-    return `http://127.0.0.1:${address.port}`;
-  }
-
-  /** Resolves once the hop has failed `count` dials. */
-  failing(count: number): Promise<void> {
-    if (this.failures >= count) return Promise.resolve();
-    return new Promise((resolve) => this.waiters.push({ count, resolve }));
-  }
-
-  raise(): void {
-    this.up = true;
-  }
-
-  /** The hop goes down: every connection it carries ends, and later dials fail by its fault. */
-  lower(): void {
-    this.up = false;
-    for (const socket of this.live) socket.destroy();
-    this.live.clear();
-  }
-
-  close(): void {
-    for (const socket of this.live) socket.destroy();
-    this.server?.close();
-  }
-
-  private fail(socket: Socket): void {
-    socket.resetAndDestroy();
-    this.failed(socket);
-  }
-
-  private failed(_socket: Socket): void {
-    this.failures += 1;
-    const due = this.waiters.filter((waiting) => waiting.count <= this.failures);
-    this.waiters = this.waiters.filter((waiting) => waiting.count > this.failures);
-    for (const waiting of due) waiting.resolve();
-  }
-}
 
 /**
  * A trial: the hop fails the device's first dial as `fault` says, then is raised. `network` is
