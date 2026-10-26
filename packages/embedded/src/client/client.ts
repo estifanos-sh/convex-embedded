@@ -41,6 +41,7 @@ import {
   EmbeddedUnsupportedError,
   EmbeddedOfflineError,
   reportListenerError,
+  StoreHeldError,
 } from "../lib/error";
 import { handle } from "./handle";
 import { OtelMirror, type OpenTelemetry } from "./otel";
@@ -689,6 +690,10 @@ export class EmbeddedClient implements QuerySource {
         };
       },
       (error: unknown) => {
+        // A store an ended worker held reopens on the application's next call or the page's next
+        // wake, which resubscribes this watch; until then it reads as loading
+        // (docs/laws/settlement.md, OPFS durability).
+        if (StoreHeldError.decode(error) !== undefined) return () => this.watches.delete(watch);
         this.watches.delete(watch);
         throw error;
       },

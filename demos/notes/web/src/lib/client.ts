@@ -6,5 +6,3 @@ export const client = new ConvexEmbeddedClient({ url: import.meta.env.VITE_CONVE
 
 export const session = new Session(client);
 session.open();
-
-export const clientReady = client.open();

@@ -5,9 +5,6 @@ import { client } from "./lib/client";
 
 type FatalFailure = { message: string; code: string | undefined };
 
-let failure: FatalFailure | null = null;
-const listeners = new Set<() => void>();
-const pageTeardownMessage = "ConvexEmbeddedClient worker was terminated during page teardown.";
 const artifactContractMismatch = /storage artifact (?:binding|wire) contract mismatch at /i;
 
 export function startupFailureGuidance(message: string): string | null {
@@ -16,49 +13,22 @@ export function startupFailureGuidance(message: string): string | null {
     : null;
 }
 
-export function isPageTeardownFailure(error: unknown): boolean {
-  return error instanceof Error && error.message === pageTeardownMessage;
-}
-
-export function reportStartupFailure(error: unknown): void {
-  const next = fatalFailure(error);
-  if (failure?.message === next.message) return;
-  failure = next;
-  for (const listener of listeners) listener();
-}
-
 type DemoErrorBoundaryState = { failure: FatalFailure | null };
 
 export class DemoErrorBoundary extends Component<
   { children: ReactElement },
   DemoErrorBoundaryState
 > {
-  state: DemoErrorBoundaryState = { failure };
+  state: DemoErrorBoundaryState = { failure: null };
 
   static getDerivedStateFromError(error: unknown): DemoErrorBoundaryState {
     return { failure: fatalFailure(error) };
-  }
-
-  componentDidMount(): void {
-    listeners.add(this.onFailure);
-  }
-
-  componentDidCatch(error: unknown): void {
-    reportStartupFailure(error);
-  }
-
-  componentWillUnmount(): void {
-    listeners.delete(this.onFailure);
   }
 
   render(): ReactElement | null {
     if (this.state.failure !== null) return <FatalStartupError {...this.state.failure} />;
     return this.props.children;
   }
-
-  private readonly onFailure = (): void => {
-    this.setState({ failure });
-  };
 }
 
 function fatalFailure(error: unknown): FatalFailure {
