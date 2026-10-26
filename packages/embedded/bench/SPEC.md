@@ -298,12 +298,13 @@ open, which it must report as `offline`; `failover`, a device of two tabs whose 
 every 25 keystrokes (closing, and in Chromium crashing in turn) while the tab that types follows
 it, which must take the store with every write in flight (`tabs.md`, Failover and Handoff), each
 promotion reported with whether its store opened and why not; `reload`, a device holding 2,997 rows
-whose last write stored a file ending its page five ways (a reload offline, a reload online, a
-navigation, a hidden and shown page, and a navigation after which the page signs out and another
-user signs in), its next client opening as the page renders those rows: it
+whose last write stored a file ending its page six ways (a reload offline, a reload online, a
+navigation, a hidden and shown page, a navigation after which the page signs out and another
+user signs in, and a reload offline of a visible, focused page that stays offline), its next client
+opening as the page renders those rows: it
 must open, or be refused `StoreHeldError` typed when WebKit had not yet
 closed every store file the ended worker held and open again on the page's `online` (or, signing
-in, on that call), admit the identity signed in, throw nothing
+in or staying offline, on the application's next call, which answers the row), admit the identity signed in, throw nothing
 on the page, read the row with no watch refusing, and land the write once, with the bytes the
 deployment sent through its hop while it took up its rows and after each reopen reported (settlement.md, identity.md, `bench/reload.ts`); and `restart`, devices typing while
 `run.ts` restarts the backend on its ports and storage, each of which must lose the deployment and

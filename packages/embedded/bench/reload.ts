@@ -42,11 +42,13 @@ function decodeListed(value: unknown): Listed[] {
 /**
  * How a trial ends the page that held the store: `offline` and `online` load it again with the
  * deployment cut or reachable, `navigate` goes to another of the application's addresses,
- * `suspend` hides and shows the page in place, and `relogin` navigates as `navigate` does, then
- * signs out and signs in as another user, as a login screen after a handoff does.
+ * `suspend` hides and shows the page in place, `relogin` navigates as `navigate` does, then
+ * signs out and signs in as another user, as a login screen after a handoff does, and `called`
+ * reloads offline as `offline` does and stays offline, the page visible and focused, so no page
+ * event follows and the application's next call is what opens a held store again.
  */
-type Mode = "offline" | "online" | "navigate" | "suspend" | "relogin";
-const MODES: readonly Mode[] = ["offline", "online", "navigate", "suspend", "relogin"];
+type Mode = "offline" | "online" | "navigate" | "suspend" | "relogin" | "called";
+const MODES: readonly Mode[] = ["offline", "online", "navigate", "suspend", "relogin", "called"];
 
 /** One trial's outcome: the reopen, what the page threw, and the write once back online. */
 interface Trial {
@@ -56,7 +58,7 @@ interface Trial {
   readonly refusal?: string;
   /** Whether the refusal was `StoreHeldError`: store files an ended worker still held. */
   readonly held: boolean;
-  /** Whether a held open opened again on the page's `online`. */
+  /** Whether a held open opened again: on the page's `online`, a sign-in, or a call (`called`). */
   readonly revived: boolean;
   readonly thrown: readonly string[];
   /** Whether the reopened page read the stored row, by a call and by a watch that never refused. */
@@ -246,7 +248,7 @@ export class ReloadCheck {
         for (let trial = 0; trial < this.trials; trial += 1) {
           n += 1;
           stage = `${mode} trial ${trial} write`;
-          if (mode === "offline") {
+          if (mode === "offline" || mode === "called") {
             hop.cut();
             await settles(
               device.reach(({ replication }) => replication.status !== "online"),
@@ -284,6 +286,12 @@ export class ReloadCheck {
               () => false,
             );
             revived = held && admitted;
+          } else if (held && mode === "called") {
+            stage = `${mode} trial ${trial} call`;
+            revived = await settles(device.query(list, { run }), "the call on a held store").then(
+              (rows) => decodeListed(rows).some((row) => row.n === n && row.file !== null),
+              () => false,
+            );
           } else if (held) {
             stage = `${mode} trial ${trial} revive`;
             hop.raise();

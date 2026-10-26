@@ -82,7 +82,8 @@ declare const Worker:
  * the device's `online` and `offline` events are forwarded to the worker's remote. A generation
  * whose store files an ended worker still held (`StoreHeldError`) wakes its client on the page's
  * next `online`, `pageshow`, `resume`, `focus` or visible `visibilitychange`, the events after
- * which the files may be free, since none says when they are.
+ * which the files may be free, since none says when they are; the client's next call opens it too
+ * (`held`).
  */
 export class WorkerRunner extends PortRunner<Link> {
   readonly woken = new Signal<void>(undefined);

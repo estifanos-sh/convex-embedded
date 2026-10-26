@@ -314,7 +314,7 @@ export class StoreHeldError extends EmbeddedError {
   constructor(options?: ErrorOptions) {
     super(
       "EMBEDDED_STORAGE",
-      "ConvexEmbeddedClient browser storage is still held by a worker that has ended; the store opens again on the page's next network, visibility or focus event.",
+      "ConvexEmbeddedClient browser storage is still held by a worker that has ended; the store opens again on the application's next call or the page's next network, visibility or focus event.",
       options,
     );
     this.name = STORE_HELD;
