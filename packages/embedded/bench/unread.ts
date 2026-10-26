@@ -42,8 +42,10 @@ const REWRITES = 3;
  *    while it is closed, and the device reopens online.
  *
  * In each, the page runs again without reading the text, so the device drops it and holds it only
- * as a manifest: a mutation reading the note whole is refused `EMBEDDED_FIELD_PENDING`, never run
- * on the empty value it held. Reopened offline, a query of each note's plain text is refused
+ * as a manifest: online, a mutation reading the plain text goes to the deployment, which answers
+ * the text the hosted write started, never the empty value the device held
+ * (docs/laws/disclosure.md: a mutation reading a field held only as a manifest is never refused
+ * online). Reopened offline, a query of each note's plain text is refused
  * `EMBEDDED_FIELD_PENDING`, never answered empty; reopened online, it loads and answers the
  * deployment's text.
  *
@@ -131,25 +133,27 @@ export class UnreadCheck {
     };
     const keystroke = (id: GenericId<"notes">) =>
       device.mutation(edit, { id, pos: 0, remove: 0, text: "a" });
-    /** A hosted write starts the note's plain text; the device must stop running on it held empty. */
     /** A hosted write starts the plain text of the note the deployment names `id`. */
     const write = (id: GenericId<"notes">) =>
       hosted.mutation(edit, { id, pos: 0, remove: 0, text: "P", plain: true });
-    /** The device stops running a mutation on the plain text of `id` it held empty. */
+    /**
+     * The device stops running a mutation on the plain text of `id` it held empty: an edit that
+     * inserts nothing answers the text its run read, the deployment's once the device lets it go.
+     */
     const refuses = async (phase: string, id: GenericId<"notes">) => {
       const deadline = performance.now() + settleMs;
       while (performance.now() < deadline) {
+        let read: unknown;
         try {
-          await keystroke(id);
+          read = await device.mutation(edit, { id, pos: 0, remove: 0, text: "", plain: true });
         } catch (error) {
-          if (!fieldPending(error))
-            failures.push(`${phase}: a mutation failed untyped: ${String(error).slice(0, 200)}`);
-          else if (!String(error).includes("notes.plain"))
-            failures.push(
-              `${phase}: a mutation was refused a field its page discloses: ${String(error).slice(0, 200)}`,
-            );
+          failures.push(
+            `${phase}: a mutation reading a manifest-only field failed online: ${String(error).slice(0, 200)}`,
+          );
           return;
         }
+        if (typeof read === "object" && read !== null && "after" in read && read.after === "P")
+          return;
         await new Promise((resolve) => setTimeout(resolve, 200));
       }
       failures.push(
