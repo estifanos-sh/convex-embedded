@@ -13,6 +13,7 @@ import { Verdict } from "./verdict";
 const create = makeFunctionReference<"mutation">("structured:create");
 const rename = makeFunctionReference<"mutation">("structured:rename");
 const retitle = makeFunctionReference<"mutation">("structured:retitle");
+const add = makeFunctionReference<"mutation">("structured:add");
 const snapshot = makeFunctionReference<"query">("structured:snapshot");
 
 type Sheet = { name: string; title: string; blocks: (string | null)[] } | null;
@@ -28,6 +29,9 @@ type Sheet = { name: string; title: string; blocks: (string | null)[] } | null;
  *    mutation, run by no device.
  * 3. `offline`: the editor types offline, comes back, and once it lands the renamer renames.
  * 4. `concurrent`: the editor types and the renamer renames at once.
+ * 5. `insert`: the editor inserts a block and writes its id into the sheet's body; the run
+ *    compiles the same bytes, so the record merges and its device archives no revision
+ *    (docs/laws/identity.md, Row lineage; docs/laws/settlement.md, Archive).
  *
  * Each stage ends when the deployment and both devices show the same name and title; a device
  * that keeps its own copy of the plain name fails the stage. Every wait is bounded by
@@ -149,6 +153,19 @@ export class PlainCheck {
       renamer.mutation(rename, { run, name: "n4" }),
     ]);
     await lands("n4");
+
+    stage = "insert";
+    const retained = editor.retained.length;
+    await editor.mutation(add, { run, at: 0, content: "ij" });
+    await lands("n4");
+    await bounded(editor.until<Sheet>(snapshot, { run }, (sheet) => sheet?.blocks[0] === "ij"));
+    await editor.idle();
+    const archived = editor.retained.slice(retained);
+    if (archived.length > 0)
+      failures.push(
+        `insert: an applied insert archived ${archived.length} revisions (${JSON.stringify(archived)})`,
+      );
+    stages[stage] = { ms: 0, adopted: archived.length === 0 };
 
     stopEditor();
     await editor.destroy();

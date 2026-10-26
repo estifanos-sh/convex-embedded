@@ -73,6 +73,9 @@ export class Replica implements ReplicaPort {
   /** Each `settled` event the client's ticks published, in order. */
   readonly settled: Attributes[] = [];
 
+  /** Each `retained` event the client's ticks published: a revision a settled write archived. */
+  readonly retained: Attributes[] = [];
+
   /**
    * The push calls the deployment failed untyped (`embedded:push failed: ...`), and the last push
    * error a tick reported (`push.error`): such a failure, or a settle that failed.
@@ -90,6 +93,8 @@ export class Replica implements ReplicaPort {
     for (const event of span.events)
       if (event.name === "settled" && event.attributes !== undefined)
         this.settled.push(event.attributes);
+      else if (event.name === "retained" && event.attributes !== undefined)
+        this.retained.push(event.attributes);
     const add = (key: string, value: number) =>
       this.split.set(key, (this.split.get(key) ?? 0) + value);
     add(`${span.name}.count`, 1);

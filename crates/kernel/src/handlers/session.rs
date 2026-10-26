@@ -581,12 +581,23 @@ impl<'a, 'e> Session<'a, 'e> {
             };
             local
         } else if Self::belongs(table, row, &def) {
-            self.env
+            match self
+                .env
                 .store
                 .id()
                 .resolve(minted.unwrap_or_default(), row)
                 .map_err(typed)?
-                .into_id()
+            {
+                // Another replica's lineage whose row has not landed: the pull that lands it files
+                // it under its hosted id, never this one, so the read waits on the table as a
+                // hosted miss does (docs/laws/identity.md, Row lineage).
+                Filing::Unbound { .. } => {
+                    self.state.tracker.table(&def.name);
+                    self.state.tracker.read_point(false, None);
+                    return Ok(Located::Answered(Value::Null));
+                }
+                filing => filing.into_id(),
+            }
         } else {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",

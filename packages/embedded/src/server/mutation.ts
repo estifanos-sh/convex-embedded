@@ -210,6 +210,8 @@ export class Mutation {
     run.revisions.finish(pushed.revisionCheckpoints.length);
     const capture = run.capture;
     const inserts = Inserts.match(pushed.inserts, capture.ledger.inserts());
+    for (const { table, id, localId } of inserts.taken)
+      if (localId !== undefined) capture.lineages.inserted(table, id, localId);
     const writes = await new Writes(capture, run.source, this.installation).list(inserts.lineages);
     await run.close();
     const answered = await ctx.runMutation(component.sequencer.enqueue, {
