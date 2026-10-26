@@ -836,7 +836,7 @@ export const embeddedManifest = {
 export const moduleGraphHash = "abf76b9833e80e6163621271ef888d5237e3f209058896af0aa32e07140fc78a";
 
 // The SHA-256 of the device pack's manifest built from these sources, which the deployment names.
-export const packDigest = "779ad486b36ce499e21d6260bf990be3a23cbb15af107ad767e5e57aaa54deae";
+export const packDigest = "10b83c0cb85bc60c85f04ec91b2d1bbabe7bbe4827fc5a6b6a00dbd878c35c0b";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

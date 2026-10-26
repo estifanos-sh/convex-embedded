@@ -292,14 +292,13 @@ export default defineSchema({
   detached: defineTable({ field: v.string(), running: v.boolean() }).index("by_field", ["field"]),
   /**
    * A searched text's marks (docs/laws/search.md, Hosted versions): one a version, immutable, the
-   * facts eligibility and settlement read in place of the version's text: the snapshot its writer
-   * read, whether it holds its writer's own change, and the id of the version in the application's `embeddedSearch_<table>`.
+   * facts settlement reads in place of the version's text: the snapshot its writer read, and the id
+   * of the version in the application's `embeddedSearch_<table>`.
    */
   searchMarks: defineTable({
     field: v.string(),
     ts: v.commitTs(),
     snap: v.int64(),
-    own: v.boolean(),
     version: v.string(),
   }).index("by_field_and_ts", ["field", "ts"]),
   /**

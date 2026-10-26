@@ -149,7 +149,7 @@ never patched, with every such `searchIndex` of the table declared again on it u
 name, search field and filter fields ("App tables and the component"). `ts` is the version's
 commit timestamp (`v.commitTs()`). Beside each version the component keeps its **mark**
 (`searchMarks`, by field and `ts`): `snap`, the snapshot its writer read (`getSnapshotTs()`),
-whose every commit it holds; `own`, whether it also holds its writer's own change; and the version's id. Every rule below reads marks, never
+whose every commit it holds, and the version's id. Every rule below reads marks, never
 another version's text. The generated module (`embeddedSearch.ts`) holds the two internal
 mutations the component reaches the table through, by the handles a field's head keeps: `version`
 writes one, and `retire` deletes versions.
@@ -163,9 +163,8 @@ writes one, and `retire` deletes versions.
   (`sequencer.version`), unless a placement of that text in the same transaction wrote one; it
   owes a settlement (`searchDuties`), its `retire` job. A version is written only while its row
   exists: a placement that finds the row gone writes none and settles nothing.
-- **Eligibility.** A version is eligible when no mark committed in its gap `(snap, ts)` holds
-  something it lacks: an own change, or a greater `snap`. Eligible versions then form a chain
-  whose held sets only grow. **No version's gap holds a mark**, because every version writer reads
+- **Gaps.** **No version's gap `(snap, ts)` holds a mark**, so the versions form a chain whose
+  held sets only grow and nothing reads a gap. Every version writer reads
   the field's head and the app row in its own transaction, validated, and every one writes one of
   the two:
   - a sequencer batch (`Batch.place`), and a push's placement that starts a field
@@ -184,11 +183,9 @@ writes one, and `retire` deletes versions.
   a filter write committed inside a placement's on the row, two placements on the head and two
   filter writes on the row; the later runs again on a snapshot holding the earlier's mark. Those
   are the only conflicts versions add, the batch's against an application write, as two Convex
-  writers of one document meet ("Fields", Hosted, Concurrency). No writer writes the app row. With
-  every gap empty every version is eligible, and no mark's presence or absence decides another's
-  eligibility: a mark of a deleted version disqualifies nothing, which is why a deleter takes it at
-  once (D) and no floor or sweep keeps marks (the review's G1, a kept mark that turns eligible when
-  the mark in its gap is swept, needs a mark in a gap). The `search-hosted` check races filter
+  writers of one document meet ("Fields", Hosted, Concurrency). No writer writes the app row. No
+  mark's presence or absence decides another version's standing: a deleter takes the mark of the
+  version it deletes at once (D), and no floor or sweep keeps marks. The `search-hosted` check races filter
   writes and placements of one row and counts every mark the backend committed, none with
   another in its gap (`bench/runner/machine.ts`, `gaps`).
 
@@ -201,19 +198,16 @@ writes one, and `retire` deletes versions.
   mark and its settlement, and owes its own `gone`, unless that version was an author's: its
   placement already settled what stood before the transaction, so the delete owes nothing.
 - **D (settlement).** Each version is settled once: an author's in its own transaction, a filter
-  write's by its `retire`. Settling deletes the version itself when it is ineligible, and
-  otherwise the eligible version nearest below it. A row's delete owes a `retire` too (`gone`),
-  which deletes the eligible version nearest below the delete, unless its own transaction's
+  write's by its `retire`. Settling deletes the version nearest below it. A row's delete owes a `retire` too (`gone`),
+  which deletes the version nearest below the delete, unless its own transaction's
   placement settled it (One version a transaction): two settlements would then take one version. Each version has one deleter, its
   successor, so settlements delete disjoint documents, read only marks committed below their own
   snapshot, and conflict with nothing. A mark goes with its version, deleted by the version's one
   deleter in the same transaction, whether or not the version's own settlement has run: no rule
-  needs the mark of a deleted version. Its gap holds no mark, so it disqualifies no other version,
-  and a walk to the eligible version nearest below a point never passes a deleted version's mark
-  but the one its own settlement deletes (a version below a pending settlement's own is deleted
-  only by that settlement, the versions between being in its gap). A `retire` that finds its own
-  mark gone finds its version deleted by its successor, which takes only an eligible version, and
-  settles the eligible version nearest below its own. So no mark outlives its version, and no
+  needs the mark of a deleted version. A walk to the version nearest below a point never passes a deleted version's mark but the
+  one its own settlement deletes (a version below a pending settlement's own is deleted only by
+  that settlement, the versions between being in its gap). A `retire` that finds its own mark gone
+  finds its version deleted by its successor, and settles the version nearest below its own. So no mark outlives its version, and no
   settlement reads what another writes: two settlements and a placement meet on no document. The
   marks of a deleted row go with its fields (`Detached`).
 - **Stale views.** Every stale view answers its snapshot. Convex documents that a stale view may
@@ -236,8 +230,8 @@ text its head renders and to its filters; a deleted row holds none, and no settl
 **R (what a hosted search answers).** A `withSearchIndex` on the deployment through an index
 naming a collaborative text runs Convex's search over `embeddedSearch_<table>`, with the
 application's own filter (`server/versioned.ts`). A ranked version is a hit, and a hit counts when
-its version is eligible and no newer mark of its field is (`sequencer:selected`, one call for
-every hit a read takes, reading each hit's mark, its gap and the marks above it), and its row
+its mark stands and no newer mark of its field does (`sequencer:selected`, one call for
+every hit a read takes, reading each hit's mark and the first mark above it), and its row
 stands holding the filters the search holds and passing the query's `.filter`. The rows answer in
 Convex's order: score, then the newer row. Convex streams equal scores newest version first; a
 version is created no earlier than its row, so once the stream reaches a version created at `c`,

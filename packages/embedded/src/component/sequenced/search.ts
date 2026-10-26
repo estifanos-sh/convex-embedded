@@ -44,7 +44,7 @@ export class Search {
 
   /**
    * The author's version (V): the text `doc`'s placement placed, and the row's filters as this
-   * transaction reads them, settling the eligible version nearest below it in the same
+   * transaction reads them, settling the version nearest below it in the same
    * transaction (D). A placement that finds the row gone writes and settles nothing: its delete
    * owes the settlement. One whose transaction already wrote the field's version rewrites that
    * version (`#rewrite`).
@@ -61,7 +61,6 @@ export class Search {
       field: doc.field,
       ts: db.vars.commitTs,
       snap,
-      own: true,
       version,
     });
     if (below !== null) await db.delete("searchMarks", below._id);
@@ -85,7 +84,6 @@ export class Search {
       field: doc.field,
       ts: db.vars.commitTs,
       snap,
-      own: true,
       version,
     });
     await this.#owe(doc.field, snap, false, doc.search);
@@ -154,7 +152,7 @@ export class Search {
   async #settle(duty: Doc<"searchDuties">): Promise<boolean> {
     const settlement = await this.ctx.runQuery(
       internal.sequencer.settlement,
-      { field: duty.field, ts: Search.committed(duty.ts), gone: duty.gone },
+      { field: duty.field, ts: Search.committed(duty.ts) },
       { useStaleSnapshot: true },
     );
     if (this.#stale(settlement.snap)) return false;
@@ -189,10 +187,7 @@ export class Search {
         return false;
       }
       const ts = Search.committed(duty.ts);
-      await this.#apply(
-        duty.search,
-        await Search.settlement(db, snap, { field, ts, gone: duty.gone }),
-      );
+      await this.#apply(duty.search, await Search.settlement(db, snap, { field, ts }));
       await db.delete("searchDuties", duty._id);
     }
     if (search !== undefined) await this.clear(field, search);
@@ -201,33 +196,28 @@ export class Search {
 
   /**
    * Whether the version at `ts` of `field`, a hit of a search over the versions, counts (rule R):
-   * it is eligible and no newer mark is. A version whose mark is gone is being deleted.
+   * its mark stands and no newer mark does. A version whose mark is gone is being deleted.
    */
   static async selected(this: void, db: QueryCtx["db"], field: string, ts: bigint) {
-    const mark = await Search.#mark(db, field, ts);
-    if (mark === null || !(await Search.eligible(db, mark))) return false;
-    for await (const newer of db
+    if ((await Search.#mark(db, field, ts)) === null) return false;
+    const newer = await db
       .query("searchMarks")
-      .withIndex("by_field_and_ts", (q) => q.eq("field", field).gt("ts", ts)))
-      if (await Search.eligible(db, newer)) return false;
-    return true;
+      .withIndex("by_field_and_ts", (q) => q.eq("field", field).gt("ts", ts))
+      .first();
+    return newer === null;
   }
 
   /**
    * What the settlement of the version at `ts` of `field` deletes (D), read on a stale view
-   * at `snap`: its own when it is ineligible, else the eligible version nearest below it, or below
-   * a delete's stamp; each with its mark. A version whose mark is gone was deleted, with the mark,
-   * by its successor, which takes only an eligible version.
+   * at `snap`: the version nearest below it, or below a delete's stamp, with its mark. A version
+   * whose mark is gone was deleted, with the mark, by its successor.
    */
   static async settlement(
     this: void,
     db: QueryCtx["db"],
     snap: bigint,
-    { field, ts, gone }: { field: string; ts: bigint; gone: boolean },
+    { field, ts }: { field: string; ts: bigint },
   ): Promise<Settlement> {
-    const own = gone ? null : await Search.#mark(db, field, ts);
-    if (own !== null && !(await Search.eligible(db, own)))
-      return { snap, drop: own.version, release: [own._id] };
     const below = await Search.nearest(db, field, ts);
     return { snap, drop: below?.version ?? null, release: below === null ? [] : [below._id] };
   }
@@ -254,31 +244,15 @@ export class Search {
   }
 
   /**
-   * Whether `mark`'s version is eligible: no mark committed inside its gap `(snap, ts)` holds
-   * what it lacks, an own change or a greater snapshot. Marks below `ts` are closed once it
-   * commits, so the answer never changes.
-   */
-  static async eligible(this: void, db: QueryCtx["db"], mark: Mark): Promise<boolean> {
-    for await (const gap of db
-      .query("searchMarks")
-      .withIndex("by_field_and_ts", (q) =>
-        q.eq("field", mark.field).gt("ts", mark.snap).lt("ts", mark.ts),
-      ))
-      if (gap.own || gap.snap > mark.snap) return false;
-    return true;
-  }
-
-  /**
-   * The eligible version of `field` nearest below `ts`. Read below a transaction's own snapshot,
+   * The version of `field` nearest below `ts`. Read below a transaction's own snapshot,
    * it meets no mark a racing transaction inserts.
    */
   static async nearest(this: void, db: QueryCtx["db"], field: string, ts: bigint) {
-    for await (const mark of db
+    return await db
       .query("searchMarks")
       .withIndex("by_field_and_ts", (q) => q.eq("field", field).lt("ts", ts))
-      .order("desc"))
-      if (await Search.eligible(db, mark)) return mark;
-    return null;
+      .order("desc")
+      .first();
   }
 
   static async #mark(this: void, db: QueryCtx["db"], field: string, ts: bigint) {

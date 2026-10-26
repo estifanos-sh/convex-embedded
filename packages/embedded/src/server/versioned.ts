@@ -47,7 +47,7 @@ type Hit = GenericDocument;
 /**
  * A search over a searched collaborative text, read through its versions (docs/laws/search.md,
  * rule R): Convex's search over `embeddedSearch_<table>` ranks the versions, and a hit counts when
- * it is its row's newest eligible version (`sequencer:selected`) and its row stands with the
+ * it is its row's newest version (`sequencer:selected`) and its row stands with the
  * filters the search holds. Rows answer in Convex's order: score, then the newer row. A version is
  * created no earlier than its row, and Convex streams equal scores newest version first, so once
  * the stream reaches a version created at `c`, every kept hit of that score whose row is newer

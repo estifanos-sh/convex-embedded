@@ -1075,7 +1075,7 @@ export const retire = internalMutation({
 
 /** What a settlement deletes, on the stale view its caller asks for (`Search.settlement`). */
 export const settlement = internalQuery({
-  args: { field: v.string(), ts: v.int64(), gone: v.boolean() },
+  args: { field: v.string(), ts: v.int64() },
   returns: settlementValidator,
   handler: async (ctx, args) => await Search.settlement(ctx.db, ctx.meta.getSnapshotTs(), args),
 });
