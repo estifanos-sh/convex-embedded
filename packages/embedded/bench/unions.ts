@@ -41,9 +41,12 @@ const shown = (entries: readonly Entry[]): string[] =>
  *
  * 1. `online`: the device posts an entry naming a note and one naming none, and voids one; the
  *    deployment replays each, and both hold the same three.
- * 2. `refused`: an entry no member of the union holds is refused on the device, writing nothing.
+ * 2. `refused`: an entry no member of the union holds, written online, is answered by the
+ *    deployment with Convex's own schema error, as a Convex client's call of it is: the device run
+ *    threw, so the call goes there (settlement.md, "A refusal online"), and nothing is written.
  * 3. `hosted`: the deployment posts one, and the device holds it.
- * 4. `offline`: the device, reopened with no deployment, voids one; reopened online, it replays it.
+ * 4. `offline`: the device, reopened with no deployment, refuses the same entry itself with
+ *    `EMBEDDED_INVALID_ARGUMENT`, and voids one; reopened online, it replays the void alone.
  * 5. `indexes`: the index on an id and the one on a field only posted entries declare answer the
  *    same rows on the device and on the deployment.
  *
@@ -119,8 +122,10 @@ export class UnionsCheck {
       await device.mutation(forge, { entry: { run, kind: "voided", amount } });
       failures.push("refused: the device took an entry no member of the union holds");
     } catch (error) {
-      if (!String(error).includes("does not match any union member"))
-        failures.push(`refused: the device refused it otherwise: ${String(error).slice(0, 300)}`);
+      if (!String(error).includes("does not match the schema"))
+        failures.push(
+          `refused: the deployment refused it otherwise: ${String(error).slice(0, 300)}`,
+        );
     }
     await lands(online);
 
@@ -133,6 +138,16 @@ export class UnionsCheck {
     await device.close();
     device = new Replica(path, url);
     await device.open(false);
+    try {
+      await device.mutation(forge, { entry: { run, kind: "voided", amount } });
+      failures.push("offline: the device took an entry no member of the union holds");
+    } catch (error) {
+      if (
+        Reflect.get(Object(error), "code") !== "EMBEDDED_INVALID_ARGUMENT" ||
+        !String(error).includes("does not match any union member")
+      )
+        failures.push(`offline: the device refused it otherwise: ${String(error).slice(0, 300)}`);
+    }
     await write(voided, { run, reason: "offline" });
     await device.close();
     device = new Replica(path, url);
