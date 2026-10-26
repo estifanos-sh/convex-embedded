@@ -439,17 +439,23 @@ fn refused(dir: &Path, n: usize) -> Result<u64, String> {
     };
     driver.input(value::Time::ZERO, ping());
     let mut refusals = 0;
-    while let Some(request) = opened(&driver.effects()) {
-        refusals += 1;
-        driver.input(
-            value::Time::ZERO,
-            Input::Frame {
-                socket,
-                text: &format!(
-                    r#"{{"type":"MutationResponse","requestId":{request},"success":false,"result":"refused","errorData":"refused"}}"#
-                ),
-            },
-        );
+    loop {
+        let requests = opened(&driver.effects());
+        if requests.is_empty() {
+            break;
+        }
+        for (request, fields) in requests {
+            refusals += fields;
+            driver.input(
+                value::Time::ZERO,
+                Input::Frame {
+                    socket,
+                    text: &format!(
+                        r#"{{"type":"MutationResponse","requestId":{request},"success":false,"result":"Server Error","errorData":{{"code":"EMBEDDED_INVALID_ARGUMENT","refusal":"capabilityStale","message":"refused"}}}}"#
+                    ),
+                },
+            );
+        }
     }
     if refusals != n {
         return Err(format!("{refusals} snapshots were refused of {n}"));
@@ -554,16 +560,25 @@ fn pins(dir: &Path, n: usize) -> Result<u64, String> {
     Ok(usage.blocks)
 }
 
-/// The id of the snapshot open the driver last put on the wire.
-fn opened(effects: &[Effect]) -> Option<u64> {
-    effects.iter().rev().find_map(|effect| {
-        let Effect::Send { frame, .. } = effect else {
-            return None;
-        };
-        let frame: serde_json::Value = serde_json::from_str(frame).ok()?;
-        (frame["type"] == "Mutation" && frame["args"][0]["request"]["kind"] == "open")
-            .then(|| frame["requestId"].as_u64())?
-    })
+/// Each snapshot open the driver put on the wire: its request id and the fields it names.
+fn opened(effects: &[Effect]) -> Vec<(u64, usize)> {
+    effects
+        .iter()
+        .filter_map(|effect| {
+            let Effect::Send { frame, .. } = effect else {
+                return None;
+            };
+            let frame: serde_json::Value = serde_json::from_str(frame).ok()?;
+            let request = &frame["args"][0]["request"];
+            if frame["type"] != "Mutation" || request["kind"] != "open" {
+                return None;
+            }
+            Some((
+                frame["requestId"].as_u64()?,
+                request["fields"].as_array()?.len(),
+            ))
+        })
+        .collect()
 }
 
 /// The id of the mutation the driver last put on the wire and the pins it carries.

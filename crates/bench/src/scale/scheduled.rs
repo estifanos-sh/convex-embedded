@@ -134,8 +134,14 @@ impl Played {
         let page = match request["kind"].as_str() {
             Some("hold") => Some(r#"{"held":[{"pageId":"page"}]}"#.to_owned()),
             Some("close") => Some(format!(
-                r#"{{"pages":[{{"pageId":{},"closed":true}}]}}"#,
-                request["pageId"]
+                r#"{{"pages":[{}]}}"#,
+                request["pageIds"]
+                    .as_array()
+                    .map_or(&[][..], Vec::as_slice)
+                    .iter()
+                    .map(|page| format!(r#"{{"pageId":{page},"closed":true}}"#))
+                    .collect::<Vec<_>>()
+                    .join(",")
             )),
             _ => None,
         };
