@@ -40,6 +40,7 @@ pub mod clock;
 mod dispatch;
 mod downloads;
 mod feeds;
+mod front;
 mod hosted;
 mod ops;
 pub(crate) mod rows;
@@ -1112,9 +1113,9 @@ impl RemoteDriver {
     /// The lanes' part of a turn, which an in-place authentication pauses.
     fn lanes(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         self.settle_and_dispatch(tick)?;
-        // A scope write waits for the rows lane to finish its pass, and the reconcile a pull asked
-        // for waits behind the scope writes made before it, as the host made them.
-        while self.rows.idle() {
+        // A scope write waits for the rows lane's request on the wire, and the reconcile a pull
+        // asked for waits behind the scope writes made before it, as the host made them.
+        while self.rows.between() {
             let Some(scope) = self.scopes.pop_front() else {
                 break;
             };

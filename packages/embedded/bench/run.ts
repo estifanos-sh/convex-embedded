@@ -129,6 +129,7 @@ const CHECKS = [
   "paged",
   "persisted",
   "resumed",
+  "priority",
   "collect",
   "large",
   "unions",

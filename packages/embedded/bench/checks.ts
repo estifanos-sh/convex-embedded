@@ -295,6 +295,7 @@ const SPECS: Record<string, Spec> = {
   paged: { devices: 1, notes: 0, into: one },
   persisted: { devices: 1, notes: 0, into: one },
   resumed: { devices: 1, notes: 0, into: one },
+  priority: { devices: 1, notes: 0, into: one },
   collect: { devices: 1, notes: 0, into: one },
   large: { devices: 1, notes: 0, into: one },
   unions: { devices: 1, notes: 0, into: one },
@@ -544,7 +545,12 @@ if (workload === "search") {
   workload === "reopen"
 ) {
   await new DemandCheck({ url, scale, operations, out, stores, settleMs, guardMs }, workload).run();
-} else if (workload === "paged" || workload === "persisted" || workload === "resumed") {
+} else if (
+  workload === "paged" ||
+  workload === "persisted" ||
+  workload === "resumed" ||
+  workload === "priority"
+) {
   await new PagedCheck({ url, scale, operations, out, stores, settleMs, guardMs }, workload).run();
 } else if (workload === "held") {
   await new HeldCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();

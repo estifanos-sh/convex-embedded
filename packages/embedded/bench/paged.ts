@@ -18,6 +18,8 @@ const wrapped = makeFunctionReference<"query">("watch:wrapped");
 const gated = makeFunctionReference<"query">("watch:gated");
 const store = makeFunctionReference<"mutation">("attachments:store");
 const stored = makeFunctionReference<"query">("attachments:list");
+const mark = makeFunctionReference<"mutation">("sequencer:mark");
+const standing = makeFunctionReference<"query">("sequencer:standing");
 
 /** Rows a seed mutation writes, within Convex's writes a transaction. */
 const SEED = 500;
@@ -28,6 +30,12 @@ const BODY = 1500;
 const SMALL = 40;
 /** The rows a page of `persisted`'s paginated list holds. */
 const LISTED = 40;
+/**
+ * `priority`'s held paginated lists and their rows a page: `scale` rows make as many pages as a
+ * Ledger workspace holds, loaded as several lists at once.
+ */
+const CHAINS = 24;
+const HELD = 25;
 
 type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
 
@@ -56,6 +64,12 @@ type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
  *   opens, signs out and signs in again as an application's login does: neither partition it
  *   held receives a row body (identity.md, Identity partition). The report holds each phase's
  *   counts.
+ * - `priority`: the device holds `scale` rows as `CHAINS` paginated lists of `HELD` rows a page,
+ *   each loading its next page from the cursor the one before answered, all at once, while the
+ *   deployment rewrites held rows. Once every list holds two pages, a replicated query's first
+ *   page, a replicated and a plain mutation, a plain query and a second first page are each
+ *   issued and timed, and the page requests sent while each waited are counted: a first page
+ *   waits behind at most one page request of the hold, a read and its hold (pages.md, Order).
  *
  * It writes `PREFIX.backend.SCALE.WORKLOAD.json` and exits 1 when red.
  */
@@ -98,8 +112,12 @@ export class PagedCheck {
     };
     // Each paged query reads rows of its own, so neither finds the other's on the device.
     const runs = { paged: run, wrapped: `${run}:wrapped` };
-    await seeded(run, scale);
-    if (this.workload !== "persisted") await seeded(runs.wrapped, scale);
+    const chains = Array.from({ length: CHAINS }, (_, k) => `${run}:chain${k}`);
+    if (this.workload === "priority") {
+      for (const chain of chains) await seeded(chain, Math.ceil(scale / CHAINS));
+      await seeded(run, 2);
+    } else await seeded(run, scale);
+    if (this.workload === "paged" || this.workload === "resumed") await seeded(runs.wrapped, scale);
     await hosted.mutation(seed, { run: `${run}:ctl`, count: 1, bytes: SMALL });
     const wire = new Wire();
     const device = new Replica(join(stores, `${this.workload}-${run}.db`), url, {
@@ -261,6 +279,84 @@ export class PagedCheck {
       const relogin = wire.report();
       wire.reset();
       phases = { hold, unchanged, changed: moved, fresh, out, again, relogin };
+    } else if (this.workload === "priority") {
+      const perChain = Math.ceil(scale / CHAINS);
+      const entries = CHAINS * Math.ceil(perChain / HELD);
+      let landed = 0;
+      let paging: () => void = () => {};
+      // The calls go once every list holds two pages: the hold is then paging its lists' later
+      // pages, past the first pages that open with the calls' own.
+      const pagingAt = 2 * CHAINS;
+      const begun = new Promise<void>((resolve) => {
+        paging = resolve;
+      });
+      stage = "hold";
+      // Each list loads page by page from the cursor the page before answered, all at once.
+      const held = Promise.all(
+        chains.map(async (chain) => {
+          let cursor: string | null = null;
+          for (;;) {
+            const args: Record<string, Value> = {
+              run: chain,
+              paginationOpts: { numItems: HELD, cursor },
+            };
+            device.watch(paged, args, () => {});
+            const page: Page = await device.until<Page>(
+              paged,
+              args,
+              (answer) => answer.page.length > 0 || answer.isDone,
+            );
+            if (page.page.length > 0) landed += 1;
+            if (landed === pagingAt) paging();
+            if (page.isDone) return;
+            cursor = page.continueCursor;
+          }
+        }),
+      );
+      let churning = true;
+      const churn = (async () => {
+        for (let k = 0; churning; k += 1)
+          await hosted.mutation(bump, {
+            run: chains[k % CHAINS] ?? run,
+            n: (k * 37) % perChain,
+            body: `churn ${k}`,
+          });
+      })();
+      stage = "paging";
+      await bounded(stage, begun);
+      const calls: Record<string, Json> = {};
+      /** Times `call`, issued while the hold runs, and counts the page requests sent while it waited. */
+      const timed = async (name: string, own: number, call: () => Promise<unknown>) => {
+        stage = name;
+        const before = wire.asked();
+        const started = performance.now();
+        const answered = await bounded(
+          name,
+          call().then(() => true),
+        );
+        const ms = Math.round(performance.now() - started);
+        const asked = wire.asked(before);
+        const sent = Object.values(asked).reduce((sum, count) => sum + count, 0);
+        calls[name] = { ms, asked, others: sent - own, landed, entries };
+        if (answered === true && landed === entries)
+          failures.push(`${name}: the hold had ended when it answered, so it measured no wait`);
+        if (own > 0 && sent - own > 2)
+          failures.push(`${name}: waited behind ${sent - own} page requests of the hold`);
+      };
+      await timed("query", 2, () => device.query(gated, { run, lo: 0, hi: 1 }));
+      await timed("replicated mutation", 0, () =>
+        device.mutation(bump, { run, n: 1, body: "interactive" }),
+      );
+      await timed("hosted mutation", 0, () => device.mutation(mark, {}));
+      await timed("hosted query", 0, () => device.query(standing, {}));
+      await timed("second query", 2, () => device.query(gated, { run, lo: 1, hi: 2 }));
+      churning = false;
+      await churn;
+      stage = "held";
+      await bounded(stage, held);
+      stage = "idle";
+      await bounded(stage, device.idle());
+      phases = calls;
     } else {
       const window = (n: number) => ({ run, lo: n, hi: n + 1 });
       const signIn = new SignIn(`persisted-${run}`);
@@ -358,8 +454,26 @@ class Wire {
   private readonly acked = new Map<number, number>();
   private answeredAt: number | undefined;
   private readonly counts = new Map<string, number>();
+  private readonly requests = new Map<string, number>();
   /** The first frames since the last reset, each cut short, for reading a run by hand. */
   private readonly sequence: string[] = [];
+
+  /**
+   * The page requests sent, by kind (a read's by its function): each one the lane's round trip.
+   * Given an earlier count, those sent since.
+   */
+  asked(since: Record<string, number> = {}): Record<string, number> {
+    const asked: Record<string, number> = {};
+    for (const [kind, count] of this.requests) {
+      const sent = count - (since[kind] ?? 0);
+      if (sent > 0) asked[kind] = sent;
+    }
+    return asked;
+  }
+
+  private ask(kind: string): void {
+    this.requests.set(kind, (this.requests.get(kind) ?? 0) + 1);
+  }
 
   reset(): void {
     this.sequence.length = 0;
@@ -400,6 +514,7 @@ class Wire {
     if (frame.type === "Connect") this.reads.clear();
     if (frame.type === "Mutation" && typeof frame.requestId === "number") {
       const kind = Wire.kind(frame.args);
+      if (frame.udfPath === "embedded:page") this.ask(kind);
       this.mutations.set(frame.requestId, kind);
       if (kind === "ack") {
         const now = performance.now();
@@ -413,6 +528,11 @@ class Wire {
       if (!record(change) || change.type !== "Add" || typeof change.queryId !== "number") continue;
       const kind = Wire.kind(change.args);
       this.note(`add ${String(change.udfPath)} ${kind}`.trim(), 1);
+      if (change.udfPath === "embedded:pull" && (kind === "open" || kind === "rerun")) {
+        const request = Wire.request(change.args);
+        const name = record(request) ? request.functionName : undefined;
+        this.ask(`read ${kind}${typeof name === "string" ? ` ${name}` : ""}`);
+      }
       if (change.udfPath !== "embedded:pull" || kind !== "open") continue;
       const request = Wire.request(change.args);
       const args = record(request) && record(request.args) ? request.args : {};

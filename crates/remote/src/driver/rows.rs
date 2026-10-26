@@ -7,6 +7,7 @@ use std::ops::Bound;
 
 use super::{
     backlog::Backlog,
+    front::Front,
     ops::Waiter,
     scope::Scope,
     session::{function_result_error, Session},
@@ -306,6 +307,8 @@ struct Asking {
     replica: ReplicaId,
     then: Then,
     step: Asked,
+    /// Whether it opens an entry's first page for the interactive class (`front.rs`).
+    front: bool,
 }
 
 /// Which of a page request's round trips is on the wire.
@@ -566,6 +569,8 @@ pub(crate) struct RowsLane {
     pins: BTreeMap<String, String>,
     /// Entries whose pin moved, or whose restored pages are not yet checked against it.
     repinning: BTreeSet<String>,
+    /// The entries whose first page an application waits on, opened ahead of the hold's traffic.
+    front: Front,
 }
 
 impl RowsLane {
@@ -746,6 +751,7 @@ impl RowsLane {
             let standing = self.standings.remove(key);
             self.count(standing, None);
             self.opening.remove(key);
+            self.front.remove(key);
             self.orphans.remove(key);
             self.rereading.remove(key);
             self.regranting.remove(key);
@@ -800,6 +806,9 @@ impl RowsLane {
                 );
             } else if self.entry_pages(key).next().is_none() {
                 self.opening.insert(key.clone());
+                if matches!(self.start(subscription), Start::First) {
+                    self.front.push(key);
+                }
             }
         }
     }
@@ -1355,11 +1364,18 @@ impl RowsLane {
         }
     }
 
-    /// Whether the lane holds nothing on the wire and no pass under way: a scope write is taken up
-    /// only then, so no page request answers into a scope that changed beneath it.
+    /// Whether the lane holds nothing on the wire and no pass under way.
     #[must_use]
-    pub(crate) fn idle(&self) -> bool {
+    fn idle(&self) -> bool {
         self.asking.is_none() && matches!(self.pass, Pass::Idle)
+    }
+
+    /// Whether the lane holds nothing on the wire: a scope write is taken up only then, so no
+    /// page request answers into a scope that changed beneath it, while a pass under way meets
+    /// the entries it adds at its next request, and an entry's first page opens ahead of it.
+    #[must_use]
+    pub(crate) fn between(&self) -> bool {
+        self.asking.is_none()
     }
 
     /// Asks for a reconcile: the held pages brought in line with the scope. One under way, or a
@@ -1391,9 +1407,15 @@ impl RowsLane {
     fn drive(&mut self, session: &mut Session, pulls: &mut PullLane) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         while self.asking.is_none() {
+            // A pass owed begins first: it takes up the store and the replica the opens go under.
+            let begun = !(matches!(self.pass, Pass::Idle) && self.owed);
+            if begun && self.front(session, pulls, false)? {
+                break;
+            }
             match std::mem::replace(&mut self.pass, Pass::Idle) {
                 Pass::Idle => {
                     if !std::mem::take(&mut self.owed) {
+                        self.front(session, pulls, true)?;
                         break;
                     }
                     self.restore(session, pulls)?;
@@ -1554,6 +1576,10 @@ impl RowsLane {
         if opening.late.is_none() {
             opening.ready.extend(self.unblocked.drain(..));
             while let Some(key) = opening.ready.pop_front() {
+                if self.front.holds(&key) {
+                    self.opening.insert(key);
+                    continue;
+                }
                 let Some(subscription) = self.openable(pulls, &key) else {
                     continue;
                 };
@@ -1593,6 +1619,34 @@ impl RowsLane {
             }
         }
         Ok(true)
+    }
+
+    /// Opens the next entry of the interactive class, ahead of the pass: one that waited through
+    /// a hold round trip, or any when `free`, since the pass has nothing to send. Only once the
+    /// lane stands on the session's replica, which a pass's first stage takes up. Whether one
+    /// went on the wire.
+    fn front(&mut self, session: &mut Session, pulls: &PullLane, free: bool) -> RemoteResult<bool> {
+        if self.retiring.as_deref() != Some(session.replica()?.as_str()) {
+            return Ok(false);
+        }
+        while let Some(key) = self.front.next(free) {
+            let Some(subscription) = self.openable(pulls, &key) else {
+                continue;
+            };
+            let opens = self
+                .standings
+                .get(&key)
+                .is_some_and(|standing| standing.opens());
+            if !opens || !matches!(self.start(&subscription), Start::First) {
+                continue;
+            }
+            self.begin(session, &key, subscription, Start::First)?;
+            if let Some(asking) = &mut self.asking {
+                asking.front = true;
+            }
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// Opens `key`'s first page where `start` puts it: after the page it continues or past its
@@ -1763,6 +1817,7 @@ impl RowsLane {
             replica,
             then,
             step,
+            front: false,
         });
         Ok(())
     }
@@ -1784,7 +1839,15 @@ impl RowsLane {
             replica,
             mut then,
             step,
+            front,
         } = asking;
+        // An interactive open is watched and settled by the pass it owes; a hold round trip
+        // answered lets the entries that waited through it go ahead of the next.
+        if front {
+            self.owed = true;
+        } else {
+            self.front.held();
+        }
         let answers = match step {
             Asked::Read => {
                 // A query answers as of the newest transition, which nothing has moved since.
@@ -1804,6 +1867,7 @@ impl RowsLane {
                                 read: Some(read),
                                 snapshot,
                             },
+                            front,
                         });
                         return Ok(tick);
                     }
@@ -1831,7 +1895,6 @@ impl RowsLane {
                             ));
                         };
                         self.withheld(pulls, then, why);
-                        tick.merge(self.drive(session, pulls)?);
                         return Ok(tick);
                     }
                     result => return Err(function_result_error(PAGE_ENDPOINT, &result)),
@@ -1862,7 +1925,6 @@ impl RowsLane {
             }
         };
         tick.merge(self.then(session, pulls, then, answers)?);
-        tick.merge(self.drive(session, pulls)?);
         Ok(tick)
     }
 

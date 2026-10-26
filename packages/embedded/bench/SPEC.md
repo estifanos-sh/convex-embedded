@@ -244,7 +244,10 @@ then the store closed and opened again as an application starts and loads them: 
 receives no row body, with 1% of the rows changed it receives only those, signed in as a new user
 it reads that partition whole, and closed signed in, opened, signed out and signed in again it
 receives no row body in either partition; docs/laws/pages.md Catch-up, identity.md Identity
-partition, `bench/paged.ts`), `kinds`
+partition, `bench/paged.ts`), `priority` (`--scales` rows held as 24 paginated lists paging at once
+while the deployment rewrites held rows; a replicated query's first page, a replicated and a plain
+mutation and a plain query issued meanwhile each answer behind at most one page request of the
+hold, counted on the wire and timed; docs/laws/pages.md Order, `bench/paged.ts`), `kinds`
 (`crates/bench/src/merge/apps.rs`'s edit mix on a row of every kind), `drain-kinds` (`kinds` with
 `drain`'s returning device, whose pushes pass one read-ahead segment and fold the records of every
 kind at its boundary, docs/laws/fields.md), `files` (one device
