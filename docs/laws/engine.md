@@ -152,11 +152,6 @@ the SHA-256 of the manifest's bytes, signature included; every other file, and a
 ended before sealing it, is deleted. Placing a bundled pack keeps it as bundled and current and the
 pack it replaced as previous.
 
-The build names its pack to the deployment: the generated contract (`embedded.generated.ts`)
-exports `packDigest`, the digest of the manifest compiled from the same sources, which a
-deployment bundles beside `moduleGraphHash`. Only a compile knows it, so a write of the contract
-with no compile keeps the digest it already names.
-
 Every section is one file in one container format, ICU's common data file (`udata.cpp`'s offset
 table), which `Dat` reads and `pack::encode` writes:
 

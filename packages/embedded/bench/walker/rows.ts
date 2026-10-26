@@ -9,6 +9,8 @@
 import { Capture } from "../../src/server/capture";
 import { Heads } from "../../src/server/heads";
 import type { Installation } from "../../src/server/installation";
+import { DocumentSize } from "../../src/lib/size";
+import { Spent } from "./deployment";
 
 export class RowsCost {
   static async run(rows: number): Promise<number> {
@@ -24,17 +26,31 @@ export class RowsCost {
       component: { sequencer: { render } },
     } as unknown as Installation;
     let calls = 0;
+    const spent = new Spent();
     const ctx = {
       db: {
         normalizeId: (_table: string, id: string) => (docs.has(id) ? id : null),
-        get: async (_table: string, id: string) => docs.get(id) ?? null,
+        get: async (_table: string, id: string) => {
+          const doc = docs.get(id) ?? null;
+          spent.databaseQueries += 1;
+          if (doc !== null) {
+            spent.documentsRead += 1;
+            spent.bytesRead += DocumentSize.measure(doc, 32);
+          }
+          return doc;
+        },
       },
+      meta: { getTransactionMetrics: async () => spent.metrics(0) },
       runQuery: async (reference: unknown, args: { rows: { rowId: string }[] }) => {
         if (reference === render) calls += 1;
-        return args.rows.map(({ rowId }) => ({
-          lineage: rowId,
-          fields: [{ field: "body", ref: `ref|${rowId}`, seq: 1, value: rowId }],
-        }));
+        spent.databaseQueries += 1;
+        spent.documentsRead += args.rows.length;
+        return {
+          rows: args.rows.map(({ rowId }) => ({
+            lineage: rowId,
+            fields: [{ field: "body", ref: `ref|${rowId}`, seq: 1, value: rowId }],
+          })),
+        };
       },
     };
     const heads = new Heads(ctx as never, installation, undefined);

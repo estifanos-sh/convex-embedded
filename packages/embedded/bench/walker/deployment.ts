@@ -72,6 +72,41 @@ export class Spent {
   /** Documents and bytes read, by table. */
   readonly tables = new Map<string, { docs: number; bytes: number }>();
 
+  /** `ctx.meta.getTransactionMetrics()` over what was counted, as Convex answers it. */
+  metrics(scheduled: number) {
+    return {
+      bytesRead: {
+        used: this.bytesRead,
+        remaining: LIMITS.bytesRead - this.bytesRead,
+      },
+      bytesWritten: {
+        used: this.bytesWritten,
+        remaining: LIMITS.bytesWritten - this.bytesWritten,
+      },
+      databaseQueries: {
+        used: this.databaseQueries,
+        remaining: LIMITS.indexRanges - this.databaseQueries,
+      },
+      documentsRead: {
+        used: this.documentsRead,
+        remaining: LIMITS.documentsRead - this.documentsRead,
+      },
+      documentsWritten: {
+        used: this.documentsWritten,
+        remaining: LIMITS.documentsWritten - this.documentsWritten,
+      },
+      functionsScheduled: {
+        used: scheduled,
+        remaining: 1000 - scheduled,
+      },
+      scheduledFunctionArgsBytes: { used: 0, remaining: LIMITS.scheduledArgumentBytes },
+      filesWritten: { used: 0, remaining: LIMITS.filesWritten },
+      fileWriteBytes: { used: 0, remaining: LIMITS.fileWriteBytes },
+      filesRead: { used: 0, remaining: LIMITS.filesRead },
+      fileReadBytes: { used: 0, remaining: LIMITS.fileReadBytes },
+    };
+  }
+
   add(other: Spent): void {
     for (const [table, held] of other.tables) {
       const mine = this.tables.get(table) ?? { docs: 0, bytes: 0 };
@@ -336,37 +371,7 @@ export class Txn {
       meta: {
         // Runs are serial, so each reads the state the last one committed.
         getSnapshotTs: () => this.tables.clock,
-        getTransactionMetrics: async () => ({
-          bytesRead: {
-            used: this.spent.bytesRead,
-            remaining: LIMITS.bytesRead - this.spent.bytesRead,
-          },
-          bytesWritten: {
-            used: this.spent.bytesWritten,
-            remaining: LIMITS.bytesWritten - this.spent.bytesWritten,
-          },
-          databaseQueries: {
-            used: this.spent.databaseQueries,
-            remaining: LIMITS.indexRanges - this.spent.databaseQueries,
-          },
-          documentsRead: {
-            used: this.spent.documentsRead,
-            remaining: LIMITS.documentsRead - this.spent.documentsRead,
-          },
-          documentsWritten: {
-            used: this.spent.documentsWritten,
-            remaining: LIMITS.documentsWritten - this.spent.documentsWritten,
-          },
-          functionsScheduled: {
-            used: this.scheduled.length,
-            remaining: 1000 - this.scheduled.length,
-          },
-          scheduledFunctionArgsBytes: { used: 0, remaining: LIMITS.scheduledArgumentBytes },
-          filesWritten: { used: 0, remaining: LIMITS.filesWritten },
-          fileWriteBytes: { used: 0, remaining: LIMITS.fileWriteBytes },
-          filesRead: { used: 0, remaining: LIMITS.filesRead },
-          fileReadBytes: { used: 0, remaining: LIMITS.fileReadBytes },
-        }),
+        getTransactionMetrics: async () => this.spent.metrics(this.scheduled.length),
       },
       runMutation: async () => undefined,
       scheduler: {
