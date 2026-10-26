@@ -166,11 +166,33 @@ writes one, and `retire` deletes versions.
   exists: a placement that finds the row gone writes none and settles nothing.
 - **Eligibility.** A version is eligible when no mark committed in its gap `(snap, ts)` holds
   something it lacks: an own change, or a greater `snap`. Eligible versions then form a chain
-  whose held sets only grow. Every writer reads the head and the row validated, so a version's
-  gap holds no mark: a placement that a filter write committed inside of conflicts on the row, and
-  a filter write a placement committed inside of conflicts on the head. Those are the only
-  conflicts versions add, the batch's against an application write, as two Convex writers of one
-  document meet ("Fields", Hosted, Concurrency). No writer writes the app row.
+  whose held sets only grow. **No version's gap holds a mark**, because every version writer reads
+  the field's head and the app row in its own transaction, validated, and every one writes one of
+  the two:
+  - a sequencer batch (`Batch.place`), and a push's placement that starts a field
+    (`Batch.start`): reads the head (`Writes.row`) and patches it (`Place.persist`), and reads the
+    row (`embeddedSearch:version`'s `get`);
+  - a hosted write's placement (`Batch.hosted`, in the replicated mutation's run): reads and
+    patches the head as a batch does, and reads the row its mutation wrote;
+  - a filter write (`sequencer.version`, after a replicated mutation's run that changed a filter
+    field): reads the row's heads (`Fields.named`, `Hosted.read`) and the row (`version`'s
+    `get`), which its mutation wrote;
+  - a later write of the same transaction rewrites that transaction's version (`replace`), with
+    one mark at one commit timestamp, and a delete writes no version.
+
+  So of two writers, each committing inside the other's snapshot window, the later reads what the
+  earlier wrote: a placement committed inside a filter write's window conflicts with it on the head,
+  a filter write committed inside a placement's on the row, two placements on the head and two
+  filter writes on the row; the later runs again on a snapshot holding the earlier's mark. Those
+  are the only conflicts versions add, the batch's against an application write, as two Convex
+  writers of one document meet ("Fields", Hosted, Concurrency). No writer writes the app row. With
+  every gap empty every version is eligible, and no mark's presence or absence decides another's
+  eligibility: a mark of a deleted version disqualifies nothing, which is why a deleter takes it at
+  once (D) and no floor or sweep keeps marks (the review's G1, a kept mark that turns eligible when
+  the mark in its gap is swept, needs a mark in a gap). The `search-hosted` check races filter
+  writes and placements of one row and counts every mark the backend committed, none with
+  another in its gap (`bench/runner/machine.ts`, `gaps`).
+
 - **One version a transaction.** A field takes at most one version, one mark and one settlement
   a transaction: a push runs its records as calls of one transaction, sharing its commit
   timestamp. A writer first looks for the field's mark at `db.vars.commitTs` (an index range
@@ -183,19 +205,27 @@ writes one, and `retire` deletes versions.
   otherwise the eligible version nearest below it. A row's delete owes a `retire` too (`gone`),
   which deletes the eligible version nearest below the delete. Each version has one deleter, its
   successor, so settlements delete disjoint documents, read only marks committed below their own
-  snapshot, and conflict with nothing. A mark goes with its version once its own settlement is
-  done: an author's mark by its version's deleter; a filter write's by its version's deleter when
-  its `retire` has run, or by the `retire` when the deleter has. Each of those two reads the
-  other's fact on a stale view (`useStaleSnapshot`), so neither reads what the other writes; a mark
-  both pass by stays until a sweep collects it ("Retention").
+  snapshot, and conflict with nothing. A mark goes with its version, deleted by the version's one
+  deleter in the same transaction, whether or not the version's own settlement has run: no rule
+  needs the mark of a deleted version. Its gap holds no mark, so it disqualifies no other version,
+  and a walk to the eligible version nearest below a point never passes a deleted version's mark
+  but the one its own settlement deletes (a version below a pending settlement's own is deleted
+  only by that settlement, the versions between being in its gap). A `retire` that finds its own
+  mark gone finds its version deleted by its successor, which takes only an eligible version, and
+  settles the eligible version nearest below its own. So no mark outlives its version, and no
+  settlement reads what another writes: two settlements and a placement meet on no document. The
+  marks of a deleted row go with its fields (`Detached`).
 - **Stale views.** Every stale view answers its snapshot. Convex documents that a stale view may
   read an older snapshot than its transaction's (`meta.ts`, `getSnapshotTs`); one that did could
   miss the version a settlement must find, so `retire` refuses it `EMBEDDED_SNAPSHOT_STALE`,
   writing nothing (its job then fails, and is adopted), and the optional work a placement or a
   filter write does on one (a hosted mark's deletion, adoption) is skipped.
 - **Adoption.** A `retire` whose job failed or was cancelled never runs again; the row's next
-  filter write adopts it, settling it in its own transaction. Adopters serialize on the head, so
-  each is adopted once.
+  filter write adopts it, settling it in its own transaction, and a deleted row's pass adopts the
+  rest (`Search.collect`): it begins once the deletion's own `retire` ran, waits while another
+  settlement's job may still run, woken by that `retire`, adopts each whose job ended, then deletes every version the field's remaining marks
+  name, and the marks, before its first slice deletes the head. Adopters serialize on the head, or
+  on the pass's marker, so each is adopted once.
 
 At rest each live row whose searched text has a head holds exactly one version, equal to the
 text its head renders and to its filters; a deleted row holds none, and no settlement is owed.
@@ -235,9 +265,12 @@ Where versions part from one indexed document per row:
    `retire` job.
 4. No device builds a version, so no vanished device holds one back.
 5. A `retire` job that failed or was cancelled counts in the statistics until the row's next
-   filter write adopts it; a deleted row's is not adopted.
+   filter write adopts it, or its deletion's pass does.
 6. A write that runs no function (a dashboard edit) writes no version: its row's versions wait for
-   the next function's write, and a dashboard delete leaves its versions.
+   the next function's write. A dashboard delete detaches nothing, and no device record of the row
+   is placed once it is gone (its replay is refused as a `patch` of a missing document, "Identity",
+   Row deletion), so no event reaches its versions: they stay, and count in the statistics, never
+   in results (rule R reads the row).
 7. A search reads about three documents per hit (the hit, its mark, the row), and past its
    answer the rest of the tie run its last row stands in; writes are a version, its mark and its
    predecessor's delete per placement, and bytes per placement grow with the text, as plain

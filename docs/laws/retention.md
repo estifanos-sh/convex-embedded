@@ -77,7 +77,15 @@ A deleted row's fields are collected whole (`detached`, `component/sequenced/det
 field its row's deletion detached is deleted by a pass of its own, its head first, so every path
 that finds a field by its head reads it as gone from the first slice, then its floor and sweep,
 log, `placements`, versions, standing tracks, fold cursors and their spaces, id index, retirement
-entries and pages, rendered rope, and its hosted writer's admission row. Each
+entries and pages, rendered rope, and its hosted writer's admission row. A searched text's
+versions go first, while the head names where they are ("Search", Hosted versions, Adoption):
+every settlement its row owes runs, by its job or adopted once its job ended, and every version its
+remaining marks name is deleted with the marks. Such a field's pass begins when the settlement
+its deletion owes has run, which wakes it, so the two never run at once; it waits, with nothing
+scheduled, while another settlement's job may still run, marking that settlement waited, and its
+`retire`, which reads it, wakes the pass. A search mark holds nothing back
+otherwise: a version's deleter deletes its mark with it, so marks are the versions standing, and
+no floor or sweep collects them. Each
 slice is one mutation, bounded by its meter, that schedules the next with `ctx.scheduler`; nothing
 collects them from a caller. The pass never runs while a pin or a snapshot hold of the field
 stands or a record of it waits in the queue: it waits, with nothing scheduled, for the event that

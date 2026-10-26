@@ -22,7 +22,10 @@ export type Searched = Infer<typeof searchValidator>;
 
 type Mark = Doc<"searchMarks">;
 
-/** What a settlement deletes, as a stale view of the marks found it, and that view's snapshot. */
+/**
+ * What a settlement deletes, as a stale view of the marks found it, and that view's snapshot: a
+ * version and the marks that go with it.
+ */
 export const settlementValidator = v.object({
   snap: v.int64(),
   drop: v.union(v.string(), v.null()),
@@ -62,7 +65,7 @@ export class Search {
       hosted: false,
       version,
     });
-    if (below !== null && (await this.#settled(below))) await db.delete("searchMarks", below._id);
+    if (below !== null) await db.delete("searchMarks", below._id);
   }
 
   /**
@@ -131,33 +134,73 @@ export class Search {
    * The settlement `id` owes, run once: by its job, or by its adopter once its job ended. A
    * settlement already run is gone, and runs nothing. A stale view older than this transaction's
    * is refused `EMBEDDED_SNAPSHOT_STALE`, writing nothing, and its job then counts as ended.
+   * Answers the field when its row's deletion's pass waits for this settlement: a deletion's own,
+   * or one the pass found owed.
    */
-  async retire(id: Id<"searchDuties">): Promise<void> {
-    if (!(await this.#settle(id)))
+  async retire(id: Id<"searchDuties">): Promise<string | undefined> {
+    const settled = await this.#settle(id);
+    if (settled === undefined)
       throw hostedError(
         "EMBEDDED_SNAPSHOT_STALE",
         "search: a settlement's view is older than its transaction's",
       );
+    return settled ?? undefined;
   }
 
   /**
    * Runs the settlement `id` owes, unless a stale view older than this transaction's answers it:
-   * then it writes nothing, and answers so.
+   * then it writes nothing, and answers `undefined`. Otherwise it answers the field when its
+   * row's deletion's pass waits for it, else `null`.
    */
-  async #settle(id: Id<"searchDuties">): Promise<boolean> {
+  async #settle(id: Id<"searchDuties">): Promise<string | null | undefined> {
     const duty = await this.ctx.db.get("searchDuties", id);
-    if (duty === null) return true;
+    if (duty === null) return null;
     const settlement = await this.ctx.runQuery(
       internal.sequencer.settlement,
       { field: duty.field, ts: Search.committed(duty.ts), gone: duty.gone },
       { useStaleSnapshot: true },
     );
-    if (this.#stale(settlement.snap)) return false;
-    if (settlement.drop !== null) await this.#retire(duty.search, [settlement.drop]);
+    if (this.#stale(settlement.snap)) return undefined;
+    await this.#apply(duty.search, settlement);
+    await this.ctx.db.delete("searchDuties", id);
+    return duty.gone || duty.waited === true ? duty.field : null;
+  }
+
+  async #apply(search: Searched, settlement: Settlement): Promise<void> {
+    if (settlement.drop !== null) await this.#retire(search, [settlement.drop]);
     for (const mark of settlement.release)
       if ((await this.ctx.db.get("searchMarks", mark)) !== null)
         await this.ctx.db.delete("searchMarks", mark);
-    await this.ctx.db.delete("searchDuties", id);
+  }
+
+  /**
+   * A deleted row's searched text `field` collected (docs/laws/search.md, Adoption): each
+   * settlement it owes run, adopted once its job ended, then every version its marks still name
+   * deleted with them, through `search`, the head's. It reads what it settles in its own
+   * transaction, as the pass's slices do. Answers false, collecting no more, while a settlement's
+   * job may still run, marking it `waited`: that job's `retire` reads its duty, so it wakes the
+   * pass, or meets this write.
+   */
+  async collect(field: string, search: Searched | undefined): Promise<boolean> {
+    const db = this.ctx.db;
+    const snap = this.ctx.meta.getSnapshotTs();
+    for await (const duty of db
+      .query("searchDuties")
+      .withIndex("by_field_and_ts", (q) => q.eq("field", field))) {
+      const job = duty.job === undefined ? null : await db.system.get(duty.job);
+      const state = job?.state.kind;
+      if (state === "pending" || state === "inProgress") {
+        if (duty.waited !== true) await db.patch("searchDuties", duty._id, { waited: true });
+        return false;
+      }
+      const ts = Search.committed(duty.ts);
+      await this.#apply(
+        duty.search,
+        await Search.settlement(db, snap, { field, ts, gone: duty.gone }),
+      );
+      await db.delete("searchDuties", duty._id);
+    }
+    if (search !== undefined) await this.clear(field, search);
     return true;
   }
 
@@ -178,7 +221,8 @@ export class Search {
   /**
    * What the settlement of the version at `ts` of `field` deletes (D), read on a stale view
    * at `snap`: its own when it is ineligible, else the eligible version nearest below it, or below
-   * a delete's stamp; and the marks whose settlement is then done.
+   * a delete's stamp; each with its mark. A version whose mark is gone was deleted, with the mark,
+   * by its successor, which takes only an eligible version.
    */
   static async settlement(
     this: void,
@@ -187,29 +231,10 @@ export class Search {
     { field, ts, gone }: { field: string; ts: bigint; gone: boolean },
   ): Promise<Settlement> {
     const own = gone ? null : await Search.#mark(db, field, ts);
-    if (!gone && own === null)
-      throw new EmbeddedInvariantError(`search: the version of ${field} at ${ts} has no mark`);
     if (own !== null && !(await Search.eligible(db, own)))
       return { snap, drop: own.version, release: [own._id] };
     const below = await Search.nearest(db, field, ts);
-    const release: Id<"searchMarks">[] = [];
-    if (
-      below !== null &&
-      (!below.hosted || !(await Search.owes(db, field, Search.committed(below.ts))))
-    )
-      release.push(below._id);
-    if (own !== null && (await Search.#dropped(db, own))) release.push(own._id);
-    return { snap, drop: below?.version ?? null, release };
-  }
-
-  /** Whether the version at `ts` of `field` still owes its settlement. */
-  static async owes(this: void, db: QueryCtx["db"], field: string, ts: bigint): Promise<boolean> {
-    return (
-      (await db
-        .query("searchDuties")
-        .withIndex("by_field_and_ts", (q) => q.eq("field", field).eq("ts", ts))
-        .unique()) !== null
-    );
+    return { snap, drop: below?.version ?? null, release: below === null ? [] : [below._id] };
   }
 
   /** The settlements of `field` whose jobs ended without running them. */
@@ -253,42 +278,11 @@ export class Search {
     return null;
   }
 
-  /**
-   * Whether `mark`'s version has been deleted: its successor is an author's, settled when it
-   * committed, or a filter write's whose settlement has run. A successor whose own mark is gone
-   * was settled too, so the next one up answers no more than it would.
-   */
-  static async #dropped(this: void, db: QueryCtx["db"], mark: Mark): Promise<boolean> {
-    const next = await db
-      .query("searchMarks")
-      .withIndex("by_field_and_ts", (q) => q.eq("field", mark.field).gt("ts", mark.ts))
-      .first();
-    return (
-      next !== null &&
-      (!next.hosted || !(await Search.owes(db, mark.field, Search.committed(next.ts))))
-    );
-  }
-
   static async #mark(this: void, db: QueryCtx["db"], field: string, ts: bigint) {
     return await db
       .query("searchMarks")
       .withIndex("by_field_and_ts", (q) => q.eq("field", field).eq("ts", ts))
       .unique();
-  }
-
-  /**
-   * Whether the version `below` names, which this transaction deleted, is settled: an author's
-   * is, and a filter write's once its `retire` ran, read on a stale view, as that job deletes the
-   * duty. A view older than this transaction's answers no, and the mark stays.
-   */
-  async #settled(below: Mark): Promise<boolean> {
-    if (!below.hosted) return true;
-    const view = await this.ctx.runQuery(
-      internal.sequencer.owing,
-      { field: below.field, ts: Search.committed(below.ts) },
-      { useStaleSnapshot: true },
-    );
-    return !this.#stale(view.snap) && !view.owes;
   }
 
   /**
@@ -303,7 +297,7 @@ export class Search {
       { useStaleSnapshot: true },
     );
     if (this.#stale(view.snap)) return;
-    for (const duty of view.duties) if (!(await this.#settle(duty))) return;
+    for (const duty of view.duties) if ((await this.#settle(duty)) === undefined) return;
   }
 
   async #owe(field: string, snap: bigint, gone: boolean, search: Searched): Promise<void> {

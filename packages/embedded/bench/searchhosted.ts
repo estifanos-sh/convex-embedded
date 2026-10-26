@@ -15,6 +15,10 @@ const search = makeFunctionReference<"query">("titles:search");
 const create = makeFunctionReference<"mutation">("notes:create");
 const set = makeFunctionReference<"mutation">("notes:set");
 const type = makeFunctionReference<"mutation">("notes:edit");
+const move = makeFunctionReference<"mutation">("titles:move");
+
+/** Rounds of the forced race, each four writes of the title at once. */
+const RACE = 50;
 
 /**
  * The `search-hosted` scale gate (docs/laws/search.md, Hosted versions): one title typed `scale`
@@ -29,6 +33,12 @@ const type = makeFunctionReference<"mutation">("notes:edit");
  * interleaved with the searched one, to tell their costs apart at each scale. Once typed, a search
  * finds the title (`titles:search`, documents read at `scale` edits of its row); then `scale` more
  * titles are seeded one a mutation and searched (documents read at `scale` rows).
+ *
+ * Then G1's interleaving is forced (`search-review4.md`): each round moves the title out of its
+ * filter and back and types into it, four mutations sent at once, so filter writes and placements
+ * of the row race; every one that commits inside another's snapshot conflicts on the head or the
+ * row and runs again, so no mark is committed with another in its gap, which `run.ts` counts from
+ * the backend's log (`search marks`). The title still rests with one version and one mark.
  */
 export class SearchHostedCheck {
   constructor(private readonly setting: { url: string; scale: number; out: string | undefined }) {}
@@ -50,6 +60,18 @@ export class SearchHostedCheck {
       await hosted.mutation(type, { id: note, ...change, plain: true });
     }
     const typed = performance.now();
+    const raced: string[] = [];
+    const skip = { skipQueue: true };
+    for (let round = 0; round < RACE; round += 1)
+      await Promise.all(
+        [
+          hosted.mutation(move, { id: row.id, run: `${run}~` }, skip),
+          hosted.mutation(edit, { id: row.id, pos: 10, remove: 0, text: " race" }, skip),
+          hosted.mutation(move, { id: row.id, run }, skip),
+          hosted.mutation(edit, { id: row.id, pos: 10, remove: 5, text: "" }, skip),
+        ].map((sent) => sent.catch((error: unknown) => raced.push(String(error).slice(0, 200)))),
+      );
+    await hosted.mutation(move, { id: row.id, run });
     const edited = (await hosted.query(search, { run, query: "alpha" })) as unknown[];
     const many = `${run}g`;
     for (let n = 0; n < scale; n += 1)
@@ -64,9 +86,11 @@ export class SearchHostedCheck {
     const rested = performance.now();
     const failures = [
       ...(rest.wrong === 0 ? [] : [`the title holds no exact version: ${rest.sample}`]),
-      ...(rest.marks <= rest.live ? [] : [`${rest.marks} marks held at rest for ${rest.live} row`]),
+      ...(rest.leakedMarks === 0 ? [] : [`${rest.marks} marks held at rest for ${rest.live} row`]),
+      ...(rest.leakedVersions === 0 ? [] : [`${rest.leakedVersions} versions held past one`]),
       ...(rest.duties === 0 ? [] : [`${rest.duties} settlements owed at rest`]),
       ...(edited.length === 1 ? [] : [`the typed title's search answered ${edited.length} rows`]),
+      ...(raced.length === 0 ? [] : [`${raced.length} raced writes failed: ${raced[0]}`]),
       ...(rows.length === 25 ? [] : [`the seeded titles' search answered ${rows.length} rows`]),
     ];
     const measured: Row = {
@@ -84,7 +108,13 @@ export class SearchHostedCheck {
       browser: "node",
       rows: [measured],
       timed: [(performance.timeOrigin + started) / 1000, (performance.timeOrigin + rested) / 1000],
-      check: { pass: failures.length === 0, failures, keystrokes: scale, versions: rest },
+      check: {
+        pass: failures.length === 0,
+        failures,
+        keystrokes: scale,
+        raced: RACE * 4,
+        versions: rest,
+      },
     };
     if (out !== undefined) {
       const path = `${out}.backend.${scale}.search-hosted.json`;

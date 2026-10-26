@@ -27,7 +27,7 @@ import { type Json, load, record, records } from "./runner/json.ts";
 import { Linear } from "./runner/linear.ts";
 import { Engine, Kinds, Origin, TRACES, mergeTable, traces } from "./runner/merge.ts";
 import { Monitor, type Verdict } from "./runner/monitor.ts";
-import { profile, provenance, revisions, schedule, type Span } from "./runner/machine.ts";
+import { gaps, profile, provenance, revisions, schedule, type Span } from "./runner/machine.ts";
 import { Scale } from "./runner/scale.ts";
 import { Workspace } from "./runner/workspace.ts";
 import { Table } from "./ab/table.ts";
@@ -779,6 +779,7 @@ const backendRace = async (
   const windows: Window[] = [];
   const spans: Span[] = [];
   let counted = new Map<string, Record<string, number>>();
+  let marks = { marks: 0, fields: 0, gapped: 0 };
   const backend = await Backend.open(
     `bench-${process.pid}`,
     workspace.bin("convex"),
@@ -871,11 +872,15 @@ const backendRace = async (
     await backend.stop();
     try {
       counted = revisions(backend.database, spans);
+      marks = gaps(backend.database);
     } finally {
       await backend.close();
     }
     rmSync(stores, { recursive: true, force: true });
   }
+  writeFileSync(at(prefix, "backend.marks.json"), JSON.stringify(marks, null, 2));
+  if (marks.marks > 0) console.log(`search marks: ${JSON.stringify(marks)}`);
+  if (marks.gapped > 0) red.push("search marks");
   const stats = new Functions(functions, windows, counted);
   writeFileSync(at(prefix, "backend.functions.json"), JSON.stringify(stats.report(), null, 2));
   // A browser check's row is its parent process's, which drives the devices and measures none.

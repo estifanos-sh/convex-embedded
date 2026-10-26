@@ -551,6 +551,10 @@ export class SearchCheck {
         ? []
         : [`${rest.wrong} of ${rest.live} live titles do not hold exactly their one version`]),
       ...(rest.leaked === 0 ? [] : [`${rest.leaked} deleted titles still hold a version`]),
+      ...(rest.leakedMarks === 0
+        ? []
+        : [`${rest.leakedMarks} marks held past the versions at rest`]),
+      ...(rest.leakedVersions === 0 ? [] : [`${rest.leakedVersions} versions held past one a row`]),
       ...(rest.duties === 0 ? [] : [`${rest.duties} settlements still owed at rest`]),
       ...(matches === 0 ? ["no search matched a title on the deployment"] : []),
       ...(unmutated.length === 0

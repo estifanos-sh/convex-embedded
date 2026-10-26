@@ -1059,12 +1059,16 @@ export const version = mutation({
   },
 });
 
-/** A filter write's or a delete's settlement of a searched text's versions, run once (`Search`). */
+/**
+ * A filter write's or a delete's settlement of a searched text's versions, run once (`Search`),
+ * which wakes the pass of a deleted row's field waiting for it.
+ */
 export const retire = internalMutation({
   args: { duty: v.id("searchDuties") },
   returns: v.null(),
   handler: async (ctx, { duty }) => {
-    await new Search(ctx).retire(duty);
+    const detached = await new Search(ctx).retire(duty);
+    if (detached !== undefined) await new Detached(ctx).wake(detached);
     return null;
   },
 });
@@ -1074,16 +1078,6 @@ export const settlement = internalQuery({
   args: { field: v.string(), ts: v.int64(), gone: v.boolean() },
   returns: settlementValidator,
   handler: async (ctx, args) => await Search.settlement(ctx.db, ctx.meta.getSnapshotTs(), args),
-});
-
-/** Whether the version at `ts` of `field` still owes its settlement, on a stale view. */
-export const owing = internalQuery({
-  args: { field: v.string(), ts: v.int64() },
-  returns: v.object({ snap: v.int64(), owes: v.boolean() }),
-  handler: async (ctx, { field, ts }) => ({
-    snap: ctx.meta.getSnapshotTs(),
-    owes: await Search.owes(ctx.db, field, ts),
-  }),
 });
 
 /**

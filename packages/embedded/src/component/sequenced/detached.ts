@@ -40,12 +40,12 @@ type Held =
 /**
  * The fields of deleted rows (docs/laws/identity.md, Row deletion; docs/laws/retention.md): the
  * mutation that deletes a row detaches each of its collaborative fields, and
- * a pass deletes what the field holds (its head, floor and sweep, log, versions, standing tracks,
- * fold cursors, id index and pages, placements and rendered rope, and its hosted writer's
- * admission) in bounded slices, each scheduling the next. The pass waits
- * while a pin or a snapshot hold of the field stands or a record of it is queued, with nothing
- * scheduled, until the event that ends the last of them wakes it: a pin released, a hold closed,
- * a batch placed. A revision holds its row's values, never a field's documents, and a restore
+ * a pass deletes what the field holds (a searched text's versions and marks, then its head, floor
+ * and sweep, log, versions, standing tracks, fold cursors, id index and pages, placements and
+ * rendered rope, and its hosted writer's admission) in bounded slices, each scheduling the next.
+ * The pass waits while a pin or a snapshot hold of the field stands, a record of it is queued or a
+ * settlement of its search versions may still run, with nothing scheduled, until the event that
+ * ends the last of them wakes it: a pin released, a hold closed, a batch placed, a `retire` run. A revision holds its row's values, never a field's documents, and a restore
  * writes them over a row that stands, so no revision holds a field back. The marker (`detached`)
  * names the field until its last slice, and says whether a step is scheduled (`running`), so two
  * wakes schedule one step.
@@ -61,7 +61,9 @@ export class Detached {
     const search = new Search(this.ctx);
     for (const [at, { table, rowId, fields, search: searched }] of rows.entries()) {
       const lineage = lineages[at] ?? rowId;
-      for (const field of fields) await this.#start(Lineage.ref(table, lineage, field));
+      const owed = new Set((searched ?? []).map(({ field }) => field));
+      for (const field of fields)
+        await this.#start(Lineage.ref(table, lineage, field), owed.has(field));
       for (const versions of searched ?? [])
         await search.gone(Lineage.ref(table, lineage, versions.field), versions);
     }
@@ -80,6 +82,14 @@ export class Detached {
     const marker = await this.#marker(field);
     if (marker === null) return;
     if (await this.#needed(field)) {
+      await this.ctx.db.patch(marker._id, { running: false });
+      return;
+    }
+    const head = await this.ctx.db
+      .query("heads")
+      .withIndex("by_field", (q) => q.eq("field", field))
+      .unique();
+    if (!(await new Search(this.ctx).collect(field, head?.search))) {
       await this.ctx.db.patch(marker._id, { running: false });
       return;
     }
@@ -112,7 +122,11 @@ export class Detached {
     return [...(marker === null ? [] : ["detached"]), ...kept.flat()];
   }
 
-  async #start(field: string): Promise<void> {
+  /**
+   * Detach `field`. A searched text's pass begins once the settlement its deletion owes ran
+   * (`waiting`): that `retire` wakes it, so the two never run at once.
+   */
+  async #start(field: string, waiting: boolean): Promise<void> {
     if ((await this.#marker(field)) !== null) return;
     const [head, rendered] = await Promise.all([
       this.ctx.db
@@ -125,8 +139,8 @@ export class Detached {
         .first(),
     ]);
     if (head === null && rendered === null) return;
-    await this.ctx.db.insert("detached", { field, running: true });
-    await this.ctx.scheduler.runAfter(0, internal.sequencer.reap, { field });
+    await this.ctx.db.insert("detached", { field, running: !waiting });
+    if (!waiting) await this.ctx.scheduler.runAfter(0, internal.sequencer.reap, { field });
   }
 
   async #marker(field: string) {

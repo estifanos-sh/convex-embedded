@@ -315,6 +315,8 @@ export default defineSchema({
     gone: v.boolean(),
     search: searchValidator,
     job: v.optional(v.id("_scheduled_functions")),
+    /** Whether a deleted row's pass waits for this settlement, which then wakes it. */
+    waited: v.optional(v.boolean()),
   }).index("by_field_and_ts", ["field", "ts"]),
   /**
    * A snapshot's pinned tree, read a page range at a time until the device closes it: one a

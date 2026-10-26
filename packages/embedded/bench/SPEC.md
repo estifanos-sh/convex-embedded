@@ -237,15 +237,17 @@ device whose store first opens with no deployment URL inserts its note and types
 starts replicating), `hosted` (two devices type while the deployment
 types through the same mutation, run by no device), `search` (devices type titles a hosted writer moves between
 search filters, annotates and deletes; at rest every live title holds one version equal to its text
-and filter, no deleted title holds one and no settlement is owed, and the deployment's search over
+and filter and one mark, no deleted title holds either and no settlement is owed, and the deployment's search over
 the versions answers every device's search in its order, a 24-row tie group asked 10 and a term 30
 rows hold included, but for equal scores from different terms, counted apart; a mutation's search
 runs while the devices type and answers as the query does at rest, docs/laws/search.md Hosted
 versions and rule R, `bench/search.ts`), `ties` (three devices take one run's rows of a plain searched text in three orders: replicating while the deployment writes them shuffled, offline for a third of them; writing every fourth row itself; and opened after every write; three rows rewritten unchanged and three deleted: each holds the deployment's creation times and answers, from its store alone, a 40-row tie group spelled, by prefix, by two terms, filtered, taken 7 and paginated 7, and texts of close and equal scores, with the deployment's rows in its order, docs/laws/search.md Rank, `bench/ties.ts`), `search-hosted` (one title typed `--scales` keystrokes by
 hosted writes keeps one version and at most one mark at rest, each keystroke followed by the same
 one into an unsearched text, its documents per keystroke counted from the function log, and a
-search's documents read at `--scales` edits of a row and at `--scales` rows, docs/laws/search.md
-Hosted versions, `bench/searchhosted.ts`), `paged` (a held paginated list of `--scales`
+search's documents read at `--scales` edits of a row and at `--scales` rows, then 50 rounds of
+four writes of the title sent at once (two filter moves, two edits) forcing G1's interleaving, and
+the backend's log read for every search mark it committed, none with another in its gap
+(`search marks`), docs/laws/search.md Hosted versions, `bench/searchhosted.ts`), `paged` (a held paginated list of `--scales`
 rows in pages of 500, plain and with its items wrapping their rows: each page's rows cross the wire
 once, `bench/paged.ts`), `persisted` (`--scales` held queries whose pages all answer on a reconnect,
 acknowledged in a round trip, while a mutation, a held and an unheld query and a new pagination

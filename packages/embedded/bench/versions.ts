@@ -27,6 +27,10 @@ export interface Rest {
   duties: number;
   /** Marks held, over every row. */
   marks: number;
+  /** Marks past one for each live row, and every mark of a deleted row. */
+  leakedMarks: number;
+  /** Versions past one for each live row, and every version of a deleted row. */
+  leakedVersions: number;
   sample: string | undefined;
 }
 
@@ -37,12 +41,18 @@ export interface Rest {
 export class Versions {
   constructor(private readonly hosted: ConvexHttpClient) {}
 
-  /** Each of `ids`'s versions once no settlement is owed, or as they stand at `deadline`. */
+  /**
+   * Each of `ids`'s versions once no settlement is owed and every deleted row's pass collected its
+   * versions, or as they stand at `deadline`.
+   */
   async rest(titles: ReadonlyMap<string, string>, ids: readonly string[], deadline: number) {
     let held: Held[] = [];
     for (;;) {
       held = (await this.hosted.query(versions, { ids: [...ids] })) as Held[];
-      if (held.every((row) => row.duties === 0) || performance.now() > deadline) break;
+      const rested = held.every(
+        (row) => row.duties === 0 && (row.live || row.marked.length + row.versions.length === 0),
+      );
+      if (rested || performance.now() > deadline) break;
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
     return Versions.judge(held, titles);
@@ -70,6 +80,14 @@ export class Versions {
       leaked: held.filter((row) => !row.live && row.versions.length > 0).length,
       duties: held.reduce((sum, row) => sum + row.duties, 0),
       marks: held.reduce((sum, row) => sum + row.marked.length, 0),
+      leakedMarks: held.reduce(
+        (sum, row) => sum + Math.max(0, row.marked.length - (row.live ? 1 : 0)),
+        0,
+      ),
+      leakedVersions: held.reduce(
+        (sum, row) => sum + Math.max(0, row.versions.length - (row.live ? 1 : 0)),
+        0,
+      ),
       sample,
     };
   }

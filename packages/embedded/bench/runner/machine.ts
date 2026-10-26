@@ -105,6 +105,66 @@ export const revisions = (
   return out;
 };
 
+/** An int64 as Convex's JSON spells it (`{"$integer": base64 of its 8 little-endian bytes}`). */
+const integer = (value: unknown): bigint | undefined =>
+  record(value) && typeof value.$integer === "string"
+    ? Buffer.from(value.$integer, "base64").readBigInt64LE(0)
+    : undefined;
+
+/**
+ * Every search mark (docs/laws/search.md, Hosted versions) the backend ever committed, read from
+ * its log once it stopped, deleted marks included: how many there were, and how many committed with
+ * another mark of their field inside their gap `(snap, ts)`. The rules hold every gap empty, since
+ * every version writer reads the head and the row validated; a mark in a gap is the history a
+ * floor's fixpoint (G1) would guard.
+ */
+export const gaps = (database: string): { marks: number; fields: number; gapped: number } => {
+  const empty = { marks: 0, fields: 0, gapped: 0 };
+  if (!existsSync(database)) return empty;
+  const connection = new DatabaseSync(database, { readOnly: true });
+  try {
+    const tables: string[] = [];
+    const statement = connection.prepare(
+      "SELECT id, json_value FROM documents WHERE id IN (SELECT DISTINCT table_id FROM documents)",
+    );
+    for (const row of statement.all()) {
+      try {
+        const decoded: unknown = JSON.parse(bytes(row.json_value));
+        if (record(decoded) && decoded.name === "searchMarks") tables.push(hex(row.id));
+      } catch {}
+    }
+    const fields = new Map<string, Map<string, { ts: bigint; snap: bigint }>>();
+    const revisions = connection.prepare(
+      "SELECT id, json_value FROM documents WHERE hex(table_id) = upper(?) ORDER BY ts",
+    );
+    for (const table of tables)
+      for (const row of revisions.all(table)) {
+        if (row.json_value === null) continue;
+        const decoded: unknown = JSON.parse(bytes(row.json_value));
+        if (!record(decoded) || typeof decoded.field !== "string") continue;
+        const snap = integer(decoded.snap);
+        const ts = integer(decoded.ts);
+        if (snap === undefined || ts === undefined) continue;
+        const marks = fields.get(decoded.field) ?? new Map();
+        marks.set(hex(row.id), { ts, snap });
+        fields.set(decoded.field, marks);
+      }
+    let marks = 0;
+    let gapped = 0;
+    for (const held of fields.values()) {
+      const sorted = [...held.values()].sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
+      marks += sorted.length;
+      for (const [at, mark] of sorted.entries()) {
+        const before = sorted[at - 1];
+        if (before !== undefined && before.ts > mark.snap) gapped += 1;
+      }
+    }
+    return { marks, fields: fields.size, gapped };
+  } finally {
+    connection.close();
+  }
+};
+
 /** The order each trial runs the subjects in, drawn from a seed the report records. */
 export const schedule = (subjects: readonly string[], trials: number, seed: number): string[][] => {
   let state = seed >>> 0;
