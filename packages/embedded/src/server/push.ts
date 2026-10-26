@@ -10,6 +10,7 @@ import { ReplicaId } from "../component/replicas";
 import { Meter } from "../component/meter";
 import { type Answered, type Read, type Refused, stood } from "../component/sequenced/answers";
 import { capabilityValidator } from "../component/sequenced/capabilities";
+import { Fieldwise } from "../component/sequenced/fieldwise";
 import { runValidator } from "../component/sequenced/held";
 import type { PinAnswer } from "../component/sequenced/pins";
 import { WIRE_REASON_CHARS } from "../contract/generated";
@@ -54,23 +55,27 @@ const pushRequestValidator = v.union(
     storageId: v.string(),
     runtime: runtimeRequestValidator,
   }),
-  // A snapshot of a field (docs/laws/pages.md): `open` pins its head under a hold for the device
-  // whose records `pending` are still in flight, and `close` releases it once installed.
+  // Snapshots of fields (docs/laws/pages.md): `open` pins each field's head under a hold for the
+  // device whose records `pending` are still in flight, and `close` releases each once installed;
+  // each answers its fields in order, as many as the transaction holds room for.
   v.object({
     kind: v.literal("open"),
     deployment: v.string(),
     replicaId: v.string(),
     runtime: runtimeRequestValidator,
-    field: v.string(),
-    pending: v.array(runValidator),
-    seq: v.number(),
-    cap: v.optional(v.string()),
+    fields: v.array(
+      v.object({
+        field: v.string(),
+        pending: v.array(runValidator),
+        seq: v.number(),
+        cap: v.optional(v.string()),
+      }),
+    ),
   }),
   v.object({
     kind: v.literal("close"),
     runtime: runtimeRequestValidator,
-    hold: v.string(),
-    cap: v.optional(v.string()),
+    holds: v.array(v.object({ hold: v.string(), cap: v.optional(v.string()) })),
   }),
   // The reset of the component's state to this contract (docs/laws/contracts.md, Reset), which a
   // device whose identity read answered `resetting` begins.
@@ -91,8 +96,16 @@ const openedValidator = v.object({
   count: v.number(),
   held: v.array(runValidator),
   capability: capabilityValidator,
+  /** The snapshot's first answer page, as `embedded:pull` `snapshot` reads the next. */
+  page: v.object({ pages: v.array(v.bytes()), next: v.bytes(), done: v.boolean() }),
 });
-type Opened = Infer<typeof openedValidator>;
+
+const openedAnswerValidator = v.object({
+  opened: v.array(v.union(openedValidator, Fieldwise.refusedValidator)),
+});
+const closedAnswerValidator = v.object({
+  closed: v.array(v.union(v.null(), Fieldwise.refusedValidator)),
+});
 
 type Request = Infer<typeof pushRequestValidator>;
 
@@ -124,13 +137,25 @@ export class Push {
   readonly mutation: RegisteredMutation<
     "public",
     { request: Request },
-    Promise<BatchAnswer | UploadAnswer | Opened | null>
+    Promise<
+      | BatchAnswer
+      | UploadAnswer
+      | Infer<typeof openedAnswerValidator>
+      | Infer<typeof closedAnswerValidator>
+      | null
+    >
   >;
 
   constructor(private readonly installation: Installation) {
     this.mutation = mutationGeneric({
       args: { request: pushRequestValidator },
-      returns: v.union(batchAnswerValidator, uploadAnswerValidator, openedValidator, v.null()),
+      returns: v.union(
+        batchAnswerValidator,
+        uploadAnswerValidator,
+        openedAnswerValidator,
+        closedAnswerValidator,
+        v.null(),
+      ),
       handler: async (ctx, { request }) => {
         switch (request.kind) {
           case "batch":
@@ -644,30 +669,33 @@ export class Push {
   }
 
   /** Open a snapshot of a field the caller's page disclosed, under its capability. */
-  private async open(ctx: Ctx, request: Extract<Request, { kind: "open" }>): Promise<Opened> {
+  private async open(
+    ctx: Ctx,
+    request: Extract<Request, { kind: "open" }>,
+  ): Promise<Infer<typeof openedAnswerValidator>> {
     if (ReplicaId.decode(request.replicaId) === undefined) throw Push.#replicaIdRefused();
     currentRuntime(request.runtime);
     const identity = await Identities.of(ctx);
-    return await ctx.runMutation(this.installation.component.sequencer.open, {
-      field: request.field,
+    const opened = await ctx.runMutation(this.installation.component.sequencer.open, {
       writer: Writer.replica(request.replicaId).bytes.slice().buffer,
-      pending: request.pending,
-      seq: request.seq,
-      ...(request.cap === undefined ? {} : { cap: request.cap }),
+      fields: request.fields,
       ...(identity === undefined ? {} : { identity }),
     });
+    return { opened };
   }
 
-  /** Close a snapshot once its device installed it. */
-  private async close(ctx: Ctx, request: Extract<Request, { kind: "close" }>): Promise<null> {
+  /** Closes each snapshot once its device installed it. */
+  private async close(
+    ctx: Ctx,
+    request: Extract<Request, { kind: "close" }>,
+  ): Promise<Infer<typeof closedAnswerValidator>> {
     currentRuntime(request.runtime);
     const identity = await Identities.of(ctx);
-    await ctx.runMutation(this.installation.component.sequencer.close, {
-      hold: request.hold,
-      ...(request.cap === undefined ? {} : { cap: request.cap }),
+    const closed = await ctx.runMutation(this.installation.component.sequencer.close, {
+      holds: request.holds,
       ...(identity === undefined ? {} : { identity }),
     });
-    return null;
+    return { closed };
   }
 
   static #replicaIdRefused(this: void) {

@@ -329,7 +329,7 @@ enum Then {
         bytes: Vec<u8>,
     },
     Close {
-        page_id: String,
+        page_ids: Vec<String>,
     },
     Open {
         held: Box<HeldPage>,
@@ -1511,15 +1511,8 @@ impl RowsLane {
                 });
             }
             Stage::Close { first, mut closing } => {
-                if let Some(page_id) = closing.pop_front() {
+                if self.close(session, &mut closing)? {
                     self.pass = Pass::Reconcile(Stage::Close { first, closing });
-                    self.request(
-                        session,
-                        &PageRequest::Close {
-                            page_id: page_id.clone(),
-                        },
-                        Then::Close { page_id },
-                    )?;
                     return Ok(());
                 }
                 if first && self.pages.is_empty() && pulls.scope.is_empty() {
@@ -1778,14 +1771,7 @@ impl RowsLane {
     /// Puts a take's next request on the wire: the pages it closes, then the page it re-runs.
     /// The work left, or nothing once it is done.
     fn work(&mut self, session: &mut Session, mut work: Work) -> RemoteResult<Option<Work>> {
-        if let Some(page_id) = work.closing.pop_front() {
-            self.request(
-                session,
-                &PageRequest::Close {
-                    page_id: page_id.clone(),
-                },
-                Then::Close { page_id },
-            )?;
+        if self.close(session, &mut work.closing)? {
             return Ok(Some(work));
         }
         let Some(page_id) = work.rerun.take() else {
@@ -1797,6 +1783,41 @@ impl RowsLane {
         };
         self.request(session, &request, Then::Rerun { page_id })?;
         Ok(Some(work))
+    }
+
+    /// Puts the close of the pages at the front of `closing` on the wire, as many as Convex takes
+    /// as one function's arguments; whether any went.
+    fn close(
+        &mut self,
+        session: &mut Session,
+        closing: &mut VecDeque<String>,
+    ) -> RemoteResult<bool> {
+        if closing.is_empty() {
+            return Ok(false);
+        }
+        let replica = session.replica()?;
+        let frame = PageRequest::Close {
+            page_ids: Vec::new(),
+        }
+        .args(&session.config.runtime, replica.as_str(), self.epoch)?;
+        let room = Limits::FUNCTION_ARGUMENT_BYTES.saturating_sub(Value::Object(frame).size());
+        let mut used = 0;
+        let mut page_ids = Vec::new();
+        while let Some(page_id) = closing.front() {
+            used += Value::String(page_id.clone()).size();
+            if !page_ids.is_empty() && (page_ids.len() == Limits::ARRAY_ITEMS || used > room) {
+                break;
+            }
+            page_ids.extend(closing.pop_front());
+        }
+        self.request(
+            session,
+            &PageRequest::Close {
+                page_ids: page_ids.clone(),
+            },
+            Then::Close { page_ids },
+        )?;
+        Ok(true)
     }
 
     /// Puts `request` on the wire, its answer continuing `then`: a watching replica's open or
@@ -1949,8 +1970,22 @@ impl RowsLane {
                     .write(move |store| Ok(store.remote().retired().delete(&bytes)?))?;
                 Ok(RemoteTick::default())
             }
-            Then::Close { page_id } => {
-                self.closed(session, pulls, &page_id)?;
+            Then::Close { page_ids } => {
+                let closed = answers
+                    .iter()
+                    .filter_map(|answer| match answer {
+                        PageAnswer::Closed { page_id } => Some(page_id.as_str()),
+                        _ => None,
+                    })
+                    .collect::<BTreeSet<_>>();
+                for page_id in &page_ids {
+                    if closed.contains(page_id.as_str()) {
+                        self.closed(session, pulls, page_id)?;
+                    } else {
+                        self.closing.insert(page_id.clone());
+                        self.owed = true;
+                    }
+                }
                 Ok(RemoteTick::default())
             }
             Then::Open { held } => {

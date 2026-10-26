@@ -472,7 +472,7 @@ impl PushLane {
                     taken.push((pin.field, pin.seq));
                 }
                 Pinned::Refused(refusal) => {
-                    tick.diagnostic(format!(
+                    tick.notice(format!(
                         "field {}: its pin was refused ({refusal}); disclosing it again",
                         pin.field
                     ));

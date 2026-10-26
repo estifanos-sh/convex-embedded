@@ -55,13 +55,11 @@ pub enum PageRequest {
         /// deployment's is answered every body.
         base: Option<i64>,
     },
-    Close {
-        page_id: String,
-    },
+    /// Closes `page_ids` in order; the deployment answers each it closed, as many as its
+    /// transaction holds room for.
+    Close { page_ids: Vec<String> },
     /// A watching replica's subscription to one page it holds, read through `embedded:pull`.
-    Watch {
-        page_id: String,
-    },
+    Watch { page_id: String },
     /// What a watching replica took up from its pages' answers, which the deployment answers
     /// later reads of each page against. It applies them in order while its transaction holds
     /// back as much as the largest one spent, and answers how many it applied.
@@ -70,13 +68,9 @@ pub enum PageRequest {
         pages: Vec<Value>,
     },
     /// Holds what a watching replica's read answered, under the registration it named.
-    Hold {
-        registration: Value,
-    },
+    Hold { registration: Value },
     /// Every page of a replica this store left, which the deployment removes in slices.
-    Remove {
-        replica_id: String,
-    },
+    Remove { replica_id: String },
 }
 
 /// What the store took up of one page's answer, against the members and the result part the
@@ -194,13 +188,16 @@ impl PageRequest {
                 );
                 "rerun"
             }
-            Self::Close { page_id } | Self::Watch { page_id } => {
+            Self::Close { page_ids } => {
+                request = request.value(
+                    "pageIds",
+                    Value::Array(page_ids.iter().cloned().map(Value::String).collect()),
+                );
+                "close"
+            }
+            Self::Watch { page_id } => {
                 request = request.text("pageId", page_id);
-                if matches!(self, Self::Close { .. }) {
-                    "close"
-                } else {
-                    "watch"
-                }
+                "watch"
             }
             Self::Ack { pages } => {
                 request = request.value("pages", Value::Array(pages.clone()));

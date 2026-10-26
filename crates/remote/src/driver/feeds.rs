@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sequence::Kind;
 use storage::{Fed, Field, FieldAt, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
+use value::Limits;
 
 use super::{
     dispatch::{local_id_of, PushLane},
@@ -19,8 +20,8 @@ use crate::{
     protocol,
     pull::{Capability, Disclosed, PullMerge},
     snapshot::{Opened, Snapshot, SnapshotPage},
-    sync::{FunctionResult, QueryId, SubscriberId},
-    ChangedRow, RemoteError, RemoteResult, RemoteTick,
+    sync::{FunctionResult, QueryId, SubscriberId, Value},
+    ChangedRow, ConvexArgs, RemoteError, RemoteResult, RemoteTick,
 };
 
 /// A field as the store's jobs address it: where the store files it, its `fieldRef` and its
@@ -118,8 +119,19 @@ pub(crate) struct Feeds {
     /// log moved past it before the open landed): each opens again once a page discloses it
     /// under another.
     reopening: BTreeMap<String, Capability>,
-    /// The snapshot being installed, one at a time, and which of its requests is on the wire.
-    install: Option<(Install, Step)>,
+    /// The snapshots being installed, by field, each at the request it owes or has on the wire.
+    /// Every field that owes one opens at once, and the fields at one step go in one request: the
+    /// deployment holds each replica's snapshot of each field apart, and the store stages each
+    /// field's pages apart, so a page that discloses many fields waits for one install's round
+    /// trips, not their sum.
+    installs: BTreeMap<String, (Install, Step)>,
+    /// Each snapshot request on the wire, by the number its answer names: its endpoint, the key
+    /// its answers stand under, and the fields it names, in its order.
+    asking: BTreeMap<u32, (&'static str, &'static str, Vec<String>)>,
+    /// The installs whose next request is not yet on the wire.
+    owing: BTreeSet<String>,
+    /// The number the next snapshot request answers under.
+    next: u32,
 }
 
 /// A snapshot install under way: its field and where the store files it, the capability its open
@@ -149,7 +161,7 @@ impl Feeds {
     /// Whether a snapshot is being installed: no batch is authored meanwhile, since the snapshot
     /// authors the device's pending records again on what it installs.
     pub(crate) fn installing(&self) -> bool {
-        self.install.is_some()
+        !self.installs.is_empty()
     }
 
     /// Whether a field's feed answer or snapshot waits for a record's push to be answered.
@@ -789,9 +801,12 @@ impl Feeds {
                         session.base.settle(subscriber);
                     }
                 }
+                // The deployment's `capabilityStale` reaches the device untyped (`Server Error`),
+                // so every refused read heals alike: the pages that disclose the field are read
+                // again.
                 refused => {
                     session.base.settle(subscriber);
-                    tick.diagnostic(function_result_error(WIRE_ENDPOINT_PULL, &refused).cause());
+                    tick.notice(function_result_error(WIRE_ENDPOINT_PULL, &refused).cause());
                     self.unsubscribe(session, &reference);
                     self.stale.extend(self.disclosing(&reference));
                 }
@@ -872,7 +887,7 @@ impl Feeds {
                 self.owe(reference.to_owned());
             }
             Fed::Mismatch(what) => {
-                tick.diagnostic(format!(
+                tick.notice(format!(
                     "field {reference}: {what}; installing its snapshot"
                 ));
                 self.unsubscribe(session, reference);
@@ -882,10 +897,10 @@ impl Feeds {
         Ok(())
     }
 
-    /// Starts the snapshot of the next field that waits for one, unless one is being installed:
-    /// one at a time, and no batch is authored meanwhile. A field whose snapshot would name a
-    /// record whose push is unanswered waits for that answer, and one the deployment refused under
-    /// the capability it holds waits for a page to disclose another.
+    /// Starts the snapshot of every field that waits for one and is not being installed; no batch
+    /// is authored meanwhile. A field whose snapshot would name a record whose push is unanswered
+    /// waits for that answer, and one the deployment refused under the capability it holds waits
+    /// for a page to disclose another.
     pub(crate) fn install(
         &mut self,
         session: &mut Session,
@@ -897,10 +912,12 @@ impl Feeds {
                 self.looking.insert(reference.clone());
             }
         }
-        if self.install.is_some() {
-            return Ok(tick);
-        }
-        let due = self.looking.iter().cloned().collect::<Vec<_>>();
+        let due = self
+            .looking
+            .iter()
+            .filter(|reference| !self.installs.contains_key(*reference))
+            .cloned()
+            .collect::<Vec<_>>();
         for reference in due {
             if self.unanswered(session, &reference)? {
                 self.looking.remove(&reference);
@@ -917,10 +934,8 @@ impl Feeds {
             }
             self.reopening.remove(&reference);
             self.open(session, &mut tick, &reference)?;
-            if self.install.is_some() {
-                break;
-            }
         }
+        self.send(session)?;
         Ok(tick)
     }
 
@@ -1003,49 +1018,166 @@ impl Feeds {
                 .map(|counter| counter.saturating_sub(base))
                 .collect::<Vec<_>>())
         })?;
-        let replica = session.replica()?;
-        let runtime = session.config.runtime.clone();
-        let deployment = session.config.deployment_url.origin().to_owned();
-        let args = Snapshot {
-            runtime: &runtime,
-            field: reference,
-        }
-        .open(&deployment, &replica, &pending, &capability);
-        session.mutation(Waiter::Snapshot, protocol::push_function()?, args)?;
-        self.install = Some((
-            Install {
-                reference: reference.to_owned(),
-                capability,
-                place,
-                pending,
-            },
-            Step::Opening,
-        ));
+        let install = Install {
+            reference: reference.to_owned(),
+            capability,
+            place,
+            pending,
+        };
+        self.asked(install, Step::Opening);
         Ok(())
     }
 
-    /// The deployment answered the install's request on the wire, at `at` for a mutation.
+    /// Puts every install's owed request on the wire: one request for each step's fields, as
+    /// many as Convex takes as one function's arguments, the rest in the next.
+    fn send(&mut self, session: &mut Session) -> RemoteResult<()> {
+        if self.owing.is_empty() {
+            return Ok(());
+        }
+        let mut opens = Vec::new();
+        let mut reads = Vec::new();
+        let mut closes = Vec::new();
+        for reference in std::mem::take(&mut self.owing) {
+            let Some((install, step)) = self.installs.get(&reference) else {
+                continue;
+            };
+            match step {
+                Step::Opening => opens.push((
+                    Snapshot::opens(&reference, &install.pending, &install.capability),
+                    reference,
+                )),
+                Step::Reading { opened, after } => reads.push((
+                    Snapshot::reads(&opened.hold, after, &opened.capability.cap),
+                    reference,
+                )),
+                Step::Closing { opened, .. } => closes.push((
+                    Snapshot::closes(&opened.hold, &opened.capability.cap),
+                    reference,
+                )),
+            }
+        }
+        let replica = session.replica()?;
+        let runtime = session.config.runtime.clone();
+        let deployment = session.config.deployment_url.origin().to_owned();
+        let snapshot = Snapshot { runtime: &runtime };
+        let push = protocol::push_function()?;
+        let pull = protocol::pull_function()?;
+        for (fields, named) in Self::chunks(opens, &|fields| {
+            snapshot.open(&deployment, &replica, fields)
+        }) {
+            self.next = self.next.wrapping_add(1);
+            session.mutation(
+                Waiter::Snapshot { install: self.next },
+                push.clone(),
+                snapshot.open(&deployment, &replica, fields),
+            )?;
+            self.asking
+                .insert(self.next, (WIRE_ENDPOINT_PUSH, "opened", named));
+        }
+        for (fields, named) in Self::chunks(reads, &|fields| snapshot.read(fields)) {
+            self.next = self.next.wrapping_add(1);
+            session.query(
+                Waiter::Snapshot { install: self.next },
+                pull.clone(),
+                snapshot.read(fields),
+            )?;
+            self.asking
+                .insert(self.next, (WIRE_ENDPOINT_PULL, "snapshots", named));
+        }
+        for (fields, named) in Self::chunks(closes, &|fields| snapshot.close(fields)) {
+            self.next = self.next.wrapping_add(1);
+            session.mutation(
+                Waiter::Snapshot { install: self.next },
+                push.clone(),
+                snapshot.close(fields),
+            )?;
+            self.asking
+                .insert(self.next, (WIRE_ENDPOINT_PUSH, "closed", named));
+        }
+        Ok(())
+    }
+
+    /// `entries` cut into requests, each as many as Convex takes as one function's arguments,
+    /// with the fields each names, in order.
+    fn chunks(
+        entries: Vec<(Value, String)>,
+        frame: &dyn Fn(Vec<Value>) -> ConvexArgs,
+    ) -> Vec<(Vec<Value>, Vec<String>)> {
+        let room =
+            Limits::FUNCTION_ARGUMENT_BYTES.saturating_sub(Value::Object(frame(Vec::new())).size());
+        let mut chunks = Vec::new();
+        let mut fields = Vec::new();
+        let mut named = Vec::new();
+        let mut used = 0;
+        for (entry, reference) in entries {
+            let size = entry.size();
+            if !fields.is_empty() && (fields.len() == Limits::ARRAY_ITEMS || used + size > room) {
+                chunks.push((std::mem::take(&mut fields), std::mem::take(&mut named)));
+                used = 0;
+            }
+            used += size;
+            fields.push(entry);
+            named.push(reference);
+        }
+        if !fields.is_empty() {
+            chunks.push((fields, named));
+        }
+        chunks
+    }
+
+    /// The deployment answered the snapshot request `number`, at `at` for a mutation: each field
+    /// it reached goes on to its next step, and one it did not reach asks again.
     pub(crate) fn answered(
         &mut self,
         session: &mut Session,
         pushes: &mut PushLane,
+        number: u32,
         result: FunctionResult,
         at: Option<f64>,
     ) -> RemoteResult<RemoteTick> {
-        let Some((install, step)) = self.install.take() else {
+        let mut tick = RemoteTick::default();
+        let Some((endpoint, key, named)) = self.asking.remove(&number) else {
             session.ops.stale = session.ops.stale.saturating_add(1);
-            return Ok(RemoteTick::default());
+            return Ok(tick);
         };
-        match step {
-            Step::Opening => self.opened(session, install, result),
-            Step::Reading { opened, after } => self.read(session, install, opened, &after, result),
-            Step::Closing { opened, staged } => {
-                self.closed(session, pushes, install, opened, staged, result, at)
+        let mut answers = match result {
+            FunctionResult::Value(value) => Snapshot::answers(value, key)?,
+            refused @ FunctionResult::ConvexError(_) => vec![refused; named.len()],
+            failed @ FunctionResult::ErrorMessage(_) => {
+                return Err(function_result_error(endpoint, &failed));
             }
         }
+        .into_iter();
+        for reference in named {
+            let Some((install, step)) = self.installs.remove(&reference) else {
+                continue;
+            };
+            let Some(result) = answers.next() else {
+                self.asked(install, step);
+                continue;
+            };
+            tick.merge(match step {
+                Step::Opening => self.opened(session, install, result)?,
+                Step::Reading { opened, after } => {
+                    self.read(session, install, opened, &after, result)?
+                }
+                Step::Closing { opened, staged } => {
+                    self.closed(session, pushes, install, opened, staged, result, at)?
+                }
+            });
+        }
+        self.send(session)?;
+        Ok(tick)
     }
 
-    /// `open` answered: the snapshot's first page is read.
+    /// The install's next request is owed, at `step`.
+    fn asked(&mut self, install: Install, step: Step) {
+        self.owing.insert(install.reference.clone());
+        self.installs
+            .insert(install.reference.clone(), (install, step));
+    }
+
+    /// `open` answered with the snapshot's first page, staged as a read's is.
     fn opened(
         &mut self,
         session: &mut Session,
@@ -1058,7 +1190,7 @@ impl Feeds {
             // The log moved past the capability the open showed before it landed: as a refused
             // feed read does, it waits for the page that discloses the field again.
             refused @ FunctionResult::ConvexError(_) => {
-                tick.diagnostic(function_result_error(WIRE_ENDPOINT_PUSH, &refused).cause());
+                tick.notice(function_result_error(WIRE_ENDPOINT_PUSH, &refused).cause());
                 self.refuse(&install.reference, install.capability);
                 return Ok(tick);
             }
@@ -1066,28 +1198,9 @@ impl Feeds {
                 return Err(function_result_error(WIRE_ENDPOINT_PUSH, &failed));
             }
         };
-        let opened = Opened::decode(opened, &install.pending)?;
-        self.ask(session, install, opened, Vec::new())?;
+        let (opened, page) = Opened::decode(opened, &install.pending)?;
+        tick.merge(self.read(session, install, opened, &[], FunctionResult::Value(page))?);
         Ok(tick)
-    }
-
-    /// Reads the snapshot `opened` holds from `after`.
-    fn ask(
-        &mut self,
-        session: &mut Session,
-        install: Install,
-        opened: Opened,
-        after: Vec<u8>,
-    ) -> RemoteResult<()> {
-        let runtime = session.config.runtime.clone();
-        let read = Snapshot {
-            runtime: &runtime,
-            field: &install.reference,
-        }
-        .read(&opened.hold, &after, &opened.capability.cap);
-        session.query(Waiter::Snapshot, protocol::pull_function()?, read)?;
-        self.install = Some((install, Step::Reading { opened, after }));
-        Ok(())
     }
 
     /// A page read answered: it is staged in a transaction of its own, then the next page is read,
@@ -1111,27 +1224,31 @@ impl Feeds {
                 }
                 let staged = Self::stage(session, &opened, &install.place, pages, done)?;
                 if !done {
-                    self.ask(session, install, opened, next)?;
+                    self.asked(
+                        install,
+                        Step::Reading {
+                            opened,
+                            after: next,
+                        },
+                    );
                     return Ok(tick);
+                }
+                // The store reads the field from its last page on: its rows answer now, while
+                // the close only releases the hold.
+                if staged.is_ok() {
+                    tick.row(install.place.changed());
                 }
                 Some(staged)
             }
             refused @ FunctionResult::ConvexError(_) => {
-                tick.diagnostic(function_result_error(WIRE_ENDPOINT_PULL, &refused).cause());
+                tick.notice(function_result_error(WIRE_ENDPOINT_PULL, &refused).cause());
                 None
             }
             failed @ FunctionResult::ErrorMessage(_) => {
                 return Err(function_result_error(WIRE_ENDPOINT_PULL, &failed));
             }
         };
-        let runtime = session.config.runtime.clone();
-        let close = Snapshot {
-            runtime: &runtime,
-            field: &install.reference,
-        }
-        .close(&opened.hold, &opened.capability.cap);
-        session.mutation(Waiter::Snapshot, protocol::push_function()?, close)?;
-        self.install = Some((install, Step::Closing { opened, staged }));
+        self.asked(install, Step::Closing { opened, staged });
         Ok(tick)
     }
 
@@ -1159,7 +1276,7 @@ impl Feeds {
             FunctionResult::Value(_) => {}
             // A hold the deployment refuses to close is one its next open, or a reset, ends.
             refused @ FunctionResult::ConvexError(_) => {
-                tick.diagnostic(function_result_error(WIRE_ENDPOINT_PUSH, &refused).cause());
+                tick.notice(function_result_error(WIRE_ENDPOINT_PUSH, &refused).cause());
             }
             failed @ FunctionResult::ErrorMessage(_) => {
                 return Err(function_result_error(WIRE_ENDPOINT_PUSH, &failed));

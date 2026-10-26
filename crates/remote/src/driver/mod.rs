@@ -1005,7 +1005,7 @@ impl RemoteDriver {
         if self.authenticating
             && matches!(
                 waiter,
-                Waiter::Push | Waiter::Page | Waiter::Snapshot | Waiter::Upload
+                Waiter::Push | Waiter::Page | Waiter::Snapshot { .. } | Waiter::Upload
             )
         {
             self.held.push((waiter, result, at));
@@ -1021,9 +1021,10 @@ impl RemoteDriver {
                         .answered(&mut self.session, &mut self.pulls, result, at)?,
                 );
             }
-            Waiter::Snapshot => tick.merge(self.pulls.feeds.answered(
+            Waiter::Snapshot { install } => tick.merge(self.pulls.feeds.answered(
                 &mut self.session,
                 &mut self.pushes,
+                install,
                 result,
                 at,
             )?),

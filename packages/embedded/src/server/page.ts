@@ -115,7 +115,8 @@ const pageRequestValidator = v.union(
    * nothing a writer writes.
    */
   v.object({ kind: v.literal("hold"), ...scope, registration: registrationValidator }),
-  v.object({ kind: v.literal("close"), ...scope, pageId: v.string() }),
+  /** Closes `pageIds` in order, as many as the transaction holds room for, and answers those. */
+  v.object({ kind: v.literal("close"), ...scope, pageIds: v.array(v.string()) }),
   /**
    * What a watching replica's store took up of its watched pages' answers, each against the
    * members and part its answer was made against, at the `base` it named: each row whose body it
@@ -384,8 +385,8 @@ export class Page {
     const epoch = await ctx.runQuery(rows.epoch, {});
     if (epoch !== request.epoch) return { kind: "epoch", epoch };
     if (request.kind === "close") {
-      await ctx.runMutation(rows.close, { ...scope, pageId: request.pageId });
-      return { pages: [{ pageId: request.pageId, closed: true }] };
+      const closed = await ctx.runMutation(rows.close, { ...scope, pageIds: request.pageIds });
+      return { pages: closed.map((pageId) => ({ pageId, closed: true as const })) };
     }
     if (request.kind === "ack") {
       const acknowledged = await ctx.runMutation(rows.acknowledge, {
@@ -619,7 +620,7 @@ export class Page {
           continue;
         }
         if (group.replaces !== undefined)
-          await ctx.runMutation(rows.close, { ...scope, pageId: group.replaces });
+          await ctx.runMutation(rows.close, { ...scope, pageIds: [group.replaces] });
         for (const _ of group.pages) held.push({ pageId: group.replaces ?? "", closed: true });
       }
       return held;

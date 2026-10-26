@@ -40,6 +40,7 @@ import type * as sequenced_detached from "../sequenced/detached.js";
 import type * as sequenced_driver from "../sequenced/driver.js";
 import type * as sequenced_drops from "../sequenced/drops.js";
 import type * as sequenced_fields from "../sequenced/fields.js";
+import type * as sequenced_fieldwise from "../sequenced/fieldwise.js";
 import type * as sequenced_floors from "../sequenced/floors.js";
 import type * as sequenced_folds from "../sequenced/folds.js";
 import type * as sequenced_frame from "../sequenced/frame.js";
@@ -120,6 +121,7 @@ const fullApi: ApiFromModules<{
   "sequenced/driver": typeof sequenced_driver;
   "sequenced/drops": typeof sequenced_drops;
   "sequenced/fields": typeof sequenced_fields;
+  "sequenced/fieldwise": typeof sequenced_fieldwise;
   "sequenced/floors": typeof sequenced_floors;
   "sequenced/folds": typeof sequenced_folds;
   "sequenced/frame": typeof sequenced_frame;

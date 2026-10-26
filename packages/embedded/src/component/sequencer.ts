@@ -32,6 +32,7 @@ import { Compile, type Written } from "./sequenced/compile";
 import { deletedValidator, Detached } from "./sequenced/detached";
 import { Driver } from "./sequenced/driver";
 import { Fields } from "./sequenced/fields";
+import { Fieldwise } from "./sequenced/fieldwise";
 import { Held, runValidator } from "./sequenced/held";
 import { Kinds } from "./sequenced/kinds";
 import { Floors } from "./sequenced/floors";
@@ -55,7 +56,15 @@ import { Texts } from "./sequenced/texts";
 import { Tops } from "./sequenced/tops";
 import { Writes } from "./sequenced/writes";
 import { Stamp } from "./stamp";
-import { internalAction, internalMutation, internalQuery, mutation, query } from "./server";
+import {
+  type Doc,
+  internalAction,
+  internalMutation,
+  internalQuery,
+  mutation,
+  query,
+  type QueryCtx,
+} from "./server";
 
 // The sequencer's functions (docs/laws/retention.md): the push, the driver that places every
 // field's queue in batches, the disclosure and feed, the snapshot, and a field's head, in one
@@ -912,11 +921,50 @@ export const feed = query({
 // A sequenced field's snapshot (docs/laws/pages.md): `open` pins the head under a hold, `read`
 // pages its visible tree, `close` releases it, each under the capability of the field's caller.
 
-const holdArgs = {
-  hold: v.string(),
-  identity: v.optional(v.string()),
-  cap: v.optional(v.string()),
-};
+/**
+ * One answer page of the snapshot `hold` holds from `after`, and where to go on: the pinned
+ * version's pages in depth-first order, a text's trees' or any other kind's directory and the
+ * trees it names, at most `snapshotPages` of them and stopping past `snapshotBytes`.
+ */
+async function snapshotPage(
+  db: QueryCtx["db"],
+  hold: Doc<"snapshots">,
+  after: Uint8Array,
+): Promise<{ pages: ArrayBuffer[]; next: ArrayBuffer; done: boolean }> {
+  let page: { pages: Uint8Array[]; next: Uint8Array; done: boolean };
+  if (hold.tops !== undefined)
+    page = await Kinds.snapshot(
+      db,
+      hold.field,
+      { seq: hold.seq, tops: Bytes.of(hold.tops) },
+      hold.writer,
+      after,
+    );
+  else {
+    if (hold.roots === undefined)
+      throw new EmbeddedInvariantError("sequencer: a snapshot with no tops");
+    const roots = decodeRoots(Bytes.of(hold.roots));
+    page = await Texts.snapshot(
+      db,
+      hold.field,
+      hold.seq,
+      Store.tops(roots).map((key) => ({ key, aliases: roots.aliases })),
+      hold.writer,
+      after,
+    );
+  }
+  return {
+    pages: page.pages.map((bytes) => Bytes.buffer(bytes)),
+    next: Bytes.buffer(page.next),
+    done: page.done,
+  };
+}
+
+const snapshotPageValidator = v.object({
+  pages: v.array(v.bytes()),
+  next: v.bytes(),
+  done: v.boolean(),
+});
 
 /**
  * Open a snapshot: pin the head's tree under the opening replica's hold of the field, in place of
@@ -928,51 +976,67 @@ const holdArgs = {
  */
 export const open = mutation({
   args: {
-    field: v.string(),
     writer: v.bytes(),
-    pending: v.array(runValidator),
     identity: v.optional(v.string()),
-    seq: v.number(),
-    cap: v.optional(v.string()),
+    fields: v.array(
+      v.object({
+        field: v.string(),
+        pending: v.array(runValidator),
+        seq: v.number(),
+        cap: v.optional(v.string()),
+      }),
+    ),
   },
-  returns: v.object({
-    hold: v.string(),
-    seq: v.number(),
-    root: v.bytes(),
-    tops: v.bytes(),
-    count: v.number(),
-    held: v.array(runValidator),
-    capability: capabilityValidator,
-  }),
-  handler: async (ctx, { field, writer, pending, identity, seq, cap }) => {
+  returns: v.array(
+    v.union(
+      v.object({
+        hold: v.string(),
+        seq: v.number(),
+        root: v.bytes(),
+        tops: v.bytes(),
+        count: v.number(),
+        held: v.array(runValidator),
+        capability: capabilityValidator,
+        page: snapshotPageValidator,
+      }),
+      Fieldwise.refusedValidator,
+    ),
+  ),
+  handler: async (ctx, { writer, identity, fields }) => {
     await Stamp.admit(ctx);
-    const doc = await new Fields(ctx.db).row(field);
     const capabilities = await Capabilities.open(ctx.db);
-    // An open serves the head, not the log below it, so a capability of this caller and field
-    // discloses it at any seq: only a feed read past the floor is stale.
-    capabilities.check(identity, field, seq, cap);
-    if (doc === null) throw Capabilities.gone(field, seq);
     const hex = new Writer(Bytes.of(writer)).hex;
-    const hold = await Snapshots.open(ctx.db, doc, hex);
-    const roots = doc.roots === undefined ? undefined : decodeRoots(Bytes.of(doc.roots));
-    // A record that has left the queue, merged or Head'ed, was placed by a batch this transaction
-    // reads past, so the snapshot holds its entry; every other one the device holds pending is
-    // authored again on it (docs/laws/retention.md). The device's pushes run in order before this,
-    // so its replica's admission row answers for each of `pending` it pushed.
-    const held = await Held.of(ctx.db, field, hex, pending);
-    return {
-      hold,
-      seq: doc.seq,
-      root: Bytes.buffer(
-        roots === undefined
-          ? await Kinds.root(ctx.db, doc)
-          : Texts.root(roots, Texts.of(doc.kind) === "rich"),
-      ),
-      tops: Bytes.buffer(roots === undefined ? Kinds.head(doc).tops : encodeRoots(roots)),
-      count: roots === undefined ? doc.count : (roots.view?.weight ?? 0),
-      held,
-      capability: { seq: doc.seq, cap: capabilities.cap(identity, field, doc.seq) },
-    };
+    return await Fieldwise.each(ctx, fields, async ({ field, pending, seq, cap }) => {
+      const doc = await new Fields(ctx.db).row(field);
+      // An open serves the head, not the log below it, so a capability of this caller and field
+      // discloses it at any seq: only a feed read past the floor is stale.
+      capabilities.check(identity, field, seq, cap);
+      if (doc === null) throw Capabilities.gone(field, seq);
+      const hold = await Snapshots.open(ctx.db, doc, hex);
+      const pinned = await ctx.db.get(hold);
+      if (pinned === null)
+        throw new EmbeddedInvariantError("sequencer: a snapshot open wrote no hold");
+      const roots = doc.roots === undefined ? undefined : decodeRoots(Bytes.of(doc.roots));
+      // A record that has left the queue, merged or Head'ed, was placed by a batch this
+      // transaction reads past, so the snapshot holds its entry; every other one the device holds
+      // pending is authored again on it (docs/laws/retention.md). The device's pushes run in order
+      // before this, so its replica's admission row answers for each of `pending` it pushed.
+      const held = await Held.of(ctx.db, field, hex, pending);
+      return {
+        hold,
+        seq: doc.seq,
+        root: Bytes.buffer(
+          roots === undefined
+            ? await Kinds.root(ctx.db, doc)
+            : Texts.root(roots, Texts.of(doc.kind) === "rich"),
+        ),
+        tops: Bytes.buffer(roots === undefined ? Kinds.head(doc).tops : encodeRoots(roots)),
+        count: roots === undefined ? doc.count : (roots.view?.weight ?? 0),
+        held,
+        capability: { seq: doc.seq, cap: capabilities.cap(identity, field, doc.seq) },
+        page: await snapshotPage(ctx.db, pinned, new Uint8Array()),
+      };
+    });
   },
 });
 
@@ -983,56 +1047,45 @@ export const open = mutation({
  * whatever the field's size, and the hold names everything a read needs: no read meets a batch.
  */
 export const read = query({
-  args: { ...holdArgs, after: v.bytes() },
-  returns: v.object({ pages: v.array(v.bytes()), next: v.bytes(), done: v.boolean() }),
-  handler: async (ctx, args) => {
+  args: {
+    identity: v.optional(v.string()),
+    reads: v.array(v.object({ hold: v.string(), cap: v.optional(v.string()), after: v.bytes() })),
+  },
+  returns: v.array(v.union(snapshotPageValidator, Fieldwise.refusedValidator)),
+  handler: async (ctx, { identity, reads }) => {
     await new Stamp(ctx.db).ensure();
-    const hold = await new Snapshots(ctx.db).held(args);
-    if (hold === null)
-      throw new EmbeddedInvariantError("sequencer: a snapshot read after its close");
-    const after = Bytes.of(args.after);
-    let page: { pages: Uint8Array[]; next: Uint8Array; done: boolean };
-    if (hold.tops !== undefined)
-      page = await Kinds.snapshot(
-        ctx.db,
-        hold.field,
-        { seq: hold.seq, tops: Bytes.of(hold.tops) },
-        hold.writer,
-        after,
-      );
-    else {
-      if (hold.roots === undefined)
-        throw new EmbeddedInvariantError("sequencer: a snapshot with no tops");
-      const roots = decodeRoots(Bytes.of(hold.roots));
-      page = await Texts.snapshot(
-        ctx.db,
-        hold.field,
-        hold.seq,
-        Store.tops(roots).map((key) => ({ key, aliases: roots.aliases })),
-        hold.writer,
-        after,
-      );
-    }
-    return {
-      pages: page.pages.map((bytes) => Bytes.buffer(bytes)),
-      next: Bytes.buffer(page.next),
-      done: page.done,
-    };
+    const snapshots = new Snapshots(ctx.db);
+    return await Fieldwise.each(ctx, reads, async (args) => {
+      const hold = await snapshots.held({ ...args, identity });
+      if (hold === null)
+        throw new EmbeddedInvariantError("sequencer: a snapshot read after its close");
+      return await snapshotPage(ctx.db, hold, Bytes.of(args.after));
+    });
   },
 });
 
-/** Close a snapshot: its pages are no longer pinned, and collection drains what it held back. */
+/** Close each snapshot: its pages are no longer pinned, and collection drains what it held back. */
 export const close = mutation({
-  args: holdArgs,
-  returns: v.null(),
-  handler: async (ctx, args) => {
+  args: {
+    identity: v.optional(v.string()),
+    holds: v.array(v.object({ hold: v.string(), cap: v.optional(v.string()) })),
+  },
+  returns: v.array(v.union(v.null(), Fieldwise.refusedValidator)),
+  handler: async (ctx, { identity, holds }) => {
     await Stamp.admit(ctx);
-    const hold = await new Snapshots(ctx.db).held(args);
-    if (hold === null) return null;
-    await ctx.db.delete(hold._id);
-    await new Detached(ctx).wake(hold.field);
-    await Retention.wake(ctx, [hold.field]);
-    return null;
+    const snapshots = new Snapshots(ctx.db);
+    const detached = new Detached(ctx);
+    const released: string[] = [];
+    const closed = await Fieldwise.each(ctx, holds, async (args) => {
+      const hold = await snapshots.held({ ...args, identity });
+      if (hold === null) return null;
+      await ctx.db.delete(hold._id);
+      await detached.wake(hold.field);
+      released.push(hold.field);
+      return null;
+    });
+    await Retention.wake(ctx, released);
+    return closed;
   },
 });
 

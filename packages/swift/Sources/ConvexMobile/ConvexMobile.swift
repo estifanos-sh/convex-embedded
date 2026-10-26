@@ -64,43 +64,33 @@ public class ConvexClient {
   public func subscribe<T: Decodable>(
     to name: String, with args: [String: ConvexEncodable?]? = nil, yielding output: T.Type? = nil
   ) -> AnyPublisher<T, ClientError> {
-    // There are two steps to producing the final Publisher in this method.
-    // 1. Subscribe to the data from Convex and publish the subscription handle
-    // 2. Feed the subscription handle into the Convex data Publisher so it can cancel the upstream
-    //    subscription when downstream subscribers are done consuming data
-
-    // This Publisher will ultimately publish the data received from Convex.
-    let convexPublisher = PassthroughSubject<T, ClientError>()
-    let adapter = SubscriptionAdapter<T>(publisher: convexPublisher)
-
-    // This Publisher is responsible for initializing the Convex subscription and returning a handle
-    // to the upstream (Convex) subscription.
-    let initializationPublisher = Future<SubscriptionHandle, ClientError> {
-      result in
-      Task {
-        do {
-          let subscriptionHandle = try await self.ffiClient.subscribe(
-            name: name,
-            args: args?.mapValues({ v in
-              try v?.convexEncode() ?? "null"
-            }) ?? [:], subscriber: adapter)
-          result(.success(subscriptionHandle))
-        } catch let error as ClientError {
-          result(.failure(error))
-        } catch {
-          result(.failure(ClientError.InternalError(msg: error.localizedDescription)))
-        }
-      }
+    let ffiClient = ffiClient
+    // The subject is subscribed before the core's subscription opens, so an answer the core hands
+    // at once (a watch another subscription already answered) reaches it; and the core's
+    // subscription ends with the publisher, cancelled or failed, even before it opened.
+    return Deferred {
+      let publisher = PassthroughSubject<T, ClientError>()
+      let held = HeldSubscription()
+      return publisher.handleEvents(
+        receiveSubscription: { _ in
+          Task {
+            do {
+              let handle = try await ffiClient.subscribe(
+                name: name,
+                args: args?.mapValues({ v in
+                  try v?.convexEncode() ?? "null"
+                }) ?? [:], subscriber: SubscriptionAdapter<T>(publisher: publisher))
+              held.hold(handle)
+            } catch let error as ClientError {
+              publisher.send(completion: .failure(error))
+            } catch {
+              publisher.send(completion: .failure(ClientError.InternalError(msg: error.localizedDescription)))
+            }
+          }
+        },
+        receiveCompletion: { _ in held.cancel() },
+        receiveCancel: { held.cancel() })
     }
-
-    // The final Publisher takes the handle from the initial Convex subscription and supplies it to
-    // the data publisher so it can cancel the upstream subscription when consumers are no longer
-    // listening for data.
-    return initializationPublisher.flatMap({ subscriptionHandle in
-      convexPublisher.handleEvents(receiveCancel: {
-        subscriptionHandle.cancel()
-      })
-    })
     .eraseToAnyPublisher()
   }
 
@@ -514,6 +504,31 @@ public class ConvexClientWithAuth<T>: ConvexClient {
   }
 
   private typealias LoginStrategy = (@Sendable @escaping (String?) -> Void) async throws -> T
+}
+
+/// A subscription's handle once it opened, cancelled once, whether its publisher ended before or
+/// after it opened.
+private final class HeldSubscription: @unchecked Sendable {
+  private let lock = NSLock()
+  private var handle: SubscriptionHandle?
+  private var ended = false
+
+  func hold(_ opened: SubscriptionHandle) {
+    lock.lock()
+    let late = ended
+    if !late { handle = opened }
+    lock.unlock()
+    if late { opened.cancel() }
+  }
+
+  func cancel() {
+    lock.lock()
+    let held = handle
+    handle = nil
+    ended = true
+    lock.unlock()
+    held?.cancel()
+  }
 }
 
 private class SubscriptionAdapter<T: Decodable>: TypedSubscriber {

@@ -24,8 +24,8 @@ pub(crate) enum Waiter {
     Identity { call: u64 },
     /// The rows lane's page request.
     Page,
-    /// The feed lane's snapshot install.
-    Snapshot,
+    /// The feed lane's snapshot request, by the number it was asked under.
+    Snapshot { install: u32 },
     /// The upload lane's reservation or binding.
     Upload,
     /// The push lane's batch.

@@ -172,7 +172,8 @@ pub enum TickEvent {
     /// incompatible, corrupt or unsatisfiable, or a hosted cursor boundary the deployment
     /// evicted. Each is reported once and then held without re-attempt until its input changes
     /// (the remote protocol "reports a diagnostic, and does not silently choose or delete
-    /// either").
+    /// either"); or a refusal the driver heals itself ([`RemoteTick::notice`]), which
+    /// `pull_diagnostics` does not count.
     Diagnostic(RemoteMutationCause),
     /// A rejected replay's cause, as `code: message`.
     PushError(String),
@@ -253,6 +254,13 @@ impl RemoteTick {
     /// A permanent pull failure the turn reports.
     pub fn diagnostic(&mut self, cause: impl Into<RemoteMutationCause>) {
         self.pull_diagnostics += 1;
+        self.events.push(TickEvent::Diagnostic(cause.into()));
+    }
+
+    /// A refusal the driver heals itself (a field's capability the deployment refused, which a
+    /// page discloses again): reported, but never holding the session in error, so no watch
+    /// answers from the store for it while the deployment is reachable.
+    pub(crate) fn notice(&mut self, cause: impl Into<RemoteMutationCause>) {
         self.events.push(TickEvent::Diagnostic(cause.into()));
     }
 

@@ -10,7 +10,7 @@ import { Pages, pageInputValidator, pageValidator, scopeValidator } from "./page
 import { Joins } from "./joins";
 import { Pass } from "./pass";
 import { Stamp } from "./stamp";
-import { internalMutation, mutation, query } from "./server";
+import { type Id, internalMutation, mutation, query } from "./server";
 
 /** A re-run mutation reads and writes at most this many pages. */
 const MAX_PAGES = 6;
@@ -121,12 +121,24 @@ export const acknowledge = mutation({
   },
 });
 
+/** Closes `pageIds` in order, as many as the transaction holds room for, and answers those. */
 export const close = mutation({
-  args: { ...scopeValidator, pageId: v.id("pages") },
-  returns: v.boolean(),
-  handler: async (ctx, { pageId, ...scope }) => {
+  args: { ...scopeValidator, pageIds: v.array(v.id("pages")) },
+  returns: v.array(v.id("pages")),
+  handler: async (ctx, { pageIds, ...scope }) => {
     await Stamp.admit(ctx);
-    return await new Pages(ctx).delete(scope, pageId);
+    const meter = new Meter(ctx);
+    const held = new Pages(ctx);
+    let most: Partial<Usage> = {};
+    const closed: Id<"pages">[] = [];
+    for (const pageId of pageIds) {
+      if (closed.length > 0 && !(await meter.reserve(Meter.plus(Meter.STEP, most)))) break;
+      const before = await meter.used();
+      await held.delete(scope, pageId);
+      most = Meter.most(most, before, await meter.used());
+      closed.push(pageId);
+    }
+    return closed;
   },
 });
 

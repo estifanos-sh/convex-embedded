@@ -7,7 +7,7 @@ use crate::{
     fields::Fields,
     pull::Capability,
     push::{count, ReplicaId, RuntimeWireIdentity},
-    sync::Value,
+    sync::{ConvexError, FunctionResult, Value},
     ConvexArgs, RemoteError, RemoteResult,
 };
 
@@ -32,32 +32,38 @@ pub(crate) struct SnapshotPage {
     pub done: bool,
 }
 
-/// The requests of one snapshot, each under the capability its caller's page disclosed.
+/// The requests of snapshots, each naming several fields, each field under the capability its
+/// caller's page disclosed; the deployment answers them in order, as many as it holds room for.
 pub(crate) struct Snapshot<'a> {
     pub runtime: &'a RuntimeWireIdentity,
-    pub field: &'a str,
 }
 
 impl Snapshot<'_> {
-    /// `open`, naming every record the replica holds pending in the field: the deployment answers
-    /// each its batch placed at or below the pinned seq. It is exact because each pending record's
-    /// push went before it on the replica's one session, which runs them in order.
+    /// One field of an `open`, naming every record the replica holds pending in it: the
+    /// deployment answers each its batch placed at or below the pinned seq. It is exact because
+    /// each pending record's push went before it on the replica's one session, which runs them in
+    /// order.
+    pub(crate) fn opens(field: &str, pending: &[u64], capability: &Capability) -> Value {
+        Object::default()
+            .text("field", field)
+            .value("pending", Self::runs(pending))
+            .value("seq", count(capability.seq))
+            .text("cap", &capability.cap)
+            .finish()
+    }
+
     pub(crate) fn open(
         &self,
         deployment: &str,
         replica: &ReplicaId,
-        pending: &[u64],
-        capability: &Capability,
+        fields: Vec<Value>,
     ) -> ConvexArgs {
         Object::default()
             .text("kind", "open")
             .text("deployment", deployment)
             .text("replicaId", replica.as_str())
             .value("runtime", self.runtime.value())
-            .text("field", self.field)
-            .value("pending", Self::runs(pending))
-            .value("seq", count(capability.seq))
-            .text("cap", &capability.cap)
+            .value("fields", Value::Array(fields))
             .request()
     }
 
@@ -86,35 +92,81 @@ impl Snapshot<'_> {
         Value::Array(runs)
     }
 
-    pub(crate) fn read(&self, hold: &str, after: &[u8], cap: &str) -> ConvexArgs {
+    pub(crate) fn reads(hold: &str, after: &[u8], cap: &str) -> Value {
         Object::default()
-            .text("kind", "snapshot")
-            .value("runtime", self.runtime.value())
             .text("hold", hold)
             .value("after", Value::Bytes(after.to_vec()))
             .text("cap", cap)
+            .finish()
+    }
+
+    pub(crate) fn read(&self, reads: Vec<Value>) -> ConvexArgs {
+        Object::default()
+            .text("kind", "snapshot")
+            .value("runtime", self.runtime.value())
+            .value("reads", Value::Array(reads))
             .request()
     }
 
-    pub(crate) fn close(&self, hold: &str, cap: &str) -> ConvexArgs {
+    pub(crate) fn closes(hold: &str, cap: &str) -> Value {
+        Object::default()
+            .text("hold", hold)
+            .text("cap", cap)
+            .finish()
+    }
+
+    pub(crate) fn close(&self, holds: Vec<Value>) -> ConvexArgs {
         Object::default()
             .text("kind", "close")
             .value("runtime", self.runtime.value())
-            .text("hold", hold)
-            .text("cap", cap)
+            .value("holds", Value::Array(holds))
             .request()
+    }
+
+    /// Each field's answer to a request, in the order the request named them, under `key`: its
+    /// value, or what the deployment threw for it alone. Fields past the last answered were not
+    /// reached.
+    pub(crate) fn answers(value: Value, key: &'static str) -> RemoteResult<Vec<FunctionResult>> {
+        let mut fields = Fields::exact(value, "snapshot answers", &[key])?;
+        fields
+            .array(key)?
+            .into_iter()
+            .map(|answer| {
+                let refused = match &answer {
+                    Value::Object(map) if map.contains_key("refused") => answer,
+                    _ => return Ok(FunctionResult::Value(answer)),
+                };
+                let refused = Fields::exact(refused, "snapshot refusal", &["refused"])?
+                    .required("refused")?;
+                let mut refused = Fields::exact(refused, "snapshot refusal", &["message", "data"])?;
+                Ok(FunctionResult::ConvexError(ConvexError {
+                    message: refused.string("message")?,
+                    data: refused.required("data")?,
+                }))
+            })
+            .collect()
     }
 }
 
 impl Opened {
     /// The answer to an `open` that named `pending`, ascending: `held` is those of them the
-    /// answer's runs hold.
-    pub(crate) fn decode(value: Value, pending: &[u64]) -> RemoteResult<Self> {
+    /// answer's runs hold; and the snapshot's first answer page, which the open read.
+    pub(crate) fn decode(value: Value, pending: &[u64]) -> RemoteResult<(Self, Value)> {
         let mut fields = Fields::exact(
             value,
             "opened snapshot",
-            &["hold", "seq", "root", "tops", "count", "held", "capability"],
+            &[
+                "hold",
+                "seq",
+                "root",
+                "tops",
+                "count",
+                "held",
+                "capability",
+                "page",
+            ],
         )?;
+        let page = fields.required("page")?;
         let runs = Self::runs(fields.array("held")?)?;
         let mut run = runs.iter().peekable();
         let held = pending
@@ -126,14 +178,15 @@ impl Opened {
             })
             .collect();
         fields.count("count")?;
-        Ok(Self {
+        let opened = Self {
             hold: fields.string("hold")?,
             seq: fields.count("seq")?,
             root: fields.digest("root")?,
             tops: fields.bytes("tops")?,
             held,
             capability: Capability::decode(fields.required("capability")?)?,
-        })
+        };
+        Ok((opened, page))
     }
 
     /// Runs of counters, each `{ low, high }`, ascending and disjoint.

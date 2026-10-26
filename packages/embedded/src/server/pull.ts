@@ -7,6 +7,7 @@ import {
 } from "convex/server";
 
 import { capabilityValidator } from "../component/sequenced/capabilities";
+import { Fieldwise } from "../component/sequenced/fieldwise";
 import {
   CURRENT_WIRE_CONTRACT_ID,
   EMBEDDED_PROTOCOL_MISMATCH,
@@ -42,14 +43,18 @@ const pullRequestValidator = v.union(
     seq: v.number(),
     cap: v.optional(v.string()),
   }),
-  // One answer page of a snapshot a device opened through `embedded:push`.
+  // One answer page of each snapshot a device opened through `embedded:push`.
   v.object({
     kind: v.literal("snapshot"),
     runtime: runtimeRequestValidator,
-    hold: v.string(),
-    /** Where the last answer page left off; empty for the first. */
-    after: v.bytes(),
-    cap: v.optional(v.string()),
+    reads: v.array(
+      v.object({
+        hold: v.string(),
+        /** Where the last answer page left off; empty for the first. */
+        after: v.bytes(),
+        cap: v.optional(v.string()),
+      }),
+    ),
   }),
   watchRequestValidator,
   openValidator,
@@ -81,7 +86,14 @@ const pullReturnsValidator = v.union(
     capability: capabilityValidator,
     kept: v.number(),
   }),
-  v.object({ pages: v.array(v.bytes()), next: v.bytes(), done: v.boolean() }),
+  v.object({
+    snapshots: v.array(
+      v.union(
+        v.object({ pages: v.array(v.bytes()), next: v.bytes(), done: v.boolean() }),
+        Fieldwise.refusedValidator,
+      ),
+    ),
+  }),
   watchedValidator,
   readValidator,
 );
@@ -149,11 +161,10 @@ export class Pull {
         ...(args.cap === undefined ? {} : { cap: args.cap }),
         ...(identity === undefined ? {} : { identity }),
       });
-    return await ctx.runQuery(component.sequencer.read, {
-      hold: args.hold,
-      after: args.after,
-      ...(args.cap === undefined ? {} : { cap: args.cap }),
+    const snapshots = await ctx.runQuery(component.sequencer.read, {
+      reads: args.reads,
       ...(identity === undefined ? {} : { identity }),
     });
+    return { snapshots };
   }
 }

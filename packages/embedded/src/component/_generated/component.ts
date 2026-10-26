@@ -494,8 +494,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       close: FunctionReference<
         "mutation",
         "internal",
-        { epoch: number; identity?: string; pageId: string; replicaId: string },
-        boolean,
+        {
+          epoch: number;
+          identity?: string;
+          pageIds: Array<string>;
+          replicaId: string;
+        },
+        Array<string>,
         Name
       >;
       epoch: FunctionReference<"query", "internal", {}, number, Name>;
@@ -716,8 +721,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       close: FunctionReference<
         "mutation",
         "internal",
-        { cap?: string; hold: string; identity?: string },
-        null,
+        { holds: Array<{ cap?: string; hold: string }>; identity?: string },
+        Array<null | { refused: { data: any; message: string } }>,
         Name
       >;
       detach: FunctionReference<
@@ -995,22 +1000,32 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          cap?: string;
-          field: string;
+          fields: Array<{
+            cap?: string;
+            field: string;
+            pending: Array<{ high: number; low: number }>;
+            seq: number;
+          }>;
           identity?: string;
-          pending: Array<{ high: number; low: number }>;
-          seq: number;
           writer: ArrayBuffer;
         },
-        {
-          capability: { cap: string; seq: number };
-          count: number;
-          held: Array<{ high: number; low: number }>;
-          hold: string;
-          root: ArrayBuffer;
-          seq: number;
-          tops: ArrayBuffer;
-        },
+        Array<
+          | {
+              capability: { cap: string; seq: number };
+              count: number;
+              held: Array<{ high: number; low: number }>;
+              hold: string;
+              page: {
+                done: boolean;
+                next: ArrayBuffer;
+                pages: Array<ArrayBuffer>;
+              };
+              root: ArrayBuffer;
+              seq: number;
+              tops: ArrayBuffer;
+            }
+          | { refused: { data: any; message: string } }
+        >,
         Name
       >;
       prepare: FunctionReference<
@@ -1138,8 +1153,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       read: FunctionReference<
         "query",
         "internal",
-        { after: ArrayBuffer; cap?: string; hold: string; identity?: string },
-        { done: boolean; next: ArrayBuffer; pages: Array<ArrayBuffer> },
+        {
+          identity?: string;
+          reads: Array<{ after: ArrayBuffer; cap?: string; hold: string }>;
+        },
+        Array<
+          | { done: boolean; next: ArrayBuffer; pages: Array<ArrayBuffer> }
+          | { refused: { data: any; message: string } }
+        >,
         Name
       >;
       refuse: FunctionReference<
