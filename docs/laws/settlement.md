@@ -74,7 +74,7 @@ past its retries). Convex's client rejects a mutation its deployment failed rath
 again, and a device ends such a failure in a typed answer the same way, sending no failed call
 again as it was: once the reconnect clock lets it, each record the failed call carried goes in a
 call of its own, carrying no pin, until the last of them is answered, and when a call of one
-record fails untyped, the next carries that record as a stub (as an oversized one travels) naming
+record fails untyped (a call of one record that carried pins counts as a failure of its pins, and goes again without them), the next carries that record as a stub (as an oversized one travels) naming
 the failure (`failed`), which the deployment refuses `EMBEDDED_REJECTED` with Convex's words for it
 without running it, spending its counter; the device keeps it as a `rejected` revision and the
 records behind it run. A failure that is no record's run (the call's fold of its records, its

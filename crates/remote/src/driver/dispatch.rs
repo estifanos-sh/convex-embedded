@@ -130,8 +130,9 @@ impl Failed {
     }
 
     /// What a call carrying `sent` that failed untyped with `reason` leaves: the records it carried
-    /// go alone, or its one record as its stub. A call of pins alone blames no record.
-    fn failed(&self, sent: &VecDeque<Sent>, reason: String) -> Self {
+    /// go alone, or its one record as its stub. A call of pins alone blames no record, and nor
+    /// does a call of one record that carried pins: it goes again without them.
+    fn failed(&self, sent: &VecDeque<Sent>, pinned: bool, reason: String) -> Self {
         let (Some(front), Some(back)) = (sent.front(), sent.back()) else {
             return self.clone();
         };
@@ -139,7 +140,7 @@ impl Failed {
             Self::None => back.counter,
             Self::Alone { through } | Self::Refuse { through, .. } => back.counter.max(*through),
         };
-        if sent.len() == 1 {
+        if sent.len() == 1 && !pinned {
             Self::Refuse {
                 counter: front.counter,
                 reason,
@@ -432,7 +433,9 @@ impl PushLane {
             FunctionResult::ErrorMessage(message) => {
                 let reason = crate::tick::bounded_cause(&message);
                 tick.push_error(format!("{WIRE_ENDPOINT_PUSH} failed: {reason}"));
-                self.failure = self.failure.failed(&call.sent, reason);
+                self.failure = self
+                    .failure
+                    .failed(&call.sent, !call.pins.is_empty(), reason);
                 self.unpinned
                     .extend(call.pins.drain(..).map(|pin| pin.field));
                 self.call = None;
