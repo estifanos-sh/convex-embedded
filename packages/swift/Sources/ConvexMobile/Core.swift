@@ -10,13 +10,12 @@ protocol CorePerformer: AnyObject {
 }
 
 /// The application's pack, placed on the device: its manifest's path (the root the core runs
-/// every handler from), the hashes of its module graph and schema, and its store's schema as the
-/// core's binding encodes it.
+/// every handler from, and whose schema its install sets the store up for) and the hashes of its
+/// module graph and schema.
 struct Placed {
   let root: String
   let graph: String
   let schema: String
-  let store: [UInt8]
 }
 
 /// One store's core, reached through the library's C ABI (`crates/host/src/abi/c`): the only file of this
@@ -79,8 +78,7 @@ final class Core: Wire.Transport, Sendable {
         placing.placed(
           .success(
             Placed(
-              root: placing.root, graph: text(placement.graph), schema: text(placement.schema),
-              store: bytes(placement.store))))
+              root: placing.root, graph: text(placement.graph), schema: text(placement.schema))))
       })
   }
 
@@ -223,11 +221,6 @@ private func taken<T>(_ context: UnsafeMutableRawPointer?) -> T {
 private func performing(_ context: UnsafeMutableRawPointer?) -> CorePerformer? {
   guard let context else { return nil }
   return Unmanaged<Box<CorePerformer>>.fromOpaque(context).takeUnretainedValue().value
-}
-
-private func bytes(_ slice: CemSlice) -> [UInt8] {
-  guard let pointer = slice.ptr else { return [] }
-  return Array(UnsafeBufferPointer(start: pointer, count: Int(slice.len)))
 }
 
 private func text(_ slice: CemSlice) -> String {

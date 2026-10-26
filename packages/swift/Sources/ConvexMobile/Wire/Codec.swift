@@ -84,9 +84,6 @@ extension Wire {
       buffer.append(contentsOf: value)
     }
 
-    /// Bytes as they stand, with no length before them.
-    func raw(_ value: [UInt8]) { buffer.append(contentsOf: value) }
-
     func str(_ value: String) {
       varint(UInt64(value.utf8.count))
       buffer.append(contentsOf: value.utf8)

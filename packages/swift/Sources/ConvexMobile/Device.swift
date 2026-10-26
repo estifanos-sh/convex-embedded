@@ -30,8 +30,6 @@ final class Device: CorePerformer, @unchecked Sendable {
   static let log = Logger(subsystem: "dev.convex.embedded", category: "store")
   private static let ended = Wire.Failure(code: "EMBEDDED_CLOSED", message: "method called after shutdown began")
   private static let unauthenticated = "unauthenticated"
-  /// The index of the store's `setup` call, as the generated `requestSetup` writes it.
-  private static let setup: UInt32 = 0
 
   let deployment: Deployment?
   let queue = DispatchQueue(label: "dev.convex.embedded.host")
@@ -97,11 +95,7 @@ final class Device: CorePerformer, @unchecked Sendable {
   }
 
   private func start() async throws {
-    guard let core, let placed else { return }
-    let out = Wire.Writer()
-    out.u32(Self.setup)
-    out.raw(placed.store)
-    try Wire.Reply.read(try await core.call(out.finish())) { _ in }
+    guard core != nil, let placed else { return }
     _ = try await ask { .install(call: $0, root: placed.root, files: []) }
     let hosted = deployment != nil
     guard case .provider(let provider) = try await ask({ .arrive(call: $0, hosted: hosted) }) else {
