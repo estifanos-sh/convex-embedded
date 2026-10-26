@@ -346,7 +346,10 @@ and the store's next deadline, a scheduled job's own time, after which the core 
 one due job at a time, ending each on the host's `finished`, or a finished job's expiry, after which
 the core deletes the expired jobs (`retention.md`, "Scheduled jobs"). The core does every clock's arithmetic and its idle step names
 the earliest monotonic instant it must be woken at and why (`Step::Idle { wake }`); a host keeps one
-timer, armed at that instant and replaced by each step, and hands the core the network's changes.
+timer, armed at that instant and replaced by each step, and hands the core the network's changes:
+a browser page's change is what `navigator.onLine` reads as an `online` or `offline` event announces
+it, never the event's name alone, since Chromium fires `online` at a document it is navigating away
+from while its emulated network stays down, and the core would dial on it.
 The reconnect clock outlives the replication client that armed it, and the core holds a start while
 the network is down or that clock runs.
 

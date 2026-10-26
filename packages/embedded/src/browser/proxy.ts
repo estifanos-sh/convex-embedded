@@ -79,11 +79,13 @@ declare const Worker:
  * under its own path. A generation is opened as storage owner or follower on the page's lock and
  * told when the lock arrives; it is terminated on page freeze and handoff and replaced on resume,
  * with the retained watches reattached. The worker's auth requests are answered from `auth`, and
- * the device's `online` and `offline` events are forwarded to the worker's remote. A generation
- * whose store files an ended worker still held (`StoreHeldError`) wakes its client on the page's
- * next `online`, `pageshow`, `resume`, `focus` or visible `visibilitychange`, the events after
- * which the files may be free, since none says when they are; the client's next call opens it too
- * (`held`).
+ * on each `online` and `offline` event what `navigator.onLine` reads is forwarded to the worker's
+ * remote: the state, not the event's name, since Chromium fires `online` at a document it is
+ * navigating away from while its emulated network stays down, which the worker would dial on. A
+ * generation whose store files an ended worker still held (`StoreHeldError`) wakes its client on
+ * the page's next `online`, `pageshow`, `resume`, `focus` or visible `visibilitychange`, the events
+ * after which the files may be free, since none says when they are; the client's next call opens
+ * it too (`held`).
  */
 export class WorkerRunner extends PortRunner<Link> {
   readonly woken = new Signal<void>(undefined);
@@ -125,11 +127,12 @@ export class WorkerRunner extends PortRunner<Link> {
     this.listeners.set("visibilitychange", () => {
       if (this.global.document?.visibilityState !== "hidden") this.wake();
     });
+    const network = () => this.hint(this.global.navigator?.onLine !== false);
     this.listeners.set("online", () => {
-      if (init.remote !== undefined) this.hint(true);
+      if (init.remote !== undefined) network();
       this.wake();
     });
-    if (init.remote !== undefined) this.listeners.set("offline", () => this.hint(false));
+    if (init.remote !== undefined) this.listeners.set("offline", network);
   }
 
   /**
