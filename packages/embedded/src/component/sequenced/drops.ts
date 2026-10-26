@@ -45,12 +45,16 @@ export class Drops {
   }
 
   /**
-   * Take every writer's overrides and own-authored-delete marks placed at or below `floor` out of
-   * `text`: no record standing on the floor frames them.
+   * Take every writer's overrides, own-authored-delete marks and own runs placed at or below
+   * `floor` out of `text`: no record standing on the floor frames them.
    */
   static expire(this: void, text: Text, floor: number): void {
     const writers = new Map<string, Writer>();
-    for (const writer of [...text.overrides.writers(), ...text.marks.writers()])
+    for (const writer of [
+      ...text.overrides.writers(),
+      ...text.marks.writers(),
+      ...text.order.own.writers(),
+    ])
       writers.set(writer.hex, writer);
     for (const writer of writers.values()) Collect.expire(text, writer, floor);
   }
