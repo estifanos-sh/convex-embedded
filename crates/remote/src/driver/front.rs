@@ -48,6 +48,19 @@ impl Front {
         self.landing = true;
     }
 
+    /// Whether an entry waits. A hold round trip answered while none waited is counted now, so
+    /// no entry arriving later counts it as one it waited through.
+    pub(crate) fn waits(&mut self) -> bool {
+        if self.waiting.is_empty() {
+            self.queue.clear();
+            if std::mem::take(&mut self.landing) {
+                self.answered += 1;
+            }
+            return false;
+        }
+        true
+    }
+
     /// The next entry to open: the first waiting, once a hold round trip has answered since it
     /// arrived, or at once when `free`, since no hold request waits.
     pub(crate) fn next(&mut self, free: bool) -> Option<String> {

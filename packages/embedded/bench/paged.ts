@@ -31,11 +31,13 @@ const SMALL = 40;
 /** The rows a page of `persisted`'s paginated list holds. */
 const LISTED = 40;
 /**
- * `priority`'s held paginated lists and their rows a page: `scale` rows make as many pages as a
- * Ledger workspace holds, loaded as several lists at once.
+ * `priority`'s held paginated lists, their rows a page at most, and the pages each list holds at
+ * least: `scale` rows make as many pages as a Ledger workspace holds, loaded as several lists at
+ * once, and a smaller scale makes smaller pages, so every scale pages each list past its first.
  */
 const CHAINS = 24;
 const HELD = 25;
+const PAGES = 5;
 
 type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
 
@@ -64,9 +66,10 @@ type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
  *   opens, signs out and signs in again as an application's login does: neither partition it
  *   held receives a row body (identity.md, Identity partition). The report holds each phase's
  *   counts.
- * - `priority`: the device holds `scale` rows as `CHAINS` paginated lists of `HELD` rows a page,
- *   each loading its next page from the cursor the one before answered, all at once, while the
- *   deployment rewrites held rows. Once every list holds two pages, a replicated query's first
+ * - `priority`: the device holds `scale` rows as `CHAINS` paginated lists of at most `HELD` rows
+ *   a page and at least `PAGES` pages, each loading its next page from the cursor the one before
+ *   answered, all at once, while the deployment rewrites held rows. Once every list holds half
+ *   its pages, a replicated query's first
  *   page, a replicated and a plain mutation, a plain query and a second first page are each
  *   issued and timed, and the page requests sent while each waited are counted: a first page
  *   waits behind at most one page request of the hold, a read and its hold (pages.md, Order).
@@ -281,12 +284,14 @@ export class PagedCheck {
       phases = { hold, unchanged, changed: moved, fresh, out, again, relogin };
     } else if (this.workload === "priority") {
       const perChain = Math.ceil(scale / CHAINS);
-      const entries = CHAINS * Math.ceil(perChain / HELD);
+      const rows = Math.min(HELD, Math.ceil(perChain / PAGES));
+      const pages = Math.ceil(perChain / rows);
+      const entries = CHAINS * pages;
       let landed = 0;
       let paging: () => void = () => {};
-      // The calls go once every list holds two pages: the hold is then paging its lists' later
-      // pages, past the first pages that open with the calls' own.
-      const pagingAt = 2 * CHAINS;
+      // The calls go once every list holds half its pages: the hold is then paging its lists'
+      // later pages, past the first pages that open with the calls' own.
+      const pagingAt = CHAINS * Math.floor(pages / 2);
       const begun = new Promise<void>((resolve) => {
         paging = resolve;
       });
@@ -298,7 +303,7 @@ export class PagedCheck {
           for (;;) {
             const args: Record<string, Value> = {
               run: chain,
-              paginationOpts: { numItems: HELD, cursor },
+              paginationOpts: { numItems: rows, cursor },
             };
             device.watch(paged, args, () => {});
             const page: Page = await device.until<Page>(

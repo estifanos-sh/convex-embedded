@@ -1626,18 +1626,14 @@ impl RowsLane {
     /// lane stands on the session's replica, which a pass's first stage takes up. Whether one
     /// went on the wire.
     fn front(&mut self, session: &mut Session, pulls: &PullLane, free: bool) -> RemoteResult<bool> {
-        if self.retiring.as_deref() != Some(session.replica()?.as_str()) {
+        if !self.front.waits() || self.retiring.as_deref() != Some(session.replica()?.as_str()) {
             return Ok(false);
         }
         while let Some(key) = self.front.next(free) {
             let Some(subscription) = self.openable(pulls, &key) else {
                 continue;
             };
-            let opens = self
-                .standings
-                .get(&key)
-                .is_some_and(|standing| standing.opens());
-            if !opens || !matches!(self.start(&subscription), Start::First) {
+            if !matches!(self.start(&subscription), Start::First) {
                 continue;
             }
             self.begin(session, &key, subscription, Start::First)?;
@@ -2470,15 +2466,16 @@ impl RowsLane {
         }
     }
 
-    /// The scope entry `key` names, when it holds no page. Only an entry that may open one is
-    /// ever listed to open: marking an entry failed takes it off the list, and nothing lists an
-    /// invalid one.
+    /// The scope entry `key` names, when it holds no page and may open one. An entry an open
+    /// pass listed can be withheld before the pass reaches it, by an interactive open's answer.
     fn openable(&self, pulls: &PullLane, key: &str) -> Option<RemoteSubscription> {
         let subscription = pulls.scope.get(key)?;
-        self.entry_pages(key)
-            .next()
-            .is_none()
-            .then(|| subscription.clone())
+        (self.entry_pages(key).next().is_none()
+            && self
+                .standings
+                .get(key)
+                .is_some_and(|standing| standing.opens()))
+        .then(|| subscription.clone())
     }
 
     /// Marks a later page whose cursor names nothing it could start from as orphaned, refused on
