@@ -1197,13 +1197,13 @@ impl RowsLane {
     /// The lane's work the deployment has yet to see through: a page request on the wire, each
     /// `ack` owed, and, until the results reach the newest fence, the transition after a re-run or
     /// an `ack` (docs/laws/pages.md: the device takes up no later answer of a page until its
-    /// `ack` is answered and the watch has run again after it).
+    /// `ack` is answered and the watch has run again after it), or after the newest push, as
+    /// Convex's client counts a mutation in flight until a transition reaches its commit.
     #[must_use]
     pub(crate) fn owing(&self, session: &Session) -> usize {
-        let reached = session.base.version().ts;
         usize::from(self.asking.is_some())
             + self.acks.len()
-            + usize::from(self.through.is_some_and(|through| reached < through))
+            + usize::from(self.through.max(self.pushed) > Some(session.base.version().ts))
     }
 
     /// Whether the store took on `replica` while this session runs and the lane has not taken it
@@ -2311,6 +2311,13 @@ impl RowsLane {
     /// The deployment answered a push it committed at `at`.
     pub(crate) fn pushed(&mut self, at: Option<Timestamp>) {
         self.pushed = self.pushed.max(at);
+    }
+
+    /// Whether the results reach the newest push the deployment answered. A page read from before
+    /// it does not hold the writes that push settled on the device: it is taken up only once a
+    /// transition reaches the push's commit, as a watch's answer is.
+    pub(crate) fn reaches(&self, session: &Session) -> bool {
+        self.pushed.is_none_or(|at| session.base.version().ts >= at)
     }
 
     /// Looks at `page_id`'s watch again: what it waited on has ended.

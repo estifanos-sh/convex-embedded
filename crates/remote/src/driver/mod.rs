@@ -970,12 +970,13 @@ impl RemoteDriver {
     /// Takes up each query round trip whose result a transition brought.
     fn ready(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         while self.ended.is_none() {
+            let pages = self.rows.reaches(&self.session);
             let results = self.session.base.latest_results();
             let Some((subscriber, waiter)) = self
                 .session
                 .ops
                 .unparked(results)
-                .or_else(|| self.session.ops.ready(results))
+                .or_else(|| self.session.ops.ready(results, pages))
             else {
                 break;
             };

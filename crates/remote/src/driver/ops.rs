@@ -468,12 +468,16 @@ impl Operations {
         Some((subscriber, waiter))
     }
 
-    /// A query round trip whose result has arrived, taken off the table.
-    pub(crate) fn ready(&mut self, results: &QueryResults) -> Option<(SubscriberId, Waiter)> {
-        let at = self
-            .queries
-            .iter()
-            .position(|(subscriber, _)| results.get(subscriber).is_some())?;
+    /// A query round trip whose result has arrived, taken off the table. A page read waits while
+    /// `pages` is false.
+    pub(crate) fn ready(
+        &mut self,
+        results: &QueryResults,
+        pages: bool,
+    ) -> Option<(SubscriberId, Waiter)> {
+        let at = self.queries.iter().position(|(subscriber, waiter)| {
+            (pages || !matches!(waiter, Waiter::Page)) && results.get(subscriber).is_some()
+        })?;
         Some(self.queries.swap_remove(at))
     }
 

@@ -104,7 +104,9 @@ device's write lets return all show the device's commit, as its query calls and 
 again do. Once the write settles, a page's watch answer from before the commit of the push the
 deployment answered is taken up only once the results reach that commit
 (`crates/remote/src/driver/rows.rs`, `pushed`), as Convex's client holds a mutation's result
-until a transition reaches it: no answer older than the device's settled write replaces it.
+until a transition reaches it, and so is a page's read (`embedded:pull`, an open's or a re-run's)
+whose result a transition from before that commit brought: no answer older than the device's
+settled write replaces it.
 Reading a retained result back over a rerun asks the store only of the rows a write of this device
 reached since the last run read it back, and of the edits still pending among its rows, never of
 every row it returns; the run's value is decoded once.
