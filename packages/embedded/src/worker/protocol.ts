@@ -57,6 +57,8 @@ export interface RemoteInit {
   contractId: string;
   schemaHash: string;
   url: string;
+  /** The page's network hint was down as it started its worker. */
+  offline?: true;
 }
 
 export interface InitRequest {

@@ -325,6 +325,7 @@ export class WorkerRunner extends PortRunner<Link> {
               contractId: identity.contractId,
               schemaHash: identity.schemaHash,
               url: init.remote.url,
+              ...(this.networkOnline === false ? { offline: true } : {}),
             }
           : undefined,
         storagePath: browserStoragePath(identity.storageId),

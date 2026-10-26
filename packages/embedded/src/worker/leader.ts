@@ -337,7 +337,9 @@ export class Leader {
     for (const runner of this.runners.values()) runner.post({ op: "owner", runner: owner });
   }
 
+  /** Replicates for `remote`; a page that started offline says so before the session may dial. */
   ensureRemote(remote: RemoteInit): void {
+    if (remote.offline === true) this.runtime.remote.network.write(false);
     void Promise.resolve()
       .then(() => this.runtime.remote.ensure(remote))
       .catch(() => undefined);

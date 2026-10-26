@@ -22,6 +22,12 @@ export interface WorkerStorage {
   page?: WorkerPage;
   /** The deployment's URL, the empty one when the page configured none. */
   deployment: string;
+  /**
+   * The page's network hint was down as it started the worker, so the worker dials nothing early:
+   * a dial the network cannot carry holds the core's first connect behind it once the network
+   * returns (docs/laws/settlement.md).
+   */
+  offline?: boolean;
   storagePath: string;
   wasm?: WasmSource;
   /** The artifact's module, when the worker started compiling it before this runtime loaded. */
@@ -88,6 +94,7 @@ export class BrowserWorker {
         cell: preload.cell,
         storagePath: request.storagePath,
         deployment: request.remote?.url ?? "",
+        offline: request.remote?.offline === true,
       },
       bundle,
     );
@@ -177,7 +184,10 @@ export class BrowserWorker {
         opfs,
         program: await program,
       });
-      const sync = options.deployment === "" ? undefined : wasm.sync(options.deployment);
+      const sync =
+        options.deployment === "" || options.offline === true
+          ? undefined
+          : wasm.sync(options.deployment);
       if (sync !== undefined) performers.dialer.prime(sync);
       installing = loading.then((bundle) =>
         opfs.install(options.storagePath, bundle.pack, wasm.instance),

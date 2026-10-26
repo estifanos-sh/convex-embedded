@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import { extname, join, normalize } from "node:path";
 
 import { getFunctionName, type FunctionReference } from "convex/server";
+import type { ConnectionState } from "convex/browser";
 import { convexToJson, type Value } from "convex/values";
 import { chromium, webkit, type BrowserContext, type Page } from "playwright";
 
@@ -18,6 +19,12 @@ const TYPES: Record<string, string> = {
 /** Arguments as they cross to a tab: Convex's JSON encoding of its values, as text. */
 const encoded = (args: Record<string, Value>): string => JSON.stringify(convexToJson(args));
 const INDEX = '<!doctype html><meta charset="utf-8"><script type="module" src="/page.js"></script>';
+
+/** One `ConnectionState` a tab's client handed `subscribeToConnectionState`, and when. */
+export interface Observed {
+  readonly at: number;
+  readonly state: ConnectionState;
+}
 
 /** How a leader tab ends: it closes, or its renderer crashes, which Chromium alone offers. */
 export type Ending = "close" | "crash";
@@ -52,6 +59,10 @@ export class BrowserReplica implements ReplicaPort {
   /** The tabs the device itself ends, whose crash is no fault. */
   private readonly ending = new Set<Page>();
   private readonly states = new Map<Page, EmbeddedConnectionState>();
+  /** Every `ConnectionState` the calling tab's client handed its subscriber, in order. */
+  readonly convex: Observed[] = [];
+  /** What the calling tab's `navigator.onLine` reads, which a reload loads with. */
+  private onLine = true;
   private readonly answers = new Map<number, (answer: unknown) => void>();
   private readonly listeners = new Set<() => void>();
   private readonly errors: string[] = [];
@@ -74,7 +85,13 @@ export class BrowserReplica implements ReplicaPort {
    * page's `navigator.onLine` reads `false` as its client opens, as a device that boots offline.
    */
   async open(online: boolean, unreachable = false): Promise<void> {
+    this.onLine = !unreachable;
     for (let at = 0; at < this.count; at += 1) await this.add(online, unreachable);
+  }
+
+  /** Opens one more tab replicating, which follows the leader, and calls go to it. */
+  follow(): Promise<void> {
+    return this.add(true);
   }
 
   /**
@@ -82,6 +99,7 @@ export class BrowserReplica implements ReplicaPort {
    * dispatched, as the browser does when its network changes, with the network itself untouched.
    */
   async hint(online: boolean): Promise<void> {
+    this.onLine = online;
     await this.calling().evaluate((online) => {
       Object.defineProperty(navigator, "onLine", { configurable: true, get: () => online });
       dispatchEvent(new Event(online ? "online" : "offline"));
@@ -210,7 +228,8 @@ export class BrowserReplica implements ReplicaPort {
   async reload(at?: number): Promise<string | undefined> {
     const page = this.calling();
     this.states.delete(page);
-    const open = `open=${encodeURIComponent(this.url)}${at === undefined ? "" : `&at=${at}`}`;
+    this.convex.length = 0;
+    const open = `open=${encodeURIComponent(this.url)}${at === undefined ? "" : `&at=${at}`}${this.onLine ? "" : "&offline"}`;
     await page.goto(`${this.origin}${this.search}${this.search === "" ? "?" : "&"}${open}`);
     return (await page.evaluate(() => globalThis.opening)) ?? undefined;
   }
@@ -224,6 +243,11 @@ export class BrowserReplica implements ReplicaPort {
       dispatchEvent(new Event("pagehide"));
       dispatchEvent(new Event("pageshow"));
     });
+  }
+
+  /** What the calling tab's client's `connectionState()` answers now. */
+  connection(): Promise<ConnectionState> {
+    return this.calling().evaluate(() => tab.connection());
   }
 
   /** The browser's network off and on again, which the page hears as `offline` and `online`. */
@@ -393,6 +417,11 @@ export class BrowserReplica implements ReplicaPort {
       throw new Error("the page server has no port");
     this.origin = `http://127.0.0.1:${address.port}/`;
     const context = await type.launchPersistentContext(this.profile, { headless: true });
+    // A page loaded while the calling tab's network hint was down reads it down as its scripts run.
+    await context.addInitScript(() => {
+      if (new URLSearchParams(location.search).has("offline"))
+        Object.defineProperty(navigator, "onLine", { configurable: true, get: () => false });
+    });
     await context.exposeBinding("tabAnswered", (_source, id: number, answer: unknown) =>
       this.answers.get(id)?.(answer),
     );
@@ -402,6 +431,11 @@ export class BrowserReplica implements ReplicaPort {
     await context.exposeBinding("tabState", ({ page }, state: EmbeddedConnectionState) =>
       this.observe(page, state),
     );
+    await context.exposeBinding("tabConvex", ({ page }, state: ConnectionState) => {
+      if (page !== this.tabs.at(-1)) return;
+      this.convex.push({ at: performance.now(), state });
+      for (const listener of this.listeners) listener();
+    });
     this.context = context;
     return context;
   }

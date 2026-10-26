@@ -1,4 +1,5 @@
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
+import type { ConnectionState } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import { jsonToConvex, type Value } from "convex/values";
 
@@ -15,6 +16,8 @@ declare global {
   function tabRefused(watch: number, error: string): Promise<void>;
   /** Each connection state the tab's client published. */
   function tabState(state: EmbeddedConnectionState): Promise<void>;
+  /** Each `ConnectionState` the tab's client handed `subscribeToConnectionState`. */
+  function tabConvex(state: ConnectionState): Promise<void>;
   /** The open `?open=` started as the page loaded: its refusal, or `undefined` once open. */
   var opening: Promise<string | undefined> | undefined;
 }
@@ -33,10 +36,17 @@ export class Tab {
     const client = new ConvexEmbeddedClient(url === null ? {} : { url });
     client[handle].connection.subscribe((state) => void tabState(state));
     void tabState(client[handle].connection.get());
+    client.subscribeToConnectionState((state) => void tabConvex(state));
+    void tabConvex(client.connectionState());
     this.client = client;
     const opening = client.open();
     for (let pass = 0; pass < 6 && rows > 0; pass += 1) setTimeout(() => render(rows), 0);
     await opening;
+  }
+
+  /** What the client's `connectionState()` answers now. */
+  connection(): ConnectionState {
+    return this.opened().connectionState();
   }
 
   mutation(name: string, args: string): Promise<unknown> {

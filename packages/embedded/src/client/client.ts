@@ -804,7 +804,6 @@ export class EmbeddedClient implements QuerySource {
     const { runner } = this.settings;
     if (runner === undefined)
       throw new EmbeddedInvalidArgumentError("The embedded client has no runner or store.");
-    await runner.open?.();
     return this.adopt(runner);
   }
 
@@ -829,6 +828,9 @@ export class EmbeddedClient implements QuerySource {
     };
     try {
       if (this.ended) throw new EmbeddedClosedError();
+      // Subscribed before the open: the runtime reports a state once, as it moves, so a frame it
+      // reports while it opens would otherwise never reach this client.
+      await runner.open?.();
       await this.reinstall(runner);
       return {
         close: async () => {

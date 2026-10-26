@@ -328,7 +328,11 @@ coming up. A connect that fails before its socket opens is a lost socket, waitin
 an open does, and a socket the core lets go of while it connects (the network going down, its
 silence) is released by its host at once, never left to finish its handshake: a browser opens one
 connection to a host at a time (RFC 6455, section 4.1), so a hung handshake would hold every later
-connect behind it. Exactly three clocks remain, each Convex's own, and the core keeps all three
+connect behind it. For the same reason a page whose network hint is down as it starts its worker
+says so with the deployment it names: the worker dials nothing early, as its module loads, and the
+core holds its first start for the network, since a dial the network cannot carry would hold the
+first connect once the network returns (WebKit keeps a handshake it was told to close about five
+seconds). Exactly three clocks remain, each Convex's own, and the core keeps all three
 (`crates/remote/src/driver/clock.rs`, whose `Cause` names them and admits no fourth): the reconnect
 backoff, whose first wait follows how the last connection ended as `WebSocketManager.nextBackoff`
 classifies it (100 ms after a close the client made, the first wait of a `serverDisconnectErrors`
