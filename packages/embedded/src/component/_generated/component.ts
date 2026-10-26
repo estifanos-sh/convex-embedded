@@ -1217,16 +1217,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
         },
-        Array<{
-          fields: Array<{
-            cap?: string;
-            field: string;
-            ref: string;
-            seq?: number;
-            value?: any;
+        {
+          rows: Array<{
+            fields: Array<{
+              cap?: string;
+              field: string;
+              ref: string;
+              seq?: number;
+              value?: any;
+            }>;
+            lineage: string;
           }>;
-          lineage: string;
-        }>,
+          short?: string;
+        },
         Name
       >;
       searched: FunctionReference<

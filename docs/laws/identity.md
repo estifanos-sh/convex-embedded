@@ -280,9 +280,13 @@ unplace's target), and applies only where they hold, so no op lands by position 
   counts there: the reads of `B`, the record's enqueue and settlement, the reading again of the
   rows it wrote, and the rows of a join its nested calls share ("Settlement and durability").
   A device's run of a replicated query is held to what the deployment's run of its page may
-  read (`pageDocumentsRead`, `pageBytesRead`, `pageIndexRanges`, the page's `transactionLimits`,
-  `server/page.ts`), its paginated read's rows apart, which the deployment reads as pieces of the
-  page, each a run of its own, and which count toward Convex's limits alone (`Meter::pages`,
+  read itself (`pageDocumentsRead`, `pageBytesRead`, `pageIndexRanges`, `PAGE_LIMITS`,
+  `server/query.ts`), its paginated read's rows apart, which the deployment reads as pieces of the
+  page, each a run of its own, and which count toward Convex's limits alone; the deployment's
+  render of the collaborative fields of the rows a run read is its own work, which the device's
+  store does not do, and counts toward Convex's limits alone too; each run is handed what its
+  transaction has left of Convex's limits, and a pinned page's run ends at the last row that left
+  room for, its rest the next piece ("Pages") (`Meter::pages`,
   `crates/kernel/src/handlers/meter.rs`): a query the deployment refuses `limitExceeded` for what
   its handler reads is refused so on the device, offline included, over the rows the device
   holds. A local function's run is held to none.

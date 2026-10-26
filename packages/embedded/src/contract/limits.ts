@@ -71,9 +71,10 @@ export const LIMITS_DECLARATION = {
   fieldIndexRanges: 32,
   /**
    * What one run of a page's query may read beside the rows of its paginated read, which the
-   * deployment tiles into pieces (`server/page.ts`, the page's `transactionLimits`). A device's
-   * run of a replicated query is held to the same, so a query the deployment refuses
-   * `limitExceeded` is refused on the device too (docs/laws/identity.md, Bounds).
+   * deployment tiles into pieces, and beside its render of the rows' collaborative fields
+   * (`server/query.ts`, `PAGE_LIMITS`). A device's run of a replicated query is held to the same,
+   * so a query the deployment refuses `limitExceeded` is refused on the device too
+   * (docs/laws/identity.md, Bounds).
    */
   pageDocumentsRead: 2048,
   pageBytesRead: 2_097_152,

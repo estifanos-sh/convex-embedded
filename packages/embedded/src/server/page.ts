@@ -19,7 +19,6 @@ import { WIRE_PAGE_ROWS } from "../contract/generated";
 import { hashDocument, hashValue } from "../lib/hash";
 import { Domain } from "../lib/domain";
 import { Limit } from "../lib/limit";
-import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { record } from "../lib/record";
 import { unbase64 } from "../lib/base64";
@@ -46,13 +45,6 @@ import { Identities } from "./identities";
 
 /** Rows per page: a page, opened or re-run, past twice this splits into pieces of this. */
 export const PAGE_ROWS = WIRE_PAGE_ROWS;
-/** What one run of a page's handler may read. */
-export const PAGE_LIMITS = {
-  bytesRead: LIMITS.pageBytesRead,
-  databaseQueries: LIMITS.pageIndexRanges,
-  documentsRead: LIMITS.pageDocumentsRead,
-};
-
 const scope = { replicaId: v.string(), epoch: v.number(), runtime: runtimeRequestValidator };
 
 export const openValidator = v.object({
@@ -691,9 +683,10 @@ export class Page {
    * the device's re-run of it, on the split answer, goes on: the rest past a search, which spends
    * the call's one `paginate` (`MultiplePaginatedDatabaseQueries`), or past the run the call's
    * transaction no longer holds back as much as its largest run spent. A span whose end is pinned
-   * runs once to its end, as Convex runs a page with its `endCursor` again, and is one piece while
-   * that holds at most twice `PAGE_ROWS` rows; past that it is read `PAGE_ROWS` at a time with the
-   * rows it counted. Any other span reads `rows` when a count of at most twice `PAGE_ROWS` bounds
+   * runs to its end, as Convex runs a page with its `endCursor` again, a run returning the rows
+   * its transaction can still take (`server/hosted.ts`, `rendered`) and the rest past its last row the
+   * next piece; one
+   * the device's count says holds more is read `PAGE_ROWS` at a time with the rows it counted. Any other span reads `rows` when a count of at most twice `PAGE_ROWS` bounds
    * it, else `PAGE_ROWS` (twice that with no count, to the range's end), never more than the device
    * asked for. A run that holds the row `pin` names before its last reads the span again to
    * exactly that row's count, and a pin no run can count to (the handler refuses to, or it stands
@@ -749,9 +742,25 @@ export class Page {
     if (span.end !== undefined) {
       if (rows === undefined || rows <= 2 * PAGE_ROWS) {
         const run = await this.run(ctx, span, undefined);
-        if (run.refused !== undefined || run.count <= 2 * PAGE_ROWS)
+        const { paged, continueCursor } = run;
+        if (
+          run.refused !== undefined ||
+          paged === undefined ||
+          continueCursor === null ||
+          continueCursor === span.end.endCursor
+        )
           return { tiled: { span, run, endCursor: span.end.endCursor }, run };
-        return { rest: { span: Page.ordered(span, run), rows: run.count }, run };
+        const rest = {
+          ...span,
+          cursor: continueCursor,
+          order: paged.order,
+          near: paged.edge ?? undefined,
+        };
+        return {
+          tiled: { span: { ...span, end: undefined }, run, endCursor: continueCursor },
+          rest: { span: rest, rows: undefined },
+          run,
+        };
       }
       const at: Span = { ...span, end: undefined };
       const run = await this.run(ctx, at, size);
@@ -981,7 +990,7 @@ export class Page {
       this.installation.component,
       span.query,
       args,
-      PAGE_LIMITS,
+      await new Meter(ctx).residual(Meter.CALL),
       true,
       span.boundary,
       measure,
@@ -993,14 +1002,17 @@ export class Page {
     const isDone = answered?.isDone !== false;
     let paged: Run["paged"];
     let count = 0;
+    // A pinned run cut short of its pin (`server/hosted.ts`, `rendered`) covers up to its last row,
+    // as an unpinned one does.
+    const end = continueCursor === span.end?.endCursor ? span.end : undefined;
     for (const read of reads) {
       const { order } = read.page;
       count = read.page.rows;
       const asc = order === "asc";
       const near = span.cursor === null ? (start?.near ?? undefined) : span.near;
-      const lo = (asc ? near : span.end?.far) ?? read.lo;
-      const hi = (asc ? span.end?.far : near) ?? read.hi;
-      const edge = span.end === undefined ? read.page.edge : span.end.edge;
+      const lo = (asc ? near : end?.far) ?? read.lo;
+      const hi = (asc ? end?.far : near) ?? read.hi;
+      const edge = end === undefined ? read.page.edge : end.edge;
       paged = { order, lo, hi, edge };
     }
     return {

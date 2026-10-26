@@ -767,61 +767,81 @@ export const disclose = query({
  * which the first field to start makes. Each row reads its lineage and starts in one index range no
  * batch writes, and each field it builds in one more, which every placement that moves the field
  * rewrites: so a page re-runs when a field its run read moves, and for no other field but its
- * start.
+ * start. It renders the rows in order, a row's fields together, and answers the prefix it took:
+ * past the first, it stops before a row once the transaction cannot hold back what its costliest
+ * row so far spent (`short`, Convex's text for the limit that row would cross), or once an answer
+ * as large as its largest so far would carry its result past Convex's limit on a function's
+ * result, where its caller asks again from there.
  */
 export const render = query({
   args: { rows: rowsValidator, built: v.array(v.string()), identity: v.optional(v.string()) },
-  returns: v.array(
-    v.object({
-      lineage: v.string(),
-      fields: v.array(
-        v.object({
-          field: v.string(),
-          ref: v.string(),
-          seq: v.optional(v.number()),
-          cap: v.optional(v.string()),
-          value: v.optional(v.any()),
-        }),
-      ),
-    }),
-  ),
+  returns: v.object({
+    rows: v.array(
+      v.object({
+        lineage: v.string(),
+        fields: v.array(
+          v.object({
+            field: v.string(),
+            ref: v.string(),
+            seq: v.optional(v.number()),
+            cap: v.optional(v.string()),
+            value: v.optional(v.any()),
+          }),
+        ),
+      }),
+    ),
+    short: v.optional(v.string()),
+  }),
   handler: async (ctx, { rows, built, identity }) => {
     await new Stamp(ctx.db).ensure();
     const rendered = new Rendered(ctx.db);
     const secret = await Secret.find(ctx.db);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
     const builds = new Set(built);
-    return await Promise.all(
-      rows.map(async ({ table, rowId, fields }) => {
-        const held = await rendered.row(table, rowId);
-        const lineage = held.lineage ?? rowId;
-        return {
-          lineage,
-          fields: await Promise.all(
-            fields.map(async ({ field, kind }) => {
-              const started = held.started.get(field);
-              if (!builds.has(field) && started !== undefined) return { field, ref: started };
-              const shown = !builds.has(field)
-                ? undefined
-                : Texts.of(kind) === undefined
-                  ? await rendered.shown(table, rowId, field)
-                  : await Texts.shown(ctx.db, table, rowId, field);
-              const ref = shown?.ref ?? Lineage.ref(table, lineage, field);
-              const seq = shown?.seq ?? 0;
-              return {
-                field,
-                ref,
-                seq,
-                ...(capabilities === undefined
-                  ? {}
-                  : { cap: capabilities.cap(identity, ref, seq) }),
-                ...(shown === undefined ? {} : { value: shown.value }),
-              };
-            }),
-          ),
-        };
-      }),
-    );
+    const meter = new Meter(ctx);
+    const answered = [];
+    let most: Partial<Usage> = {};
+    let bytes = 0;
+    let largest = 0;
+    for (const { table, rowId, fields } of rows) {
+      if (answered.length > 0) {
+        const short = await meter.shortfall(most);
+        if (short !== undefined) return { rows: answered, short };
+        if (bytes + largest > LIMITS.functionResultBytes) return { rows: answered };
+      }
+      const before = await meter.used();
+      const held = await rendered.row(table, rowId);
+      const lineage = held.lineage ?? rowId;
+      const answer = {
+        lineage,
+        fields: await Promise.all(
+          fields.map(async ({ field, kind }) => {
+            const started = held.started.get(field);
+            if (!builds.has(field) && started !== undefined) return { field, ref: started };
+            const shown = !builds.has(field)
+              ? undefined
+              : Texts.of(kind) === undefined
+                ? await rendered.shown(table, rowId, field)
+                : await Texts.shown(ctx.db, table, rowId, field);
+            const ref = shown?.ref ?? Lineage.ref(table, lineage, field);
+            const seq = shown?.seq ?? 0;
+            return {
+              field,
+              ref,
+              seq,
+              ...(capabilities === undefined ? {} : { cap: capabilities.cap(identity, ref, seq) }),
+              ...(shown === undefined ? {} : { value: shown.value }),
+            };
+          }),
+        ),
+      };
+      most = Meter.most(most, before, await meter.used());
+      const size = DocumentSize.value(answer);
+      bytes += size;
+      largest = Math.max(largest, size);
+      answered.push(answer);
+    }
+    return { rows: answered };
   },
 });
 

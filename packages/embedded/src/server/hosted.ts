@@ -17,6 +17,7 @@ import { Filter } from "../client/filter";
 import { Value } from "../client/value";
 import { Scan } from "../client/scan";
 import { LIMITS } from "../lib/limits";
+import { DocumentSize } from "../lib/size";
 import { assertReplicatedIndex } from "../schema/define";
 import { fieldValue } from "../schema/field";
 import type { Capture } from "./capture";
@@ -275,7 +276,9 @@ export class ProjectedQuery implements HostedQuery {
   /**
    * The page `options` asks of `seek`'s stages: read in order, each lazily, until the page holds
    * what it asks or, pinned at `end`, until a row passes it. A full page hands on its last row's
-   * key; a pinned one its pin.
+   * key; a pinned one its pin, or, once its transaction could not take another row, its last
+   * row's key: the page's tiling takes the rest as the next piece, so a held page that grew
+   * between two runs splits rather than carry its run past Convex's limits (`sequencer.render`).
    *
    * An unpinned page stops where Convex's `queryPage` stops one (`Scan`): its rows are read
    * unfiltered, so each is counted before the read's filters test it.
@@ -302,12 +305,20 @@ export class ProjectedQuery implements HostedQuery {
       continueCursor,
       ...scan.split(rows.length, (row) => key(row).encode()),
     });
+    // A pinned page ends at its pin, or at the last row its transaction could render.
+    const pinned = async (at: Position): Promise<PaginationResult<GenericDocument>> => {
+      const rendered = await this.capture.projectRows(this.table, rows, true);
+      const last = rendered.length < rows.length ? rows[rendered.length - 1] : undefined;
+      rows.length = rendered.length;
+      return page(false, (last === undefined ? at : key(last)).encode());
+    };
     for (const range of seek.stages())
       for await (const row of rebuild(range)) {
         if (!seek.past(row)) continue;
-        if (pin !== undefined && this.past(row, fields, pin.near))
-          return page(false, pin.end.encode());
+        if (pin !== undefined && this.past(row, fields, pin.near)) return await pinned(pin.end);
         scan.read(row);
+        this.capture.paged.documentsRead += 1;
+        this.capture.paged.bytesRead += DocumentSize.value(row);
         if (predicates.every((test) => test(row))) {
           rows.push(row);
           if (end === undefined && rows.length >= options.numItems)
@@ -317,7 +328,7 @@ export class ProjectedQuery implements HostedQuery {
         // the range holds one (`IndexRange::start_next`), so neither does its stream here.
         if (scan.spent) return page(false, key(row).encode());
       }
-    if (end !== undefined) return page(false, end.encode());
+    if (end !== undefined) return await pinned(end);
     const last = rows.at(-1);
     return page(true, (last === undefined ? seek.at : key(last)).encode());
   }

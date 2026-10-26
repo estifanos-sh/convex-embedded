@@ -46,13 +46,25 @@ import type { Installation } from "./installation";
 import { Transport } from "./transport";
 import { Disclosure } from "../schema/disclosure";
 import { Meter } from "../component/meter";
-import { Limit } from "../lib/limit";
+import { Limit, type Usage } from "../lib/limit";
+import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { REPLICA_TABLE } from "../component/revision";
 
 type TransactionLimits = { bytesRead: number; databaseQueries: number; documentsRead: number };
 
 type EmbeddedComponent = ComponentApi<string | undefined>;
+/**
+ * What one run of a page's handler may read itself: the render of the collaborative fields of the
+ * rows it read is the deployment's work apart from it, as the device, whose store holds the values,
+ * counts none (`Heads.spent`).
+ */
+export const PAGE_LIMITS: Partial<Usage> = {
+  documentsRead: LIMITS.pageDocumentsRead,
+  bytesRead: LIMITS.pageBytesRead,
+  databaseQueries: LIMITS.pageIndexRanges,
+};
+
 export type FunctionManifest = Record<
   string,
   Record<
@@ -339,7 +351,10 @@ class QueryRun {
     const { installation } = this;
     let capture: Capture | undefined;
     const pages: Capture["pages"] = new Map();
+    const paged: Capture["paged"] = { documentsRead: 0, bytesRead: 0 };
     const heads = new Heads(ctx, installation, await Identities.of(ctx));
+    const meter = new Meter(ctx);
+    const from = transport?.page === true ? await meter.used() : undefined;
     const pass = async (disclosure: Disclosure): Promise<unknown> => {
       const run = new Capture(
         ctx,
@@ -353,6 +368,7 @@ class QueryRun {
       run.journaled = capture?.journaled ?? false;
       capture = run;
       run.pages = pages;
+      run.paged = paged;
       run.seek = transport?.boundary;
       run.measure = transport?.measure;
       const appCtx = {
@@ -404,13 +420,40 @@ class QueryRun {
         pass,
         transport?.built === undefined ? this.#declared : built(transport.built),
       ));
+      if (from !== undefined) QueryRun.#held(from, await meter.used(), heads.spent, paged);
     } catch (thrown) {
       // A run past a Convex limit is refused typed, naming the limit, as a write is.
-      return { kind: "thrown", error: (await new Meter(ctx).refuse(thrown)) ?? thrown, capture };
+      return { kind: "thrown", error: (await meter.refuse(thrown)) ?? thrown, capture };
     }
     if (capture === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "A replicated query's run made no pass.");
     return { kind: "returned", value, capture };
+  }
+
+  /**
+   * Refuses a page's run whose handler read past `PAGE_LIMITS` itself, between `from` and `to`
+   * beside what `rendered` spent and its paginated read yielded (`paged`), with Convex's text for
+   * the first limit it crossed, as the device's meter refuses its run
+   * (`crates/kernel/src/handlers/meter.rs`, `Meter::pages`).
+   */
+  static #held(
+    this: void,
+    from: Usage,
+    to: Usage,
+    rendered: Partial<Usage>,
+    paged: Partial<Usage>,
+  ): void {
+    for (const metric of Limit.METRICS) {
+      const limit = PAGE_LIMITS[metric];
+      if (limit === undefined) continue;
+      const apart = (rendered[metric] ?? 0) + (paged[metric] ?? 0);
+      if (to[metric] - from[metric] - apart > limit)
+        throw new ConvexError({
+          code: "EMBEDDED_INADMISSIBLE",
+          refusal: "limitExceeded",
+          message: Limit.text(metric, limit),
+        });
+    }
   }
 }
 

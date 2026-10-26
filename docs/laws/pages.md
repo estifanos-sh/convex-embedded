@@ -221,8 +221,11 @@ and spends the read's one Convex `paginate` (a search of a collaborative text pa
 so its cursor is over versions, and a page answers the rows its hits count for, ordering rows of
 equal score within the page: "Search", rule R), and the rest past a run once the read's transaction no
 longer holds back as much as its largest run spent of Convex's limits. A page whose end is pinned
-runs once to its end, as Convex runs a page with its `endCursor`, and past twice `PAGE_ROWS` rows
-is read `PAGE_ROWS` at a time with the rows it counted; a run that reads the row the device pinned
+runs to its end, as Convex runs a page with its `endCursor`, its run's one render of the
+rows (`sequencer.render`) taking the next row only while what the transaction has left of
+Convex's limits holds what its costliest row so far cost, and the rest past its last row the next piece, so
+a page that grew between two runs of its watch is split, never refused; one the device's count says holds more is read
+`PAGE_ROWS` at a time with the rows it counted; a run that reads the row the device pinned
 an open's end past before its last reads the page again to exactly that row's count. A watch runs
 its page once and answers `split`, with the page's base, when that run is not the whole page: a
 re-run that leaves the page pending again under its own id moves its base, so its watch answers

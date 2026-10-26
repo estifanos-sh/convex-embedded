@@ -1,9 +1,12 @@
 import type { GenericDataModel, GenericQueryCtx } from "convex/server";
-import type { Value } from "convex/values";
+import { ConvexError, type Value } from "convex/values";
 
 import { MAX_MATERIALIZE_FIELDS, MAX_MATERIALIZE_ROWS } from "../component/bounds";
+import { Meter } from "../component/meter";
 import type { Based } from "../component/sequenced/answers";
 import { hostedError } from "../lib/error";
+import { Limit, type Metric, type Usage } from "../lib/limit";
+import { LIMITS } from "../lib/limits";
 import { emptyMergeValue } from "../schema/field";
 import type { Kind } from "../sequence/schema";
 import type { Installation } from "./installation";
@@ -40,6 +43,7 @@ export interface Source {
     table: string,
     rowIds: readonly string[],
     built: readonly string[],
+    partial?: boolean,
   ): Promise<ReadonlyMap<string, Row>>;
 }
 
@@ -48,6 +52,8 @@ interface Ask {
   readonly table: string;
   readonly rowIds: readonly string[];
   readonly built: readonly string[];
+  /** Whether a prefix of the rows answers it, where the transaction could take no more. */
+  readonly partial: boolean;
   readonly answer: PromiseWithResolvers<ReadonlyMap<string, Row>>;
 }
 
@@ -59,25 +65,41 @@ interface Ask {
  * A read made while a render call is in flight waits for its answer and goes in the next call with
  * every other read of the same table and fields made meanwhile: `Promise.all` over `ctx.db.get`
  * costs a call per batch of rows, not one a row. The call's answer is the event that sends the next
- * one; no read waits for anything else, and one made with nothing in flight is sent at once.
+ * one; no read waits for anything else, and one made with nothing in flight is sent at once. One
+ * call renders every row it can (`sequencer.render`); where the transaction could take no more
+ * rows a `partial` read answers the prefix rendered, and any other is refused with Convex's text.
+ *
+ * What the render calls spend is the deployment's own work for the rows a run read, which the
+ * device's run of the same query does not count (its store holds the values), so a page's run
+ * holds its handler to `PAGE_LIMITS` without it ({@link spent}).
  */
 export class Heads implements Source {
   readonly #asks: Ask[] = [];
   #flying = false;
+  readonly #meter: Meter;
+  #spent: Partial<Usage> = {};
 
   constructor(
-    private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "runQuery">,
+    private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "runQuery" | "meta">,
     private readonly installation: Installation,
     private readonly identity: string | undefined,
-  ) {}
+  ) {
+    this.#meter = new Meter(ctx);
+  }
+
+  /** What the render calls spent of each metric. */
+  get spent(): Partial<Usage> {
+    return this.#spent;
+  }
 
   read(
     table: string,
     rowIds: readonly string[],
     built: readonly string[],
+    partial = false,
   ): Promise<ReadonlyMap<string, Row>> {
     const answer = Promise.withResolvers<ReadonlyMap<string, Row>>();
-    this.#asks.push({ table, rowIds, built, answer });
+    this.#asks.push({ table, rowIds, built, partial, answer });
     if (!this.#flying) void this.#fly();
     return answer.promise;
   }
@@ -87,7 +109,7 @@ export class Heads implements Source {
     while (this.#asks.length > 0) {
       const groups = new Map<string, Ask[]>();
       for (const ask of this.#asks.splice(0)) {
-        const key = JSON.stringify([ask.table, ask.built]);
+        const key = JSON.stringify([ask.table, ask.built, ask.partial]);
         const group = groups.get(key);
         if (group === undefined) groups.set(key, [ask]);
         else group.push(ask);
@@ -97,7 +119,7 @@ export class Heads implements Source {
         if (first === undefined) continue;
         const rowIds = [...new Set(asks.flatMap(({ rowIds }) => rowIds))];
         try {
-          const out = await this.#render(first.table, rowIds, first.built);
+          const out = await this.#render(first.table, rowIds, first.built, first.partial);
           for (const { answer } of asks) answer.resolve(out);
         } catch (error) {
           for (const { answer } of asks) answer.reject(error);
@@ -111,19 +133,25 @@ export class Heads implements Source {
     table: string,
     rowIds: readonly string[],
     built: readonly string[],
+    partial: boolean,
   ): Promise<ReadonlyMap<string, Row>> {
     const out = new Map<string, Row>();
-    const rows = Heads.rows(this.installation, table, rowIds);
     const builds = new Set(built);
-    // A row reads its lineage and starts, and each field it builds (`sequencer.render`).
-    for (const batch of Heads.batches(rows, 1 + builds.size)) {
-      const answers = await this.ctx.runQuery(this.installation.component.sequencer.render, {
-        rows: batch,
+    let rows = Heads.rows(this.installation, table, rowIds);
+    while (rows.length > 0) {
+      const asked = rows.slice(0, LIMITS.arrayItems);
+      const before = await this.#meter.used();
+      const answered = await this.ctx.runQuery(this.installation.component.sequencer.render, {
+        rows: asked,
         built: [...built],
         ...(this.identity === undefined ? {} : { identity: this.identity }),
       });
-      answers.forEach((answer, at) => {
-        const rowId = batch[at]?.rowId;
+      const after = await this.#meter.used();
+      const spent: Partial<Record<Metric, number>> = {};
+      for (const metric of Limit.METRICS) spent[metric] = after[metric] - before[metric];
+      this.#spent = Meter.plus(this.#spent, spent);
+      answered.rows.forEach((answer, at) => {
+        const rowId = asked[at]?.rowId;
         if (rowId === undefined) return;
         out.set(rowId, {
           lineage: answer.lineage,
@@ -138,6 +166,15 @@ export class Heads implements Source {
           })),
         });
       });
+      if (answered.short !== undefined) {
+        if (partial) return out;
+        throw new ConvexError({
+          code: "EMBEDDED_INADMISSIBLE",
+          refusal: "limitExceeded",
+          message: answered.short,
+        });
+      }
+      rows = rows.slice(answered.rows.length);
     }
     return out;
   }

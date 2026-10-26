@@ -27,6 +27,7 @@ import { Reads } from "./reads";
 import type { Installation } from "./installation";
 import type { Boundary, Measured, QueryRow, Start } from "./query";
 import { Ledger } from "./ledger";
+import { Meter } from "../component/meter";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
 
@@ -80,6 +81,11 @@ export class Capture implements HostedWriter, Reader {
    * paginated read per function, and a query whose handler runs again reads its first run's page.
    */
   pages = new Map<string, PaginationResult<GenericDocument>>();
+  /**
+   * The documents and bytes the run's paginated read yielded, which count toward Convex's limits
+   * alone, never a page's own (`PAGE_LIMITS`), as on the device (`Meter::paged`).
+   */
+  paged = { documentsRead: 0, bytesRead: 0 };
   /** The boundary the run's first paginated read without a cursor starts past, until it does. */
   seek: Boundary | undefined;
   /** The hosted cursor that boundary resolved to. */
@@ -95,6 +101,8 @@ export class Capture implements HostedWriter, Reader {
   journaled = false;
   /** Whether the run read a page, itself or through a query it called. */
   #paged = false;
+  /** What the run's transaction has spent and may still spend. */
+  readonly meter: Meter;
   constructor(
     private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery" | "meta">,
     private readonly installation: Installation,
@@ -109,6 +117,7 @@ export class Capture implements HostedWriter, Reader {
     readonly stale?: GenericMutationCtx<GenericDataModel>["runQuery"],
   ) {
     this.real = ctx.db;
+    this.meter = new Meter(ctx);
     this.lineages = new Lineages(ctx, installation);
     this.tables = [...installation.tableNames, ...installation.placements.remoteTables];
     this.reads = paging && writes === undefined ? new Reads(installation.indexes) : undefined;
@@ -307,10 +316,15 @@ export class Capture implements HostedWriter, Reader {
 
   /**
    * A batch of hosted rows projected to the replicated shape, the collaborative fields its
-   * disclosure builds read from the source in one call, and each recorded as a row the query read.
+   * disclosure builds read from the source in one call, and each recorded as a row the query read;
+   * `partial`, only the prefix of them the source rendered before the transaction could take no
+   * more.
    */
-  async projectRows(table: string, values: GenericDocument[]): Promise<GenericDocument[]> {
-    const rows = values.map((value) => projectWireDoc(this.installation.placements, table, value));
+  async projectRows(
+    table: string,
+    values: GenericDocument[],
+    partial = false,
+  ): Promise<GenericDocument[]> {
     const merge = this.installation.mergeFields.get(table) ?? new Map();
     const declared = [...merge.keys()];
     const watched = declared.map((field) => ({ field }));
@@ -325,9 +339,24 @@ export class Capture implements HostedWriter, Reader {
     const read =
       missing.length === 0
         ? new Map<string, Row>()
-        : await this.source.read(table, missing, this.disclosure?.fields(table) ?? declared);
-    await this.ledger.load(table, missing);
-    for (const rowId of missing) {
+        : await this.source.read(
+            table,
+            missing,
+            this.disclosure?.fields(table) ?? declared,
+            partial,
+          );
+    const cut = missing.find((rowId) => !read.has(rowId));
+    const taken =
+      cut === undefined
+        ? values
+        : values.slice(
+            0,
+            values.findIndex((value) => value._id === cut),
+          );
+    const rendered = cut === undefined ? missing : missing.slice(0, missing.indexOf(cut));
+    const rows = taken.map((value) => projectWireDoc(this.installation.placements, table, value));
+    await this.ledger.load(table, rendered);
+    for (const rowId of rendered) {
       const key = memberKey(table, rowId);
       const synced = read.get(rowId);
       if (synced !== undefined) this.#syncs.set(key, synced);
