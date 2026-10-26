@@ -438,6 +438,9 @@ enum Mark {
     /// The deployment refused to hold its first page as read: reported once, and opened again
     /// only on a reconnect or a rebase.
     Withheld,
+    /// Withheld, and asked for again by a reconnect: its refusal stands until a page is held, and
+    /// a hold refused again withholds it with no second report.
+    Reasked,
 }
 
 #[derive(Default)]
@@ -598,6 +601,7 @@ impl RowsLane {
         self.orphans.remove(&page.scope);
         self.mark(&page.scope, Mark::Orphaned, false);
         self.mark(&page.scope, Mark::Withheld, false);
+        self.mark(&page.scope, Mark::Reasked, false);
         if page.primary() {
             let landed = self.landed.contains(page_id);
             self.mark(&page.scope, Mark::Landed, landed);
@@ -1102,7 +1106,11 @@ impl RowsLane {
     /// Holds `scope`'s entry back on a refused hold: its refusal reported once, and nothing asked
     /// for it again until the session connects again or the deployment rebases, never on a clock.
     fn withhold(&mut self, scope: String, why: Refused) {
-        if self.mark(&scope, Mark::Withheld, true) {
+        let reasked = self
+            .standings
+            .get(&scope)
+            .is_some_and(|standing| standing.back == Some(Mark::Reasked));
+        if self.mark(&scope, Mark::Withheld, true) && !reasked {
             self.refusals.insert(scope, Some(why));
         }
     }
@@ -1255,8 +1263,10 @@ impl RowsLane {
         for page_id in std::mem::take(&mut self.refusing).into_keys() {
             self.backlog.push_back(page_id);
         }
-        for (key, standing) in &self.standings {
+        // Both marks refuse and wait on nothing, so the counts stand.
+        for (key, standing) in &mut self.standings {
             if standing.back == Some(Mark::Withheld) {
+                standing.back = Some(Mark::Reasked);
                 self.opening.insert(key.clone());
                 self.reopening = true;
                 self.owed = true;
