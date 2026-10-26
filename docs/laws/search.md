@@ -123,10 +123,19 @@ deployment. Where they can part, precisely:
   a row deleted or rewritten since that flush as a term the index holds, so with more than
   `64 − spelled − filters` terms under the last token, a dead term can take one of the 64 places
   on the deployment; the device counts live terms only.
-- A score that sums three or more terms is added in an order Tantivy's union scorer (and the
-  memory index's term ids) decide from segment layout, so two rows whose sums are equal but for
-  `f32` rounding may order either way; the device sums in byte order. Sums of one or two terms
-  are exact.
+- A score that sums three or more terms is added in an order the deployment's own history
+  decides, so two rows whose sums are equal but for `f32` rounding may order either way; the
+  device sums in byte order. Each term's part is the same `f32` on both sides (Tantivy's
+  `Bm25Weight::score` over the same field norm and statistics); only the order of the additions
+  differs, and Convex has no one order to match: its memory index adds in the order of its term
+  table's slab keys, handed out and reused as revisions and tombstones since its last flush
+  arrive (`memory_index/term_list.rs`, `matches_with_score`), and a disk segment's union scorer
+  adds the first term, then the rest last to first, as each term's postings run out and
+  `swap_remove` moves the last scorer into its place (`query/union.rs`, `refill`), so one row's
+  score changes bits when the deployment flushes it. Of 638,280 drawn three-term sums, 229,225
+  differ between those orders. Sums of one or two terms are exact, and equal scores order
+  newest creation time first, then by internal id, as Convex's `PostingListMatch` does, however
+  the rows reached the device (`bench/run.ts --host node --venue backend --workloads ties`).
 
 ## Hosted versions
 

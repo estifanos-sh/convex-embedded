@@ -58,6 +58,13 @@ export default defineEmbeddedSchema({
     .index("by_run", ["run", "n"])
     .searchIndex("search_title", { searchField: "title", filterFields: ["run"] }),
   /**
+   * The `ties` check's rows (`bench/ties.ts`): a plain text a search index names, so the
+   * deployment ranks the rows themselves, as Convex does, and each device the rows it holds.
+   */
+  ties: replicatedTable({ run: v.string(), n: v.number(), text: v.string(), tag: v.string() })
+    .index("by_run", ["run", "n"])
+    .searchIndex("search_text", { searchField: "text", filterFields: ["run", "tag"] }),
+  /**
    * The `files` check's rows (`bench/files.ts`): each names the file its device stored, or none,
    * so rows naming a file still uploading queue between rows that name nothing.
    */

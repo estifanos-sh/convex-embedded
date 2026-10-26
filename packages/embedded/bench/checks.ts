@@ -19,6 +19,7 @@ import { RefusedCheck } from "./refused";
 import { WithheldCheck } from "./withheld";
 import { MismatchCheck } from "./mismatch";
 import { ResetCheck } from "./reset";
+import { TiesCheck } from "./ties";
 import { WatchCheck } from "./watch";
 import { DemandCheck } from "./demand";
 import { LargeCheck } from "./large";
@@ -85,6 +86,8 @@ import { Verdict } from "./verdict";
  *   title holds exactly its one search version and owes no settlement (`search.ts`).
  * - `search-hosted`: one title typed `scale` keystrokes by hosted writes, then its search versions
  *   and marks at rest, which stay one each however long its history (`searchhosted.ts`).
+ * - `ties`: three devices take a plain searched table's rows in three orders, and each answers the
+ *   probe's tie and close-score searches from its store alone in the deployment's order (`ties.ts`).
  * - `files`: one device stores files offline and names them in rows, reconnects, then stores one
  *   online and names it at once, and every device and the deployment agree on every row and every
  *   file's bytes (`files.ts`).
@@ -283,6 +286,7 @@ const SPECS: Record<string, Spec> = {
   // never reads them.
   search: { devices: 3, notes: 0, into: one },
   "search-hosted": { devices: 0, notes: 0, into: one },
+  ties: { devices: 0, notes: 0, into: one },
   files: { devices: 3, notes: 0, into: one },
   pins: { devices: 1, notes: 0, into: one },
   actions: { devices: 1, notes: 0, into: one },
@@ -572,6 +576,8 @@ if (workload === "search") {
   await new ReclaimCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "untyped") {
   await new UntypedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "ties") {
+  await new TiesCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "watch") {
   await new WatchCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "refused") {
