@@ -14,6 +14,7 @@ type $Query = RegisteredQuery<"internal", Record<string, unknown>, unknown>;
 
 Transport.complete($app, "titles", [
   "annotate",
+  "cut",
   "edit",
   "found",
   "ids",
@@ -29,6 +30,8 @@ Transport.complete($app, "titles", [
 ]);
 
 export const annotate: $Mutation = Reflect.get($app.annotate, "__embeddedTransport");
+
+export const cut: $Mutation = Reflect.get($app.cut, "__embeddedTransport");
 
 export const edit: $Mutation = Reflect.get($app.edit, "__embeddedTransport");
 

@@ -163,6 +163,23 @@ export const annotate = replicated.mutation({
   },
 });
 
+/**
+ * `text` typed into title `id` at `pos`, then the title deleted, in one transaction: a placement's
+ * version and the row's delete at one commit timestamp (`bench/searchhosted.ts`).
+ */
+export const cut = replicated.mutation({
+  args: { id: v.id("titles"), pos: v.number(), text: v.string() },
+  handler: async (ctx, { id, pos, text }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) throw new Error(`title ${id} not found`);
+    const chars = Array.from(row.title);
+    chars.splice(Math.min(pos, chars.length), 0, ...Array.from(text));
+    await ctx.db.patch(id, { title: chars.join("") });
+    await ctx.db.delete(id);
+    return null;
+  },
+});
+
 /** Title `id` deleted. */
 export const remove = replicated.mutation({
   args: { id: v.id("titles") },

@@ -61,11 +61,12 @@ export class Detached {
     const search = new Search(this.ctx);
     for (const [at, { table, rowId, fields, search: searched }] of rows.entries()) {
       const lineage = lineages[at] ?? rowId;
-      const owed = new Set((searched ?? []).map(({ field }) => field));
+      const owed = new Set<string>();
+      for (const versions of searched ?? [])
+        if (await search.gone(Lineage.ref(table, lineage, versions.field), versions))
+          owed.add(versions.field);
       for (const field of fields)
         await this.#start(Lineage.ref(table, lineage, field), owed.has(field));
-      for (const versions of searched ?? [])
-        await search.gone(Lineage.ref(table, lineage, versions.field), versions);
     }
   }
 
@@ -123,8 +124,8 @@ export class Detached {
   }
 
   /**
-   * Detach `field`. A searched text's pass begins once the settlement its deletion owes ran
-   * (`waiting`): that `retire` wakes it, so the two never run at once.
+   * Detach `field`. A searched text's pass begins once the job of the settlement its deletion
+   * owes ended (`waiting`): that `retire` wakes it, so the two never run at once.
    */
   async #start(field: string, waiting: boolean): Promise<void> {
     if ((await this.#marker(field)) !== null) return;

@@ -15,6 +15,11 @@ const embedded = new Module({
         placement: "replicated",
         visibility: "public",
       },
+      cut: {
+        kind: "mutation",
+        placement: "replicated",
+        visibility: "public",
+      },
       edit: {
         kind: "mutation",
         placement: "replicated",

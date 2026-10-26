@@ -1,7 +1,7 @@
 import type { FunctionHandle } from "convex/server";
 import { type CommitTsPlaceholder, type Infer, v } from "convex/values";
 
-import { EmbeddedInvariantError, hostedError } from "../../lib/error";
+import { EmbeddedInvariantError } from "../../lib/error";
 import { internal } from "../_generated/api";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import type { Head } from "./fields";
@@ -62,7 +62,6 @@ export class Search {
       ts: db.vars.commitTs,
       snap,
       own: true,
-      hosted: false,
       version,
     });
     if (below !== null) await db.delete("searchMarks", below._id);
@@ -87,20 +86,22 @@ export class Search {
       ts: db.vars.commitTs,
       snap,
       own: true,
-      hosted: true,
       version,
     });
     await this.#owe(doc.field, snap, false, doc.search);
   }
 
   /**
-   * A deleted row's settlement of `field`'s versions, owed to its `retire` job (D, `gone`). A
-   * version its own transaction wrote goes with the row, its mark and settlement with it, so the
-   * delete settles what stood before that transaction.
+   * A deleted row's settlement of `field`'s versions, owed to its `retire` job (D, `gone`), and
+   * whether it is owed. A version its own transaction wrote goes with the row, its mark and
+   * settlement with it, so the delete settles what stood before that transaction; an author's
+   * version already settled that, so the delete then owes nothing, and the versions below stay
+   * their own settlements' to delete.
    */
-  async gone(field: string, search: Searched): Promise<void> {
+  async gone(field: string, search: Searched): Promise<boolean> {
     const db = this.ctx.db;
     const current = await this.#current(field);
+    let owed = current === null;
     if (current !== null) {
       await this.#retire(search, [current.version]);
       await db.delete("searchMarks", current._id);
@@ -109,9 +110,11 @@ export class Search {
         .withIndex("by_field_and_ts", (q) => q.eq("field", field).eq("ts", db.vars.commitTs))) {
         if (duty.job !== undefined) await this.ctx.scheduler.cancel(duty.job);
         await db.delete("searchDuties", duty._id);
+        owed = true;
       }
     }
-    await this.#owe(field, this.ctx.meta.getSnapshotTs(), true, search);
+    if (owed) await this.#owe(field, this.ctx.meta.getSnapshotTs(), true, search);
+    return owed;
   }
 
   /**
@@ -133,37 +136,31 @@ export class Search {
   /**
    * The settlement `id` owes, run once: by its job, or by its adopter once its job ended. A
    * settlement already run is gone, and runs nothing. A stale view older than this transaction's
-   * is refused `EMBEDDED_SNAPSHOT_STALE`, writing nothing, and its job then counts as ended.
-   * Answers the field when its row's deletion's pass waits for this settlement: a deletion's own,
-   * or one the pass found owed.
+   * settles nothing, and its job then ends unsettled, to be adopted. Answers the field when its
+   * row's deletion's pass waits for this settlement (a deletion's own, or one the pass found owed),
+   * settled or not: the pass's wait ends on this job's end either way.
    */
   async retire(id: Id<"searchDuties">): Promise<string | undefined> {
-    const settled = await this.#settle(id);
-    if (settled === undefined)
-      throw hostedError(
-        "EMBEDDED_SNAPSHOT_STALE",
-        "search: a settlement's view is older than its transaction's",
-      );
-    return settled ?? undefined;
+    const duty = await this.ctx.db.get("searchDuties", id);
+    if (duty === null) return undefined;
+    await this.#settle(duty);
+    return duty.gone || duty.waited === true ? duty.field : undefined;
   }
 
   /**
-   * Runs the settlement `id` owes, unless a stale view older than this transaction's answers it:
-   * then it writes nothing, and answers `undefined`. Otherwise it answers the field when its
-   * row's deletion's pass waits for it, else `null`.
+   * Runs the settlement `duty` owes and deletes it, unless a stale view older than this
+   * transaction's answers it: then it writes nothing, and answers false.
    */
-  async #settle(id: Id<"searchDuties">): Promise<string | null | undefined> {
-    const duty = await this.ctx.db.get("searchDuties", id);
-    if (duty === null) return null;
+  async #settle(duty: Doc<"searchDuties">): Promise<boolean> {
     const settlement = await this.ctx.runQuery(
       internal.sequencer.settlement,
       { field: duty.field, ts: Search.committed(duty.ts), gone: duty.gone },
       { useStaleSnapshot: true },
     );
-    if (this.#stale(settlement.snap)) return undefined;
+    if (this.#stale(settlement.snap)) return false;
     await this.#apply(duty.search, settlement);
-    await this.ctx.db.delete("searchDuties", id);
-    return duty.gone || duty.waited === true ? duty.field : null;
+    await this.ctx.db.delete("searchDuties", duty._id);
+    return true;
   }
 
   async #apply(search: Searched, settlement: Settlement): Promise<void> {
@@ -187,9 +184,7 @@ export class Search {
     for await (const duty of db
       .query("searchDuties")
       .withIndex("by_field_and_ts", (q) => q.eq("field", field))) {
-      const job = duty.job === undefined ? null : await db.system.get(duty.job);
-      const state = job?.state.kind;
-      if (state === "pending" || state === "inProgress") {
+      if (!(await Search.#ended(db, duty))) {
         if (duty.waited !== true) await db.patch("searchDuties", duty._id, { waited: true });
         return false;
       }
@@ -242,12 +237,20 @@ export class Search {
     const ended: Id<"searchDuties">[] = [];
     for await (const duty of db
       .query("searchDuties")
-      .withIndex("by_field_and_ts", (q) => q.eq("field", field))) {
-      const job = duty.job === undefined ? null : await db.system.get(duty.job);
-      const state = job?.state.kind;
-      if (state === "failed" || state === "canceled") ended.push(duty._id);
-    }
+      .withIndex("by_field_and_ts", (q) => q.eq("field", field)))
+      if (await Search.#ended(db, duty)) ended.push(duty._id);
     return ended;
+  }
+
+  /**
+   * Whether `duty`'s job ended, so it never runs the settlement: it failed, was cancelled, or
+   * succeeded on a stale view, leaving the duty (Convex commits a mutation's `success` with its
+   * writes, and collects an ended job's document after its retention, which ends it too).
+   */
+  static async #ended(this: void, db: QueryCtx["db"], duty: Doc<"searchDuties">) {
+    const job = duty.job === undefined ? null : await db.system.get(duty.job);
+    const state = job?.state.kind;
+    return state !== "pending" && state !== "inProgress";
   }
 
   /**
@@ -297,7 +300,10 @@ export class Search {
       { useStaleSnapshot: true },
     );
     if (this.#stale(view.snap)) return;
-    for (const duty of view.duties) if ((await this.#settle(duty)) === undefined) return;
+    for (const id of view.duties) {
+      const duty = await this.ctx.db.get("searchDuties", id);
+      if (duty !== null && !(await this.#settle(duty))) return;
+    }
   }
 
   async #owe(field: string, snap: bigint, gone: boolean, search: Searched): Promise<void> {

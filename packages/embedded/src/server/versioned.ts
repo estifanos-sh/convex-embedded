@@ -349,7 +349,10 @@ export class Versioned implements OrderedQuery<GenericTableInfo> {
 /**
  * Hits in Convex's order as they stream: runs of equal score (equal `Terms` keys) in stream order,
  * each run's rows newest first. A run's row is final once its run ends, or once the stream reaches
- * a version created before the row: every version still to come of that score is older.
+ * a version created before the row: every version still to come of that score is older. A hit that
+ * does not count (a superseded or unsettled version, a deleted row's) answers no row and ends no
+ * run: Convex streams it among its score's versions by its own creation, which a run of rows, held
+ * in row order, would otherwise be cut at.
  */
 class Ordering {
   #key: string | undefined;
@@ -357,9 +360,11 @@ class Ordering {
   readonly ready: GenericDocument[] = [];
 
   read(key: string, hit: Hit, row: GenericDocument | null): void {
-    if (key !== this.#key) this.#close();
-    this.#key = key;
-    if (row !== null) this.#members.push(row);
+    if (row !== null) {
+      if (key !== this.#key) this.#close();
+      this.#key = key;
+      this.#members.push(row);
+    }
     this.#members.sort((left, right) => Ordering.#created(right) - Ordering.#created(left));
     const created = Ordering.#created(hit);
     while (this.#members[0] !== undefined && Ordering.#created(this.#members[0]) > created)

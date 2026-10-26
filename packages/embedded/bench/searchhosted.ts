@@ -16,9 +16,14 @@ const create = makeFunctionReference<"mutation">("notes:create");
 const set = makeFunctionReference<"mutation">("notes:set");
 const type = makeFunctionReference<"mutation">("notes:edit");
 const move = makeFunctionReference<"mutation">("titles:move");
+const seedMany = makeFunctionReference<"mutation">("titles:seedMany");
+const cut = makeFunctionReference<"mutation">("titles:cut");
 
 /** Rounds of the forced race, each four writes of the title at once. */
 const RACE = 50;
+
+/** Titles each moved and, at once, typed into and deleted in one transaction. */
+const CUTS = 50;
 
 /**
  * The `search-hosted` scale gate (docs/laws/search.md, Hosted versions): one title typed `scale`
@@ -39,6 +44,12 @@ const RACE = 50;
  * of the row race; every one that commits inside another's snapshot conflicts on the head or the
  * row and runs again, so no mark is committed with another in its gap, which `run.ts` counts from
  * the backend's log (`search marks`). The title still rests with one version and one mark.
+ *
+ * Last, `CUTS` titles are each moved (a filter write, its settlement owed to its `retire` job) and,
+ * sent at once, typed into and deleted by one mutation (`titles:cut`): its placement settles the
+ * filter write's version, so the delete owes no settlement of its own; were it owed, it would take
+ * the version below the filter write's, which that write's own `retire` takes, and the two jobs
+ * would meet on it. Every cut title rests with no version, mark or settlement.
  */
 export class SearchHostedCheck {
   constructor(private readonly setting: { url: string; scale: number; out: string | undefined }) {}
@@ -72,6 +83,22 @@ export class SearchHostedCheck {
         ].map((sent) => sent.catch((error: unknown) => raced.push(String(error).slice(0, 200)))),
       );
     await hosted.mutation(move, { id: row.id, run });
+    const cuts = `${run}c`;
+    await hosted.mutation(seedMany, { run: cuts, n: CUTS, title: "alpha beta" });
+    const cutIds = ((await hosted.query(ids, { run: cuts })) as { id: string }[]).map(
+      ({ id }) => id,
+    );
+    let moved = 0;
+    for (const id of cutIds)
+      await Promise.all([
+        hosted.mutation(move, { id, run: `${cuts}~` }, skip).then(
+          () => (moved += 1),
+          () => undefined,
+        ),
+        hosted
+          .mutation(cut, { id, pos: 5, text: " cut" }, skip)
+          .catch((error: unknown) => raced.push(String(error).slice(0, 200))),
+      ]);
     const edited = (await hosted.query(search, { run, query: "alpha" })) as unknown[];
     const many = `${run}g`;
     for (let n = 0; n < scale; n += 1)
@@ -80,7 +107,7 @@ export class SearchHostedCheck {
     const [now] = (await hosted.query(ids, { run })) as { id: string; title: string }[];
     const rest = await new Versions(hosted).rest(
       new Map([[row.id, now?.title ?? ""]]),
-      [row.id],
+      [row.id, ...cutIds],
       performance.now() + 60_000,
     );
     const rested = performance.now();
@@ -113,6 +140,7 @@ export class SearchHostedCheck {
         failures,
         keystrokes: scale,
         raced: RACE * 4,
+        cut: { titles: cutIds.length, moved },
         versions: rest,
       },
     };

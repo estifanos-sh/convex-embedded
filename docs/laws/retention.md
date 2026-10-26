@@ -80,10 +80,11 @@ log, `placements`, versions, standing tracks, fold cursors and their spaces, id 
 entries and pages, rendered rope, and its hosted writer's admission row. A searched text's
 versions go first, while the head names where they are ("Search", Hosted versions, Adoption):
 every settlement its row owes runs, by its job or adopted once its job ended, and every version its
-remaining marks name is deleted with the marks. Such a field's pass begins when the settlement
-its deletion owes has run, which wakes it, so the two never run at once; it waits, with nothing
-scheduled, while another settlement's job may still run, marking that settlement waited, and its
-`retire`, which reads it, wakes the pass. A search mark holds nothing back
+remaining marks name is deleted with the marks. Such a field's pass begins when the job of the
+settlement its deletion owes, if any, has ended, which wakes it, so the two never run at once; it
+waits, with nothing scheduled, while another settlement's job may still run, marking that
+settlement waited, and its `retire`, which reads it, wakes the pass when it ends, settled or on a
+stale view that leaves the settlement to the pass. A search mark holds nothing back
 otherwise: a version's deleter deletes its mark with it, so marks are the versions standing, and
 no floor or sweep collects them. Each
 slice is one mutation, bounded by its meter, that schedules the next with `ctx.scheduler`; nothing

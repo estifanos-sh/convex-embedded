@@ -62,10 +62,11 @@ mutation reading it wait for it to land.
 
 `EMBEDDED_SNAPSHOT_STALE` names a stale view (`useStaleSnapshot`) that answered a snapshot below
 its transaction's own (`getSnapshotTs()`), which Convex documents a stale view may choose: a
-settlement that must find what every commit before its transaction wrote refuses it, writing
-nothing ("Search", Hosted versions). It is neither unreachable (`EMBEDDED_INVARIANT`) nor a bound
-(`EMBEDDED_INADMISSIBLE`). A `retire` job that meets it fails and is adopted; no device path
-reaches it.
+mutation's search over hosted versions, which must read what every commit before its transaction
+wrote, refuses it ("Search", Hosted versions). It is neither unreachable (`EMBEDDED_INVARIANT`) nor
+a bound (`EMBEDDED_INADMISSIBLE`). A `retire` job that meets such a view raises nothing: it settles
+nothing, wakes a deleted row's pass that waits for it, and its settlement is adopted; no device
+path reaches the code.
 
 Two codes name an outcome the caller cannot learn from the call itself:
 

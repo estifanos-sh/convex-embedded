@@ -53,7 +53,7 @@ export const EMBEDDED_ERROR_CODES = {
   EMBEDDED_INVALID_ARGUMENT: "a caller passed input the called API does not accept",
   EMBEDDED_INVARIANT: "an internal engine or binding assumption broke; this is a bug",
   EMBEDDED_SNAPSHOT_STALE:
-    "a deployment settlement's stale view read a snapshot older than its own transaction's, and it wrote nothing",
+    "a deployment mutation's search read a stale view older than its own transaction's snapshot, and was refused",
   EMBEDDED_DEFINITION: "a schema or function definition is invalid, or could not be bundled",
   EMBEDDED_REJECTED: "the application's own handler refused the write on the deployment",
   EMBEDDED_INADMISSIBLE: "the write crossed a bound, which its refusal names",

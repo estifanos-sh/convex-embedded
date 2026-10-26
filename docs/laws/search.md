@@ -149,8 +149,7 @@ never patched, with every such `searchIndex` of the table declared again on it u
 name, search field and filter fields ("App tables and the component"). `ts` is the version's
 commit timestamp (`v.commitTs()`). Beside each version the component keeps its **mark**
 (`searchMarks`, by field and `ts`): `snap`, the snapshot its writer read (`getSnapshotTs()`),
-whose every commit it holds; `own`, whether it also holds its writer's own change; `hosted`,
-whether a filter write wrote it; and the version's id. Every rule below reads marks, never
+whose every commit it holds; `own`, whether it also holds its writer's own change; and the version's id. Every rule below reads marks, never
 another version's text. The generated module (`embeddedSearch.ts`) holds the two internal
 mutations the component reaches the table through, by the handles a field's head keeps: `version`
 writes one, and `retire` deletes versions.
@@ -199,11 +198,13 @@ writes one, and `retire` deletes versions.
   holds it as the greatest int64 until commit, "Commit timestamps"): a later placement or filter
   write of the same transaction rewrites that version (`replace`) with its text and the filters
   it reads, its mark and settlement standing, and a delete of the row deletes the version, its
-  mark and its settlement, and owes its own `gone`.
+  mark and its settlement, and owes its own `gone`, unless that version was an author's: its
+  placement already settled what stood before the transaction, so the delete owes nothing.
 - **D (settlement).** Each version is settled once: an author's in its own transaction, a filter
   write's by its `retire`. Settling deletes the version itself when it is ineligible, and
   otherwise the eligible version nearest below it. A row's delete owes a `retire` too (`gone`),
-  which deletes the eligible version nearest below the delete. Each version has one deleter, its
+  which deletes the eligible version nearest below the delete, unless its own transaction's
+  placement settled it (One version a transaction): two settlements would then take one version. Each version has one deleter, its
   successor, so settlements delete disjoint documents, read only marks committed below their own
   snapshot, and conflict with nothing. A mark goes with its version, deleted by the version's one
   deleter in the same transaction, whether or not the version's own settlement has run: no rule
@@ -217,13 +218,15 @@ writes one, and `retire` deletes versions.
   marks of a deleted row go with its fields (`Detached`).
 - **Stale views.** Every stale view answers its snapshot. Convex documents that a stale view may
   read an older snapshot than its transaction's (`meta.ts`, `getSnapshotTs`); one that did could
-  miss the version a settlement must find, so `retire` refuses it `EMBEDDED_SNAPSHOT_STALE`,
-  writing nothing (its job then fails, and is adopted), and the optional work a placement or a
+  miss the version a settlement must find, so `retire` settles nothing on it and
+  leaves its settlement owed (its job ends unsettled, and is adopted), and the optional work a placement or a
   filter write does on one (a hosted mark's deletion, adoption) is skipped.
-- **Adoption.** A `retire` whose job failed or was cancelled never runs again; the row's next
+- **Adoption.** A `retire` whose job ended without settling (it failed, was cancelled, or met a
+  stale view) never runs again; the row's next
   filter write adopts it, settling it in its own transaction, and a deleted row's pass adopts the
-  rest (`Search.collect`): it begins once the deletion's own `retire` ran, waits while another
-  settlement's job may still run, woken by that `retire`, adopts each whose job ended, then deletes every version the field's remaining marks
+  rest (`Search.collect`): it begins once the deletion's own `retire` job ended, waits while
+  another settlement's job may still run, woken by that `retire` whether it settled or met a stale
+  view, so the wait ends on the job's end, adopts each whose job ended, then deletes every version the field's remaining marks
   name, and the marks, before its first slice deletes the head. Adopters serialize on the head, or
   on the pass's marker, so each is adopted once.
 
@@ -241,7 +244,8 @@ version is created no earlier than its row, so once the stream reaches a version
 every unseen version of that score belongs to a row created at or before `c`, and every counted
 hit of that score whose row is newer than `c` is final. Hits of one score are told by their
 facts (`server/terms.ts`: the frequency of every term the query may score, and the field norm),
-and each run of them is ordered by its rows. A read takes what its caller still asks (`take`,
+and each run of them is ordered by its rows; a hit that does not count ends no run, since Convex
+streams it among its score's versions by its own creation. A read takes what its caller still asks (`take`,
 `first`) or twice its last (`collect`, iteration), and stops once that many rows are final: it
 reads past its answer only the rest of the tie run its last row stands in. The only bounds are
 Convex's: a search that needs a version past the 1,024 Convex ranks only to order rows it already
@@ -264,7 +268,7 @@ Where versions part from one indexed document per row:
 3. A filter write's version is its row's newest from its commit; its settlement waits for its
    `retire` job.
 4. No device builds a version, so no vanished device holds one back.
-5. A `retire` job that failed or was cancelled counts in the statistics until the row's next
+5. A `retire` job that ended unsettled counts in the statistics until the row's next
    filter write adopts it, or its deletion's pass does.
 6. A write that runs no function (a dashboard edit) writes no version: its row's versions wait for
    the next function's write. A dashboard delete detaches nothing, and no device record of the row
