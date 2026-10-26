@@ -79,28 +79,42 @@ enum Next {
 
 /// What the deployment failing a call untyped (Convex rolled it back with no typed answer: its
 /// time or memory limit, a conflict past its retries, a failure outside every record's run) leaves
-/// the next call to carry. Convex's client rejects a mutation its deployment failed rather than
+/// the calls after it to carry. Convex's client rejects a mutation its deployment failed rather than
 /// send it again; the device first finds the record the failure is the run of, so the records
-/// beside it are not refused with it.
+/// beside it are not refused with it. Each record the failed call carried goes in a call of its
+/// own, carrying no pin, until the last of them is answered: a failure that is no record's run
+/// (the call's fold, its pins) then fails once, the record whose run it is fails once more, alone,
+/// and every other record settles by its own call, so no call that failed is sent again as it was.
 #[derive(Clone, Default)]
 enum Failed {
     #[default]
     None,
-    /// A call of several records failed: the next carries the queue's front record alone.
-    Alone,
+    /// A call carrying records through the counter `through` failed: each goes alone.
+    Alone { through: u64 },
     /// A call of the record at `counter` alone failed, with `reason`: the next carries it as its
-    /// `failed` stub, which the deployment refuses `EMBEDDED_REJECTED` without running it.
-    Refuse { counter: u64, reason: String },
+    /// `failed` stub, which the deployment refuses `EMBEDDED_REJECTED` without running it, and the
+    /// records after it through `through` go alone.
+    Refuse {
+        counter: u64,
+        reason: String,
+        through: u64,
+    },
 }
 
 impl Failed {
-    /// As many records as one call carries: as many as one Convex array holds, or the front record
-    /// alone after a failure.
+    /// As many records as one call carries: as many as one Convex array holds, or one while a
+    /// failed call's records go alone.
     const fn carries(&self) -> usize {
         match self {
             Self::None => Limits::ARRAY_ITEMS,
-            Self::Alone | Self::Refuse { .. } => 1,
+            Self::Alone { .. } | Self::Refuse { .. } => 1,
         }
+    }
+
+    /// Whether the next call carries the lane's pins: not while a failed call's records go alone,
+    /// so a failure of the pins is never a record's.
+    const fn pins(&self) -> bool {
+        matches!(self, Self::None)
     }
 
     /// The entry of `record`, the record at `counter`: its stub once a call of it alone failed.
@@ -109,8 +123,49 @@ impl Failed {
             Self::Refuse {
                 counter: refused,
                 reason,
+                ..
             } if *refused == counter => envelope.failed(record, reason),
-            Self::None | Self::Alone | Self::Refuse { .. } => envelope.pushed(record),
+            Self::None | Self::Alone { .. } | Self::Refuse { .. } => envelope.pushed(record),
+        }
+    }
+
+    /// What a call carrying `sent` that failed untyped with `reason` leaves: the records it carried
+    /// go alone, or its one record as its stub. A call of pins alone blames no record.
+    fn failed(&self, sent: &VecDeque<Sent>, reason: String) -> Self {
+        let (Some(front), Some(back)) = (sent.front(), sent.back()) else {
+            return self.clone();
+        };
+        let through = match self {
+            Self::None => back.counter,
+            Self::Alone { through } | Self::Refuse { through, .. } => back.counter.max(*through),
+        };
+        if sent.len() == 1 {
+            Self::Refuse {
+                counter: front.counter,
+                reason,
+                through,
+            }
+        } else {
+            Self::Alone { through }
+        }
+    }
+
+    /// The record at `counter` settled: past the refused one, the rest go alone; past the last a
+    /// failed call carried, calls carry batches and pins again.
+    fn settled(&mut self, counter: u64) {
+        match self {
+            Self::Alone { through } | Self::Refuse { through, .. } if counter >= *through => {
+                *self = Self::None;
+            }
+            Self::Refuse {
+                counter: refused,
+                through,
+                ..
+            } if *refused == counter => {
+                let through = *through;
+                *self = Self::Alone { through };
+            }
+            Self::None | Self::Alone { .. } | Self::Refuse { .. } => {}
         }
     }
 }
@@ -329,6 +384,7 @@ impl PushLane {
                 reclaimed = Some(reclaimed.map_or(through, |held: u64| held.max(through)));
             }
             first = false;
+            self.failure.settled(sent.counter);
             self.acked = Some(self.acked.map_or(wire, |acked| acked.max(wire)));
             if answer.outcome != Outcome::Merge {
                 if let Some(at) = committed_at {
@@ -370,20 +426,13 @@ impl PushLane {
         };
         let value = match result {
             FunctionResult::Value(value) => value,
-            // Convex rolled the call back, writing nothing: once the clock fires, a call of
-            // several records carries its front record alone, and a call of one record carries
-            // it as the stub the deployment refuses, so every failure ends in a typed answer.
+            // Convex rolled the call back, writing nothing: once the clock fires, each record it
+            // carried goes alone, and a record whose call alone failed goes as the stub the
+            // deployment refuses, so every failure ends in a typed answer (`Failed`).
             FunctionResult::ErrorMessage(message) => {
                 let reason = crate::tick::bounded_cause(&message);
                 tick.push_error(format!("{WIRE_ENDPOINT_PUSH} failed: {reason}"));
-                self.failure = match (call.sent.front(), call.sent.len()) {
-                    (Some(front), 1) => Failed::Refuse {
-                        counter: front.counter,
-                        reason,
-                    },
-                    (Some(_), _) => Failed::Alone,
-                    (None, _) => Failed::None,
-                };
+                self.failure = self.failure.failed(&call.sent, reason);
                 self.unpinned
                     .extend(call.pins.drain(..).map(|pin| pin.field));
                 self.call = None;
@@ -396,7 +445,6 @@ impl PushLane {
         };
         self.committed_at = committed_at;
         self.retry = Retry::Clear;
-        self.failure = Failed::None;
         let (answers, pinned) = RecordAnswer::decode_batch(value)?;
         if pinned.len() > call.pins.len() {
             return Err(RemoteError::protocol(
@@ -502,6 +550,7 @@ impl PushLane {
             Ok(Reclaim::Rotated)
         })?;
         if matches!(reclaim, Reclaim::Rotated) {
+            self.failure = Failed::None;
             self.reclaimed = None;
             self.acked = None;
             self.remainder = false;
@@ -522,6 +571,7 @@ impl PushLane {
             if self.replica.is_some() {
                 feeds.repin();
             }
+            self.failure = Failed::None;
             self.pins.clear();
             self.unpinned.clear();
             self.blocked.clear();
@@ -677,7 +727,11 @@ impl PushLane {
                 Reclaim::Rotated => self.load(session, feeds)?,
             }
         }
-        let pins = self.carry(session, feeds)?;
+        let pins = if self.failure.pins() {
+            self.carry(session, feeds)?
+        } else {
+            Vec::new()
+        };
         if self.held(session, feeds)
             || (!self.remainder
                 && session
@@ -719,6 +773,7 @@ impl PushLane {
             }
             Next::Drained => {
                 self.remainder = false;
+                self.failure = Failed::None;
                 self.pin(session, pins)?;
                 return Ok(tick);
             }
@@ -810,9 +865,10 @@ impl PushLane {
     /// batch inserts, or a file whose upload the store holds, ends the batch before it: it goes
     /// once those are mapped. A batch holds as many records as one Convex array and as many as
     /// the call's arguments hold within Convex's bound, `frame` being the call's without them; a
-    /// record that alone crosses it goes as its `oversize` entry. After a call the deployment
-    /// failed untyped (`failed`) the batch is its front record alone, as the stub the deployment
-    /// refuses once a call of it alone failed. Only the records the call carries are marked sent.
+    /// record that alone crosses it goes as its `oversize` entry. While the records of a call the
+    /// deployment failed untyped go alone (`failed`), the batch is its front record alone, as the
+    /// stub the deployment refuses once a call of it alone failed. Only the records the call
+    /// carries are marked sent.
     fn next(
         store: &EmbeddedStore,
         writer: Writer,

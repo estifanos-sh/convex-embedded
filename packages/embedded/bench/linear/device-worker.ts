@@ -49,6 +49,8 @@ export interface DeviceWorkerData {
   readonly speaks?: Speaks;
   /** Whether each refusal of a reset reaches the device late (`Tamper.late`). */
   readonly late?: boolean;
+  /** The marker whose records fail the push calls carrying them (`Tamper.poison`). */
+  readonly poison?: string;
 }
 
 /**
@@ -121,6 +123,7 @@ class DeviceHost implements ThreadHost {
     this.tapped = data.taps !== undefined;
     this.tamper.speaks = data.speaks ?? null;
     this.tamper.late = data.late === true;
+    this.tamper.poison = data.poison ?? null;
     this.outage = new Outage(this.tap(new WsDialer()), data.down === true);
     this.performers = {
       dialer: this.outage,
@@ -306,6 +309,7 @@ function decodeData(input: unknown): DeviceWorkerData | undefined {
   const addon = text(fields?.addon);
   if (fields?.addon !== undefined && addon === undefined) return undefined;
   const taps = record(fields?.taps);
+  const poison = text(fields?.poison);
   return {
     path,
     probe,
@@ -316,6 +320,7 @@ function decodeData(input: unknown): DeviceWorkerData | undefined {
     ...(fields?.down === true ? { down: true } : {}),
     ...(fields?.posts === true ? { posts: true } : {}),
     ...(fields?.late === true ? { late: true } : {}),
+    ...(poison === undefined ? {} : { poison }),
     ...(fields?.speaks === "device" || fields?.speaks === "deployment"
       ? { speaks: fields.speaks }
       : {}),

@@ -70,6 +70,17 @@ export class Tops {
 
   /** The newest version at or below `seq`, or the oldest held when none is. */
   async row(seq: number): Promise<Doc<"versions">> {
+    const row = await this.version(seq);
+    if (row === null)
+      throw new EmbeddedInvariantError(`sequencer: no version of ${this.field} at or below ${seq}`);
+    return row;
+  }
+
+  /**
+   * `row`, or `null` when the field holds no version: one a reset cleared, or one its deleted row's
+   * pass collected while a record of it stands unreleased.
+   */
+  async version(seq: number): Promise<Doc<"versions"> | null> {
     const below = await this.#below(seq);
     if (below !== null) return below;
     this.#oldest ??= this.db
@@ -78,8 +89,6 @@ export class Tops {
       .first();
     const row = await this.#oldest;
     if (row !== null && !this.#newest.has(row.seq)) this.#newest.set(row.seq, this.#oldest);
-    if (row === null)
-      throw new EmbeddedInvariantError(`sequencer: no version of ${this.field} at or below ${seq}`);
     return row;
   }
 

@@ -62,6 +62,8 @@ export interface Instruments {
   readonly speaks?: Speaks;
   /** Whether each refusal of a reset reaches the device late (`Tamper.late`). */
   readonly late?: boolean;
+  /** The marker whose records fail the push calls carrying them (`Tamper.poison`). */
+  readonly poison?: string;
   /** Each upload over a paced uplink: its size and POST, answered to the device after `answered`. */
   readonly posts?: {
     readonly posted: (size: number, post: [number, number]) => void;
@@ -236,7 +238,7 @@ export class Threaded {
     const { port1, port2 } = new MessageChannel();
     this.probe = port1;
     port1.on("message", (told: Told) => void this.told(port1, told));
-    const { taps, posts, speaks, late } = this.instruments;
+    const { taps, posts, speaks, late, poison } = this.instruments;
     const data: DeviceWorkerData = {
       path,
       probe: port2,
@@ -248,6 +250,7 @@ export class Threaded {
       ...(posts === undefined ? {} : { posts: true }),
       ...(speaks === undefined ? {} : { speaks }),
       ...(late === true ? { late } : {}),
+      ...(poison === undefined ? {} : { poison }),
     };
     return { data, transfer: [port2] };
   }

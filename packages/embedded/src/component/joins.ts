@@ -375,19 +375,20 @@ export class Joins {
   /** Deletes what the ended `join` held while `meter` has room; whether any is left. */
   async sweep(join: Id<"joins">, meter: Meter): Promise<boolean> {
     const { db } = this;
+    // A query is spent once taken, so each page is a query of its own, after the deletes before it.
     const tables = [
-      db.query("joinParts").withIndex("by_join_and_value", (q) => q.eq("join", join)),
-      db.query("joinValues").withIndex("by_join_and_field", (q) => q.eq("join", join)),
-      db.query("joinRows").withIndex("by_join_and_row", (q) => q.eq("join", join)),
-      db.query("joinEffects").withIndex("by_join_and_kind", (q) => q.eq("join", join)),
-      db.query("joinCheckpoints").withIndex("by_join_and_ordinal", (q) => q.eq("join", join)),
-      db.query("joinFields").withIndex("by_join_and_ref", (q) => q.eq("join", join)),
+      () => db.query("joinParts").withIndex("by_join_and_value", (q) => q.eq("join", join)),
+      () => db.query("joinValues").withIndex("by_join_and_field", (q) => q.eq("join", join)),
+      () => db.query("joinRows").withIndex("by_join_and_row", (q) => q.eq("join", join)),
+      () => db.query("joinEffects").withIndex("by_join_and_kind", (q) => q.eq("join", join)),
+      () => db.query("joinCheckpoints").withIndex("by_join_and_ordinal", (q) => q.eq("join", join)),
+      () => db.query("joinFields").withIndex("by_join_and_ref", (q) => q.eq("join", join)),
     ];
     for (const query of tables)
       for (;;) {
         const room = await meter.room(Number.POSITIVE_INFINITY);
         if (room === 0) return true;
-        const held = await query.take(room);
+        const held = await query().take(room);
         for (const { _id } of held) await db.delete(_id);
         if (held.length < room) break;
       }

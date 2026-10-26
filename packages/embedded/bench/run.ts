@@ -117,6 +117,7 @@ const CHECKS = [
   "idle",
   "ended",
   "reclaim",
+  "untyped",
   "held",
   "watch",
   "refused",

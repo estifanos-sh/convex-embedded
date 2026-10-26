@@ -25,7 +25,7 @@ const RESTORED = 8;
 const MARKS = 0x4e00;
 
 /** What the device's socket carried while it was watched. */
-interface Wire {
+export interface Wire {
   /**
    * The replica and root of each push batch it sent, in order, and whether it carried records and
    * pins.

@@ -73,9 +73,20 @@ export class Replica implements ReplicaPort {
   /** Each `settled` event the client's ticks published, in order. */
   readonly settled: Attributes[] = [];
 
+  /**
+   * The push calls the deployment failed untyped (`embedded:push failed: ...`), and the last push
+   * error a tick reported (`push.error`): such a failure, or a settle that failed.
+   */
+  readonly pushes: { failed: number; error: string | undefined } = { failed: 0, error: undefined };
+
   private count(span: Span): void {
     if (span.end === undefined) return;
     this.latest.set(span.name, span.attributes);
+    const failed = span.attributes["push.error"];
+    if (typeof failed === "string") {
+      if (failed.startsWith("embedded:push failed")) this.pushes.failed += 1;
+      this.pushes.error = failed;
+    }
     for (const event of span.events)
       if (event.name === "settled" && event.attributes !== undefined)
         this.settled.push(event.attributes);
@@ -237,13 +248,21 @@ export class Replica implements ReplicaPort {
 
   /**
    * Why the device is not replicating, read off its connection: the error its local runtime
-   * failed with, or its replication blocked or ended with.
+   * failed with, or its replication blocked or ended with; and the last push the deployment failed,
+   * which a stall's queued writes wait on.
    */
   get fault(): string | undefined {
     if (this.device === undefined) return undefined;
     const { local, replication } = this.device.client[handle].connection.get();
     const held = local.status === "failed" ? local : replication;
-    return "error" in held ? `${held.error.code}: ${held.error.message}` : undefined;
+    const { failed, error } = this.pushes;
+    const said = [
+      ...("error" in held ? [`${held.error.code}: ${held.error.message}`] : []),
+      ...(error === undefined
+        ? []
+        : [`${failed} push calls failed untyped; the last push error: ${error}`]),
+    ];
+    return said.length === 0 ? undefined : said.join("; ");
   }
 
   /** Resolves once replication is online with nothing queued: every write has settled. */

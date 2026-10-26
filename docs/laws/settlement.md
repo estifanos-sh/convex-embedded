@@ -71,12 +71,15 @@ record whose run throws is (`#prepare` admits the segment's first record alone b
 it), and a nested call that folds a batch's records stops only at a Convex limit, so the only
 failure of a call left untyped is Convex's own rollback of it (its time or memory limit, a conflict
 past its retries). Convex's client rejects a mutation its deployment failed rather than send it
-again, and a device ends such a failure in a typed answer the same way: its next call, once the
-reconnect clock lets it, carries its front record alone, and when a call of one record fails
-untyped, the next carries that record as a stub (as an oversized one travels) naming the failure
-(`failed`), which the deployment refuses `EMBEDDED_REJECTED` with Convex's words for it without
-running it, spending its counter; the device keeps it as a `rejected` revision and the records
-behind it run. Each failure is the tick's `push.error`, and the refusal it ends in is logged as
+again, and a device ends such a failure in a typed answer the same way, sending no failed call
+again as it was: once the reconnect clock lets it, each record the failed call carried goes in a
+call of its own, carrying no pin, until the last of them is answered, and when a call of one
+record fails untyped, the next carries that record as a stub (as an oversized one travels) naming
+the failure (`failed`), which the deployment refuses `EMBEDDED_REJECTED` with Convex's words for it
+without running it, spending its counter; the device keeps it as a `rejected` revision and the
+records behind it run. A failure that is no record's run (the call's fold of its records, its
+pins) so fails once and every record settles by its own call; the record whose run fails fails
+once more, alone, and is refused; the next batch carries its pins again. Each failure is the tick's `push.error`, and the refusal it ends in is logged as
 any refused write is. A batch names its replica's pending records once: a record's are those and the
 batch's records before it, and each field's `B` folds on only the batch-mates since the record
 before it read the field. Each answer carries the record's

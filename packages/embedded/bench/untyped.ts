@@ -1,0 +1,178 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+
+import { ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
+import type { GenericId } from "convex/values";
+
+import { Footprint } from "./linear/footprint";
+import type { Row } from "./linear/measure";
+import { Replica } from "./linear/replica";
+import { ReclaimCheck, type Wire } from "./reclaim";
+import type { Setting } from "./search";
+import { Verdict } from "./verdict";
+
+const seed = makeFunctionReference<"mutation">("notes:seed");
+const edit = makeFunctionReference<"mutation">("notes:edit");
+const text = makeFunctionReference<"query">("notes:text");
+const archive = makeFunctionReference<"query">("notes:archive");
+
+/** Keystrokes typed offline, and the one of them whose record fails every call carrying it. */
+const KEYS = 20;
+const POISON = 12;
+/** The first marker; every keystroke types one of its own. */
+const MARKS = 0x4e00;
+
+/**
+ * The `untyped` product check: docs/laws/settlement.md, a push the deployment fails untyped. One
+ * device (on the addon, in this process) types `KEYS` keystrokes offline at the end of a note's
+ * plain text, then reconnects, and its queue goes in one batch. A bench-only tamper of the frames
+ * it sends (`linear/tamper.ts`, `poison`) fails, untyped, every push call carrying more than one
+ * record (a failure that is no record's run, as a fold of the call's records that threw was) and
+ * every call carrying the `POISON`th keystroke's record (one that is that record's): a record's own
+ * run cannot fail its call untyped, since Convex hands a nested call's limit or throw to the push.
+ *
+ * Each record the failed call carried goes alone: every other keystroke lands by its own call, the
+ * poisoned one fails once more, alone, and then goes as its stub, which the deployment refuses
+ * `EMBEDDED_REJECTED`; the device archives what it showed. It passes when at least one push failed
+ * (the injection reached the deployment) and at most two did (the batch and the poisoned record
+ * alone, so no failed call went again as it was), every other keystroke is in the deployment's text
+ * once, the poisoned one is not and its after-image is archived, one record was answered rejected,
+ * and the device goes idle showing what the deployment holds. It reports the pushes that failed,
+ * the batches sent and the records each carried. Every wait is bounded by
+ * `EMBEDDED_CHECKS_SETTLE_MS` and the run by `EMBEDDED_BENCH_GUARD_MS`. It writes
+ * `PREFIX.backend.SCALE.untyped.json` and exits 1 when red.
+ */
+export class UntypedCheck {
+  constructor(private readonly setting: Setting) {}
+
+  async run(): Promise<void> {
+    const { url, scale, out, stores, settleMs, guardMs } = this.setting;
+    let stage = "start";
+    const verdict = new Verdict(out, scale, "untyped");
+    const guard = setTimeout(
+      () => verdict.fail(`the check stalled past its guard at ${stage}`),
+      guardMs,
+    );
+    const hosted = new ConvexHttpClient(url);
+    const failures: string[] = [];
+    const started = performance.now();
+    const run = crypto.randomUUID().slice(0, 8);
+    stage = "seed";
+    const [id] = (await hosted.mutation(seed, { run, count: 1 })) as GenericId<"notes">[];
+    if (id === undefined) throw new Error("untyped: the seed made no note");
+    const deployed = async () =>
+      ((await hosted.query(text, { id, plain: true })) as string | null) ?? "";
+
+    const keys = Array.from({ length: KEYS }, (_, at) => String.fromCodePoint(MARKS + at));
+    const wire: Wire = { batches: [], removed: [], outcomes: new Map() };
+    const device = new Replica(join(stores, `untyped-${run}`, "store.db"), url, {
+      taps: {
+        sent: (message) => ReclaimCheck.sent(wire, message),
+        received: (message) => ReclaimCheck.received(wire, message),
+      },
+      ...(keys[POISON] === undefined ? {} : { poison: keys[POISON] }),
+    });
+    const settles = () =>
+      Promise.race([
+        device.idle().then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), settleMs)),
+      ]);
+
+    stage = "hold";
+    await device.open(true);
+    await new Promise<void>((resolve) => {
+      device.watch<string | null>(text, { id, plain: true }, (answer) => {
+        if (answer !== null) resolve();
+      });
+    });
+    await settles();
+    await device.close();
+
+    stage = "offline";
+    await device.open(false);
+    let poisoned = "";
+    for (const [at, ch] of keys.entries()) {
+      const shown = ((await device.query(text, { id, plain: true })) as string | null) ?? "";
+      const pos = Array.from(shown).length;
+      await device.mutation(edit, { id, pos, remove: 0, text: ch, plain: true });
+      if (at === POISON)
+        poisoned = ((await device.query(text, { id, plain: true })) as string | null) ?? "";
+    }
+    await device.close();
+
+    stage = "reconnect";
+    const reconnected = performance.now();
+    await device.open(true);
+    const idle = await settles();
+    const settledMs = performance.now() - reconnected;
+    if (!idle)
+      failures.push(
+        `the device never went idle within ${settleMs} ms${device.fault === undefined ? "" : `: ${device.fault}`}`,
+      );
+    const final = await deployed();
+    const shown = ((await device.query(text, { id, plain: true })) as string | null) ?? "";
+    const archives = (await device.query(archive, { id, plain: true })) as string[];
+    const { failed, error } = device.pushes;
+    const batches = wire.batches.map((batch) => batch.records);
+    await device.destroy();
+
+    if (failed === 0) failures.push("no push failed: the poisoned record never failed its call");
+    if (failed > 2)
+      failures.push(`${failed} pushes failed, past the batch and the poisoned record alone`);
+    const count = (ch: string) => Array.from(final).filter((held) => held === ch).length;
+    for (const [at, ch] of keys.entries())
+      if (at !== POISON && count(ch) !== 1)
+        failures.push(`keystroke ${at} (${ch}) is in the deployment's text ${count(ch)} times`);
+    if (count(keys[POISON] ?? "") !== 0) failures.push("the poisoned keystroke landed");
+    if (!archives.includes(poisoned))
+      failures.push("the poisoned keystroke's after-image is not archived");
+    const rejected = wire.outcomes.get("rejected") ?? 0;
+    if (rejected !== 1) failures.push(`${rejected} records were answered rejected, not 1`);
+    if (shown !== final) failures.push("the device does not show what the deployment holds");
+    const ended = performance.now();
+
+    const row: Row = {
+      browser: "node",
+      scale,
+      subject: "embedded",
+      workload: "untyped",
+      phase: "once",
+      ops: KEYS,
+      ms: ended - started,
+      io: undefined,
+      memory: { process: Footprint.read() },
+    };
+    const report = {
+      browser: "node",
+      rows: [row],
+      timed: [(performance.timeOrigin + started) / 1000, (performance.timeOrigin + ended) / 1000],
+      check: {
+        pass: failures.length === 0,
+        failures,
+        root: "not exposed by the product",
+        lost: failures.filter((failure) => failure.includes("0 times")).length,
+        intended: { heads: 0, rejected: 1 },
+        happened: { heads: wire.outcomes.get("head") ?? 0, rejected },
+        cascade: { count: 0, records: 0, fraction: 0 },
+        devices: [{ device: 0, idle, valuesMatch: shown === final }],
+      },
+      untyped: {
+        failed,
+        error,
+        settledMs,
+        batches,
+        archived: archives.length,
+        outcomes: Object.fromEntries(wire.outcomes),
+      },
+    };
+    if (out !== undefined) {
+      const written = `${out}.backend.${scale}.untyped.json`;
+      await mkdir(dirname(written), { recursive: true });
+      await writeFile(written, JSON.stringify(report, null, 2));
+    }
+    console.info(`check untyped: ${JSON.stringify({ ...report.check, ...report.untyped })}`);
+    clearTimeout(guard);
+    process.exit(failures.length === 0 ? 0 : 1);
+  }
+}

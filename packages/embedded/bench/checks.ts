@@ -32,6 +32,7 @@ import { PartsCheck } from "./parts";
 import { PinsCheck } from "./pins";
 import { ActionsCheck } from "./actions";
 import { ReclaimCheck } from "./reclaim";
+import { UntypedCheck } from "./untyped";
 import { SearchCheck } from "./search";
 import { UnlandedCheck } from "./unlanded";
 import { UnreadCheck } from "./unread";
@@ -118,6 +119,10 @@ import { Verdict } from "./verdict";
  * - `reclaim`: a device's store restored from an older copy of itself pushes under counters its
  *   copy already spent: the deployment answers it reclaimed, the device takes a fresh replica and
  *   pushes the rest, and nothing is lost or lands twice (`reclaim.ts`).
+ * - `untyped`: pushes the deployment fails untyped (a bench-only tamper fails every call of more
+ *   than one record, and every call of one poisoned record): each record a failed call carried goes
+ *   alone, the poisoned one is refused through its stub and archived, and no failed call goes
+ *   again as it was (`untyped.ts`).
  * - `held`: docs/laws/pages.md (Held): a note never leaves the store while one watch hands it to
  *   the next, nor while the device's own write to it is pending after its page drops it, and it
  *   leaves once that write settled and no held query lists it; the settlement of a write of a
@@ -283,6 +288,7 @@ const SPECS: Record<string, Spec> = {
   idle: { devices: 1, notes: 0, into: one },
   ended: { devices: 1, notes: 0, into: one },
   reclaim: { devices: 1, notes: 0, into: one },
+  untyped: { devices: 1, notes: 0, into: one },
   held: { devices: 1, notes: 0, into: one },
   watch: { devices: 1, notes: 0, into: one },
   refused: { devices: 1, notes: 0, into: one },
@@ -535,6 +541,8 @@ if (workload === "search") {
   await new EndedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reclaim") {
   await new ReclaimCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "untyped") {
+  await new UntypedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "watch") {
   await new WatchCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "refused") {

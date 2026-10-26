@@ -43,11 +43,21 @@ export class Tamper {
    * last slice can arrive after the transition that slice caused.
    */
   late = false;
+  /**
+   * A marker that fails the push calls carrying it, for the `untyped` check: a push batch of more
+   * than one record, or of a record naming the marker, goes with an argument its validator
+   * refuses, so Convex fails the call untyped, writing nothing. The first is a failure that is no
+   * record's run (as a fold of the call's records that threw was), the second one that is the
+   * marked record's. A record's own run never fails its call untyped: Convex hands a nested call's
+   * limit or throw to the push, which refuses that record typed.
+   */
+  poison: string | null = null;
   /** The frames altered or held back. */
   tampered = 0;
 
   /** `text` as the deployment receives it. */
   sent(text: string): string {
+    if (this.poison !== null) return this.poisoned(text, this.poison);
     if (this.speaks !== "device" || !text.includes("contractId")) return text;
     const frame: unknown = JSON.parse(text);
     if (!foreign(frame)) return text;
@@ -81,6 +91,22 @@ export class Tamper {
     }
     if (withheld.length === 0 || !ended(frame)) return [text];
     return [text, ...withheld.splice(0)];
+  }
+
+  /** `text`, or the push batch it carries with an argument no validator admits (`poison`). */
+  private poisoned(text: string, poison: string): string {
+    const frame = record(JSON.parse(text));
+    const args = Array.isArray(frame?.args) ? record(frame.args[0]) : undefined;
+    const request = record(args?.request);
+    const records = request?.records;
+    if (frame?.type !== "Mutation" || request?.kind !== "batch" || !Array.isArray(records))
+      return text;
+    const named = records.some((pushed) =>
+      JSON.stringify(record(pushed)?.args ?? null).includes(poison),
+    );
+    if (records.length < 2 && !named) return text;
+    this.tampered += 1;
+    return JSON.stringify({ ...frame, args: [{ ...args, poisoned: true }] });
   }
 
   /** `text` with this tree's wire contract and `FOREIGN` named in each other's place. */
