@@ -235,7 +235,12 @@ released, so the field's floor passes its base while it is away, `sequencer:stat
 its records stand on the oldest version kept, where every one is an intended Head), `late` (a
 device whose store first opens with no deployment URL inserts its note and types into it, then
 starts replicating), `hosted` (two devices type while the deployment
-types through the same mutation, run by no device), `paged` (a held paginated list of `--scales`
+types through the same mutation, run by no device), `search` (devices type titles a hosted writer moves between
+search filters, annotates and deletes; at rest every live title holds one version equal to its text
+and filter, no deleted title holds one and no settlement is owed, docs/laws/search.md Hosted
+versions, `bench/search.ts`), `search-hosted` (one title typed `--scales` keystrokes by hosted
+writes keeps one version and at most one mark at rest, its documents per keystroke counted from the
+function log, docs/laws/search.md Hosted versions, `bench/searchhosted.ts`), `paged` (a held paginated list of `--scales`
 rows in pages of 500, plain and with its items wrapping their rows: each page's rows cross the wire
 once, `bench/paged.ts`), `persisted` (`--scales` held queries whose pages all answer on a reconnect,
 acknowledged in a round trip, while a mutation, a held and an unheld query and a new pagination

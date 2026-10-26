@@ -34,6 +34,7 @@ import { ActionsCheck } from "./actions";
 import { ReclaimCheck } from "./reclaim";
 import { UntypedCheck } from "./untyped";
 import { SearchCheck } from "./search";
+import { SearchHostedCheck } from "./searchhosted";
 import { UnlandedCheck } from "./unlanded";
 import { UnreadCheck } from "./unread";
 import { EndedCheck } from "./ended";
@@ -77,8 +78,12 @@ import { Verdict } from "./verdict";
  *   mutation run by no device (the hosted writer), so its writes reach the devices by sync.
  * - `hosted-read`: `hosted`, with the deployment querying the note right after each of its own
  *   writes, which must show it (Convex's read-your-writes).
- * - `search`: three devices edit the words of titles a search index names, then search them from
- *   their stores alone, against the deployment's search over the same titles (`search.ts`).
+ * - `search`: three devices edit the words of titles a search index names, while a fourth process
+ *   moves titles between filter values, writes a plain column and deletes, then search them from
+ *   their stores alone, against the deployment's search over the same titles; at rest each live
+ *   title holds exactly its one search version and owes no settlement (`search.ts`).
+ * - `search-hosted`: one title typed `scale` keystrokes by hosted writes, then its search versions
+ *   and marks at rest, which stay one each however long its history (`searchhosted.ts`).
  * - `files`: one device stores files offline and names them in rows, reconnects, then stores one
  *   online and names it at once, and every device and the deployment agree on every row and every
  *   file's bytes (`files.ts`).
@@ -271,6 +276,7 @@ const SPECS: Record<string, Spec> = {
   // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `actions.ts`, `parts.ts`, `nested.ts`, `unread.ts`, `signin.ts`, `refs.ts`, `reads.ts`, `stored.ts`, `idle.ts`, `held.ts`, `paged.ts`, `collect.ts`, `unions.ts`): the rest of this file
   // never reads them.
   search: { devices: 3, notes: 0, into: one },
+  "search-hosted": { devices: 0, notes: 0, into: one },
   files: { devices: 3, notes: 0, into: one },
   pins: { devices: 1, notes: 0, into: one },
   actions: { devices: 1, notes: 0, into: one },
@@ -485,7 +491,10 @@ if (role === undefined) verdict.watch();
 if (workload === "search") {
   const check = new SearchCheck({ url, scale, operations, out, stores, settleMs, guardMs });
   if (role === undefined) await check.parent(fileURLToPath(import.meta.url));
+  else if (role === "writer") await check.writer(env.EMBEDDED_CHECKS_RUN!);
   else await check.device(Number(role), env.EMBEDDED_CHECKS_RUN!);
+} else if (workload === "search-hosted") {
+  await new SearchHostedCheck({ url, scale, out }).run();
 } else if (workload === "files") {
   const check = new FilesCheck({ url, scale, operations, out, stores, settleMs, guardMs });
   if (role === undefined)

@@ -46,7 +46,7 @@ import { placeValidator, Rendered } from "./sequenced/rendered";
 import { Reads } from "./sequenced/reads";
 import { Replicas } from "./sequenced/replicas";
 import { Retention } from "./sequenced/retention";
-import { searchValidator } from "./sequenced/search";
+import { Search, searchValidator, settlementValidator } from "./sequenced/search";
 import { Secret } from "./sequenced/secret";
 import { Snapshots } from "./sequenced/snapshots";
 import { Store } from "./sequenced/store";
@@ -1027,6 +1027,92 @@ export const detach = mutation({
     await Stamp.admit(ctx);
     await new Detached(ctx).rows(rows);
     return null;
+  },
+});
+
+/**
+ * A version of the searched texts `fields` of each of `rows`, whose search filters the calling
+ * mutation changed (docs/laws/search.md, V): each text as its head renders it, read in the
+ * caller's transaction, so the write meets the field's batch on the head.
+ */
+export const version = mutation({
+  args: {
+    rows: v.array(v.object({ table: v.string(), rowId: v.string(), fields: v.array(v.string()) })),
+  },
+  returns: v.null(),
+  handler: async (ctx, { rows }) => {
+    await Stamp.admit(ctx);
+    const base = new Base(ctx.db, undefined);
+    const search = new Search(ctx);
+    for (const { table, rowId, fields } of rows) {
+      const heads = await new Fields(ctx.db).named(table, rowId);
+      for (const field of fields) {
+        const head = heads.get(field);
+        if (head?.search === undefined) continue;
+        const read = await new Hosted(head.field, head.kind).read(ctx.db, base, head);
+        await search.write(head, read.text ?? "");
+      }
+    }
+    return null;
+  },
+});
+
+/** A filter write's or a delete's settlement of a searched text's versions, run once (`Search`). */
+export const retire = internalMutation({
+  args: { duty: v.id("searchDuties") },
+  returns: v.null(),
+  handler: async (ctx, { duty }) => {
+    await new Search(ctx).retire(duty);
+    return null;
+  },
+});
+
+/** What a settlement deletes, on the stale view its caller asks for (`Search.settlement`). */
+export const settlement = internalQuery({
+  args: { field: v.string(), ts: v.int64(), gone: v.boolean() },
+  returns: settlementValidator,
+  handler: async (ctx, args) => await Search.settlement(ctx.db, ctx.meta.getSnapshotTs(), args),
+});
+
+/** Whether the version at `ts` of `field` still owes its settlement, on a stale view. */
+export const owing = internalQuery({
+  args: { field: v.string(), ts: v.int64() },
+  returns: v.object({ snap: v.int64(), owes: v.boolean() }),
+  handler: async (ctx, { field, ts }) => ({
+    snap: ctx.meta.getSnapshotTs(),
+    owes: await Search.owes(ctx.db, field, ts),
+  }),
+});
+
+/** The settlements of `field` whose jobs ended without running them, on a stale view. */
+export const ended = internalQuery({
+  args: { field: v.string() },
+  returns: v.object({ snap: v.int64(), duties: v.array(v.id("searchDuties")) }),
+  handler: async (ctx, { field }) => ({
+    snap: ctx.meta.getSnapshotTs(),
+    duties: await Search.ended(ctx.db, field),
+  }),
+});
+
+/**
+ * The versions the marks of searched text `field` of row `rowId` of `table` name, and the
+ * settlements it still owes: none once it rests.
+ */
+export const searched = query({
+  args: { table: v.string(), rowId: v.string(), field: v.string() },
+  returns: v.object({ versions: v.array(v.string()), duties: v.number() }),
+  handler: async (ctx, { table, rowId, field }) => {
+    const [lineage] = await new Lineage(ctx.db).of([{ table, id: rowId }]);
+    const ref = Lineage.ref(table, lineage ?? rowId, field);
+    const marks = await ctx.db
+      .query("searchMarks")
+      .withIndex("by_field_and_ts", (q) => q.eq("field", ref))
+      .collect();
+    const duties = await ctx.db
+      .query("searchDuties")
+      .withIndex("by_field_and_ts", (q) => q.eq("field", ref))
+      .collect();
+    return { versions: marks.map(({ version }) => version), duties: duties.length };
   },
 });
 

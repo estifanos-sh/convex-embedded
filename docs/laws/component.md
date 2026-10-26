@@ -3,7 +3,8 @@
 An app row holds only the fields the application declared. Every piece of protocol state lives
 in the component: each collaborative field's head, log and versions, keyed by its `fieldRef`; the
 lineage id of a row a replica inserted offline; each replica's admission row; the pages each replica holds.
-Nothing is added to an app table's schema.
+Nothing is added to an app table's schema; the one table added to the application's schema is a
+searched text's versions (`embeddedSearch_<table>`, "Search", Hosted versions).
 
 - A collaborative field's head lives in the component (`heads`, `component/sequenced/fields.ts`):
   its kind and seq, the row and name it renders under, its version's tops (a text's `roots`: the
@@ -71,15 +72,20 @@ Nothing is added to an app table's schema.
   the hold its earlier open left, so a retried or abandoned open pins collection no further than
   the replica's newest.
 - A collaborative field's value lives in the component alone, except a text a `searchIndex`
-  names: its row also keeps the rendered text as a plain string, because Convex's index reads
-  only the row. A component writes no app table, so the bundler generates, beside every
-  application's `embedded.generated.ts`, a Convex module of its own (`embeddedSearch.ts`) whose
-  internal mutation `write` patches that string into its row; the push or hosted write that
-  starts the field hands its handle (`createFunctionHandle`) and the row and field to the head
-  (`heads.search`), and every placement that moves the text (a sequencer batch, or a hosted write's
-  in its own transaction) calls it with the text it placed, in that transaction (`runMutation`).
-  No run of a mutation writes the copy: a hosted search reads sequenced text, never text a run
-  wrote that nothing placed. A record of
+  names, which Convex's index reads only from a document of the application's: its versions
+  ("Search", Hosted versions), each the rendered text and the row's filter fields, in the
+  application's `embeddedSearch_<table>`, and their marks and owed settlements in the component
+  (`searchMarks`, `searchDuties`). A component writes no app table, so the bundler generates,
+  beside every application's `embedded.generated.ts`, a Convex module of its own
+  (`embeddedSearch.ts`) whose internal mutations `version` (a version written, the row's plain
+  copy beside it, the version it settles deleted) and `retire` (versions deleted) reach the
+  table; the push or hosted write that starts the field hands their handles
+  (`createFunctionHandle`) and the row and field to the head (`heads.search`), and every
+  placement that moves the text (a sequencer batch, or a hosted write's in its own transaction)
+  calls `version` with the text it placed, in that transaction (`runMutation`). Until the
+  deployment's search reads versions, the row also keeps the rendered text as a plain string,
+  which `version` writes. No run of a mutation writes text there: a hosted search reads
+  sequenced text, never text a run wrote that nothing placed. A record of
   any other field writes nothing to the app row, so it runs again no query that reads only the
   row.
 - A text's value is its head's view: the view tree holds the visible content and its digest

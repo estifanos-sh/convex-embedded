@@ -15,6 +15,7 @@ class Derived {
   readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
   readonly walks: ReadonlyMap<string, Walk>;
   readonly searched: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly filters: ReadonlyMap<string, ReadonlySet<string>>;
 
   constructor(schema: EmbeddedSchema) {
     const { placements, storeSchema } = schema.analysis;
@@ -43,6 +44,7 @@ class Derived {
       storeSchema.tables.map((table) => [table.name, Walk.compile(table.document)]),
     );
     this.searched = SearchCopy.searched(storeSchema);
+    this.filters = SearchCopy.filters(storeSchema);
   }
 }
 
@@ -104,5 +106,10 @@ export class Installation {
    */
   get searched(): ReadonlyMap<string, ReadonlySet<string>> {
     return this.derived.searched;
+  }
+
+  /** The top-level fields a search index naming a collaborative text filters on, by table. */
+  get filters(): ReadonlyMap<string, ReadonlySet<string>> {
+    return this.derived.filters;
   }
 }

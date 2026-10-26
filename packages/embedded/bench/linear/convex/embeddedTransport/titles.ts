@@ -13,20 +13,29 @@ type $Mutation = RegisteredMutation<"internal", Record<string, unknown>, unknown
 type $Query = RegisteredQuery<"internal", Record<string, unknown>, unknown>;
 
 Transport.complete($app, "titles", [
+  "annotate",
   "edit",
   "ids",
   "list",
+  "move",
+  "remove",
   "search",
   "seed",
   "seedMany",
   "stagedSearch",
 ]);
 
+export const annotate: $Mutation = Reflect.get($app.annotate, "__embeddedTransport");
+
 export const edit: $Mutation = Reflect.get($app.edit, "__embeddedTransport");
 
 export const ids: $Query = Reflect.get($app.ids, "__embeddedTransport");
 
 export const list: $Query = Reflect.get($app.list, "__embeddedTransport");
+
+export const move: $Mutation = Reflect.get($app.move, "__embeddedTransport");
+
+export const remove: $Mutation = Reflect.get($app.remove, "__embeddedTransport");
 
 export const search: $Query = Reflect.get($app.search, "__embeddedTransport");
 

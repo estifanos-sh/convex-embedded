@@ -149,7 +149,13 @@ export class HeadCost {
       const head = await ctx.db.query("heads").first();
       if (head === null) throw new Error("no head");
       await ctx.db.patch(head._id, {
-        search: { handle: "function://write", table: "notes", id: "n1", field: "body" },
+        search: {
+          version: "function://version",
+          retire: "function://retire",
+          table: "notes",
+          id: "n1",
+          field: "body",
+        },
       });
     });
     const view = View.prototype.all;

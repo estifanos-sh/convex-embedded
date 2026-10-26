@@ -322,6 +322,15 @@ function derive(tables: GenericSchema, unmarked: "remote" | "replicated"): Schem
     if (placement !== "local") {
       hosted[name] = marked === "replicated" ? projectTableForServer(name, table, exported) : table;
     }
+    const versions = marked === "replicated" ? versionsTable(name, table, exported) : undefined;
+    if (versions !== undefined) {
+      const named = `embeddedSearch_${name}`;
+      if (Object.hasOwn(tables, named))
+        throw new EmbeddedDefinitionError(
+          `table ${named} is reserved for the search versions of ${name}'s collaborative text`,
+        );
+      hosted[named] = versions;
+    }
     if (placement === "remote") continue;
     stored.push(storeTable(name, placement, exported, indexes.remote, merge));
   }
@@ -510,6 +519,36 @@ function projectTableForServer(
   if (staged.kind !== "object" && mergeFieldsForValidator(table.validator).length > 0)
     throw new EmbeddedDefinitionError(`${name} must stage an object field map`);
   return result.staged(hostedValidator(staged, searched));
+}
+
+/**
+ * The versions of a replicated table's searched collaborative texts (docs/laws/search.md, Hosted
+ * versions): each its row, its commit timestamp, the text and the row's filter fields, with every
+ * search index naming one of its texts declared again on it. None when no index names one.
+ */
+function versionsTable(
+  name: string,
+  table: TableDefinition,
+  exported: ExportedTableDefinition,
+): TableDefinition | undefined {
+  const fields = tryObjectFields(table) ?? {};
+  const searched = exported.searchIndexes.filter(
+    ({ searchField }) => fieldMeta.decode(fields[root(searchField)])?.merge.kind === "text",
+  );
+  if (searched.length === 0) return undefined;
+  const columns: Record<string, GenericValidator> = { row: v.id(name), ts: v.commitTs() };
+  for (const { searchField, filterFields } of searched) {
+    columns[searchField] = v.optional(v.string());
+    for (const filter of filterFields.map(root)) {
+      const held = fields[filter];
+      if (held !== undefined)
+        columns[filter] = held.isOptional === "optional" ? held : v.optional(held);
+    }
+  }
+  let result: TableDefinition = defineTable(columns);
+  for (const { indexDescriptor, searchField, filterFields } of searched)
+    result = result.searchIndex(indexDescriptor, { searchField, filterFields });
+  return result;
 }
 
 /** A replicated table's validator as its hosted row holds it; a union declares no collaborative field. */

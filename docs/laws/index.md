@@ -19,7 +19,7 @@ updates the law in the same change; a law the code no longer holds is a bug in o
 | [Identity and lifecycle laws](identity.md)   | ids, writers, lineage, partitions and auth switches, row deletion, references, bounds, widths             |
 | [Admission laws](admission.md)               | a record's verdict: writer, counter, clock, claim, receipts                                               |
 | [App tables and the component](component.md) | what the component stores: heads, versions, pages, `rendered`, search copies, hosted reads                |
-| [Search](search.md)                          | `withSearchIndex` on the device as Convex runs it, and where the two can part                             |
+| [Search](search.md)                          | `withSearchIndex` on the device as Convex runs it, a searched text's hosted versions, and where they part |
 | [Disclosure](disclosure.md)                  | fields built on first read, capabilities, manifests, `EMBEDDED_FIELD_PENDING`                             |
 | [Read cost laws](read-cost.md)               | a read costs what it returns; no field cached                                                             |
 | [Errors](errors.md)                          | typed codes, refusals, redaction, `ConvexError` data                                                      |

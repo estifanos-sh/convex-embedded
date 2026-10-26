@@ -10,6 +10,11 @@ const embedded = new Module({
   component: components.embedded,
   manifest: {
     titles: {
+      annotate: {
+        kind: "mutation",
+        placement: "replicated",
+        visibility: "public",
+      },
       edit: {
         kind: "mutation",
         placement: "replicated",
@@ -22,6 +27,16 @@ const embedded = new Module({
       },
       list: {
         kind: "query",
+        placement: "replicated",
+        visibility: "public",
+      },
+      move: {
+        kind: "mutation",
+        placement: "replicated",
+        visibility: "public",
+      },
+      remove: {
+        kind: "mutation",
         placement: "replicated",
         visibility: "public",
       },

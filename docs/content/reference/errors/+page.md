@@ -57,6 +57,7 @@ function OlderStoreNotice(): ReactElement {
 | `EMBEDDED_PROTOCOL_MISMATCH`    | the device's wire contract differs from the deployment's: deploy the functions the app was built with                                                                   |
 | `EMBEDDED_DESYNC`               | the deployment disclosed what this replica cannot resolve                                                                                                               |
 | `EMBEDDED_DEFINITION`           | a schema or function definition the runtime cannot use, or an application the bundler cannot build                                                                      |
+| `EMBEDDED_SNAPSHOT_STALE`       | a deployment settlement read a stale view older than its own snapshot and wrote nothing; it is adopted by the row's next write                                          |
 | `EMBEDDED_INVARIANT`            | a bug in Embedded, to report                                                                                                                                            |
 
 A write past a bound is refused whole and writes nothing; the

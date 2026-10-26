@@ -136,6 +136,7 @@ export class Mutation {
       await run.close();
       if (writes.length > 0)
         await ctx.runMutation(component.sequencer.write, { writes: await this.#queued(writes) });
+      await this.#version(ctx, run.capture, writes);
       await this.#detach(ctx, run.capture);
       return result;
     } catch (error) {
@@ -240,6 +241,11 @@ export class Mutation {
       ),
       stood: replay.stood,
     });
+    const copies = new SearchCopy(this.installation);
+    const started = [];
+    for (const written of writes)
+      if ((await copies.of(written)) !== undefined) started.push(written);
+    await this.#version(ctx, capture, started);
     await this.#detach(ctx, capture);
     // The answer discloses only the rows this run of the handler wrote: a row the device's run
     // wrote and this one left as it was is answered by nothing, and its device settles it onto the
@@ -269,10 +275,40 @@ export class Mutation {
     return queued;
   }
 
-  /** The collaborative fields of each row the run deleted, detached for collection. */
+  /**
+   * A version of the searched texts of each row the run changed search filters of, but of a text
+   * the run's own placement wrote one of (docs/laws/search.md, V).
+   */
+  async #version(ctx: Ctx, capture: Capture, placed: readonly Written[]): Promise<void> {
+    const { component, searched } = this.installation;
+    const rows = [];
+    for (const { table, rowId } of await capture.filtered()) {
+      const fields = [...(searched.get(table) ?? [])].filter(
+        (field) =>
+          !placed.some(
+            (written) =>
+              written.table === table && written.rowId === rowId && written.field === field,
+          ),
+      );
+      if (fields.length > 0) rows.push({ table, rowId, fields });
+    }
+    if (rows.length > 0) await ctx.runMutation(component.sequencer.version, { rows });
+  }
+
+  /**
+   * The collaborative fields of each row the run deleted, detached for collection, with where the
+   * versions of its searched texts go, which its delete settles.
+   */
   async #detach(ctx: Ctx, capture: Capture): Promise<void> {
-    const { component } = this.installation;
-    const deleted = await capture.deleted();
-    if (deleted.length > 0) await ctx.runMutation(component.sequencer.detach, { rows: deleted });
+    const { component, searched } = this.installation;
+    const copies = new SearchCopy(this.installation);
+    const rows = [];
+    for (const row of await capture.deleted()) {
+      const search = [];
+      for (const field of searched.get(row.table) ?? [])
+        search.push(await copies.row(row.table, row.rowId, field));
+      rows.push({ ...row, ...(search.length === 0 ? {} : { search }) });
+    }
+    if (rows.length > 0) await ctx.runMutation(component.sequencer.detach, { rows });
   }
 }

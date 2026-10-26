@@ -100,6 +100,7 @@ const CHECKS = [
   "drain-kinds",
   "revisions",
   "search",
+  "search-hosted",
   "files",
   "pins",
   "actions",

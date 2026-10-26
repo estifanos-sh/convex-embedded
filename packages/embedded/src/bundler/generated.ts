@@ -134,9 +134,10 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> =
   }
 
   /**
-   * TypeScript source for the search copy's module: the component's sequencer calls `write`
-   * through a function handle in the batch that moves the text, so the copy is the sequenced text
-   * and lands in the batch's transaction. A row deleted since writes nothing.
+   * TypeScript source for the search versions' module (docs/laws/search.md, Hosted versions): the
+   * component's sequencer calls `version` through a function handle in the placement that moves
+   * the text, so each version holds sequenced text and lands in that transaction, and `retire`
+   * to delete versions it settles. A row deleted since takes no version.
    */
   search(): string {
     return `/* eslint-disable */
@@ -145,22 +146,88 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> =
 import { internalMutationGeneric } from "convex/server";
 import { v } from "convex/values";
 
-/** A searched collaborative text's copy in its row, which Convex's own search index reads. */
-export const write = internalMutationGeneric({
-  args: { table: v.string(), id: v.string(), field: v.string(), text: v.string() },
-  returns: v.null(),
-  handler: async (ctx, { table, id, field, text }) => {
+/**
+ * A version of a searched collaborative text: the text and the row's search filters as this
+ * transaction reads them, the row's plain copy beside it, and the version it settles deleted.
+ */
+export const version = internalMutationGeneric({
+  args: {
+    table: v.string(),
+    id: v.string(),
+    field: v.string(),
+    text: v.string(),
+    drop: v.optional(v.string()),
+  },
+  returns: v.union(v.string(), v.null()),
+  handler: async (ctx, { table, id, field, text, drop }) => {
+    const versions = \`${SearchCopy.MODULE}_\${table}\`;
     const row = ctx.db.normalizeId(table, id);
-    if (row !== null && (await ctx.db.get(table, row)) !== null)
-      await ctx.db.patch(table, row, { [field]: text });
+    const current = row === null ? null : await ctx.db.get(table, row);
+    if (row === null || current === null) return null;
+    const settled = drop === undefined ? null : ctx.db.normalizeId(versions, drop);
+    if (settled !== null && (await ctx.db.get(versions, settled)) !== null)
+      await ctx.db.delete(versions, settled);
+    await ctx.db.patch(table, row, { [field]: text });
+    const filters = Object.fromEntries(
+      (FILTERS[table] ?? []).flatMap((name) => (name in current ? [[name, current[name]]] : [])),
+    );
+    return await ctx.db.insert(versions, {
+      ...filters,
+      row,
+      ts: ctx.db.vars.commitTs,
+      [field]: text,
+    });
+  },
+});
+
+/** Searched collaborative texts' versions deleted, and a reset row's plain copy emptied. */
+export const retire = internalMutationGeneric({
+  args: {
+    table: v.string(),
+    versions: v.array(v.string()),
+    id: v.optional(v.string()),
+    field: v.optional(v.string()),
+  },
+  returns: v.null(),
+  handler: async (ctx, { table, versions, id, field }) => {
+    const named = \`${SearchCopy.MODULE}_\${table}\`;
+    for (const version of versions) {
+      const at = ctx.db.normalizeId(named, version);
+      if (at !== null && (await ctx.db.get(named, at)) !== null) await ctx.db.delete(named, at);
+    }
+    const row = id === undefined ? null : ctx.db.normalizeId(table, id);
+    if (row !== null && field !== undefined && (await ctx.db.get(table, row)) !== null)
+      await ctx.db.patch(table, row, { [field]: "" });
     return null;
   },
 });
+
+/** The search filters of each searched table, which every version of its texts holds. */
+const FILTERS: Record<string, string[]> = ${this.#filters()};
 
 // Convex keeps this module's evaluated context for the next call it serves; the module keeps no
 // state.
 export const experimental_reuseContext = true;
 `;
+  }
+
+  /**
+   * The search filters of each table a search index names a collaborative text of, as an object
+   * literal the repository's formatter leaves as written.
+   */
+  #filters(): string {
+    const entries = [...SearchCopy.filters(this.project.analysis.storeSchema)].flatMap(
+      ([table, fields]) =>
+        fields.size === 0
+          ? []
+          : [
+              `${/^[A-Za-z_$][\w$]*$/.test(table) ? table : JSON.stringify(table)}: [${[...fields]
+                .sort()
+                .map((field) => JSON.stringify(field))
+                .join(", ")}]`,
+            ],
+    );
+    return entries.length === 0 ? "{}" : `{ ${entries.join(", ")} }`;
   }
 
   /**

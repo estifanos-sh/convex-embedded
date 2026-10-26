@@ -1,14 +1,21 @@
-import { v } from "convex/values";
+import { type Infer, v } from "convex/values";
 
 import { internal } from "../_generated/api";
 import { Meter } from "../meter";
 import type { Id, MutationCtx, QueryCtx } from "../server";
 import { Hosted } from "./hosted";
 import { Lineage } from "./lineage";
+import { Search, searchValidator } from "./search";
 
 /** The rows a mutation deleted, each with the collaborative fields its table declares. */
 export const deletedValidator = v.array(
-  v.object({ table: v.string(), rowId: v.string(), fields: v.array(v.string()) }),
+  v.object({
+    table: v.string(),
+    rowId: v.string(),
+    fields: v.array(v.string()),
+    /** Where the versions of each searched text of the row go, whose settlement its delete owes. */
+    search: v.optional(v.array(searchValidator)),
+  }),
 );
 
 /** The documents a field holds, as a collection slice takes them. */
@@ -47,13 +54,17 @@ export class Detached {
   constructor(private readonly ctx: MutationCtx) {}
 
   /** Detach every collaborative field of `rows`, which the calling mutation deleted. */
-  async rows(rows: readonly { table: string; rowId: string; fields: readonly string[] }[]) {
+  async rows(rows: Infer<typeof deletedValidator>) {
     const lineages = await new Lineage(this.ctx.db).of(
       rows.map(({ table, rowId }) => ({ table, id: rowId })),
     );
-    for (const [at, { table, rowId, fields }] of rows.entries())
-      for (const field of fields)
-        await this.#start(Lineage.ref(table, lineages[at] ?? rowId, field));
+    const search = new Search(this.ctx);
+    for (const [at, { table, rowId, fields, search: searched }] of rows.entries()) {
+      const lineage = lineages[at] ?? rowId;
+      for (const field of fields) await this.#start(Lineage.ref(table, lineage, field));
+      for (const versions of searched ?? [])
+        await search.gone(Lineage.ref(table, lineage, versions.field), versions);
+    }
   }
 
   /** Schedule a step of `field`'s pass, if it is detached and none is scheduled. */

@@ -33,6 +33,46 @@ export const disclose = queryGeneric({
   handler: (ctx, args) => ctx.runQuery(components.embedded.sequencer.disclose, args),
 });
 
+/**
+ * The search versions of titles `ids` (docs/laws/search.md, Hosted versions), each with the row
+ * as the deployment holds it: the versions' texts and filters, the versions the field's marks
+ * name, and the settlements it still owes.
+ */
+export const versions = queryGeneric({
+  args: { ids: v.array(v.string()) },
+  handler: async (ctx, { ids }) => {
+    const wanted = new Set(ids);
+    const held = (await ctx.db.query("embeddedSearch_titles").collect()).filter((version) =>
+      wanted.has(String(version.row)),
+    );
+    return await Promise.all(
+      ids.map(async (id) => {
+        const row = ctx.db.normalizeId("titles", id);
+        const stored = row === null ? null : await ctx.db.get(row);
+        const marks = await ctx.runQuery(components.embedded.sequencer.searched, {
+          table: "titles",
+          rowId: id,
+          field: "title",
+        });
+        return {
+          id,
+          live: stored !== null,
+          run: stored === null ? null : stored.run,
+          versions: held
+            .filter((version) => String(version.row) === id)
+            .map((version) => ({
+              id: String(version._id),
+              title: version.title,
+              run: version.run,
+            })),
+          marked: marks.versions,
+          duties: marks.duties,
+        };
+      }),
+    );
+  },
+});
+
 // Convex keeps this module's evaluated context for the next call it serves, so a warm call
 // evaluates no module (the embedded server and its engine); the module keeps no state.
 export const experimental_reuseContext = true;

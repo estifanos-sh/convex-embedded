@@ -52,6 +52,8 @@ export const EMBEDDED_ERROR_CODES = {
     "a collaborative field's state has not reached this device; it is read or written once it has",
   EMBEDDED_INVALID_ARGUMENT: "a caller passed input the called API does not accept",
   EMBEDDED_INVARIANT: "an internal engine or binding assumption broke; this is a bug",
+  EMBEDDED_SNAPSHOT_STALE:
+    "a deployment settlement's stale view read a snapshot older than its own transaction's, and it wrote nothing",
   EMBEDDED_DEFINITION: "a schema or function definition is invalid, or could not be bundled",
   EMBEDDED_REJECTED: "the application's own handler refused the write on the deployment",
   EMBEDDED_INADMISSIBLE: "the write crossed a bound, which its refusal names",

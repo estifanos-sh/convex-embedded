@@ -311,6 +311,8 @@ export class Txn {
     return {
       db: this.db,
       meta: {
+        // One snapshot for every run: no simulated transaction reads below another's.
+        getSnapshotTs: () => 0n,
         getTransactionMetrics: async () => ({
           bytesRead: {
             used: this.spent.bytesRead,

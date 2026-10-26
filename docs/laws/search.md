@@ -98,11 +98,11 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   the store renders for the row: a row written where the index holds none of it takes its
   text's terms, rendered as it stands, a row deleted drops them, rendered the same way, and a
   field released (the Held law) drops its terms with it; a row filed under its hosted id leaves
-  its minted id before its field moves, so each id's terms are rendered from the field it names. The deployment keeps a searched text's rendered
-  text, and nothing else of a collaborative field, as a plain string in the app row
-  (`v.optional(v.string())` in the hosted schema), written by the placement that moves the text
-  through the application's generated mutation, so Convex's own index covers the sequenced
-  text ("App tables and the component"). A device search and a hosted search over the same
+  its minted id before its field moves, so each id's terms are rendered from the field it names. The deployment keeps a searched text
+  as versions ("Hosted versions" below), and, until its search reads them, the rendered text as a
+  plain string in the app row too (`v.optional(v.string())` in the hosted schema), written beside
+  each version a placement writes, so Convex's own index covers the sequenced text ("App tables
+  and the component"). A device search and a hosted search over the same
   titles agree once the device holds what the deployment does (`bench/run.ts --host node --venue backend
   --workloads search`). A plain text's edit is indexed by what it changed: the overlay's text
   before the operation and after it, two versions of one rope sharing every subtree the
@@ -129,3 +129,76 @@ deployment. Where they can part, precisely:
   memory index's term ids) decide from segment layout, so two rows whose sums are equal but for
   `f32` rounding may order either way; the device sums in byte order. Sums of one or two terms
   are exact.
+
+## Hosted versions
+
+A searched collaborative text has two sources of change: its text, which only a placement knows,
+and its row's filter fields, which only the application's writes know. One indexed document per
+row would need every writer of one to read the one before it, a validated read that conflicts
+with the other source. So the deployment keeps **versions**: documents of a table the bundler
+adds to the application's schema for each table a `searchIndex` names a collaborative text of,
+`embeddedSearch_<table>`, each `{ row, ts, <text field>, <filter fields> }`, written whole and
+never patched, with every such `searchIndex` of the table declared again on it under its own
+name, search field and filter fields ("App tables and the component"). `ts` is the version's
+commit timestamp (`v.commitTs()`). Beside each version the component keeps its **mark**
+(`searchMarks`, by field and `ts`): `snap`, the snapshot its writer read (`getSnapshotTs()`),
+whose every commit it holds; `own`, whether it also holds its writer's own change; `hosted`,
+whether a filter write wrote it; and the version's id. Every rule below reads marks, never
+another version's text. The generated module (`embeddedSearch.ts`) holds the two internal
+mutations the component reaches the table through, by the handles a field's head keeps: `version`
+writes one, and `retire` deletes versions.
+
+- **V (who writes a version).** Every placement that moves the text (a sequencer batch, a hosted
+  write's placement in its mutation, the placement a push makes when it starts the field) is the
+  text's **author**: it writes a version of the text it placed and of the filter fields its
+  transaction reads in the row (`Search.place`). A replicated mutation's run, hosted or a
+  device's record, that changes a filter field of a row whose searched text has a head writes a
+  version of the head's text and the row's filters as its own transaction reads them
+  (`sequencer.version`), unless a placement of that text in the same transaction wrote one; it
+  owes a settlement (`searchDuties`), its `retire` job. A version is written only while its row
+  exists: a placement that finds the row gone writes none and settles nothing.
+- **Eligibility.** A version is eligible when no mark committed in its gap `(snap, ts)` holds
+  something it lacks: an own change, or a greater `snap`. Eligible versions then form a chain
+  whose held sets only grow. Every writer reads the head and the row validated, so a version's
+  gap holds no mark: a placement that a filter write committed inside of conflicts on the row, and
+  a filter write a placement committed inside of conflicts on the head. Those are the only
+  conflicts versions add, the batch's against an application write, as two Convex writers of one
+  document meet ("Fields", Hosted, Concurrency).
+- **D (settlement).** Each version is settled once: an author's in its own transaction, a filter
+  write's by its `retire`. Settling deletes the version itself when it is ineligible, and
+  otherwise the eligible version nearest below it. A row's delete owes a `retire` too (`gone`),
+  which deletes the eligible version nearest below the delete. Each version has one deleter, its
+  successor, so settlements delete disjoint documents, read only marks committed below their own
+  snapshot, and conflict with nothing. A mark goes with its version once its own settlement is
+  done: an author's mark by its version's deleter; a filter write's by its version's deleter when
+  its `retire` has run, or by the `retire` when the deleter has. Each of those two reads the
+  other's fact on a stale view (`useStaleSnapshot`), so neither reads what the other writes; a mark
+  both pass by stays until a sweep collects it ("Retention").
+- **Stale views.** Every stale view answers its snapshot. Convex documents that a stale view may
+  read an older snapshot than its transaction's (`meta.ts`, `getSnapshotTs`); one that did could
+  miss the version a settlement must find, so `retire` refuses it `EMBEDDED_SNAPSHOT_STALE`,
+  writing nothing (its job then fails, and is adopted), and the optional work a placement or a
+  filter write does on one (a hosted mark's deletion, adoption) is skipped.
+- **Adoption.** A `retire` whose job failed or was cancelled never runs again; the row's next
+  filter write adopts it, settling it in its own transaction. Adopters serialize on the head, so
+  each is adopted once.
+
+At rest each live row whose searched text has a head holds exactly one version, equal to the
+text its head renders and to its filters; a deleted row holds none, and no settlement is owed.
+Until the deployment's search reads versions, it reads the app row's copy.
+
+Where versions part from one indexed document per row:
+
+1. Convex's statistics (`N`, `avg`, `df`) and its candidate slots count every version awaiting
+   settlement: at most one more per filter write in flight, never in results.
+2. A text's change is in a version from the placement that moves it, at its commit.
+3. A filter write's version is its row's newest from its commit; its settlement waits for its
+   `retire` job.
+4. No device builds a version, so no vanished device holds one back.
+5. A `retire` job that failed or was cancelled counts in the statistics until the row's next
+   filter write adopts it; a deleted row's is not adopted.
+6. A write that runs no function (a dashboard edit) writes no version: its row's versions wait for
+   the next function's write, and a dashboard delete leaves its versions.
+7. A search reads about three documents per hit once it reads versions (the hit, its mark, the
+   row); writes are a version, its mark and its predecessor's delete per placement, and bytes per
+   placement grow with the text, as plain Convex's rewrite of the row does.

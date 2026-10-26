@@ -95,6 +95,33 @@ export const stagedSearch = replicated.mutation({
   },
 });
 
+/** Title `id` moved to `run`, a filter its search index reads (`bench/search.ts`'s writer). */
+export const move = replicated.mutation({
+  args: { id: v.id("titles"), run: v.string() },
+  handler: async (ctx, { id, run }) => {
+    await ctx.db.patch(id, { run });
+    return null;
+  },
+});
+
+/** Title `id`'s body, a plain column no index reads. */
+export const annotate = replicated.mutation({
+  args: { id: v.id("titles"), body: v.string() },
+  handler: async (ctx, { id, body }) => {
+    await ctx.db.patch(id, { body });
+    return null;
+  },
+});
+
+/** Title `id` deleted. */
+export const remove = replicated.mutation({
+  args: { id: v.id("titles") },
+  handler: async (ctx, { id }) => {
+    await ctx.db.delete(id);
+    return null;
+  },
+});
+
 // Convex keeps this module's evaluated context for the next call it serves, so a warm call
 // evaluates no module (the embedded server and its engine); the module keeps no state.
 export const experimental_reuseContext = true;

@@ -48,6 +48,11 @@ export class Capture implements HostedWriter {
   /** What a mutation wrote through this capture. */
   readonly ledger = new Ledger();
   private readonly overlays = new Map<string, GenericDocument>();
+  /**
+   * The search filters of each row a write changed plain fields of, as the transaction first found
+   * them (docs/laws/search.md, Hosted versions), by row.
+   */
+  readonly #filters = new Map<string, { table: string; rowId: string; found: string }>();
   /** Each row's lineage and collaborative fields as its source answered them, by row. */
   readonly #syncs = new Map<string, Row>();
   /** The rows this query's own handler read, as the deployment materialized them. */
@@ -184,6 +189,7 @@ export class Capture implements HostedWriter {
     this.ledger.track(table, id, true);
     const plain = this.plainValue(table, value);
     const current = await this.row(table, id);
+    this.#found(table, id, current);
     const patched: GenericDocument = { ...current };
     for (const [field, held] of Object.entries(plain))
       if (held === undefined) delete patched[field];
@@ -213,6 +219,7 @@ export class Capture implements HostedWriter {
     const next: GenericDocument = this.plainValue(table, value);
     // A searched text's copy stays until the batch that sequences this replace's write rewrites it.
     const current = await this.row(table, id);
+    this.#found(table, id, current);
     for (const field of this.installation.searched.get(table) ?? []) {
       const copy = current?.[field];
       if (copy !== undefined) next[field] = copy;
@@ -424,6 +431,38 @@ export class Capture implements HostedWriter {
    * Each row of a table with collaborative fields that this mutation deleted and that stood
    * before it, with those fields: the component collects them once nothing needs them.
    */
+  /**
+   * The rows that stand with search filters other than the transaction found them in: each writes
+   * a version of its searched texts (docs/laws/search.md, V).
+   */
+  async filtered(): Promise<{ table: string; rowId: string }[]> {
+    const rows = [];
+    for (const { table, rowId, found } of this.#filters.values()) {
+      const now = await this.known(table, rowId);
+      if (now !== null && this.#filtering(table, now) !== found) rows.push({ table, rowId });
+    }
+    return rows;
+  }
+
+  #found(table: string, id: string, row: GenericDocument | null): void {
+    const key = memberKey(table, id);
+    if (
+      row === null ||
+      this.#filters.has(key) ||
+      (this.installation.filters.get(table)?.size ?? 0) === 0
+    )
+      return;
+    this.#filters.set(key, { table, rowId: id, found: this.#filtering(table, row) });
+  }
+
+  #filtering(table: string, row: GenericDocument): string {
+    const fields = [...(this.installation.filters.get(table) ?? [])];
+    return hashValue(
+      Domain.PLAIN,
+      Object.fromEntries(fields.flatMap((field) => (field in row ? [[field, row[field]]] : []))),
+    );
+  }
+
   async deleted(): Promise<{ table: string; rowId: string; fields: string[] }[]> {
     const rows = [];
     for (const touched of this.ledger.rows()) {

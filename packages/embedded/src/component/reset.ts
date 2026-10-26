@@ -12,6 +12,8 @@ import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
  */
 const CLEARED = [
   "heads",
+  "searchMarks",
+  "searchDuties",
   "rendered",
   "floors",
   "sweeps",
@@ -105,9 +107,9 @@ export class Reset {
     for (const table of CLEARED)
       for await (const doc of Reset.#query(ctx.db, table)) {
         if (await meter.spent()) return await Reset.start(ctx);
-        if ("search" in doc && doc.search !== undefined) {
+        if ("search" in doc && "seq" in doc && doc.search !== undefined) {
           if (!(await meter.reserve(Meter.CALL))) return await Reset.start(ctx);
-          await search.write(doc.search, "");
+          await search.clear(doc);
         }
         await ctx.db.delete(table, doc._id);
       }

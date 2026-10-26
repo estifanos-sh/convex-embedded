@@ -662,9 +662,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 rowId?: string;
                 search?: {
                   field: string;
-                  handle: string;
                   id: string;
+                  retire: string;
                   table: string;
+                  version: string;
                 };
                 seq: number;
                 swept?: number;
@@ -723,7 +724,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          rows: Array<{ fields: Array<string>; rowId: string; table: string }>;
+          rows: Array<{
+            fields: Array<string>;
+            rowId: string;
+            search?: Array<{
+              field: string;
+              id: string;
+              retire: string;
+              table: string;
+              version: string;
+            }>;
+            table: string;
+          }>;
         },
         null,
         Name
@@ -798,9 +810,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 rowId?: string;
                 search?: {
                   field: string;
-                  handle: string;
                   id: string;
+                  retire: string;
                   table: string;
+                  version: string;
                 };
                 seq: number;
                 swept?: number;
@@ -825,9 +838,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             place: { field: string; rowId: string; table: string };
             search?: {
               field: string;
-              handle: string;
               id: string;
+              retire: string;
               table: string;
+              version: string;
             };
             written: any;
           }>;
@@ -924,9 +938,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 rowId?: string;
                 search?: {
                   field: string;
-                  handle: string;
                   id: string;
+                  retire: string;
                   table: string;
+                  version: string;
                 };
                 seq: number;
                 swept?: number;
@@ -1086,9 +1101,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     rowId?: string;
                     search?: {
                       field: string;
-                      handle: string;
                       id: string;
+                      retire: string;
                       table: string;
+                      version: string;
                     };
                     seq: number;
                     swept?: number;
@@ -1213,6 +1229,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         }>,
         Name
       >;
+      searched: FunctionReference<
+        "query",
+        "internal",
+        { field: string; rowId: string; table: string },
+        { duties: number; versions: Array<string> },
+        Name
+      >;
       stats: FunctionReference<
         "query",
         "internal",
@@ -1232,6 +1255,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         { replicaId: string },
+        null,
+        Name
+      >;
+      version: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          rows: Array<{ fields: Array<string>; rowId: string; table: string }>;
+        },
         null,
         Name
       >;
@@ -1262,9 +1294,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 rowId?: string;
                 search?: {
                   field: string;
-                  handle: string;
                   id: string;
+                  retire: string;
                   table: string;
+                  version: string;
                 };
                 seq: number;
                 swept?: number;
@@ -1289,9 +1322,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             place: { field: string; rowId: string; table: string };
             search?: {
               field: string;
-              handle: string;
               id: string;
+              retire: string;
               table: string;
+              version: string;
             };
             written: any;
           }>;

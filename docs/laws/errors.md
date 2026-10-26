@@ -60,6 +60,13 @@ committed. A query that reads the field (online) loads it, after which both succ
 held page discloses whose state has not landed yet is refused only offline: online, a query and a
 mutation reading it wait for it to land.
 
+`EMBEDDED_SNAPSHOT_STALE` names a stale view (`useStaleSnapshot`) that answered a snapshot below
+its transaction's own (`getSnapshotTs()`), which Convex documents a stale view may choose: a
+settlement that must find what every commit before its transaction wrote refuses it, writing
+nothing ("Search", Hosted versions). It is neither unreachable (`EMBEDDED_INVARIANT`) nor a bound
+(`EMBEDDED_INADMISSIBLE`). A `retire` job that meets it fails and is adopted; no device path
+reaches it.
+
 Two codes name an outcome the caller cannot learn from the call itself:
 
 - `EMBEDDED_STORE_INCOMPATIBLE`: the path holds an outbox this version cannot read ("Contracts",

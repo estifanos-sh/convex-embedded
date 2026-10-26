@@ -304,7 +304,7 @@ export class Place {
     });
     if (doc.search !== undefined) {
       await head.view(roots);
-      await new Search(this.ctx).write(doc.search, await head.read((read) => read.render()));
+      await new Search(this.ctx).place(doc, await head.read((read) => read.render()));
     }
   }
 }

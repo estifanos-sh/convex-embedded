@@ -11,6 +11,7 @@ import {
 import { workValidator } from "./pass";
 import { receiptValidator } from "./sequenced/answers";
 import { headFields } from "./sequenced/head";
+import { searchValidator } from "./sequenced/search";
 import { memberBucketValidator, storedPageValidator } from "./pages";
 import {
   revisionCodeValidator,
@@ -289,6 +290,32 @@ export default defineSchema({
    */
   sweeps: defineTable({ field: v.string(), floor: v.number() }).index("by_field", ["field"]),
   detached: defineTable({ field: v.string(), running: v.boolean() }).index("by_field", ["field"]),
+  /**
+   * A searched text's marks (docs/laws/search.md, Hosted versions): one a version, immutable, the
+   * facts eligibility and settlement read in place of the version's text: the snapshot its writer
+   * read, whether it holds its writer's own change, whether a filter write wrote it, and the id
+   * of the version in the application's `embeddedSearch_<table>`.
+   */
+  searchMarks: defineTable({
+    field: v.string(),
+    ts: v.commitTs(),
+    snap: v.int64(),
+    own: v.boolean(),
+    hosted: v.boolean(),
+    version: v.string(),
+  }).index("by_field_and_ts", ["field", "ts"]),
+  /**
+   * A settlement a filter write or a row's delete (`gone`) owes, until its `retire` job runs it:
+   * where the field's versions go, and the job, which an adopter reads final.
+   */
+  searchDuties: defineTable({
+    field: v.string(),
+    ts: v.commitTs(),
+    snap: v.int64(),
+    gone: v.boolean(),
+    search: searchValidator,
+    job: v.optional(v.id("_scheduled_functions")),
+  }).index("by_field_and_ts", ["field", "ts"]),
   /**
    * A snapshot's pinned tree, read a page range at a time until the device closes it: one a
    * replica and field, which the replica's next open of the field replaces.
