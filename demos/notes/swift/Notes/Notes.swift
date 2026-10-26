@@ -64,7 +64,7 @@ struct Notes: View {
 
   private func write() async {
     do {
-      try await client.mutation(
+      let _: Summary = try await client.mutation(
         "documents:write", with: ["title": "Note \(Date().formatted(date: .omitted, time: .standard))"])
     } catch {
       failure = error.localizedDescription
