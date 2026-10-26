@@ -7,12 +7,25 @@
  * index order is followed for the values the component keys by: undefined, numbers, booleans,
  * strings, bytes.
  */
+import { CommitTsPlaceholder } from "convex/values";
+
 import { DocumentSize } from "../../src/lib/size";
 import { LIMITS } from "../../src/lib/limits";
 import schema from "../../src/component/schema";
 
 type Value = unknown;
 type Doc = Record<string, Value> & { _id: string; _creationTime: number };
+
+/** What an index range bound holds a commit timestamp placeholder as (`Int64(i64::MAX)`). */
+const PENDING = 2n ** 63n - 1n;
+
+/**
+ * A value as an index orders it: a commit timestamp placeholder, which a mutation reads back in
+ * the documents it wrote, as `PENDING` (docs/laws/commit-timestamps.md).
+ */
+function settled(value: Value): Value {
+  return value instanceof CommitTsPlaceholder ? PENDING : value;
+}
 
 /** The rank of a value's type in Convex's index order. */
 function rank(value: Value): number {
@@ -27,7 +40,9 @@ function rank(value: Value): number {
   return 8;
 }
 
-function compare(a: Value, b: Value): number {
+function compare(left: Value, right: Value): number {
+  const a = settled(left);
+  const b = settled(right);
   const kinds = rank(a) - rank(b);
   if (kinds !== 0) return kinds;
   if (typeof a === "number" && typeof b === "number") return a - b;
@@ -132,6 +147,8 @@ class Table {
 export class Tables {
   readonly tables = new Map<string, Table>();
   #next = 0;
+  /** The last transaction's commit timestamp: the snapshot the next one reads. */
+  clock = 0n;
 
   constructor() {
     for (const [name, definition] of Object.entries(schema.tables)) {
@@ -167,6 +184,8 @@ const size = (doc: Doc): number => DocumentSize.measure(doc, 32);
 export class Txn {
   readonly spent = new Spent();
   readonly #undo: (() => void)[] = [];
+  readonly #written = new Set<string>();
+  readonly #placeholder = new CommitTsPlaceholder();
   readonly scheduled: { fn: unknown; args: unknown }[] = [];
 
   constructor(private readonly tables: Tables) {}
@@ -209,6 +228,7 @@ export class Txn {
         table.docs.set(id, doc);
         this.spent.documentsWritten += 1;
         this.#wrote(doc);
+        this.#written.add(id);
         this.#undo.push(() => table.docs.delete(id));
         return id;
       },
@@ -227,6 +247,7 @@ export class Txn {
         table.docs.set(id, doc);
         this.spent.documentsWritten += 1;
         this.#wrote(doc);
+        this.#written.add(id);
         this.#undo.push(() => table.docs.set(id, held));
       },
       replace: async (id: string, value: Record<string, Value>) => {
@@ -237,6 +258,7 @@ export class Txn {
         table.docs.set(id, doc);
         this.spent.documentsWritten += 1;
         this.#wrote(doc);
+        this.#written.add(id);
         this.#undo.push(() => table.docs.set(id, held));
       },
       delete: async (...ref: [string] | [string, string]) => {
@@ -249,6 +271,7 @@ export class Txn {
         this.#undo.push(() => table.docs.set(id, held));
       },
       system: { get: async () => null },
+      vars: { commitTs: this.#placeholder },
       normalizeId: (name: string, id: string) => (id.startsWith(`${name}|`) ? id : null),
     };
   }
@@ -311,8 +334,8 @@ export class Txn {
     return {
       db: this.db,
       meta: {
-        // One snapshot for every run: no simulated transaction reads below another's.
-        getSnapshotTs: () => 0n,
+        // Runs are serial, so each reads the state the last one committed.
+        getSnapshotTs: () => this.tables.clock,
         getTransactionMetrics: async () => ({
           bytesRead: {
             used: this.spent.bytesRead,
@@ -355,6 +378,23 @@ export class Txn {
     };
   }
 
+  /**
+   * Commit: the transaction takes the next timestamp, which every commit timestamp placeholder
+   * it wrote resolves to, as Convex resolves `db.vars.commitTs` at commit.
+   */
+  commit(): void {
+    if (this.#written.size === 0) return;
+    this.tables.clock += 1n;
+    const ts = this.tables.clock;
+    for (const id of this.#written) {
+      const table = this.tables.table(id.split("|")[0] as string);
+      const doc = table.docs.get(id);
+      if (doc === undefined) continue;
+      for (const [key, value] of Object.entries(doc))
+        if (value instanceof CommitTsPlaceholder) doc[key] = ts;
+    }
+  }
+
   undo(): void {
     for (const step of this.#undo.reverse()) step();
     this.#undo.length = 0;
@@ -380,6 +420,7 @@ export class Deployment {
     const txn = new Txn(this.tables);
     try {
       const result = await work(txn.ctx as never);
+      txn.commit();
       this.jobs.push(...txn.scheduled);
       const list = this.spent.get(name) ?? [];
       list.push(txn.spent);
@@ -397,6 +438,7 @@ export class Deployment {
     const handler = (fn as Registered)._handler;
     try {
       const result = (await handler(txn.ctx, args)) as T;
+      txn.commit();
       this.jobs.push(...txn.scheduled);
       const list = this.spent.get(name) ?? [];
       list.push(txn.spent);
