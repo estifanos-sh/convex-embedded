@@ -376,7 +376,8 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
    * its cursor when it continues, folding only the records past it, else from canonical at `base`
    * into a space of its own, the old cursor's space handed to the field's collection
    * (`foldSpaces`), so a replacement writes one row whatever the old cursor holds. Only the pages
-   * the fold changed are written.
+   * the fold changed are written. A field of any other kind keeps no cursor (its `B` folds the
+   * writer's records whole, `Base`): its version holds no text's roots, and nothing is written.
    */
   static async write(
     this: void,
@@ -391,6 +392,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     const tops = new Tops(db, field);
     const ancestry = new Ancestry(db);
     if (through < since || (await ancestry.of(writer)).length > 0) return;
+    if ((await tops.row(base)).roots === undefined) return;
     const fold = new Folds(db, field, tops, ancestry);
     const old = await fold.#row(writer);
     const {

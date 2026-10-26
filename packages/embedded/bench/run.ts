@@ -97,6 +97,7 @@ const CHECKS = [
   "hosted",
   "hosted-read",
   "kinds",
+  "drain-kinds",
   "revisions",
   "search",
   "files",

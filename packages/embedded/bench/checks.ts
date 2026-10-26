@@ -161,6 +161,8 @@ import { Verdict } from "./verdict";
  *   row ids, and a page of blocks, each edit written by a nested mutation after a caught one that
  *   threw; the first device's first write is a record its nested call carries past 256 commands,
  *   which must be refused.
+ * - `drain-kinds`: `kinds` with `drain`'s returning device: its offline edits go in pushes past one
+ *   read-ahead segment, so each call folds a writer's records of every kind at its boundary.
  *
  * Every typist types at its own rate, drawn from 5–8 keystrokes a second with Poisson arrivals,
  * runs at a cursor that jumps with probability 1/20 and backspaces with probability 1/10, each
@@ -256,6 +258,7 @@ const SPECS: Record<string, Spec> = {
   hosted: { devices: 2, notes: 1, into: one, hosted: true },
   "hosted-read": { devices: 2, notes: 1, into: one, hosted: true, readBack: true },
   kinds: { devices: 3, notes: 6, into: one, kinds: true },
+  "drain-kinds": { devices: 2, notes: 6, into: one, kinds: true, drain: true },
   offline: { devices: 2, notes: 1, into: one, drain: true, network: true },
   restart: { devices: 2, notes: 1, into: one, restart: true },
   failover: { devices: 2, notes: 1, into: one, failover: FAILOVER },

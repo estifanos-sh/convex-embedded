@@ -245,7 +245,9 @@ receives no row body, with 1% of the rows changed it receives only those, signed
 it reads that partition whole, and closed signed in, opened, signed out and signed in again it
 receives no row body in either partition; docs/laws/pages.md Catch-up, identity.md Identity
 partition, `bench/paged.ts`), `kinds`
-(`crates/bench/src/merge/apps.rs`'s edit mix on a row of every kind), `files` (one device
+(`crates/bench/src/merge/apps.rs`'s edit mix on a row of every kind), `drain-kinds` (`kinds` with
+`drain`'s returning device, whose pushes pass one read-ahead segment and fold the records of every
+kind at its boundary, docs/laws/fields.md), `files` (one device
 stores files offline and names each in a row, comes back, then stores a large file and names it at
 once, posting it over an uplink paced to 10 MiB/s while another device types into a note it watches,
 which it must keep showing while the POST is in flight, its longest gap reported; every device and

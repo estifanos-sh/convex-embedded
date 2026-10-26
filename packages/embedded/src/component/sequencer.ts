@@ -431,8 +431,8 @@ export const fold = mutation({
   handler: async (ctx, { writer, since, counters }) => {
     await Stamp.admit(ctx);
     const author = new Writer(Bytes.of(writer));
-    // Only a text's record keeps its floor (`pin`): the fields it names are the call's texts, found
-    // without reading a head, which every sequencer batch writes.
+    // A record of any kind keeps its floor (`pin`); `Folds.write` passes by a field of another kind
+    // by its version, never its head, which every sequencer batch writes.
     const bases = new Map<string, number>();
     for (const counter of counters)
       for await (const row of ctx.db
