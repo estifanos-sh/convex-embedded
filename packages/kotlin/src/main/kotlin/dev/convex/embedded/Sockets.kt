@@ -111,9 +111,13 @@ internal class Sockets(private val device: Device) {
     line?.let { drop(it, 1001, "the store closed") }
   }
 
-  /** Lets go of `held`: none of its events reaches the host again. */
+  /**
+   * Lets go of `held`: none of its events reaches the host again. OkHttp holds a close until the
+   * socket opens, so one still connecting is cancelled: a handshake that never answers would
+   * otherwise keep its connection for good.
+   */
   private fun drop(held: Line, code: Int?, reason: String?) {
     if (line === held) line = null
-    held.web?.close(code ?: 1000, reason)
+    if (held.opened) held.web?.close(code ?: 1000, reason) else held.web?.cancel()
   }
 }

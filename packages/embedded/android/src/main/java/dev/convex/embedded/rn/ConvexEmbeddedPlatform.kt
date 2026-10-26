@@ -520,8 +520,10 @@ private class Socket(private val frame: (String) -> String?, private var opened:
     if (socket?.send(message) != true) finish("websocket is not connected")
   }
 
+  /** OkHttp holds a close until the socket opens, so one still connecting is cancelled. */
   fun close(code: Int, reason: String) {
-    socket?.close(code, reason)
+    val connecting = synchronized(this) { opened != null }
+    if (connecting) socket?.cancel() else socket?.close(code, reason)
     finish(reason.ifEmpty { "websocket closed with code $code" })
   }
 

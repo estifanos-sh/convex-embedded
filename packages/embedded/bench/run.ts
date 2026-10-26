@@ -57,7 +57,7 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             page, files; with --venue backend the replication workloads and
                             product checks (converge, kinds, drain-text, ..., typists-N[-fields-F]),
                             in the browsers converge, offline, failover, reload, unlanded,
-                            restart, settled
+                            restart, settled, handshake
   --traces T,...            the merge race's traces (default the four sequential ones)
   --trace DIR               one Chromium trace per workload, with its hottest functions shown
   --cases C,...             the A/B cases to run, by name prefix (default every case)
@@ -111,6 +111,7 @@ const CHECKS = [
   "signin",
   "refs",
   "settled",
+  "handshake",
   "reads",
   "stored",
   "idle",
@@ -150,6 +151,7 @@ const BROWSER_CHECKS = [
   "unlanded",
   "restart",
   "settled",
+  "handshake",
 ];
 // The workloads of the backend venue, in the order it runs them (bench/replication.ts).
 const REPLICATION = [

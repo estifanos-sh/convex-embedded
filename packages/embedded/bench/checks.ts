@@ -40,6 +40,7 @@ import { IdleCheck } from "./idle";
 import { SigninCheck } from "./signin";
 import { RefsCheck } from "./refs";
 import { SettledCheck } from "./settled";
+import { HandshakeCheck } from "./handshake";
 import { ReadsCheck } from "./reads";
 import { StoredCheck } from "./stored";
 import { ReloadCheck } from "./reload";
@@ -276,6 +277,7 @@ const SPECS: Record<string, Spec> = {
   signin: { devices: 1, notes: 0, into: one },
   refs: { devices: 1, notes: 0, into: one },
   settled: { devices: 1, notes: 0, into: one },
+  handshake: { devices: 1, notes: 0, into: one },
   reads: { devices: 1, notes: 0, into: one },
   stored: { devices: 1, notes: 0, into: one },
   idle: { devices: 1, notes: 0, into: one },
@@ -506,6 +508,11 @@ if (workload === "search") {
   await new RefsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "settled") {
   await new SettledCheck(
+    { url, scale, operations, out, stores, settleMs, guardMs },
+    browser === undefined || built === undefined ? undefined : { name: browser, built },
+  ).run();
+} else if (workload === "handshake") {
+  await new HandshakeCheck(
     { url, scale, operations, out, stores, settleMs, guardMs },
     browser === undefined || built === undefined ? undefined : { name: browser, built },
   ).run();

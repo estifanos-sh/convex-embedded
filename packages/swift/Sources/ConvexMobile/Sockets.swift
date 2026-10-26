@@ -108,10 +108,15 @@ final class Sockets {
     }
   }
 
-  /// Lets go of `held`: none of its events reaches the host again.
+  /// Lets go of `held`: none of its events reaches the host again. One still connecting has no
+  /// close to send and is cancelled, so a handshake that never answers keeps no connection.
   private func drop(_ held: Line, code: URLSessionWebSocketTask.CloseCode, reason: String?) {
     if line === held { line = nil }
-    held.task.cancel(with: code, reason: reason.map { Data($0.utf8) })
+    if held.opened {
+      held.task.cancel(with: code, reason: reason.map { Data($0.utf8) })
+    } else {
+      held.task.cancel()
+    }
     held.session.finishTasksAndInvalidate()
   }
 }

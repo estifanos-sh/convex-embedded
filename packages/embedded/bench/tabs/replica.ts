@@ -69,9 +69,23 @@ export class BrowserReplica implements ReplicaPort {
     private readonly search = "",
   ) {}
 
-  /** Opens the device's tabs, one after another, replicating when `online`. */
-  async open(online: boolean): Promise<void> {
-    for (let at = 0; at < this.count; at += 1) await this.add(online);
+  /**
+   * Opens the device's tabs, one after another, replicating when `online`; with `unreachable` each
+   * page's `navigator.onLine` reads `false` as its client opens, as a device that boots offline.
+   */
+  async open(online: boolean, unreachable = false): Promise<void> {
+    for (let at = 0; at < this.count; at += 1) await this.add(online, unreachable);
+  }
+
+  /**
+   * The calling tab's `navigator.onLine` set to `online` and its `online` or `offline` event
+   * dispatched, as the browser does when its network changes, with the network itself untouched.
+   */
+  async hint(online: boolean): Promise<void> {
+    await this.calling().evaluate((online) => {
+      Object.defineProperty(navigator, "onLine", { configurable: true, get: () => online });
+      dispatchEvent(new Event(online ? "online" : "offline"));
+    }, online);
   }
 
   async close(): Promise<void> {
@@ -269,7 +283,7 @@ export class BrowserReplica implements ReplicaPort {
     };
   }
 
-  private async add(online: boolean): Promise<void> {
+  private async add(online: boolean, unreachable = false): Promise<void> {
     const context = await this.launch();
     const page = await context.newPage();
     page.on("pageerror", (error) => this.note(`page: ${error.message}`));
@@ -281,6 +295,10 @@ export class BrowserReplica implements ReplicaPort {
     });
     await page.goto(`${this.origin}${this.search}`);
     this.tabs.push(page);
+    if (unreachable)
+      await page.evaluate(() =>
+        Object.defineProperty(navigator, "onLine", { configurable: true, get: () => false }),
+      );
     await page.evaluate((url) => tab.open(url), online ? this.url : null);
   }
 

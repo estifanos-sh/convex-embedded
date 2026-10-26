@@ -1065,9 +1065,18 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
     }
   }
 
+  /// One still connecting has no close to send and is cancelled, so a handshake that never
+  /// answers keeps no connection.
   func close(code: Int, reason: String) {
-    let closeCode = URLSessionWebSocketTask.CloseCode(rawValue: code) ?? .normalClosure
-    task.cancel(with: closeCode, reason: reason.data(using: .utf8))
+    lock.lock()
+    let connecting = opened != nil
+    lock.unlock()
+    if connecting {
+      task.cancel()
+    } else {
+      let closeCode = URLSessionWebSocketTask.CloseCode(rawValue: code) ?? .normalClosure
+      task.cancel(with: closeCode, reason: reason.data(using: .utf8))
+    }
     finish(reason.isEmpty ? "websocket closed with code \(code)" : reason)
   }
 

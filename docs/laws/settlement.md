@@ -321,7 +321,11 @@ driver's close settles once every POST it issued has answered. A connect
 ends on its completion or the socket's close, a token on the provider's answer, and a wait after a
 failure (a lost socket, a push the deployment failed untyped, a refused page or entry, a transfer
 walk that failed) on the reconnect clock or the network coming up; a wait for the network, on its
-coming up. Exactly three clocks remain, each Convex's own, and the core keeps all three
+coming up. A connect that fails before its socket opens is a lost socket, waiting as a close after
+an open does, and a socket the core lets go of while it connects (the network going down, its
+silence) is released by its host at once, never left to finish its handshake: a browser opens one
+connection to a host at a time (RFC 6455, section 4.1), so a hung handshake would hold every later
+connect behind it. Exactly three clocks remain, each Convex's own, and the core keeps all three
 (`crates/remote/src/driver/clock.rs`, whose `Cause` names them and admits no fourth): the reconnect
 backoff, whose first wait follows how the last connection ended as `WebSocketManager.nextBackoff`
 classifies it (100 ms after a close the client made, the first wait of a `serverDisconnectErrors`
