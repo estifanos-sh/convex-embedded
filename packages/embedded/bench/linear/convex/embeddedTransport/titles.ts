@@ -15,19 +15,24 @@ type $Query = RegisteredQuery<"internal", Record<string, unknown>, unknown>;
 Transport.complete($app, "titles", [
   "annotate",
   "edit",
+  "found",
   "ids",
   "list",
   "move",
   "remove",
+  "retitle",
   "search",
   "seed",
   "seedMany",
   "stagedSearch",
+  "twice",
 ]);
 
 export const annotate: $Mutation = Reflect.get($app.annotate, "__embeddedTransport");
 
 export const edit: $Mutation = Reflect.get($app.edit, "__embeddedTransport");
+
+export const found: $Mutation = Reflect.get($app.found, "__embeddedTransport");
 
 export const ids: $Query = Reflect.get($app.ids, "__embeddedTransport");
 
@@ -37,6 +42,8 @@ export const move: $Mutation = Reflect.get($app.move, "__embeddedTransport");
 
 export const remove: $Mutation = Reflect.get($app.remove, "__embeddedTransport");
 
+export const retitle: $Mutation = Reflect.get($app.retitle, "__embeddedTransport");
+
 export const search: $Query = Reflect.get($app.search, "__embeddedTransport");
 
 export const seed: $Mutation = Reflect.get($app.seed, "__embeddedTransport");
@@ -44,6 +51,8 @@ export const seed: $Mutation = Reflect.get($app.seed, "__embeddedTransport");
 export const seedMany: $Mutation = Reflect.get($app.seedMany, "__embeddedTransport");
 
 export const stagedSearch: $Mutation = Reflect.get($app.stagedSearch, "__embeddedTransport");
+
+export const twice: $Mutation = Reflect.get($app.twice, "__embeddedTransport");
 
 // Convex keeps this module's evaluated context for the next call it serves; the module keeps no
 // state.

@@ -217,7 +217,9 @@ piece until the page is tiled, each row read once, and a page opens in one read 
 pieces it holds. A page's run refuses a second paginated read with Convex's text, as the device's
 does. What one read cannot take is one pending page, whose watch answers `split`, so the device
 re-runs it on that answer, never on a clock: the rest past a search, which ranks rather than seeks
-and spends the read's one Convex `paginate`, and the rest past a run once the read's transaction no
+and spends the read's one Convex `paginate` (a search of a collaborative text pages its versions,
+so its cursor is over versions, and a page answers the rows its hits count for, ordering rows of
+equal score within the page: "Search", rule R), and the rest past a run once the read's transaction no
 longer holds back as much as its largest run spent of Convex's limits. A page whose end is pinned
 runs once to its end, as Convex runs a page with its `endCursor`, and past twice `PAGE_ROWS` rows
 is read `PAGE_ROWS` at a time with the rows it counted; a run that reads the row the device pinned

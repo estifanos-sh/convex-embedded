@@ -106,7 +106,15 @@ export class Run {
         : joining?.replay !== undefined
           ? new Bases(installation, fetch)
           : new Bases(installation, (rows) => ctx.runQuery(component.sequencer.hosted, { rows }));
-    this.capture = new Capture(ctx, installation, undefined, this.source, ctx.db);
+    this.capture = new Capture(
+      ctx,
+      installation,
+      undefined,
+      this.source,
+      ctx.db,
+      false,
+      ctx.runQuery,
+    );
     const pushed = replay?.pushed;
     this.schedules = new Allocations(
       pushed?.schedules ?? [],

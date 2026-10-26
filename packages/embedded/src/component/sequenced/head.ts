@@ -40,9 +40,9 @@ export const headFields = {
   rowId: v.optional(v.string()),
   name: v.optional(v.string()),
   /**
-   * A searched text's plain copy in its app row (docs/laws/search.md): the handle of the app's
-   * generated internal mutation that writes it, and the row and field it writes, which each
-   * batch that moves the text calls in its own transaction.
+   * Where a searched text's versions go (docs/laws/search.md, Hosted versions): the handles of
+   * the app's generated internal mutations, and the row and field they write, which each placement
+   * that moves the text calls in its own transaction.
    */
   search: v.optional(searchValidator),
 };

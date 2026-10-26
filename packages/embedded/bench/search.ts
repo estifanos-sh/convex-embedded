@@ -11,6 +11,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import { Device } from "./device";
 import { Verdict } from "./verdict";
+import { Scores } from "./scores";
 import { Versions } from "./versions";
 
 const seed = makeFunctionReference<"mutation">("titles:seed");
@@ -18,7 +19,11 @@ const list = makeFunctionReference<"query">("titles:list");
 const ids = makeFunctionReference<"query">("titles:ids");
 const edit = makeFunctionReference<"mutation">("titles:edit");
 const search = makeFunctionReference<"query">("titles:search");
+const found = makeFunctionReference<"mutation">("titles:found");
+const seedMany = makeFunctionReference<"mutation">("titles:seedMany");
 const move = makeFunctionReference<"mutation">("titles:move");
+const twice = makeFunctionReference<"mutation">("titles:twice");
+const retitle = makeFunctionReference<"mutation">("titles:retitle");
 const annotate = makeFunctionReference<"mutation">("titles:annotate");
 const remove = makeFunctionReference<"mutation">("titles:remove");
 
@@ -52,13 +57,28 @@ const DEVICES = 3;
 const TITLES = 40;
 /** Titles of the run's second filter value, which only the writer moves and deletes. */
 const EXTRA = 8;
+/** One text held by this many titles, which the writer edits in an order of its own: one score. */
+const TIED = 24;
+/**
+ * A term this many titles hold, every one of them one score, past one page; small enough that the
+ * devices' `list` of every title stays within a query's read limit.
+ */
+const BROAD = 30;
+/** The rows a search of the tie group answers: fewer than the group holds. */
+const TIE_LIMIT = 10;
+/** The tie group's text as seeded; the writer types the same word after each. */
+const TIE_TEXT = "tieword alpha";
+/** The rows `titles:search` answers when asked no limit. */
+const RESULTS = 25;
 
 type Titled = { run: string; n: number; title: string };
+/** One search of the check: a run, its query, and how many rows it answers. */
+type Asked = { run: string; query: string; limit: number };
 type Order =
   | { go: "type" }
   | { go: "settle" }
   | { go: "show" }
-  | { go: "search"; queries: string[] }
+  | { go: "search"; queries: Asked[] }
   | { go: "write" }
   | { go: "close" };
 type Report =
@@ -67,7 +87,14 @@ type Report =
   | { done: "settled"; idle: boolean; fault: string | undefined }
   | { done: "shown"; titles: string[] }
   | { done: "searched"; answers: string[]; errors: string[] }
-  | { done: "wrote"; moves: number; notes: number; removed: string[]; errors: string[] }
+  | {
+      done: "wrote";
+      moves: number;
+      notes: number;
+      removed: string[];
+      searched: number;
+      errors: string[];
+    }
   | { done: "closed" }
   | { done: "failed"; error: string };
 
@@ -86,13 +113,17 @@ export interface Setting {
  * The `search` product check: three devices, each a process of its own on the addon, edit the
  * words of a run's titles (`linear/convex/titles.ts`), a collaborative text a search index names,
  * at random places, concurrently, each an edit every 30–90 ms (about 16 a second, as fast as a
- * typist): the batch writes each searched row, so a push reading one races it, and the device
- * sends a push Convex rolled back again. Once every device's titles equal the deployment's, each device
- * runs a set of searches from its store alone (offline), and the deployment runs them over the
- * copy its sequencer wrote into each row: a device's ranking reads the index its field store keeps
- * as the text moves, the deployment's Convex's own index. Every device holds every title, so both
- * rank over the same rows. It passes when every device went idle, holds the deployment's titles,
- * and answers every search with the deployment's rows in the deployment's order.
+ * typist), and the device sends a push Convex rolled back again. Once every device's titles
+ * equal the deployment's, each device runs a set of searches from its store alone (offline), and
+ * the deployment runs them over the titles' search versions (docs/laws/search.md, rule R): a
+ * device's ranking reads the index its field store keeps as the text moves, the deployment's
+ * Convex's own index of the versions. Every device holds every title, so both rank over the same
+ * rows. The searches include a group of 40 equal titles whose versions the writer rewrote in an
+ * order of its own, asked 10, and a term 200 equal titles hold; the writer runs a mutation's
+ * search while the devices type, and every search runs again as a mutation at rest. It passes
+ * when every device went idle, holds the deployment's titles, and answers every search with the
+ * deployment's rows in the deployment's order, but for rows of equal score from different terms
+ * (search.md, divergence 8, counted apart), and every mutation's search answers as the query does.
  */
 export class SearchCheck {
   constructor(private readonly setting: Setting) {}
@@ -193,9 +224,9 @@ export class SearchCheck {
           await replica.open(false);
           const answers: string[] = [];
           const errors: string[] = [];
-          for (const query of order.queries) {
+          for (const asked of order.queries) {
             try {
-              answers.push(JSON.stringify(await replica.query(search, { run, query })));
+              answers.push(JSON.stringify(await replica.query(search, asked)));
             } catch (error) {
               answers.push("");
               errors.push(String(error).slice(0, 200));
@@ -216,7 +247,9 @@ export class SearchCheck {
    * The fourth process, the application's own writer on the deployment while the devices type:
    * it moves the devices' titles out of the run's filter and back, writes their plain `body`, and
    * moves the extra titles between two filter values and deletes half of them, as a typist's pace
-   * allows. Every title it moved out is back in the run when it reports.
+   * allows. It types the tie group's text by two nested calls of one transaction (one version a
+   * transaction, search.md), and moves every title it moved out back into the run with its text
+   * written again unchanged (a filter change alone versions the row) before it reports.
    */
   async writer(run: string): Promise<void> {
     process.on("disconnect", () => process.exit(1));
@@ -226,6 +259,7 @@ export class SearchCheck {
       ((await hosted.query(ids, { run: of })) as { id: GenericId<"titles"> }[]).map(({ id }) => id);
     const typed = await titles(run);
     const extra = new Map((await titles(`${run}x`)).map((id) => [id, `${run}x`]));
+    const tied = await titles(`${run}t`);
     let random = 104_729;
     const pick = (bound: number) => {
       random = (random * 1103515245 + 12345) % 2147483648;
@@ -236,9 +270,24 @@ export class SearchCheck {
     const errors: string[] = [];
     let moves = 0;
     let notes = 0;
+    let searched = 0;
     const write = async () => {
+      // The tie group's versions, each written again in an order of the writer's own, so their
+      // creation order is not their rows', by two nested calls of one transaction.
+      for (const id of tied.map((id) => ({ id, at: pick(1_000_000) })).sort((a, b) => a.at - b.at))
+        await hosted
+          .mutation(twice, { id: id.id, pos: TIE_TEXT.length, text: " beta" })
+          .catch((error: unknown) => errors.push(String(error).slice(0, 200)));
       for (let at = 0; at < this.setting.operations; at += 1) {
         await new Promise((resolve) => setTimeout(resolve, 30 + pick(60)));
+        // A mutation's search while the devices type and the writer moves their titles.
+        if (at % 5 === 0)
+          try {
+            await hosted.mutation(found, { run, query: WORDS[pick(WORDS.length - 1)]! });
+            searched += 1;
+          } catch (error) {
+            errors.push(String(error).slice(0, 200));
+          }
         const kind = pick(9);
         const left = [...extra.keys()];
         try {
@@ -269,8 +318,9 @@ export class SearchCheck {
           errors.push(String(error).slice(0, 200));
         }
       }
-      for (const id of away) await hosted.mutation(move, { id, run });
-      send({ done: "wrote", moves, notes, removed, errors });
+      // Moved back with the text written again unchanged: only the filter changes.
+      for (const id of away) await hosted.mutation(retitle, { id, run });
+      send({ done: "wrote", moves, notes, removed, searched, errors });
     };
     process.on("message", (order: Order) => {
       if (order.go === "write") void write();
@@ -297,6 +347,9 @@ export class SearchCheck {
     }
     for (let n = 0; n < EXTRA; n += 1)
       await hosted.mutation(seed, { run: `${run}x`, n, title: `${WORDS[n]!} ${WORDS[n + 9]!}` });
+    for (let n = 0; n < TIED; n += 1)
+      await hosted.mutation(seed, { run: `${run}t`, n, title: TIE_TEXT });
+    await hosted.mutation(seedMany, { run: `${run}b`, n: BROAD, title: "broad item" });
     const children = Array.from({ length: DEVICES }, (_, index) =>
       fork(script, [], {
         env: {
@@ -390,7 +443,7 @@ export class SearchCheck {
     stage = "rest";
     const removed = new Set(writes.removed);
     const titles = new Map<string, string>();
-    for (const of of [run, `${run}x`, `${run}y`])
+    for (const of of [run, `${run}x`, `${run}y`, `${run}t`, `${run}b`])
       for (const { id, title } of (await hosted.query(ids, { run: of })) as {
         id: string;
         title: string;
@@ -403,14 +456,25 @@ export class SearchCheck {
     );
     const rested = performance.now();
     stage = "search";
-    const queries = [
-      ...WORDS,
-      ...WORDS.slice(0, 8).map((word) => word.slice(0, 2)),
-      ...WORDS.slice(0, 8).map((word, at) => `${word} ${WORDS[(at + 9) % WORDS.length]!}`),
+    const queries: Asked[] = [
+      ...[
+        ...WORDS,
+        ...WORDS.slice(0, 8).map((word) => word.slice(0, 2)),
+        ...WORDS.slice(0, 8).map((word, at) => `${word} ${WORDS[(at + 9) % WORDS.length]!}`),
+      ].map((query) => ({ run, query, limit: RESULTS })),
+      { run: `${run}t`, query: "tieword", limit: TIE_LIMIT },
+      { run: `${run}t`, query: "alpha beta", limit: RESULTS },
+      { run: `${run}b`, query: "broad", limit: RESULTS },
+      { run: `${run}b`, query: "item", limit: 1 },
     ];
     const expected: string[] = [];
-    for (const query of queries)
-      expected.push(JSON.stringify(await hosted.query(search, { run, query })));
+    for (const asked of queries) expected.push(JSON.stringify(await hosted.query(search, asked)));
+    // The same searches by a mutation, which reads the versions on a stale view.
+    const mutated: string[] = [];
+    for (const asked of queries) mutated.push(JSON.stringify(await hosted.mutation(found, asked)));
+    const scores = new Scores(
+      ((await hosted.query(list, {})) as Titled[]).map(({ title }) => title),
+    );
     send({ go: "search", queries });
     const searched = await all("searched");
     stage = "close";
@@ -418,12 +482,25 @@ export class SearchCheck {
     writer.send({ go: "close" });
     await all("closed");
 
+    /** Whether two answers part only in the order of rows of equal score (search.md, divergence 8). */
+    const tied = (asked: Asked, left: string | undefined, right: string | undefined) =>
+      left !== undefined &&
+      right !== undefined &&
+      left !== "" &&
+      scores.tied(asked.query, 1, JSON.parse(left), JSON.parse(right), asked.limit);
+    const unmutated = queries.flatMap((asked, at) =>
+      mutated[at] === expected[at] ? [] : [{ asked, mutation: mutated[at], query: expected[at] }],
+    );
     const devices = searched.map((report, index) => {
-      const parted = queries.flatMap((query, at) =>
+      const differ = queries.flatMap((asked, at) =>
         report.answers[at] === expected[at]
           ? []
-          : [{ query, device: report.answers[at], deployment: expected[at] }],
+          : [{ asked, device: report.answers[at], deployment: expected[at] }],
       );
+      const ties = differ.filter(({ asked, device, deployment }) =>
+        tied(asked, device, deployment),
+      );
+      const parted = differ.filter((entry) => !ties.includes(entry));
       return {
         device: index,
         idle: settled[index]!.idle,
@@ -431,7 +508,9 @@ export class SearchCheck {
         valuesMatch: JSON.stringify(shown[index]) === JSON.stringify(target),
         searches: queries.length,
         parted: parted.length,
+        tied: ties.length,
         sample: parted.slice(0, 2),
+        ties: ties.slice(0, 2),
         errors: [...typed[index]!.errors, ...report.errors].slice(0, 3),
         localErrors: typed[index]!.errors.length,
         readErrors: report.errors.length,
@@ -474,6 +553,9 @@ export class SearchCheck {
       ...(rest.leaked === 0 ? [] : [`${rest.leaked} deleted titles still hold a version`]),
       ...(rest.duties === 0 ? [] : [`${rest.duties} settlements still owed at rest`]),
       ...(matches === 0 ? ["no search matched a title on the deployment"] : []),
+      ...(unmutated.length === 0
+        ? []
+        : [`a mutation's search answered ${unmutated.length} of ${queries.length} otherwise`]),
     ];
     const records = typed.reduce((sum, report) => sum + report.local.length, 0);
     const row: Row = {
@@ -501,11 +583,12 @@ export class SearchCheck {
         cascade: { count: 0, records, fraction: 0 },
         devices,
       },
-      searches: { queries: queries.length, matching: matches },
+      searches: { queries: queries.length, matching: matches, mutation: unmutated.slice(0, 2) },
       writer: {
         moves: writes.moves,
         notes: writes.notes,
         removed: writes.removed,
+        searched: writes.searched,
         errors: writes.errors.slice(0, 3),
       },
       versions: rest,

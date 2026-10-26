@@ -148,7 +148,7 @@ import { Verdict } from "./verdict";
  * - `reset`: docs/laws/contracts.md (Reset): the component's stamp names another wire contract;
  *   a fresh device begins the reset once and holds its identity read until it ends, the reset runs
  *   in counted slices, a hosted watch answers no mix of old and reset state, every collaborative
- *   field reads empty and every plain column stands, the searched copy is emptied, and a held reset
+ *   field reads empty and every plain column stands, the search finds no title, and a held reset
  *   refuses hosted calls `EMBEDDED_PROTOCOL_MISMATCH` until a device begins it again (`reset.ts`).
  * - `collect`: a hosted mutation deletes notes a device holds whole: once the device releases its
  *   pins, every document of their fields is collected, the kept note's fields stay, and a

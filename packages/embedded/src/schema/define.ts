@@ -497,16 +497,16 @@ function projectTableForServer(
   table: TableDefinition,
   exported: ExportedTableDefinition,
 ): TableDefinition {
-  const searched = new Set(exported.searchIndexes.map(({ searchField }) => searchField));
   const fields = tryObjectFields(table) ?? {};
-  let result: TableDefinition = defineTable(hostedValidator(table.validator, searched));
+  let result: TableDefinition = defineTable(hostedValidator(table.validator));
   for (const index of exportedIndexes(exported)) {
+    // A search index naming a collaborative text is declared on its versions' table instead.
+    const versioned =
+      index.kind === "search" &&
+      fieldMeta.decode(fields[root(index.paths[0] ?? "")])?.merge.kind === "text";
+    if (versioned) continue;
     for (const field of index.paths) {
-      const meta = fieldMeta.decode(fields[root(field)]);
-      // The row keeps a collaborative text's rendered text as a plain copy for a search index.
-      const mirrored =
-        index.kind === "search" && field === index.paths[0] && meta?.merge.kind === "text";
-      if (meta !== undefined && !mirrored) {
+      if (fieldMeta.decode(fields[root(field)]) !== undefined) {
         throw new EmbeddedDefinitionError(
           `index ${name}.${index.name} cannot contain collaborative field ${field}; index an explicit derived field instead`,
         );
@@ -518,7 +518,7 @@ function projectTableForServer(
   if (staged === undefined) return result;
   if (staged.kind !== "object" && mergeFieldsForValidator(table.validator).length > 0)
     throw new EmbeddedDefinitionError(`${name} must stage an object field map`);
-  return result.staged(hostedValidator(staged, searched));
+  return result.staged(hostedValidator(staged));
 }
 
 /**
@@ -552,30 +552,17 @@ function versionsTable(
 }
 
 /** A replicated table's validator as its hosted row holds it; a union declares no collaborative field. */
-function hostedValidator(
-  validator: GenericValidator,
-  searched: ReadonlySet<string>,
-): GenericValidator {
-  return validator.kind === "object"
-    ? v.object(serverFields(validator.fields, searched))
-    : validator;
+function hostedValidator(validator: GenericValidator): GenericValidator {
+  return validator.kind === "object" ? v.object(serverFields(validator.fields)) : validator;
 }
 
-/** A replicated table's fields as its hosted row holds them. */
-function serverFields(
-  fields: Record<string, GenericValidator>,
-  searched: ReadonlySet<string>,
-): Record<string, GenericValidator> {
+/** A replicated table's fields as its hosted row holds them; the component holds a collaborative one. */
+function serverFields(fields: Record<string, GenericValidator>): Record<string, GenericValidator> {
   return Object.fromEntries(
-    Object.entries(fields).flatMap(([fieldName, field]) => {
-      const meta = fieldMeta.decode(field);
-      if (meta === undefined) return [[fieldName, field]];
-      // The component holds a collaborative field; the row keeps only a searched text's rendered
-      // text, the string Convex's own index covers, and nothing for any other.
-      if (meta.merge.kind === "text" && searched.has(fieldName))
-        return [[fieldName, v.optional(v.string())]];
-      return [[fieldName, v.optional(v.any())]];
-    }),
+    Object.entries(fields).map(([fieldName, field]) => [
+      fieldName,
+      fieldMeta.decode(field) === undefined ? field : v.optional(v.any()),
+    ]),
   );
 }
 

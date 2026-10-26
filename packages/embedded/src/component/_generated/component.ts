@@ -1236,6 +1236,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { duties: number; versions: Array<string> },
         Name
       >;
+      selected: FunctionReference<
+        "query",
+        "internal",
+        {
+          hits: Array<{
+            field: string;
+            rowId: string;
+            table: string;
+            ts: bigint;
+          }>;
+        },
+        { selected: Array<boolean>; snap: bigint },
+        Name
+      >;
       stats: FunctionReference<
         "query",
         "internal",

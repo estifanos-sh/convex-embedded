@@ -43,14 +43,16 @@ export class Search {
    * The author's version (V): the text `doc`'s placement placed, and the row's filters as this
    * transaction reads them, settling the eligible version nearest below it in the same
    * transaction (D). A placement that finds the row gone writes and settles nothing: its delete
-   * owes the settlement.
+   * owes the settlement. One whose transaction already wrote the field's version rewrites that
+   * version (`#rewrite`).
    */
   async place(doc: Head, text: string): Promise<void> {
     if (doc.search === undefined) return;
+    if (await this.#rewrite(doc.field, doc.search, text)) return;
     const db = this.ctx.db;
     const snap = this.ctx.meta.getSnapshotTs();
     const below = await Search.nearest(db, doc.field, snap + 1n);
-    const version = await this.#version(doc.search, text, below?.version);
+    const version = await this.#version(doc.search, text, { drop: below?.version });
     if (version === null) return;
     await db.insert("searchMarks", {
       field: doc.field,
@@ -66,14 +68,16 @@ export class Search {
   /**
    * A filter write's version (V): the text `doc` renders and the row's filters as this
    * transaction reads them, owing its settlement to its `retire` job. It first adopts each
-   * settlement of the field whose job ended without running it.
+   * settlement of the field whose job ended without running it. One whose transaction already
+   * wrote the field's version rewrites that version (`#rewrite`).
    */
   async write(doc: Head, text: string): Promise<void> {
     if (doc.search === undefined) return;
+    if (await this.#rewrite(doc.field, doc.search, text)) return;
     await this.#adopt(doc.field);
     const db = this.ctx.db;
     const snap = this.ctx.meta.getSnapshotTs();
-    const version = await this.#version(doc.search, text, undefined);
+    const version = await this.#version(doc.search, text, {});
     if (version === null) return;
     await db.insert("searchMarks", {
       field: doc.field,
@@ -86,54 +90,89 @@ export class Search {
     await this.#owe(doc.field, snap, false, doc.search);
   }
 
-  /** A deleted row's settlement of `field`'s versions, owed to its `retire` job (D, `gone`). */
+  /**
+   * A deleted row's settlement of `field`'s versions, owed to its `retire` job (D, `gone`). A
+   * version its own transaction wrote goes with the row, its mark and settlement with it, so the
+   * delete settles what stood before that transaction.
+   */
   async gone(field: string, search: Searched): Promise<void> {
+    const db = this.ctx.db;
+    const current = await this.#current(field);
+    if (current !== null) {
+      await this.#retire(search, [current.version]);
+      await db.delete("searchMarks", current._id);
+      for await (const duty of db
+        .query("searchDuties")
+        .withIndex("by_field_and_ts", (q) => q.eq("field", field).eq("ts", db.vars.commitTs))) {
+        if (duty.job !== undefined) await this.ctx.scheduler.cancel(duty.job);
+        await db.delete("searchDuties", duty._id);
+      }
+    }
     await this.#owe(field, this.ctx.meta.getSnapshotTs(), true, search);
   }
 
   /**
-   * Every version of `doc`'s field deleted, its marks and settlements with them, and the row's
-   * plain copy emptied: a reset leaves the field empty, which no version holds.
+   * Every version of `field` the marks name deleted, with the marks: a reset leaves the field
+   * empty, which no version holds, and deletes its settlements itself.
    */
-  async clear(doc: Head): Promise<void> {
-    if (doc.search === undefined) return;
+  async clear(field: string, search: Searched): Promise<void> {
     const db = this.ctx.db;
     const versions: string[] = [];
     for await (const mark of db
       .query("searchMarks")
-      .withIndex("by_field_and_ts", (q) => q.eq("field", doc.field))) {
+      .withIndex("by_field_and_ts", (q) => q.eq("field", field))) {
       versions.push(mark.version);
       await db.delete("searchMarks", mark._id);
     }
-    for await (const duty of db
-      .query("searchDuties")
-      .withIndex("by_field_and_ts", (q) => q.eq("field", doc.field)))
-      await db.delete("searchDuties", duty._id);
-    await this.#retire(doc.search, versions, true);
+    if (versions.length > 0) await this.#retire(search, versions);
   }
 
   /**
    * The settlement `id` owes, run once: by its job, or by its adopter once its job ended. A
-   * settlement already run is gone, and runs nothing.
+   * settlement already run is gone, and runs nothing. A stale view older than this transaction's
+   * is refused `EMBEDDED_SNAPSHOT_STALE`, writing nothing, and its job then counts as ended.
    */
   async retire(id: Id<"searchDuties">): Promise<void> {
+    if (!(await this.#settle(id)))
+      throw hostedError(
+        "EMBEDDED_SNAPSHOT_STALE",
+        "search: a settlement's view is older than its transaction's",
+      );
+  }
+
+  /**
+   * Runs the settlement `id` owes, unless a stale view older than this transaction's answers it:
+   * then it writes nothing, and answers so.
+   */
+  async #settle(id: Id<"searchDuties">): Promise<boolean> {
     const duty = await this.ctx.db.get("searchDuties", id);
-    if (duty === null) return;
+    if (duty === null) return true;
     const settlement = await this.ctx.runQuery(
       internal.sequencer.settlement,
       { field: duty.field, ts: Search.committed(duty.ts), gone: duty.gone },
       { useStaleSnapshot: true },
     );
-    if (this.#stale(settlement.snap))
-      throw hostedError(
-        "EMBEDDED_SNAPSHOT_STALE",
-        `search: a settlement's view at ${settlement.snap} is older than its transaction's`,
-      );
-    if (settlement.drop !== null) await this.#retire(duty.search, [settlement.drop], false);
+    if (this.#stale(settlement.snap)) return false;
+    if (settlement.drop !== null) await this.#retire(duty.search, [settlement.drop]);
     for (const mark of settlement.release)
       if ((await this.ctx.db.get("searchMarks", mark)) !== null)
         await this.ctx.db.delete("searchMarks", mark);
     await this.ctx.db.delete("searchDuties", id);
+    return true;
+  }
+
+  /**
+   * Whether the version at `ts` of `field`, a hit of a search over the versions, counts (rule R):
+   * it is eligible and no newer mark is. A version whose mark is gone is being deleted.
+   */
+  static async selected(this: void, db: QueryCtx["db"], field: string, ts: bigint) {
+    const mark = await Search.#mark(db, field, ts);
+    if (mark === null || !(await Search.eligible(db, mark))) return false;
+    for await (const newer of db
+      .query("searchMarks")
+      .withIndex("by_field_and_ts", (q) => q.eq("field", field).gt("ts", ts)))
+      if (await Search.eligible(db, newer)) return false;
+    return true;
   }
 
   /**
@@ -264,7 +303,7 @@ export class Search {
       { useStaleSnapshot: true },
     );
     if (this.#stale(view.snap)) return;
-    for (const duty of view.duties) await this.retire(duty);
+    for (const duty of view.duties) if (!(await this.#settle(duty))) return;
   }
 
   async #owe(field: string, snap: bigint, gone: boolean, search: Searched): Promise<void> {
@@ -291,7 +330,37 @@ export class Search {
     return snap < this.ctx.meta.getSnapshotTs();
   }
 
-  async #version(search: Searched, text: string, drop: string | undefined) {
+  /**
+   * The version of `field` this transaction wrote, if any: its mark's `ts` is the transaction's
+   * commit timestamp, which an index range holds as the greatest int64 until it commits
+   * (docs/laws/commit-timestamps.md), so it is never a committed mark.
+   */
+  async #current(field: string): Promise<Mark | null> {
+    const db = this.ctx.db;
+    return await db
+      .query("searchMarks")
+      .withIndex("by_field_and_ts", (q) => q.eq("field", field).eq("ts", db.vars.commitTs))
+      .unique();
+  }
+
+  /**
+   * Whether this transaction already wrote `field`'s version, which then holds `text` and the
+   * filters as the transaction now reads them: a push runs its records as calls of one
+   * transaction, and a field takes one version, one mark and one settlement a transaction. The
+   * mark and settlement stand: the version still holds what the first writer's snapshot held.
+   */
+  async #rewrite(field: string, search: Searched, text: string): Promise<boolean> {
+    const current = await this.#current(field);
+    if (current === null) return false;
+    await this.#version(search, text, { replace: current.version });
+    return true;
+  }
+
+  async #version(
+    search: Searched,
+    text: string,
+    { drop, replace }: { drop?: string; replace?: string },
+  ) {
     const { version, table, id, field } = search;
     const written: unknown = await this.ctx.runMutation(Search.#handle(version), {
       table,
@@ -299,17 +368,14 @@ export class Search {
       field,
       text,
       ...(drop === undefined ? {} : { drop }),
+      ...(replace === undefined ? {} : { replace }),
     });
     return typeof written === "string" ? written : null;
   }
 
-  async #retire(search: Searched, versions: string[], empty: boolean): Promise<void> {
-    const { retire, table, id, field } = search;
-    await this.ctx.runMutation(Search.#handle(retire), {
-      table,
-      versions,
-      ...(empty ? { id, field } : {}),
-    });
+  async #retire(search: Searched, versions: string[]): Promise<void> {
+    const { retire, table } = search;
+    await this.ctx.runMutation(Search.#handle(retire), { table, versions });
   }
 
   static #handle(this: void, handle: string): FunctionHandle<"mutation"> {

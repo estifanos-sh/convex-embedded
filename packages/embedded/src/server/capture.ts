@@ -5,6 +5,7 @@ import type {
   GenericDatabaseReader,
   GenericDatabaseWriter,
   GenericDocument,
+  GenericMutationCtx,
   GenericQueryCtx,
   PaginationResult,
 } from "convex/server";
@@ -16,6 +17,7 @@ import { assertReplicatedTable, type EmbeddedSchemaPlacements } from "../schema/
 import type { Disclosure } from "../schema/disclosure";
 import { fieldValue } from "../schema/field";
 import { ProjectedQuery } from "./hosted";
+import { type Reader, type SearchFilterOf, Versioned } from "./versioned";
 import { DocumentSize } from "../lib/size";
 import { TableNumber } from "../lib/table";
 import { Numbers } from "./numbers";
@@ -42,7 +44,7 @@ export function memberKey(table: string, rowId: string): string {
  * projected to the replicated shape with its collaborative fields materialized, the rows a query
  * read for its subscription, and the rows a mutation wrote for its settlement.
  */
-export class Capture implements HostedWriter {
+export class Capture implements HostedWriter, Reader {
   private readonly real: HostedReader;
   private readonly tables: readonly string[];
   /** What a mutation wrote through this capture. */
@@ -94,7 +96,7 @@ export class Capture implements HostedWriter {
   /** Whether the run read a page, itself or through a query it called. */
   #paged = false;
   constructor(
-    ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">,
+    private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery" | "meta">,
     private readonly installation: Installation,
     /** What a query's handler reads; a mutation builds every field of each row it reads. */
     private readonly disclosure: Disclosure | undefined,
@@ -103,6 +105,8 @@ export class Capture implements HostedWriter {
     private readonly writes?: HostedWriter,
     /** Whether a query's run records its paginated read: a page's run does. */
     paging = false,
+    /** A mutation's stale reads, which its searches of versions read through. */
+    readonly stale?: GenericMutationCtx<GenericDataModel>["runQuery"],
   ) {
     this.real = ctx.db;
     this.lineages = new Lineages(ctx, installation);
@@ -138,6 +142,16 @@ export class Capture implements HostedWriter {
     if (table === undefined || id === undefined) return null;
     assertReplicatedTable(this.installation.tableNames, table);
     return this.project(table, await this.row(table, id));
+  }
+
+  /**
+   * The search `index` of `table` asks with `filter`, when the index names a collaborative text:
+   * read through the text's versions (docs/laws/search.md, rule R).
+   */
+  versioned(table: string, index: string, filter: SearchFilterOf): Versioned | undefined {
+    const field = this.installation.versioned.get(table)?.get(index);
+    if (field === undefined) return undefined;
+    return new Versioned(this.ctx, this.installation, this, table, index, field, filter);
   }
 
   query(table: string): ProjectedQuery {
@@ -217,13 +231,8 @@ export class Capture implements HostedWriter {
     this.collaborative(table, id, value, true);
     this.ledger.track(table, id, true);
     const next: GenericDocument = this.plainValue(table, value);
-    // A searched text's copy stays until the batch that sequences this replace's write rewrites it.
     const current = await this.row(table, id);
     this.#found(table, id, current);
-    for (const field of this.installation.searched.get(table) ?? []) {
-      const copy = current?.[field];
-      if (copy !== undefined) next[field] = copy;
-    }
     bounded(next, id.length);
     await this.writer().replace(table, id, next);
     this.#wrote(

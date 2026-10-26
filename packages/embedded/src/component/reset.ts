@@ -12,8 +12,8 @@ import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
  */
 const CLEARED = [
   "heads",
-  "searchMarks",
   "searchDuties",
+  "searchMarks",
   "rendered",
   "floors",
   "sweeps",
@@ -107,9 +107,11 @@ export class Reset {
     for (const table of CLEARED)
       for await (const doc of Reset.#query(ctx.db, table)) {
         if (await meter.spent()) return await Reset.start(ctx);
-        if ("search" in doc && "seq" in doc && doc.search !== undefined) {
+        // A head's or a settlement's versions go with the field's marks; a mark left once both
+        // are gone names a version already deleted.
+        if ("search" in doc && doc.search !== undefined && "field" in doc) {
           if (!(await meter.reserve(Meter.CALL))) return await Reset.start(ctx);
-          await search.clear(doc);
+          await search.clear(doc.field, doc.search);
         }
         await ctx.db.delete(table, doc._id);
       }

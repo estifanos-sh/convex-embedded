@@ -24,7 +24,8 @@ The adapter discovers device-capable functions and writes, beside the schema:
   page runs through on the deployment and the internal mutation each device write runs through,
   and the module's builders (`<module>.replicated.ts`), which it imports `replicated` from;
 - `convex/embeddedSearch.ts`, when a search index names a collaborative text: the internal
-  mutation that keeps its plain copy in its row.
+  functions that keep the text's search versions in `embeddedSearch_<table>`, which the
+  deployment's search reads.
 
 Commit them, and never edit them by hand. The adapter reads `convex/_generated`, so the first
 `convex dev --once` comes before the first build.

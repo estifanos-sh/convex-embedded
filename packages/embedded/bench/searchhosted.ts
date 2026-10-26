@@ -11,6 +11,10 @@ import { Versions } from "./versions";
 const seed = makeFunctionReference<"mutation">("titles:seed");
 const ids = makeFunctionReference<"query">("titles:ids");
 const edit = makeFunctionReference<"mutation">("titles:edit");
+const search = makeFunctionReference<"query">("titles:search");
+const create = makeFunctionReference<"mutation">("notes:create");
+const set = makeFunctionReference<"mutation">("notes:set");
+const type = makeFunctionReference<"mutation">("notes:edit");
 
 /**
  * The `search-hosted` scale gate (docs/laws/search.md, Hosted versions): one title typed `scale`
@@ -19,6 +23,12 @@ const edit = makeFunctionReference<"mutation">("titles:edit");
  * size, so what grows with `scale` is history alone. At rest the title holds one version, equal
  * to the text, and one mark: marks are bounded by versions in flight, never by history. The
  * documents each placement writes are read from the function log by table (`run.ts`).
+ *
+ * Each keystroke is followed by the same keystroke into a note's plain text, a collaborative text
+ * no search index names (`notes:edit`), so the function log holds a placement without versions,
+ * interleaved with the searched one, to tell their costs apart at each scale. Once typed, a search
+ * finds the title (`titles:search`, documents read at `scale` edits of its row); then `scale` more
+ * titles are seeded one a mutation and searched (documents read at `scale` rows).
  */
 export class SearchHostedCheck {
   constructor(private readonly setting: { url: string; scale: number; out: string | undefined }) {}
@@ -30,17 +40,21 @@ export class SearchHostedCheck {
     await hosted.mutation(seed, { run, n: 0, title: "alpha beta" });
     const [row] = (await hosted.query(ids, { run })) as { id: string; title: string }[];
     if (row === undefined) throw new Error("the seeded title is not there");
+    const note = (await hosted.mutation(create, {})) as string;
+    await hosted.mutation(set, { id: note, plain: "alpha beta" });
     const started = performance.now();
     for (let at = 0; at < scale; at += 1) {
       const typed = at % 2 === 0;
-      await hosted.mutation(edit, {
-        id: row.id,
-        pos: 10,
-        remove: typed ? 0 : 5,
-        text: typed ? " word" : "",
-      });
+      const change = { pos: 10, remove: typed ? 0 : 5, text: typed ? " word" : "" };
+      await hosted.mutation(edit, { id: row.id, ...change });
+      await hosted.mutation(type, { id: note, ...change, plain: true });
     }
     const typed = performance.now();
+    const edited = (await hosted.query(search, { run, query: "alpha" })) as unknown[];
+    const many = `${run}g`;
+    for (let n = 0; n < scale; n += 1)
+      await hosted.mutation(seed, { run: many, n, title: `gamma ${n}` });
+    const rows = (await hosted.query(search, { run: many, query: "gamma" })) as unknown[];
     const [now] = (await hosted.query(ids, { run })) as { id: string; title: string }[];
     const rest = await new Versions(hosted).rest(
       new Map([[row.id, now?.title ?? ""]]),
@@ -52,6 +66,8 @@ export class SearchHostedCheck {
       ...(rest.wrong === 0 ? [] : [`the title holds no exact version: ${rest.sample}`]),
       ...(rest.marks <= rest.live ? [] : [`${rest.marks} marks held at rest for ${rest.live} row`]),
       ...(rest.duties === 0 ? [] : [`${rest.duties} settlements owed at rest`]),
+      ...(edited.length === 1 ? [] : [`the typed title's search answered ${edited.length} rows`]),
+      ...(rows.length === 25 ? [] : [`the seeded titles' search answered ${rows.length} rows`]),
     ];
     const measured: Row = {
       browser: "node",

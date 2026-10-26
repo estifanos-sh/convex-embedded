@@ -1,6 +1,12 @@
-import { v } from "convex/values";
+import { makeFunctionReference } from "convex/server";
+import { type GenericId, v } from "convex/values";
 
 import { replicated } from "./embeddedTransport/titles.replicated";
+
+const edited = makeFunctionReference<
+  "mutation",
+  { id: GenericId<"titles">; pos: number; remove: number; text: string }
+>("titles:edit");
 
 /** The most rows one search answers in the `search` check. */
 const RESULTS = 25;
@@ -34,15 +40,27 @@ export const edit = replicated.mutation({
   },
 });
 
-/** The titles of `run` that `query` matches, best first, each by its `n`. */
+/** The titles of `run` that `query` matches, best first, each by its `n`: `limit` of them. */
 export const search = replicated.query({
-  args: { run: v.string(), query: v.string() },
-  handler: async (ctx, { run, query }) =>
+  args: { run: v.string(), query: v.string(), limit: v.optional(v.number()) },
+  handler: async (ctx, { run, query, limit }) =>
     (
       await ctx.db
         .query("titles")
         .withSearchIndex("search_title", (q) => q.search("title", query).eq("run", run))
-        .take(RESULTS)
+        .take(limit ?? RESULTS)
+    ).map(({ n, title }) => ({ n, title })),
+});
+
+/** `search` run by a mutation: its search reads what the mutation's transaction reads. */
+export const found = replicated.mutation({
+  args: { run: v.string(), query: v.string(), limit: v.optional(v.number()) },
+  handler: async (ctx, { run, query, limit }) =>
+    (
+      await ctx.db
+        .query("titles")
+        .withSearchIndex("search_title", (q) => q.search("title", query).eq("run", run))
+        .take(limit ?? RESULTS)
     ).map(({ n, title }) => ({ n, title })),
 });
 
@@ -60,9 +78,10 @@ export const ids = replicated.query({
 
 /** `n` titles of `run` reading `title`, in one mutation. */
 export const seedMany = replicated.mutation({
-  args: { run: v.string(), n: v.number(), title: v.string() },
-  handler: async (ctx, { run, n, title }) => {
-    for (let at = 0; at < n; at += 1) await ctx.db.insert("titles", { run, n: at, title });
+  args: { run: v.string(), n: v.number(), title: v.string(), from: v.optional(v.number()) },
+  handler: async (ctx, { run, n, title, from }) => {
+    for (let at = from ?? 0; at < (from ?? 0) + n; at += 1)
+      await ctx.db.insert("titles", { run, n: at, title });
     return null;
   },
 });
@@ -100,6 +119,37 @@ export const move = replicated.mutation({
   args: { id: v.id("titles"), run: v.string() },
   handler: async (ctx, { id, run }) => {
     await ctx.db.patch(id, { run });
+    return null;
+  },
+});
+
+/**
+ * `text` typed into title `id` at `pos` by two nested calls of one transaction, half each: two
+ * writes of one searched field at one commit timestamp.
+ */
+export const twice = replicated.mutation({
+  args: { id: v.id("titles"), pos: v.number(), text: v.string() },
+  handler: async (ctx, { id, pos, text }) => {
+    const chars = Array.from(text);
+    const half = Math.floor(chars.length / 2);
+    await ctx.runMutation(edited, { id, pos, remove: 0, text: chars.slice(0, half).join("") });
+    await ctx.runMutation(edited, {
+      id,
+      pos: pos + half,
+      remove: 0,
+      text: chars.slice(half).join(""),
+    });
+    return null;
+  },
+});
+
+/** Title `id` moved to `run`, its text written again unchanged in the same patch. */
+export const retitle = replicated.mutation({
+  args: { id: v.id("titles"), run: v.string() },
+  handler: async (ctx, { id, run }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) throw new Error(`title ${id} not found`);
+    await ctx.db.patch(id, { run, title: row.title });
     return null;
   },
 });

@@ -664,6 +664,11 @@ export const embeddedManifest = {
       placement: "replicated",
       visibility: "public",
     },
+    found: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
     ids: {
       kind: "query",
       placement: "replicated",
@@ -684,6 +689,11 @@ export const embeddedManifest = {
       placement: "replicated",
       visibility: "public",
     },
+    retitle: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
     search: {
       kind: "query",
       placement: "replicated",
@@ -700,6 +710,11 @@ export const embeddedManifest = {
       visibility: "public",
     },
     stagedSearch: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+    twice: {
       kind: "mutation",
       placement: "replicated",
       visibility: "public",
@@ -781,10 +796,10 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "0ac5c87ce92f6b0c49364f798d393089d571fca2dc2aa5c4c072f4ade88bbf1a";
+export const moduleGraphHash = "c384f02a6413313e6d0d9e034455da407150ecc808e13fc43c271e1ac0d97ee2";
 
 // The SHA-256 of the device pack's manifest built from these sources, which the deployment names.
-export const packDigest = "c086b8c59277d3f4a8776f2e5426b64637f330b2c92952a5ce8413d75afb8e6c";
+export const packDigest = "ee05fecdc7e8b3442afadcec96bc049db0ada40eadd7fccf51abbddf28a2bf48";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

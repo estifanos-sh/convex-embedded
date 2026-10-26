@@ -1050,7 +1050,9 @@ export const version = mutation({
         const head = heads.get(field);
         if (head?.search === undefined) continue;
         const read = await new Hosted(head.field, head.kind).read(ctx.db, base, head);
-        await search.write(head, read.text ?? "");
+        if (read.text === undefined)
+          throw new EmbeddedInvariantError(`sequencer: searched field ${field} renders no text`);
+        await search.write(head, read.text);
       }
     }
     return null;
@@ -1082,6 +1084,31 @@ export const owing = internalQuery({
     snap: ctx.meta.getSnapshotTs(),
     owes: await Search.owes(ctx.db, field, ts),
   }),
+});
+
+/**
+ * Which of `hits`, versions a search over a searched text's versions ranked, count (rule R,
+ * `Search.selected`), each by its row and its version's commit timestamp, and the snapshot that
+ * answered: a mutation's search reads it on a stale view.
+ */
+export const selected = query({
+  args: {
+    hits: v.array(
+      v.object({ table: v.string(), rowId: v.string(), field: v.string(), ts: v.int64() }),
+    ),
+  },
+  returns: v.object({ snap: v.int64(), selected: v.array(v.boolean()) }),
+  handler: async (ctx, { hits }) => {
+    const lineages = await new Lineage(ctx.db).of(
+      hits.map(({ table, rowId }) => ({ table, id: rowId })),
+    );
+    const selected = [];
+    for (const [at, { table, rowId, field, ts }] of hits.entries())
+      selected.push(
+        await Search.selected(ctx.db, Lineage.ref(table, lineages[at] ?? rowId, field), ts),
+      );
+    return { snap: ctx.meta.getSnapshotTs(), selected };
+  },
 });
 
 /** The settlements of `field` whose jobs ended without running them, on a stale view. */

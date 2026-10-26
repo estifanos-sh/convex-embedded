@@ -77,17 +77,18 @@ searched text's versions (`embeddedSearch_<table>`, "Search", Hosted versions).
   application's `embeddedSearch_<table>`, and their marks and owed settlements in the component
   (`searchMarks`, `searchDuties`). A component writes no app table, so the bundler generates,
   beside every application's `embedded.generated.ts`, a Convex module of its own
-  (`embeddedSearch.ts`) whose internal mutations `version` (a version written, the row's plain
-  copy beside it, the version it settles deleted) and `retire` (versions deleted) reach the
-  table; the push or hosted write that starts the field hands their handles
-  (`createFunctionHandle`) and the row and field to the head (`heads.search`), and every
-  placement that moves the text (a sequencer batch, or a hosted write's in its own transaction)
-  calls `version` with the text it placed, in that transaction (`runMutation`). Until the
-  deployment's search reads versions, the row also keeps the rendered text as a plain string,
-  which `version` writes. No run of a mutation writes text there: a hosted search reads
-  sequenced text, never text a run wrote that nothing placed. A record of
-  any other field writes nothing to the app row, so it runs again no query that reads only the
-  row.
+  (`embeddedSearch.ts`) whose internal mutations `version` (a version written, the version it
+  settles deleted) and `retire` (versions deleted) reach the table, and whose internal query
+  `hits` pages the versions a search ranks, which a mutation's search reads on a stale view; the
+  push or hosted write that starts the field hands their handles (`createFunctionHandle`) and the
+  row and field to the head (`heads.search`), and every placement that moves the text (a
+  sequencer batch, or a hosted write's in its own transaction) calls `version` with the text it
+  placed, in that transaction (`runMutation`). The app row holds no text of the field: the hosted
+  schema declares a searched text as it declares every collaborative field, and the table's
+  `searchIndex` naming it is declared on `embeddedSearch_<table>` alone, where the deployment's
+  search reads it ("Search", rule R). No run of a mutation writes text there: a hosted search
+  reads sequenced text, never text a run wrote that nothing placed. A record writes nothing to
+  the app row for a collaborative field, so it runs again no query that reads only the row.
 - A text's value is its head's view: the view tree holds the visible content and its digest
   together, so a placement splices the view leaves it changes and rehashes their path, and nothing
   holds the value a second time. Beside the head of a field of any other kind, the component keeps

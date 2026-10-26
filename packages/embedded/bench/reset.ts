@@ -89,7 +89,7 @@ class Sent {
  *    until the reset ends; the reset runs in slices (counted from the function log) to the stamp;
  *    every answer a hosted watch received is the old state, the refusal, or the reset state, never
  *    a mix; the device's first answer is the reset state; the app's plain columns and rows stand,
- *    every collaborative field is its kind's empty value, the searched copy is emptied; a write
+ *    every collaborative field is its kind's empty value, the search finds no title; a write
  *    after it lands, and another fresh device converges on it. Each refusal of the device's own
  *    round trips reaches it only after the identity answer that the reset ended (`Tamper.late`),
  *    an order Convex may send them in: the device reads its identity once more for them, and

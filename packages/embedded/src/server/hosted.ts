@@ -118,7 +118,10 @@ export class ProjectedQuery implements HostedQuery {
     ...args: Parameters<HostedQuery["withSearchIndex"]>
   ): OrderedQuery<GenericTableInfo> {
     assertReplicatedIndex(this.capture.placements, this.table, args[0]);
-    return this.next((query) => query.withSearchIndex(...args), {}, null);
+    const versioned = this.capture.versioned(this.table, args[0], args[1]);
+    if (versioned === undefined)
+      return this.next((query) => query.withSearchIndex(...args), {}, null);
+    return this.next(() => versioned.again(), {}, null);
   }
 
   order(order: "asc" | "desc"): OrderedQuery<GenericTableInfo> {

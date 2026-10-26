@@ -99,10 +99,8 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   text's terms, rendered as it stands, a row deleted drops them, rendered the same way, and a
   field released (the Held law) drops its terms with it; a row filed under its hosted id leaves
   its minted id before its field moves, so each id's terms are rendered from the field it names. The deployment keeps a searched text
-  as versions ("Hosted versions" below), and, until its search reads them, the rendered text as a
-  plain string in the app row too (`v.optional(v.string())` in the hosted schema), written beside
-  each version a placement writes, so Convex's own index covers the sequenced text ("App tables
-  and the component"). A device search and a hosted search over the same
+  as versions ("Hosted versions" below), which its search reads (rule R); the app row holds none
+  of the text ("App tables and the component"). A device search and a hosted search over the same
   titles agree once the device holds what the deployment does (`bench/run.ts --host node --venue backend
   --workloads search`). A plain text's edit is indexed by what it changed: the overlay's text
   before the operation and after it, two versions of one rope sharing every subtree the
@@ -163,7 +161,14 @@ writes one, and `retire` deletes versions.
   gap holds no mark: a placement that a filter write committed inside of conflicts on the row, and
   a filter write a placement committed inside of conflicts on the head. Those are the only
   conflicts versions add, the batch's against an application write, as two Convex writers of one
-  document meet ("Fields", Hosted, Concurrency).
+  document meet ("Fields", Hosted, Concurrency). No writer writes the app row.
+- **One version a transaction.** A field takes at most one version, one mark and one settlement
+  a transaction: a push runs its records as calls of one transaction, sharing its commit
+  timestamp. A writer first looks for the field's mark at `db.vars.commitTs` (an index range
+  holds it as the greatest int64 until commit, "Commit timestamps"): a later placement or filter
+  write of the same transaction rewrites that version (`replace`) with its text and the filters
+  it reads, its mark and settlement standing, and a delete of the row deletes the version, its
+  mark and its settlement, and owes its own `gone`.
 - **D (settlement).** Each version is settled once: an author's in its own transaction, a filter
   write's by its `retire`. Settling deletes the version itself when it is ineligible, and
   otherwise the eligible version nearest below it. A row's delete owes a `retire` too (`gone`),
@@ -185,7 +190,32 @@ writes one, and `retire` deletes versions.
 
 At rest each live row whose searched text has a head holds exactly one version, equal to the
 text its head renders and to its filters; a deleted row holds none, and no settlement is owed.
-Until the deployment's search reads versions, it reads the app row's copy.
+
+**R (what a hosted search answers).** A `withSearchIndex` on the deployment through an index
+naming a collaborative text runs Convex's search over `embeddedSearch_<table>`, with the
+application's own filter (`server/versioned.ts`). A ranked version is a hit, and a hit counts when
+its version is eligible and no newer mark of its field is (`sequencer:selected`, one call for
+every hit a read takes, reading each hit's mark, its gap and the marks above it), and its row
+stands holding the filters the search holds and passing the query's `.filter`. The rows answer in
+Convex's order: score, then the newer row. Convex streams equal scores newest version first; a
+version is created no earlier than its row, so once the stream reaches a version created at `c`,
+every unseen version of that score belongs to a row created at or before `c`, and every counted
+hit of that score whose row is newer than `c` is final. Hits of one score are told by their
+facts (`server/terms.ts`: the frequency of every term the query may score, and the field norm),
+and each run of them is ordered by its rows. A read takes what its caller still asks (`take`,
+`first`) or twice its last (`collect`, iteration), and stops once that many rows are final: it
+reads past its answer only the rest of the tie run its last row stands in. The only bounds are
+Convex's: a search that needs a version past the 1,024 Convex ranks only to order rows it already
+holds is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, and one whose caller asks past them meets
+Convex's own refusal. A page (`paginate`) is Convex's page of versions, its cursor over versions,
+answering the rows its hits count for, a run of equal score ordered within the page.
+
+A query reads the versions, marks and rows as Convex reads them. A mutation's search reads the
+versions (`embeddedSearch:hits`) and their marks on a stale view (`useStaleSnapshot`), so no
+settlement or sweep it never sees conflicts with it, and refuses a view older than its
+transaction's `EMBEDDED_SNAPSHOT_STALE`; it then reads each counted hit's row and version in its
+own transaction, so a real change to either (a placement deletes the version it succeeds)
+conflicts, as in Convex.
 
 Where versions part from one indexed document per row:
 
@@ -199,6 +229,12 @@ Where versions part from one indexed document per row:
    filter write adopts it; a deleted row's is not adopted.
 6. A write that runs no function (a dashboard edit) writes no version: its row's versions wait for
    the next function's write, and a dashboard delete leaves its versions.
-7. A search reads about three documents per hit once it reads versions (the hit, its mark, the
-   row); writes are a version, its mark and its predecessor's delete per placement, and bytes per
-   placement grow with the text, as plain Convex's rewrite of the row does.
+7. A search reads about three documents per hit (the hit, its mark, the row), and past its
+   answer the rest of the tie run its last row stands in; writes are a version, its mark and its
+   predecessor's delete per placement, and bytes per placement grow with the text, as plain
+   Convex's rewrite of the row does.
+8. Equal scores from different terms (equal `f32` sums of different term frequencies, which only
+   the document frequencies Convex does not expose tell apart) are ordered newest version first,
+   not newest row first; equal scores of equal facts are ordered by row, as Convex orders them.
+9. A mutation's search reads versions committed at its snapshot: a version its own transaction
+   wrote is not in it, and a row that would newly match after its snapshot is not validated.

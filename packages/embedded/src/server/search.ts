@@ -1,4 +1,10 @@
-import { createFunctionHandle, makeFunctionReference } from "convex/server";
+import {
+  createFunctionHandle,
+  type GenericDocument,
+  makeFunctionReference,
+  type PaginationResult,
+} from "convex/server";
+import type { Value as ConvexValue } from "convex/values";
 
 import type { StoreTables } from "../schema/define";
 import { root } from "../schema/disclosure";
@@ -17,6 +23,20 @@ export class SearchCopy {
   static readonly MODULE = "embeddedSearch";
   static readonly #VERSION = makeFunctionReference<"mutation">(`${SearchCopy.MODULE}:version`);
   static readonly #RETIRE = makeFunctionReference<"mutation">(`${SearchCopy.MODULE}:retire`);
+  /** A page of a versions search on a stale view, which a mutation's search reads. */
+  static readonly HITS = makeFunctionReference<
+    "query",
+    {
+      table: string;
+      index: string;
+      field: string;
+      query: string;
+      filters: readonly { field: string; value: ConvexValue | undefined }[];
+      cursor: string | null;
+      numItems: number;
+    },
+    { snap: bigint } & PaginationResult<GenericDocument>
+  >(`${SearchCopy.MODULE}:hits`);
 
   #handles: Promise<{ version: string; retire: string }> | undefined;
 
@@ -32,6 +52,26 @@ export class SearchCopy {
           new Set(
             (table.searchIndexes ?? []).flatMap(({ fields: [field] }) =>
               field !== undefined && merge.has(field) ? [field] : [],
+            ),
+          ),
+        ];
+      }),
+    );
+  }
+
+  /**
+   * The search indexes naming a collaborative text, by table, each with the text it names: a
+   * search through one reads the text's versions (docs/laws/search.md, rule R).
+   */
+  static indexes(this: void, { tables }: StoreTables): Map<string, Map<string, string>> {
+    return new Map(
+      tables.map((table) => {
+        const merge = new Set(table.mergeFields?.map(({ field }) => field));
+        return [
+          table.name,
+          new Map(
+            (table.searchIndexes ?? []).flatMap(({ name, fields: [field] }) =>
+              field !== undefined && merge.has(field) ? [[name, field] as const] : [],
             ),
           ),
         ];

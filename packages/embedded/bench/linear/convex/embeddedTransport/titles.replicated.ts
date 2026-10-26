@@ -20,6 +20,11 @@ const embedded = new Module({
         placement: "replicated",
         visibility: "public",
       },
+      found: {
+        kind: "mutation",
+        placement: "replicated",
+        visibility: "public",
+      },
       ids: {
         kind: "query",
         placement: "replicated",
@@ -40,6 +45,11 @@ const embedded = new Module({
         placement: "replicated",
         visibility: "public",
       },
+      retitle: {
+        kind: "mutation",
+        placement: "replicated",
+        visibility: "public",
+      },
       search: {
         kind: "query",
         placement: "replicated",
@@ -56,6 +66,11 @@ const embedded = new Module({
         visibility: "public",
       },
       stagedSearch: {
+        kind: "mutation",
+        placement: "replicated",
+        visibility: "public",
+      },
+      twice: {
         kind: "mutation",
         placement: "replicated",
         visibility: "public",
