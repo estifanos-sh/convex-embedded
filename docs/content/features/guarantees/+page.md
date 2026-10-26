@@ -163,7 +163,8 @@ holding its row discloses it at seq 0, read or not, with no capability while the
 no secret. Once the field starts, a page whose run does not read it discloses it lazily again,
 and the device drops the empty value it held, so it is never read as that value. A field no held page discloses is held only as its manifest, never as its empty value:
 a read of it loads while connected and is refused `EMBEDDED_FIELD_PENDING` offline, and a mutation
-reading or writing it is refused `EMBEDDED_FIELD_PENDING` with nothing committed.
+reading or writing it commits nothing on the device: while connected the deployment runs it, and
+offline it is refused `EMBEDDED_FIELD_PENDING`.
 
 The deployment keeps a field's log from its floor up, with the bases that rebuild canonical state
 at every seq past it; it collects below the floor as its meter leaves room. The floor never passes

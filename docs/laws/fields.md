@@ -92,8 +92,9 @@ renders, which the handler reads. A mutation that
 writes a field more than once authors one record of it, from the base to the last value written,
 and a read of the row later in the same mutation returns the value written (Convex's
 read-your-writes). A write that leaves the value equal to its base authors nothing. A field the device holds only as a manifest, which no held query discloses,
-has no base on the device, so a write to it is refused `EMBEDDED_FIELD_PENDING` ("Disclosure"): the
-query that reads it is what authorizes the device to hold it. A field a held query discloses whose
+has no base on the device, so a write to it records nothing there: online the deployment runs the
+call, offline it is refused `EMBEDDED_FIELD_PENDING` ("Disclosure"); the query that reads it is what
+authorizes the device to hold it. A field a held query discloses whose
 state has not landed yet is waited for while the deployment is reachable, the mutation running once
 it lands, and refused `EMBEDDED_FIELD_PENDING` offline ("Disclosure"). A `replace` names every collaborative
 field (`EMBEDDED_INVALID_ARGUMENT` otherwise, as Convex refuses a missing field), so no field is

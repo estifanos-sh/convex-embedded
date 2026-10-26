@@ -50,8 +50,10 @@ a field no held page discloses only as its manifest, never as its empty value: a
 reading it loads while connected, its own page disclosing the field, and answers once it lands
 (a query call is the first answer of a watch the core opens for it, on every host);
 offline it is refused `EMBEDDED_FIELD_PENDING`; and a mutation reading or writing it, a blind
-`patch` included, is refused `EMBEDDED_FIELD_PENDING` with nothing committed, online or offline,
-since no page authorizes its history and its record would stand on a state the device never held. A
+`patch` included, commits and records nothing on the device, since no page authorizes its history
+and its record would stand on a state the device never held: while the deployment is reachable the
+call goes to the deployment, which reads the field's value, and answers what it answers ("Settlement",
+a refusal online), so online it is never refused; offline it is refused `EMBEDDED_FIELD_PENDING`. A
 field a held page discloses that has not landed yet (the page's row lands before the field's state
 does) is waited for, never refused, while the deployment is reachable: a mutation reading or
 writing it commits and records nothing, runs again once the field lands (an event: the feed's

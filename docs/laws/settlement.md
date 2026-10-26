@@ -138,7 +138,8 @@ decided there by its record's replay; one that throws commits and records nothin
 itself is sent, as a client's call of the mutation (a hosted run, `crates/kernel/src/dispatch.rs`,
 `decides`), and answers what the deployment answers, its value or its error; what it wrote reaches
 the device through the pages that hold it. Online the store is only part of what a handler reads
-(a row a released page showed has left the device, a row no held page lists was never on it), so
+(a row a released page showed has left the device, a row no held page lists was never on it, a
+field no held page discloses is only a manifest), so
 the device's throw is no answer, as a query that showed a row is no proof a mutation finds it
 (Principle 1). The call is a barrier in the push queue, never in the run queue: it is sent once
 the pushes queued before it have settled, the pushes queued after it are sent once it is
@@ -147,8 +148,9 @@ it runs on the device and resolves at once, as ever. Offline, or once the deploy
 reach before the call was sent, the store is the device's whole truth: the mutation runs on the
 device again and its outcome is the answer. A call the deployment was sent waits for its answer as
 any hosted mutation does, and nothing else waits for it. A refusal of the device's own is not the
-handler's throw and stays the device's: a bound, a field held only as a manifest, what a device
-does not run (above and "Disclosure").
+handler's throw and stays the device's: a bound, what a device does not run (above). A field
+held only as a manifest is the deployment's: online, a run refused on it goes to the deployment
+as a throw does, and offline it is refused ("Disclosure").
 
 Optimistic updates: `client.mutation(ref, args, { optimisticUpdate })` (and `useMutation`'s
 `withOptimisticUpdate`) runs the update as Convex's client runs it

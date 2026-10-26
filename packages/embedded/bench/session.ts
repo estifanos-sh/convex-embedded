@@ -78,6 +78,8 @@ const EXPECTED =
   /^console: (WebSocket connection to '[^']*' failed|Failed to load resource|ConvexEmbeddedStoreHeldError)/;
 /** The largest page `documents:read` answers, which holds every document of a session. */
 const READ_LIMIT = 64;
+/** The documents the page's own button creates offline, each titled as it is created. */
+const BURST = 40;
 
 /**
  * The `session` product check (browsers): a day in the life of the notes demo
@@ -91,11 +93,14 @@ const READ_LIMIT = 64;
  * 2. `offline`: the browser's network and the hop go down, and the page reloads offline: it must
  *    boot from the shell and read its store (docs/laws/offline-shell.md, Cold).
  * 3. `edits`: offline, two title edits and two likes of one document, an edit and then a delete of
- *    another, title edits of two more, a plain `updatedAt` patch of a fifth, and a new document.
+ *    another, title edits of two more, a plain `updatedAt` patch of a fifth, a new document, and
+ *    a burst of `BURST` documents made by the page's own button, each titled through its input.
  * 4. `return`: the network returns with the hop holding the first dial's upgrade unanswered,
  *    which `connectionState()` must read unconnected, then carrying it through (settlement.md);
  *    while the device syncs its offline writes, a plain Convex client edits the titles of two of
- *    the same documents, likes the first and patches the fifth's `updatedAt`.
+ *    the same documents, likes the first and patches the fifth's `updatedAt`, and the page types
+ *    into the title of each burst document: a field the device holds only as a manifest is
+ *    waited for online, never refused (docs/laws/disclosure.md).
  * 5. `hosted`: online, the device and that client edit the titles of the same two documents and
  *    like the first at once.
  * 6. `search`: the device's search finds the edited documents as the deployment's does, the
@@ -118,6 +123,8 @@ export class SessionCheck {
   private readonly gate: Gate;
   private readonly written = new Map<string, Written>();
   private readonly steps: Step[] = [];
+  /** The documents the client creates offline beside the page's burst. */
+  private readonly burst: Written[] = [];
   /** The session's words: each a token of its own, so a search and a count find exactly it. */
   private words = 0;
   private thrown = 0;
@@ -327,7 +334,26 @@ export class SessionCheck {
     await device.mutation(WRITE, { id: await this.id(device, stamped), updatedAt: stamp });
     stamped.stamps.push(stamp);
     await this.create(device, DOCUMENTS);
+    for (let n = 0; n < BURST; n += 1) {
+      await device.page.getByLabel("Create document").click();
+      await this.retitle(device, `b${n}`);
+      await device.page.getByLabel("Document title").press("Enter");
+      await device.page.keyboard.type(`body ${n}`);
+      const slug = `burst-${this.tag}-${n}`;
+      const word = this.word();
+      this.burst.push({ slug, words: [word], likes: 0, deleted: false, stamps: [] });
+      await device.mutation(WRITE, { slug, title: `Burst ${n} ${word}` });
+    }
+    this.note(`${BURST} documents created and titled by the page, ${BURST} by the client`);
     return [];
+  }
+
+  /** Types ` word` at the end of the selected document's title, as a user does. */
+  private async retitle(device: BrowserReplica, word: string): Promise<void> {
+    const input = device.page.getByLabel("Document title");
+    await input.click();
+    await input.press("End");
+    await input.pressSequentially(` ${word}`);
   }
 
   private async returned(device: BrowserReplica): Promise<string[]> {
@@ -342,7 +368,35 @@ export class SessionCheck {
         `connectionState() read connected while the hop held the upgrade unanswered: ${JSON.stringify(hanging)}`,
       );
     this.gate.release();
-    await this.hostedEdits();
+    const rows = device.page.locator(".documentList .documentRow", { hasText: /Untitled b\d/ });
+    await Promise.all([
+      this.hostedEdits(),
+      (async () => {
+        for (let n = 0; n < BURST; n += 1) {
+          await rows.nth(n).click();
+          await this.retitle(device, `o${n}`);
+        }
+      })(),
+      (async () => {
+        for (const written of this.burst) {
+          try {
+            await this.append(device, written);
+          } catch (error) {
+            failures.push(
+              `a title edit of ${written.slug} as it syncs threw: ${Verdict.message(error)}`,
+            );
+          }
+        }
+      })(),
+    ]);
+    await this.within(device.idle(), "idle after the burst", failures);
+    for (const written of this.burst) {
+      try {
+        await this.append(device, written);
+      } catch (error) {
+        failures.push(`a title edit of ${written.slug} once idle threw: ${Verdict.message(error)}`);
+      }
+    }
     return failures;
   }
 
@@ -584,6 +638,8 @@ export class SessionCheck {
     for (const line of logged.filter((line) => EXPECTED.test(line)))
       at(`the page logged: ${line.slice(0, 120)}`);
     if (thrown.length > 0) failures.push(`the page threw or logged: ${thrown.join(" | ")}`);
+    const alerts = await device.page.getByRole("alert").allTextContents();
+    if (alerts.length > 0) failures.push(`the page shows: ${alerts.join(" | ")}`);
     if (device.refused !== undefined) {
       failures.push(`a watch was refused: ${device.refused}`);
       device.refused = undefined;
