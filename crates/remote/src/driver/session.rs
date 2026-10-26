@@ -14,13 +14,13 @@ use crate::{
     codec::Object,
     config::{RemoteConfig, RemoteFunction, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY},
     protocol,
-    push::ReplicaId,
+    push::{ReplicaId, CAPABILITY_REFUSALS},
     store::Store,
     sync::{
         Answered, AuthenticationToken, ClientMessage, FunctionResult, SerializedArgs,
         ServerMessage, SessionId, SessionRequestSeqNumber, SubscriberId, SyncClient, Value,
     },
-    ConvexArgs, RemoteError, RemoteResult, RemoteTick,
+    ConvexArgs, RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
 };
 
 /// Fresh tokens the deployment may refuse before a session runs unauthenticated: Convex's
@@ -793,6 +793,44 @@ pub(crate) fn function_result_error(function_name: &str, result: &FunctionResult
             )),
         },
     }
+}
+
+/// A capability the deployment refused (`CAPABILITY_CODES`), as its typed cause: the code and
+/// refusal its `ConvexError` data carries and the deployment's words, which production redaction
+/// leaves in the data while the error's message reads `Server Error`. Nothing for any other result.
+pub(crate) fn capability_refusal(
+    function_name: &str,
+    result: &FunctionResult,
+) -> Option<RemoteMutationCause> {
+    let FunctionResult::ConvexError(error) = result else {
+        return None;
+    };
+    if convex_error_code(&error.data) != Some("EMBEDDED_INVALID_ARGUMENT") {
+        return None;
+    }
+    let Value::Object(fields) = &error.data else {
+        return None;
+    };
+    let refusal = match fields.get("refusal") {
+        Some(Value::String(refusal)) => CAPABILITY_REFUSALS
+            .into_iter()
+            .find(|known| known == refusal)?,
+        _ => return None,
+    };
+    let message = match fields.get("message") {
+        Some(Value::String(message)) => message.as_str(),
+        _ => error.message.as_str(),
+    };
+    Some(refused(function_name, refusal, message))
+}
+
+#[cold]
+#[inline(never)]
+fn refused(function_name: &str, refusal: &str, message: &str) -> RemoteMutationCause {
+    RemoteMutationCause::new(
+        Some("EMBEDDED_INVALID_ARGUMENT"),
+        &format!("{function_name} refused the capability ({refusal}): {message}"),
+    )
 }
 
 fn convex_error_code(data: &Value) -> Option<&str> {

@@ -24,7 +24,7 @@ use crate::{
         RuntimeWireIdentity,
     },
     sync::FunctionResult,
-    RemoteError, RemoteResult, RemoteTick,
+    RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
 };
 
 /// One record a call carries, beside the mutation it is the record of, by the counter the device
@@ -472,9 +472,12 @@ impl PushLane {
                     taken.push((pin.field, pin.seq));
                 }
                 Pinned::Refused(refusal) => {
-                    tick.notice(format!(
-                        "field {}: its pin was refused ({refusal}); disclosing it again",
-                        pin.field
+                    tick.notice(RemoteMutationCause::new(
+                        Some("EMBEDDED_INVALID_ARGUMENT"),
+                        &format!(
+                            "field {}: its pin was refused ({refusal}); disclosing it again",
+                            pin.field
+                        ),
                     ));
                     if let Some(capability) = pin.capability {
                         self.refused.insert(pin.field, capability);

@@ -1728,7 +1728,8 @@ impl RowsLane {
             replica.as_str(),
             self.epoch,
         )?;
-        let room = Limits::FUNCTION_ARGUMENT_BYTES.saturating_sub(Value::Object(frame).size());
+        let room = Limits::FUNCTION_ARGUMENT_BYTES
+            .saturating_sub(Value::Array(vec![Value::Object(frame)]).size());
         let mut used = 0;
         let mut pages = Vec::new();
         let mut named = Vec::new();

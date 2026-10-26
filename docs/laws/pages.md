@@ -128,10 +128,12 @@ handing the capability of the seq it reaches. A feed read or a snapshot under no
 another caller's or field's, and a feed read under one minted at a seq below the log's floor, is
 `EMBEDDED_INVALID_ARGUMENT` (`capabilityMissing`, `capabilityForeign`, `capabilityStale`), as is a
 snapshot of a field its row's deletion collected (`capabilityStale`), and a
-fresh page answer discloses the field again; a device refused so reports it, keeps the field's
+fresh page answer discloses the field again; a device refused so reports it under that code and
+refusal, keeps the field's
 snapshot owed and opens it again once a page discloses the field under another capability, and no
 refusal ends its replication or holds it in `error`: the deployment is still reachable, so no watch
-answers from the store for it. A field the device never held, or one whose log is collected past the seq it holds,
+answers from the store for it; any other failure of a feed read or a snapshot request is the
+session's failure. A field the device never held, or one whose log is collected past the seq it holds,
 installs a snapshot instead, as does one it holds at seq 0 while a page discloses a later seq, and one whose feed answers nothing past
 the seq it holds under a capability past it, since the log keeps every entry from the floor up:
 every field that owes one installing at once, each apart (the deployment holds each replica's

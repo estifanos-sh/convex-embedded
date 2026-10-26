@@ -348,7 +348,7 @@ impl Pin {
 }
 
 /// Why the deployment refused a capability (`CAPABILITY_CODES`), each `EMBEDDED_INVALID_ARGUMENT`.
-const CAPABILITY_REFUSALS: [&str; 3] =
+pub(crate) const CAPABILITY_REFUSALS: [&str; 3] =
     ["capabilityMissing", "capabilityForeign", "capabilityStale"];
 
 /// What the deployment did with one pin a call carried (`component/sequenced/pins.ts`

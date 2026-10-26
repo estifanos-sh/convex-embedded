@@ -12,7 +12,7 @@ use value::Limits;
 use super::{
     dispatch::{local_id_of, PushLane},
     ops::Waiter,
-    session::{function_result_error, Session},
+    session::{capability_refusal, function_result_error, Session},
     subscription::{Disclosure, Row},
 };
 use crate::{
@@ -318,8 +318,11 @@ impl Feeds {
                 session.base.unsubscribe(subscriber);
             }
         }
+        // `next` goes on: a snapshot request the left partition put on the wire answers under
+        // its number later, and must find no request of this one under it.
         *self = Self {
             seen: self.seen,
+            next: self.next,
             ..Self::default()
         };
     }
@@ -801,12 +804,9 @@ impl Feeds {
                         session.base.settle(subscriber);
                     }
                 }
-                // The deployment's `capabilityStale` reaches the device untyped (`Server Error`),
-                // so every refused read heals alike: the pages that disclose the field are read
-                // again.
                 refused => {
                     session.base.settle(subscriber);
-                    tick.notice(function_result_error(WIRE_ENDPOINT_PULL, &refused).cause());
+                    Self::report(&mut tick, WIRE_ENDPOINT_PULL, &refused);
                     self.unsubscribe(session, &reference);
                     self.stale.extend(self.disclosing(&reference));
                 }
@@ -1103,8 +1103,8 @@ impl Feeds {
         entries: Vec<(Value, String)>,
         frame: &dyn Fn(Vec<Value>) -> ConvexArgs,
     ) -> Vec<(Vec<Value>, Vec<String>)> {
-        let room =
-            Limits::FUNCTION_ARGUMENT_BYTES.saturating_sub(Value::Object(frame(Vec::new())).size());
+        let room = Limits::FUNCTION_ARGUMENT_BYTES
+            .saturating_sub(Value::Array(vec![Value::Object(frame(Vec::new()))]).size());
         let mut chunks = Vec::new();
         let mut fields = Vec::new();
         let mut named = Vec::new();
@@ -1170,6 +1170,15 @@ impl Feeds {
         Ok(tick)
     }
 
+    /// A refused feed read or snapshot request, reported: a capability refusal, which a page's
+    /// disclosure heals, as a notice under its typed code; any other as the session's failure.
+    fn report(tick: &mut RemoteTick, endpoint: &str, refused: &FunctionResult) {
+        match capability_refusal(endpoint, refused) {
+            Some(cause) => tick.notice(cause),
+            None => tick.diagnostic(function_result_error(endpoint, refused).cause()),
+        }
+    }
+
     /// The install's next request is owed, at `step`.
     fn asked(&mut self, install: Install, step: Step) {
         self.owing.insert(install.reference.clone());
@@ -1190,7 +1199,7 @@ impl Feeds {
             // The log moved past the capability the open showed before it landed: as a refused
             // feed read does, it waits for the page that discloses the field again.
             refused @ FunctionResult::ConvexError(_) => {
-                tick.notice(function_result_error(WIRE_ENDPOINT_PUSH, &refused).cause());
+                Self::report(&mut tick, WIRE_ENDPOINT_PUSH, &refused);
                 self.refuse(&install.reference, install.capability);
                 return Ok(tick);
             }
@@ -1241,7 +1250,7 @@ impl Feeds {
                 Some(staged)
             }
             refused @ FunctionResult::ConvexError(_) => {
-                tick.notice(function_result_error(WIRE_ENDPOINT_PULL, &refused).cause());
+                Self::report(&mut tick, WIRE_ENDPOINT_PULL, &refused);
                 None
             }
             failed @ FunctionResult::ErrorMessage(_) => {
@@ -1276,7 +1285,7 @@ impl Feeds {
             FunctionResult::Value(_) => {}
             // A hold the deployment refuses to close is one its next open, or a reset, ends.
             refused @ FunctionResult::ConvexError(_) => {
-                tick.notice(function_result_error(WIRE_ENDPOINT_PUSH, &refused).cause());
+                Self::report(&mut tick, WIRE_ENDPOINT_PUSH, &refused);
             }
             failed @ FunctionResult::ErrorMessage(_) => {
                 return Err(function_result_error(WIRE_ENDPOINT_PUSH, &failed));
