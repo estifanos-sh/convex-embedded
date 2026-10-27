@@ -357,7 +357,10 @@ internal class Device private constructor(
       }
       try {
         device.app = placing.await().getOrThrow()
-        device.key = runCatching { store.assets.open(store.key).use { String(it.readBytes()) } }.getOrNull()
+        device.key =
+          if (store.assets.list("")?.contains(store.key) == true)
+            store.assets.open(store.key).use { String(it.readBytes()) }
+          else null
         device.start()
       } catch (error: Exception) {
         device.close()

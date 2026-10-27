@@ -61,7 +61,9 @@ final class Device: CorePerformer, @unchecked Sendable {
     try store.prepare()
     async let placing = Self.place(store)
     let device = Device(deployment: deployment)
-    device.key = try? String(contentsOfFile: store.key, encoding: .utf8)
+    if FileManager.default.fileExists(atPath: store.key) {
+      device.key = try String(contentsOfFile: store.key, encoding: .utf8)
+    }
     let opening: Result<Void, Error> = await withCheckedContinuation { continuation in
       Core.open(path: store.path, identity: unauthenticated, performer: device) { result in
         device.queue.async {

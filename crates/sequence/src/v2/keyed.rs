@@ -237,7 +237,6 @@ impl Map {
     /// slot as bytes (a nested key's the root of its container, a plain key's its value, kept
     /// once more beside the one in the object).
     #[cfg(feature = "bench")]
-    #[cfg(feature = "bench")]
     #[must_use]
     pub fn heap(&self) -> usize {
         let nested: usize = self

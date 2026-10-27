@@ -135,7 +135,7 @@ impl Integrate<'_> {
     /// Integrate an insert whose record resolved its left origin at `left`.
     #[expect(
         clippy::too_many_lines,
-        reason = "one placement is one walk of the order; the bench's counter adds lines to it"
+        reason = "one placement is one walk of the order"
     )]
     pub fn place(&self, left: Option<&Spot>) -> Result<Placement, Error> {
         #[cfg(feature = "bench")]

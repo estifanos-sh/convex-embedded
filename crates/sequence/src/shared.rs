@@ -33,9 +33,6 @@ pub trait Slab<T>: Clone + Default + Index<usize, Output = T> + IndexMut<usize> 
     }
     /// The heap the slots hold beside what each owns.
     #[cfg(feature = "bench")]
-    #[cfg(feature = "bench")]
-    #[cfg(feature = "bench")]
-    #[cfg(feature = "bench")]
     fn heap(&self) -> usize;
     fn set(&mut self, index: usize, value: T);
     /// Append `value`; answers its index.

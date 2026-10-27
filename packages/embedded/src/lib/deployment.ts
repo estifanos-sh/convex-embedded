@@ -6,9 +6,14 @@ import { EmbeddedInvalidArgumentError } from "./error";
  */
 export class DeploymentUrl {
   static decode(this: void, input: unknown): string {
+    if (input === undefined)
+      throw new EmbeddedInvalidArgumentError(
+        "Client created with undefined deployment address. If you used an environment variable, check that it's set.",
+        true,
+      );
     if (typeof input !== "string")
       throw new EmbeddedInvalidArgumentError(
-        `Invalid deployment address: found ${String(input)}".`,
+        `Invalid deployment address: found ${input === null ? "null" : String(Object(input))}".`,
         true,
       );
     if (!(input.startsWith("http:") || input.startsWith("https:")))
