@@ -174,8 +174,22 @@ impl Driven {
                 .map_err(|error| error.to_string())?;
             prepare(&store).map_err(|error| error.to_string())?;
         }
-        let core = Core::open(&db, "", "", [7; 32], now(1)).map_err(|error| error.to_string())?;
-        let driven = Self {
+        Ok((Self::core(&db, plays)?, placed.root))
+    }
+
+    /// A core over `pack` placed at `path` whose store nothing laid out, as a host's first open
+    /// finds it, and the root it installs, not yet asked.
+    pub(super) fn fresh(pack: &str, path: &Path) -> Result<(Self, String), String> {
+        std::fs::remove_dir_all(path).ok();
+        std::fs::create_dir_all(path).map_err(|error| error.to_string())?;
+        let placed = placing(pack, None, &path.join("pack"))?;
+        let db = path.join("device.db").to_string_lossy().into_owned();
+        Ok((Self::core(&db, false)?, placed.root))
+    }
+
+    fn core(db: &str, plays: bool) -> Result<Self, String> {
+        let core = Core::open(db, "", "", [7; 32], now(1)).map_err(|error| error.to_string())?;
+        Ok(Self {
             core,
             step: 1,
             call: 0,
@@ -183,8 +197,7 @@ impl Driven {
             wire: Vec::new(),
             plays,
             published: None,
-        };
-        Ok((driven, placed.root))
+        })
     }
 
     /// Installs the pack at `root` under the application's `key`, handed `with` in the same
