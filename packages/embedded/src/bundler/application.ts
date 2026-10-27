@@ -63,6 +63,19 @@ export class Application {
     );
   }
 
+  /** Whether `file` lies in the application: under its root, its functions or device-only directories, outside `node_modules`. */
+  holds(file: string): boolean {
+    return [this.root, this.convexDir, ...this.localDirs].some((dir) => {
+      const relative = path.relative(dir, file);
+      return (
+        relative !== "" &&
+        !relative.startsWith("..") &&
+        !path.isAbsolute(relative) &&
+        !relative.split(path.sep).includes("node_modules")
+      );
+    });
+  }
+
   /** The project, its schema evaluated afresh unless the configuration hands it. */
   async project(): Promise<Project> {
     const { schema, ...layout } = this.input;

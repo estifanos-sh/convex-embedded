@@ -36,8 +36,11 @@ directory, from the Xcode project's upward, whose `node_modules` holds
 `@estifanos-sh/convex-embedded` (`npm install` there first), and from there the package finds the
 rest as the Vite and Metro adapters do: `convex.json`'s `functions` (default `convex/`), its
 `schema.ts`, and `local/` beside it when it exists. Both run the package's
-`dist/internal/platform.mjs` with `node` 24 or later, found on the build's `PATH`,
-`/opt/homebrew/bin` or `/usr/local/bin`; Xcode asks once to trust each.
+`dist/internal/platform.mjs` with `node` 24 or later: the file `CONVEX_EMBEDDED_NODE` names, else
+the first on the build's `PATH`, in `/opt/homebrew/bin`, `/usr/local/bin`, Volta's, fnm's default
+or the newest nvm version's directory. Xcode asks once to trust each. A build reruns the pack when
+any file the functions import, the application's `package.json`, its lockfile or the installed
+package changes.
 
 - Add `PackConvexEmbedded` under the app target's Build Phases, Run Build Tool Plug-ins. Each
   build bundles the device functions and compiles them with the pack compiler the npm package
@@ -46,8 +49,10 @@ rest as the Vite and Metro adapters do: `convex.json`'s `functions` (default `co
   Xcode's navigator (or `swift package --allow-writing-to-package-directory
   generate-convex-embedded` where a `Package.swift` sits at the root). As the Vite and Metro
   adapters do, it writes `embedded.generated.ts`, `embeddedTransport/` and `_embedded/`
-  beside the functions; commit them and push with `npx convex dev`. The Xcode project lives at
-  the root, the one directory a command plugin may write.
+  beside the functions; commit them and push with `npx convex dev`. A command plugin may write
+  the package's directory alone: where the functions lie elsewhere, run `swift package
+  --allow-writing-to-directory <functions directory> generate-convex-embedded`, which a refused
+  write names.
 
 It writes `convex-embedded.pack/` into the bundle. `EmbeddedStore.open(path:name:)` names the
 store's path (default `embedded.store`, under Application Support's `convex-embedded` directory

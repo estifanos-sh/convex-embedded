@@ -5,14 +5,15 @@ import { parseArgs } from "node:util";
 import { EmbeddedDefinitionError } from "../lib/error";
 import { Application } from "./application";
 import { Bundle } from "./bundle";
+import { Inputs } from "./inputs";
 
 /**
  * The program the Swift and Gradle plugins run with `node` (24 or later) from the application's
  * own installation of the package, `dist/internal/platform.mjs`, so a native build finds the
  * application by `Application`, the rule the Vite and Metro adapters follow:
  *
- * - `sources <root>` prints the functions directory and each device-only directory, one a line,
- *   which a build watches;
+ * - `sources <root>` prints the files the device pack is built from, one a line: the bundle's
+ *   module graph and what the pack depends on (`Inputs`), which a build watches;
  * - `generate <root>` writes the generated files beside the functions, as the adapters do;
  * - `pack <root> <out> <name>` compiles the device pack into `<out>/<name>.pack`.
  *
@@ -30,9 +31,11 @@ if (root === undefined)
 const application = new Application({ convexDir: values.convex, local: values.local }, root);
 
 switch (command) {
-  case "sources":
-    process.stdout.write([application.convexDir, ...application.localDirs].join("\n") + "\n");
+  case "sources": {
+    const bundle = await Bundle.open(await application.project());
+    process.stdout.write((await new Inputs(application, bundle).list()).join("\n") + "\n");
     break;
+  }
   case "generate": {
     const bundle = await Bundle.open(await application.project());
     // The device bundle the compile builds imports the contract, which a fresh project lacks.

@@ -11,9 +11,7 @@ struct ApplicationError: Error, CustomStringConvertible {
 /// `platform.mjs` in that installation applies, the one the Vite and Metro adapters follow.
 struct Application {
   static let package = "node_modules/@estifanos-sh/convex-embedded"
-  // An Xcode build inherits launchd's PATH, which holds neither Homebrew's nor the node installer's
-  // directory.
-  static let installed = ["/opt/homebrew/bin", "/usr/local/bin"]
+  static let setting = "CONVEX_EMBEDDED_NODE"
 
   let root: Path
   let program: Path
@@ -35,37 +33,87 @@ struct Application {
   }
 
   /// Runs `platform.mjs` with `arguments` after the command and the root, answering its output.
+  /// A failure carries what the program wrote to its error stream.
   @discardableResult
   func run(_ command: String, _ arguments: [String] = []) throws -> String {
+    let node = try Application.node()
     let process = Process()
     let output = Pipe()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-    process.arguments = ["node", program.string, command, root.string] + arguments
-    process.environment = ProcessInfo.processInfo.environment.merging(["PATH": Application.path]) {
+    let errors = Pipe()
+    process.executableURL = URL(fileURLWithPath: node.string)
+    process.arguments = [program.string, command, root.string] + arguments
+    process.environment = ProcessInfo.processInfo.environment.merging([
+      "PATH": Application.path(of: node)
+    ]) {
       $1
     }
     process.standardOutput = output
+    process.standardError = errors
     try process.run()
+    var diagnostics = Data()
+    let reading = DispatchGroup()
+    reading.enter()
+    DispatchQueue.global().async {
+      diagnostics = errors.fileHandleForReading.readDataToEndOfFile()
+      reading.leave()
+    }
     let data = output.fileHandleForReading.readDataToEndOfFile()
+    reading.wait()
     process.waitUntilExit()
     if process.terminationStatus != 0 {
+      let message = String(decoding: diagnostics, as: UTF8.self).trimmingCharacters(
+        in: .whitespacesAndNewlines)
       throw ApplicationError(
-        description: "platform.mjs \(command) exited \(process.terminationStatus)")
+        description: "platform.mjs \(command) exited \(process.terminationStatus)"
+          + (message.isEmpty ? "" : ":\n\(message)"))
     }
     return String(decoding: data, as: UTF8.self)
   }
 
-  /// Every file under the functions and device-only directories.
+  /// Every file the pack is built from (`platform.mjs sources`): the functions' module graph and
+  /// what the pack depends on.
   func sources() throws -> [Path] {
-    try run("sources").split(separator: "\n").flatMap { directory in
-      FileManager.default.enumerator(
-        at: URL(fileURLWithPath: String(directory)), includingPropertiesForKeys: nil)?
-        .compactMap { ($0 as? URL)?.path }.map(Path.init) ?? []
-    }
+    try run("sources").split(separator: "\n").map { Path(String($0)) }
   }
 
-  static var path: String {
-    ([ProcessInfo.processInfo.environment["PATH"]].compactMap { $0 } + installed)
+  /// The `node` an Xcode build runs. Xcode's tools inherit launchd's `PATH`, which holds none of
+  /// the directories a version manager or an installer puts it in, so the search is, in order: the
+  /// file `CONVEX_EMBEDDED_NODE` names, `PATH`, Homebrew's and the installer's directories, Volta,
+  /// fnm's default version, and the newest version nvm installed.
+  static func node() throws -> Path {
+    let environment = ProcessInfo.processInfo.environment
+    let home = environment["HOME"] ?? NSHomeDirectory()
+    let files = FileManager.default
+    var found: [String] = []
+    if let named = environment[setting], !named.isEmpty {
+      guard files.isExecutableFile(atPath: named) else {
+        throw ApplicationError(
+          description: "\(setting) names \(named), which is no executable file")
+      }
+      return Path(named)
+    }
+    found += (environment["PATH"] ?? "").split(separator: ":").map(String.init)
+    found += [
+      "/opt/homebrew/bin", "/usr/local/bin", "\(home)/.volta/bin",
+      "\(home)/.local/share/fnm/aliases/default/bin",
+      "\(home)/Library/Application Support/fnm/aliases/default/bin",
+    ]
+    let versions = "\(home)/.nvm/versions/node"
+    found += ((try? files.contentsOfDirectory(atPath: versions)) ?? [])
+      .sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+      .map { "\(versions)/\($0)/bin" }
+    for directory in found where files.isExecutableFile(atPath: "\(directory)/node") {
+      return Path("\(directory)/node")
+    }
+    throw ApplicationError(
+      description:
+        "no node 24 or later: set \(setting) to its path, or install it where Xcode finds it (\(found.joined(separator: ", ")))"
+    )
+  }
+
+  static func path(of node: Path) -> String {
+    ([node.removingLastComponent().string]
+      + (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init))
       .joined(separator: ":")
   }
 }

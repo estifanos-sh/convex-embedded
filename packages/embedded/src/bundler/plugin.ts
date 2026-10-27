@@ -27,7 +27,8 @@ export interface Bundler {
 type State =
   | { kind: "idle" }
   | { kind: "pending"; bundle: Promise<Bundle> }
-  | { kind: "ready"; bundle: Bundle };
+  | { kind: "ready"; bundle: Bundle }
+  | { kind: "failed"; error: unknown; application: boolean };
 
 const RESOLVED_REGISTRY = `\0${VIRTUAL_MODULE_ID}`;
 const RESOLVED_IDENTITY = `\0${VIRTUAL_IDENTITY_MODULE_ID}`;
@@ -45,6 +46,7 @@ export class Plugin implements Bundler {
   project: Project | undefined;
   readonly shell = new ShellWorker();
   private state: State = { kind: "idle" };
+  private settled: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly input: ApplicationInput,
@@ -61,27 +63,21 @@ export class Plugin implements Bundler {
   }
 
   /**
-   * The bundle of the current root, opened and its generated contract written once. An open that
-   * an invalidation or a re-rooting overtook writes nothing and answers the newer open's bundle.
+   * The bundle of the current root, opened and its generated contract written once. Opens run one
+   * at a time: an open that an invalidation or a re-rooting overtook stops after the step it is in
+   * and answers the newer open's bundle, which starts once it has stopped. An open that fails
+   * keeps its error until a change to a source or to what decides where the application is.
    */
   open(): Promise<Bundle> {
     if (this.state.kind === "ready") return Promise.resolve(this.state.bundle);
     if (this.state.kind === "pending") return this.state.bundle;
-    const bundle: Promise<Bundle> = this.application.project().then(async (project) => {
-      if (!this.opening(bundle)) return this.open();
-      this.project = project;
-      const opened = await Bundle.open(project);
-      if (!this.opening(bundle)) return this.open();
-      // The device bundle the compile builds imports the contract, which a fresh project lacks.
-      await opened.generated.write();
-      if (!this.opening(bundle)) return this.open();
-      await opened.compile(this.signingKey);
-      if (!this.opening(bundle)) return this.open();
-      await opened.generated.write();
-      if (!this.opening(bundle)) return this.open();
-      this.state = { bundle: opened, kind: "ready" };
-      return opened;
-    });
+    if (this.state.kind === "failed") return Promise.reject(this.state.error);
+    const run = this.settled.then(() => this.build(() => this.opening(bundle)));
+    const bundle: Promise<Bundle> = run.then((opened) => opened ?? this.open());
+    this.settled = run.then(
+      () => {},
+      () => {},
+    );
     this.state = { bundle, kind: "pending" };
     return bundle;
   }
@@ -89,17 +85,31 @@ export class Plugin implements Bundler {
   /**
    * Forgets the open bundle when `file` is a source of it, the schema among them, or a file that
    * decides where the application is (`Application.reads`); says whether it was. The files the
-   * bundle writes are none: writing them reopens nothing.
+   * bundle writes are none: writing them reopens nothing. After a failed open every file of the
+   * application but those is a possible source.
    */
   invalidate(file: string): boolean {
     const resolved = path.resolve(file);
     if (this.application.reads(resolved)) {
-      this.reset(new Application(this.input, this.application.root));
+      try {
+        this.reset(new Application(this.input, this.application.root));
+      } catch (error) {
+        this.state = { application: true, error, kind: "failed" };
+      }
       return true;
     }
     const { project } = this;
+    if (
+      project !== undefined &&
+      (resolved === project.generatedPath || project.generates(resolved))
+    )
+      return false;
+    if (this.state.kind === "failed") {
+      if (this.state.application || !this.application.holds(resolved)) return false;
+      this.state = { kind: "idle" };
+      return true;
+    }
     if (project === undefined) return false;
-    if (resolved === project.generatedPath || project.generates(resolved)) return false;
     const source =
       project.source(resolved) ||
       (this.state.kind === "ready" && this.state.bundle.files.has(path.normalize(file)));
@@ -165,6 +175,30 @@ export class Plugin implements Bundler {
     this.application = application;
     this.project = undefined;
     this.state = { kind: "idle" };
+  }
+
+  private async build(current: () => boolean): Promise<Bundle | undefined> {
+    try {
+      if (!current()) return undefined;
+      const project = await this.application.project();
+      if (!current()) return undefined;
+      this.project = project;
+      const opened = await Bundle.open(project);
+      if (!current()) return undefined;
+      // The device bundle the compile builds imports the contract, which a fresh project lacks.
+      await opened.generated.write();
+      if (!current()) return undefined;
+      await opened.compile(this.signingKey);
+      if (!current()) return undefined;
+      await opened.generated.write();
+      if (!current()) return undefined;
+      this.state = { bundle: opened, kind: "ready" };
+      return opened;
+    } catch (error) {
+      if (!current()) return undefined;
+      this.state = { application: false, error, kind: "failed" };
+      throw error;
+    }
   }
 
   private opening(bundle: Promise<Bundle>): boolean {

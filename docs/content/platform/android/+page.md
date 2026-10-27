@@ -49,7 +49,12 @@ adapters do: `convex.json`'s `functions` (default `convex/`), its `schema.ts`, a
 it when it exists. `convexEmbedded { root.set(...); convex.set(...); local.set(...) }` overrides
 any of them, and `name` sets the pack's name (default `convex-embedded`). The tasks run `node` 24
 or later with the package's `dist/internal/platform.mjs`: each build bundles the device functions
-and compiles them with the packer the package carries, into the app's assets.
+and compiles them with the packer the package carries, into the app's assets, one
+`packConvexEmbedded<Variant>` task for each variant. A task reruns when any file the functions
+import, the application's `package.json`, its lockfile or the installed package changes. Android
+Studio launched from the Dock hands Gradle no shell `PATH`, so `node` is the file
+`CONVEX_EMBEDDED_NODE` names, else the first on `PATH`, in `/opt/homebrew/bin`, `/usr/local/bin`,
+Volta's, fnm's default or the newest nvm version's directory.
 
 An application with no web or Swift client writes the files `npx convex dev` deploys with
 `./gradlew generateConvexEmbedded`: `embedded.generated.ts`, `embeddedTransport/` and `_embedded/`

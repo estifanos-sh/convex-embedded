@@ -1,9 +1,12 @@
 import com.android.build.api.variant.ApplicationAndroidComponentsExtension
 import dev.convex.embedded.ConvexEmbeddedExtension
+import dev.convex.embedded.ConvexEmbeddedNode
+import dev.convex.embedded.ConvexEmbeddedRoot
 import dev.convex.embedded.ConvexEmbeddedTask
 import dev.convex.embedded.GenerateConvexEmbedded
 import dev.convex.embedded.PackConvexEmbedded
 import dev.convex.embedded.overrides
+import dev.convex.embedded.path
 
 /**
  * Packs the application's Convex functions into the assets `EmbeddedStore.open` reads: the pack's
@@ -14,9 +17,11 @@ import dev.convex.embedded.overrides
  *     plugins { id("com.android.application"); id("dev.convex.embedded") }
  *
  * Its tasks run `platform.mjs` from the application's installation of
- * `@estifanos-sh/convex-embedded` with `node` (24 or later), which finds the application by the
+ * `@estifanos-sh/convex-embedded` with `node` (24 or later; the file `CONVEX_EMBEDDED_NODE` names,
+ * else the first on `PATH`, in Homebrew's, `/usr/local`'s, Volta's, fnm's or nvm's directory),
+ * which finds the application by the
  * rule the Vite and Metro adapters follow, bundles the device functions and compiles them with the
- * packer the package carries. `generateConvexEmbedded` writes the files the bundler generates
+ * packer the package carries; `packConvexEmbedded<Variant>` is one task a variant. `generateConvexEmbedded` writes the files the bundler generates
  * beside the functions (`embedded.generated.ts`, `embeddedTransport/`, `_embedded/`); run it after
  * changing the functions, then push them with `npx convex dev`.
  *
@@ -26,13 +31,12 @@ import dev.convex.embedded.overrides
  * `convex-embedded`).
  */
 val embedded = extensions.create<ConvexEmbeddedExtension>("convexEmbedded")
-embedded.root.convention(layout.dir(provider {
-  generateSequence(layout.projectDirectory.asFile.canonicalFile) { it.parentFile }
-    .firstOrNull { it.resolve("node_modules/@estifanos-sh/convex-embedded/package.json").isFile }
-    ?: throw GradleException("no node_modules/@estifanos-sh/convex-embedded at or above ${layout.projectDirectory}")
-}))
+embedded.root.convention(layout.dir(providers.of(ConvexEmbeddedRoot::class) {
+  parameters.directory.set(layout.projectDirectory)
+}.map(::File)))
 embedded.name.convention("convex-embedded")
 val platform = embedded.root.file("node_modules/@estifanos-sh/convex-embedded/dist/internal/platform.mjs")
+val located = providers.of(ConvexEmbeddedNode::class) {}
 
 fun ConvexEmbeddedTask.application() {
   group = "convex embedded"
@@ -40,25 +44,33 @@ fun ConvexEmbeddedTask.application() {
   convex.set(embedded.convex)
   local.set(embedded.local)
   program.set(platform)
+  node.set(located)
 }
 
 tasks.register<GenerateConvexEmbedded>("generateConvexEmbedded") { application() }
 
-val pack = tasks.register<PackConvexEmbedded>("packConvexEmbedded") {
-  application()
-  packName.set(embedded.name)
-  val directories = providers.exec {
-    commandLine(
-      listOf("node", platform.get().asFile.path, "sources", embedded.root.get().asFile.path) +
-        overrides(embedded.convex.orNull, embedded.local.get()),
-    )
-  }.standardOutput.asText.map { it.lines().filter(String::isNotEmpty) }
-  sources.from(directories)
-  assets.set(layout.buildDirectory.dir("generated/convexEmbedded/assets"))
+val listing = providers.exec {
+  isIgnoreExitValue = true
+  environment("PATH", path(located.get()))
+  commandLine(
+    listOf(located.get(), platform.get().asFile.path, "sources", embedded.root.get().asFile.path) +
+      overrides(embedded.convex.orNull, embedded.local.get()),
+  )
+}
+val functions = listing.result.flatMap { result ->
+  listing.standardOutput.asText.zip(listing.standardError.asText) { output, errors ->
+    if (result.exitValue != 0) throw GradleException("platform.mjs sources exited ${result.exitValue}:\n$errors")
+    output.lines().filter(String::isNotEmpty)
+  }
 }
 
 pluginManager.withPlugin("com.android.application") {
   extensions.getByType<ApplicationAndroidComponentsExtension>().onVariants { variant ->
+    val pack = tasks.register<PackConvexEmbedded>("packConvexEmbedded${variant.name.replaceFirstChar(Char::uppercase)}") {
+      application()
+      packName.set(embedded.name)
+      sources.from(functions)
+    }
     variant.sources.assets?.addGeneratedSourceDirectory(pack, PackConvexEmbedded::assets)
   }
 }

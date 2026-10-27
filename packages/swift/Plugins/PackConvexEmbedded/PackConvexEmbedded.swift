@@ -17,18 +17,22 @@ struct PackConvexEmbedded: BuildToolPlugin {
 
   extension PackConvexEmbedded: XcodeBuildToolPlugin {
     func createBuildCommands(context: XcodePluginContext, target: XcodeTarget) throws -> [Command] {
-      [try Application(from: context.xcodeProject.directory).pack(into: context.pluginWorkDirectory)]
+      [
+        try Application(from: context.xcodeProject.directory).pack(
+          into: context.pluginWorkDirectory)
+      ]
     }
   }
 #endif
 
 extension Application {
   func pack(into work: Path) throws -> Command {
-    .buildCommand(
+    let node = try Application.node()
+    return .buildCommand(
       displayName: "Pack the Convex functions into convex-embedded.pack",
-      executable: Path("/usr/bin/env"),
-      arguments: ["node", program.string, "pack", root.string, work.string, "convex-embedded"],
-      environment: ["PATH": Application.path],
+      executable: node,
+      arguments: [program.string, "pack", root.string, work.string, "convex-embedded"],
+      environment: ["PATH": Application.path(of: node)],
       inputFiles: [program, root.appending(Application.package, "package.json")] + (try sources()),
       outputFiles: [work.appending("convex-embedded.pack")])
   }
