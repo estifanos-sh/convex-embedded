@@ -1,6 +1,8 @@
 import { api } from "$convex/_generated/api";
-import { usePaginatedQuery, useQuery } from "convex/react";
+import type { Id } from "$convex/_generated/dataModel";
+import { useConvexConnectionState, usePaginatedQuery, useQuery } from "convex/react";
 import * as Haptics from "expo-haptics";
+import { SymbolView } from "expo-symbols";
 import * as React from "react";
 import {
   ActivityIndicator,
@@ -12,24 +14,34 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import {
+  type HeaderBarButtonItem,
+  ScreenStack,
+  ScreenStackHeaderRightView,
+  ScreenStackHeaderSearchBarView,
+  ScreenStackItem,
+  SearchBar,
+} from "react-native-screens";
 
 import { pinned as pinnedDocumentsQuery, toggle as togglePinMutation } from "$local/pins";
 import { QueryBoundary } from "./boundary";
 import { client } from "./client";
+import { DocumentFailure, DocumentScreen, type DocumentScreenHandle } from "./document";
 import { DocumentRow, type DocumentRowProps, type DocumentSummary } from "./list";
 import {
   markFirstRender,
   markListReady,
+  markMaterialized,
   markOpenReady,
   markOpenTap,
   usePerfSnapshot,
 } from "./perf";
+import { StatusPill } from "./pill";
+import { documentStatus } from "./status";
 import { colors, fontSize, radius, spacing } from "./theme";
-import { DocumentFailure, DocumentScreen, type DocumentScreenHandle } from "./document";
 
 type DocumentListItem = Pick<DocumentRowProps, "document" | "opening" | "pinned">;
 type ListState = "loading" | "ready";
@@ -37,19 +49,28 @@ type ListState = "loading" | "ready";
 /** Rows per page of the list; the deployment serves at most 64 documents a page. */
 const PAGE_SIZE = 32;
 
+const ios = process.env.EXPO_OS === "ios";
+const FAB_SIZE = 56;
+
 function documentKey({ document }: DocumentListItem): string {
   return document._id;
 }
 
 /** The document a link names: `convex-embedded-demo://document/<id>` or `…?document=<id>`. */
-function linkedDocument(url: string | null | undefined): string | undefined {
+function linkedDocument(url: string | null | undefined): Id<"documents"> | undefined {
   if (url == null) return undefined;
   const match = /[/?&]document[/=]([^/?&#]+)/.exec(url);
-  return match?.[1] === undefined ? undefined : decodeURIComponent(match[1]);
+  return match?.[1] === undefined ? undefined : (decodeURIComponent(match[1]) as Id<"documents">);
 }
 
+/**
+ * The documents list and the document opened over it, as one native stack: UINavigationController
+ * on iOS (large title, search under it, the edge swipe back), a fragment stack under a Material
+ * toolbar on Android (the back arrow, the system back gesture).
+ */
 export function DocumentsScreen() {
   const insets = useSafeAreaInsets();
+  const connection = useConvexConnectionState();
   const [creating, setCreating] = React.useState(false);
   const [createError, setCreateError] = React.useState<string | null>(null);
   const [search, setSearch] = React.useState("");
@@ -67,15 +88,15 @@ export function DocumentsScreen() {
     () => new Set<string>(pinnedDocuments.map((document) => document._id)),
     [pinnedDocuments],
   );
-  const [openingDocumentId, setOpeningDocumentId] = React.useState<string | null>(null);
-  const [selectedDocumentId, setSelectedDocumentId] = React.useState<string | null>(null);
+  const [openingDocumentId, setOpeningDocumentId] = React.useState<Id<"documents"> | null>(null);
+  const [selectedDocumentId, setSelectedDocumentId] = React.useState<Id<"documents"> | null>(null);
   const [editorVisible, setEditorVisible] = React.useState(false);
-  const selectedDocumentIdRef = React.useRef<string | null>(null);
-  const readyDocumentIdRef = React.useRef<string | null>(null);
-  const requestedDocumentIdRef = React.useRef<string | null>(null);
+  const selectedDocumentIdRef = React.useRef<Id<"documents"> | null>(null);
+  const readyDocumentIdRef = React.useRef<Id<"documents"> | null>(null);
+  const requestedDocumentIdRef = React.useRef<Id<"documents"> | null>(null);
   const documentScreenRef = React.useRef<DocumentScreenHandle>(null);
 
-  const openDocument = React.useCallback((id: string) => {
+  const openDocument = React.useCallback((id: Id<"documents">) => {
     const alreadyReady = selectedDocumentIdRef.current === id && readyDocumentIdRef.current === id;
     selectedDocumentIdRef.current = id;
     setSelectedDocumentId(id);
@@ -91,7 +112,7 @@ export function DocumentsScreen() {
     setOpeningDocumentId(id);
     setEditorVisible(false);
   }, []);
-  const showReadyDocument = React.useCallback((id: string) => {
+  const showReadyDocument = React.useCallback((id: Id<"documents">) => {
     if (selectedDocumentIdRef.current !== id) return;
     readyDocumentIdRef.current = id;
     if (requestedDocumentIdRef.current !== id) return;
@@ -129,9 +150,7 @@ export function DocumentsScreen() {
     if (creating) return;
     setCreating(true);
     setCreateError(null);
-    if (process.env.EXPO_OS === "ios") {
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    }
+    if (ios) void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     try {
       const document = await client.mutation(api.documents.write, {});
       openDocument(document._id);
@@ -143,7 +162,6 @@ export function DocumentsScreen() {
   }, [creating, openDocument]);
 
   const togglePin = React.useCallback(async (documentId: DocumentSummary["_id"]) => {
-    if (process.env.EXPO_OS === "ios") void Haptics.selectionAsync();
     try {
       await client.mutation(togglePinMutation, { documentId });
     } catch (error: unknown) {
@@ -151,6 +169,8 @@ export function DocumentsScreen() {
     }
   }, []);
 
+  // Android's back reaches the stack only through JavaScript: the opened document leaves as its
+  // own back arrow would leave it.
   const documentOpened = editorVisible || openingDocumentId !== null;
   React.useEffect(() => {
     if (!documentOpened) return;
@@ -199,155 +219,208 @@ export function DocumentsScreen() {
     if (query === "ready") markListReady();
   }, [query]);
 
+  const compose: HeaderBarButtonItem[] | undefined = ios
+    ? [
+        {
+          type: "button",
+          accessibilityLabel: "Create document",
+          disabled: creating,
+          icon: { type: "sfSymbol", name: "square.and.pencil" },
+          onPress: () => void createDocument(),
+        },
+      ]
+    : undefined;
+
   return (
-    <>
-      <View style={styles.screen}>
-        <View
-          style={[
-            editorVisible ? styles.editorNavigationBar : styles.listNavigationBar,
-            { height: insets.top + (editorVisible ? 0 : spacing.sm) },
-          ]}
-        />
-        <View style={styles.contentArea}>
-          <View
-            accessibilityElementsHidden={!editorVisible}
-            importantForAccessibility={editorVisible ? "auto" : "no-hide-descendants"}
-            onAccessibilityEscape={() => {
-              requestCloseDocument();
-            }}
-            pointerEvents={editorVisible ? "auto" : "none"}
-            style={styles.editorLayer}
-          >
-            <QueryBoundary
-              key={selectedDocumentId}
-              fallback={(error, retry) => (
-                <DocumentFailure
-                  documentId={selectedDocumentId ?? undefined}
-                  error={error}
-                  onClose={closeDocument}
-                  onReady={showReadyDocument}
-                  onRetry={retry}
+    <ScreenStack style={styles.screen}>
+      <ScreenStackItem
+        contentStyle={styles.screen}
+        headerConfig={{
+          title: "Notes",
+          largeTitle: true,
+          backgroundColor: colors.background.primary,
+          color: colors.content.primary,
+          titleColor: colors.content.primary,
+          hideShadow: true,
+          largeTitleHideShadow: true,
+          headerRightBarButtonItems: compose,
+          children: (
+            <>
+              <ScreenStackHeaderRightView>
+                <StatusPill status={documentStatus("saved", connection)} />
+              </ScreenStackHeaderRightView>
+              <ScreenStackHeaderSearchBarView>
+                <SearchBar
+                  autoCapitalize="none"
+                  barTintColor={ios ? undefined : colors.background.primary}
+                  headerIconColor={colors.content.primary}
+                  hintTextColor={colors.content.tertiary}
+                  onChangeText={(event) => setSearch(event.nativeEvent.text)}
+                  onClose={() => setSearch("")}
+                  placeholder="Search documents"
+                  textColor={colors.content.primary}
+                  tintColor={colors.content.primary}
                 />
-              )}
-            >
-              <DocumentScreen
-                active={editorVisible || openingDocumentId === selectedDocumentId}
-                documentId={selectedDocumentId ?? undefined}
-                onClose={closeDocument}
-                onReady={showReadyDocument}
-                ref={documentScreenRef}
-              />
-            </QueryBoundary>
-          </View>
-          <View
-            accessibilityElementsHidden={editorVisible}
-            importantForAccessibility={editorVisible ? "no-hide-descendants" : "auto"}
-            pointerEvents={editorVisible ? "none" : "auto"}
-            style={[styles.listLayer, editorVisible && styles.listLayerHidden]}
-          >
-            <FlatList
-              contentInsetAdjustmentBehavior="never"
-              contentContainerStyle={
-                documentRows.length === 0 ? styles.emptyContent : styles.content
-              }
-              data={documentRows}
-              keyboardDismissMode="on-drag"
-              keyboardShouldPersistTaps="handled"
-              keyExtractor={documentKey}
-              ListHeaderComponent={
-                <View style={styles.listHeader}>
-                  <TextInput
-                    accessibilityLabel="Search documents"
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    clearButtonMode="while-editing"
-                    onChangeText={setSearch}
-                    placeholder="Search documents"
-                    placeholderTextColor={colors.content.tertiary}
-                    returnKeyType="search"
-                    style={styles.searchInput}
-                    value={search}
+              </ScreenStackHeaderSearchBarView>
+            </>
+          ),
+        }}
+        screenId="documents"
+      >
+        <FlatList
+          automaticallyAdjustKeyboardInsets
+          contentContainerStyle={[
+            documentRows.length === 0 ? styles.emptyContent : styles.content,
+            { paddingBottom: (ios ? spacing.xxl : 88) + insets.bottom },
+          ]}
+          contentInsetAdjustmentBehavior="automatic"
+          data={documentRows}
+          keyboardDismissMode="on-drag"
+          keyboardShouldPersistTaps="handled"
+          keyExtractor={documentKey}
+          ListHeaderComponent={
+            <View style={styles.listHeader}>
+              {pinnedDocumentIds.size > 0 && searching === "" ? (
+                <View style={styles.inline}>
+                  <SymbolView
+                    name={{ ios: "pin.fill", android: "push_pin" }}
+                    size={ios ? 11 : 14}
+                    tintColor={colors.content.tertiary}
                   />
-                  {pinnedDocumentIds.size > 0 ? (
-                    <Text style={styles.pinnedCount}>
-                      {pinnedDocumentIds.size} pinned on this device
-                    </Text>
-                  ) : null}
-                  {openingDocumentId !== null && !documentRows.some((row) => row.opening) ? (
-                    <View style={styles.openingLink}>
-                      <ActivityIndicator color={colors.accent} size="small" />
-                      <Text style={styles.pinnedCount}>Opening document…</Text>
-                    </View>
-                  ) : null}
-                  {createError ? (
-                    <View accessibilityRole="alert" style={styles.errorBanner}>
-                      <Text selectable style={styles.errorText}>
-                        {createError}
-                      </Text>
-                    </View>
-                  ) : null}
+                  <Text style={styles.caption}>{pinnedDocumentIds.size} pinned on this device</Text>
                 </View>
-              }
-              ListEmptyComponent={
-                searching && query === "ready" ? (
-                  <View style={styles.state}>
-                    <Text selectable style={styles.stateTitle}>
-                      No matching documents
-                    </Text>
-                    <Text selectable style={styles.stateCopy}>
-                      Try a different title.
-                    </Text>
-                  </View>
-                ) : (
-                  <QueryState creating={creating} onCreate={createDocument} state={query} />
-                )
-              }
-              ListFooterComponent={
-                listed.status === "LoadingMore" && documentRows.length > 0 ? (
-                  <ActivityIndicator color={colors.accent} style={styles.listFooter} />
-                ) : undefined
-              }
-              onEndReached={() => listed.loadMore(PAGE_SIZE)}
-              onEndReachedThreshold={0.5}
-              renderItem={renderDocument}
-              style={styles.list}
-            />
-            <View
-              pointerEvents="box-none"
-              style={[styles.fabWrap, { bottom: Math.max(20, insets.bottom + 16) }]}
-            >
-              <Pressable
-                accessibilityLabel="Create document"
-                accessibilityRole="button"
-                disabled={creating}
-                hitSlop={8}
-                onPress={() => void createDocument()}
-                style={({ pressed }) => [
-                  styles.fab,
-                  pressed && styles.buttonPressed,
-                  creating && styles.buttonDisabled,
-                ]}
-              >
-                {creating ? (
-                  <ActivityIndicator color={colors.content.primary} size="small" />
-                ) : (
-                  <Text style={styles.headerButtonLabel}>+</Text>
-                )}
-              </Pressable>
+              ) : null}
+              {openingDocumentId !== null && !documentRows.some((row) => row.opening) ? (
+                <View style={styles.inline}>
+                  <ActivityIndicator color={colors.content.secondary} size="small" />
+                  <Text style={styles.caption}>Opening document…</Text>
+                </View>
+              ) : null}
+              {createError ? (
+                <View accessibilityRole="alert" style={styles.errorBanner}>
+                  <Text selectable style={styles.errorText}>
+                    {createError}
+                  </Text>
+                </View>
+              ) : null}
             </View>
+          }
+          ListEmptyComponent={
+            searching && query === "ready" ? (
+              <View style={styles.state}>
+                <Text selectable style={styles.stateTitle}>
+                  No matching documents
+                </Text>
+                <Text selectable style={styles.stateCopy}>
+                  Try a different title.
+                </Text>
+              </View>
+            ) : (
+              <QueryState creating={creating} onCreate={createDocument} state={query} />
+            )
+          }
+          ListFooterComponent={
+            listed.status === "LoadingMore" && documentRows.length > 0 ? (
+              <ActivityIndicator color={colors.content.secondary} style={styles.listFooter} />
+            ) : undefined
+          }
+          onEndReached={() => listed.loadMore(PAGE_SIZE)}
+          onEndReachedThreshold={0.5}
+          renderItem={renderDocument}
+          style={styles.list}
+        />
+        {ios ? null : (
+          <View style={[styles.fabWrap, { bottom: spacing.lg + insets.bottom }]}>
+            <Pressable
+              accessibilityLabel="Create document"
+              accessibilityRole="button"
+              android_ripple={{ color: colors.ripple }}
+              disabled={creating}
+              onPress={() => void createDocument()}
+              style={[styles.fab, creating && styles.buttonDisabled]}
+            >
+              {creating ? (
+                <ActivityIndicator color={colors.content.primary} size="small" />
+              ) : (
+                <SymbolView name={{ android: "edit_note" }} size={24} tintColor="#ffffff" />
+              )}
+            </Pressable>
           </View>
-          {__DEV__ || process.env.EXPO_PUBLIC_PERF_HUD === "1" ? <PerfHud /> : null}
-        </View>
-      </View>
-    </>
+        )}
+        {selectedDocumentId !== null ? (
+          <QueryBoundary
+            key={selectedDocumentId}
+            fallback={() => <OpenFailed id={selectedDocumentId} onReady={showReadyDocument} />}
+          >
+            <DocumentOpener id={selectedDocumentId} onReady={showReadyDocument} />
+          </QueryBoundary>
+        ) : null}
+        {__DEV__ || process.env.EXPO_PUBLIC_PERF_HUD === "1" ? (
+          <PerfHud bottom={ios ? insets.bottom : insets.bottom + FAB_SIZE + spacing.lg} />
+        ) : null}
+      </ScreenStackItem>
+      {editorVisible && selectedDocumentId !== null ? (
+        <QueryBoundary
+          key={selectedDocumentId}
+          fallback={(error, retry) => (
+            <DocumentFailure
+              documentId={selectedDocumentId}
+              error={error}
+              onClose={closeDocument}
+              onRetry={retry}
+            />
+          )}
+        >
+          <DocumentScreen
+            documentId={selectedDocumentId}
+            onClose={closeDocument}
+            ref={documentScreenRef}
+          />
+        </QueryBoundary>
+      ) : null}
+    </ScreenStack>
   );
 }
 
-function PerfHud() {
+/**
+ * Holds the document's read until its first answer lands, so the screen pushes with the document
+ * in it rather than a stand-in; the pushed screen's read of the same query is answered at once.
+ */
+function DocumentOpener({
+  id,
+  onReady,
+}: {
+  id: Id<"documents">;
+  onReady: (id: Id<"documents">) => void;
+}) {
+  const loaded = useQuery(api.documents.read, { id }) !== undefined;
+  React.useEffect(() => {
+    if (!loaded) return;
+    markMaterialized(id);
+    onReady(id);
+  }, [id, loaded, onReady]);
+  return null;
+}
+
+/** The read threw: the screen pushes anyway, to show what it said. */
+function OpenFailed({
+  id,
+  onReady,
+}: {
+  id: Id<"documents">;
+  onReady: (id: Id<"documents">) => void;
+}) {
+  React.useEffect(() => {
+    onReady(id);
+  }, [id, onReady]);
+  return null;
+}
+
+function PerfHud({ bottom }: { bottom: number }) {
   const snapshot = usePerfSnapshot();
   const open = snapshot.lastOpen;
   return (
-    <View pointerEvents="none" style={styles.perfHud}>
+    <View pointerEvents="none" style={[styles.perfHud, { bottom: bottom + spacing.sm }]}>
       <Text style={styles.perfText}>
         JS→store {snapshot.jsStartToStoreMs === null ? "…" : `${snapshot.jsStartToStoreMs}ms`} ·
         render {snapshot.jsStartToRenderMs === null ? "…" : `${snapshot.jsStartToRenderMs}ms`} ·
@@ -399,16 +472,18 @@ function QueryState({
   if (state === "loading") {
     return (
       <View style={styles.state}>
-        <ActivityIndicator color={colors.accent} />
+        <ActivityIndicator color={colors.content.secondary} />
         <Text style={styles.stateCopy}>Opening the embedded store…</Text>
       </View>
     );
   }
   return (
     <View style={styles.state}>
-      <View style={styles.emptyIcon}>
-        <Text style={styles.emptyIconLabel}>✦</Text>
-      </View>
+      <SymbolView
+        name={{ ios: "square.and.pencil", android: "edit_note" }}
+        size={44}
+        tintColor={colors.content.tertiary}
+      />
       <Text selectable style={styles.stateTitle}>
         Your workspace is ready
       </Text>
@@ -436,11 +511,12 @@ function ActionButton({
   return (
     <Pressable
       accessibilityRole="button"
+      android_ripple={{ color: colors.ripple }}
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [
         styles.actionButton,
-        pressed && styles.buttonPressed,
+        ios && pressed && styles.buttonPressed,
         disabled && styles.buttonDisabled,
       ]}
     >
@@ -454,7 +530,6 @@ const styles = StyleSheet.create({
     position: "absolute",
     left: 8,
     right: 8,
-    bottom: 8,
     padding: 8,
     backgroundColor: "rgba(0, 0, 0, 0.82)",
     borderRadius: 8,
@@ -471,90 +546,47 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.background.primary,
   },
-  editorNavigationBar: {
-    backgroundColor: colors.background.secondary,
-  },
-  listNavigationBar: {
-    backgroundColor: colors.background.primary,
-  },
-  contentArea: {
-    flex: 1,
-  },
   list: {
     flex: 1,
     backgroundColor: colors.background.primary,
   },
-  editorLayer: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: colors.background.secondary,
-  },
-  listLayer: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: colors.background.primary,
-  },
-  listLayerHidden: {
-    opacity: 0,
-  },
   content: {
     gap: spacing.sm,
     paddingHorizontal: spacing.md,
-    paddingBottom: 112,
   },
   emptyContent: {
     flexGrow: 1,
     paddingHorizontal: spacing.md,
-    paddingBottom: 112,
   },
   listHeader: {
     gap: spacing.sm,
-    paddingBottom: spacing.sm,
+    paddingTop: spacing.xs,
+    paddingBottom: spacing.xs,
   },
   listFooter: {
     paddingVertical: spacing.md,
   },
-  searchInput: {
-    minHeight: 44,
-    color: colors.content.primary,
-    backgroundColor: colors.background.secondary,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius.lg,
-    borderCurve: "continuous",
-    paddingHorizontal: spacing.md,
-    fontSize: 16,
-  },
   fabWrap: {
     position: "absolute",
-    right: spacing.xl,
+    right: spacing.lg,
   },
   fab: {
-    width: 52,
-    height: 52,
+    width: FAB_SIZE,
+    height: FAB_SIZE,
     alignItems: "center",
     justifyContent: "center",
     overflow: "hidden",
     backgroundColor: colors.accent,
-    borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.3)",
-    borderRadius: radius.full,
-    borderCurve: "continuous",
-    boxShadow: "0 8px 24px rgba(0, 0, 0, 0.28)",
-  },
-  headerButtonLabel: {
-    color: colors.content.primary,
-    fontSize: 26,
-    fontWeight: "400",
-    lineHeight: 28,
+    borderRadius: radius.xxl,
+    elevation: 6,
   },
   buttonPressed: {
     backgroundColor: colors.accentPressed,
-    opacity: 0.9,
   },
   buttonDisabled: {
     opacity: 0.55,
   },
   errorBanner: {
-    marginBottom: spacing.md,
     padding: spacing.md,
     backgroundColor: colors.background.error,
     borderRadius: radius.md,
@@ -564,12 +596,13 @@ const styles = StyleSheet.create({
     fontSize: fontSize.caption,
     lineHeight: 18,
   },
-  openingLink: {
+  inline: {
     flexDirection: "row",
     alignItems: "center",
-    gap: spacing.sm,
+    gap: 6,
+    paddingHorizontal: spacing.xs,
   },
-  pinnedCount: {
+  caption: {
     color: colors.content.tertiary,
     fontSize: fontSize.caption,
   },
@@ -598,32 +631,20 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     textAlign: "center",
   },
-  emptyIcon: {
-    width: 64,
-    height: 64,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.background.secondary,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius.xl,
-  },
-  emptyIconLabel: {
-    color: colors.accent,
-    fontSize: 30,
-  },
   actionButton: {
-    minHeight: 46,
+    minHeight: ios ? 46 : 40,
     marginTop: spacing.sm,
-    paddingHorizontal: spacing.xl,
+    paddingHorizontal: spacing.xxl,
     alignItems: "center",
     justifyContent: "center",
+    overflow: "hidden",
     backgroundColor: colors.accent,
-    borderRadius: radius.md,
+    borderRadius: ios ? radius.md : radius.full,
+    borderCurve: "continuous",
   },
   actionButtonLabel: {
     color: colors.content.primary,
-    fontSize: fontSize.body,
-    fontWeight: "700",
+    fontSize: ios ? fontSize.body : 14,
+    fontWeight: ios ? "700" : "500",
   },
 });

@@ -3,12 +3,20 @@ import type { ConnectionState } from "convex/browser";
 export type DocumentSaveState = "draft" | "error" | "saved" | "queued";
 
 export type DocumentStatusState = DocumentSaveState | "opening";
+export type DocumentStatusPhase =
+  | "connecting"
+  | "offline"
+  | "opening"
+  | "retry"
+  | "saving"
+  | "synced"
+  | "unsaved";
 export type DocumentStatusTone = "error" | "idle" | "progress" | "success" | "warning";
 
 export type DocumentStatus = {
   accessibilityLabel: string;
-  emphasized: boolean;
   label: string;
+  phase: DocumentStatusPhase;
   tone: DocumentStatusTone;
 };
 
@@ -16,22 +24,26 @@ export function documentStatus(
   state: DocumentStatusState,
   connection: ConnectionState,
 ): DocumentStatus {
-  if (state === "draft") return status("Unsaved", "warning", true);
-  if (state === "error") return status("Retry", "error", true);
-  if (state === "opening") return status("Opening", "idle", false);
-  if (state === "queued") return status("Saving", "progress", true);
+  if (state === "draft") return status("Unsaved", "unsaved", "warning");
+  if (state === "error") return status("Retry", "retry", "error");
+  if (state === "opening") return status("Opening", "opening", "idle");
+  if (state === "queued") return status("Saving", "saving", "progress");
 
   if (connection.isWebSocketConnected) {
     return connection.inflightMutations === 0
-      ? status("Synced", "success", false)
-      : status("Syncing", "progress", true);
+      ? status("Synced", "synced", "success")
+      : status("Syncing", "saving", "progress");
   }
   if (connection.hasEverConnected || connection.connectionRetries > 0) {
-    return status("Saved offline", "warning", true);
+    return status("Saved offline", "offline", "warning");
   }
-  return status("Connecting", "progress", true);
+  return status("Connecting", "connecting", "progress");
 }
 
-function status(label: string, tone: DocumentStatusTone, emphasized: boolean): DocumentStatus {
-  return { accessibilityLabel: label, emphasized, label, tone };
+function status(
+  label: string,
+  phase: DocumentStatusPhase,
+  tone: DocumentStatusTone,
+): DocumentStatus {
+  return { accessibilityLabel: label, label, phase, tone };
 }

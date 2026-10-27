@@ -13,10 +13,14 @@
     "expo": "catalog:",
     "expo-dev-client": "catalog:",
     "expo-haptics": "catalog:",
+    "expo-splash-screen": "catalog:",
     "expo-status-bar": "catalog:",
+    "expo-symbols": "catalog:",
+    "expo-system-ui": "catalog:",
     "react": "catalog:",
     "react-native": "catalog:",
-    "react-native-safe-area-context": "catalog:"
+    "react-native-safe-area-context": "catalog:",
+    "react-native-screens": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",

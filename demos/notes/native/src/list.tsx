@@ -1,4 +1,5 @@
 import * as Haptics from "expo-haptics";
+import { SymbolView } from "expo-symbols";
 import * as React from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import type { FunctionReturnType } from "convex/server";
@@ -23,6 +24,8 @@ const documentDateFormatter = new Intl.DateTimeFormat(undefined, {
   month: "short",
 });
 
+const ios = process.env.EXPO_OS === "ios";
+
 export const DocumentRow = React.memo(function DocumentRow({
   document,
   opening,
@@ -34,57 +37,58 @@ export const DocumentRow = React.memo(function DocumentRow({
     onOpen(document._id);
   }, [document._id, onOpen]);
   const togglePin = React.useCallback(() => {
+    if (ios) void Haptics.selectionAsync();
     void onTogglePin(document._id);
   }, [document._id, onTogglePin]);
-  const select = React.useCallback(() => {
-    if (process.env.EXPO_OS === "ios") void Haptics.selectionAsync();
-  }, []);
 
   return (
-    <Pressable
-      accessibilityHint="Opens this document"
-      accessibilityRole="button"
-      onPress={open}
-      onPressIn={select}
-      style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-    >
-      <View
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-        style={styles.documentIcon}
-      >
-        <View style={styles.documentIconFold} />
-        <View style={styles.documentIconLine} />
-        <View style={[styles.documentIconLine, styles.documentIconLineShort]} />
-      </View>
-      <View style={styles.rowCopy}>
-        <Text numberOfLines={1} style={styles.rowTitle}>
-          {document.title || "Untitled"}
-        </Text>
-        <Text style={styles.rowMeta}>{documentDateFormatter.format(document.updatedAt)}</Text>
-      </View>
+    <View style={styles.card}>
       <Pressable
-        accessibilityHint="Keeps this document listed on this device only"
-        accessibilityLabel={pinned ? "Unpin document" : "Pin document"}
+        accessibilityHint="Opens this document"
         accessibilityRole="button"
-        hitSlop={8}
-        onPress={togglePin}
-        style={({ pressed }) => [styles.pinButton, pressed && styles.rowPressed]}
+        android_ripple={{ color: colors.ripple }}
+        onPress={open}
+        style={({ pressed }) => [styles.row, ios && pressed && styles.rowPressed]}
       >
-        <Text style={[styles.pinGlyph, pinned && styles.pinGlyphActive]}>{pinned ? "★" : "☆"}</Text>
-      </Pressable>
-      {opening ? (
-        <ActivityIndicator color={colors.content.secondary} size="small" />
-      ) : (
-        <Text
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
-          style={styles.chevron}
+        <SymbolView
+          name={{ ios: "doc.text", android: "article" }}
+          size={ios ? 20 : 24}
+          tintColor={colors.content.tertiary}
+        />
+        <View style={styles.rowCopy}>
+          <Text numberOfLines={1} style={styles.rowTitle}>
+            {document.title || "Untitled"}
+          </Text>
+          <Text style={styles.rowMeta}>{documentDateFormatter.format(document.updatedAt)}</Text>
+        </View>
+        <Pressable
+          accessibilityHint="Keeps this document listed on this device only"
+          accessibilityLabel={pinned ? "Unpin document" : "Pin document"}
+          accessibilityRole="button"
+          accessibilityState={{ selected: pinned }}
+          android_ripple={{ color: colors.ripple, borderless: true, radius: 20 }}
+          hitSlop={ios ? 8 : 4}
+          onPress={togglePin}
+          style={({ pressed }) => [styles.pinButton, ios && pressed && styles.pinPressed]}
         >
-          ›
-        </Text>
-      )}
-    </Pressable>
+          <SymbolView
+            name={{ ios: pinned ? "star.fill" : "star", android: "star" }}
+            size={ios ? 17 : 24}
+            tintColor={pinned ? colors.status.warning : colors.content.tertiary}
+          />
+        </Pressable>
+        {opening ? (
+          <ActivityIndicator color={colors.content.secondary} size="small" />
+        ) : (
+          <SymbolView
+            name={{ ios: "chevron.right", android: "chevron_right" }}
+            size={ios ? 13 : 24}
+            tintColor={colors.content.tertiary}
+            weight={ios ? "semibold" : undefined}
+          />
+        )}
+      </Pressable>
+    </View>
   );
 }, documentRowIsEqual);
 
@@ -101,51 +105,25 @@ function documentRowIsEqual(left: DocumentRowProps, right: DocumentRowProps): bo
 }
 
 const styles = StyleSheet.create({
-  row: {
-    minHeight: 62,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.md,
+  card: {
+    overflow: "hidden",
     backgroundColor: colors.background.secondary,
     borderWidth: 1,
     borderColor: colors.border,
     borderRadius: radius.lg,
     borderCurve: "continuous",
   },
+  row: {
+    minHeight: 62,
+    paddingLeft: spacing.md,
+    paddingRight: ios ? spacing.md : spacing.sm,
+    paddingVertical: spacing.sm,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.md,
+  },
   rowPressed: {
     backgroundColor: colors.background.tertiary,
-  },
-  documentIcon: {
-    width: 18,
-    height: 22,
-    borderWidth: 1.5,
-    borderColor: colors.content.tertiary,
-    borderRadius: 2,
-    paddingHorizontal: 3,
-    paddingTop: 8,
-    gap: 3,
-  },
-  documentIconFold: {
-    position: "absolute",
-    top: -1,
-    right: -1,
-    width: 7,
-    height: 7,
-    borderLeftWidth: 1.5,
-    borderBottomWidth: 1.5,
-    borderColor: colors.content.tertiary,
-    backgroundColor: colors.background.secondary,
-  },
-  documentIconLine: {
-    width: 9,
-    height: 1.5,
-    backgroundColor: colors.content.tertiary,
-    borderRadius: 1,
-  },
-  documentIconLineShort: {
-    width: 6,
   },
   rowCopy: {
     flex: 1,
@@ -160,25 +138,13 @@ const styles = StyleSheet.create({
     color: colors.content.tertiary,
     fontSize: fontSize.caption,
   },
-  chevron: {
-    color: colors.content.tertiary,
-    fontSize: 24,
-    fontWeight: "300",
-  },
   pinButton: {
-    width: 32,
-    height: 32,
+    width: ios ? 32 : 40,
+    height: ios ? 32 : 40,
     alignItems: "center",
     justifyContent: "center",
-    borderRadius: radius.sm,
-    borderCurve: "continuous",
   },
-  pinGlyph: {
-    color: colors.content.tertiary,
-    fontSize: 18,
-    lineHeight: 22,
-  },
-  pinGlyphActive: {
-    color: colors.content.primary,
+  pinPressed: {
+    opacity: 0.5,
   },
 });

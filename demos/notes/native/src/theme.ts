@@ -11,9 +11,15 @@ export const colors = {
     tertiary: "#97908a",
     error: "#ffcac1",
   },
+  status: {
+    progress: "#63a8f8",
+    success: "#b4ec92",
+    warning: "#e6e2a8",
+  },
   border: "rgba(163, 156, 148, 0.3)",
   accent: "rgb(63, 82, 149)",
   accentPressed: "rgb(56, 73, 132)",
+  ripple: "rgba(255, 255, 255, 0.12)",
 } as const;
 
 export const spacing = {
@@ -31,11 +37,13 @@ export const radius = {
   md: 8,
   lg: 10,
   xl: 14,
+  xxl: 16,
   full: 999,
 } as const;
 
 export const fontSize = {
   caption: 12,
+  footnote: 13,
   body: 15,
   title: 18,
   display: 28,

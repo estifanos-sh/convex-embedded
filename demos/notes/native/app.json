@@ -6,6 +6,7 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
+    "backgroundColor": "#1e1c1a",
     "newArchEnabled": true,
     "ios": {
       "bundleIdentifier": "dev.convex.embedded.demo",
@@ -15,7 +16,15 @@
       "package": "dev.convex.embedded.demo",
       "predictiveBackGestureEnabled": false
     },
-    "plugins": ["expo-dev-client"],
+    "plugins": [
+      "expo-dev-client",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#1e1c1a"
+        }
+      ]
+    ],
     "experiments": {
       "autolinkingModuleResolution": true
     }
