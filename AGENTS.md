@@ -63,7 +63,8 @@ it; never work around the check.
   derivations). Crates are cut by interface, never by platform: an ABI is a feature-gated module
   of `host`, not a crate of its own.
 - `demos/notes`: one notes app. `convex/` (its backend, which the root `convex.json` names),
-  `local/` (device-only functions), `lib/`, `web/` (React and Vite), `native/` (React Native, an Expo app).
+  `local/` (device-only functions), `lib/`, `web/` (React and Vite), `native/` (React Native, an Expo app),
+  `swift/` (SwiftUI over `packages/swift`), `android/` (Jetpack Compose over `packages/kotlin`).
 - `tools/`: the multi-command programs, TypeScript run by `node` (`generate.ts`, `build.ts`, `sources.ts`,
   `backend.ts`, `citations.ts`, `contract/`, `hooks/`).
 - `docs/content`: the published documentation (`docs.json` is its sidebar); `docs/spec`: the

@@ -77,3 +77,7 @@ failure with one of the [error codes](/reference/errors) is a `ServerError` carr
 `refusal`.
 
 The core runs on its own thread; the socket and file transfers are OkHttp's.
+
+The notes demo's Android app, `demos/notes/android`, is a Jetpack Compose app built this way:
+`gradle assembleDebug -PdeploymentUrl=<url>` (else the repository's `.env.local`'s
+`VITE_CONVEX_URL`), and `-PsigningKeyFile=<pem>` to sign its pack.

@@ -1,0 +1,55 @@
+import java.util.Properties
+
+plugins {
+    id("com.android.application") version "9.4.1"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.4.21"
+    id("org.jetbrains.kotlin.plugin.serialization") version "2.4.21"
+    id("dev.convex.embedded")
+}
+
+// The deployment the app replicates with: `-PdeploymentUrl=...`, else the repository's
+// `.env.local`, as the Swift demo's build reads it; empty is a device with no deployment.
+val deploymentUrl = providers.gradleProperty("deploymentUrl").orElse(
+    providers.fileContents(rootProject.layout.projectDirectory.file("../../../.env.local")).asText.map { text ->
+        Properties().apply { load(text.reader()) }.getProperty("VITE_CONVEX_URL").orEmpty().trim('"')
+    },
+).orElse("")
+
+android {
+    namespace = "dev.convex.embedded.notes"
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = "dev.convex.embedded.notes"
+        minSdk = 26
+        targetSdk = 37
+        versionCode = 1
+        versionName = "1.0"
+        buildConfigField("String", "DEPLOYMENT_URL", "\"${deploymentUrl.get()}\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
+        compose = true
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+convexEmbedded {
+    providers.gradleProperty("signingKeyFile").orNull?.let { signingKeyFile.set(file(it)) }
+}
+
+dependencies {
+    implementation("dev.convex:android:0.0.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    implementation("androidx.activity:activity-compose:1.10.1")
+    implementation("androidx.compose.ui:ui:1.10.6")
+    implementation("androidx.compose.foundation:foundation:1.10.6")
+    implementation("androidx.compose.material3:material3:1.4.0")
+    implementation("androidx.compose.material:material-icons-extended:1.7.8")
+}

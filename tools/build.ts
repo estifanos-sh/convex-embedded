@@ -1121,6 +1121,17 @@ const verifyAndroid = (env: Env = process.env): void => {
     if (alignments.length === 0 || alignments.some((alignment) => alignment < PAGE_ALIGNMENT)) {
       fail(`the ${abi} Android artifact is not 16 KiB page aligned`);
     }
+    if (read(readelf, ["-dW", library]).includes("libc++_shared.so")) {
+      fail(`the ${abi} Android artifact needs libc++_shared.so, which an app need not ship`);
+    }
+    const unresolved = read(nm, ["-D", "--undefined-only", "--just-symbol-name", library])
+      .split("\n")
+      .filter((symbol) => /^_Z(?:N?St|TVN10__cxxabiv1)/.test(symbol));
+    if (unresolved.length > 0) {
+      fail(
+        `the ${abi} Android artifact leaves libc++ symbols unresolved: ${unresolved.join(", ")}`,
+      );
+    }
     const symbols = read(nm, ["-D", "--defined-only", "--just-symbol-name", library]);
     requireSymbols(symbols, JNI_SYMBOLS, abi);
     requireSymbols(symbols, MODULE_SYMBOLS, abi);
@@ -1265,8 +1276,20 @@ const android = (env: Env = process.env): void => {
         "cdylib",
         "--features",
         env.CONVEX_EMBEDDED_DIAGNOSTICS === "1" ? "abi-jni,diagnostics" : "abi-jni",
+        "--",
+        "-C",
+        "link-arg=-lc++abi",
       ],
-      { ...env, CARGO_TARGET_DIR: TARGET, ANDROID_NDK_HOME: ndk, ANDROID_NDK_ROOT: ndk },
+      // ICU's C++ links libc++ and its ABI library statically: a native Kotlin app ships no
+      // `libc++_shared.so`, and the library's own copy keeps its symbols hidden beside React
+      // Native's.
+      {
+        ...env,
+        CARGO_TARGET_DIR: TARGET,
+        ANDROID_NDK_HOME: ndk,
+        ANDROID_NDK_ROOT: ndk,
+        CXXSTDLIB: "c++_static",
+      },
     );
     mobileFlags(log, env);
   }

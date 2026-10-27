@@ -1,0 +1,320 @@
+package dev.convex.embedded.notes
+
+import android.os.SystemClock
+import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import dev.convex.android.ClientException
+import dev.convex.android.ConvexClient
+import dev.convex.android.ConvexError
+import dev.convex.android.Float64
+import dev.convex.android.InternalError
+import dev.convex.android.ServerError
+import dev.convex.android.WebSocketState
+import dev.convex.android.toError
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.launch
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
+
+/** A document as `documents:list`, `documents:search`, `documents:read` and `pins:pinned` return it. */
+@Serializable
+data class Summary(
+    @SerialName("_id") val id: String,
+    val title: String,
+    val updatedAt: Float64,
+)
+
+/** One page of a paginated query. */
+@Serializable
+data class PageResult<Item>(
+    val page: List<Item>,
+    val isDone: Boolean,
+    val continueCursor: String,
+)
+
+/** A `v.any()` value as the client's arguments take it: maps, lists, strings, numbers, booleans and null. */
+fun JsonElement.plain(): Any? =
+    when (this) {
+        JsonNull -> null
+        is JsonObject -> mapValues { it.value.plain() }
+        is JsonArray -> map { it.plain() }
+        is JsonPrimitive -> if (isString) content else booleanOrNull ?: doubleOrNull
+    }
+
+/** The value as a person reads it: text as it is, anything else as its JSON. */
+val JsonElement.shown: String
+    get() = when {
+        this === JsonNull -> "—"
+        this is JsonPrimitive && isString -> content
+        else -> toString()
+    }
+
+/**
+ * What a failure says to a person: the message, and the typed code when it carries one. A query's
+ * subscription that cannot start fails its flow with the client's own exception, read as the error
+ * a call would throw for it.
+ */
+fun describe(error: Throwable): String =
+    when (error) {
+        is ClientException -> describe(error.toError())
+        is ServerError -> error.code?.let { "${error.message} ($it)" } ?: handlerMessage(error.message.orEmpty())
+        is ConvexError -> {
+            val decoded = runCatching { Json.parseToJsonElement(error.data) }.getOrNull()
+            val code = (decoded as? JsonObject)?.get("code")
+            if (code is JsonPrimitive && code.isString) code.content else decoded?.shown ?: error.data
+        }
+        is InternalError -> handlerMessage(error.message.orEmpty())
+        else -> error.message ?: error.javaClass.simpleName
+    }
+
+/** A handler's error message without the `Uncaught Error:` prefix and stack Convex adds to it. */
+private fun handlerMessage(message: String): String {
+    var text = message
+    for (prefix in listOf("Uncaught ConvexError: ", "Uncaught Error: ")) text = text.removePrefix(prefix)
+    return text.lineSequence().first().trim()
+}
+
+/**
+ * A query held for as long as this lives: loading until its first answer lands, then each answer
+ * the device's store delivers.
+ */
+class Live<Value>(
+    private val scope: CoroutineScope,
+    private val name: String,
+    private val results: () -> Flow<Result<Value>>,
+) {
+    sealed interface State<out Value> {
+        data object Loading : State<Nothing>
+
+        data class Ready<Value>(val value: Value) : State<Value>
+
+        data class Failed(val message: String) : State<Nothing>
+    }
+
+    var state: State<Value> by mutableStateOf<State<Value>>(State.Loading)
+        private set
+    var changed: (() -> Unit)? = null
+    private var job: Job? = null
+    private var watched: Long? = SystemClock.elapsedRealtimeNanos()
+
+    init {
+        subscribe()
+    }
+
+    val value: Value?
+        get() = (state as? State.Ready)?.value
+
+    val failure: String?
+        get() = (state as? State.Failed)?.message
+
+    /**
+     * Holds the query again after it failed: what made it fail (a field the device held only as a
+     * manifest while offline) may be gone once the link is back. A query still holding answers is
+     * left as it is.
+     */
+    fun reopen() {
+        if (failure == null) return
+        state = State.Loading
+        watched = SystemClock.elapsedRealtimeNanos()
+        subscribe()
+    }
+
+    fun close() {
+        job?.cancel()
+        job = null
+    }
+
+    private fun subscribe() {
+        job?.cancel()
+        job = scope.launch {
+            results()
+                .catch { settle(State.Failed(describe(it))) }
+                .collect { result ->
+                    settle(result.fold({ State.Ready(it) }, { State.Failed(describe(it)) }))
+                }
+        }
+    }
+
+    private fun settle(next: State<Value>) {
+        watched?.let {
+            watched = null
+            Perf.watch(name, it)
+        }
+        // An answer equal to the one held is not news: assigning it would recompose every reader.
+        if (next != state) state = next
+        changed?.invoke()
+    }
+}
+
+/** Holds the query [name] with [args] for as long as the returned [Live] lives. */
+inline fun <reified Value> ConvexClient.live(
+    scope: CoroutineScope,
+    name: String,
+    args: Map<String, Any?> = emptyMap(),
+): Live<Value> = Live(scope, name) { subscribe<Value>(name, args) }
+
+/**
+ * A paginated query read as Convex's `usePaginatedQuery` reads one: the first page from the start,
+ * each later page from the cursor the one before it continued at, and the results the in-order
+ * prefix of the pages that have answered.
+ */
+class Pages<Item>(
+    private val key: (Item) -> String,
+    private val open: (cursor: String?) -> Live<PageResult<Item>>,
+) {
+    enum class Status { LoadingFirstPage, CanLoadMore, LoadingMore, Exhausted }
+
+    var results: List<Item> by mutableStateOf(emptyList())
+        private set
+    var status: Status by mutableStateOf(Status.LoadingFirstPage)
+        private set
+    var failure: String? by mutableStateOf(null)
+        private set
+    var changed: (() -> Unit)? = null
+    private val pages = mutableListOf<Live<PageResult<Item>>>()
+
+    init {
+        add(null)
+    }
+
+    /** Asks for the page after the last one, once that one has answered and more remain. */
+    fun loadMore() {
+        val last = pages.lastOrNull()?.value ?: return
+        if (!last.isDone) add(last.continueCursor)
+    }
+
+    fun reopen() = pages.forEach { it.reopen() }
+
+    fun close() {
+        pages.forEach { it.close() }
+        pages.clear()
+    }
+
+    private fun add(cursor: String?) {
+        val page = open(cursor)
+        page.changed = { read() }
+        pages.add(page)
+        read()
+    }
+
+    private fun read() {
+        val seen = HashSet<String>()
+        val items = mutableListOf<Item>()
+        var failed: String? = null
+        var loading = false
+        for (page in pages) {
+            if (failed == null) failed = page.failure
+            val result = page.value
+            if (result == null) {
+                loading = true
+                break
+            }
+            for (item in result.page) if (seen.add(key(item))) items.add(item)
+        }
+        val next = when {
+            pages.firstOrNull()?.value == null -> Status.LoadingFirstPage
+            loading -> Status.LoadingMore
+            pages.lastOrNull()?.value?.isDone == true -> Status.Exhausted
+            else -> Status.CanLoadMore
+        }
+        if (items != results) results = items
+        if (next != status) status = next
+        if (failed != failure) failure = failed
+        changed?.invoke()
+    }
+}
+
+/** Reads the paginated query [name] with [args], [numItems] a page. */
+inline fun <reified Item> ConvexClient.pages(
+    scope: CoroutineScope,
+    name: String,
+    args: Map<String, Any?> = emptyMap(),
+    numItems: Double,
+    noinline key: (Item) -> String,
+): Pages<Item> =
+    Pages(key) { cursor ->
+        live<PageResult<Item>>(scope, name, args + ("paginationOpts" to mapOf("numItems" to numItems, "cursor" to cursor)))
+    }
+
+/** Where the replication socket stands: never yet open, open, or closed after it was. */
+class Connection(scope: CoroutineScope, client: ConvexClient) {
+    enum class Link { Starting, Online, Offline }
+
+    var link: Link by mutableStateOf(Link.Starting)
+        private set
+
+    /** Told each time the socket opens. */
+    var opened: (() -> Unit)? = null
+
+    init {
+        scope.launch {
+            client.webSocketStateFlow.collect { state ->
+                val connected = state == WebSocketState.CONNECTED
+                link = if (connected) Link.Online else if (link == Link.Starting) Link.Starting else Link.Offline
+                if (connected) opened?.invoke()
+            }
+        }
+    }
+}
+
+/** The latencies the demo shows: each a span between two events the app saw, never a timer. */
+class Perf {
+    enum class Kind(val label: String) {
+        List("list"),
+        Open("open"),
+        Keystroke("key→commit"),
+        Search("search"),
+        Update("write→list"),
+    }
+
+    private val samples = mutableStateMapOf<Kind, kotlin.collections.List<Double>>()
+    val launched = SystemClock.elapsedRealtimeNanos()
+
+    fun record(kind: Kind, since: Long) {
+        val ms = (SystemClock.elapsedRealtimeNanos() - since) / 1e6
+        samples[kind] = samples[kind].orEmpty() + ms
+        Log.i(TAG, "perf ${kind.label} ${"%.2f".format(ms)} ms")
+    }
+
+    fun last(kind: Kind): Double? = samples[kind]?.lastOrNull()
+
+    fun percentile(kind: Kind, fraction: Double): Double? {
+        val values = samples[kind]?.sorted()?.takeIf { it.isNotEmpty() } ?: return null
+        return values[minOf(values.size - 1, (values.size * fraction).toInt())]
+    }
+
+    fun summary(): String =
+        Kind.entries.mapNotNull { kind ->
+            val count = samples[kind]?.size ?: return@mapNotNull null
+            val median = percentile(kind, 0.5) ?: return@mapNotNull null
+            val p95 = percentile(kind, 0.95) ?: return@mapNotNull null
+            "%s n=%d median=%.2f p95=%.2f".format(kind.label, count, median, p95)
+        }.joinToString("; ")
+
+    fun report() {
+        Log.i(TAG, "perf summary ${summary()}")
+    }
+
+    companion object {
+        private const val TAG = "perf"
+
+        /** A query's first answer, from its watch: logged only, per query name. */
+        fun watch(name: String, since: Long) {
+            Log.i(TAG, "watch $name ${"%.2f".format((SystemClock.elapsedRealtimeNanos() - since) / 1e6)} ms")
+        }
+    }
+}
