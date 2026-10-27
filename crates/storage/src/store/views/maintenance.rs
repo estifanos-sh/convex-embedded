@@ -49,6 +49,25 @@ impl Maintenance<'_> {
         self.store.driver.pages()
     }
 
+    /// A transaction that notes a creation time and a commit sequence, a second begin refused
+    /// beside it, and the transaction's commit: whether the begin was refused, and the creation
+    /// time and commit sequence the commit left in the store's marks.
+    #[cfg(feature = "bench")]
+    pub fn refused_begin(&self) -> Result<(bool, Option<f64>, Option<i64>), StorageError> {
+        self.store.read(|txn| {
+            txn.transaction_begin()?;
+            txn.creation_time_note(5.0);
+            txn.commit_seq_note(7);
+            let refused = txn.transaction_begin().is_err();
+            txn.transaction_commit()?;
+            Ok((
+                refused,
+                txn.creation_time_floor_read()?,
+                txn.commit_seq_high_read()?,
+            ))
+        })
+    }
+
     /// Bytes the engine holds in memory, each within its budget: its memtables and its block
     /// cache. What the store holds beside them is what grows with the work it holds.
     #[cfg(feature = "bench")]

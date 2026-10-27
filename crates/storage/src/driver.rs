@@ -94,6 +94,10 @@ struct Open {
     txn: Option<lsm::Transaction>,
     /// What the open transaction writes to the outbox, before its own commit.
     frames: Vec<Frame>,
+    /// The highest creation time and commit sequence the open transaction wrote, which its commit
+    /// raises the store's marks to. A refused begin leaves them as the open transaction has them.
+    creation_time: f64,
+    commit_seq: i64,
 }
 
 impl Driver {
@@ -258,6 +262,8 @@ impl Driver {
             open: Guarded::new(Open {
                 txn: None,
                 frames: Vec::new(),
+                creation_time: 0.0,
+                commit_seq: 0,
             }),
             names: Guarded::new(Names::default()),
             pages: Pages::default(),
@@ -493,6 +499,25 @@ impl Driver {
         self.open.lock().txn.is_some()
     }
 
+    pub(crate) fn creation_time_note(&self, value: f64) {
+        let mut open = self.open.lock();
+        if value > open.creation_time {
+            open.creation_time = value;
+        }
+    }
+
+    pub(crate) fn commit_seq_note(&self, value: i64) {
+        let mut open = self.open.lock();
+        if value > open.commit_seq {
+            open.commit_seq = value;
+        }
+    }
+
+    pub(crate) fn pending(&self) -> (f64, i64) {
+        let open = self.open.lock();
+        (open.creation_time, open.commit_seq)
+    }
+
     pub(crate) fn begin(&self) -> Result<(), StorageError> {
         self.begin_with(false)
     }
@@ -506,6 +531,8 @@ impl Driver {
             ));
         }
         open.txn = Some(self.engine.transaction());
+        open.creation_time = 0.0;
+        open.commit_seq = 0;
         if setup {
             self.setup
                 .compare_exchange(UNSET, SETTING, Ordering::AcqRel, Ordering::Acquire)

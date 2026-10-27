@@ -2449,6 +2449,33 @@ fn sharing(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
+/// The gate of a begin refused beside an open transaction: the open transaction's commit leaves
+/// the creation time and commit sequence it noted (docs/spec/storage/migration.md, Setup).
+fn begun(dir: &Path) -> Result<bool, String> {
+    let (store, _) = laid(dir, "begun")?;
+    let (refused, creation_time, commit_seq) = store
+        .maintenance()
+        .refused_begin()
+        .map_err(|error| error.to_string())?;
+    let holds = refused && creation_time == Some(5.0) && commit_seq == Some(7);
+    println!(
+        "{}",
+        super::gate(
+            "L2",
+            "begun: a refused begin",
+            "marks the commit left",
+            (1, 1),
+            (
+                i64::from(creation_time == Some(5.0)),
+                i64::from(commit_seq == Some(7))
+            ),
+            "both noted",
+            holds
+        )
+    );
+    Ok(holds)
+}
+
 fn as_i64(value: usize) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
@@ -2457,7 +2484,8 @@ pub(crate) fn run() -> ExitCode {
     let dir = std::env::temp_dir().join(format!("remote-driver-{}", std::process::id()));
     let ran = held(&dir).and_then(|held| {
         let dispatched = dispatches(&dir)?;
-        Ok(authenticated(&dir, 100)? && sharing(&dir)? && held && dispatched)
+        let begun = begun(&dir)?;
+        Ok(authenticated(&dir, 100)? && sharing(&dir)? && held && dispatched && begun)
     });
     std::fs::remove_dir_all(&dir).ok();
     match ran {

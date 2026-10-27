@@ -116,8 +116,6 @@ impl EmbeddedStore {
                 owner_lease: Guarded::new(owner_lease.clone()),
                 tables: Guarded::new(FxHashMap::default()),
                 clock: Guarded::new(Clock::new(now)),
-                creation_time_pending: Guarded::new(0.0),
-                commit_seq_pending: Guarded::new(0),
                 replica_id: Guarded::new(None),
                 absent_mutations: Guarded::new(FxHashMap::default()),
                 fields: Guarded::new(super::fields::Residents::default()),
@@ -413,7 +411,6 @@ impl Txn<'_> {
         schema_manifest: &[u8],
     ) -> Result<(), StorageError> {
         let previous_generation = self.driver.generation();
-        self.pending_clear();
         self.driver.begin_setup()?;
         let written = (|| -> Result<(), StorageError> {
             self.driver.keys(&mut |keys| {
@@ -682,10 +679,7 @@ impl Txn<'_> {
         if !value.is_finite() {
             return;
         }
-        let mut pending = self.store().creation_time_pending.lock();
-        if value > *pending {
-            *pending = value;
-        }
+        self.driver.creation_time_note(value);
     }
 
     /// Seeds the clock with `high`, which the creation-time floor already holds durably, so the
@@ -741,10 +735,7 @@ impl Txn<'_> {
     }
 
     pub(super) fn commit_seq_note(&self, value: i64) {
-        let mut pending = self.store().commit_seq_pending.lock();
-        if value > *pending {
-            *pending = value;
-        }
+        self.driver.commit_seq_note(value);
     }
 
     pub(super) fn commit_seq_high(&self) -> Result<i64, StorageError> {
@@ -766,17 +757,11 @@ impl Txn<'_> {
     }
 
     pub(super) fn transaction_begin(&self) -> Result<(), StorageError> {
-        self.pending_clear();
         self.driver.begin()
     }
 
-    fn pending_clear(&self) {
-        *self.store().creation_time_pending.lock() = 0.0;
-        *self.store().commit_seq_pending.lock() = 0;
-    }
-
     pub(super) fn transaction_commit(&self) -> Result<(), StorageError> {
-        let creation_time = *self.store().creation_time_pending.lock();
+        let (creation_time, commit_seq) = self.driver.pending();
         // A transaction reads the clock once and steps each later insert past that reading. The
         // floor keeps the clock's reach durably, so a reopened store's clock starts past it.
         let unmarked = {
@@ -787,7 +772,6 @@ impl Txn<'_> {
         if let Some(reading) = unmarked {
             self.creation_time_floor_raise(reading)?;
         }
-        let commit_seq = *self.store().commit_seq_pending.lock();
         self.commit_seq_high_raise(commit_seq)?;
         self.driver.commit()?;
         if let Some(reading) = unmarked {

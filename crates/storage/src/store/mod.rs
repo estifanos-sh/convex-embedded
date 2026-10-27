@@ -125,8 +125,6 @@ pub struct EmbeddedStore {
     owner_lease: Guarded<Option<Arc<lease::OwnerLease>>>,
     tables: Guarded<FxHashMap<String, Arc<documents::TableRuntime>>>,
     clock: Guarded<Clock>,
-    creation_time_pending: Guarded<f64>,
-    commit_seq_pending: Guarded<i64>,
     replica_id: Guarded<Option<[u8; 16]>>,
     absent_mutations: Guarded<FxHashMap<String, mutation::Accepted>>,
     /// The sequenced fields resident in this instance (`crate::fields`).
