@@ -381,7 +381,7 @@ final class Body {
     anchored = anchors
     if hidden != hiding { hidden = hiding }
     let same =
-      read.count == lines.count && zip(read, lines).allSatisfy { $0.id == $1.id && $0.text == $1.text }
+      read.count == lines.count && zip(read, lines).allSatisfy { $0.id == $1.id && $0.key == $1.key && $0.text == $1.text }
     if !same {
       lines = read
       text = read.map(\.text).joined(separator: "\n")

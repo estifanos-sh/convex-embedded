@@ -41,7 +41,7 @@ fun interface Placed {
  * returns at once and answers through its callback, or queues its input; those three wait on the
  * core's thread and are called from threads that serve nothing else.
  */
-object Native {
+internal object Native {
   init {
     System.loadLibrary("convex_embedded_host")
   }
@@ -72,9 +72,6 @@ object Native {
    * verified as it is copied, once; `placed` receives its hashes and schema.
    */
   external fun place(assets: AssetManager, from: String, dir: String, placed: Placed)
-
-  /** Deletes the store at `path`, refused while any store holds it open. */
-  external fun delete(path: String, settled: Settled)
 
   /** Posts the first `length` bytes of the direct buffer `request` and answers through `settle`. */
   external fun post(handle: Long, request: ByteBuffer, length: Int, settle: Settle)
@@ -140,9 +137,4 @@ internal suspend fun Native.placed(assets: AssetManager, from: String, dir: Stri
 /** Returns once the store at `handle` has released its files. */
 internal suspend fun Native.closed(handle: Long) {
   settling { close(handle, it) }
-}
-
-/** Returns once the store at `path` is deleted. */
-internal suspend fun Native.deleted(path: String) {
-  settling { delete(path, it) }
 }

@@ -620,27 +620,6 @@ fn placed_into(env: &Env<'_>, target: &JObject<'_>) -> Result<Settled<crate::Pla
     ))
 }
 
-/// Deletes the store at `path` on a thread of its own and returns at once: that thread calls
-/// `settled.settled(0, error)`, the error null on success, exactly once.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_delete<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    path: JString<'local>,
-    settled: JObject<'local>,
-) {
-    bridge(&mut env, "delete", &mut |env| {
-        let settle = settle_into(env, &settled, |(): ()| Ok(0)).map_err(|error| error.marker())?;
-        match java_string(env, &path, "path").and_then(|path| {
-            path.ok_or_else(|| BridgeError::Protocol("path must not be null".to_owned()))
-        }) {
-            Ok(path) => crate::delete(path, settle),
-            Err(error) => settle.send(Err(error.failure())),
-        }
-        Ok(())
-    });
-}
-
 /// The `index`th chunk of what the POST `op` sends, in a direct buffer the JVM owns
 /// ready to read (position 0, limit its length), or null past the last or once `op` is no longer
 /// outstanding. The chunk is read on this
