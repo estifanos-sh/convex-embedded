@@ -1,6 +1,11 @@
+import type {
+  Bm25,
+  Query as QueryRule,
+  Terms as TermsRule,
+} from "../../../../docs/spec/search/ranking.md";
 /**
  * A search query's terms as Convex scores them, and the facts of a text a score reads
- * (docs/laws/search.md: Terms, Query, Rank; the device's `crates/storage/src/keyspace/search.rs`).
+ * ({@link TermsRule}, {@link QueryRule}, {@link Bm25}; the device's `crates/storage/src/keyspace/search.rs`).
  * Two texts with equal facts score equal under one query, so a search over versions finds the
  * hits whose order Convex decides by creation time alone.
  */

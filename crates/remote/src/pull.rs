@@ -72,7 +72,7 @@ impl PullChange {
     }
 }
 
-/// One collaborative field as a page carries it (docs/laws/disclosure.md): where it is, its kind,
+/// One collaborative field as a page carries it (docs/spec/fields/feeds.md, Disclose): where it is, its kind,
 /// and its `fieldRef`, which names it for its life and every record and entry of it; and what the
 /// page discloses of it.
 #[derive(Debug, Clone, PartialEq, Eq)]

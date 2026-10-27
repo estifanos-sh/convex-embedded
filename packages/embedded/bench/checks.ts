@@ -55,6 +55,11 @@ import { BrowserReplica, type Promotion } from "./tabs/replica";
 import { Verdict } from "./verdict";
 import type { OwnWrites, Settled, StoreRefused } from "../../../docs/spec/queries/watches.md";
 import type { Held, Release, Withheld } from "../../../docs/spec/sync/pages.md";
+import type { Stored as StoredRule } from "../../../docs/spec/files/storage.md";
+import type {
+  Failover as FailoverRule,
+  Handoff as HandoffRule,
+} from "../../../docs/spec/runtime/tabs.md";
 
 /**
  * The product checks: the product's own replication under the workloads the rebuild is held to,
@@ -98,7 +103,7 @@ import type { Held, Release, Withheld } from "../../../docs/spec/sync/pages.md";
  * - `files`: one device stores files offline and names them in rows, reconnects, then stores one
  *   online and names it at once, and every device and the deployment agree on every row and every
  *   file's bytes (`files.ts`).
- * - `stored`: docs/laws/files.md (Stored): a replicated mutation stores files online, offline and
+ * - `stored`: {@link StoredRule}: a replicated mutation stores files online, offline and
  *   in a nested call, and one that throws after storing stores none; the deployment keeps one copy
  *   of each, the device's upload, every read by minted or hosted id answers the bytes, and the
  *   device refuses `ctx.auth.signJwt` `EMBEDDED_UNSUPPORTED` (`stored.ts`).
@@ -175,8 +180,8 @@ import type { Held, Release, Withheld } from "../../../docs/spec/sync/pages.md";
  *   backoff, and every keystroke lands.
  * - `failover` (browsers): two devices, the first holding two tabs: every `FAILOVER`th keystroke
  *   its leader tab ends (closing, or in Chromium crashing in turn) while the tab it types in
- *   follows it, which must take the store and keep its writes, docs/laws/tabs.md (Failover,
- *   Handoff). A promotion whose open failed is counted with its error, and the device opens again
+ *   follows it, which must take the store and keep its writes, {@link FailoverRule} and
+ *   {@link HandoffRule}. A promotion whose open failed is counted with its error, and the device opens again
  *   in fresh tabs so the rest still run.
  * - `reload` (browsers): a device whose last write stored a file ends its page by a reload offline
  *   or online, a navigation or a hide: the store must reopen with nothing thrown on the page, and

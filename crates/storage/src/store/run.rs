@@ -1,7 +1,6 @@
 //! A mutation's run: the rows its handler stages over the store, read back through the run as the
 //! handler wrote them, checked, measured and committed once the handler ends, with the push it
-//! queues. The run holds the store's gate from its start to its finish, so no replication job
-//! runs between them (`docs/laws/search.md`).
+//! queues (docs/spec/search/consistency.md, Gate).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;

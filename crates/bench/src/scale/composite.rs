@@ -8,7 +8,7 @@
 //!   `n`: another writer's 32 entries apart from where the pending records write, or
 //!   the device's own oldest record placed, each in allocations and peak bytes. The peak is held
 //!   linear as `pending read`'s is (`store.rs`), since the answer folds every pending record. The
-//!   read after the answer reads no order page (`docs/laws/read-cost.md`).
+//!   read after the answer reads no order page (docs/spec/storage/fields/open.md, Tops).
 //! - `<kind> own apply pages` (a list and a map): the order pages that answer reads at 2,000 and
 //!   20,000 records pending, where both hold the list's orders as rows: flat, for a field's orders
 //!   open at their tops and read only the pages its entries reach (`Field::lazy`).
@@ -872,7 +872,7 @@ fn open_cost(dir: &Path) -> Result<bool, StorageError> {
     pass &= super::flat(2, &peak, "peak bytes", 800, small.peak, large.peak);
     let pages = format!("{gate} pages");
     pass &= super::flat(2, &pages, "pages read", 800, small.pages, large.pages);
-    // A list's items whose texts hold history are restored at open (docs/laws/read-cost.md):
+    // A list's items whose texts hold history are restored at open (docs/spec/storage/fields/open.md, History):
     // held linear until they wait as list items do.
     let small = history_opened(dir, 800)?;
     let large = history_opened(dir, 8_000)?;
@@ -1054,7 +1054,7 @@ fn retire_edit(
 }
 
 /// A container waiting in the directory on both versions while the canonical one checkpoints
-/// (docs/laws/read-cost.md, docs/laws/retention.md): a list of texts of eight items, each 3,000
+/// (docs/spec/storage/fields/overlay.md, Waiting; docs/laws/retention.md): a list of texts of eight items, each 3,000
 /// characters, or a tree of four roots of 200 children each, held canonical; the device's records
 /// pending in one text or sibling list, never sent; then another writer's edits of that container
 /// and of one no record touches, each answered alone, so each answer opens both versions with

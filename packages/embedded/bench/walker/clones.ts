@@ -2,7 +2,7 @@
  * The follower's and the answer's copies (the TS audit's D5). Relay: a query a follower tab asks,
  * answering `rows` rows, crosses the follower's pair to the leader and back and then its worker's
  * port to the page; every hop is a structured clone, counted with the bytes it serializes, and a
- * frame is cloned once a hop: two clones, whatever its size (docs/laws/tabs.md). Swap: an answer
+ * frame is cloned once a hop: two clones, whatever its size ({@link Channels}). Swap: an answer
  * of `rows` rows naming one file has its file URL swapped for a local one, counting the
  * containers the swap steps into, which is the files' count, not the answer's.
  */
@@ -15,6 +15,7 @@ import type { Core } from "../../src/client/core";
 import { Leader, type RunnerState } from "../../src/worker/leader";
 import type { WorkerResponse } from "../../src/worker/protocol";
 import { Worker } from "../../src/worker/runtime";
+import type { Channels } from "../../../../docs/spec/runtime/tabs.md";
 
 type Relayed = { clones: number; bytes: number };
 

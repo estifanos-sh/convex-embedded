@@ -6,6 +6,7 @@ import { jsonToConvex, type Value } from "convex/values";
 import { SignIn } from "../../../../demos/notes/lib/signin";
 import type { EmbeddedConnectionState } from "../../src/client/connection";
 import { handle } from "../../src/client/handle";
+import type { Leader } from "../../../../docs/spec/runtime/tabs.md";
 
 declare global {
   /** The tab's client, which a product check's device process drives (`bench/tabs/replica.ts`). */
@@ -38,7 +39,7 @@ export interface Driver {
 /**
  * One tab of a browser device: the bench's application through the package's browser client, as
  * an application's page holds it. Every tab of a device shares its origin's one store, led by one
- * tab's worker and followed by the others' (docs/laws/tabs.md).
+ * tab's worker and followed by the others' ({@link Leader}).
  */
 export class Tab implements Driver {
   private client: ConvexEmbeddedClient | undefined;

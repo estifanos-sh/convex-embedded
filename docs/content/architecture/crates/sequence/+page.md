@@ -36,8 +36,8 @@ Merging by replay comes from Gentle and Kleppmann's Eg-walker: rather than keepi
 structure for all history, a version is merged by replaying the edits since a common version onto
 the current state. Here that history is linear, since the deployment orders every record, so there
 is no event graph to walk: a device folds its pending records onto the canonical version in counter
-order, and a writer's branch replays from the lowest base its records reach (`v2/frame.rs`; Read
-cost, `docs/laws/read-cost.md`). The engine was first built as Eg-walker's replay with FugueMax
+order, and a writer's branch replays from the lowest base its records reach (`v2/frame.rs`;
+`docs/spec/storage/fields/cost.md`, Reopen). The engine was first built as Eg-walker's replay with FugueMax
 placement and kept both ideas as the v2 engine replaced it.
 
 That order is kept in a **counted B+ tree** of runs: each node knows how many items and visible
@@ -135,7 +135,7 @@ A deployment page not yet fetched raises a miss; the caller fetches it and runs 
   rope and checkpoints were lazy.
 - **Checkpoints:** a logged step weighs its own bytes and the page bytes its replay reads, and the
   next checkpoint is written once the steps weigh what the last one wrote, so the log never grows
-  with the whole value (Read cost, `docs/laws/read-cost.md`).
+  with the whole value (`docs/spec/storage/fields/overlay.md`, Steps).
 - **What grows:** tombstones until a drop or purge, each writer's overrides, and reclaim aliases.
 
 ## Further reading

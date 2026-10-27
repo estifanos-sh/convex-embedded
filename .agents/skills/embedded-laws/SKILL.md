@@ -40,33 +40,33 @@ Rules:
 | `place.ts`, `batch.ts`, `driver.ts`, `log.ts`                                                                   | `fields.md` (Merge, Refusal), `retention.md` (the driver, batches)   |
 | `standing.ts`, `tracks.ts`                                                                                      | `conflicts.md` (Branches: overrides and marks), `retention.md` (expiry) |
 | `drops.ts`, `sweeps.ts`, `detached.ts`, `floors.ts`, `pins.ts`, `release.ts`, `snapshots.ts`, `held.ts`, `folds.ts`, `retention.ts`, `named.ts`, `ancestry.ts` | `retention.md`; `identity.md` (Row deletion) for `detached.ts`; `docs/spec/fields/feeds.md` (Snapshot) for `snapshots.ts`, `held.ts` |
-| `head.ts`, `fields.ts`, `tops.ts`, `segments.ts`, `ids.ts`, `descent.ts`, `reach.ts`, `rendered.ts`, `rope.ts`, `search.ts`, `lineage.ts`, `store.ts`, `bytes.ts` | `component.md`; `search.md` for `search.ts`; `identity.md` (Row lineage) for `lineage.ts` |
+| `head.ts`, `fields.ts`, `tops.ts`, `segments.ts`, `ids.ts`, `descent.ts`, `reach.ts`, `rendered.ts`, `rope.ts`, `search.ts`, `lineage.ts`, `store.ts`, `bytes.ts` | `component.md`; `docs/spec/search/versions.md` for `search.ts`; `identity.md` (Row lineage) for `lineage.ts` |
 | `replicas.ts`, `claim.ts`, `answers.ts`, `owns.ts`                                                              | `admission.md`                                                      |
-| `capabilities.ts`, `secret.ts`                                                                                  | `disclosure.md`, `docs/spec/fields/feeds.md`                   |
+| `capabilities.ts`, `secret.ts`                                                                                  | `docs/spec/fields/disclosure.md`, `docs/spec/fields/feeds.md`                   |
 
 ### Deployment: `packages/embedded/src/component/` and `packages/embedded/src/server/`
 
 - `component/pages.ts`, `grants.ts`, `collection.ts`,
   `model.ts`: `docs/spec/sync/pages.md` (held pages, members), `docs/spec/fields/feeds.md` (manifests).
 - `server/page.ts`, `pull.ts`, `query.ts`, `seek.ts`, `range.ts`, `position.ts`, `hosted.ts`:
-  `docs/spec/queries/pagination.md`, `docs/spec/sync/pages.md`, `disclosure.md`.
+  `docs/spec/queries/pagination.md`, `docs/spec/sync/pages.md`, `docs/spec/fields/disclosure.md`.
 - `server/push.ts`, `batch.ts`, `mutation.ts`, `run.ts`, `bases.ts`, `capture.ts`, `inserts.ts`,
   `ledger.ts`, `component/protocol.ts` and `component/joins.ts` (joins): `settlement.md` (pushes, settlement, inserts, nested calls), `admission.md`,
   `fields.md`.
-- `server/writes.ts`, `reads.ts`, `kinds.ts`, `heads.ts`: `fields.md`, `disclosure.md`.
+- `server/writes.ts`, `reads.ts`, `kinds.ts`, `heads.ts`: `fields.md`, `docs/spec/fields/disclosure.md`.
 - `server/revision.ts`, `revisions.ts`, `restored.ts`, `component/rev.ts`, `revision.ts`:
   `settlement.md` (the revision laws: Archive, One id, Restore, Retention).
 - `server/lineage.ts`, `identities.ts`, `allocation.ts`, `numbers.ts`, `component/replicas.ts`:
   `identity.md` (lineage, owners, Bounds for table numbers).
-- `server/search.ts`: `search.md`, `component.md` (the searched copy).
+- `server/search.ts`: `docs/spec/search/versions.md`, `docs/spec/search/handles.md`, `docs/spec/search/hosted.md`, `component.md` (the searched copy).
 - `server/expression.ts`: `shape.md` (`.filter`, two hosts and no third).
-- `component/uploads.ts`: `files.md` (Upload); `component/meter.ts`, `bounds.ts`: `identity.md`
+- `component/uploads.ts`: `docs/spec/files/upload.md`; `component/meter.ts`, `bounds.ts`: `identity.md`
   (Bounds), `errors.md`.
 - `server/device/`, `server/replicated.ts`: `size.md` (what a device bundles), `lexicon.md`.
 
 ### Client: `packages/embedded/src/client/`, `schema/`, `lib/`
 
-- `scan.ts`, `schema/disclosure.ts`: `disclosure.md`, `read-cost.md`, `search.md` (a search's
+- `scan.ts`, `schema/disclosure.ts`: `docs/spec/fields/disclosure.md`, `docs/spec/storage/fields/cost.md`, `docs/spec/search/consistency.md` (a search's
   chunks).
 - `lib/limit.ts`, `lib/size.ts`, `lib/limits.ts`: `identity.md` (Bounds).
 - `core-runner.ts`, `described.ts`, `answers.ts`: `engine.md` ("Handlers"), the host's shell over the
@@ -76,7 +76,7 @@ Rules:
 - `watch.ts` (the host's delivery of the core's answers), `lib/answer.ts`, `lib/cursor.ts`:
   `docs/spec/queries/watches.md`, `docs/spec/queries/pagination.md`.
 - `tick.ts`, `change.ts`: `settlement.md`, `fields.md`.
-- `file.ts`, `upload.ts`, `upload-token.ts`: `files.md`. `crates/kernel/src/schedule.rs`:
+- `file.ts`, `upload.ts`, `upload-token.ts`: `docs/spec/files/storage.md`. `crates/kernel/src/schedule.rs`:
   `identity.md` (fenced jobs).
 - `lib/error.ts`, `lib/refusal.ts`: `errors.md`. `lib/digest.ts`, `lib/domain.ts`: `contracts.md`.
 - `schema/define.ts`, `schema/field.ts`: `fields.md` (kinds), `lexicon.md`.
@@ -84,19 +84,19 @@ Rules:
 ### Hosts: `packages/embedded/src/browser/`, `worker/`, `node/`, `storage/`, `native/`, `bundler/`
 
 - `browser/coordinator/`, `browser/runtime.ts`, `proxy.ts`, `worker/leader.ts`, `worker/port.ts`,
-  `worker/identity.ts`: `tabs.md`; `identity.md` (tabs share one partition).
+  `worker/identity.ts`: `docs/spec/runtime/tabs.md`; `identity.md` (tabs share one partition).
 - `node/thread.ts`, `node/runner.ts`, `worker/runtime.ts`, `worker/remote.ts`: `settlement.md`
   (the Node and Bun worker thread, the worker's replication session).
 - `browser/opfs.ts`, `instance.ts`, `storage/loop.ts`, `remote.ts`: `settlement.md` (maintenance
   pacing, store ends by events, OPFS durability, inbound frames).
-- `browser/shell.ts`, `bundler/shell.ts`: `offline-shell.md`.
-- `storage/blobs.ts`, `storage/file.ts`, `native/blobs.ts`, `native/urls.ts`: `files.md`.
+- `browser/shell.ts`, `bundler/shell.ts`: `docs/spec/runtime/shell.md`.
+- `storage/blobs.ts`, `storage/file.ts`, `native/blobs.ts`, `native/urls.ts`: `docs/spec/files/reads.md`, `docs/spec/files/transfer.md`.
 - `storage/call.ts`, `native.ts`, `loop.ts`, `artifact.ts`, `binding.ts`: `contracts.md` (storage contract),
   `shape.md` (the binding port).
 - `bundler/generated.ts`: `docs/spec/sync/pages.md` (Transport) and `settlement.md` (the generated `embeddedTransport/` and
-  `_embedded/`, `server/transport.ts`, `server/module.ts`); `server/versions.ts`: `search.md`,
+  `_embedded/`, `server/transport.ts`, `server/module.ts`); `server/versions.ts`: `docs/spec/search/versions.md`,
   `component.md` (the versions `convex/embedded.ts` exports); `bundler/plugin.ts`,
-  `unplugin.ts`, `metro.ts`: `size.md`, `offline-shell.md`.
+  `unplugin.ts`, `metro.ts`: `size.md`, `docs/spec/runtime/shell.md`.
 
 ### Engine ports: `crates/sequence/` and `packages/embedded/src/sequence/`
 
@@ -111,25 +111,25 @@ Rules:
 ### Device store and replication: `crates/storage/`, `crates/remote/`, `crates/lsm/`
 
 - `crates/storage/src/fields/` (`paged.rs`, `steps.rs`, `composite.rs`, `writes.rs`, `held.rs`):
-  `fields.md` (the device's base and overlay), `read-cost.md`, `retention.md` (checkpoints,
+  `fields.md` (the device's base and overlay), `docs/spec/storage/fields/`, `retention.md` (checkpoints,
   steps, pins, reclaim).
-- `crates/storage/src/store/search.rs`, `views/gate.rs`: `search.md`. `documents.rs`:
+- `crates/storage/src/store/search.rs`, `views/gate.rs`: `docs/spec/search/` (ranking, consistency, cost, text). `documents.rs`:
   `commit-timestamps.md`. `replica.rs`: `retention.md` (reclaim), `identity.md`. `revision.rs`:
   `settlement.md`. `remote.rs`, `result.rs`: `docs/spec/sync/pages.md`, `docs/spec/queries/pagination.md`, `settlement.md`. `dirty.rs`, `id.rs`:
   `identity.md` (References, Row lineage). `file.rs`, `upload.rs`, `content.rs`,
-  `crates/storage/src/arena.rs`, `chunks.rs`: `files.md`. `records.rs`, `keyspace/`:
+  `crates/storage/src/arena.rs`, `chunks.rs`: `docs/spec/files/storage.md`. `records.rs`, `keyspace/`:
   `contracts.md` (layout identity). `core.rs` (`job`): `settlement.md` (panics end a store).
-- `crates/storage/src/query/`: `shape.md` (`.filter`), `search.md`.
+- `crates/storage/src/query/`: `shape.md` (`.filter`), `docs/spec/search/ranking.md`.
 - `crates/remote/src/driver/dispatch.rs`, `settle.rs`, `backlog.rs` and `crates/remote/src/push.rs`: `settlement.md`,
   `admission.md`, `retention.md` (reclaim). `rows.rs`, `scope.rs`, `subscription.rs` and `crates/remote/src/page.rs`:
   `docs/spec/sync/pages.md`. `feeds.rs`, `crates/remote/src/feed.rs`, `snapshot.rs`: `docs/spec/fields/feeds.md`,
-  `disclosure.md` (capabilities). `uploads.rs`, `downloads.rs`, `crates/remote/src/upload.rs`:
-  `files.md`. `session.rs`, `crates/remote/src/store.rs`: `identity.md` (sessions, the partition fence in `remote/src/store.rs`; `claims.rs`, the provider that holds the session),
+  `docs/spec/fields/disclosure.md` (capabilities). `uploads.rs`, `downloads.rs`, `crates/remote/src/upload.rs`:
+  `docs/spec/files/upload.md`, `docs/spec/files/hosted.md`. `session.rs`, `crates/remote/src/store.rs`: `identity.md` (sessions, the partition fence in `remote/src/store.rs`; `claims.rs`, the provider that holds the session),
   `settlement.md` (inbound frames).
 - `crates/lsm/`: `settlement.md` (maintenance, Fence, Atomicity, Order, the file pool).
 - `crates/kernel/src/handlers.rs`, `dispatch.rs` and `handlers/`: `engine.md` ("Handlers"). In
   `handlers/`: `session.rs` (the port's operations), `query.rs`, `cursor.rs` and `tracker.rs`:
-  `docs/spec/queries/watches.md`, `disclosure.md`, `search.md`, `read-cost.md`; `meter.rs`, `nest.rs`: `identity.md`
+  `docs/spec/queries/watches.md`, `docs/spec/fields/disclosure.md`, `docs/spec/search/ranking.md`, `docs/spec/storage/reads.md`; `meter.rs`, `nest.rs`: `identity.md`
   (Bounds), `function-metadata.md`; `ids.rs`: `identity.md`. `crates/kernel/src/calls.rs`, `schedule.rs`,
   `watches.rs`: `identity.md` (the partition fence), `settlement.md`. `watches/` (`hosted.rs`,
   `scope.rs`, `retained.rs`: a watch's hosted subscription, the scope, the retained result read
@@ -142,7 +142,7 @@ Rules:
 - `crates/value/` (codec, `Value`, `digest.rs`, `limits.rs`, `domain.rs`), `crates/binding/`,
   `packages/embedded/src/contract/`, `tools/contract/`, `tools/generate.ts`: `contracts.md`;
   `identity.md` (Bounds for `limits`).
-- `crates/node/`, `crates/host/`: `settlement.md` (store jobs and panics), `files.md` (Android
+- `crates/node/`, `crates/host/`: `settlement.md` (store jobs and panics), `docs/spec/files/reads.md` (Android
   heap), `contracts.md` (`host`).
 - `Cargo.toml` profiles, `tools/build.ts`: `size.md`.
 - `crates/runtime/`, `crates/icu/`, `crates/pack/`, `packages/embedded/src/runtime/`,
@@ -158,10 +158,10 @@ Rules:
 | Why did a record merge, Head, or settle `none`?                   | `fields.md`, `admission.md`              |
 | What does a concurrent edit render as?                            | `conflicts.md`                           |
 | Which error code or refusal do I return?                          | `errors.md`, `identity.md` (Bounds)      |
-| Why is a watch `undefined`, or a field `EMBEDDED_FIELD_PENDING`?  | `docs/spec/queries/watches.md`, `disclosure.md` |
-| When does a row, field or file leave the device?                  | `docs/spec/sync/pages.md` (Held), `files.md`, `retention.md` |
+| Why is a watch `undefined`, or a field `EMBEDDED_FIELD_PENDING`?  | `docs/spec/queries/watches.md`, `docs/spec/fields/disclosure.md` |
+| When does a row, field or file leave the device?                  | `docs/spec/sync/pages.md` (Held), `docs/spec/files/hosted.md`, `retention.md` |
 | What happens to a refused write?                                  | `settlement.md` (the revision laws)      |
-| What survives a crash, a closed tab, a power cut?                 | `settlement.md`, `tabs.md`               |
+| What survives a crash, a closed tab, a power cut?                 | `settlement.md`, `docs/spec/runtime/tabs.md` |
 | What may the deployment collect, and when?                        | `retention.md`                           |
 | Does this change rotate a contract?                               | `contracts.md`                           |
 | What may a device bundle, and how are artifacts built?            | `size.md`                                |

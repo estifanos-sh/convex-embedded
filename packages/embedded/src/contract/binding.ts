@@ -1,3 +1,5 @@
+import type { Online } from "../../../../docs/spec/queries/watches.md";
+import type { Judge } from "../../../../docs/spec/runtime/tabs.md";
 /**
  * The storage binding's call table: every type that crosses between the package's JavaScript and
  * a store artifact, and every operation of the receiver table, in one declaration.
@@ -25,6 +27,8 @@
  * hands a platform these effects apart from the rest of a turn (`crates/host/src/abi/c`), and React
  * Native's module reads them and writes their completions through the reader and writers generated
  * for it (`packages/embedded/cpp/ConvexEmbeddedPerformed.hpp`).
+ *
+ * A watch answers as {@link Online} states, and the scope's workers are judged as {@link Judge} states.
  */
 export const BINDING_DECLARATION = {
   types: {
@@ -452,7 +456,7 @@ export const BINDING_DECLARATION = {
         // turn reaches what it read, and answers it with \`publish\`: while the store replicates
         // and its deployment is reachable, a watch that reads the deployment's copy (\`hosted\`)
         // answers once that copy has landed and loads until then; offline it answers from the
-        // store (docs/spec/queries/watches.md, Online). The core keeps the hosted subscriptions the watches form,
+        // store. The core keeps the hosted subscriptions the watches form,
         // where each pinned its paginated reads, and the retained results it answers from.
         // \`watch\` names one subscriber, which the core files under the one watch of its
         // provider and request however many subscribe; that watch reads the deployment's copy
@@ -501,7 +505,7 @@ export const BINDING_DECLARATION = {
         // \`retire\`: the client is gone, and what waited on it is left; once no client that
         // replicates is left, replication stops.
         arrive: { call: "u32", hosted: "bool" },
-        // The workers of a scope (docs/laws/tabs.md). \`attach\`: the worker \`worker\` attaches
+        // The workers of a scope. \`attach\`: the worker \`worker\` attaches
         // to the term, \`local\` the leader's own, carrying every request it has not settled;
         // answered \`attached\`, its client arrived as \`arrive\` does and each request's fate,
         // its receipts of answers it no longer awaits deleted. \`held\`: its provider held the

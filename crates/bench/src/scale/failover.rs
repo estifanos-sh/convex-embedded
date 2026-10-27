@@ -1,5 +1,5 @@
-//! `failover [dir]`: what a leader change costs the new leader's core (docs/laws/tabs.md, Handoff,
-//! Failover). The term before left `k` mutations sent and unanswered across `n` workers, each kept
+//! `failover [dir]`: what a leader change costs the new leader's core (docs/spec/runtime/tabs.md, Handoff;
+//! docs/spec/runtime/tabs.md, Failover). The term before left `k` mutations sent and unanswered across `n` workers, each kept
 //! as its worker's receipt; a worker takes the lock, fences its term, and every worker attaches
 //! carrying what its page has not settled. Counted from the fence until every worker acknowledged
 //! its answers: the inputs the hosts hand the core, its effects by kind, the fates it judged by

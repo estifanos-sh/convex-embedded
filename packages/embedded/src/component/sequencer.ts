@@ -67,6 +67,8 @@ import {
   type QueryCtx,
 } from "./server";
 import type { Disclose, Feed, Install } from "../../../../docs/spec/fields/feeds.md";
+import type { Capability } from "../../../../docs/spec/fields/disclosure.md";
+import type { Filter } from "../../../../docs/spec/search/versions.md";
 
 // The sequencer's functions (docs/laws/retention.md): the push, the driver that places every
 // field's queue in batches, the disclosure and feed, the snapshot, and a field's head, in one
@@ -817,7 +819,7 @@ export const reject = internalMutation({
 });
 
 /**
- * A sequenced field's disclosure and feed (docs/laws/disclosure.md, {@link Feed}): what a page
+ * A sequenced field's disclosure and feed ({@link Capability}, {@link Feed}): what a page
  * answer mints for a field it read, and the canonical entries a device follows from there, each
  * answer minting the capability of the seq it reaches.
  */
@@ -1182,7 +1184,7 @@ export const detach = mutation({
 
 /**
  * A version of the searched texts `fields` of each of `rows`, whose search filters the calling
- * mutation changed (docs/laws/search.md, V): each text as its head renders it, read in the
+ * mutation changed ({@link Filter}): each text as its head renders it, read in the
  * caller's transaction, so the write meets the field's batch on the head.
  */
 export const version = mutation({

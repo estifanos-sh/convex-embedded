@@ -1,4 +1,4 @@
-//! The feed lane (docs/spec/fields/feeds.md, Feed; docs/laws/disclosure.md): one `embedded:pull`
+//! The feed lane (docs/spec/fields/feeds.md, Feed; docs/spec/fields/disclosure.md, Capability): one `embedded:pull`
 //! subscription per held field, keyed by the `{seq, cap}` a page disclosed, its snapshot and its
 //! release.
 

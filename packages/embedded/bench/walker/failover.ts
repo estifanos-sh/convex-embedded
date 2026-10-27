@@ -1,5 +1,5 @@
 /**
- * What a leader change costs the tabs of one scope (docs/laws/tabs.md, Failover, Handoff): `n`
+ * What a leader change costs the tabs of one scope ({@link FailoverRule}, {@link HandoffRule}): `n`
  * follower workers over one leader, `k` mutations in flight across them, sent and unanswered when
  * the leader dies; then a follower is promoted. Counted from the death until every call settled:
  * the frames the workers post on their channels and to their pages, by kind, the calls the new
@@ -17,6 +17,10 @@ import type { Attach } from "../../src/storage/binding";
 import { BundleIdentity } from "../../src/worker/identity";
 import type { WorkerRequest, WorkerResponse } from "../../src/worker/protocol";
 import { Worker } from "../../src/worker/runtime";
+import type {
+  Failover as FailoverRule,
+  Handoff as HandoffRule,
+} from "../../../../docs/spec/runtime/tabs.md";
 
 type Counts = Map<string, number>;
 

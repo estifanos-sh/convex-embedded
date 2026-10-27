@@ -14,12 +14,12 @@
 //!   writer's 32 entries apart from them (`remote apply`), or the device's own oldest record placed
 //!   (`own apply`), in allocations; the read's peak is held linear, as `pending read`'s is. The
 //!   pages the answer reads and those one more keystroke reads after it are flat (a field opens at
-//!   its top), and the read reads no order page (`docs/laws/read-cost.md`). The answer's peak is
+//!   its top), and the read reads no order page (docs/spec/storage/fields/open.md, Tops). The answer's peak is
 //!   held flat on a text of 50,000 scalars with 500 and 5,000 pending, and with 500 pending on one
 //!   of 500,000 (`answer peak by length`), for it reaches only the rows its entries name.
 //! - `feed entry` (2): a keystroke's answer on a text of `n` scalars (100,000 and 1,000,000), in
 //!   allocations, bytes allocated, peak bytes and pages read, all flat: an answer reads the pages
-//!   its entries name, never the text (`docs/laws/read-cost.md`). The keystrokes are spread over
+//!   its entries name, never the text (docs/spec/storage/fields/open.md, Paths). The keystrokes are spread over
 //!   the text, since a view row's size is drawn by its keys' hashes: one place samples one row,
 //!   which may hold a few leaves at one length and `BUDGET` bytes at the other. Alone as
 //!   `scale feed <dir>`; `scale rich <dir>` runs it on a text with marks (`rich feed entry`), 64
@@ -79,11 +79,11 @@
 //!   handed (`docs/laws/fields.md`), so its allocations and its peak are held linear, not flat; the record it authors, what the store persists and the replica
 //!   sends, is held flat. `count append` is the same with a count incremented: a value that does
 //!   not grow, read from the overlay the store keeps with its `n` records pending, so its read and
-//!   write and its peak are flat (`docs/laws/read-cost.md`).
+//!   write and its peak are flat (docs/spec/storage/fields/cost.md, Reopen).
 //! - `backlog`: `n` rows inserted offline, each a text field with its record pending, then one
 //!   more. What the store holds once they are written and the peak of the one more are flat: a field
 //!   leaves when its operation ends, so memory is what in-flight work reads, never the backlog
-//!   (`docs/laws/read-cost.md`). What is held is counted beside the engine's memtables and block
+//!   (docs/spec/storage/fields/cost.md, Resident). What is held is counted beside the engine's memtables and block
 //!   cache, which fill to their budgets whatever the store holds.
 
 use std::path::Path;
@@ -303,7 +303,7 @@ fn fed(dir: &Path, chars: usize) -> Result<(u64, u64, u64, u64), StorageError> {
 }
 
 /// Gate 2's feed rows: a keystroke's answer on a text that grew tenfold reads the pages its
-/// entry names, so its allocations, bytes, peak and pages are flat (`docs/laws/read-cost.md`).
+/// entry names, so its allocations, bytes, peak and pages are flat (docs/spec/storage/fields/open.md, Paths).
 pub(super) fn feeds(dir: &Path) -> Result<bool, StorageError> {
     let small = fed(dir, 100_000)?;
     let large = fed(dir, 1_000_000)?;

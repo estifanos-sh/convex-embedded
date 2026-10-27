@@ -1,4 +1,4 @@
-//! `scale search`: the search index's paths (`docs/laws/search.md`, "Cost"), counted in the
+//! `scale search`: the search index's paths (docs/spec/search/cost.md), counted in the
 //! lookups and scans the engine is asked and the entries its scans step onto.
 //!
 //! - `patch searched` (S5): a mutation patching a field no search index reads, on a row whose

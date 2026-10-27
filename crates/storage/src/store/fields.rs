@@ -29,10 +29,9 @@ use crate::types::{AuthoritativeApplyResult, Rejection};
 /// A resident field's key: its identity, table, row and field.
 pub(crate) type Resident = (Arc<str>, String, String, String);
 
-/// The fields resident in one store instance between operations: only those a snapshot is being
-/// installed into, whose staged pages stand on the stage the field holds (docs/laws/read-cost.md).
-/// Every other field, its pending records included, leaves when its operation ends, so what is
-/// resident is what in-flight work reads, never the backlog. A field leaves early when an
+/// The fields resident in one store instance between operations
+/// (docs/spec/storage/fields/cost.md, Staged; docs/spec/storage/fields/cost.md, Resident). A field
+/// leaves early when an
 /// operation on it failed, and all of them when the store closes or its partition moves.
 #[derive(Default)]
 pub(crate) struct Residents {
@@ -311,7 +310,7 @@ impl Txn<'_> {
     }
 
     /// Indexes, in the transaction that moved it, what the field at `place` did to its rendered
-    /// text, for the search indexes over it (docs/laws/search.md).
+    /// text, for the search indexes over it (docs/spec/search/text.md, Rendered).
     fn index(
         &self,
         (keys, prefix): (&mut Keys<'_>, &Prefix),

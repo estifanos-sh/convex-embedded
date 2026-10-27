@@ -108,13 +108,13 @@ is a refusal, never a deletion.
 - **A panic in a store job ends the instance**: later calls answer `Ended`, and the core reopens
   the store (Settlement and durability).
 - **A field is decoded per operation**: no decoded field is cached, so a read costs what it
-  returns, not the field's pending records (Read cost, `docs/laws/read-cost.md`).
+  returns, not the field's pending records (`docs/spec/storage/fields/cost.md`, Resident).
 - **Files**: the arenas hold at most about twice the live bytes, and a chunk is written before
-  the commit that names it (Files, `docs/laws/files.md`).
+  the commit that names it (`docs/spec/files/storage.md`, Publish).
 - **Queues read from a stored front**, so popped entries are never rescanned (Retention and
   recovery, "Scheduled jobs").
-- **A mutation's run holds the gate**, so search and indexes see one consistent table (Search,
-  `docs/laws/search.md`).
+- **A mutation's run holds the gate**, so search and indexes see one consistent table (`docs/spec/search/consistency.md`,
+  Gate).
 
 ## Where the cost lives
 

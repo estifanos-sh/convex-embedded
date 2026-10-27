@@ -42,6 +42,7 @@ import {
   type EmbeddedTableValidator,
 } from "./table";
 import type { StoreSchema, TableDef } from "../storage/types";
+import type { Table as TableRule } from "../../../../docs/spec/search/versions.md";
 
 type SourceTableTypes<Schema> = Schema extends EmbeddedSchema<infer Tables> ? Tables : never;
 type IsCollaborative<Value> = Value extends EmbeddedMergeValidator ? true : false;
@@ -522,8 +523,7 @@ function projectTableForServer(
 }
 
 /**
- * The versions of a replicated table's searched collaborative texts (docs/laws/search.md, Hosted
- * versions): each its row, its commit timestamp, the text and the row's filter fields, with every
+ * The versions of a replicated table's searched collaborative texts ({@link TableRule}): each its row, its commit timestamp, the text and the row's filter fields, with every
  * search index naming one of its texts declared again on it. None when no index names one.
  */
 function versionsTable(

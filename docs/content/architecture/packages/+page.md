@@ -60,7 +60,7 @@ module over OPFS's sync access handles, places the pack, and opens the core); ev
 worker is a follower whose requests it forwards, so one core watch per query serves every tab.
 When the leader's tab closes, its locks free, the next page in line promotes, and followers carry
 their watches and unsettled requests to the new term, whose core decides each request's fate
-(the Tabs law, `docs/laws/tabs.md`). The workers are pipes: which term stands, and what becomes
+(`docs/spec/runtime/tabs.md`, Judge). The workers are pipes: which term stands, and what becomes
 of a request carried across one, is decided in the leader's core, not here. `shell.ts` is the offline
 shell's service worker.
 

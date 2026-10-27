@@ -7,6 +7,7 @@ import { makeFunctionReference } from "convex/server";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Versions } from "./versions";
+import type { Versions as VersionsRule } from "../../../docs/spec/search/versions.md";
 
 const seed = makeFunctionReference<"mutation">("titles:seed");
 const ids = makeFunctionReference<"query">("titles:ids");
@@ -26,7 +27,7 @@ const RACE = 50;
 const CUTS = 50;
 
 /**
- * The `search-hosted` scale gate (docs/laws/search.md, Hosted versions): one title typed `scale`
+ * The `search-hosted` scale gate ({@link VersionsRule}): one title typed `scale`
  * keystrokes by hosted writes of `titles:edit`, each a placement at its head that writes the
  * title's version and settles the one before. Typed a word on and off again, the text stays one
  * size, so what grows with `scale` is history alone. At rest the title holds one version, equal

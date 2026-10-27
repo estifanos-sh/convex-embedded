@@ -147,7 +147,7 @@ pub(crate) struct Meta {
     /// The bytes of the pending records folded past the kept overlay (every one while none is
     /// kept), summed over every operation that folded them, and the bytes the overlay's pages took
     /// when last written or weighed: they are written again once the first weighs as much as the
-    /// second (`read-cost.md`).
+    /// second (docs/spec/storage/fields/overlay.md, Rewritten).
     pub(crate) past: u64,
     pub(crate) weight: u64,
 }

@@ -10,6 +10,7 @@ import { v } from "convex/values";
 
 import type { Installation } from "./installation";
 import { SearchCopy } from "./search";
+import type { Exported } from "../../../../docs/spec/search/versions.md";
 
 const versionArgs = {
   table: v.string(),
@@ -32,7 +33,7 @@ const hitsArgs = {
 
 /**
  * The internal functions that keep a searched collaborative text's versions
- * (docs/laws/search.md, Hosted versions), which `convex/embedded.ts` exports as `version`,
+ * ({@link Exported}), which `convex/embedded.ts` exports as `version`,
  * `retire` and `hits` beside the endpoints. The component's sequencer calls `version` through a
  * function handle in the placement that moves the text, so each version holds sequenced text and
  * lands in that transaction, and `retire` to delete versions it settles; a mutation's search reads

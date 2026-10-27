@@ -1,5 +1,6 @@
 import type { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
+import type { Rest as RestRule } from "../../../docs/spec/search/versions.md";
 
 const versions = makeFunctionReference<"query">("sequencer:versions");
 
@@ -13,7 +14,7 @@ interface Held {
   duties: number;
 }
 
-/** What a searched text's versions hold at rest (docs/laws/search.md, Hosted versions). */
+/** What a searched text's versions hold at rest ({@link RestRule}). */
 export interface Rest {
   rows: number;
   live: number;

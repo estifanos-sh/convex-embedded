@@ -10,6 +10,7 @@ import {
 import type { Envelope } from "../component/sequenced/claim";
 import { pinAnswerValidator, pinValidator } from "../component/sequenced/pins";
 import { changeValidator } from "../component/model";
+import type { Replayed } from "../../../../docs/spec/files/storage.md";
 
 /**
  * A runtime identity as every request carries it. The contract id is any string here, so a
@@ -26,7 +27,8 @@ export const runtimeRequestValidator = v.object({
  * One record of a device's batch (docs/laws/settlement.md): the replicated mutation its device ran
  * and its arguments (hosted ids), the record's bytes (its counter, its first clock and each
  * collaborative field it wrote, by `fieldRef`, with the seq it stood on and its edits), and what
- * the run did besides that the deployment's run must match or answer.
+ * the run did besides that the deployment's run must match or answer, its stored files among them
+ * ({@link Replayed}).
  */
 export const pushedValidator = v.object({
   functionName: v.string(),
@@ -45,7 +47,7 @@ export const pushedValidator = v.object({
   uploads: v.array(v.object({ ordinal: v.number() })),
   /**
    * Each file it stored, by the hosted id its upload bound, which the device sends only once the
-   * upload completed (docs/laws/files.md, Stored).
+   * upload completed.
    */
   files: v.array(v.object({ ordinal: v.number(), storageId: v.string() })),
   revisionCheckpoints: v.array(checkpointValidator),

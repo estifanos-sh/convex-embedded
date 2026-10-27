@@ -16,6 +16,7 @@ import type {
   UploadSurface,
   WatchSurface,
 } from "./types";
+import type { Judge } from "../../../../docs/spec/runtime/tabs.md";
 
 /**
  * The storage port: one receiver tree every artifact adapts to. Nouns are receivers, verbs are
@@ -65,7 +66,7 @@ export interface IdentitySurface {
 }
 
 /**
- * The workers of the store's scope, as its leader's core judges them (docs/laws/tabs.md): the
+ * The workers of the store's scope, as its leader's core judges them ({@link Judge}): the
  * host carries each worker's frames and tells the core what it observes; the core decides.
  */
 export interface ScopeSurface {

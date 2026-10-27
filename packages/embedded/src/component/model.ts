@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import type { Disclose } from "../../../../docs/spec/fields/feeds.md";
 
 export const mergeKindValidator = v.union(
   v.literal("text"),
@@ -22,7 +23,7 @@ export const changeValidator = v.union(
 );
 
 /**
- * A field's manifest as a page carries it (docs/laws/disclosure.md): its `fieldRef`, which names
+ * A field's manifest as a page carries it ({@link Disclose}): its `fieldRef`, which names
  * the field for its life and every record and entry of it, and, for a field the page's run read,
  * the seq its head stood at and the capability the page discloses, from which a replica follows its
  * feed or opens its snapshot. A `lazy` entry is a field the query did not disclose: kind and ref

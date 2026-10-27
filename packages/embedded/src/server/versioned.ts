@@ -22,6 +22,7 @@ import type { Installation } from "./installation";
 import { SearchCopy } from "./search";
 import { Terms } from "./terms";
 import type { Split } from "../../../../docs/spec/queries/pagination.md";
+import type { Counts } from "../../../../docs/spec/search/hosted.md";
 
 type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery" | "meta">;
 /** A `withSearchIndex` filter as the application writes it. */
@@ -46,8 +47,7 @@ export interface Reader {
 type Hit = GenericDocument;
 
 /**
- * A search over a searched collaborative text, read through its versions (docs/laws/search.md,
- * rule R): Convex's search over `embeddedSearch_<table>` ranks the versions, and a hit counts when
+ * A search over a searched collaborative text, read through its versions ({@link Counts}): Convex's search over `embeddedSearch_<table>` ranks the versions, and a hit counts when
  * it is its row's newest version (`sequencer:selected`) and its row stands with the
  * filters the search holds. Rows answer in Convex's order: score, then the newer row. A version is
  * created no earlier than its row, and Convex streams equal scores newest version first, so once

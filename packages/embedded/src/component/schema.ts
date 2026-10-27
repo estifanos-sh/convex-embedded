@@ -18,7 +18,10 @@ import {
   revisionOriginValidator,
   revisionStatusValidator,
 } from "../contract/revision";
+import type { Refused } from "../../../../docs/spec/search/handles.md";
+import type { Mark } from "../../../../docs/spec/search/versions.md";
 
+/** The component's tables; `searchMarks` holds {@link Mark}, `owed` what {@link Refused} records. */
 export default defineSchema({
   /**
    * The sequenced fields (docs/laws/component.md, `sequenced/`). A field's head row holds its
@@ -300,7 +303,7 @@ export default defineSchema({
     job: v.optional(v.id("_scheduled_functions")),
   }).index("by_field", ["field"]),
   /**
-   * A searched text's marks (docs/laws/search.md, Hosted versions): one a version, immutable, the
+   * A searched text's marks: one a version, immutable, the
    * facts settlement reads in place of the version's text: the snapshot its writer read, and the id
    * of the version in the application's `embeddedSearch_<table>`.
    */
@@ -326,7 +329,7 @@ export default defineSchema({
   }).index("by_field_and_ts", ["field", "ts"]),
   /**
    * What a job left undone because the search handles it was handed name a function a deploy
-   * removed (`sequenced/owed.ts`, docs/laws/search.md, Handles): a settlement whose `retire` was
+   * removed (`sequenced/owed.ts`): a settlement whose `retire` was
    * refused, or a deleted row's field whose `reap` was, until a device call's handles run it again.
    */
   owed: defineTable(

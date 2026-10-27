@@ -113,7 +113,7 @@ every cursor it hands on naming the index key of the row a piece ends at.
 ## Split
 
 A watch whose run is not the whole page answers `split` with its base, and the device re-runs the
-rest on that answer, never on a clock: past a search's one `paginate` ("Search", rule R), or past a
+rest on that answer, never on a clock: past a search's one `paginate` (`search/hosted.md`, Page), or past a
 run once the remaining limits cannot hold its largest.
 
 ## Moved

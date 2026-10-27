@@ -1,4 +1,4 @@
-//! The workers of one storage scope, as the core of its leader sees them (docs/laws/tabs.md). A
+//! The workers of one storage scope, as the core of its leader sees them (docs/spec/runtime/tabs.md, Judge). A
 //! host's workers are pipes: each carries its page's requests to the term it follows and, when a
 //! term ends, every request it has not settled to the next, with what it knows of each (whether
 //! it reached a term before). Every decision is made here, on the leader's one thread: whose term

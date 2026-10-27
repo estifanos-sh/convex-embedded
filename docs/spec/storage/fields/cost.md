@@ -1,0 +1,39 @@
+# Cost
+
+A collaborative field is read whole, as a column: a read costs the value it returns times a log
+factor, never hidden or deleted history.
+
+## Pages
+
+A device field is the pages of its canonical version under a generation (`crates/storage/src/fields`,
+`paged.rs`) and, while records are pending, an overlay of the pages it does not share, in the
+generation's overlay half past `OVERLAY`, named by the field's meta with the version it was drawn on.
+
+## Resident
+
+A field is decoded for one operation and leaves when it ends: resident memory is what in-flight work
+reads, never the backlog, the same for one pending record or a hundred thousand.
+
+## Staged
+
+The one field kept between operations is one a snapshot installs into, its staged pages standing on
+the stage it holds until the answer's last page.
+
+## Reopen
+
+A field reopens from its pages and, once read, its overlay's pages with the records past the newest
+they fold placed on: with `n` pending a read or edit costs the value, those records and a log factor,
+never `n`. A pending record keeps its write as its key stores it, decoded only where placed.
+
+## Blocks
+
+The engine's blocks are their own CLOCK cache within the block budget (`crates/lsm/src/cache.rs`),
+holding no decoded field.
+
+## Hosted
+
+The deployment opens a field of another kind in part (docs/laws/component.md): a batch reads the
+directory entries, view and order pages its records touch and the paths above, a `B` its directory and
+views whole and orders where its steps reach, a compile what `B`'s frame lacks. A hosted read reads a
+text's view pages at the head, another kind's rendered value from its rope, and a mutation its `B`
+(docs/laws/fields.md); a rich text's marks render only the runs returned.

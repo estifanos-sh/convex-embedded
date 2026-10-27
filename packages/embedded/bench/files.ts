@@ -14,6 +14,8 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Device } from "./device";
 import { Verdict } from "./verdict";
+import type { Rows } from "../../../docs/spec/files/hosted.md";
+import type { Parity } from "../../../docs/spec/files/storage.md";
 
 const attach = makeFunctionReference<"mutation">("attachments:attach");
 const list = makeFunctionReference<"query">("attachments:list");
@@ -71,7 +73,7 @@ type Report =
   | { done: "failed"; error: string };
 
 /**
- * The `files` product check (docs/laws/files.md), on three devices, each a process of its own on
+ * The `files` product check ({@link Parity}, {@link Rows}), on three devices, each a process of its own on
  * the addon, against the private backend `run.ts --venue backend` deployed the bench's
  * application to (`linear/convex/attachments.ts`).
  *

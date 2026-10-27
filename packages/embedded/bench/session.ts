@@ -12,6 +12,9 @@ import type { Setting } from "./search";
 import { BrowserReplica } from "./tabs/replica";
 import { Verdict } from "./verdict";
 import type { Release } from "../../../docs/spec/sync/pages.md";
+import type { Landing } from "../../../docs/spec/fields/disclosure.md";
+import type { Cold as ColdRule } from "../../../docs/spec/runtime/shell.md";
+import type { Handoff as HandoffRule } from "../../../docs/spec/runtime/tabs.md";
 
 /** The notes demo as the session drives it: its deployment, its build, and the hop's port. */
 export interface Demo {
@@ -92,7 +95,7 @@ const BURST = 40;
  *
  * 1. `online`: the first load; `DOCUMENTS` documents created and one liked.
  * 2. `offline`: the browser's network and the hop go down, and the page reloads offline: it must
- *    boot from the shell and read its store (docs/laws/offline-shell.md, Cold).
+ *    boot from the shell and read its store ({@link ColdRule}).
  * 3. `edits`: offline, two title edits and two likes of one document, an edit and then a delete of
  *    another, title edits of two more, a plain `updatedAt` patch of a fifth, a new document, and
  *    a burst of `BURST` documents made by the page's own button, each titled through its input.
@@ -101,12 +104,12 @@ const BURST = 40;
  *    while the device syncs its offline writes, a plain Convex client edits the titles of two of
  *    the same documents, likes the first and patches the fifth's `updatedAt`, and the page types
  *    into the title of each burst document: a field the device holds only as a manifest is
- *    waited for online, never refused (docs/laws/disclosure.md).
+ *    waited for online, never refused ({@link Landing}).
  * 5. `hosted`: online, the device and that client edit the titles of the same two documents and
  *    like the first at once.
  * 6. `search`: the device's search finds the edited documents as the deployment's does, the
  *    page's search lists them, and the page's list loads every page of every document.
- * 7. `handoff`: a second tab opens, the first closes (docs/laws/tabs.md, Handoff), and the page
+ * 7. `handoff`: a second tab opens, the first closes ({@link HandoffRule}), and the page
  *    reloads.
  *
  * After each step: every write stands exactly once (each title word once, a deleted document

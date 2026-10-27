@@ -6,9 +6,11 @@ import { record } from "../../lib/record";
 import { internal } from "../_generated/api";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import type { Head } from "./fields";
+import type { Kept } from "../../../../../docs/spec/search/handles.md";
+import type { Collect, Table, Versions } from "../../../../../docs/spec/search/versions.md";
 
 /**
- * Where a searched text's versions go (docs/laws/search.md, Hosted versions): the row and field
+ * Where a searched text's versions go ({@link Table}): the row and field
  * they copy, in the app's `embeddedSearch_<table>`.
  */
 export const searchValidator = v.object({
@@ -22,7 +24,7 @@ export type Searched = Infer<typeof searchValidator>;
  * The handles of the app's internal mutations that write and delete versions (`embedded:version`
  * and `embedded:retire`, `server/versions.ts`), as the app call that reaches the component makes
  * them: a handle names a function of the deployment that made it, so none is kept past the call,
- * or past the jobs it schedules (docs/laws/search.md, Handles). Absent where the app's schema
+ * or past the jobs it schedules ({@link Kept}). Absent where the app's schema
  * searches no collaborative text.
  */
 export const handlesValidator = v.object({ version: v.string(), retire: v.string() });
@@ -42,7 +44,7 @@ export const settlementValidator = v.object({
 type Settlement = Infer<typeof settlementValidator>;
 
 /**
- * A searched text's versions and marks (docs/laws/search.md, Hosted versions). A component writes
+ * A searched text's versions and marks ({@link Versions}). A component writes
  * no app table, so each version is written and deleted through the app's mutations, by the
  * `handles` its caller was handed; `runMutation` runs them in the caller's transaction. Without
  * them no version is written, and a deleted one stays in the app's table, its mark gone. Every
@@ -184,7 +186,7 @@ export class Search {
   }
 
   /**
-   * A deleted row's searched text `field` collected (docs/laws/search.md, Adoption): each
+   * A deleted row's searched text `field` collected ({@link Collect}): each
    * settlement it owes run, adopted once its job ended, then every version its marks still name
    * deleted with them, through `search`, the head's. It reads what it settles in its own
    * transaction, as the pass's slices do. Answers false, collecting no more, while a settlement's

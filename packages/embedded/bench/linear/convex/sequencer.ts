@@ -7,6 +7,7 @@ import {
 import { v } from "convex/values";
 
 import { components } from "../../../../../demos/notes/convex/_generated/api";
+import type { Rest } from "../../../../../docs/spec/search/versions.md";
 
 // The component's sequencer as the product checks read it: a field's counts and floor, the tables
 // still holding its documents, what a page discloses of it, and a replica's pins released. The functions use the generic builders, as the
@@ -39,7 +40,7 @@ export const disclose = queryGeneric({
 });
 
 /**
- * The search versions of titles `ids` (docs/laws/search.md, Hosted versions), each with the row
+ * The search versions of titles `ids` ({@link Rest}), each with the row
  * as the deployment holds it: the versions' texts and filters, the versions the field's marks
  * name, and the settlements it still owes.
  */

@@ -5,6 +5,7 @@ import { Keyed } from "../../lib/domain";
 import type { QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Secret } from "./secret";
+import type { Capability } from "../../../../../docs/spec/fields/disclosure.md";
 
 /**
  * Why a sequenced read refused the capability it was handed: none, one this deployment did not
@@ -25,7 +26,7 @@ export const capabilityValidator = v.object({ seq: v.number(), cap: v.string() }
 const SEAL = 16;
 
 /**
- * The deployment's capabilities and handles (docs/laws/disclosure.md): `cap(I, F, s)` names what a
+ * The deployment's capabilities and handles ({@link Capability}): `cap(I, F, s)` names what a
  * page or feed answer disclosed of field `F` to identity `I` at seq `s`, and `handle(R, c)` a
  * replica's settled record. Each is the deployment's keyed seal, so none can be forged and none
  * names anything another identity, field or replica could spend.

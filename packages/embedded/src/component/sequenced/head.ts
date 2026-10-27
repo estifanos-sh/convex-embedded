@@ -1,8 +1,9 @@
 import { v } from "convex/values";
 
 import { searchValidator } from "./search";
+import type { Author } from "../../../../../docs/spec/search/versions.md";
 
-/** A field's head row (`heads`), as `schema.ts` defines its table. */
+/** A field's head row (`heads`), as `schema.ts` defines its table; `search` is {@link Author}'s. */
 export const headFields = {
   field: v.string(),
   /** The field's declared kind (`sequence/schema.ts` `Kind`); a text when absent. */
@@ -40,7 +41,7 @@ export const headFields = {
   rowId: v.optional(v.string()),
   name: v.optional(v.string()),
   /**
-   * Where a searched text's versions go (docs/laws/search.md, Hosted versions): the row and field
+   * Where a searched text's versions go: the row and field
    * they copy, which each placement that moves the text writes in its own transaction through the
    * handles its caller was handed.
    */

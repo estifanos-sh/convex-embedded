@@ -6,11 +6,12 @@ import { base64 } from "../lib/base64";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { hostedError } from "../lib/error";
+import type { Replayed } from "../../../../docs/spec/files/storage.md";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
 /**
- * The files a replicated mutation's run stores (docs/laws/files.md, Stored). A replay carries,
+ * The files a replicated mutation's run stores ({@link Replayed}). A replay carries,
  * by ordinal, the file its device's run stored there, which the device uploaded before the
  * record: the store at that ordinal answers that file when it holds the same bytes, so the
  * deployment keeps one copy, the device's. A carried file no upload of the replica holds refuses

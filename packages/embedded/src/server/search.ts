@@ -10,13 +10,16 @@ import type { StoreTables } from "../schema/define";
 import { root } from "../schema/disclosure";
 import type { Installation } from "./installation";
 import type { Written } from "./writes";
+import type { Kept } from "../../../../docs/spec/search/handles.md";
+import type { Versioned } from "../../../../docs/spec/search/hosted.md";
+import type { Versions as VersionsRule } from "../../../../docs/spec/search/versions.md";
 
 /**
- * Where a searched collaborative text's versions go (docs/laws/search.md, Hosted versions): the
+ * Where a searched collaborative text's versions go ({@link VersionsRule}): the
  * internal functions `convex/embedded.ts` exports (`Versions`), and the row and field they write.
  * The component writes a version through `version` in each placement that moves the text, and
  * deletes them through `retire`, by handles each app call that may reach them hands it
- * (docs/laws/search.md, Handles): a field's head keeps only its row and field.
+ * ({@link Kept}): a field's head keeps only its row and field.
  */
 export class SearchCopy {
   static readonly #VERSION = makeFunctionReference<"mutation">("embedded:version");
@@ -64,7 +67,7 @@ export class SearchCopy {
 
   /**
    * The search indexes naming a collaborative text, by table, each with the text it names: a
-   * search through one reads the text's versions (docs/laws/search.md, rule R).
+   * search through one reads the text's versions ({@link Versioned}).
    */
   static indexes(this: void, { tables }: StoreTables): Map<string, Map<string, string>> {
     return new Map(

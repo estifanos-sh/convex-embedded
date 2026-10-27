@@ -10,6 +10,7 @@ import { LIMITS } from "../lib/limits";
 import { emptyMergeValue } from "../schema/field";
 import type { Kind } from "../sequence/schema";
 import type { Installation } from "./installation";
+import type { Capability, Started } from "../../../../docs/spec/fields/disclosure.md";
 
 /** One collaborative field of a row as a read answers it. */
 export interface Held {
@@ -19,7 +20,7 @@ export interface Held {
   /** What it renders, each id inside it as the field holds it: a row's lineage id; a field built. */
   readonly value?: Value;
   /**
-   * What a page that reads it discloses (docs/laws/disclosure.md): the seq it stands at, and its
+   * What a page that reads it discloses ({@link Capability}, {@link Started}): the seq it stands at, and its
    * capability; neither for a field the read did not build once it has started, which a page holds
    * as a manifest.
    */

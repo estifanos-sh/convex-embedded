@@ -53,6 +53,7 @@ import { Once } from "../lib/once";
 import { UnsavedWarning } from "./unsaved";
 import type { Experimental } from "../../../../docs/spec/queries/pagination.md";
 import type { Offline, Online } from "../../../../docs/spec/queries/watches.md";
+import type { Manifest } from "../../../../docs/spec/fields/disclosure.md";
 
 /**
  * One traced unit of client or runtime work.
@@ -370,7 +371,7 @@ export class EmbeddedClient implements QuerySource {
   /**
    * Runs a query in the core, which answers the device's from the store and the deployment's with
    * its subscription's first result; a collaborative field it reads that the device holds only as
-   * a manifest is waited for while the deployment is reachable (docs/laws/disclosure.md).
+   * a manifest is waited for while the deployment is reachable ({@link Manifest}).
    *
    * @typeParam Query Query reference or public local query declaration.
    * @param query Callable query reference.

@@ -100,7 +100,7 @@ its receipt, report it done, or settle it indeterminate) and keeps as receipts o
 worker still awaits, until that worker acknowledges them (`Ack`) or ends (`Gone`). When the core
 hears of a newer or conflicting term (`Heard`), it deposes itself (`CoreEffect::Deposed`); it asks
 the host to tell it when a worker ends (`Attend`). Nothing in it waits: a worker's end and a
-lock's release arrive as inputs (Tabs, `docs/laws/tabs.md`).
+lock's release arrive as inputs (`docs/spec/runtime/tabs.md`, Departure).
 
 ## Invariants
 

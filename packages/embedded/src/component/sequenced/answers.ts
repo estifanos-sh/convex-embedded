@@ -1,6 +1,7 @@
 import { type Infer, v } from "convex/values";
 
 import { headValidator } from "./head";
+import type { Follow } from "../../../../../docs/spec/fields/disclosure.md";
 
 /**
  * How a record settled, kept as its receipt: merged as authored, its run's write sequenced under
@@ -62,7 +63,8 @@ export type Receipt = Infer<typeof receiptValidator>;
  * which the device takes as `EMBEDDED_REPLAY_RECLAIMED`; `acked` a counter its device already
  * acknowledged; `out-of-order` a counter past the next, which writes nothing and names
  * `readyThrough`, from which the device resends; `clock` a record minting below its replica's
- * clock, which names the clock the device's next record mints from.
+ * clock, which names the clock the device's next record mints from. A merged or Head'ed record's
+ * answer follows its fields ({@link Follow}).
  */
 export const answerValidator = v.object({
   outcome: v.union(
@@ -74,7 +76,7 @@ export const answerValidator = v.object({
   ),
   seq: v.number(),
   readyThrough: v.number(),
-  /** The deployment's handle on a settled record (docs/laws/disclosure.md). */
+  /** The deployment's handle on a settled record. */
   handle: v.optional(v.string()),
   clock: v.optional(v.number()),
   effects: v.optional(effectsValidator),

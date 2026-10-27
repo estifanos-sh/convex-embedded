@@ -137,7 +137,7 @@ unplace's target), and applies only where they hold, so no op lands by position 
   uploads or pulls one partition's data under another identity's token. A POST's answer is the
   one store write that crosses a move: it keeps its receipt only on its own upload, in the
   partition that upload was claimed in and under that claim, and lets the claim go there
-  ("Files", Durable). A session authenticates for
+  (`docs/spec/files/upload.md`, Orphan). A session authenticates for
   one token provider at a time, the one the core judges holds it (`crates/remote/src/claims.rs`;
   another holder, or a new source of it, moves the session on in place), every `Effect::Auth`
   names it, a token or identity read of a replaced source is let go, and a host answers a token

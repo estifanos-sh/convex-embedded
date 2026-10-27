@@ -117,7 +117,7 @@ pub struct Edit {
 }
 
 /// One field a record writes: the field, the canonical seq `S` its edits stand on, and its edits.
-/// `cap` (the page answer's capability, docs/laws/disclosure.md) and `sig` (an author's signature)
+/// `cap` (the page answer's capability, docs/spec/fields/disclosure.md, Capability) and `sig` (an author's signature)
 /// are reserved: neither changes what the record means, so neither enters its claim.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Write {

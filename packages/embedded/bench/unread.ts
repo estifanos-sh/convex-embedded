@@ -12,6 +12,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Forwarded, Started, Zero } from "../../../docs/spec/fields/disclosure.md";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
@@ -26,7 +27,7 @@ const BULK = 4096;
 const REWRITES = 3;
 
 /**
- * The `unread` product check: the Disclosure law (docs/laws/disclosure.md) for a field at seq 0 that a hosted write
+ * The `unread` product check: {@link Zero} and {@link Started} for a field at seq 0 that a hosted write
  * then starts, against the private backend `run.ts --venue backend` deployed the bench's
  * application to. One device (on the addon, in this process) holds hosted notes through a query
  * that reads only their rich text, so their plain text, which no write has started, is disclosed
@@ -44,8 +45,7 @@ const REWRITES = 3;
  * In each, the page runs again without reading the text, so the device drops it and holds it only
  * as a manifest: online, a mutation reading the plain text goes to the deployment, which answers
  * the text the hosted write started, never the empty value the device held
- * (docs/laws/disclosure.md: a mutation reading a field held only as a manifest is never refused
- * online). Reopened offline, a query of each note's plain text is refused
+ * ({@link Forwarded}). Reopened offline, a query of each note's plain text is refused
  * `EMBEDDED_FIELD_PENDING`, never answered empty; reopened online, it loads and answers the
  * deployment's text.
  *

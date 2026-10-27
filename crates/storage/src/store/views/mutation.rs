@@ -9,9 +9,8 @@ subviews!(Mutation { receipt: Receipt });
 
 impl Receipt<'_> {
     /// Whether a receipt records the deployment's mutation `mutation_id` as handed to the
-    /// session of the core that took it. That session ended with its core, and only it could send
-    /// the mutation again under the request id the deployment knows it by: a replay of it is
-    /// indeterminate (docs/laws/tabs.md, Handoff).
+    /// session of the core that took it, whose replay is indeterminate
+    /// (docs/spec/runtime/tabs.md, Hosted).
     pub fn sent(&self, mutation_id: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| {
             Ok(txn

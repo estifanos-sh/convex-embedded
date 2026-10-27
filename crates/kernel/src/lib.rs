@@ -476,7 +476,7 @@ impl Core {
                 self.run_watches(now);
             }
             // The store closes only once every POST the client left has kept its receipt: the
-            // answer is the event that ends the wait (docs/laws/files.md, Durable).
+            // answer is the event that ends the wait (docs/spec/files/upload.md, Close).
             if self.phase == Phase::Stopping
                 && self.calls.quiet()
                 && self.hosted.quiet()
@@ -664,7 +664,7 @@ impl Core {
         provider
     }
 
-    /// An input of the scope's workers (docs/laws/tabs.md, Handoff): a worker attached to this
+    /// An input of the scope's workers (docs/spec/runtime/tabs.md, Judge): a worker attached to this
     /// term, so its client arrives, the receipts of answers it no longer awaits go, and each
     /// request it carried is judged; a worker acknowledged answers or ended; a term was heard.
     fn coordinated(&mut self, input: CoreInput) {

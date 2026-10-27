@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import { Meter } from "./meter";
 import { type Handles, Search } from "./sequenced/search";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
+import type { Passed } from "../../../../docs/spec/search/handles.md";
 
 /**
  * Every table holding state a wire contract wrote, heads first, so a field a slice has begun reads
@@ -60,8 +61,7 @@ type Cleared = (typeof CLEARED)[number];
  * the next to find by the same read, so no cursor is kept, and a release that lands while it runs
  * changes nothing but the contract its last slice stamps. The stamp names the slice scheduled
  * (`job`), so a call that finds that slice failed schedules another. Each slice deletes a searched
- * text's versions through the `handles` the call that scheduled it was handed (docs/laws/search.md,
- * Handles), never through any the state it clears names.
+ * text's versions through the `handles` the call that scheduled it was handed ({@link Passed}), never through any the state it clears names.
  */
 export class Reset {
   constructor(

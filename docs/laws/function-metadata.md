@@ -9,7 +9,7 @@ as convex-backend does (`isolate/src/environment/udf/async_syscall.rs`):
 - `getTransactionMetrics()` (queries and mutations): each of Convex's eleven metrics, its use by
   the core's meter and what is left of the limit in force (`handlers/meter.rs`, `Meter::metrics`), `Infinity`
   in a local function, which no Convex limit binds; the four file metrics count what the
-  mutation's `ctx.storage.store` and `get` move (docs/laws/files.md, Stored).
+  mutation's `ctx.storage.store` and `get` move (docs/spec/files/storage.md, Counted).
 - `getDeploymentMetadata()`: what the deployment answered when the store last connected to it,
   carried on `embedded:pull`'s identity answer and kept in the store (`deployment` in the
   bootstrap table); a store that has never connected refuses it `EMBEDDED_OFFLINE`.

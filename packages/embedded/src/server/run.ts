@@ -25,6 +25,7 @@ import type { MutationCtx } from "./replicated";
 import { type MutationRef, RevisionCapture } from "./revision";
 import { Stored } from "./stored";
 import { Transport } from "./transport";
+import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.md";
 
 /** Every counter a join holds, which a run hands it again once any moved. */
 const COUNTERS = [
@@ -359,6 +360,7 @@ export class Run {
     if (batch.length > 0) yield batch;
   }
 
+  /** The run's mutation context, whose `ctx.storage.delete` forgets the bound upload ({@link Provenance}, {@link Elsewhere}). */
   #context(): MutationCtx {
     const { ctx, installation } = this;
     const queries = replicatedRunQuery(
@@ -392,9 +394,6 @@ export class Run {
         getMetadata: (id: GenericId<"_storage">) => ctx.storage.getMetadata(id),
         get: (id: GenericId<"_storage">) => ctx.storage.get(id),
         store: (blob: Blob, options?: { sha256?: string }) => this.files.store(blob, options),
-        // A file deleted through a replicated mutation forgets the upload it was bound to; a
-        // delete anywhere else is invisible to the component and leaves it (`docs/laws/files.md`,
-        // Upload).
         delete: async (id: GenericId<"_storage">) => {
           await ctx.storage.delete(id);
           await ctx.runMutation(installation.component.protocol.forget, { storageId: id });

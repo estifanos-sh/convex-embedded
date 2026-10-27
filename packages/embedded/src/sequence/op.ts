@@ -12,6 +12,7 @@ import { Writer as Bytes } from "../lib/writer";
 import { type Id, WRITER, Writer } from "./id";
 import { Writers } from "./v2/codec";
 import { Edit as Resolved, Op as Canonical } from "./v2/ops";
+import type { Capability } from "../../../../docs/spec/fields/disclosure.md";
 
 export type Step = { readonly key: string } | { readonly item: Id };
 export type Path = readonly Step[];
@@ -70,7 +71,7 @@ export interface Edit {
 
 /**
  * One field a record writes: the field, the canonical seq `S` its edits stand on, and its edits.
- * `cap` (the page answer's capability, docs/laws/disclosure.md) and `sig` (an author's signature)
+ * `cap` (the page answer's capability, {@link Capability}) and `sig` (an author's signature)
  * are reserved: neither changes what the record means, so neither enters its claim.
  */
 export interface Write {

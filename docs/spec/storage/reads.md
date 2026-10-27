@@ -1,0 +1,15 @@
+# Reads
+
+Store reads outside a collaborative field.
+
+## System
+
+A virtual system table query (`_storage`, `_scheduled_functions`) walks `by_creation_time` or `by_id` from
+its range's near end in query order and stops at the first row past the far end, reading its rows and
+one more (`system_seek`, `system_beyond`, `crates/kernel/src/handlers/query.rs`).
+
+## Counts
+
+The engine and core count reads as integers (`Read::Counts`): engine lookups and scans, entries
+stepped, segment blocks cached and decoded, and the reads, pages and page bytes answered; reported,
+never gated.

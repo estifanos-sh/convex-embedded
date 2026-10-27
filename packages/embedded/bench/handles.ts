@@ -14,6 +14,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Moved, Unrecognised } from "../../../docs/spec/search/handles.md";
 
 const seed = makeFunctionReference<"mutation">("titles:seed");
 const ids = makeFunctionReference<"query">("titles:ids");
@@ -59,7 +60,7 @@ type Archived = { title: string; code?: string; data: unknown };
 type Handles = { version: string; retire: string };
 
 /**
- * The `handles` check (docs/laws/search.md, Handles; docs/laws/retention.md, the driver):
+ * The `handles` check ({@link Moved}, {@link Unrecognised}; docs/laws/retention.md, the driver):
  *
  * 1. `poison`: a device types `POISON` into a title, whose every version the bench's versions
  *    function then refuses (an application's own data failure), and `BEHIND` keystrokes after it

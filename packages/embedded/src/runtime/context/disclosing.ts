@@ -1,9 +1,10 @@
 import { Disclosure, type Declared, type Rows } from "../../schema/disclosure";
 import { record } from "../../lib/record";
 import { Op, type Port } from "./port";
+import type { Accessors, Lazy } from "../../../../../docs/spec/fields/disclosure.md";
 
 /**
- * What a query's rows disclose (`docs/laws/disclosure.md`): each row the handler receives holds
+ * What a query's rows disclose ({@link Accessors}, {@link Lazy}): each row the handler receives holds
  * its collaborative fields as accessors that build them from the core on first read, so a field
  * no run reads is never built and an edit of it never runs the query again.
  */

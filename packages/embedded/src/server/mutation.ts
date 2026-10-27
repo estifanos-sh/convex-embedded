@@ -34,6 +34,7 @@ import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
 import { Transport } from "./transport";
 import { Writes, type Written } from "./writes";
+import type { Replace } from "../../../../docs/spec/search/versions.md";
 
 /**
  * A replicated mutation as its builder's implementation receives it: the typed overload has
@@ -277,7 +278,7 @@ export class Mutation {
 
   /**
    * A version of the searched texts of each row the run changed search filters of
-   * (docs/laws/search.md, V): one the transaction's placement of the text already wrote is
+   * ({@link Replace}): one the transaction's placement of the text already wrote is
    * rewritten with the filters the run left.
    */
   async #version(ctx: Ctx, capture: Capture): Promise<void> {

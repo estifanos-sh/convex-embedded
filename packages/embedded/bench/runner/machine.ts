@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { type Json, load, record, records, text } from "./json.ts";
 import type { Workspace } from "./workspace.ts";
+import type { Gaps } from "../../../../docs/spec/search/versions.md";
 
 // The packages whose versions decide what a race measures, read from the bench's install.
 const PACKAGES = ["@tursodatabase/database-wasm", "playwright", "vite-plus", "vitest", "convex"];
@@ -112,7 +113,7 @@ const integer = (value: unknown): bigint | undefined =>
     : undefined;
 
 /**
- * Every search mark (docs/laws/search.md, Hosted versions) the backend ever committed, read from
+ * Every search mark ({@link Gaps}) the backend ever committed, read from
  * its log once it stopped, deleted marks included: how many there were, and how many committed with
  * another mark of their field inside their gap `(snap, ts)`. The rules hold every gap empty, since
  * every version writer reads the head and the row validated; a mark in a gap is the history a

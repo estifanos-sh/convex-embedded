@@ -1495,7 +1495,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// `ctx.storage.store` in a mutation: the file, under an id the device mints, joins what the
-    /// run's commit stores, so a mutation that throws stores nothing (`docs/laws/files.md`).
+    /// run's commit stores, so a mutation that throws stores nothing (docs/spec/files/storage.md, Stored).
     fn file_store(&mut self, argument: &Value) -> Result<Value, Fault> {
         let Some(Value::Bytes(bytes)) = argument.get("bytes") else {
             return Err(fault(

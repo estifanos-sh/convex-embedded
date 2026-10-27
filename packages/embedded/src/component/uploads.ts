@@ -2,6 +2,7 @@ import { v, type Infer } from "convex/values";
 
 import { hostedError } from "../lib/error";
 import type { MutationCtx, QueryCtx } from "./server";
+import type { Elsewhere } from "../../../../docs/spec/files/upload.md";
 
 /**
  * A file a replay carries as one its device's run stored, as the upload its replica bound it to
@@ -43,7 +44,7 @@ type Key = Infer<typeof reserveRequestValidator>;
  * after a lost answer reads it back rather than uploading again, and a replicated mutation that
  * deletes the file through `ctx.storage` forgets it. A component sees no delete outside it, so a
  * file deleted by any other function leaves its reservation, which answers a retry with the
- * deleted id as the lost answer would have (`docs/laws/files.md`, Upload).
+ * deleted id as the lost answer would have ({@link Elsewhere}).
  */
 export class Uploads {
   constructor(private readonly ctx: MutationCtx) {}

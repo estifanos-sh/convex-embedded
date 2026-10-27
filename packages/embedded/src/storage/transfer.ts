@@ -1,6 +1,7 @@
 import { EmbeddedError } from "../lib/error";
 import { owned } from "./file";
 import type { TransferSurface } from "./types";
+import type { Answer } from "../../../../docs/spec/files/upload.md";
 
 /** What a download reads: its operation, the URL, and the store's chunk unit. */
 export interface Incoming {
@@ -23,7 +24,7 @@ export interface Outgoing {
  * response's pieces to its stage as they arrive, each by the operation the core issued. Each host
  * gives the one its platform can stream (`fetch` in the browser, `node:http` on Node and Bun, the
  * Expo module on mobile). The core's cancel ends a download (`signal`) but never an upload, whose
- * answer the core keeps across its client's end (`docs/laws/files.md`, Upload).
+ * answer the core keeps across its client's end ({@link Answer}).
  */
 export interface Transfer {
   upload(store: TransferSurface, upload: Outgoing): Promise<{ status: number; body: string }>;

@@ -12,6 +12,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Landing } from "../../../docs/spec/fields/disclosure.md";
 
 const reference = (name: string) => makeFunctionReference<"mutation">(`structured:${name}`);
 const create = reference("create");
@@ -37,7 +38,7 @@ const WRITES = ["add", "add", "move", "type", "type", "retitle", "remove"] as co
  * state of a field the page discloses of it did (a block another device just added, whose
  * snapshot install is a round trip after the page) holds that field disclosed but not loaded,
  * so a write on it offline is refused `EMBEDDED_FIELD_PENDING` with nothing committed
- * (docs/laws/disclosure.md): the check counts such a refusal as the law's outcome, and the same
+ * ({@link Landing}): the check counts such a refusal as the law's outcome, and the same
  * refusal on an online device, which waits for the field instead, as red. No write leaves a
  * block's content empty, so a block answered `""`, by the deployment's own subscription or by a
  * device's watch, is a value no write wrote that a later answer swaps (Principles 1 and 4: a

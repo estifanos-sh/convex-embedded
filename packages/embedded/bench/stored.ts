@@ -17,6 +17,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Release } from "../../../docs/spec/sync/pages.md";
+import type { Stored as StoredRule } from "../../../docs/spec/files/storage.md";
 
 const store = makeFunctionReference<"mutation">("attachments:store");
 const storeNested = makeFunctionReference<"mutation">("attachments:storeNested");
@@ -76,7 +77,7 @@ type Folder = {
 };
 
 /**
- * The `stored` product check: docs/laws/files.md (Stored) for `ctx.storage.store` and
+ * The `stored` product check: {@link StoredRule} for `ctx.storage.store` and
  * `ctx.storage.get` in a replicated mutation (convex 1.48). One device on the addon, its network
  * cut and raised, against the private backend `run.ts --venue backend` deployed the bench's
  * application to (`linear/convex/attachments.ts`).

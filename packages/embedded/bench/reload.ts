@@ -10,6 +10,7 @@ import type { Row } from "./linear/measure";
 import type { Setting } from "./search";
 import { BrowserReplica } from "./tabs/replica";
 import { Verdict } from "./verdict";
+import type { Handoff } from "../../../docs/spec/runtime/tabs.md";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const window = makeFunctionReference<"query">("watch:window");
@@ -158,7 +159,7 @@ export class Hop {
 
 /**
  * The `reload` product check (browsers): a page that ends while it leads the store hands it to the
- * next whole, docs/laws/tabs.md and settlement.md (OPFS durability). For each mode of `MODES`, a
+ * next whole, {@link Handoff} and settlement.md (OPFS durability). For each mode of `MODES`, a
  * browser on a fresh profile replicating through a `Hop` holds `ROWS` rows as `PAGE`-row windows
  * of `watch:window` and goes idle; then, `EMBEDDED_CHECKS_RELOADS` times (20):
  *

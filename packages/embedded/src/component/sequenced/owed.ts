@@ -5,9 +5,10 @@ import type { Id, MutationCtx } from "../server";
 import { Detached } from "./detached";
 import { Driver } from "./driver";
 import { type Handles, Search } from "./search";
+import type { Revive } from "../../../../../docs/spec/search/handles.md";
 
 /**
- * The work refused handles left (docs/laws/search.md, Handles): each device call that hands the
+ * The work refused handles left ({@link Revive}): each device call that hands the
  * component handles (`check`) has the sequencer start a term with them when a refused one stopped
  * with records queued, and every owed settlement and pass run again with them (`revive`). The call
  * reads the owed set in its own transaction, which only a refused job's `add` and a revive write,

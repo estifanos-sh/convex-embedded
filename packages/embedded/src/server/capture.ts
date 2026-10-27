@@ -30,6 +30,8 @@ import { Ledger } from "./ledger";
 import { Meter } from "../component/meter";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
+import type { Versioned as VersionedRule } from "../../../../docs/spec/search/hosted.md";
+import type { Filter } from "../../../../docs/spec/search/versions.md";
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
@@ -53,7 +55,7 @@ export class Capture implements HostedWriter, Reader {
   private readonly overlays = new Map<string, GenericDocument>();
   /**
    * The search filters of each row a write changed plain fields of, as the transaction first found
-   * them (docs/laws/search.md, Hosted versions), by row.
+   * them ({@link Filter}), by row.
    */
   readonly #filters = new Map<string, { table: string; rowId: string; found: string }>();
   /** Each row's lineage and collaborative fields as its source answered them, by row. */
@@ -155,7 +157,7 @@ export class Capture implements HostedWriter, Reader {
 
   /**
    * The search `index` of `table` asks with `filter`, when the index names a collaborative text:
-   * read through the text's versions (docs/laws/search.md, rule R).
+   * read through the text's versions ({@link VersionedRule}).
    */
   versioned(table: string, index: string, filter: SearchFilterOf): Versioned | undefined {
     const field = this.installation.versioned.get(table)?.get(index);
@@ -471,7 +473,7 @@ export class Capture implements HostedWriter, Reader {
    */
   /**
    * The rows that stand with search filters other than the transaction found them in: each writes
-   * a version of its searched texts (docs/laws/search.md, V).
+   * a version of its searched texts ({@link Filter}).
    */
   async filtered(): Promise<{ table: string; rowId: string }[]> {
     const rows = [];
