@@ -1146,12 +1146,26 @@ impl Deployment {
                     let request = &add["args"][0]["request"];
                     match request["kind"].as_str() {
                         Some("open") => {
-                            let at = request["args"]["n"].as_u64().unwrap_or(0);
-                            let at = usize::try_from(at).unwrap_or(0);
-                            let page = Self::page(None, at, "h", "x");
+                            let (pages, groups): (Vec<_>, Vec<_>) = request["opens"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(|open| {
+                                    let at = open["args"]["n"].as_u64().unwrap_or(0);
+                                    let at = usize::try_from(at).unwrap_or(0);
+                                    (
+                                        Self::page(None, at, "h", "x"),
+                                        format!(r#"{{"pages":[{{"at":{at}}}]}}"#),
+                                    )
+                                })
+                                .unzip();
                             updates.push((
                                 query,
-                                format!(r#"{{"pages":[{page}],"registration":{{"groups":[{{"pages":[{{"at":{at}}}]}}]}}}}"#),
+                                format!(
+                                    r#"{{"pages":[{}],"registration":{{"groups":[{}]}}}}"#,
+                                    pages.join(","),
+                                    groups.join(",")
+                                ),
                             ));
                         }
                         Some("watch") => {
@@ -1171,10 +1185,16 @@ impl Deployment {
                 let id = frame["requestId"].as_u64().unwrap_or(0);
                 let result = match request["kind"].as_str() {
                     Some("hold") => {
-                        let at = request["registration"]["groups"][0]["pages"][0]["at"]
-                            .as_u64()
-                            .unwrap_or(0);
-                        format!(r#"{{"held":[{{"pageId":"pg{at}"}}]}}"#)
+                        let held = request["registration"]["groups"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|group| {
+                                let at = group["pages"][0]["at"].as_u64().unwrap_or(0);
+                                format!(r#"{{"pageId":"pg{at}"}}"#)
+                            })
+                            .collect::<Vec<_>>();
+                        format!(r#"{{"held":[{}]}}"#, held.join(","))
                     }
                     Some("ack") => {
                         let pages = request["pages"].as_array().map_or(&[][..], Vec::as_slice);

@@ -934,11 +934,16 @@ impl Played {
                 let mut updates = Vec::new();
                 for add in frame["modifications"].as_array().into_iter().flatten() {
                     let query = add["queryId"].as_u64().unwrap_or(0);
-                    if add["type"] == "Add" && add["args"][0]["request"]["kind"] == "open" {
-                        self.opens += 1;
+                    let request = &add["args"][0]["request"];
+                    if add["type"] == "Add" && request["kind"] == "open" {
+                        let opens = request["opens"].as_array().map_or(0, Vec::len);
+                        self.opens += u64::try_from(opens).unwrap_or(u64::MAX);
+                        let pages = (0..opens).map(|_| self.page()).collect::<Vec<_>>();
+                        let groups = vec![r#"{"pages":[{"at":0}]}"#; opens];
                         updates.push(format!(
-                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{{"pages":[{{"at":0}}]}}]}}}},"logLines":[]}}"#,
-                            self.page()
+                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"registration":{{"groups":[{}]}}}},"logLines":[]}}"#,
+                            pages.join(","),
+                            groups.join(",")
                         ));
                     }
                 }
@@ -955,7 +960,8 @@ impl Played {
             Some("Mutation") if frame["args"][0]["request"]["kind"] == "hold" => {
                 let id = frame["requestId"].as_u64().unwrap_or(0);
                 Ok(Some(format!(
-                    r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"held":[{{"pageId":"page"}}]}}}}"#
+                    r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"held":[{}]}}}}"#,
+                    super::scheduled::held(&frame["args"][0]["request"])
                 )))
             }
             _ => Ok(None),

@@ -9,8 +9,10 @@ import { record } from "../../src/lib/record";
  *   when it holds the page.
  * - `members`: its first member named twice, which the device sends back in the `embedded:page`
  *   hold of what it read, so the registration matches no grant the deployment signed.
+ * - `{ members }`: `members`, only in the page answers that carry the text `members` names, so one
+ *   open of a read that names several is refused and the others are not.
  */
-export type Breaks = "rows" | "members";
+export type Breaks = "rows" | "members" | { members: string };
 
 /**
  * Which side the `mismatch` check builds against another wire contract, `FOREIGN`:
@@ -162,7 +164,8 @@ export class Tamper {
     const fields = record(value);
     if (fields === undefined) return false;
     const listed = fields[breaks === "rows" ? "changes" : "members"];
-    if ("pageId" in fields && Array.isArray(listed) && listed.length > 0) {
+    const named = typeof breaks === "string" || JSON.stringify(fields).includes(breaks.members);
+    if ("pageId" in fields && Array.isArray(listed) && listed.length > 0 && named) {
       listed.push(listed[0]);
       return true;
     }

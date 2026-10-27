@@ -11,17 +11,21 @@ const KEY_BYTES = 32;
  * The deployment's grants of page registrations. A watching replica's read is a query, which
  * cannot write, so it cannot store what it registers; it hands the replica the registration with
  * a grant, an HMAC-SHA256 keyed by a secret only the component holds, over the registration and the
- * scope (identity, replica, epoch) it was read under. A hold writes only what a grant covers, and
- * each group of it once (`Pages.write`'s grant), so a replica can neither forge a page nor
+ * scope (identity, replica, epoch) it was read under, one grant a registration group at its place.
+ * A hold writes only what a grant covers, and each group once (`Pages.write`'s grant), so a replica can neither forge a page nor
  * register one twice by replaying it.
  */
 export class Grants<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}
 
-  /** The grant of `digest` under `scope`, or `null` before the deployment has a key. */
-  async sign(scope: Scope, digest: string): Promise<string | null> {
+  /**
+   * The grant of each of `digests` under `scope`, an empty one for an empty digest, or `null`
+   * before the deployment has a key.
+   */
+  async sign(scope: Scope, digests: readonly string[]): Promise<string[] | null> {
     const key = await this.ctx.db.query("keys").first();
-    return key === null ? null : Grants.#seal(key.secret, scope, digest);
+    if (key === null) return null;
+    return digests.map((digest) => (digest === "" ? "" : Grants.#seal(key.secret, scope, digest)));
   }
 
   /** Whether the deployment has a key, so a read's registration can be granted. */
@@ -29,16 +33,21 @@ export class Grants<Ctx extends QueryCtx = QueryCtx> {
     return (await this.ctx.db.query("keys").first()) !== null;
   }
 
-  /** Whether `grant` is the deployment's grant of `digest` under `scope`. */
-  async verify(scope: Scope, digest: string, grant: string): Promise<boolean> {
+  /** Whether each `grant` is the deployment's grant of its `digest` under `scope`. */
+  async verify(
+    scope: Scope,
+    digests: ReadonlyArray<{ digest: string; grant: string }>,
+  ): Promise<boolean[]> {
     const key = await this.ctx.db.query("keys").first();
-    if (key === null) return false;
-    const expected = Grants.#seal(key.secret, scope, digest);
-    // Compared in constant time: how far a forged grant matches says nothing.
-    let difference = expected.length ^ grant.length;
-    for (let at = 0; at < expected.length; at += 1)
-      difference |= expected.charCodeAt(at) ^ grant.charCodeAt(at);
-    return difference === 0;
+    return digests.map(({ digest, grant }) => {
+      if (key === null || digest === "") return false;
+      const expected = Grants.#seal(key.secret, scope, digest);
+      // Compared in constant time: how far a forged grant matches says nothing.
+      let difference = expected.length ^ grant.length;
+      for (let at = 0; at < expected.length; at += 1)
+        difference |= expected.charCodeAt(at) ^ grant.charCodeAt(at);
+      return difference === 0;
+    });
   }
 
   /** Makes the deployment's key, once: the first registration read before it is granted again. */

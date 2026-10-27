@@ -115,9 +115,17 @@ impl Played {
             for add in frame["modifications"].as_array().into_iter().flatten() {
                 let request = &add["args"][0]["request"];
                 if add["type"] == "Add" && request["kind"] == "open" {
+                    let opens = request["opens"].as_array().map_or(0, Vec::len);
+                    let pages = vec![
+                        r#"{"base":0,"members":[],"changes":[],"merge":[],"files":[],"result":null,"resultRows":[],"resultFields":[],"resultHash":"r"}"#;
+                        opens
+                    ];
+                    let groups = vec![r#"{"pages":[{"at":0}]}"#; opens];
                     updates.push(format!(
-                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"pages":[{{"base":0,"members":[],"changes":[],"merge":[],"files":[],"result":null,"resultRows":[],"resultFields":[],"resultHash":"r"}}],"registration":{{"groups":[{{"pages":[{{"at":0}}]}}]}}}},"logLines":[]}}"#,
+                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"pages":[{}],"registration":{{"groups":[{}]}}}},"logLines":[]}}"#,
                         add["queryId"].as_u64().unwrap_or(0),
+                        pages.join(","),
+                        groups.join(","),
                     ));
                 }
                 if add["type"] == "Add" && request["kind"] == "identity" {
@@ -132,7 +140,7 @@ impl Played {
         }
         let request = &frame["args"][0]["request"];
         let page = match request["kind"].as_str() {
-            Some("hold") => Some(r#"{"held":[{"pageId":"page"}]}"#.to_owned()),
+            Some("hold") => Some(format!(r#"{{"held":[{}]}}"#, held(request))),
             Some("close") => Some(format!(
                 r#"{{"pages":[{}]}}"#,
                 request["pageIds"]
@@ -564,4 +572,19 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// A fake deployment's `held` for a hold: one page a group, the first named `page` and each
+/// later one apart from it.
+pub(super) fn held(request: &serde_json::Value) -> String {
+    let groups = request["registration"]["groups"]
+        .as_array()
+        .map_or(1, Vec::len);
+    (0..groups)
+        .map(|index| match index {
+            0 => r#"{"pageId":"page"}"#.to_owned(),
+            index => format!(r#"{{"pageId":"page{index}"}}"#),
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }

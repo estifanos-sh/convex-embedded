@@ -87,10 +87,14 @@ export class Hop {
   private sending: (() => void)[] = [];
   private server: Server | undefined;
 
-  /** `lag` delays what the deployment sends by that many milliseconds, in order. */
+  /**
+   * `lag` delays what the deployment sends by that many milliseconds, in order, and `up` what the
+   * device sends.
+   */
   constructor(
     private readonly target: URL,
     private readonly lag = 0,
+    private readonly up = 0,
   ) {}
 
   async open(): Promise<string> {
@@ -105,7 +109,11 @@ export class Hop {
         socket.on("close", () => this.live.delete(socket));
         socket.on("error", () => undefined);
       }
-      inbound.pipe(outbound);
+      if (this.up === 0) inbound.pipe(outbound);
+      else
+        inbound.on("data", (chunk: Buffer) => {
+          setTimeout(() => outbound.write(chunk), this.up);
+        });
       inbound.on("data", () => {
         for (const sent of this.sending.splice(0)) sent();
       });

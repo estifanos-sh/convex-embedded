@@ -17,7 +17,7 @@ use super::{
 use value::Limits;
 
 use crate::{
-    page::{Answered, PageAnswer, PageRead, PageRequest, Taken, Watch, Watched},
+    page::{Answered, Open, PageAnswer, PageRead, PageRequest, Taken, Watch, Watched},
     protocol, pull,
     push::ReplicaId,
     sync::{ConvexError, FunctionResult, QueryId, SubscriberId, Timestamp, Value},
@@ -44,6 +44,7 @@ const TAKE_UP: usize = 6;
 
 /// Why an entry's query is refused: its text, and the Embedded code and refusal the deployment
 /// typed the refusal with, or the `ConvexError` data the application threw, when it did.
+#[derive(Clone)]
 struct Refused {
     message: String,
     code: Option<String>,
@@ -331,8 +332,12 @@ enum Then {
     Close {
         page_ids: Vec<String>,
     },
+    /// Every page one read opens, in the order it named them, and how many answers each of the
+    /// groups the read registered names, one group an open: an open past the last group is one
+    /// the read had no room for.
     Open {
-        held: Box<HeldPage>,
+        opens: Vec<HeldPage>,
+        groups: Vec<usize>,
     },
     Rerun {
         page_id: String,
@@ -375,6 +380,48 @@ struct Opening {
     ready: VecDeque<String>,
     waiting: Vec<String>,
     late: Option<VecDeque<String>>,
+}
+
+/// A page an open reads: the page it holds once answered, and the open as the request names it.
+type Opened = (HeldPage, Value);
+
+/// The opens one read gathers, as many as Convex takes as one function's arguments.
+struct Batch {
+    opens: Vec<HeldPage>,
+    values: Vec<Value>,
+    used: usize,
+    room: usize,
+}
+
+impl Batch {
+    fn open(session: &Session, epoch: i64) -> RemoteResult<Self> {
+        let replica = session.replica()?;
+        let frame = PageRequest::Open { opens: Vec::new() }.args(
+            &session.config.runtime,
+            replica.as_str(),
+            epoch,
+        )?;
+        Ok(Self {
+            opens: Vec::new(),
+            values: Vec::new(),
+            used: 0,
+            room: Limits::FUNCTION_ARGUMENT_BYTES
+                .saturating_sub(Value::Array(vec![Value::Object(frame)]).size()),
+        })
+    }
+
+    /// Adds `opened`, unless the read is full; the entry it opens when it is.
+    fn add(&mut self, (held, value): Opened) -> Result<(), String> {
+        let used = self.used + value.size();
+        if !self.values.is_empty() && (self.values.len() == Limits::ARRAY_ITEMS || used > self.room)
+        {
+            return Err(held.scope);
+        }
+        self.used = used;
+        self.values.push(value);
+        self.opens.push(held);
+        Ok(())
+    }
 }
 
 /// What a take puts on the wire: the pages it closes, then the page it re-runs.
@@ -1095,9 +1142,13 @@ impl RowsLane {
     /// The deployment refused the hold of what an open or re-run read. An open's entry is
     /// withheld; a re-run's pages, which the deployment still holds at the base the device does,
     /// are dropped, so their entries read them whole and hold them again as an open.
-    fn withheld(&mut self, pulls: &mut PullLane, then: Then, why: Refused) {
+    fn withheld(&mut self, pulls: &mut PullLane, then: Then, why: &Refused) {
         match then {
-            Then::Open { held } => self.withhold(held.scope, why),
+            Then::Open { opens, .. } => {
+                for held in opens {
+                    self.withhold(held.scope, why.clone());
+                }
+            }
             Then::Rerun { page_id } => self.discard(pulls, &page_id),
             Then::Remove { .. } | Then::Close { .. } | Then::Ack { .. } => {}
         }
@@ -1578,6 +1629,7 @@ impl RowsLane {
     ) -> RemoteResult<bool> {
         if opening.late.is_none() {
             opening.ready.extend(self.unblocked.drain(..));
+            let mut batch = Batch::open(session, self.epoch)?;
             while let Some(key) = opening.ready.pop_front() {
                 if self.front.holds(&key) {
                     self.opening.insert(key);
@@ -1597,7 +1649,14 @@ impl RowsLane {
                     }
                     start => start,
                 };
-                self.begin(session, &key, subscription, start)?;
+                let open = self.begin(&key, subscription, start);
+                if let Err(key) = batch.add(open) {
+                    opening.ready.push_front(key);
+                    break;
+                }
+            }
+            if !batch.opens.is_empty() {
+                self.send(session, batch)?;
                 return Ok(false);
             }
             let mut waiting = std::mem::take(&mut opening.waiting);
@@ -1616,7 +1675,11 @@ impl RowsLane {
             match self.start(&subscription) {
                 Start::Orphan => self.abandoned(session, pulls, &key),
                 start => {
-                    self.begin(session, &key, subscription, start)?;
+                    let open = self.begin(&key, subscription, start);
+                    let mut batch = Batch::open(session, self.epoch)?;
+                    if batch.add(open).is_ok() {
+                        self.send(session, batch)?;
+                    }
                     return Ok(false);
                 }
             }
@@ -1624,14 +1687,15 @@ impl RowsLane {
         Ok(true)
     }
 
-    /// Opens the next entry of the interactive class, ahead of the pass: one that waited through
-    /// a hold round trip, or any when `free`, since the pass has nothing to send. Only once the
-    /// lane stands on the session's replica, which a pass's first stage takes up. Whether one
-    /// went on the wire.
+    /// Opens the entries of the interactive class ahead of the pass, in one request: every one
+    /// that waited through a hold round trip, or every one waiting when `free`, since the pass has
+    /// nothing to send. Only once the lane stands on the session's replica, which a pass's first
+    /// stage takes up. Whether a request went on the wire.
     fn front(&mut self, session: &mut Session, pulls: &PullLane, free: bool) -> RemoteResult<bool> {
         if !self.front.waits() || self.retiring.as_deref() != Some(session.replica()?.as_str()) {
             return Ok(false);
         }
+        let mut batch = Batch::open(session, self.epoch)?;
         while let Some(key) = self.front.next(free) {
             let Some(subscription) = self.openable(pulls, &key) else {
                 continue;
@@ -1639,24 +1703,39 @@ impl RowsLane {
             if !matches!(self.start(&subscription), Start::First) {
                 continue;
             }
-            self.begin(session, &key, subscription, Start::First)?;
-            if let Some(asking) = &mut self.asking {
-                asking.front = true;
+            let open = self.begin(&key, subscription, Start::First);
+            if let Err(key) = batch.add(open) {
+                self.front.again(&key);
+                break;
             }
-            return Ok(true);
         }
-        Ok(false)
+        if batch.opens.is_empty() {
+            return Ok(false);
+        }
+        self.send(session, batch)?;
+        if let Some(asking) = &mut self.asking {
+            asking.front = true;
+        }
+        Ok(true)
     }
 
-    /// Opens `key`'s first page where `start` puts it: after the page it continues or past its
+    /// Puts the opens `batch` gathered on the wire as one read.
+    fn send(&mut self, session: &mut Session, batch: Batch) -> RemoteResult<()> {
+        self.request(
+            session,
+            &PageRequest::Open {
+                opens: batch.values,
+            },
+            Then::Open {
+                opens: batch.opens,
+                groups: Vec::new(),
+            },
+        )
+    }
+
+    /// `key`'s first page, opened where `start` puts it: after the page it continues or past its
     /// boundary.
-    fn begin(
-        &mut self,
-        session: &mut Session,
-        key: &str,
-        subscription: RemoteSubscription,
-        start: Start,
-    ) -> RemoteResult<()> {
+    fn begin(&mut self, key: &str, subscription: RemoteSubscription, start: Start) -> Opened {
         self.pins.insert(key.to_owned(), Self::pin(&subscription));
         let (after, args, boundary) = match start {
             Start::First | Start::Orphan => (None, subscription.pull_args, None),
@@ -1674,20 +1753,15 @@ impl RowsLane {
             base: None,
             fresh: None,
         };
-        let request = PageRequest::Open {
+        let open = Open {
             function: held.function.clone(),
             args: held.args.clone(),
             after,
             boundary,
             end: subscription.end,
-        };
-        self.request(
-            session,
-            &request,
-            Then::Open {
-                held: Box::new(held),
-            },
-        )
+        }
+        .value();
+        (held, open)
     }
 
     /// What the watches answered since the lane last looked: their answers are taken up at once,
@@ -1885,6 +1959,9 @@ impl RowsLane {
                 };
                 match PageRead::decode(value)? {
                     Answered::Pages(read) => {
+                        if let Then::Open { groups, .. } = &mut then {
+                            *groups = read.groups()?;
+                        }
                         let hold =
                             read.hold(&session.config.runtime, replica.as_str(), self.epoch)?;
                         session.mutation(Waiter::Page, protocol::page_function()?, hold)?;
@@ -1922,7 +1999,7 @@ impl RowsLane {
                                 &FunctionResult::ConvexError(error),
                             ));
                         };
-                        self.withheld(pulls, then, why);
+                        self.withheld(pulls, then, &why);
                         return Ok(tick);
                     }
                     result => return Err(function_result_error(PAGE_ENDPOINT, &result)),
@@ -1998,26 +2075,53 @@ impl RowsLane {
                 }
                 Ok(RemoteTick::default())
             }
-            Then::Open { held } => {
-                let key = held.scope.clone();
+            Then::Open { opens, groups } => {
                 let mut owned = Vec::with_capacity(answers.len());
-                for (index, answer) in answers.into_iter().enumerate() {
-                    let position = if index == 0 {
-                        String::new()
-                    } else {
-                        self.piece(&key, "", index)
+                let mut answers = answers.into_iter();
+                let mut opens = opens.into_iter();
+                for count in groups {
+                    let Some(held) = opens.next() else {
+                        return Err(RemoteError::protocol(
+                            "embedded:pull answered an open the replica did not ask for",
+                        ));
                     };
-                    owned.push((
-                        answer,
-                        HeldPage {
-                            position,
-                            ..(*held).clone()
-                        },
-                    ));
+                    let group = answers.by_ref().take(count).collect::<Vec<_>>();
+                    if let Some(PageAnswer::Withheld { refused, code, .. }) = group.first() {
+                        let why = Refused::answered(refused, Some(code.clone()), None, None);
+                        self.withhold(held.scope, why);
+                        continue;
+                    }
+                    for (index, answer) in group.into_iter().enumerate() {
+                        let position = if index == 0 {
+                            String::new()
+                        } else {
+                            self.piece(&held.scope, "", index)
+                        };
+                        owned.push((
+                            answer,
+                            HeldPage {
+                                position,
+                                ..held.clone()
+                            },
+                        ));
+                    }
+                }
+                // The opens the read had no room for are asked for again on the turn's pass.
+                for held in opens {
+                    self.reopen(held.scope);
                 }
                 self.apply(session, pulls, owned)
             }
-            Then::Rerun { page_id } => self.rerun(session, pulls, &page_id, answers),
+            Then::Rerun { page_id } => {
+                if answers
+                    .iter()
+                    .any(|answer| matches!(answer, PageAnswer::Withheld { .. }))
+                {
+                    self.discard(pulls, &page_id);
+                    return Ok(RemoteTick::default());
+                }
+                self.rerun(session, pulls, &page_id, answers)
+            }
             Then::Ack {
                 pages,
                 acknowledged,
@@ -2619,6 +2723,7 @@ impl RowsLane {
                     held.answer(Some(Self::nothing()));
                     Some((page_id, Self::empty(), true))
                 }
+                PageAnswer::Withheld { .. } => None,
                 PageAnswer::Pending { page_id } => {
                     held.answer(None);
                     Some((page_id, Self::empty(), false))

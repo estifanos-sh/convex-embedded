@@ -7,6 +7,7 @@ import type { Value } from "convex/values";
 
 import { SignIn } from "../../../demos/notes/lib/signin";
 import { Replica } from "./linear/replica";
+import { Hop } from "./reload";
 import { type Json, record } from "./runner/json.ts";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
@@ -16,11 +17,15 @@ const bump = makeFunctionReference<"mutation">("watch:bump");
 const paged = makeFunctionReference<"query">("watch:paged");
 const wrapped = makeFunctionReference<"query">("watch:wrapped");
 const gated = makeFunctionReference<"query">("watch:gated");
+const windowed = makeFunctionReference<"query">("watch:window");
+const pointed = makeFunctionReference<"query">("watch:points");
 const store = makeFunctionReference<"mutation">("attachments:store");
 const stored = makeFunctionReference<"query">("attachments:list");
 const mark = makeFunctionReference<"mutation">("sequencer:mark");
 const standing = makeFunctionReference<"query">("sequencer:standing");
 
+/** What the far device's hop delays each frame by, each way. */
+const LAG = 150;
 /** Rows a seed mutation writes, within Convex's writes a transaction. */
 const SEED = 500;
 /** `paged`'s rows a page, and each row's body, so a page is about 750 KB as a Ledger list's is. */
@@ -51,7 +56,8 @@ type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
  *   whose items wrap their rows. Each page's rows cross the wire once (docs/laws/pages.md, Held):
  *   the report counts every `embedded:pull` open by the page it opens, the opens whose answer
  *   carried rows (a replica's first open, made before it holds a grant, is answered closed),
- *   whether it carried a pinned `end`, and the bytes its answers carried.
+ *   whether it carried a pinned `end`, and the bytes its answers carried. It then opens the
+ *   queries a note's screen subscribes together and counts the page reads and holds they cost.
  * - `persisted`: the device holds `scale` queries (`watch:gated`, each a row of its own and the
  *   control row every one reads) and three pages of a paginated list, closes, the deployment
  *   rewrites the control row, and the device opens online again, signing in as it does: its
@@ -178,6 +184,20 @@ export class PagedCheck {
       for (const [page, held] of Object.entries(opens))
         if (held.carried !== 1)
           failures.push(`page ${page} carried its rows ${held.carried} times`);
+      const local = await PagedCheck.opened(device, wire, run, bounded);
+      // The same open over a network 150 ms each way, as a phone far from its deployment.
+      const hop = new Hop(new URL(url), LAG, LAG);
+      const via = await hop.open();
+      const far = new Wire();
+      const remote = new Replica(join(stores, `paged-far-${run}.db`), via, {
+        taps: { sent: (text) => far.sent(text), received: (text) => far.received(text) },
+      });
+      stage = "far open";
+      await remote.open(true);
+      const lagged = await PagedCheck.opened(remote, far, run, bounded);
+      await remote.close();
+      hop.close();
+      phases = { "note open": local, [`note open, ${LAG} ms each way`]: lagged };
     } else if (this.workload === "resumed") {
       await load("");
       const hold = wire.report();
@@ -444,12 +464,59 @@ export class PagedCheck {
     }
     if (failures.length > 0) verdict.fail(failures.join("; "));
   }
+
+  /**
+   * Opens what a note's screen subscribes in one render, as the notes demo's document does (its
+   * row, outline, first page of blocks, meta and review): five queries the device holds no page
+   * of, each answered once its page lands. Counts the page reads and holds sent until every one
+   * answered, each a round trip of the lane's one request on the wire (pages.md, Order).
+   */
+  private static async opened(
+    device: Replica,
+    wire: Wire,
+    run: string,
+    bounded: <T>(what: string, wait: Promise<T>) => Promise<T | undefined>,
+  ): Promise<Json> {
+    await bounded("note open idle", device.idle());
+    const before = wire.asked();
+    const started = performance.now();
+    const at = (wait: Promise<unknown>) => wait.then(() => Math.round(performance.now() - started));
+    const answered = [
+      at(device.until<unknown[]>(windowed, { run, lo: 0, hi: 1 }, (rows) => rows.length === 1)),
+      at(device.until<number>(pointed, { run, count: 3 }, (found) => found === 3)),
+      at(
+        device.until<Page>(
+          paged,
+          { run, paginationOpts: { numItems: 25, cursor: null } },
+          (page) => page.page.length > 0,
+        ),
+      ),
+      at(device.until<unknown[]>(gated, { run, lo: 1, hi: 2 }, (rows) => rows.length === 1)),
+      at(device.until<unknown[]>(windowed, { run, lo: 2, hi: 3 }, (rows) => rows.length === 1)),
+    ];
+    const each = await bounded("note open", Promise.all(answered));
+    const ms = Math.round(performance.now() - started);
+    const asked = wire.asked(before);
+    const reads = Object.entries(asked)
+      .filter(([kind]) => kind.startsWith("read "))
+      .reduce((sum, [, count]) => sum + count, 0);
+    const holds = asked.hold ?? 0;
+    return {
+      queries: answered.length,
+      reads,
+      holds,
+      "round trips": reads + holds,
+      ms,
+      "answered ms": each ?? [],
+      asked,
+    };
+  }
 }
 
 /** The frames the device sent and received, counted by what the page protocol asked. */
 class Wire {
-  /** Each `embedded:pull` open on the wire, by query id: the page it opens and its pin. */
-  private readonly reads = new Map<number, { page: string; end: boolean }>();
+  /** Each `embedded:pull` open on the wire, by query id: the pages it opens, in order. */
+  private readonly reads = new Map<number, string[]>();
   private readonly pages = new Map<
     string,
     { opens: number; carried: number; pinned: number; bytes: number }
@@ -533,30 +600,32 @@ class Wire {
       if (!record(change) || change.type !== "Add" || typeof change.queryId !== "number") continue;
       const kind = Wire.kind(change.args);
       this.note(`add ${String(change.udfPath)} ${kind}`.trim(), 1);
-      if (change.udfPath === "embedded:pull" && (kind === "open" || kind === "rerun")) {
-        const request = Wire.request(change.args);
-        const name = record(request) ? request.functionName : undefined;
-        this.ask(`read ${kind}${typeof name === "string" ? ` ${name}` : ""}`);
-      }
+      if (change.udfPath === "embedded:pull" && (kind === "open" || kind === "rerun"))
+        this.ask(`read ${kind}`);
       if (change.udfPath !== "embedded:pull" || kind !== "open") continue;
       const request = Wire.request(change.args);
-      const args = record(request) && record(request.args) ? request.args : {};
-      const options = record(args.paginationOpts) ? args.paginationOpts : {};
-      const boundary =
-        record(request) && record(request.boundary) ? request.boundary.rowId : undefined;
-      const page = `${String(record(request) ? request.functionName : "")} ${
-        typeof options.cursor === "string"
-          ? options.cursor.slice(-16)
-          : typeof boundary === "string"
-            ? `after ${boundary.slice(-8)}`
-            : "first"
-      }`;
-      const end = record(request) && request.end !== undefined;
-      this.reads.set(change.queryId, { page, end });
-      const held = this.pages.get(page) ?? { opens: 0, carried: 0, pinned: 0, bytes: 0 };
-      held.opens += 1;
-      if (end) held.pinned += 1;
-      this.pages.set(page, held);
+      const opens = record(request) && Array.isArray(request.opens) ? request.opens : [];
+      this.note("opens", opens.length);
+      const named: string[] = [];
+      for (const open of opens) {
+        if (!record(open)) continue;
+        const args = record(open.args) ? open.args : {};
+        const options = record(args.paginationOpts) ? args.paginationOpts : {};
+        const boundary = record(open.boundary) ? open.boundary.rowId : undefined;
+        const page = `${String(open.functionName)} ${
+          typeof options.cursor === "string"
+            ? options.cursor.slice(-16)
+            : typeof boundary === "string"
+              ? `after ${boundary.slice(-8)}`
+              : "first"
+        }`;
+        named.push(page);
+        const held = this.pages.get(page) ?? { opens: 0, carried: 0, pinned: 0, bytes: 0 };
+        held.opens += 1;
+        if (open.end !== undefined) held.pinned += 1;
+        this.pages.set(page, held);
+      }
+      this.reads.set(change.queryId, named);
     }
   }
 
@@ -583,12 +652,22 @@ class Wire {
           this.note("row bodies", page.changes.length);
       const read = this.reads.get(change.queryId);
       if (read === undefined || change.type !== "QueryUpdated") continue;
-      const held = this.pages.get(read.page);
-      if (held === undefined) continue;
-      held.bytes += JSON.stringify(change.value).length;
-      const pages = record(change.value) ? change.value.pages : undefined;
-      if (Array.isArray(pages) && pages.some((page) => record(page) && page.closed !== true))
-        held.carried += 1;
+      // The registration names one group an open, in the order the open named them.
+      const registration = record(change.value) ? change.value.registration : undefined;
+      const groups =
+        record(registration) && Array.isArray(registration.groups) ? registration.groups : [];
+      const answered =
+        record(change.value) && Array.isArray(change.value.pages) ? change.value.pages : [];
+      let at = 0;
+      for (const [index, group] of groups.entries()) {
+        const count = record(group) && Array.isArray(group.pages) ? group.pages.length : 1;
+        const pages = answered.slice(at, at + count);
+        at += count;
+        const held = this.pages.get(read[index] ?? "");
+        if (held === undefined) continue;
+        held.bytes += JSON.stringify(pages).length;
+        if (record(group) && Array.isArray(group.pages)) held.carried += 1;
+      }
     }
   }
 

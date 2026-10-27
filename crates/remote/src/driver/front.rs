@@ -3,8 +3,9 @@
 //! hold still progresses under steady interactive load: an entry goes ahead of the hold only once
 //! a hold round trip has answered since it arrived, so the hold sends one request for each batch
 //! of entries that arrived while the one before was on the wire, and an entry waits for at most
-//! one hold round trip, whether in flight when it arrived or sent after its batch. Counted by the
-//! answers, never by a clock.
+//! one hold round trip, whether in flight when it arrived or sent after its batch. Every entry
+//! that may go goes in the same open (docs/laws/pages.md, Order). Counted by the answers, never by
+//! a clock.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -33,6 +34,14 @@ impl Front {
         self.waiting.insert(key.to_owned(), self.arrivals);
         self.queue
             .push_back((key.to_owned(), self.arrivals, self.answered));
+    }
+
+    /// `key`, taken out but not opened, waits at the front again, as one that already waited
+    /// through a hold round trip.
+    pub(crate) fn again(&mut self, key: &str) {
+        self.arrivals += 1;
+        self.waiting.insert(key.to_owned(), self.arrivals);
+        self.queue.push_front((key.to_owned(), self.arrivals, 0));
     }
 
     pub(crate) fn remove(&mut self, key: &str) {

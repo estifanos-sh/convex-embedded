@@ -52,13 +52,16 @@ export const write = mutation({
   },
 });
 
-/** The grant of a registration `digest` read under the scope, or `null` before the key exists. */
+/**
+ * The grant of each registration group's digest read under the scope, an empty one for an empty
+ * digest, or `null` before the key exists.
+ */
 export const sign = query({
-  args: { ...scopeValidator, digest: v.string() },
-  returns: v.union(v.string(), v.null()),
-  handler: async (ctx, { digest, ...scope }) => {
+  args: { ...scopeValidator, digests: v.array(v.string()) },
+  returns: v.union(v.array(v.string()), v.null()),
+  handler: async (ctx, { digests, ...scope }) => {
     await new Stamp(ctx.db).ensure();
-    return await new Grants(ctx).sign(scope, digest);
+    return await new Grants(ctx).sign(scope, digests);
   },
 });
 
@@ -70,18 +73,21 @@ export const keyed = query({
 });
 
 /**
- * Whether `grant` is the deployment's grant of `digest` under the scope; a hold that finds no key
- * makes it, so the registrations read after it are granted.
+ * Whether each `grant` is the deployment's grant of its `digest` under the scope; a hold that
+ * finds no key makes it, so the registrations read after it are granted.
  */
 export const redeem = mutation({
-  args: { ...scopeValidator, digest: v.string(), grant: v.string() },
-  returns: v.boolean(),
-  handler: async (ctx, { digest, grant, ...scope }) => {
+  args: {
+    ...scopeValidator,
+    digests: v.array(v.object({ digest: v.string(), grant: v.string() })),
+  },
+  returns: v.array(v.boolean()),
+  handler: async (ctx, { digests, ...scope }) => {
     await Stamp.admit(ctx);
     const grants = new Grants(ctx);
-    if (await grants.verify(scope, digest, grant)) return true;
+    const granted = await grants.verify(scope, digests);
     await grants.open();
-    return false;
+    return granted;
   },
 });
 

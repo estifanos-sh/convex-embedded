@@ -249,7 +249,8 @@ four writes of the title sent at once (two filter moves, two edits) forcing G1's
 the backend's log read for every search mark it committed, none with another in its gap
 (`search marks`), docs/laws/search.md Hosted versions, `bench/searchhosted.ts`), `paged` (a held paginated list of `--scales`
 rows in pages of 500, plain and with its items wrapping their rows: each page's rows cross the wire
-once, `bench/paged.ts`), `persisted` (`--scales` held queries whose pages all answer on a reconnect,
+once; then the five queries a note's screen subscribes together, the page reads and holds until
+each answers counted, docs/laws/pages.md Order, `bench/paged.ts`), `persisted` (`--scales` held queries whose pages all answer on a reconnect,
 acknowledged in a round trip, while a mutation, a held and an unheld query and a new pagination
 session each answer within the settle bound), `resumed` (the `paged` lists of `--scales` rows held,
 then the store closed and opened again as an application starts and loads them: unchanged, it

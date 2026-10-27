@@ -47,9 +47,8 @@ import { Identities } from "./identities";
 export const PAGE_ROWS = WIRE_PAGE_ROWS;
 const scope = { replicaId: v.string(), epoch: v.number(), runtime: runtimeRequestValidator };
 
-export const openValidator = v.object({
-  kind: v.literal("open"),
-  ...scope,
+/** One query's first page, or a later page of it, that an open reads. */
+const openingValidator = v.object({
   functionName: v.string(),
   args: v.any(),
   /** The page this one continues, when its pagination cursor is not the first. */
@@ -61,6 +60,16 @@ export const openValidator = v.object({
    * The page ends there too, rather than after its first `numItems` rows.
    */
   end: v.optional(v.union(boundaryValidator, v.null())),
+});
+
+/**
+ * Every page a replica opens at once, read at one snapshot in order, as many as the transaction
+ * holds back as much as the largest one spent, the first always (docs/laws/pages.md, Order).
+ */
+export const openValidator = v.object({
+  kind: v.literal("open"),
+  ...scope,
+  opens: v.array(openingValidator),
 });
 
 export const rerunValidator = v.object({
@@ -97,12 +106,18 @@ const registrationValidator = v.object({
     replicaId: v.string(),
     epoch: v.number(),
   }),
-  /** The deployment's grant of this registration (`Grants`); empty before it has a key. */
-  grant: v.string(),
+  /**
+   * One group an open or a re-run: closed, or its pages with the deployment's grant of the group
+   * at its place (`Grants`), so a hold refuses only a group its grant does not sign.
+   */
   groups: v.array(
     v.union(
       v.object({ closed: v.string() }),
-      v.object({ replaces: v.optional(v.string()), pages: v.array(registeredValidator) }),
+      v.object({
+        replaces: v.optional(v.string()),
+        pages: v.array(registeredValidator),
+        grant: v.string(),
+      }),
     ),
   ),
 });
@@ -220,14 +235,21 @@ type WatchRequest = Infer<typeof watchRequestValidator>;
 type Watched = Infer<typeof watchedValidator>;
 type PageRequest = Infer<typeof pageRequestValidator>;
 type OpenRequest = Infer<typeof openValidator>;
+type Opening = Infer<typeof openingValidator>;
 type RerunRequest = Infer<typeof rerunValidator>;
 type Registration = Infer<typeof registrationValidator>;
 type Registered = Infer<typeof registeredValidator>;
+/** A registration group before the read signs it. */
+type Unsigned = { closed: string } | { replaces?: string; pages: Registered[] };
 type PageResult = Infer<typeof pageResultValidator>;
-/** One page a hold registered, in its read's order: its id, or that it closed since the read. */
+/**
+ * One page a hold registered, in its read's order: its id, that it closed since the read, or the
+ * refusal of its group, which its grant does not sign.
+ */
 const heldValidator = v.union(
   v.object({ pageId: v.string() }),
   v.object({ pageId: v.string(), closed: v.literal(true) }),
+  v.object({ pageId: v.string(), refused: v.string(), code: v.string() }),
 );
 
 /**
@@ -432,7 +454,7 @@ export class Page {
   }
 
   /** The pieces an open tiles its page into, read at `ctx`'s snapshot. */
-  private async opened(ctx: Reader, scope: Scope, request: OpenRequest) {
+  private async opened(ctx: Reader, scope: Scope, request: Opening) {
     const args = record(request.args);
     if (args === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Embedded page arguments must be an object.");
@@ -518,21 +540,31 @@ export class Page {
       // No registration is granted before the deployment has a key, which the hold this answer
       // asks for makes: the read runs no page and answers each closed, and the replica opens it
       // again once the hold is answered.
-      const named = request.kind === "open" ? [""] : [request.pageId];
+      const named = request.kind === "open" ? request.opens.map(() => "") : [request.pageId];
       return {
         pages: named.map((pageId) => ({ pageId, closed: true as const })),
-        registration: { scope, grant: "", groups: named.map((closed) => ({ closed })) },
+        registration: { scope, groups: named.map((closed) => ({ closed })) },
       };
     }
-    const groups: Registration["groups"] = [];
+    const groups: Unsigned[] = [];
     const pages: PageResult[] = [];
     if (request.kind === "open") {
       const epoch = await ctx.runQuery(rows.epoch, {});
       if (epoch !== request.epoch) return { kind: "epoch", epoch };
-      const pieces = await this.opened(ctx, scope, request);
-      const answered = await this.answers(ctx, request.runtime, pieces, [], new Map(), []);
-      groups.push({ pages: Page.registered(pieces, answered) });
-      pages.push(...answered);
+      // The opens a read leaves past its transaction's limits, or past the one Convex `paginate`
+      // a search spent, are answered by no group: the replica asks for them in its next read.
+      const meter = new Meter(ctx);
+      let most: Partial<Usage> = {};
+      for (const [index, opening] of request.opens.entries()) {
+        if (index > 0 && !(await meter.reserve(Meter.plus(most, Meter.CALL)))) break;
+        const before = await meter.used();
+        const pieces = await this.opened(ctx, scope, opening);
+        const answered = await this.answers(ctx, request.runtime, pieces, [], new Map(), []);
+        groups.push({ pages: Page.registered(pieces, answered) });
+        pages.push(...answered);
+        most = Meter.most(most, before, await meter.used());
+        if (pieces.some((piece) => piece.run?.journaled === true)) break;
+      }
     } else {
       const {
         epoch,
@@ -549,14 +581,25 @@ export class Page {
         pages.push(...answered);
       }
     }
-    const digest = hashValue(Domain.VALUE, { scope, groups });
-    const grant = (await ctx.runQuery(rows.sign, { ...scope, digest })) ?? "";
-    const sent = groups.map((group) =>
+    const digests = groups.map((group, index) =>
+      "closed" in group ? "" : Page.digest(scope, index, group),
+    );
+    const grants = (await ctx.runQuery(rows.sign, { ...scope, digests })) ?? [];
+    const sent = groups.map((group, index) =>
       "closed" in group
         ? group
-        : { ...group, pages: group.pages.map(({ members: _held, ...page }) => page) },
+        : {
+            ...group,
+            pages: group.pages.map(({ members: _held, ...page }) => page),
+            grant: grants[index] ?? "",
+          },
     );
-    return { pages: await Page.carried(ctx, pages), registration: { scope, grant, groups: sent } };
+    return { pages: await Page.carried(ctx, pages), registration: { scope, groups: sent } };
+  }
+
+  /** What a group's grant signs: the group at its place in its registration, under `scope`. */
+  private static digest(scope: Scope, index: number, group: Unsigned): string {
+    return hashValue(Domain.VALUE, { scope, index, group });
   }
 
   /**
@@ -602,32 +645,33 @@ export class Page {
     }
     const { rows } = this.installation.component;
     const held: Held[] = [];
-    const digest = hashValue(Domain.VALUE, { scope: read, groups: registration.groups });
-    if (!(await ctx.runMutation(rows.redeem, { ...scope, digest, grant: registration.grant }))) {
-      // The key a grant was signed with is never removed, so a granted registration that fails it
-      // is not the one the read answered.
-      if (registration.grant !== "") {
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          "An embedded page registration does not match its grant.",
-        );
-      }
-      // An ungranted registration writes nothing: each page it names answers closed, and a page it
-      // re-ran is closed here too, so the replica opens its entries again and reads them granted.
-      for (const group of registration.groups) {
-        if ("closed" in group) {
-          held.push({ pageId: group.closed, closed: true });
-          continue;
-        }
-        if (group.replaces !== undefined)
-          await ctx.runMutation(rows.close, { ...scope, pageIds: [group.replaces] });
-        for (const _ of group.pages) held.push({ pageId: group.replaces ?? "", closed: true });
-      }
-      return held;
-    }
+    const digests = registration.groups.map((group, index) => {
+      if ("closed" in group) return { digest: "", grant: "" };
+      const { grant, ...unsigned } = group;
+      return { digest: Page.digest(read, index, unsigned), grant };
+    });
+    // A hold that finds no key makes it, so the reads after it are granted.
+    const granted = await ctx.runMutation(rows.redeem, { ...scope, digests });
     for (const [index, group] of registration.groups.entries()) {
       if ("closed" in group) {
         held.push({ pageId: group.closed, closed: true });
+        continue;
+      }
+      const digest = digests[index]?.digest ?? "";
+      if (granted[index] !== true) {
+        // An ungranted group writes nothing and answers closed, a page it re-ran closed too, so the
+        // replica opens it again granted. The key a grant was signed with is never removed, so a
+        // granted group that fails it is not the one the read answered: that group alone is
+        // refused, as Convex fails one query of many alone.
+        if (group.grant === "") {
+          if (group.replaces !== undefined)
+            await ctx.runMutation(rows.close, { ...scope, pageIds: [group.replaces] });
+          for (const _ of group.pages) held.push({ pageId: group.replaces ?? "", closed: true });
+        } else {
+          const refused = "An embedded page registration does not match its grant.";
+          for (const _ of group.pages)
+            held.push({ pageId: group.replaces ?? "", refused, code: "EMBEDDED_INVALID_ARGUMENT" });
+        }
         continue;
       }
       let prior = new Map<string, Member>();
@@ -653,7 +697,7 @@ export class Page {
         ...scope,
         ...(group.replaces === undefined ? {} : { replaces: group.replaces }),
         pages: group.pages.map((page) => Page.hashed(page, prior)),
-        grant: `${digest}:${index}`,
+        grant: digest,
       });
       for (const [index] of group.pages.entries()) {
         held.push({ pageId: ids[index] ?? "" });

@@ -29,6 +29,10 @@ type Counts = { connects: number; reads: number; holds: number };
  *    connection goes out, for no event reopens the refused query.
  * 3. `fixed`: disarmed, the network drops and returns: the reconnect, the refused query's event,
  *    reads and holds it once, and it answers every row.
+ * 4. `batched`: armed for one query's page answers alone, the device opens it beside two others
+ *    at once: one read and one hold carry all three, the deployment refuses that query's group
+ *    alone, its watch reports the refusal once, typed, and the other two answer every row and
+ *    no error, as Convex fails one query of many alone (docs/laws/pages.md, Order).
  */
 export class WithheldCheck {
   constructor(private readonly setting: Setting) {}
@@ -121,6 +125,41 @@ export class WithheldCheck {
     const fixed = await device.until<Row[]>(rows, { run }, (answer) => answer.length === scale);
     await device.idle();
     const afterFix = taken();
+
+    phase = "batched";
+    const [lone, ...others] = ["x", "y", "z"].map((name) => `${run}-${name}`);
+    for (const batched of [lone, ...others])
+      await hosted.mutation(seed, { run: batched, count: 3 });
+    await device.tamper({ members: lone });
+    const batchedErrors: { run: string; code: string | undefined }[] = [];
+    const answered = new Map<string, number>();
+    let settled = (): void => {};
+    const done = new Promise<void>((resolve) => (settled = resolve));
+    const check = () => {
+      if (batchedErrors.length > 0 && others.every((name) => answered.get(name) === 3)) settled();
+    };
+    const stops = [lone, ...others].map((name) =>
+      device.watch<Row[]>(
+        rows,
+        { run: name },
+        (answer) => {
+          answered.set(name, answer.length);
+          check();
+        },
+        (error) => {
+          batchedErrors.push({
+            run: name,
+            code: error instanceof EmbeddedError ? error.code : undefined,
+          });
+          check();
+        },
+      ),
+    );
+    await done;
+    await device.idle();
+    const atBatch = taken();
+    await device.tamper(null);
+    for (const halt of stops) halt();
     stop();
     await device.close();
     clearTimeout(guard);
@@ -144,6 +183,15 @@ export class WithheldCheck {
         ? []
         : [`the reconnect took ${JSON.stringify(afterFix)}, not one connection, read and hold`]),
       ...(fixed.length === scale ? [] : [`the fixed query answered ${fixed.length} rows`]),
+      ...(batchedErrors.length === 1 &&
+      batchedErrors[0]?.run === lone &&
+      batchedErrors[0]?.code === "EMBEDDED_INVALID_ARGUMENT"
+        ? []
+        : [`the batch reported ${JSON.stringify(batchedErrors)}, not the one refused query's`]),
+      ...(answered.has(lone) ? [`the refused query of the batch answered`] : []),
+      ...(atBatch.reads === 1 && atBatch.holds === 1
+        ? []
+        : [`the batch took ${JSON.stringify(atBatch)}, not one read and one hold`]),
     ];
     const report = {
       browser: "node",
@@ -157,6 +205,8 @@ export class WithheldCheck {
       idleWrites: operations,
       whileIdle,
       afterFix,
+      atBatch,
+      batchedErrors,
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {

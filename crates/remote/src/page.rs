@@ -37,18 +37,44 @@ impl<T> Answered<T> {
     }
 }
 
+/// One page an `open` reads: a query's first page, or a later page of a held list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Open {
+    pub function: String,
+    pub args: Value,
+    pub after: Option<String>,
+    /// The row a local cursor stands after, for a later page no held page continues.
+    pub boundary: Option<Value>,
+    /// Where the device pinned the page's end: past a row, or at the end of the range.
+    pub end: Option<Value>,
+}
+
+impl Open {
+    /// The open as its request names it.
+    #[must_use]
+    pub fn value(&self) -> Value {
+        let mut open = Object::default()
+            .text("functionName", &self.function)
+            .value("args", self.args.clone());
+        if let Some(after) = &self.after {
+            open = open.text("after", after);
+        }
+        if let Some(boundary) = &self.boundary {
+            open = open.value("boundary", boundary.clone());
+        }
+        if let Some(Value::Object(end)) = &self.end {
+            open = open.value("end", end.get("boundary").cloned().unwrap_or(Value::Null));
+        }
+        open.finish()
+    }
+}
+
 /// One `embedded:page` request.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PageRequest {
-    Open {
-        function: String,
-        args: Value,
-        after: Option<String>,
-        /// The row a local cursor stands after, for a later page no held page continues.
-        boundary: Option<Value>,
-        /// Where the device pinned the page's end: past a row, or at the end of the range.
-        end: Option<Value>,
-    },
+    /// Every page the replica opens at once, each as [`Open::value`] names it: the deployment
+    /// reads them at one snapshot, in order, as many as its transaction holds room for.
+    Open { opens: Vec<Value> },
     Rerun {
         page_id: String,
         /// The base the store holds the page at: a page held at another base than the
@@ -159,26 +185,8 @@ impl PageRequest {
         let mut request = Object::default();
         let mut replica_id = replica_id;
         let kind = match self {
-            Self::Open {
-                function,
-                args,
-                after,
-                boundary,
-                end,
-            } => {
-                request = request
-                    .text("functionName", function)
-                    .value("args", args.clone());
-                if let Some(after) = after {
-                    request = request.text("after", after);
-                }
-                if let Some(boundary) = boundary {
-                    request = request.value("boundary", boundary.clone());
-                }
-                if let Some(Value::Object(end)) = end {
-                    request =
-                        request.value("end", end.get("boundary").cloned().unwrap_or(Value::Null));
-                }
+            Self::Open { opens } => {
+                request = request.value("opens", Value::Array(opens.clone()));
                 "open"
             }
             Self::Rerun { page_id, base } => {
@@ -242,6 +250,26 @@ impl PageRead {
             pages,
             registration,
         }))
+    }
+
+    /// How many answers each group of the registration names, in order: one for a closed group,
+    /// its pages for any other. An open's groups are its opens, in the order it named them.
+    pub fn groups(&self) -> RemoteResult<Vec<usize>> {
+        let Some(Value::Array(groups)) = self.registration.get("groups") else {
+            return Err(RemoteError::protocol(
+                "embedded:pull registration names no groups",
+            ));
+        };
+        groups
+            .iter()
+            .map(|group| match (group.get("closed"), group.get("pages")) {
+                (Some(_), _) => Ok(1),
+                (None, Some(Value::Array(pages))) => Ok(pages.len()),
+                _ => Err(RemoteError::protocol(
+                    "embedded:pull registration group names no pages",
+                )),
+            })
+            .collect()
     }
 
     /// The `embedded:page` request that holds what this read answered.
@@ -312,6 +340,9 @@ impl PageRead {
             .into_iter()
             .zip(self.pages)
             .map(|(slot, page)| match (page, slot) {
+                (_, Value::Object(slot)) if slot.contains_key("refused") => {
+                    PageAnswer::withheld(Value::Object(slot))
+                }
                 (Value::Object(mut answer), Value::Object(slot))
                     if !slot.contains_key("closed") =>
                 {
@@ -432,6 +463,13 @@ pub enum PageAnswer {
     Pending { page_id: String },
     /// The replica no longer holds the page.
     Closed { page_id: String },
+    /// The hold refused the page's registration group, which its grant does not sign: the group
+    /// holds nothing, and the other groups of the hold stand.
+    Withheld {
+        page_id: String,
+        refused: String,
+        code: String,
+    },
     /// The handler threw: the page holds no rows, and stays held so a later grant re-runs it.
     Refused {
         page_id: String,
@@ -499,8 +537,23 @@ impl PageAnswer {
             Self::Rows { page_id, .. }
             | Self::Pending { page_id }
             | Self::Closed { page_id }
-            | Self::Refused { page_id, .. } => page_id,
+            | Self::Refused { page_id, .. }
+            | Self::Withheld { page_id, .. } => page_id,
         }
+    }
+
+    /// A hold's refusal of one page's group (`{ pageId, refused, code }`).
+    fn withheld(value: Value) -> RemoteResult<Self> {
+        let mut fields = Fields::open(value, "embedded:page refused group")?;
+        let page_id = fields.string("pageId")?;
+        let refused = fields.string("refused")?;
+        let code = fields.string("code")?;
+        fields.only(&[])?;
+        Ok(Self::Withheld {
+            page_id,
+            refused,
+            code,
+        })
     }
 
     /// How many of an `ack`'s pages the deployment applied, in order (`{ acknowledged }`).

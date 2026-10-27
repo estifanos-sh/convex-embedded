@@ -557,13 +557,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          digest: string;
+          digests: Array<{ digest: string; grant: string }>;
           epoch: number;
-          grant: string;
           identity?: string;
           replicaId: string;
         },
-        boolean,
+        Array<boolean>,
         Name
       >;
       remove: FunctionReference<
@@ -577,8 +576,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       sign: FunctionReference<
         "query",
         "internal",
-        { digest: string; epoch: number; identity?: string; replicaId: string },
-        string | null,
+        {
+          digests: Array<string>;
+          epoch: number;
+          identity?: string;
+          replicaId: string;
+        },
+        Array<string> | null,
         Name
       >;
       write: FunctionReference<
