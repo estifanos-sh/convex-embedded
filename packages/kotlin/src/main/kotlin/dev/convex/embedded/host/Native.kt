@@ -22,7 +22,7 @@ fun interface Performer {
   fun perform(turn: ByteBuffer)
 }
 
-/** Where an open, close or delete answers: once, on a thread the library owns; `error` is null on success. */
+/** Where an open or close answers: once, on a thread the library owns; `error` is null on success. */
 fun interface Settled {
   fun settled(handle: Long, error: String?)
 }

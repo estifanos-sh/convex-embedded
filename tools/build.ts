@@ -827,7 +827,6 @@ const C_SYMBOLS = [
 const JNI_SYMBOLS = [
   "admit",
   "open",
-  "delete",
   "place",
   "post",
   "give",
