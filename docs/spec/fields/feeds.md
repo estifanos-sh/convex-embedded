@@ -83,6 +83,13 @@ Each disclosure is stored with its row in the page's write, a write changing it 
 it carries or lets go of, so a crash before the `ack` loses none
 and a reopened or moved store follows every disclosed field again and releases the rest.
 
+## Arrives
+
+A field a disclosure leaves the device reading at once (seq 0, or one it holds page-less) names its
+row changed in the turn that holds it, as an installed snapshot and a feed that moves it do, so a
+run that read it as a manifest runs again: a page that discloses a field ends in its arrival or,
+offline, its refusal (disclosure.md, Manifest), never in a wait.
+
 ## Taken
 
 A disclosure is held only once its page's rows land, and a feed answer is taken up only once its

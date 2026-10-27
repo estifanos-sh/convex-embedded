@@ -2485,7 +2485,8 @@ pub(crate) fn run() -> ExitCode {
     let ran = held(&dir).and_then(|held| {
         let dispatched = dispatches(&dir)?;
         let begun = begun(&dir)?;
-        Ok(authenticated(&dir, 100)? && sharing(&dir)? && held && dispatched && begun)
+        let reopened = super::reopened::run(&dir)?;
+        Ok(authenticated(&dir, 100)? && sharing(&dir)? && held && dispatched && begun && reopened)
     });
     std::fs::remove_dir_all(&dir).ok();
     match ran {

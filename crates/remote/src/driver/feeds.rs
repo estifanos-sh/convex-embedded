@@ -369,6 +369,10 @@ impl Feeds {
             if let Some((_, references)) = carried.get_mut(index) {
                 references.insert(reference.clone());
             }
+            // docs/spec/fields/feeds.md, Arrives
+            if feed.ready && !self.held.contains_key(&reference) {
+                tick.row(feed.place.changed());
+            }
             self.held_again(reference, feed);
         }
         self.adopt(
