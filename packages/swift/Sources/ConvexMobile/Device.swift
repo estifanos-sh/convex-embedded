@@ -321,7 +321,9 @@ final class Device: CorePerformer, @unchecked Sendable {
     case .connect, .send, .close, .auth, .upload, .download, .cancel, .fetch:
       guard case .open = state else { return }
       platform(effect)
-    case .taken, .identity, .holder, .attend, .deposed, .moved, .trace, .tick, .migrated:
+    case .trace(let span, let error):
+      Self.log.error("\(span, privacy: .public): \(error, privacy: .public)")
+    case .taken, .identity, .holder, .attend, .deposed, .moved, .tick, .migrated:
       return
     }
   }

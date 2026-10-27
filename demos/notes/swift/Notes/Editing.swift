@@ -47,7 +47,7 @@ final class Title {
   private func write(_ next: String, base: String?) {
     let from = failedBase ?? base
     failedBase = nil
-    failure = nil
+    if failure != nil { failure = nil }
     desired = (next, desired?.base ?? from, desired?.since ?? .now)
     guard drain == nil else { return }
     saving = true
@@ -137,8 +137,8 @@ final class Body {
     self.documentId = documentId
     outline = Live(client, "documents:outline", ["id": documentId])
     blocks = Pages(client, "documents:blocks", ["id": documentId], numItems: 64)
-    outline.changed = { [weak self] in self?.read() }
-    blocks.changed = { [weak self] in self?.read() }
+    outline.changed = { [weak self] in self?.answered() }
+    blocks.changed = { [weak self] in self?.answered() }
   }
 
   /// Whether the body's reads failed, and why.
@@ -200,7 +200,7 @@ final class Body {
   }
 
   private func write() {
-    failure = nil
+    if failure != nil { failure = nil }
     if since == nil { since = .now }
     guard drain == nil else { return }
     saving = true
@@ -237,7 +237,7 @@ final class Body {
     }
     drain = nil
     saving = false
-    read()
+    answered()
   }
 
   /// The top-level order the writes spell, each line followed by the blocks kept beside it.
@@ -354,6 +354,11 @@ final class Body {
     }
   }
 
+  private func answered() {
+    read()
+    changed?()
+  }
+
   /// The rows as the editor shows them, taken once both reads answered and no keystroke waits.
   private func read() {
     guard let order = outline.value, blocks.status != .loadingFirstPage else { return }
@@ -387,7 +392,6 @@ final class Body {
       text = read.map(\.text).joined(separator: "\n")
     }
     if !loaded { loaded = true }
-    changed?()
   }
 
   private func descendants(_ row: BlockRow) -> Int {

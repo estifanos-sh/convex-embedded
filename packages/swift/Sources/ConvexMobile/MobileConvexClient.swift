@@ -108,9 +108,9 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
   {
     let device = try await opening.device()
     let encoded = try Self.encode(args)
-    let request = try await device.on { device.request(kind, name, encoded) }
     do {
-      return try Self.value(try await device.ask { .call(call: $0, request: request) })
+      return try Self.value(
+        try await device.ask { .call(call: $0, request: device.request(kind, name, encoded)) })
     } catch {
       throw Self.failure(error)
     }

@@ -210,6 +210,12 @@ final class NoteModel {
   private(set) var revisions: Live<PageResult<Revision>>?
   var revisionsShown = false
   var failure: String?
+  /// Whether the note is there to edit: its row and its body both read.
+  private(set) var loaded = false
+  /// Whether the device holds the note's row.
+  private(set) var present = false
+  /// Why the note cannot be shown, once its reads say so.
+  private(set) var unavailable: String?
   @ObservationIgnored private let client: ConvexClient
   @ObservationIgnored private let opened = ContinuousClock.now
   @ObservationIgnored private var timed = false
@@ -254,26 +260,13 @@ final class NoteModel {
     review = Live(client, "review:get", ["id": id])
     let perf = app.perf
     title.committed = { perf.record(.keystroke, since: $0) }
-    body.committed = { [weak self] in
-      perf.record(.keystroke, since: $0)
-      self?.ready()
-    }
-    body.changed = { [weak self] in self?.ready() }
+    body.committed = { perf.record(.keystroke, since: $0) }
+    body.changed = { [weak self] in self?.update() }
     read.changed = { [weak self] in
-      guard let self, let row = self.read.value?.first else { return }
-      self.title.read(row.title)
-      self.ready()
+      guard let self else { return }
+      if let row = self.read.value?.first { self.title.read(row.title) }
+      self.update()
     }
-  }
-
-  /// Whether the note is there to edit: its row and its body both read.
-  var loaded: Bool { read.value?.isEmpty == false && body.loaded }
-
-  /// Why the note cannot be shown, once its reads say so.
-  var unavailable: String? {
-    if let failure = read.failure ?? body.readFailure { return failure }
-    if read.value?.isEmpty == true { return "This document is no longer available." }
-    return nil
   }
 
   var saving: Bool { title.saving || body.saving }
@@ -323,6 +316,7 @@ final class NoteModel {
     meta.reopen()
     review.reopen()
     revisions?.reopen()
+    update()
   }
 
   func close() async {
@@ -334,15 +328,24 @@ final class NoteModel {
     closeRevisions()
   }
 
-  private func ready() {
-    guard !timed, loaded, let app else { return }
+  /// Keeps `loaded`, `present` and `unavailable` as the reads answer, each assigned only when it
+  /// moves, so a title's every answer does not render the screen that shows them.
+  private func update() {
+    let row = read.value.map { !$0.isEmpty }
+    let reason =
+      read.failure ?? body.readFailure ?? (row == false ? "This document is no longer available." : nil)
+    let shown = row == true && body.loaded
+    if present != (row == true) { present = row == true }
+    if unavailable != reason { unavailable = reason }
+    if loaded != shown { loaded = shown }
+    guard !timed, shown, let app else { return }
     timed = true
     app.perf.record(.open, since: opened)
   }
 
   private func run(_ name: String, _ args: [String: ConvexEncodable?]) async {
     do {
-      failure = nil
+      if failure != nil { failure = nil }
       try await client.mutation(name, with: args)
     } catch {
       failure = describe(error)
@@ -351,7 +354,7 @@ final class NoteModel {
 
   private func call<T: Decodable>(_ name: String, _ args: [String: ConvexEncodable?]) async -> T? {
     do {
-      failure = nil
+      if failure != nil { failure = nil }
       return try await client.mutation(name, with: args)
     } catch {
       failure = describe(error)

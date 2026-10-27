@@ -1,14 +1,13 @@
 import SwiftUI
 
 /// One document: its title and body edited in place, its likes, tags and review status, and its
-/// revisions; loading until the device holds the row and every block of the body.
+/// revisions; loading until the device holds the row and every block of the body. Each part reads
+/// only the state it shows, so a keystroke renders the field it changed and the status pill, not
+/// the screen.
 struct NoteScreen: View {
   @Bindable var note: NoteModel
   let app: AppModel
-  @State private var deleting = false
-  @FocusState private var focus: Field?
-
-  private enum Field { case title, body }
+  @FocusState private var focus: NoteField?
 
   var body: some View {
     ZStack {
@@ -33,33 +32,12 @@ struct NoteScreen: View {
     .navigationBarTitleDisplayMode(.inline)
     .toolbarBackground(Theme.surface, for: .navigationBar)
     .toolbar {
-      ToolbarItem(placement: .principal) {
-        StatusPill(
-          link: app.connection.link, saving: note.saving, failure: note.saveFailure,
-          retry: {
-            note.title.retry()
-            note.body.retry()
-          })
-      }
-      ToolbarItemGroup(placement: .topBarTrailing) {
-        Button("Revisions", systemImage: "clock.arrow.circlepath") { note.revisionsShown = true }
-          .disabled(!note.loaded)
-        Menu("More", systemImage: "ellipsis.circle") {
-          Button("Delete Document", systemImage: "trash", role: .destructive) { deleting = true }
-        }
-        .disabled(note.read.value?.isEmpty != false)
-      }
+      ToolbarItem(placement: .principal) { NoteStatus(note: note, link: app.connection) }
+      ToolbarItemGroup(placement: .topBarTrailing) { NoteActions(note: note, app: app) }
       ToolbarItemGroup(placement: .keyboard) {
         Spacer()
         Button("Done") { focus = nil }
       }
-    }
-    .confirmationDialog(
-      "Delete this document?", isPresented: $deleting, titleVisibility: .visible
-    ) {
-      Button("Delete Document", role: .destructive) { Task { await app.delete(note.id) } }
-    } message: {
-      Text("“\(note.title.draft.isEmpty ? "Untitled" : note.title.draft)” will be removed from every device.")
     }
     .sheet(isPresented: $note.revisionsShown, onDismiss: note.closeRevisions) {
       RevisionsSheet(note: note)
@@ -68,51 +46,125 @@ struct NoteScreen: View {
 
   private var editor: some View {
     VStack(alignment: .leading, spacing: 0) {
-      TextField(
-        "Untitled", text: Binding(get: { note.title.draft }, set: { note.type($0) }), axis: .vertical
-      )
-      .font(.system(size: 28, weight: .bold))
-      .foregroundStyle(Theme.primary)
-      .focused($focus, equals: .title)
-      .submitLabel(.next)
-      .onSubmit { focus = .body }
-      .padding(.horizontal, 20)
-      .padding(.top, 8)
-      .accessibilityLabel("Document title")
+      TitleField(title: note.title, type: note.type, focus: $focus)
       MetaBar(note: note)
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
-      if let failure = note.saveFailure ?? note.failure {
-        Banner(message: failure) { note.failure = nil }
-          .padding(.horizontal, 16)
-          .padding(.bottom, 8)
-      }
+      NoteBanner(note: note)
       Divider().overlay(Theme.border)
-      TextEditor(text: Binding(get: { note.body.text }, set: { note.body.edit($0) }))
-        .font(.system(size: 17))
-        .lineSpacing(4)
-        .foregroundStyle(Theme.primary)
-        .scrollContentBackground(.hidden)
-        .focused($focus, equals: .body)
-        .padding(.horizontal, 15)
-        .overlay(alignment: .topLeading) {
-          if note.body.text.isEmpty {
-            Text("Start writing…")
-              .font(.system(size: 17)).foregroundStyle(Theme.tertiary)
-              .padding(.horizontal, 20).padding(.top, 8)
-              .allowsHitTesting(false)
-          }
-        }
-        .accessibilityLabel("Document body")
-      VStack(alignment: .leading, spacing: 4) {
-        if note.body.hidden > 0 {
-          Text("\(note.body.hidden) more blocks (images, tables, nested lists) open on the web")
-            .font(.system(size: 12)).foregroundStyle(Theme.tertiary)
-        }
-        PerfReadout(perf: app.perf, kinds: [.open, .keystroke])
-      }
-      .padding(.horizontal, 20).padding(.vertical, 8)
+      BodyEditor(content: note.body, focus: $focus)
+      NoteFooter(content: note.body, perf: app.perf)
     }
+  }
+}
+
+enum NoteField { case title, body }
+
+private struct NoteStatus: View {
+  let note: NoteModel
+  let link: Connection
+
+  var body: some View {
+    StatusPill(
+      link: link.link, saving: note.saving, failure: note.saveFailure,
+      retry: {
+        note.title.retry()
+        note.body.retry()
+      })
+  }
+}
+
+private struct NoteActions: View {
+  let note: NoteModel
+  let app: AppModel
+  @State private var deleting = false
+
+  var body: some View {
+    Button("Revisions", systemImage: "clock.arrow.circlepath") { note.revisionsShown = true }
+      .disabled(!note.loaded)
+    Menu("More", systemImage: "ellipsis.circle") {
+      Button("Delete Document", systemImage: "trash", role: .destructive) { deleting = true }
+    }
+    .disabled(!note.present)
+    .confirmationDialog(
+      "Delete this document?", isPresented: $deleting, titleVisibility: .visible
+    ) {
+      Button("Delete Document", role: .destructive) { Task { await app.delete(note.id) } }
+    } message: {
+      Text("“\(note.title.draft.isEmpty ? "Untitled" : note.title.draft)” will be removed from every device.")
+    }
+  }
+}
+
+private struct TitleField: View {
+  let title: Title
+  let type: (String) -> Void
+  var focus: FocusState<NoteField?>.Binding
+
+  var body: some View {
+    let draft = title.draft
+    TextField("Untitled", text: Binding(get: { draft }, set: type), axis: .vertical)
+      .font(.system(size: 28, weight: .bold))
+      .foregroundStyle(Theme.primary)
+      .focused(focus, equals: .title)
+      .submitLabel(.next)
+      .onSubmit { focus.wrappedValue = .body }
+      .padding(.horizontal, 20)
+      .padding(.top, 8)
+      .accessibilityLabel("Document title")
+  }
+}
+
+private struct NoteBanner: View {
+  let note: NoteModel
+
+  var body: some View {
+    if let failure = note.saveFailure ?? note.failure {
+      Banner(message: failure) { note.failure = nil }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+    }
+  }
+}
+
+private struct BodyEditor: View {
+  let content: Body
+  var focus: FocusState<NoteField?>.Binding
+
+  var body: some View {
+    let text = content.text
+    TextEditor(text: Binding(get: { text }, set: content.edit))
+      .font(.system(size: 17))
+      .lineSpacing(4)
+      .foregroundStyle(Theme.primary)
+      .scrollContentBackground(.hidden)
+      .focused(focus, equals: .body)
+      .padding(.horizontal, 15)
+      .overlay(alignment: .topLeading) {
+        if text.isEmpty {
+          Text("Start writing…")
+            .font(.system(size: 17)).foregroundStyle(Theme.tertiary)
+            .padding(.horizontal, 20).padding(.top, 8)
+            .allowsHitTesting(false)
+        }
+      }
+      .accessibilityLabel("Document body")
+  }
+}
+
+private struct NoteFooter: View {
+  let content: Body
+  let perf: Perf
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      if content.hidden > 0 {
+        Text("\(content.hidden) more blocks (images, tables, nested lists) open on the web")
+          .font(.system(size: 12)).foregroundStyle(Theme.tertiary)
+      }
+      PerfReadout(perf: perf, kinds: [.open, .keystroke])
+    }
+    .padding(.horizontal, 20).padding(.vertical, 8)
   }
 }
 

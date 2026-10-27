@@ -10,14 +10,8 @@ struct NotesScreen: View {
     NavigationStack(path: $app.path) {
       ZStack {
         Theme.background.ignoresSafeArea()
-        // The list stays in place under every state, so the large title it carries never leaves
-        // and returns when the first answer lands.
-        DocumentList(app: app, pages: app.found ?? app.list)
-        if shown != .rows {
-          content.transition(.opacity)
-        }
+        ListArea(app: app)
       }
-      .animation(.smooth, value: shown)
       .navigationTitle("Notes")
       .toolbarBackground(Theme.background, for: .navigationBar)
       .toolbar {
@@ -33,6 +27,25 @@ struct NotesScreen: View {
         NoteScreen(note: app.note(id), app: app)
       }
     }
+  }
+}
+
+/// The rows, or what the list shows in place of them: the store opening, a failure, or no
+/// documents. It reads the rows apart from the screen, so an answer renders it, not the navigation
+/// stack.
+private struct ListArea: View {
+  let app: AppModel
+
+  var body: some View {
+    ZStack {
+      // The list stays in place under every state, so the large title it carries never leaves
+      // and returns when the first answer lands.
+      DocumentList(app: app, pages: app.found ?? app.list)
+      if shown != .rows {
+        content.transition(.opacity)
+      }
+    }
+    .animation(.smooth, value: shown)
   }
 
   private enum Shown: Equatable { case loading, failed, empty, rows }
