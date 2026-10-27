@@ -1,4 +1,4 @@
-import { copyFile, cp, mkdir, rm } from "node:fs/promises";
+import { copyFile, mkdir, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -34,14 +34,14 @@ const bundle = await Bundle.open(
     local: local.length === 0 ? undefined : local,
   }),
 );
-const { pack } = await bundle.compile();
+// Compiled straight into `out`: an Xcode build tool plugin may write nowhere else.
+const placed = path.join(out, `${name}.pack`);
+await rm(placed, { force: true, recursive: true });
+await mkdir(out, { recursive: true });
+const { pack } = await bundle.compile(undefined, placed);
 if (pack === undefined) {
   console.error("pack.ts: the bundle compiled no device pack");
   process.exit(1);
 }
-const placed = path.join(out, `${name}.pack`);
-await rm(placed, { force: true, recursive: true });
-await mkdir(out, { recursive: true });
-await cp(pack.dir, placed, { recursive: true });
 // The pack names ICU's section but its directory never holds it: the app carries the package's own.
 await copyFile(pack.icu.file, path.join(placed, pack.icu.name));

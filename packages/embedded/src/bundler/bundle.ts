@@ -263,11 +263,11 @@ export class Bundle {
   }
 
   /**
-   * Compiles the device pack beside the generated contract, which the registry carries, its
-   * manifest signed with `signingKey` when one is given.
+   * Compiles the device pack into `dir`, by default beside the generated contract, which the
+   * registry carries, its manifest signed with `signingKey` when one is given.
    */
-  async compile(signingKey?: string): Promise<this> {
-    this.#pack ??= await Packer.pack(this, this.generated.pack, signingKey);
+  async compile(signingKey?: string, dir: string = this.generated.pack): Promise<this> {
+    this.#pack ??= await Packer.pack(this, dir, signingKey);
     return this;
   }
 

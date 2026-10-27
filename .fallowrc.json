@@ -23,6 +23,7 @@
     "packages/embedded/src/server/contexts.check.ts",
     "tools/**/*.ts",
     "packages/kotlin/gradle/pack.ts",
+    "packages/swift/Plugins/GenerateConvexEmbedded/generate.ts",
     "packages/embedded/bench/run.ts",
     "packages/embedded/bench/compat/v8.ts",
     "packages/embedded/bench/native/diagnose.ts",
@@ -72,7 +73,11 @@
     "expo-dev-client",
     "~convex"
   ],
-  "ignorePatterns": ["dist/**", "**/_generated/**"],
+  "ignorePatterns": [
+    "dist/**",
+    "**/_generated/**",
+    "packages/swift/Plugins/PackConvexEmbedded/pack.ts"
+  ],
   "ignoreUnresolvedImports": [
     "**/wasm/index.wasm",
     "**/thread/browser-worker.mjs",

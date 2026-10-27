@@ -1,5 +1,5 @@
 import { EmbeddedDefinitionError } from "../lib/error";
-import type { Dirent } from "node:fs";
+import { realpathSync, type Dirent } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 
@@ -112,7 +112,7 @@ export class Project {
 
   constructor(input: ProjectInput) {
     this.analysis = input.analysis;
-    this.root = path.resolve(input.root ?? process.cwd());
+    this.root = real(path.resolve(input.root ?? process.cwd()));
     this.convexDir = under(this.root, input.convexDir ?? "convex");
     this.schemaPath = under(this.convexDir, input.schemaPath ?? "schema.ts");
     this.embeddedPath = under(this.convexDir, "embedded.ts");
@@ -297,7 +297,20 @@ async function present(file: string): Promise<boolean> {
 }
 
 function under(root: string, value: string): string {
-  return path.resolve(path.isAbsolute(value) ? value : path.join(root, value));
+  return real(path.resolve(path.isAbsolute(value) ? value : path.join(root, value)));
+}
+
+/**
+ * `file` through every link on its way, as the resolver reports an importer, so a root under a
+ * link (`/tmp`) still holds the files it reaches; a part not yet written keeps its name.
+ */
+function real(file: string): string {
+  try {
+    return realpathSync(file);
+  } catch {
+    const parent = path.dirname(file);
+    return parent === file ? file : path.join(real(parent), path.basename(file));
+  }
 }
 
 function inside(file: string, dir: string): boolean {

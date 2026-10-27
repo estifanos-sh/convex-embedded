@@ -5,18 +5,17 @@ description: The Convex Swift client's API over the device's own store, for nati
 
 # iOS (Swift)
 
-`ConvexMobile`, the Swift package in `packages/swift` (iOS 15 or later), is Convex's Swift client
+`ConvexMobile`, the Swift package (iOS 15 or later), is Convex's Swift client
 (`convex-swift`) with its calls over the device's store, plus `flush()` and `close()`, the `store`
 parameter of the initializer, `EmbeddedStore`, and `ClientError.EmbeddedError` for a failure that
 carries an error code: code written against `convex-swift` compiles against it unchanged. Replicated queries and mutations run on the device,
 online or offline, and every other function on the deployment. The package links the core as
 `ConvexEmbedded.xcframework`.
 
-Neither the Swift package nor the pack compiler script is in the npm package: work from a checkout
-of the repository. Build the core once with `node tools/build.ts mobile ios`, which writes
-`ConvexEmbedded.xcframework` under `packages/embedded/native/apple`, then add `packages/swift` to the
-app as a local Swift package (Xcode's Add Package Dependencies, Add Local, or a
-`.package(path:)` entry) and link its `ConvexMobile` product.
+Add it in Xcode with File, Add Package Dependencies, the URL
+`https://pkg.estifanos.sh/swift/convex-embedded.git`, and the version matching the
+`@estifanos-sh/convex-embedded` the app installs, then link its `ConvexMobile` product to the
+app's target. The package names the core, `ConvexEmbedded.xcframework`, by its URL and checksum.
 
 ```swift
 import ConvexMobile
@@ -31,13 +30,23 @@ try await client.mutation("meta:updateLikes", with: ["id": id, "delta": 1.0])
 the device keeps each user's rows and writes apart, as the [client](/guide/client#authentication)
 describes.
 
-The application's functions reach the app as a pack the build compiles. A Run Script build phase,
-placed before Copy Bundle Resources, runs the packer the Kotlin library's Gradle plugin also runs:
+The application's functions reach the app as a pack the build compiles, through the package's two
+plugins, which take no options. Both find the application the same way: its root is the nearest
+directory, from the Xcode project's upward, whose `node_modules` holds
+`@estifanos-sh/convex-embedded` (`npm install` there first), its Convex directory is
+`convex.json`'s `functions` there or `convex`, and its device-only functions are its `local`
+directory when it has one. Both run `node` 24 or later, found on the build's `PATH`,
+`/opt/homebrew/bin` or `/usr/local/bin`; Xcode asks once to trust each.
 
-```sh
-node <path to packages/kotlin>/gradle/pack.ts "$SRCROOT/<app root>" convex \
-  "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH" convex-embedded
-```
+- Add `PackConvexEmbedded` under the app target's Build Phases, Run Build Tool Plug-ins. Each
+  build bundles the device functions and compiles them with the pack compiler the npm package
+  carries.
+- After changing the functions, run `GenerateConvexEmbedded` from the project's context menu in
+  Xcode's navigator (or `swift package --allow-writing-to-package-directory
+  generate-convex-embedded` where a `Package.swift` sits at the root). As the Vite and Metro
+  adapters do, it writes `embedded.generated.ts`, `embeddedSearch.ts` and `embeddedTransport/`
+  beside the functions; commit them and push with `npx convex dev`. The Xcode project lives at
+  the root, the one directory a command plugin may write.
 
 It writes `convex-embedded.pack/` into the bundle. `EmbeddedStore.open(path:name:)` names the
 store's path (default `embedded.store`, under Application Support's `convex-embedded` directory

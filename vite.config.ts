@@ -5,6 +5,8 @@ const ignorePatterns = [
   ".claude/**",
   "**/convex/_generated/**",
   "packages/embedded/src/component/_generated/**",
+  // A link to packages/kotlin/gradle/pack.ts, checked there.
+  "packages/swift/Plugins/PackConvexEmbedded/pack.ts",
 ];
 
 // Read time through `lib/time.ts` (AGENTS.md, "Time").

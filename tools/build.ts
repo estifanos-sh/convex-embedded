@@ -12,6 +12,7 @@ import {
   appendFileSync,
   chmodSync,
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -25,7 +26,7 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { cpus, homedir, tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { Dataset } from "./icu.ts";
@@ -1165,6 +1166,64 @@ const ios = (env: Env = process.env): void => {
   verifyApple();
 };
 
+const SWIFT = join(ROOT, "packages/swift");
+const LOCAL_BINARY =
+  '.binaryTarget(name: "ConvexEmbeddedHost", path: "ConvexEmbedded.xcframework")';
+
+/**
+ * The Swift package `version` releases, under `dir`: `package/`, the tree its git repository holds
+ * at the tag `version`, whose `Package.swift` names the XCFramework by URL and checksum, and
+ * beside it `ConvexEmbedded.xcframework.zip`, which that URL serves.
+ */
+const swiftRelease = (version: string | undefined, dir: string | undefined): void => {
+  if (version === undefined || !/^\d+\.\d+\.\d+$/.test(version) || dir === undefined)
+    return fail("--release takes a version (0.0.19) and a directory outside the checkout");
+  const out = resolve(dir);
+  if (!relative(ROOT, out).startsWith("..")) fail(`${out} is inside the checkout`);
+  const tree = join(out, "package");
+  const zip = join(out, "ConvexEmbedded.xcframework.zip");
+  rmSync(out, { recursive: true, force: true });
+  mkdirSync(tree, { recursive: true });
+  run("ditto", [
+    "-c",
+    "-k",
+    "--sequesterRsrc",
+    "--keepParent",
+    join(NATIVE, "apple/ConvexEmbedded.xcframework"),
+    zip,
+  ]);
+  // `swift package` leaves a `.build` directory where it runs.
+  const scratch = mkdtempSync(join(tmpdir(), "convex-embedded-checksum-"));
+  const checksum = read("swift", ["package", "compute-checksum", zip], { cwd: scratch }).trim();
+  rmSync(scratch, { recursive: true, force: true });
+  const manifest = readFileSync(join(SWIFT, "Package.swift"), "utf8");
+  if (!manifest.includes(LOCAL_BINARY))
+    fail(`packages/swift/Package.swift names no ${LOCAL_BINARY}`);
+  const url = `https://pkg.estifanos.sh/embedded/${version}/ConvexEmbedded.xcframework.zip`;
+  writeFileSync(
+    join(tree, "Package.swift"),
+    manifest.replace(
+      LOCAL_BINARY,
+      `.binaryTarget(\n      name: "ConvexEmbeddedHost",\n      url: "${url}",\n      checksum: "${checksum}")`,
+    ),
+  );
+  for (const name of ["Sources", "Plugins"])
+    cpSync(join(SWIFT, name), join(tree, name), { recursive: true });
+  // The plugins share files by links in the checkout (the packer's into packages/kotlin); the
+  // release holds the files.
+  for (const file of readdirSync(join(tree, "Plugins"), { recursive: true, encoding: "utf8" })) {
+    const at = join(tree, "Plugins", file);
+    if (!lstatSync(at).isSymbolicLink()) continue;
+    rmSync(at);
+    copyFileSync(join(SWIFT, "Plugins", file), at);
+  }
+  copyFileSync(join(PACKAGE, "LICENSE"), join(tree, "LICENSE"));
+  copyFileSync(join(SWIFT, "NOTICE"), join(tree, "NOTICE"));
+  console.log(`checksum ${checksum}`);
+  built(tree);
+  built(zip);
+};
+
 const cargoNdk = (env: Env): string => {
   try {
     return read("cargo", ["ndk", "--version"], { env });
@@ -1365,7 +1424,12 @@ const prepare = async (target: string, dry: boolean): Promise<Env> => {
   return env;
 };
 
-const mobile = async (action: string, prepared: boolean, dry: boolean): Promise<void> => {
+const mobile = async (
+  action: string,
+  prepared: boolean,
+  dry: boolean,
+  release: string[] | undefined,
+): Promise<void> => {
   let target = action;
   if (target === "eas") {
     target = process.env.EAS_BUILD_PLATFORM ?? "";
@@ -1383,8 +1447,11 @@ const mobile = async (action: string, prepared: boolean, dry: boolean): Promise<
       return;
     }
   }
-  if (target === "ios") ios(env);
-  else if (target === "android") android(env);
+  if (release !== undefined && target !== "ios") fail("--release takes ios");
+  if (target === "ios") {
+    ios(env);
+    if (release !== undefined) swiftRelease(release[0], release[1]);
+  } else if (target === "android") android(env);
   else if (target === "verify") {
     verifyApple();
     verifyAndroid();
@@ -1412,6 +1479,9 @@ const USAGE = `usage: node tools/build.ts <artifact>
   native [--heap]        the Node addon into dist/native/<target> (--heap: target/heap/native)
   bench                  the browser benches' module (merge replay, LSM engine), into dist/bench
   mobile <ios|android|eas|verify|verify:ios|verify:android> [--prepare] [--dry-run]
+         [--release <version> <dir>]
+                         (--release, with ios: the released Swift package into <dir>/package and
+                         its zipped XCFramework beside it, named by URL and checksum)
   packer                 the pack compiler into dist/native/<target>, beside the Node addon
   linux                  the packer step in an amd64 Docker container: the pack compiler into
                          dist/native/linux-x64-gnu
@@ -1448,10 +1518,12 @@ try {
     const only = at >= 0 ? (rest[at + 1] ?? "").split(",").filter((prefix) => prefix !== "") : [];
     built(await runtime(flag("--gate"), only, flag("--core"), flag("--smoke")));
   } else if (artifact === "mobile") {
+    const at = rest.indexOf("--release");
     await mobile(
       rest.find((arg) => !arg.startsWith("--")) ?? "verify",
       flag("--prepare"),
       flag("--dry-run"),
+      at < 0 ? undefined : rest.slice(at + 1, at + 3),
     );
   } else if (artifact === "all") {
     run("node", [join(ROOT, "tools/generate.ts"), "--check"]);
