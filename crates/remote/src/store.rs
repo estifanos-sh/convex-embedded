@@ -70,7 +70,7 @@ impl Store {
     /// panics answers its error instead of leaving its caller waiting. An `unfenced` job is a
     /// POST's answer: it writes only the upload its claim names, in the partition that claim was
     /// taken in, so no move it spans can carry it into another identity's data
-    /// (docs/laws/identity.md).
+    /// (docs/spec/sync/auth/partitions.md, Post).
     #[inline(never)]
     fn run(
         &self,
@@ -134,8 +134,9 @@ impl Store {
         result.unwrap_or_else(|| Err(terminated().into()))
     }
 
-    /// Settles a POST's answer through the claim it was issued under (docs/laws/identity.md,
-    /// Partition switch): the one job that runs whatever partition the store stands in.
+    /// Settles a POST's answer through the claim it was issued under
+    /// (docs/spec/sync/auth/partitions.md, Post): the one job that runs whatever partition the
+    /// store stands in.
     pub(crate) fn settle(
         &self,
         posted: &Posted,

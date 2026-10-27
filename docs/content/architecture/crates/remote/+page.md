@@ -102,9 +102,9 @@ core combines them.
 - **No timer, every wait ends on its input** (Settlement and durability, its paragraph on
   replication as a state machine; enforced by `crates/remote/clippy.toml`).
 - **One push batch at a time; settlements in order, each one store transaction**
-  (Settlement and durability; Admission, `docs/laws/admission.md`).
+  (Settlement and durability; Admission, `docs/spec/mutations/admission.md`).
 - **The session is fenced to its identity partition**: a job for an old partition is refused
-  (Identity and lifecycle, "Identity partition", "Partition switch").
+  (Partitions, `docs/spec/sync/auth/partitions.md`, "Session").
 - **A field is held while a held page discloses it or an own record is pending in it**
   (Feeds, HeldFields; Disclosure).
 - **An upload POST outlives the driver**: a close answers once none is unanswered (Files,
@@ -125,7 +125,8 @@ core combines them.
 - `Claims` keeps an ordered index of the providers that can hold the session, by rank then by
   the stamp of their latest source, so finding the holder or moving one claim costs a logarithm of
   the claims; the latest set of the highest rank holds the session, never the lowest provider
-  number, so after a failover the latest carried source wins (Identity and lifecycle).
+  number, so after a failover the latest carried source wins (Claims,
+  `docs/spec/sync/auth/claims.md`, "Latest").
 
 ## Further reading
 

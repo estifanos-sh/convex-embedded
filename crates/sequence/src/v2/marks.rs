@@ -1,6 +1,6 @@
-//! Rich text marks (docs/laws/conflicts.md, Marks): a mark is a framed range of the text with a key
-//! and a value; at the head one op per interval, each an assignment over the visible scalars it
-//! covers.
+//! Rich text marks (docs/spec/fields/conflicts.md, Marks): a mark is a framed range of the text
+//! with a key and a value; at the head one op per interval, each an assignment over the visible
+//! scalars it covers.
 //!
 //! The mark view tree holds the maximal stretches of one key and value that render: leaves
 //! `0x0A ‖ scalar(first) ‖ scalar(last) ‖ u64(len) ‖ lp(key) ‖ val(value)` keyed

@@ -12,6 +12,7 @@ import type { Setting } from "./search";
 import { BrowserReplica } from "./tabs/replica";
 import { Verdict } from "./verdict";
 import type { Watches } from "../../../docs/spec/queries/watches.md";
+import type { Unlanded } from "../../../docs/spec/storage/ids.md";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const window = makeFunctionReference<"query">("watch:window");
@@ -96,7 +97,7 @@ interface Trial {
 
 /**
  * The `unlanded` product check: what a query showed, a mutation sees (AGENTS.md Principle 1,
- * {@link Watches} and identity.md, References). One device, on the addon in this process or a
+ * {@link Watches} and {@link Unlanded}). One device, on the addon in this process or a
  * browser (`--host browser`), replicating with the private backend `run.ts --venue backend`
  * deployed the bench's application to through a `Hop` that delays the deployment's frames by
  * `LAG`, holds no watch. The deployment seeds `ROWS` rows. In each of two rounds, for each row,

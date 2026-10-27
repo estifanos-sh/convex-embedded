@@ -12,6 +12,7 @@ import { CommitTsPlaceholder } from "convex/values";
 import { DocumentSize } from "../../src/lib/size";
 import { LIMITS } from "../../src/lib/limits";
 import schema from "../../src/component/schema";
+import type { Written } from "../../../../docs/spec/mutations/commit/timestamps.md";
 
 type Value = unknown;
 type Doc = Record<string, Value> & { _id: string; _creationTime: number };
@@ -21,7 +22,7 @@ const PENDING = 2n ** 63n - 1n;
 
 /**
  * A value as an index orders it: a commit timestamp placeholder, which a mutation reads back in
- * the documents it wrote, as `PENDING` (docs/laws/commit-timestamps.md).
+ * the documents it wrote, as `PENDING` ({@link Written}).
  */
 function settled(value: Value): Value {
   return value instanceof CommitTsPlaceholder ? PENDING : value;

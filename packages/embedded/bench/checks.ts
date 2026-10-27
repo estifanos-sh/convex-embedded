@@ -60,6 +60,8 @@ import type {
   Failover as FailoverRule,
   Handoff as HandoffRule,
 } from "../../../docs/spec/runtime/tabs.md";
+import type { Predicted, Query } from "../../../docs/spec/runtime/limits/transactions.md";
+import type { Bound } from "../../../docs/spec/storage/ids.md";
 import type { Identities } from "../../../docs/spec/sync/contracts.md";
 import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
 
@@ -112,7 +114,7 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * - `nested`: docs/laws/settlement.md (nested calls): what a replicated mutation's run spends grows
  *   linearly with its nested calls, and a run whose texts and ledger pass Convex's 16 MiB of a
  *   function's arguments before a nested call lands (`nested.ts`).
- * - `ceiling`: docs/laws/identity.md (Bounds): the largest replicated write a device runs, its
+ * - `ceiling`: {@link Predicted}: the largest replicated write a device runs, its
  *   replay's spend predicted, is applied by the deployment, and the next larger is refused on the
  *   device `limitExceeded` (`ceiling.ts`).
  * - `parts`: a list field whose value crosses a Convex document's bytes while its JSON stays
@@ -122,13 +124,13 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * - `signin`: Principle 4 for a row the device never held: a query call and a watch read it online
  *   only once the deployment's copy lands, signed out and right after a mid-session `setAuth` whose
  *   token names it, a call whose handler throws without the row included (`signin.ts`).
- * - `refs`: docs/laws/identity.md (References): an id a device minted offline, held in an
+ * - `refs`: {@link Bound}: an id a device minted offline, held in an
  *   argument validated `v.string()` and stored as a string, reaches the deployment as the row's
  *   hosted id, whether its row settled before the write naming it or queued with it (`refs.ts`).
  * - `reads`: Principle 1 and {@link OwnWrites} (a device's own write reads back at once): offline,
  *   a held watch, a query call and a store reopened answer the device's commit, a built view
  *   joined with a rewritten row, an unindexed read with an inserted row and a refused watch with
- *   the row that lifts its refusal, and keep answering it once healed; and identity.md (Bounds):
+ *   the row that lifts its refusal, and keep answering it once healed; and {@link Query}:
  *   a device run past a page's read limit is refused `limitExceeded` as the deployment's is
  *   (`reads.ts`).
  * - `idle`: replication reads `online` and `idle` only once nothing is queued, in flight or owed:

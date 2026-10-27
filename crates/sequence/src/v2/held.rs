@@ -1,7 +1,7 @@
-//! A container's overrides or own-authored-delete marks (docs/laws/conflicts.md, Branches), by
-//! writer and then by the seq each was placed at: a branch reads only its writer's placed past its
-//! floor, and expiry takes a writer's oldest, so neither costs what the other writers hold. A clone
-//! shares the chunks (`Sorted`).
+//! A container's overrides or own-authored-delete marks (docs/spec/fields/conflicts.md, Branches),
+//! by writer and then by the seq each was placed at: a branch reads only its writer's placed past
+//! its floor, and expiry takes a writer's oldest, so neither costs what the other writers hold. A
+//! clone shares the chunks (`Sorted`).
 //!
 //! A branch's floor is the fixpoint of lowering a pin to the least floor among the entries placed
 //! past it (`floor`). Beside the entries it keeps each writer's suffix minima: the entries whose

@@ -1,8 +1,8 @@
-//! Whether a field's written value fits a Convex document's bounds as it will render (docs/laws/identity.md,
-//! Bounds, `fits`): its Convex JSON at most `documentBytes`, measured as
+//! Whether a field's written value fits a Convex document's bounds as it will render
+//! (docs/spec/runtime/limits/fields.md, Fits): its Convex JSON at most `documentBytes`, measured as
 //! `JSON.stringify(convexToJson(value))` writes it, each object at most `objectFields` fields and
-//! each array at most `arrayItems` items. A list item or tree node the write places renders with the
-//! `_id` it mints, and a node with its `children`, so both count where the written value leaves
+//! each array at most `arrayItems` items. A list item or tree node the write places renders with
+//! the `_id` it mints, and a node with its `children`, so both count where the written value leaves
 //! them out. Walked without recursion and stopped at the first bound crossed, so an oversized value
 //! costs the bound, not its size. `packages/embedded/src/sequence/fits.ts` measures the same.
 

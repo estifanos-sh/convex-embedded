@@ -66,11 +66,12 @@ TypeScript both reproduce. Everything else is hand-written. See
   `domain.rs` can name one. Parts are framed with a big-endian length (`docs/spec/sync/contracts.md`,
   Hasher).
 - **Limits are declared once.** Convex's limits and the protocol's bounds come from one
-  declaration, generated into Rust and TypeScript (Contracts; Identity and lifecycle, "Bounds").
+  declaration, generated into Rust and TypeScript (`docs/spec/sync/contracts.md`, Limits;
+  `docs/spec/runtime/limits/fields.md`, `docs/spec/runtime/limits/documents.md`).
 - **Time and entropy enter through the host.** Every core call takes one `Time`; the core reads no
   clock and draws no randomness of its own beyond an action's crypto (Shape, `docs/laws/shape.md`).
 - **`commitTs`.** A `CommitTs` placeholder is resolved in place to the commit's timestamp
-  (`docs/laws/commit-timestamps.md`).
+  (Timestamps, `docs/spec/mutations/commit/timestamps.md`, "Written").
 
 ## Where the cost lives
 

@@ -79,14 +79,14 @@ against that same base (Fields, `docs/laws/fields.md`, "Base"). Then:
   making, and the device archives the version it showed as a `rejected` revision once that entry
   lands (Fields, "Head").
 - **None.** A run that writes nothing the field does not already hold settles `none`: its plain
-  writes apply, and the device archives the same way (Fields, "Head"; Admission laws,
-  `docs/laws/admission.md`, "Empty").
+  writes apply, and the device archives the same way (Fields, "Head"; Admission,
+  `docs/spec/mutations/admission.md`, "Empty").
 
 So the expectation being compared is the device's decision about the field, made from a base that is
 held fixed. Changes other writers made to the field since `S` do not fail the comparison; they merge,
 because an edit names the identities it touches and those identities mean the same thing on any
-state (Fields, "Merge"; Conflicts, `docs/laws/conflicts.md`). What fails it is the handler deciding
-differently because something it read outside the field (a plain field, another row, the caller's
+state (Fields, "Merge"; Conflicts, `docs/spec/fields/conflicts.md`). What fails it is the handler
+deciding differently because something it read outside the field (a plain field, another row, the caller's
 identity) is different now.
 
 ## A worked example

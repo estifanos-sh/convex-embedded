@@ -10,6 +10,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Load, Nested } from "../../../docs/spec/runtime/meta.md";
 
 const seed = makeFunctionReference<"mutation">("nests:seed");
 const fan = makeFunctionReference<"mutation">("nests:fan");
@@ -37,9 +38,9 @@ const WRITTEN = Number(process.env.EMBEDDED_NESTED_WRITTEN ?? 6);
 const TEXT = Number(process.env.EMBEDDED_NESTED_TEXT ?? 1_000_000);
 
 /**
- * The `nested` product check: docs/laws/settlement.md (nested calls) and docs/laws/identity.md
- * (Bounds), against the private backend `run.ts --venue backend` deployed the bench's application
- * to, with one device on the addon in this process.
+ * The `nested` product check: docs/laws/settlement.md (nested calls), {@link Nested} and
+ * {@link Load}, against the private backend `run.ts --venue backend` deployed the bench's
+ * application to, with one device on the addon in this process.
  *
  * 1. `scale`: a device runs `nests:fan`, whose nested calls each write a row of their own, at
  *    `CALLS` and ten times as many calls; the deployment's run of its record writes what its

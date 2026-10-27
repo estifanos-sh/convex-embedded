@@ -9,6 +9,8 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Staged } from "../../../docs/spec/storage/ids.md";
+import type { Rendered } from "../../../docs/spec/fields/lineage.md";
 
 const create = makeFunctionReference<"mutation">("structured:create");
 const rename = makeFunctionReference<"mutation">("structured:rename");
@@ -31,11 +33,11 @@ type Sheet = { name: string; title: string; blocks: (string | null)[] } | null;
  *    mutation, run by no device.
  * 3. `offline`: the editor types offline, comes back, and once it lands the renamer renames.
  *    Offline it also inserts a block and reads it back in the same mutation and in a later
- *    query: a row its own device minted resolves at once (docs/laws/identity.md, Row lineage).
+ *    query: a row its own device minted resolves at once ({@link Staged}).
  * 4. `concurrent`: the editor types and the renamer renames at once.
  * 5. `insert`: the editor inserts a block and writes its id into the sheet's body; the run
  *    compiles the same bytes, so the record merges and its device archives no revision
- *    (docs/laws/identity.md, Row lineage; docs/laws/settlement.md, Archive).
+ *    ({@link Rendered}; docs/laws/settlement.md, Archive).
  *
  * Each stage ends when the deployment and both devices show the same name and title; a device
  * that keeps its own copy of the plain name fails the stage. Every wait is bounded by

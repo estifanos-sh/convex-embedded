@@ -2,6 +2,8 @@ import { type Infer, v } from "convex/values";
 
 import { headValidator } from "./head";
 import type { Follow } from "../../../../../docs/spec/fields/disclosure.md";
+import type { Receipts, Verdict } from "../../../../../docs/spec/mutations/admission.md";
+import type { Expiry } from "../../../../../docs/spec/fields/conflicts.md";
 
 /**
  * How a record settled, kept as its receipt: merged as authored, its run's write sequenced under
@@ -45,7 +47,7 @@ export type Refused = Infer<typeof errorValidator>;
 
 /**
  * A record's receipt on its writer's admission row, until its device acknowledges it
- * (docs/laws/admission.md, Receipts).
+ * ({@link Receipts}).
  */
 export const receiptValidator = v.object({
   counter: v.number(),
@@ -58,7 +60,7 @@ export const receiptValidator = v.object({
 export type Receipt = Infer<typeof receiptValidator>;
 
 /**
- * A push's answer for one record (docs/laws/admission.md, Verdict): its settlement, or an answer
+ * A push's answer for one record ({@link Verdict}): its settlement, or an answer
  * that settles nothing. `reclaimed` is a resend of a held or settled counter with another claim,
  * which the device takes as `EMBEDDED_REPLAY_RECLAIMED`; `acked` a counter its device already
  * acknowledged; `out-of-order` a counter past the next, which writes nothing and names
@@ -93,7 +95,7 @@ export type Answered = Infer<typeof answerValidator>;
 /**
  * `B` as a push reads it at seq `base`, sealed for the push that compiles against it: a text's
  * value, or any other kind's whole state (`States`) and the repairs it made of the writer's
- * earlier records.
+ * earlier records; a text's `pin` is its floor ({@link Expiry}).
  */
 export const baseValidator = v.object({
   base: v.number(),
@@ -109,8 +111,9 @@ export const baseValidator = v.object({
   frame: v.optional(v.bytes()),
   folded: v.optional(v.number()),
   /**
-   * A text's: the writer's pin when its device authored the record, the lowest base it stood on
-   * (docs/laws/conflicts.md, Branches): `B` holds only the writer's overrides it had not reached.
+   * A text's: the writer's pin when its device authored the record, the lowest base it stood on:
+   * `B` holds only the writer's overrides it had not
+   * reached.
    */
   pin: v.optional(v.number()),
   /**

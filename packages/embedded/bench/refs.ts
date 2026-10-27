@@ -9,6 +9,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Bound } from "../../../docs/spec/storage/ids.md";
 
 const insert = makeFunctionReference<"mutation">("refs:insert");
 const keep = makeFunctionReference<"mutation">("refs:keep");
@@ -17,7 +18,7 @@ const list = makeFunctionReference<"query">("refs:list");
 type Ref = { _id: string; n: number; ref?: string };
 
 /**
- * The `refs` product check: docs/laws/identity.md (References) for an id a device minted offline
+ * The `refs` product check: {@link Bound} for an id a device minted offline
  * held in a plain string position, an argument validated `v.string()` and a field that stores it.
  * One device on the addon, its network cut and raised, against the private backend `run.ts
  * --venue backend` deployed the bench's application to (`linear/convex/refs.ts`).

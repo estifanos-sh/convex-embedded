@@ -1,5 +1,5 @@
 /**
- * A counted B+tree of runs: the v2 order tree (docs/laws/conflicts.md, Positions) is this tree over
+ * A counted B+tree of runs: the v2 order tree ({@link Positions}) is this tree over
  * its own run (`Kind`). Every item is in document order, as runs of items in leaves; nodes keep
  * each child's summary, so each position asked for is one descent, and runs are indexed by their
  * first key, so an item named by its key is one ordered lookup, a scan of one leaf and a walk up
@@ -20,6 +20,7 @@
  */
 import { EmbeddedUnloadedError } from "../lib/error";
 import { Slots } from "./v2/slots";
+import type { Positions } from "../../../../docs/spec/fields/conflicts.md";
 
 const NODE_CHILDREN = 32;
 const NIL = -1;

@@ -171,7 +171,7 @@ enum Located {
     /// The row's table, the id the store files it under, and whether that id is a minted one no
     /// mapping files: a row this device minted is read under it, staged by this run or written
     /// before its mapping, while another replica's lineage whose row has not landed misses, and
-    /// a query's miss waits on the table (docs/laws/identity.md, Row lineage).
+    /// a query's miss waits on the table (docs/spec/storage/ids.md, Unlanded).
     Row(Arc<TableDef>, String, bool),
     Answered(Value),
 }
@@ -678,7 +678,7 @@ impl<'a, 'e> Session<'a, 'e> {
                     let filing = self.env.store.id().resolve(minted, row).map_err(typed)?;
                     // A minted spelling of a table the deployment holds is an id only once this
                     // device minted it: one it never minted reaches the deployment as written,
-                    // where `normalizeId` answers `null` (docs/laws/identity.md, References).
+                    // where `normalizeId` answers `null` (docs/spec/storage/ids.md, Normalize).
                     let replicated = def
                         .as_ref()
                         .is_none_or(|def| def.placement == TablePlacement::Replicated);

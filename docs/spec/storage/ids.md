@@ -1,0 +1,101 @@
+# Ids
+
+A device has one id system, Convex's.
+
+## Filed
+
+A disclosed row is filed under its hosted id, and every id it holds lands as written, naming the row
+filed under it or a missing row.
+
+## Minted
+
+A row this device inserts is filed under its minted id until the insert settles: `<table>|<36 hex>`,
+16 bytes and a Fletcher-16 of the table's UTF-8 and them, so no other text or table's id reads as one;
+a hosted id naming it lands meanwhile as the minted id, so indexes, filters and pages match.
+
+## Settled
+
+The settlement answering the hosted id refiles the row in one transaction (document, index, order and
+search entries, mapping, head, pending change, revisions, fields, accepted base), keeps the minted id
+as lineage, and rewrites the rows naming it through their `[Refs]` entries, never a scan.
+
+## Files
+
+A stored file is minted alike (`_storage|…`) and refiled by the transaction completing its upload; a
+file not yet held lands as an alias, its hosted id's mapping, which the file adopts on arrival.
+
+## Queued
+
+A queued push keeps its mutation's ids and bases, read through their lineage, so a settlement
+rewrites no push and a keystroke records nothing.
+
+## Reached
+
+A write naming a minted id now filed under its hosted id stores the hosted id, and any call handed one
+(`get`, `normalizeId`, a write, any argument) reaches it by lineage.
+
+## Staged
+
+A `get` of an unmapped minted id reads the row filed under it, staged by the run or committed here.
+
+## Unlanded
+
+Another replica's minted id whose row has not landed reads `null`, the query waiting on the table
+until the pull files the row.
+
+## Normalize
+
+`normalizeId` answers a minted spelling of a deployment table (`_storage`, `_scheduled_functions`
+included) only if this device minted it, else `null`, and a hosted id unless its table number, or the
+table another number names, says another table; existence is never checked.
+
+## Decoded
+
+An id is decoded once on entering the store (`value::RowId`); every lookup by id goes through
+`store.id().resolve`.
+
+## Dropped
+
+An insert leaving the device unsettled drops its records; one never settled nor dropped keeps them
+while the outbox holds its write.
+
+## Resident
+
+Fields a snapshot is installing stay resident between pages; a settlement drops only the settling
+row's, which the deployment cannot install.
+
+## Tables
+
+The device keeps the number of each table a page or settlement carried a row of, so an id given
+without its table finds it; a `v.id` of an unlearned table holds any hosted id, for the replay to
+judge.
+
+## Bound
+
+A push's arguments, after-images and read rows are bound to hosted ids at dispatch.
+
+## Behind
+
+An unsettled row's id goes as minted only behind the record inserting it; before a handler runs the
+deployment maps each minted argument id to the row a replay inserted for it, leaving others as a
+missing row.
+
+## Missing
+
+An argument naming a hosted id the device holds no row of reads as missing; online, a refusal that
+follows is the deployment's.
+
+## Cost
+
+Localizing a row costs the references it holds, never a table's size.
+
+## Held
+
+A row the device wrote is held until it settles, then until every held page answered after the
+deployment committed it (an answer at the same time does not count), then only while a held query
+lists it; a row another device deletes before this device's pages list it still leaves.
+
+## Kept
+
+A delete never erases its row's hosted id: a mapping settled while the delete runs is kept, so a
+later replay naming the row still binds.

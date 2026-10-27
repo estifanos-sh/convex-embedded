@@ -1,5 +1,5 @@
 /**
- * A writer's branch (docs/laws/conflicts.md, Branches): the shared order with that writer's
+ * A writer's branch ({@link Branches}): the shared order with that writer's
  * unexpired overrides applied. An overridden run is the root of its shared subtree, and its
  * author's branch holds that subtree as the newest child of its `under`, right after it: every
  * other child `under` has was placed before it, since `under` was a tombstone when the run was
@@ -21,6 +21,7 @@ import type { Order, Spot } from "./order";
 import type { Held } from "./held";
 import { DEEPEST } from "./summary";
 import { Tag, type Under } from "./tag";
+import type { Branches } from "../../../../../docs/spec/fields/conflicts.md";
 
 /**
  * One override, as the container's index holds it: its writer, its run's first item, where its

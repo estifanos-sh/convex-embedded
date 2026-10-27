@@ -53,7 +53,7 @@ impl RuntimeWireIdentity {
 }
 
 /// One queued local mutation: what its record travels with, everything its claim names
-/// (docs/laws/admission.md, Claim),
+/// (docs/spec/mutations/admission.md, Claim),
 /// and what the deployment's run of it must match or answer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PushEnvelope {
@@ -548,9 +548,9 @@ impl RejectionCode {
     }
 }
 
-/// How the deployment answered one record (docs/laws/admission.md, Verdict). `Merge`, `Head` and
-/// `None` apply the mutation: merged as authored, its run's write sequenced under the deployment's
-/// writer, or its run writing no collaborative field. The rest settle nothing.
+/// How the deployment answered one record (docs/spec/mutations/admission.md, Verdict). `Merge`,
+/// `Head` and `None` apply the mutation: merged as authored, its run's write sequenced under the
+/// deployment's writer, or its run writing no collaborative field. The rest settle nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Merge,

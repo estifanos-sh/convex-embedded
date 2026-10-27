@@ -11,6 +11,10 @@ import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
 import { Capabilities } from "./capabilities";
 import { Claim, type Envelope } from "./claim";
+import type {
+  Admission,
+  Writer as WriterLaw,
+} from "../../../../../docs/spec/mutations/admission.md";
 
 /** One record a push carries: its bytes, and what its claim names of the mutation that ran it. */
 export interface Pushed {
@@ -25,8 +29,8 @@ export interface Claimed {
 }
 
 /**
- * A replica's admission (docs/laws/admission.md): one row holding its cursor, its clock and the
- * counter its device last acknowledged, and a document a receipt its device has not, so settling a
+ * A replica's admission ({@link Admission}, {@link WriterLaw}): one row holding its cursor, its
+ * clock and the counter its device last acknowledged, and a document a receipt its device has not, so settling a
  * record writes its own receipt and never the others in flight. A push names the newest counter
  * whose answer its device holds (`acked`); the receipts through it retire. A record writes any
  * number of fields, and none: a mutation that writes no collaborative field is a record of no
@@ -80,8 +84,6 @@ export class Replicas {
         code: "EMBEDDED_INVALID_ARGUMENT",
         message: `a push names mutation ${pushed.push.mutationId} for record ${record.counter}`,
       });
-    // A replica writes only as the writer its replica id derives (docs/laws/admission.md, Writer),
-    // so no push admits, clocks or settles another replica's records.
     if (Writer.replica(pushed.push.replicaId).hex !== new Writer(Bytes.of(writer)).hex)
       throw new ConvexError({
         code: "EMBEDDED_INVALID_ARGUMENT",

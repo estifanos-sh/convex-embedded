@@ -1,5 +1,6 @@
 import type { Online } from "../../../../docs/spec/queries/watches.md";
 import type { Judge } from "../../../../docs/spec/runtime/tabs.md";
+import type { Holder } from "../../../../docs/spec/sync/auth/claims.md";
 /**
  * The storage binding's call table: every type that crosses between the package's JavaScript and
  * a store artifact, and every operation of the receiver table, in one declaration.
@@ -29,6 +30,7 @@ import type { Judge } from "../../../../docs/spec/runtime/tabs.md";
  * for it (`packages/embedded/cpp/ConvexEmbeddedPerformed.hpp`).
  *
  * A watch answers as {@link Online} states, and the scope's workers are judged as {@link Judge} states.
+ * The replication session takes its tokens from the provider {@link Holder} names.
  */
 export const BINDING_DECLARATION = {
   types: {
@@ -602,7 +604,7 @@ export const BINDING_DECLARATION = {
         // identity, once per source the application set.
         identity: { provider: "u32", authenticated: "bool" },
         // The provider the replication session takes its tokens from now, none while no client
-        // that replicates has set one (docs/laws/identity.md).
+        // that replicates has set one.
         holder: { provider: "u32?" },
         // The host tells \`gone\` once the worker \`worker\` ends: one attached, or one a receipt
         // the store keeps names.

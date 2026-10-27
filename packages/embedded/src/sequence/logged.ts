@@ -1,5 +1,5 @@
 /**
- * A record's write of one field as the deployment logs it (docs/laws/identity.md, Bounds): one row of its
+ * A record's write of one field as the deployment logs it ({@link LoggedLaw}): one row of its
  * batch's log page, which is one Convex document, measured as Convex measures it
  * (`DocumentSize`). The row holds the entry (its envelope and the ops placed, none larger than the
  * edits they place) and the record's edits, a text's insert texts left to the entry. A write whose
@@ -9,6 +9,7 @@
 import { EmbeddedInadmissibleError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import type { Edit } from "./v2/ops";
+import type { Logged as LoggedLaw } from "../../../../docs/spec/runtime/limits/fields.md";
 
 /** A key and its terminator, as a document holds it. */
 const key = (name: string): number => name.length + 1;

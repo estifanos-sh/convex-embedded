@@ -1,5 +1,5 @@
 //! What holds an id this device minted for a row or file whose insert or upload has not settled
-//! (docs/laws/identity.md, References): `[Refs][identity][table][id][holder table][holder id]` →
+//! (docs/spec/storage/ids.md, Settled): `[Refs][identity][table][id][holder table][holder id]` →
 //! empty, each id as a document key holds it ([`super::documents::id_field`]). A local write keeps
 //! one for each such id its row holds, so the settlement that answers the hosted id rewrites
 //! exactly the rows that name it, never scanning a table. A queued push names its ids as its

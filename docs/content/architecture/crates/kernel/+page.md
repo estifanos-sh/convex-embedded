@@ -108,11 +108,12 @@ lock's release arrive as inputs (`docs/spec/runtime/tabs.md`, Departure).
   caused (Watches, Publish; enforced by `.ast-grep/rules/outbox-only.yml`).
 - **One watch per provider and request**, closed with its last subscriber (Watches, Fan).
 - **A query or mutation runs to its end within the turn; a mutation holds the gate; an action
-  holds none between effects** (Engine, "Handlers").
-- **Replicated runs are metered to Convex's limits; local runs are not** (Identity and lifecycle,
-  "Bounds"; Function metadata).
-- **A call runs only against an admitted identity** (Identity and lifecycle, "Identity partition",
-  "Partition switch").
+  holds none between effects** (`docs/spec/runtime/handlers.md`).
+- **Replicated runs are metered to Convex's limits; local runs are not** (Transactions,
+  `docs/spec/runtime/limits/transactions.md`; Local, `docs/spec/runtime/limits/local.md`; Meta,
+  `docs/spec/runtime/meta.md`).
+- **A call runs only against an admitted identity** (Partitions,
+  `docs/spec/sync/auth/partitions.md`, "Answered", "Exclusive").
 - **A store instance that ends is reopened on its path**, and the journal asks it again
   (Settlement and durability).
 - **A close waits for every upload POST's receipt** (Files, "Durable").

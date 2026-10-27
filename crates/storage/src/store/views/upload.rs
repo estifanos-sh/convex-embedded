@@ -43,8 +43,8 @@ impl Upload<'_> {
     }
 
     /// Records the hosted id of an upload this stay holds claimed, deletes the upload and files
-    /// the file under the hosted id, its minted id kept as its lineage (docs/laws/identity.md,
-    /// References); answers the commit that rewrote the rows naming it, or `None` when it held no
+    /// the file under the hosted id, its minted id kept as its lineage (docs/spec/storage/ids.md,
+    /// Files); answers the commit that rewrote the rows naming it, or `None` when it held no
     /// such upload.
     pub fn complete(
         &self,

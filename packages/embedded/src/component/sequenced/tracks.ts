@@ -6,6 +6,7 @@ import type { Override } from "../../sequence/v2/frame";
 import type { Listed } from "../../sequence/v2/held";
 import { Tag, type Under } from "../../sequence/v2/tag";
 import type { Mark } from "../../sequence/v2/text";
+import type { Branches } from "../../../../../docs/spec/fields/conflicts.md";
 
 /**
  * A text's standing overrides and own-authored-delete marks: the index of what its order's runs
@@ -17,7 +18,7 @@ export interface Held {
 }
 
 /**
- * Overrides and own-authored-delete marks (docs/laws/conflicts.md, Branches) as one writer's fold
+ * Overrides and own-authored-delete marks ({@link Branches}) as one writer's fold
  * cursor and a `B`'s frame keep them, and each entry as its `tracks` row holds it (`Standing`): a
  * writer's branch is the shared tree with its own overrides applied, so a placement and a `B` find
  * them here, never by walking the order. `count (writer first under tag u64(pin))* count (writer

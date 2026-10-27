@@ -1,5 +1,5 @@
 /**
- * A container's overrides or own-authored-delete marks (docs/laws/conflicts.md, Branches), by
+ * A container's overrides or own-authored-delete marks ({@link Branches}), by
  * writer and then by the seq each was placed at: a branch reads only its writer's placed past its
  * floor, and expiry takes a writer's oldest, so neither costs what the other writers hold. A clone
  * shares each writer's list, and either copies a list before it changes it.
@@ -16,6 +16,7 @@ import { Starts } from "../starts";
 import type { Override } from "./frame";
 import type { Own } from "./integrate";
 import type { Mark } from "./text";
+import type { Branches } from "../../../../../docs/spec/fields/conflicts.md";
 
 /** What a container holds per writer, read off each entry. */
 export interface Track<T> {

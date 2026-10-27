@@ -6,12 +6,14 @@ import { record } from "../lib/record";
 import type { IdReference } from "../schema/id";
 import type { Installation } from "./installation";
 import { Value } from "../client/value";
+import type { Lineage } from "../../../../docs/spec/fields/lineage.md";
+import type { Behind } from "../../../../docs/spec/storage/ids.md";
 
 type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">;
 
 /**
  * The ids inside a collaborative value, between the deployment's hosted ids and the lineage ids
- * its groups hold (docs/laws/identity.md). A row a replica inserted is named by
+ * its groups hold ({@link Lineage}). A row a replica inserted is named by
  * the id that replica minted, before and after the deployment inserts it; any other row by its
  * hosted id. A handler reads and writes hosted ids; the groups it authors or verifies hold lineage
  * ids, so a replica's bytes and the deployment's compile of the same write are the same bytes.
@@ -40,9 +42,9 @@ export class Lineages {
 
   /**
    * `args` with each id a replica minted for a replicated table's row, at any position, as the
-   * hosted id of the row a replay inserted for it, all looked up at once (docs/laws/identity.md,
-   * References): a handler is handed ids this deployment names. An id no replay has inserted stays
-   * as it came, naming no row, as Convex answers an id of a row it does not hold.
+   * hosted id of the row a replay inserted for it, all looked up at once ({@link Behind}): a
+   * handler is handed ids this deployment names. An id no replay has inserted stays as it came,
+   * naming no row, as Convex answers an id of a row it does not hold.
    */
   async bind(args: Record<string, unknown>): Promise<Record<string, unknown>> {
     const pending = new Map<string, { table: string; lineage: string }>();

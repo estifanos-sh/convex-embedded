@@ -1,8 +1,8 @@
-//! A record's claim (docs/laws/admission.md, Claim): the one digest a ledger receipt is reserved
-//! and settled by, under the registered `record-claim` domain, over exactly what the record means.
-//! `cap`, a refreshable token, and the reserved `authSig` are not in it; its fields enter in
-//! `fieldRef` byte order, so two encodings of one record give one claim. Every `Bytes(x)` part is
-//! the shipped strict codec's encoding, which its caller hands over.
+//! A record's claim (docs/spec/mutations/admission.md, Claim): the one digest a ledger receipt is
+//! reserved and settled by, under the registered `record-claim` domain, over exactly what the
+//! record means. `cap`, a refreshable token, and the reserved `authSig` are not in it; its fields
+//! enter in `fieldRef` byte order, so two encodings of one record give one claim. Every `Bytes(x)`
+//! part is the shipped strict codec's encoding, which its caller hands over.
 //! `packages/embedded/src/sequence/claim.ts` derives the same digest.
 //!
 //! ```text

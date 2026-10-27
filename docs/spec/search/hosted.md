@@ -55,8 +55,8 @@ placement writes a version, a mark and a delete, bytes growing with the text.
 ## Dashboard
 
 A write running no function writes no version until the next function's; a dashboard delete detaches
-nothing and places no later device record (docs/laws/identity.md, Row deletion), so its versions stay
-in statistics, never results.
+nothing and places no later device record (docs/spec/mutations/delete.md, Detach), so its versions
+stay in statistics, never results.
 
 ## Ties
 

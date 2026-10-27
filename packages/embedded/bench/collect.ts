@@ -11,6 +11,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Collected } from "../../../docs/spec/mutations/delete.md";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
@@ -34,11 +35,11 @@ interface Shape {
 }
 
 /**
- * The `collect` product check: the Row deletion (docs/laws/identity.md) and retention (docs/laws/retention.md) laws for a
- * deleted row's fields, against the private backend `run.ts --venue backend` deployed the
+ * The `collect` product check: {@link Collected} and the retention (docs/laws/retention.md) laws
+ * for a deleted row's fields, against the private backend `run.ts --venue backend` deployed the
  * bench's application to. One device (on the addon, in this process) holds `NOTES` hosted notes
- * whole, so it pins every field of each, and writes into each one's rich text, plain text and
- * list; it saves a revision of the first two.
+ * whole, so it pins every field of each, and writes into each one's rich text, plain text and list;
+ * it saves a revision of the first two.
  *
  * 1. `delete`: a hosted mutation deletes every note but the first. The device's pages stop
  *    listing them, so it releases its pins, and the deployment's pass collects their fields:

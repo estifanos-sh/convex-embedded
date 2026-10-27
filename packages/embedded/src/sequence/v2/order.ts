@@ -1,5 +1,5 @@
 /**
- * A sequence container's order tree (docs/laws/conflicts.md, Positions): every placement, live and
+ * A sequence container's order tree ({@link Positions}): every placement, live and
  * tombstoned, in the shared order, held as a counted B-tree of runs in pre-order of the origin
  * tree. Sibling order is the sequence itself: a canonical insert goes right after its visible left,
  * which is where a newest child sits, and a purge removes a run in place, so its children keep the
@@ -29,6 +29,7 @@ import { Slots } from "./slots";
 import { BUDGET, Key, type Locator, Need, type Nodes, Position } from "./store";
 import { DEEPEST, Lazy, Summary } from "./summary";
 import type { Tag } from "./tag";
+import type { Positions } from "../../../../../docs/spec/fields/conflicts.md";
 
 /** Children a page names at most, as the tree's leaves and nodes hold them. */
 export const CAP = 32;

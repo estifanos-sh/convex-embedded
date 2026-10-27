@@ -33,8 +33,9 @@ A mutation's `store` publishes with its commit, so a throwing mutation stores no
 ## Counted
 
 Each `get` of a file not stored by the run counts once per file toward `filesRead` and
-`fileReadBytes`, each `store` toward `filesWritten` and `fileWriteBytes`, at Convex's bounds and words
-(docs/laws/identity.md, Bounds); a `sha256` the bytes lack is refused with Convex's text.
+`fileReadBytes`, each `store` toward `filesWritten` and `fileWriteBytes`, at Convex's bounds and
+words (docs/spec/runtime/limits/transactions.md, Device); a `sha256` the bytes lack is refused with
+Convex's text.
 
 ## Replayed
 
@@ -53,7 +54,7 @@ replay's.
 
 A file keeps its minted id (`_storage|…`, checked) until its upload completes; that transaction
 refiles it under the hosted id, keeps the minted one as lineage, and rewrites rows naming it at any
-depth (docs/laws/identity.md, References). Reads answer either id; the deployment sees only its own.
+depth (docs/spec/storage/ids.md, Files). Reads answer either id; the deployment sees only its own.
 
 ## Delete
 

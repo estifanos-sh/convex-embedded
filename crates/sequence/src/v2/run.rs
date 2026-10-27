@@ -28,8 +28,8 @@ pub struct Extra {
     branch: Option<Box<Branch>>,
 }
 
-/// A run's place on the branches (docs/laws/conflicts.md, Branches): an override, a retraction,
-/// own-authored-delete marks, a Head's owner.
+/// A run's place on the branches (docs/spec/fields/conflicts.md, Branches): an override, a
+/// retraction, own-authored-delete marks, a Head's owner.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Branch {
     pub under: Option<Under>,

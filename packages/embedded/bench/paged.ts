@@ -12,6 +12,7 @@ import { type Json, record } from "./runner/json.ts";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { CatchUp, Held, Order } from "../../../docs/spec/sync/pages.md";
+import type { Partition } from "../../../docs/spec/sync/auth/partitions.md";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");
@@ -71,7 +72,7 @@ type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
  *   crosses the wire ({@link CatchUp}); with 1% of each list's rows rewritten meanwhile, only
  *   those. It then signs in as a user of its own, whose partition reads them whole, closes,
  *   opens, signs out and signs in again as an application's login does: neither partition it
- *   held receives a row body (identity.md, Identity partition). The report holds each phase's
+ *   held receives a row body ({@link Partition}). The report holds each phase's
  *   counts.
  * - `priority`: the device holds `scale` rows as `CHAINS` paginated lists of at most `HELD` rows
  *   a page and at least `PAGES` pages, each loading its next page from the cursor the one before

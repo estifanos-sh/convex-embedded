@@ -565,7 +565,7 @@ pub struct RemoteRevisionMapping {
     pub rev_id: String,
 }
 
-/// The row an id names, as the id view resolves it (docs/laws/identity.md, References): the id
+/// The row an id names, as the id view resolves it (docs/spec/storage/ids.md, Reached): the id
 /// the store files it under, and what a push names it by. A minted id whose settlement filed its
 /// row under its hosted id resolves through its lineage to that hosted id. Only the id view
 /// builds one, so a lookup handed a `Filing` reads the row where it is filed.

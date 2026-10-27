@@ -1,5 +1,5 @@
 /**
- * Lists, trees and their moves (docs/laws/conflicts.md, Placements): each sibling list (a list's
+ * Lists, trees and their moves ({@link Placements}): each sibling list (a list's
  * one, a tree's one per parent node) is an order tree of placements and a view tree of the items
  * they render, `0x03 ‖ item(id) ‖ slot` for a list and `0x04 ‖ item(id) ‖ slot ‖ tree(children)`
  * for a tree node. A placement is keyed by its item's id (a first placement) or by the id its move
@@ -13,7 +13,7 @@
  * retraction named that a concurrent move placed elsewhere is taken out there, and a tree move that
  * closes a cycle is put back where it stood (the cycle law). A `B`'s fold is a view, placed at seqs
  * past `FOLD`, which keeps what those head laws repair: their reads walk a subtree, which no entry
- * applied to a fold in place could repeat (docs/laws/conflicts.md, Placements).
+ * applied to a fold in place could repeat ({@link Fold}).
  * `crates/sequence/src/v2/list.rs` is the same.
  */
 import type { Value } from "convex/values";
@@ -45,6 +45,7 @@ import { Lazy } from "./summary";
 import { Tag } from "./tag";
 import type { Lists, Placed, Placing, Roots } from "./text";
 import { type Hashes, type Leaf, Row, View } from "./view";
+import type { Fold, Placements, Retracted } from "../../../../../docs/spec/fields/conflicts.md";
 
 /** Where a moved item stood at the head before its move: its list and the item before it there. */
 export type Left = readonly [Id | undefined, Id | undefined] | undefined;
@@ -472,7 +473,7 @@ export class List {
 
   /**
    * Whether a node above `item` has been collected: a node retracted past every record's reach
-   * takes every node under it out of reach with it (docs/laws/conflicts.md, Placements).
+   * takes every node under it out of reach with it ({@link Retracted}).
    */
   orphan(item: Id): boolean {
     const seen = new Set<string>();
@@ -780,7 +781,7 @@ export class List {
   }
 
   /**
-   * The laws a record's placements leave (docs/laws/conflicts.md, Placements): its moved items'
+   * The laws a record's placements leave ({@link Placements}): its moved items'
    * superseded placements taken out, and at the head its placements of retracted items and the
    * other placements of the items it retracted taken out with their subtrees, and a tree move that
    * closes a cycle put back where it stood.

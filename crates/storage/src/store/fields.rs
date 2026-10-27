@@ -104,8 +104,8 @@ fn broken(what: &str) -> StorageError {
 }
 
 /// The most a counter or clock reaches: the deployment holds them as JavaScript numbers, exact
-/// through 2^53 − 1 (docs/laws/identity.md, Bounds), so a record that would mint past it is
-/// refused.
+/// through 2^53 − 1 (docs/spec/runtime/limits/fields.md, Counter), so a record that would mint past
+/// it is refused.
 const SAFE: u64 = (1 << 53) - 1;
 
 #[cold]
@@ -1021,11 +1021,11 @@ impl Txn<'_> {
         })
     }
 
-    /// One feed answer page for `field` (docs/laws/identity.md, Field scope). A page that does not
-    /// hold writes nothing and drops the resident field. A Head the deployment wrote for a record
-    /// its push answered merged (one whose placement would cross a Convex limit) settles the record
-    /// as Head: the field takes the deployment's write, and the record's write is archived as its
-    /// device showed it, in the page's transaction.
+    /// One feed answer page for `field` (docs/spec/fields/scope.md, Delivered). A page that does
+    /// not hold writes nothing and drops the resident field. A Head the deployment wrote for a
+    /// record its push answered merged (one whose placement would cross a Convex limit) settles the
+    /// record as Head: the field takes the deployment's write, and the record's write is archived
+    /// as its device showed it, in the page's transaction.
     pub(crate) fn fields_answer(
         &self,
         field: &Field<'_>,

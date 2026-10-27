@@ -1,6 +1,6 @@
-//! Identities (docs/laws/identity.md): a writer is a namespace byte and a 16-byte author id, and an
-//! id (a scalar, a list item or tree node, a record) is its writer and a u64 of that writer's: its
-//! clock, or its counter. An application reads a list item's or tree node's id as `_id`, the 25
+//! Identities (docs/spec/fields/ids.md): a writer is a namespace byte and a 16-byte author id, and
+//! an id (a scalar, a list item or tree node, a record) is its writer and a u64 of that writer's:
+//! its clock, or its counter. An application reads a list item's or tree node's id as `_id`, the 25
 //! bytes in base64url without padding. `packages/embedded/src/sequence/id.ts` is the same.
 
 use value::{Domain, Hasher};
@@ -74,7 +74,7 @@ impl Writer {
 
 /// `writer ‖ u64be(clock)`: an element named by its writer's clock, which the writer's replica
 /// advances by one for each scalar or item it mints, across its records and fields
-/// (docs/laws/identity.md, Owner), so a typed run is id-consecutive; or a record named by its
+/// (docs/spec/fields/ids.md, Counter), so a typed run is id-consecutive; or a record named by its
 /// writer's counter.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Id {

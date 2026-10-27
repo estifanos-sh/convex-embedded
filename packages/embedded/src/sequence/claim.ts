@@ -1,5 +1,5 @@
 /**
- * A record's claim (docs/laws/admission.md, Claim): the one digest a ledger receipt is reserved and
+ * A record's claim ({@link ClaimLaw}): the one digest a ledger receipt is reserved and
  * settled by, under the registered `record-claim` domain, over exactly what the record means.
  * `cap`, a refreshable token, and the reserved `authSig` are not in it; its fields enter in
  * `fieldRef` byte order, so two encodings of one record give one claim. Every `Bytes(x)` part is
@@ -10,6 +10,7 @@ import { Hasher } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { editsBytes, type Record } from "./op";
 import { Values } from "./values";
+import type { Claim as ClaimLaw } from "../../../../docs/spec/mutations/admission.md";
 
 /** What a replay's record means beside its fields: the mutation it replays and how. */
 export interface Claim {

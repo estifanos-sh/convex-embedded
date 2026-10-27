@@ -20,7 +20,7 @@ subviews!(Id {
 impl Id<'_> {
     /// The row `id` names in `table`: the id the store files it under and what a push names it
     /// by, a minted id followed through its lineage once its settlement filed the row under its
-    /// hosted id (docs/laws/identity.md, References). Every lookup of a row by an id a caller
+    /// hosted id (docs/spec/storage/ids.md, Decoded). Every lookup of a row by an id a caller
     /// was handed goes through here.
     pub fn resolve<'a>(
         &self,
@@ -53,7 +53,7 @@ impl Id<'_> {
 
     /// The id every replica names `table`'s row `id` by, its lineage id: the id another replica
     /// minted for a row it inserted offline, which the store files under its hosted id, else the
-    /// id the store holds it under (docs/laws/identity.md, Row lineage).
+    /// id the store holds it under (docs/spec/fields/lineage.md, Row).
     pub fn lineage(&self, table: &str, id: value::RowId<'_>) -> Result<String, StorageError> {
         let value::RowId::Hosted { text, .. } = id else {
             return Ok(id.text().to_owned());

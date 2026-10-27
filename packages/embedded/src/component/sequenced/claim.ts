@@ -5,6 +5,7 @@ import { Writer } from "../../lib/writer";
 import { recordClaim } from "../../sequence/claim";
 import type { Record } from "../../sequence/op";
 import { Bytes } from "./bytes";
+import type { Claim as ClaimLaw } from "../../../../../docs/spec/mutations/admission.md";
 
 /** What a push carries of the mutation a record ran, which its claim names. */
 export const envelopeValidator = v.object({
@@ -27,7 +28,7 @@ export const envelopeValidator = v.object({
 export type Envelope = Infer<typeof envelopeValidator>;
 
 /**
- * A record's claim (docs/laws/admission.md, Claim): the engine's `record-claim` digest
+ * A record's claim ({@link ClaimLaw}): the engine's `record-claim` digest
  * (`recordClaim`) of the record and the push's envelope, each `Bytes(x)` part the shipped strict
  * codec's encoding of its value, so a resend of one counter with other content is told apart from a
  * resend of the same.

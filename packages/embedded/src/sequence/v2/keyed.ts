@@ -1,5 +1,5 @@
 /**
- * Map, set, count and cell (docs/laws/conflicts.md, Keyed slots): a view tree only, one leaf a key
+ * Map, set, count and cell ({@link Keyed}): a view tree only, one leaf a key
  * or member (the visible digest's grammar: map `0x05 ‖ lp(key) ‖ slot` keyed `lp(key)` in the key's
  * byte order, set `0x06 ‖ lp(memberKey) ‖ val(member)` keyed by the member's index key), replaced
  * on its path, and a count's or cell's root over its one slot. Their records and ops are the same
@@ -17,6 +17,7 @@ import { Key } from "../key";
 import { Values } from "../values";
 import type { KeyedEdit } from "./ops";
 import { type Hashes, type Leaf, Row, View } from "./view";
+import type { Keyed } from "../../../../../docs/spec/fields/conflicts.md";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });

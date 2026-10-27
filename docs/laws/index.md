@@ -17,9 +17,15 @@ citation in code names (`tsconfig.spec.json`); the table links each moved file w
 | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | [Lexicon](lexicon.md)                                   | the naming contract: entity and storage verbs, receivers, getters, decoders                               |
 | [Fields](fields.md)                                     | collaborative fields as plain values, the write law per kind, the base `B`, model A (Merge, Head, Hosted) |
-| [Conflicts](conflicts.md)                               | how the canonical order decides a merged value: keyed slots, positions, branches, placements, marks       |
-| [Identity and lifecycle laws](identity.md)              | ids, writers, lineage, partitions and auth switches, row deletion, references, bounds, widths             |
-| [Admission laws](admission.md)                          | a record's verdict: writer, counter, clock, claim, receipts                                               |
+| [Conflicts](../spec/fields/conflicts.md)                | how the canonical order decides a merged value: keyed slots, positions, branches, placements, marks       |
+| [Ids](../spec/fields/ids.md)                            | ids and writers in a field, their widths (was "Identity and lifecycle laws", `identity.md`)               |
+| [Lineage](../spec/fields/lineage.md)                    | `fieldRef` and a row's lineage id in collaborative values (was `identity.md`)                             |
+| [Scope](../spec/fields/scope.md)                        | which field an entry or answer page writes (was `identity.md`, Field scope)                               |
+| [Ids](../spec/storage/ids.md)                           | minted and hosted row ids, filing, settlement rewrites (was `identity.md`, References)                    |
+| [Delete](../spec/mutations/delete.md)                   | a deleted row's fields (was `identity.md`, Row deletion)                                                  |
+| [Auth](../spec/sync/auth)                               | partitions, a mid-session switch, admitting an identity, the session's claims (was `identity.md`)         |
+| [Limits](../spec/runtime/limits)                        | field, document, transaction and local-function limits (was `identity.md`, Bounds)                        |
+| [Admission](../spec/mutations/admission.md)             | a record's verdict: writer, counter, clock, claim, receipts (was "Admission laws")                        |
 | [Handlers](../spec/runtime/handlers.md)                 | how the core runs device functions: the gate, the port, actions, budgets, watches                         |
 | [Modules](../spec/runtime/modules.md)                   | when application modules evaluate: import phase, failed imports, top-level await                          |
 | [Globals](../spec/runtime/globals.md)                   | no WebAssembly, eval or environment on a device; `Temporal`                                               |
@@ -44,8 +50,8 @@ citation in code names (`tsconfig.spec.json`); the table links each moved file w
 | [Error names](../spec/errors/names.md)                  | `error.name`, `Failure` and `HostFailure` records                                                         |
 | [Unsupported](../spec/errors/unsupported.md)            | the Convex surface a device refuses `EMBEDDED_UNSUPPORTED`                                                |
 | [Settlement and durability](settlement.md)              | pushes, settlement, revisions and restore, `flush` and `close`, maintenance, power-cut laws               |
-| [Commit timestamps](commit-timestamps.md)               | `commitTs` and `getSnapshotTs` on the device                                                              |
-| [Function metadata](function-metadata.md)               | `ctx.meta` on the device                                                                                  |
+| [Commit](../spec/mutations/commit)                      | `commitTs` and `getSnapshotTs` on the device (was `commit-timestamps.md`)                                 |
+| [Meta](../spec/runtime/meta.md)                         | `ctx.meta` on the device (was `function-metadata.md`)                                                     |
 | [Pagination](../spec/queries/pagination.md)             | paginated reads, pins, cursors, tiling, retained results                                                  |
 | [Watches](../spec/queries/watches.md)                   | what a watch or a call answers online and offline, own writes, refusals, publications                     |
 | [Pages](../spec/sync/pages.md)                          | how a device holds pages: transport, watch, `ack`, base, hold, release, order                             |
@@ -72,6 +78,6 @@ citation in code names (`tsconfig.spec.json`); the table links each moved file w
 | [Hosted files](../spec/files/hosted.md)                 | files reaching a device through the rows that name them                                                   |
 | [Offline shell](../spec/runtime/shell.md)               | the service worker every web build emits                                                                  |
 | [Retention and recovery](retention.md)                  | the sequencer driver, versions, floors, pins, collection, reclaim                                         |
-| [Identities](identities.md)                             | `runnerId`, `replicaId`, writer, `mutationId`                                                             |
+| [Admission](../spec/mutations/admission.md)             | `runnerId`, `replicaId`, writer, `mutationId` (was `identities.md`; Internal, MutationId)                 |
 | [Shape](shape.md)                                       | the design system both languages hold (by example: the `code-patterns` and `rust-patterns` skills)        |
 | [Size](size.md)                                         | how shipped artifacts are built and kept small (by example: the `rust-patterns` skill)                    |

@@ -184,9 +184,9 @@ pub struct Entry {
     pub resolved: Vec<crate::v2::Op>,
 }
 
-/// What a push answers for one record (docs/laws/admission.md, Verdict). `Merge`, `Head`, `None`
-/// and `Rejected` settle it; `Acked` answers a counter at or below what the device acknowledged;
-/// `OutOfOrder` and `Clock` settle nothing and write nothing: the device resends from
+/// What a push answers for one record (docs/spec/mutations/admission.md, Verdict). `Merge`, `Head`,
+/// `None` and `Rejected` settle it; `Acked` answers a counter at or below what the device
+/// acknowledged; `OutOfOrder` and `Clock` settle nothing and write nothing: the device resends from
 /// `ready_through + 1`, or after advancing its clock past `clock`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {

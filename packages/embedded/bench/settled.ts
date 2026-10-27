@@ -11,6 +11,7 @@ import { Hop } from "./reload";
 import type { Setting } from "./search";
 import { BrowserReplica } from "./tabs/replica";
 import { Verdict } from "./verdict";
+import type { Ids } from "../../../docs/spec/storage/ids.md";
 
 const seed = makeFunctionReference<"mutation">("settled:seed");
 const create = makeFunctionReference<"mutation">("settled:create");
@@ -123,9 +124,9 @@ class Reloading {
 }
 
 /**
- * The `settled` product check, docs/laws/settlement.md (No write is lost) and identity.md
- * (Ids). One device, on the addon in this process or a browser (`--host browser`), replicating
- * with the private backend `run.ts --venue backend` deployed the bench's application to
+ * The `settled` product check, docs/laws/settlement.md (No write is lost) and
+ * {@link Ids}. One device, on the addon in this process or a browser (`--host browser`),
+ * replicating with the private backend `run.ts --venue backend` deployed the bench's application to
  * (`linear/convex/settled.ts`) through a `Hop` the check cuts and raises.
  *
  * 1. `reload`: the deployment seeds `ROWS` pending parents, which the device holds by a watch.

@@ -1,10 +1,10 @@
-//! `auth <pack> [dir]`: what one `setAuth` costs the core (docs/laws/identity.md, Partition
-//! switch). A client's provider, its source set and `n` watches open as it, sets a new source
-//! whose token names no one, as the store's signed-out identity does: counted are the inputs the
-//! host hands the core (the set and each token read's answer), the effects the core answers with
-//! by kind, the publications, and the allocations, until the core idles. Each watch publishes
-//! loading once and then its answer, on every host alike; the host restarts none. A first source
-//! set after the watches opened makes them again as the provider, the same two publications each.
+//! `auth <pack> [dir]`: what one `setAuth` costs the core (docs/spec/sync/auth/admit.md). A
+//! client's provider, its source set and `n` watches open as it, sets a new source whose token
+//! names no one, as the store's signed-out identity does: counted are the inputs the host hands the
+//! core (the set and each token read's answer), the effects the core answers with by kind, the
+//! publications, and the allocations, until the core idles. Each watch publishes loading once and
+//! then its answer, on every host alike; the host restarts none. A first source set after the
+//! watches opened makes them again as the provider, the same two publications each.
 //!
 //! `A3`: calls blocked on `p` providers' tokens, `n` in all and a constant few on the provider
 //! the event names: a token arriving for it and a provider retiring each judge again only the

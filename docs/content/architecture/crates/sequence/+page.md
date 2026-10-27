@@ -22,7 +22,7 @@ insert records the item it was typed after, its **left origin**. Placing an inse
 its origin and stepping past the items that belong between them, and two inserts into the same
 gap are ordered by the sequence the deployment's log gave their records, so every replica that
 applies the same records reaches the same order. Deletes leave the item in place, marked, so a
-later insert can still find its origin (Conflicts, `docs/laws/conflicts.md`, "Positions").
+later insert can still find its origin (Conflicts, `docs/spec/fields/conflicts.md`, "Tombstone").
 
 Placement follows FugueMax, from Weidner and Kleppmann's "The Art of the Fugue": the scan from the
 item after the left origin passes every item the record could not have known that stands in the
@@ -105,12 +105,13 @@ A deployment page not yet fetched raises a miss; the caller fetches it and runs 
 ## Invariants
 
 - **Positions**: placement from the left origin; two writes into one gap ordered by sequence;
-  placement never reads a later item's origins (Conflicts, "Positions").
-- **Branches, placements, marks, keyed slots**: Conflicts (`docs/laws/conflicts.md`).
+  placement never reads a later item's origins (Conflicts, "Gap", "Commutes").
+- **Branches, placements, marks, keyed slots**: Conflicts (`docs/spec/fields/conflicts.md`).
 - **The write law and model A**: Fields (`docs/laws/fields.md`, "Merge", "Head"). A record past the
   protocol's command bound is refused `limitExceeded` and writes nothing.
-- **Ids and widths**: Identity and lifecycle ("Owner", "Widths", "Bounds").
-- **Claim**: Admission (`docs/laws/admission.md`, "Claim").
+- **Ids and widths**: Ids (`docs/spec/fields/ids.md`, "Owner", "Widths"),
+  Fields limits (`docs/spec/runtime/limits/fields.md`).
+- **Claim**: Admission (`docs/spec/mutations/admission.md`, "Claim").
 - **Drops, purges, expiry and reclaim aliases**: Retention and recovery (`docs/laws/retention.md`).
 
 ## Where the cost lives

@@ -8,6 +8,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Predicted } from "../../../docs/spec/runtime/limits/transactions.md";
 
 const fill = makeFunctionReference<"mutation">("ceilings:fill");
 
@@ -45,7 +46,7 @@ type Verdicts = {
 };
 
 /**
- * The `ceiling` product check: docs/laws/identity.md (Bounds), against the private backend
+ * The `ceiling` product check: {@link Predicted}, against the private backend
  * `run.ts --venue backend` deployed the bench's application to, with one device on the addon in
  * this process. For each shape, the device's ceiling is found by dry runs, which throw once their
  * inserts are in and so write nothing: the largest write the device runs. The write a page under

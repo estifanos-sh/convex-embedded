@@ -11,6 +11,7 @@ import type { Setting } from "./search";
 import { BrowserReplica } from "./tabs/replica";
 import { Verdict } from "./verdict";
 import type { Handoff } from "../../../docs/spec/runtime/tabs.md";
+import type { Unpushed } from "../../../docs/spec/sync/auth/partitions.md";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const window = makeFunctionReference<"query">("watch:window");
@@ -170,7 +171,8 @@ export class Hop {
  *    WebKit had not yet closed every store file the ended worker held (`browser/opfs.ts`), throw
  *    nothing on the page, and read the stored row by a call and by a watch that never refuses;
  * 3. in `relogin`, the page signs out and another user signs in, whose identity must be admitted,
- *    a held open opening again on that call;
+ *    a held open opening again on that call, once the write landed, since an unsent one stays in
+ *    its user's partition ({@link Unpushed});
  * 4. the hop is raised; a held open must open again on the page's `online` (the browser's network
  *    blinking off and on), and the deployment must hold the row once, naming a file of the stored
  *    bytes.
@@ -267,8 +269,6 @@ export class ReloadCheck {
           const bytes = new Uint8Array(SIGNATURE);
           crypto.getRandomValues(bytes);
           await device.mutation(store, { run, n, bytes: bytes.buffer, type: "image/png" });
-          // A write the signed-in user leaves unsent stays in their partition until they sign in
-          // again (identity.md, Partition switch), so `relogin` lets it land before the next user.
           if (mode === "relogin") await settles(device.idle(), "the write landing");
 
           stage = `${mode} trial ${trial} reopen`;

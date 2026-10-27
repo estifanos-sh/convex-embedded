@@ -1,5 +1,5 @@
 /**
- * Rich text marks (docs/laws/conflicts.md, Marks): a mark is a framed range of the text with a key
+ * Rich text marks ({@link MarksLaw}): a mark is a framed range of the text with a key
  * and a value; at the head one op per interval, each an assignment over the visible scalars it
  * covers.
  *
@@ -38,6 +38,7 @@ import type { Order } from "./order";
 import { Assigned } from "./assigned";
 import type { Leaf } from "./view";
 import { View } from "./view";
+import type { Marks as MarksLaw } from "../../../../../docs/spec/fields/conflicts.md";
 
 /** Where a leaf's key starts in its bytes: after its tag, its two scalars and its length. */
 const KEYED = 9 + 2 * ID;

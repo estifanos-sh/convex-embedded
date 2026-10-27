@@ -1438,7 +1438,7 @@ impl Txn<'_> {
     /// `value`, a collaborative value of `field` as this replica renders it, with each id its
     /// validator declares named by its lineage id: a row filed under its hosted id that another
     /// replica inserted offline by the id that replica minted, any other by the id this replica
-    /// holds it under (docs/laws/identity.md, Row lineage).
+    /// holds it under (docs/spec/fields/lineage.md, Row).
     fn lineage(
         &self,
         runtime: &TableRuntime,

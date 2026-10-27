@@ -6,6 +6,7 @@ import type { QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Secret } from "./secret";
 import type { Capability } from "../../../../../docs/spec/fields/disclosure.md";
+import type { Collected } from "../../../../../docs/spec/mutations/delete.md";
 
 /**
  * Why a sequenced read refused the capability it was handed: none, one this deployment did not
@@ -112,7 +113,7 @@ export class Capabilities {
 
   /**
    * The refusal of an open of `field` at `seq` whose row was deleted and its field collected
-   * (docs/laws/identity.md, Row deletion): stale, as a capability below the floor is, so its
+   * ({@link Collected}): stale, as a capability below the floor is, so its
    * device reads the pages that disclose the field again, which no longer list the row.
    */
   static gone(this: void, field: string, seq: number) {

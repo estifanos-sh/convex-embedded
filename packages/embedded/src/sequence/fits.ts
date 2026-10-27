@@ -1,6 +1,6 @@
 /**
- * Whether a field's written value fits a Convex document's bounds as it will render (docs/laws/identity.md,
- * Bounds, `fits`): its Convex JSON at most `documentBytes`, measured as
+ * Whether a field's written value fits a Convex document's bounds as it will render
+ * ({@link FitsLaw}): its Convex JSON at most `documentBytes`, measured as
  * `JSON.stringify(convexToJson(value))` writes it, each object at most `objectFields` fields and
  * each array at most `arrayItems` items. A list item or tree node the write places renders with the
  * `_id` it mints, and a node with its `children`, so both count where the written value leaves them
@@ -13,6 +13,7 @@ import { EmbeddedInadmissibleError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import { type Kind, Schema } from "./schema";
 import { type Fields, Values } from "./values";
+import type { Fits as FitsLaw } from "../../../../docs/spec/runtime/limits/fields.md";
 
 /** `,"_id":"…"`: a comma, the quoted key and its colon, and 34 base64url characters quoted. */
 const ID = 1 + 5 + 1 + 36;

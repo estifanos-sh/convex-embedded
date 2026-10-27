@@ -1,11 +1,12 @@
 /**
  * What one key holds at a scalar of a rich text: the value it renders, none when it is retracted,
  * and the fold seq of the unsequenced record that assigned it, 0 when an entry did
- * (docs/laws/conflicts.md, Marks). `crates/sequence/src/v2/marks.rs` `Assigned` is the same.
+ * ({@link Claimed}). `crates/sequence/src/v2/marks.rs` `Assigned` is the same.
  */
 import type { Value } from "convex/values";
 
 import { Values } from "../values";
+import type { Claimed } from "../../../../../docs/spec/fields/conflicts.md";
 
 export class Assigned {
   constructor(

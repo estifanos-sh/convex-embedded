@@ -1,8 +1,12 @@
+import type { Document } from "../../../../docs/spec/runtime/limits/documents.md";
+import type { Query, Terms } from "../../../../docs/spec/runtime/limits/transactions.md";
+
 /**
  * Every bound the device and the deployment both enforce: the one declaration of them.
  * `tools/generate.ts` evaluates this module, folds it into the wire and storage contract IDs,
  * and generates `LIMITS` (`src/lib/limits.ts`) and `value::Limits` (`crates/value/src/limits.rs`)
- * from it, so neither language holds a copy of its own.
+ * from it, so neither language holds a copy of its own: the document bounds ({@link Document}),
+ * a replicated query's page reads ({@link Query}) and a replay's spend ({@link Terms}).
  */
 export const LIMITS_DECLARATION = {
   /**
@@ -10,7 +14,7 @@ export const LIMITS_DECLARATION = {
    * and `MAX_DOCUMENT_NESTING`, `value/src/lib.rs` `MAX_NESTING`, `MAX_OBJECT_FIELDS`,
    * `MAX_ARRAY_LEN`, convex-js `validateObjectField`, `identifier.rs` `MAX_IDENTIFIER_LEN`), and
    * the lengths a hosted id takes (`lib/table.ts`). A merge field's projection fits the same
-   * document bounds alone (docs/laws/identity.md, Bounds).
+   * document bounds alone.
    */
   documentBytes: 1_048_576,
   documentNesting: 16,
@@ -61,8 +65,7 @@ export const LIMITS_DECLARATION = {
    * What a push holds back for each record it runs (`component/meter.ts`): `settle*`, what settling
    * a refused record reads after its run; `callIndexRanges`, what one nested call reads before its
    * handler (its function's modules); `fieldIndexRanges`, a collaborative field's reads and writes
-   * beyond its nested calls' loads. A device's run of a record it will push holds the same back
-   * (docs/laws/identity.md, Bounds).
+   * beyond its nested calls' loads. A device's run of a record it will push holds the same back.
    */
   settleDocumentsRead: 256,
   settleBytesRead: 1_048_576,
@@ -73,35 +76,35 @@ export const LIMITS_DECLARATION = {
    * What one run of a page's query may read beside the rows of its paginated read, which the
    * deployment tiles into pieces, and beside its render of the rows' collaborative fields
    * (`server/query.ts`, `PAGE_LIMITS`). A device's run of a replicated query is held to the same,
-   * so a query the deployment refuses `limitExceeded` is refused on the device too
-   * (docs/laws/identity.md, Bounds).
+   * so a query the deployment refuses `limitExceeded` is refused on the device too.
    */
   pageDocumentsRead: 2048,
   pageBytesRead: 2_097_152,
   pageIndexRanges: 512,
   /**
    * The most the deployment's replay of a record spends beyond what its handler's own reads and
-   * writes count (docs/laws/identity.md, Bounds; `server/mutation.ts` `replay`), which a device's
-   * meter adds to its run of a record it will push, so a run the replay would carry past a Convex
-   * limit is refused on the device first. Each is an upper bound read from the code it names,
-   * checked against the local backend's `getTransactionMetrics` (`bench/ceiling.ts`):
-   * `replay*`, once a record: the batch's own reads before the run, the replica's admission, the
-   * record's receipt and queue rows, the prefix its inserts mint under, and the answer's reads;
-   * `insertBytesWritten`, the two rows each insert files (`insertions` and its `rendered` lineage),
-   * besides four copies of its table's name; `mintBytes`, one whole `mints` page of 32 ids, read
-   * and written once for each page a record's inserts reach, besides two copies of the table's
-   * name; `field*`, each collaborative field a record writes: its `B` read in the run beyond the
-   * value the device counts, and its record and queue rows beyond the changes; `lineageBytesRead`,
-   * the lineage row read for each row with collaborative fields the run reads or deletes; `join*`,
-   * each nested mutation call (its join's rows, values and counters, and twice at the first, which
-   * opens the join), and `joinRowBytes` and `joinValueBytes` each row and value the call's flush
-   * carries beyond the value itself. A nested call's load (`callIndexRanges`) counts once a
-   * function: a call reads its modules again, which merge with the ranges the last read.
-   * `mintPage`: the ids one `mints` page files (`component/sequenced/lineage.ts`);
-   * `stepArgumentBytes`: the arguments of a step the component schedules itself (a sequencer wake,
-   * a field's reap, a pass's run), a `fieldRef` or a key at most; `detach*`, each collaborative field of a row a record deletes
-   * (`component/sequenced/detached.ts`): its marker, head and first rendered document read, and
-   * its marker written. `uploadBytesRead`: the upload row read for each file a record's run stores,
+   * writes count (`server/mutation.ts`
+   * `replay`), which a device's meter adds to its run of a record it will push, so a run the replay
+   * would carry past a Convex limit is refused on the device first. Each is an upper bound read
+   * from the code it names, checked against the local backend's `getTransactionMetrics`
+   * (`bench/ceiling.ts`): `replay*`, once a record: the batch's own reads before the run, the
+   * replica's admission, the record's receipt and queue rows, the prefix its inserts mint under,
+   * and the answer's reads; `insertBytesWritten`, the two rows each insert files (`insertions` and
+   * its `rendered` lineage), besides four copies of its table's name; `mintBytes`, one whole
+   * `mints` page of 32 ids, read and written once for each page a record's inserts reach, besides
+   * two copies of the table's name; `field*`, each collaborative field a record writes: its `B`
+   * read in the run beyond the value the device counts, and its record and queue rows beyond the
+   * changes; `lineageBytesRead`, the lineage row read for each row with collaborative fields the
+   * run reads or deletes; `join*`, each nested mutation call (its join's rows, values and counters,
+   * and twice at the first, which opens the join), and `joinRowBytes` and `joinValueBytes` each row
+   * and value the call's flush carries beyond the value itself. A nested call's load
+   * (`callIndexRanges`) counts once a function: a call reads its modules again, which merge with
+   * the ranges the last read. `mintPage`: the ids one `mints` page files
+   * (`component/sequenced/lineage.ts`); `stepArgumentBytes`: the arguments of a step the component
+   * schedules itself (a sequencer wake, a field's reap, a pass's run), a `fieldRef` or a key at
+   * most; `detach*`, each collaborative field of a row a record deletes
+   * (`component/sequenced/detached.ts`): its marker, head and first rendered document read, and its
+   * marker written. `uploadBytesRead`: the upload row read for each file a record's run stores,
    * which the replay answers that file by (`component/uploads.ts`).
    */
   replayDocumentsRead: 16,

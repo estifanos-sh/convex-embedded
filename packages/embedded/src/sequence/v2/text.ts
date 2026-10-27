@@ -1,5 +1,5 @@
 /**
- * A text (docs/laws/conflicts.md, Positions): an order tree of its scalars' placements and a view
+ * A text ({@link Positions}): an order tree of its scalars' placements and a view
  * tree of its visible scalars, leaves `0x01 ‖ scalar(first) ‖ u16be(n) ‖ lp(utf8)` of 1–256
  * id-consecutive scalars cut at every clock that is a multiple of 256.
  *
@@ -45,6 +45,7 @@ import type { Key, Locator, Nodes, Page, Position } from "./store";
 import { Lazy } from "./summary";
 import { Tag } from "./tag";
 import { type Hashes, type Item, type Leaf, View } from "./view";
+import type { Expiry, Positions } from "../../../../../docs/spec/fields/conflicts.md";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -70,7 +71,7 @@ export interface Placed {
  * lowest base among its writer's records pending when it was authored, itself included. Its branch
  * holds only the writer's overrides placed past it, so the branch a record is resolved and placed
  * on is a function of the record, whichever side reads it and however each side's expiry (by the
- * replica's pin, never above a pending record's floor) has run (docs/laws/conflicts.md, Branches).
+ * replica's pin, never above a pending record's floor) has run ({@link Expiry}).
  */
 export interface Placing {
   readonly writer: Writer;

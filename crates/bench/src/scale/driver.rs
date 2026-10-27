@@ -45,7 +45,7 @@
 //!   each with its record unresolved: the entries the store's scans step onto and the allocations
 //!   stay those of one pending mutation, whatever is pending.
 //! - `authenticate`: `n` held pages that all change while the session authenticates in place
-//!   (docs/laws/identity.md, Partition switch): none is taken up before the identity read answers;
+//!   (docs/spec/sync/auth/switch.md, Paused): none is taken up before the identity read answers;
 //!   an identity that keeps the store's partition takes every one up, and one that moves it ends
 //!   the driver closed with none taken up. A count, held at `n` and `10n`. A push sent before the
 //!   authentication is not sent again by a connection opened during it: an identity that moves
@@ -730,7 +730,7 @@ fn dispatched(dir: &Path, n: usize) -> Result<u64, String> {
 
 /// The engine operations of the turn that sends a push whose arguments name `k` rows a page
 /// landed, each by the id the device holds it under, at the `v.id` paths its validator types:
-/// binding them to the deployment's ids at dispatch (docs/laws/identity.md, References).
+/// binding them to the deployment's ids at dispatch (docs/spec/storage/ids.md, Bound).
 fn bound(dir: &Path, k: usize) -> Result<u64, String> {
     let (store, mut entropy) = store(dir, &format!("bound-{k}"))?;
     (|| {

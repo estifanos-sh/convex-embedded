@@ -13,6 +13,7 @@ import { type Id, WRITER, Writer } from "./id";
 import { Writers } from "./v2/codec";
 import { Edit as Resolved, Op as Canonical } from "./v2/ops";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.md";
+import type { Verdict } from "../../../../docs/spec/mutations/admission.md";
 
 export type Step = { readonly key: string } | { readonly item: Id };
 export type Path = readonly Step[];
@@ -163,7 +164,7 @@ export interface HeadOf {
 }
 
 /**
- * What a push answers for one record (docs/laws/admission.md, Verdict). `merge`, `head`, `none` and
+ * What a push answers for one record ({@link Verdict}). `merge`, `head`, `none` and
  * `rejected` settle it; `acked` answers a counter at or below what the device acknowledged;
  * `outOfOrder` and `clock` settle nothing and write nothing: the device resends from
  * `readyThrough + 1`, or after advancing its clock past `clock`.

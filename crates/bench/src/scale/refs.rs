@@ -1,4 +1,4 @@
-//! `refs`: what a row's id costs the device (docs/laws/identity.md, References), each run at `n`
+//! `refs`: what a row's id costs the device (docs/spec/storage/ids.md), each run at `n`
 //! and `10n` on a table whose validator types `parent` as an id of the table itself, indexed.
 //!
 //! - `pulled row`: a page of `n` rows lands, each naming the row before it and the first naming a

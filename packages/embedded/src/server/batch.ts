@@ -11,6 +11,7 @@ import type { Envelope } from "../component/sequenced/claim";
 import { pinAnswerValidator, pinValidator } from "../component/sequenced/pins";
 import { changeValidator } from "../component/model";
 import type { Replayed } from "../../../../docs/spec/files/storage.md";
+import type { Claim } from "../../../../docs/spec/mutations/admission.md";
 
 /**
  * A runtime identity as every request carries it. The contract id is any string here, so a
@@ -174,7 +175,7 @@ export const mutationTransportValidator = v.union(
 );
 
 /**
- * What a record's claim names (docs/laws/admission.md, Claim): the mutation, as the record (its
+ * What a record's claim names ({@link Claim}): the mutation, as the record (its
  * `counter`) and its envelope carry it. A resend of one counter with any of it changed is another
  * claim.
  */

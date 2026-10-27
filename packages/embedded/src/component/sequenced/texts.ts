@@ -19,6 +19,7 @@ import { Ids } from "./ids";
 import type { Shown } from "./rendered";
 import { Store } from "./store";
 import { Standing } from "./standing";
+import type { Branches } from "../../../../../docs/spec/fields/conflicts.md";
 import type { View } from "../../../../../docs/spec/storage/component/versions.md";
 
 const decoder = new TextDecoder();
@@ -136,7 +137,7 @@ export class Texts {
    * `snapshotBytes`, each `key ‖ page`, and where the next answer goes on. An order page keeps only
    * the overrides and own-authored-delete marks the writer `writer` (hex) authored (its own, its
    * Heads', read through its container's aliases): nothing another writer authored is disclosed
-   * (docs/laws/conflicts.md, Branches). The walk's place is the index it stands at in each list of
+   * ({@link Branches}). The walk's place is the index it stands at in each list of
    * pages on its path down from `tops`, each list `below` the page before it, so an answer reads
    * the pages it returns and the path above the first, never the tree again.
    */

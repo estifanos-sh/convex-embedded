@@ -167,7 +167,7 @@ impl Resolve<'_> {
 
     /// The runs between `first` and `last` in the writer's branch that the record knew rendering
     /// at its base and that another entry took out since: what its delete names though it is a
-    /// no-op here (docs/laws/conflicts.md, Branches). Shared positions, a range a run.
+    /// no-op here (docs/spec/fields/conflicts.md, Branches). Shared positions, a range a run.
     pub fn passed(
         &self,
         frame: &Frame,

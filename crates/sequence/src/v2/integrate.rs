@@ -1,4 +1,4 @@
-//! Placement on a writer's branch (docs/laws/conflicts.md, Positions): two writes into one gap
+//! Placement on a writer's branch (docs/spec/fields/conflicts.md, Pass): two writes into one gap
 //! render in the order they were placed. From the item after the left origin a record passes
 //! every item it could not know (placed after its base by another writer, so before the record)
 //! that stands in the left origin's subtree, and stops at the first item it knows or at the

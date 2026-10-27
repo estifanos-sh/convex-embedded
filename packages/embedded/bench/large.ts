@@ -12,6 +12,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Logged } from "../../../docs/spec/runtime/limits/fields.md";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const set = makeFunctionReference<"mutation">("notes:set");
@@ -26,7 +27,7 @@ const HALF = 600_000;
 const OVER = 1_048_300;
 
 /**
- * The `large` product check: docs/laws/identity.md (Bounds), a record's write as the log keeps it, on the
+ * The `large` product check: {@link Logged}, a record's write as the log keeps it, on the
  * notes' plain text against the private backend `run.ts --venue backend` deployed the bench's
  * application to, with one device on the addon in this process.
  *

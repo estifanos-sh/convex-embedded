@@ -3,7 +3,7 @@ import { ConvexError, v } from "convex/values";
 import { replicated } from "./_embedded/ceilings";
 
 // The `ceiling` check (`bench/ceiling.ts`): a replicated mutation whose inserts bring its record's
-// replay to a Convex limit (docs/laws/identity.md, Bounds).
+// replay to a Convex limit.
 
 /**
  * `rows` rows of the run, each a body of `bytes` characters but the last, of `last`. A `dry` run

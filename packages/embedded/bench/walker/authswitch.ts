@@ -1,5 +1,5 @@
 /**
- * What a page's `setAuth` costs its host (docs/laws/identity.md, Partition switch): a client over
+ * What a page's `setAuth` costs its host ({@link InPlace}): a client over
  * a page's worker, `n` watches open, sets a new token source. Counted are the frames the page and
  * its worker exchange (each a structured clone), by kind, and the calls the worker's leader makes
  * into the store, the core's runner and the replication session, by path. The store is a counting
@@ -13,6 +13,7 @@ import { PortRunner, type Link } from "../../src/worker/port";
 import type { WorkerRequest, WorkerResponse } from "../../src/worker/protocol";
 import { WorkerRemote } from "../../src/worker/remote";
 import { Worker } from "../../src/worker/runtime";
+import type { InPlace } from "../../../../docs/spec/sync/auth/switch.md";
 
 type Counts = Map<string, number>;
 

@@ -9,9 +9,9 @@
 //! pending record and the overlay's pages it changed, and a reopen reads the overlay's pages.
 //! An answer page applies each entry to the overlay as to the canonical version, and lands the
 //! replica's own record where its fold already stands (`Text::promote`): a placement never reads
-//! a later item's origins (docs/laws/conflicts.md, Positions), so a fold is the same whichever of
-//! it and an entry came first. What takes a record out otherwise (a refusal, a Head, a snapshot,
-//! a reclaim) folds the overlay again.
+//! a later item's origins (docs/spec/fields/conflicts.md, Commutes), so a fold is the same
+//! whichever of it and an entry came first. What takes a record out otherwise (a refusal, a Head, a
+//! snapshot, a reclaim) folds the overlay again.
 
 use std::collections::{BTreeMap, BTreeSet};
 

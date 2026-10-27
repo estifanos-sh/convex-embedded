@@ -1,9 +1,10 @@
-//! A record's write of one field as the deployment logs it (docs/laws/identity.md, Bounds): one row of its
-//! batch's log page, which is one Convex document, measured as Convex measures it
-//! (`DocumentSize`). The row holds the entry (its envelope and the ops placed, none larger than the
-//! edits they place) and the record's edits, a text's insert texts left to the entry. A write whose
-//! row could pass `documentBytes` on a page of its own is refused when it is authored, on the
-//! device and in the deployment's compile alike. `src/sequence/logged.ts` is the same.
+//! A record's write of one field as the deployment logs it (docs/spec/runtime/limits/fields.md,
+//! Logged): one row of its batch's log page, which is one Convex document, measured as Convex
+//! measures it (`DocumentSize`). The row holds the entry (its envelope and the ops placed, none
+//! larger than the edits they place) and the record's edits, a text's insert texts left to the
+//! entry. A write whose row could pass `documentBytes` on a page of its own is refused when it is
+//! authored, on the device and in the deployment's compile alike. `src/sequence/logged.ts` is the
+//! same.
 
 use value::Limits;
 

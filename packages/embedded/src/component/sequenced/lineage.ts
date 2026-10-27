@@ -5,6 +5,7 @@ import { LIMITS } from "../../lib/limits";
 import { Minted } from "../../lib/minted";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Rendered } from "./rendered";
+import type { Row } from "../../../../../docs/spec/fields/lineage.md";
 
 /**
  * A minted id's parts (`Minted`): its table, random prefix and counter, or `undefined` for text no
@@ -25,7 +26,7 @@ function minted(lineage: string) {
 const claimRefused = (message: string) => hostedError("EMBEDDED_INVALID_ARGUMENT", message);
 
 /**
- * Rows' lineage (docs/laws/identity.md, Row lineage) and the fields they name: a
+ * Rows' lineage ({@link Row}) and the fields they name: a
  * row a replica inserted offline is named by the id that replica minted for it, every other row
  * by its hosted id, and a collaborative field by its `fieldRef`, the lineage key of its table,
  * its row's lineage id and its name, which never changes for the field's life. Each insert of a

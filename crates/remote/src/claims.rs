@@ -1,7 +1,7 @@
-//! Which token provider the replication session takes its tokens from (docs/laws/identity.md,
-//! the session of a store several clients share). A store's clients each hold one provider; the
-//! session authenticates as one of them, decided here from what the core is told: a client
-//! arrived, set its source, was admitted or withdrawn, or left.
+//! Which token provider the replication session takes its tokens from
+//! (docs/spec/sync/auth/claims.md). A store's clients each hold one provider; the session
+//! authenticates as one of them, decided here from what the core is told: a client arrived, set its
+//! source, was admitted or withdrawn, or left.
 
 use std::collections::BTreeMap;
 

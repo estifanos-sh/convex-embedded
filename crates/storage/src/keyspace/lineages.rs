@@ -1,4 +1,4 @@
-//! Row lineage (docs/laws/identity.md, Row lineage) for a row the store files under its hosted id
+//! Row lineage (docs/spec/fields/lineage.md, Pair) for a row the store files under its hosted id
 //! whose lineage is the id another replica minted for it offline: `[Lineages][identity][table]
 //! [id]` → the other id of the pair, keyed once by the hosted id and once by the minted id, each
 //! as a document key holds it ([`super::documents::id_field`]), so the two never share a key.

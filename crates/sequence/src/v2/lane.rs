@@ -202,8 +202,8 @@ impl Lane<'_> {
 
     /// A selection's range, its ends standing at `ends`, expanded into the intervals it takes
     /// here; the writer's own selection also marks what it names that another entry took out
-    /// since its base (docs/laws/conflicts.md, Branches), and answers those placements' shared
-    /// positions.
+    /// since its base (docs/spec/fields/conflicts.md, Branches), and answers those placements'
+    /// shared positions.
     pub fn select(
         &mut self,
         range: &Range,

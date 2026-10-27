@@ -8,6 +8,7 @@ import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import type { Head } from "./fields";
 import type { Kept } from "../../../../../docs/spec/search/handles.md";
 import type { Collect, Table, Versions } from "../../../../../docs/spec/search/versions.md";
+import type { Written } from "../../../../../docs/spec/mutations/commit/timestamps.md";
 
 /**
  * Where a searched text's versions go ({@link Table}): the row and field
@@ -335,7 +336,7 @@ export class Search {
   /**
    * The version of `field` this transaction wrote, if any: its mark's `ts` is the transaction's
    * commit timestamp, which an index range holds as the greatest int64 until it commits
-   * (docs/laws/commit-timestamps.md), so it is never a committed mark.
+   * ({@link Written}), so it is never a committed mark.
    */
   async #current(field: string): Promise<Mark | null> {
     const db = this.ctx.db;

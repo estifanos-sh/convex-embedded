@@ -1,11 +1,11 @@
 //! The device's field store (docs/laws/fields.md, docs/laws/retention.md): per collaborative
 //! field, its canonical version and its pending records, all in the store's own transactions;
-//! the overlay (canonical(S) and the pending records, by the rank law, docs/laws/conflicts.md,
-//! Positions) is what a mutation's handler reads. Every field is held on the v2 engine: a plain
-//! text as `shared`, any other kind as a field of containers, `composite`. A record is authored
-//! against the overlay, held unsent until the replica sends its batch, and resolved by the feed
-//! (merged) or by its push's answer (archived). `crates/sequence` is the engine; this module only
-//! keeps its state.
+//! the overlay (canonical(S) and the pending records, by the rank law,
+//! docs/spec/fields/conflicts.md, Gap) is what a mutation's handler reads. Every field is held on
+//! the v2 engine: a plain text as `shared`, any other kind as a field of containers, `composite`. A
+//! record is authored against the overlay, held unsent until the replica sends its batch, and
+//! resolved by the feed (merged) or by its push's answer (archived). `crates/sequence` is the
+//! engine; this module only keeps its state.
 
 mod composite;
 mod held;

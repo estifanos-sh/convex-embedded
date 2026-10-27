@@ -7,6 +7,7 @@ import { Hosted } from "./hosted";
 import { Lineage } from "./lineage";
 import { Owed } from "./owed";
 import { type Handles, Search, searchValidator } from "./search";
+import type { Collected } from "../../../../../docs/spec/mutations/delete.md";
 
 /** The rows a mutation deleted, each with the collaborative fields its table declares. */
 export const deletedValidator = v.array(
@@ -39,7 +40,7 @@ type Held =
   | "admissions";
 
 /**
- * The fields of deleted rows (docs/laws/identity.md, Row deletion; docs/laws/retention.md): the
+ * The fields of deleted rows ({@link Collected}; docs/laws/retention.md): the
  * mutation that deletes a row detaches each of its collaborative fields, and
  * a pass deletes what the field holds (a searched text's versions and marks, then its head, floor
  * and sweep, log, versions, standing tracks, fold cursors, id index and pages, placements and

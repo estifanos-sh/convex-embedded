@@ -1,19 +1,19 @@
-//! Lists, trees and their moves (docs/laws/conflicts.md, Placements): each sibling list (a list's
-//! one, a tree's one per parent node) is an order tree of placements and a view tree of the items
-//! they render, `0x03 ‖ item(id) ‖ slot` for a list and `0x04 ‖ item(id) ‖ slot ‖ tree(children)`
-//! for a tree node. A placement is keyed by its item's id (a first placement) or by the id its move
-//! minted, a moved item's placements chained in placement order (`next`) from its first,
-//! which names its newest (`latest`). A retraction tags its placements lazily (`retractTag`); a
-//! tree node's flag is its newest placement's, and a descendant is retracted only when a law reads
-//! it.
+//! Lists, trees and their moves (docs/spec/fields/conflicts.md, Placements): each sibling list (a
+//! list's one, a tree's one per parent node) is an order tree of placements and a view tree of the
+//! items they render, `0x03 ‖ item(id) ‖ slot` for a list and `0x04 ‖ item(id) ‖ slot ‖
+//! tree(children)` for a tree node. A placement is keyed by its item's id (a first placement) or by
+//! the id its move minted, a moved item's placements chained in placement order (`next`) from its
+//! first, which names its newest (`latest`). A retraction tags its placements lazily
+//! (`retractTag`); a tree node's flag is its newest placement's, and a descendant is retracted only
+//! when a law reads it.
 //!
 //! The sequencer's laws run once a record's edits have placed: a moved item keeps its newest
 //! placement alone, and at the head alone an item placed again after it was retracted is taken
 //! out, an item a retraction named that a concurrent move placed elsewhere is taken out there, and
 //! a tree move that closes a cycle is put back where it stood (the cycle law). A `B`'s fold is a
 //! view, placed at seqs past `FOLD`, which keeps what those head laws repair: their reads walk a
-//! subtree, which no entry applied to a fold in place could repeat (docs/laws/conflicts.md,
-//! Placements).
+//! subtree, which no entry applied to a fold in place could repeat (docs/spec/fields/conflicts.md,
+//! Fold).
 
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
@@ -1235,10 +1235,10 @@ impl List {
         Ok(out)
     }
 
-    /// The laws a record's placements leave (docs/laws/conflicts.md, Placements): its moved items'
-    /// superseded placements taken out, and at the head its placements of retracted items and the
-    /// other placements of the items it retracted taken out with their subtrees, and a tree move
-    /// that closes a cycle put back where it stood.
+    /// The laws a record's placements leave (docs/spec/fields/conflicts.md, Placements): its moved
+    /// items' superseded placements taken out, and at the head its placements of retracted items
+    /// and the other placements of the items it retracted taken out with their subtrees, and a tree
+    /// move that closes a cycle put back where it stood.
     pub fn settle(
         &mut self,
         settle: &Settle,

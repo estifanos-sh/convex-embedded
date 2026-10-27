@@ -20,6 +20,9 @@ import {
 } from "../contract/revision";
 import type { Refused } from "../../../../docs/spec/search/handles.md";
 import type { Mark } from "../../../../docs/spec/search/versions.md";
+import type { Branches, Expiry } from "../../../../docs/spec/fields/conflicts.md";
+import type { Carried } from "../../../../docs/spec/fields/lineage.md";
+import type { Admission, Receipts } from "../../../../docs/spec/mutations/admission.md";
 import type { Head } from "../../../../docs/spec/storage/component/heads.md";
 import type { Copy } from "../../../../docs/spec/storage/component/rendered.md";
 import type { Protocol } from "../../../../docs/spec/storage/component/tables.md";
@@ -27,7 +30,9 @@ import type { Ids, Pages } from "../../../../docs/spec/storage/component/version
 
 /**
  * The component's tables ({@link Protocol}): heads ({@link Head}), rendered copies
- * ({@link Copy}), the id index ({@link Ids}) and pages ({@link Pages}); `searchMarks` holds
+ * ({@link Copy}), the id index ({@link Ids}) and pages ({@link Pages}); overrides and floors
+ * ({@link Branches}, {@link Expiry}), each writer's admission and receipts ({@link Admission},
+ * {@link Receipts}), the rows replicas inserted offline ({@link Carried}); `searchMarks` holds
  * {@link Mark}, `owed` what {@link Refused} records.
  */
 export default defineSchema({
@@ -160,8 +165,7 @@ export default defineSchema({
    */
   foldSpaces: defineTable({ field: v.string(), space: v.string() }).index("by_field", ["field"]),
   /**
-   * A text's standing overrides and own-authored-delete marks (docs/laws/conflicts.md, Branches;
-   * `sequenced/standing.ts`), a row each: written by the placement that places it, deleted by the
+   * A text's standing overrides and own-authored-delete marks (`sequenced/standing.ts`), a row each: written by the placement that places it, deleted by the
    * one whose floor expires it or renamed by a reclaim, so a batch writes the entries it changes. A
    * placement reads the writers it places and those the floor expires
    * (`by_field_and_writer_and_seq`, `by_field_and_seq`), the least floor across writers from
@@ -228,8 +232,7 @@ export default defineSchema({
     merged: v.boolean(),
     /**
      * A text's, and only a text's: the record's floor, `min(base, bases of the writer's records it
-     * folds)`, at which every placement of it frames its writer's branch (docs/laws/conflicts.md,
-     * Branches).
+     * folds)`, at which every placement of it frames its writer's branch.
      */
     pin: v.optional(v.number()),
     /**
@@ -440,9 +443,9 @@ export default defineSchema({
     .index("by_root", ["root"])
     .index("by_hex", ["hex"]),
   /**
-   * Each writer's admission (docs/laws/admission.md): its cursor, its clock and the counter its
-   * device last acknowledged. A replica's writer is its device's; a field's hosted writer has one
-   * too.
+   * Each writer's admission: its cursor, its clock and the
+   * counter its device last acknowledged. A replica's writer is its device's; a field's hosted
+   * writer has one too.
    */
   admissions: defineTable({
     writer: v.string(),
@@ -455,8 +458,7 @@ export default defineSchema({
     released: v.optional(v.number()),
   }).index("by_writer", ["writer"]),
   /**
-   * A writer's receipt its device has not acknowledged, one a record in flight
-   * (docs/laws/admission.md, Receipts).
+   * A writer's receipt its device has not acknowledged, one a record in flight.
    */
   receipts: defineTable({ writer: v.string(), ...receiptValidator.fields }).index(
     "by_writer_and_counter",
@@ -582,7 +584,7 @@ export default defineSchema({
     .index("by_storageid", ["storageId"]),
 
   /**
-   * A row a replica inserted offline (docs/laws/identity.md, Row lineage): the id
+   * A row a replica inserted offline: the id
    * the replica minted for it, its lineage id, which names it inside collaborative values and names
    * its fields, the root of the replica whose record's run inserted it, and that record's counter.
    */

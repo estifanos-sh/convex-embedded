@@ -1,6 +1,6 @@
 //! A row this device inserted offline, or a file it stored, is filed under the id it minted
 //! until its insert or upload settles, then under the hosted id the deployment answered, its
-//! minted id kept as its lineage (docs/laws/identity.md, References). The rows that name the
+//! minted id kept as its lineage (docs/spec/storage/ids.md, Settled). The rows that name the
 //! minted id meanwhile are recorded as they are written (`[Refs]`), so the settlement rewrites
 //! exactly those, in its own transaction; a queued push keeps the ids its mutation ran with and
 //! is read through their lineage.

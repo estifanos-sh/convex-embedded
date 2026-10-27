@@ -76,8 +76,9 @@ The JavaScript half (Convex's globals and `ctx` inside the engine) is
 - **The handler port, the budget, lazy modules, the pack check, `Intl` and `Temporal`**: Engine
   (`docs/spec/runtime/`: handlers, modules, `pack/`, intl, globals). A pack compiled for
   another engine is refused before anything runs.
-- **No WebAssembly** on the device (Engine).
-- **The 1 s execution limit holds only replicated runs** (Identity and lifecycle, "Bounds"). The
+- **No WebAssembly** on the device (`docs/spec/runtime/globals.md`, Wasm).
+- **The 1 s execution limit holds only replicated runs** (Transactions,
+  `docs/spec/runtime/limits/transactions.md`, "Execution"; Local, "Unbound"). The
   budget is counted in interrupt polls, not wall time, so a run's limit does not depend on how
   loaded the device is.
 

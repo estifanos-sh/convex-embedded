@@ -13,6 +13,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Landing } from "../../../docs/spec/fields/disclosure.md";
+import type { Conflicts } from "../../../docs/spec/fields/conflicts.md";
 
 const reference = (name: string) => makeFunctionReference<"mutation">(`structured:${name}`);
 const create = reference("create");
@@ -28,7 +29,7 @@ type Step =
 const WRITES = ["add", "add", "move", "type", "type", "retitle", "remove"] as const;
 
 /**
- * The `structured` product check: concurrent block editing converges (docs/laws/conflicts.md,
+ * The `structured` product check: concurrent block editing converges ({@link Conflicts},
  * docs/laws/fields.md). Each case, from a seed of its own, draws 2 to 4 devices on the addon in
  * this process and `STEPS` steps over one sheet (`linear/convex/structured.ts`): blocks added at
  * a position of the body's `e.list(v.id("blocks"))`, moved, typed into and deleted, the sheet's

@@ -14,6 +14,7 @@ import { pathToFileURL } from "node:url";
 import { runnerImport } from "vite-plus";
 
 import { Backend } from "../../../../tools/backend.ts";
+import type { Unbound } from "../../../../docs/spec/runtime/limits/local.md";
 
 // The bundler imports the package's modules without extensions, which Vite resolves and Node's
 // type stripping does not.
@@ -58,7 +59,7 @@ const UNCOMPARED = new Set(["bench"]);
 /**
  * Rows with no device answer to compare: they draw or derive secrets inside an action, which the
  * deployment alone runs, or bound a local function's transaction, which the device's meter never
- * does (`docs/laws/identity.md`, Bounds).
+ * does ({@link Unbound}).
  */
 const DEPLOYMENT_ONLY =
   /(?:InAction|^crypto_secret:generate(?:Secret|Wrapping)|^database:nestedBound)$/;

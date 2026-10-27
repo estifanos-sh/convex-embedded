@@ -1,5 +1,5 @@
 /**
- * One sequence's placements, whatever they place (docs/laws/conflicts.md): the order tree with its
+ * One sequence's placements, whatever they place ({@link Conflicts}): the order tree with its
  * writers' overrides and own-authored-delete marks. A text's scalars and a list's or tree's
  * placements are each placed here the one way, by `integrate` on the writer's branch, and a range of
  * them selected the one way, by head intervals; what a placement renders is its container's.
@@ -16,6 +16,7 @@ import type { Run } from "./run";
 import { Lazy } from "./summary";
 import type { Tag, Under } from "./tag";
 import type { Mark, Placing } from "./text";
+import type { Branches, Conflicts } from "../../../../../docs/spec/fields/conflicts.md";
 
 /**
  * What a lane works on: a sequence's order, and its writers' overrides and own-authored-delete
@@ -161,7 +162,7 @@ export class Lane {
   /**
    * A selection's range, its ends standing at `ends`, expanded into the intervals it takes here;
    * the writer's own selection also marks what it names that another entry took out since its base
-   * (docs/laws/conflicts.md, Branches), and answers those placements' shared positions.
+   * ({@link Branches}), and answers those placements' shared positions.
    */
   select(range: Range, ends: readonly [Spot, Spot], placing: Placing): Selection {
     const held = this.held;
