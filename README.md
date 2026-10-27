@@ -28,7 +28,7 @@ export const rename = replicated.mutation({
 });
 
 // the app
-const client = new ConvexEmbeddedClient({ url: import.meta.env.VITE_CONVEX_URL });
+const client = new ConvexEmbeddedClient(import.meta.env.VITE_CONVEX_URL);
 await client.mutation(api.documents.rename, { id, title }); // committed on the device
 ```
 

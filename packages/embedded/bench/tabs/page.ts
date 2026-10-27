@@ -46,7 +46,7 @@ export class Tab implements Driver {
 
   /** Opens the client, replicating with the deployment at `url` when one is given. */
   async open(url: string | null): Promise<void> {
-    const client = new ConvexEmbeddedClient(url === null ? {} : { url });
+    const client = new ConvexEmbeddedClient(url ?? undefined);
     client[handle].connection.subscribe((state) => void tabState(state));
     void tabState(client[handle].connection.get());
     client.subscribeToConnectionState((state) => void tabConvex(state));

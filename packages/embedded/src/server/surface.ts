@@ -31,7 +31,9 @@ export class Surface<Schema extends EmbeddedSchema = EmbeddedSchema> {
    *
    * @example
    * ```ts
-   * const history = embedded.revisions("documents");
+   * import { replicated, revisions } from "./_embedded/documents";
+   *
+   * const history = revisions("documents");
    * export const restore = replicated.mutation({
    *   args: { id: v.id("documents"), revId: v.string() },
    *   handler: async (ctx, { id, revId }) => {

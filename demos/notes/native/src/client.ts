@@ -14,9 +14,8 @@ if (!deploymentUrl) {
 
 export const client =
   scope.__convexEmbeddedDemoClient ??
-  (scope.__convexEmbeddedDemoClient = new ConvexEmbeddedClient({
+  (scope.__convexEmbeddedDemoClient = new ConvexEmbeddedClient(deploymentUrl, {
     path: "embedded-demo.store",
-    url: deploymentUrl,
   }));
 
 void client.open().then(markStoreOpen, () => undefined);

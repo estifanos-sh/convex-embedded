@@ -48,7 +48,6 @@ import { revisionSections } from "./lib/revisions";
 import { DocumentMeta } from "./document-meta";
 import { RevisionsPanel } from "./revisions-panel";
 import { SignInBar, useSession } from "./sign-in";
-import { useWatch } from "./lib/use-watch";
 import { Title } from "../../lib/title";
 
 const embeddedFilePath = "/__convex_embedded/file/";
@@ -134,8 +133,7 @@ export function App(): ReactElement {
     api.documents.read,
     selectedDocumentId === null ? "skip" : { id: selectedDocumentId },
   );
-  const pinnedWatch = useMemo(() => client.watchQuery(pinnedDocumentsQuery, {}), []);
-  const pinned = useWatch(pinnedWatch);
+  const pinned = useQuery(pinnedDocumentsQuery);
   const pinnedDocuments = useMemo(() => pinned ?? [], [pinned]);
   const pinnedIds = useMemo(
     () => new Set(pinnedDocuments.map((document) => document._id)),

@@ -237,7 +237,7 @@ import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
 
 import { Session } from "./session";
 
-export const client = new ConvexEmbeddedClient({ url: import.meta.env.VITE_CONVEX_URL });
+export const client = new ConvexEmbeddedClient(import.meta.env.VITE_CONVEX_URL);
 
 export const session = new Session(client);
 session.open();
@@ -298,9 +298,9 @@ function RemoteStatus(props: {
       : "starting";
 ```
 
-A device-only function is called by its import (the demo pins a document with
-`client.mutation(toggle, { documentId })`, `toggle` imported from `local/pins`), everything else
-through Convex's `api`.
+A device-only function is a Convex function reference too, imported from its module instead of
+`api`: the demo lists its pinned documents with `useQuery(pinned)` and pins one with
+`client.mutation(toggle, { documentId })`, both imported from `local/pins`.
 
 **9. Generate, deploy and run**, in this order:
 

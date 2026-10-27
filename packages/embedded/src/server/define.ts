@@ -84,13 +84,14 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
 }
 
 /**
- * Creates the replicated and synchronization functions for an embedded app, in
- * `convex/embedded.ts`. A plain Convex function is hosted. The device-only builders, `local`, are
- * exported by the generated `convex/embedded.generated.ts` instead. See `/guide/functions`.
+ * Creates the endpoints an embedded app replicates through, in `convex/embedded.ts`. A module
+ * takes its builders, `replicated` and `revisions`, from its generated
+ * `convex/_embedded/<module>.ts`, and the device-only builders, `local`, from the generated
+ * `convex/embedded.generated.ts`; a plain Convex function is hosted. See `/guide/functions`.
  *
  * @typeParam Schema The placement-aware application schema.
  * @param options Component, schema, and optional function manifest bindings.
- * @returns Builders for application functions plus the pull, push and page endpoints and the
+ * @returns The pull, push and page endpoints and the
  * version, retire and hits functions, which the module must export under those names.
  * @example
  * ```ts

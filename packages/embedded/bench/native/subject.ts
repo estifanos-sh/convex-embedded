@@ -40,7 +40,7 @@ export class DeviceSubject implements Subject, Fields {
   constructor(private readonly path: string) {}
 
   async open(): Promise<void> {
-    const client = new ConvexEmbeddedClient({ path: this.path });
+    const client = new ConvexEmbeddedClient(undefined, { path: this.path });
     await client.open();
     this.client = client;
   }

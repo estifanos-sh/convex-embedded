@@ -5,16 +5,12 @@ import type { BundleIdentity } from "../worker/identity";
 import { WorkerRunner } from "./proxy";
 
 /**
- * Browser client configuration: Convex's client options beside the deployment's `url`.
+ * Browser client configuration: Convex's client options.
  *
- * @remarks Omit `url` for a device-only client; supplying it enables hosted replication. A
- * Convex option the device cannot honour is refused `EMBEDDED_UNSUPPORTED`.
+ * @remarks A Convex option the device cannot honour is refused `EMBEDDED_UNSUPPORTED`.
  * @public
  */
 export interface ConvexEmbeddedClientOptions extends BaseConvexClientOptions {
-  /** Hosted Convex deployment URL. Omit it to keep all work on this device. */
-  url?: string;
-
   /** @internal */
   readonly __convexEmbeddedClientOptionsBrand?: never;
 }
@@ -25,8 +21,12 @@ export interface ConvexEmbeddedClientOptions extends BaseConvexClientOptions {
  * entry binds the bundle the adapter compiled in.
  */
 export class BrowserClient extends EmbeddedClient {
-  constructor(options: ConvexEmbeddedClientOptions, bundle: BundleIdentity) {
-    const remote = options.url === undefined ? undefined : { url: options.url };
+  constructor(
+    url: string | undefined,
+    options: ConvexEmbeddedClientOptions,
+    bundle: BundleIdentity,
+  ) {
+    const remote = url === undefined ? undefined : { url };
     super({
       convex: options,
       hosted: remote,

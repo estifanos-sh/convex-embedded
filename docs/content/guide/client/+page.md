@@ -8,7 +8,7 @@ description: The ConvexEmbeddedClient's members, how its reads answer, its conne
 <!-- sample: demos/notes/web/src/lib/client.ts -->
 
 ```ts
-export const client = new ConvexEmbeddedClient({ url: import.meta.env.VITE_CONVEX_URL });
+export const client = new ConvexEmbeddedClient(import.meta.env.VITE_CONVEX_URL);
 ```
 
 The client is Convex's `ConvexReactClient` to `ConvexProvider`, the `convex/react` hooks
@@ -89,15 +89,17 @@ works at any time, and calls made while it runs wait for the fresh store.
 
 ## Options
 
-Each platform's client takes its own options beside Convex's client options:
+Every client takes the deployment's URL first and its options second, as `ConvexReactClient`
+does: `new ConvexEmbeddedClient(url, options)`. Beside Convex's client options, each platform's
+takes its own:
 
-| Entrypoint      | Options                                                                                                              |
-| --------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `/browser`      | `url?`; the bundler supplies the functions and the worker                                                            |
-| `/node`, `/bun` | `application` (the generated `convex/embedded.generated.ts`, which the worker thread loads), `path`, `url?`, `otel?` |
-| `/native`       | `path?` (default `"embedded.store"`), `url?`, `otel?`; the Metro adapter supplies the functions                      |
+| Entrypoint      | Options                                                                                                                                    |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `/browser`      | none; the bundler supplies the functions and the worker                                                                                    |
+| `/node`, `/bun` | `application` (the generated `convex/embedded.generated.ts`, which the worker thread loads), `path?` (default `"embedded.store"`), `otel?` |
+| `/native`       | `path?` (default `"embedded.store"`), `otel?`; the Metro adapter supplies the functions                                                    |
 
-Omit `url` for a device-only client: hosted calls then fail `EMBEDDED_OFFLINE`. `otel` is your
+Omit the URL (`undefined`) for a device-only client: hosted calls then fail `EMBEDDED_OFFLINE`. `otel` is your
 `@opentelemetry/api` module; every span is mirrored into its tracer.
 
 Of Convex's options, `logger`, `verbose`, `unsavedChangesWarning` and

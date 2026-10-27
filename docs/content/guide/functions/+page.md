@@ -53,8 +53,7 @@ export async function attachmentByToken(db: Pick<QueryCtx["db"], "query">, token
 ## Builders
 
 Each module imports `replicated` and `revisions` from its generated builders,
-`convex/_embedded/<module>.ts`: the builders `defineEmbedded` returns, over a
-manifest of the module's own functions and every function a reference in its imports can name
+`convex/_embedded/<module>.ts`, over a manifest of the module's own functions and every function a reference in its imports can name
 (`api.notes.list`, `internal.notes.archive`, `makeFunctionReference("notes:list")`; a computed
 reference such as `api.notes[name]` names every function of `notes`). `convex/embedded.ts`
 exports the `page`, `push` and `pull` endpoints, over the whole manifest, and the internal
@@ -109,8 +108,9 @@ the deployment cannot be reached; it is never queued. A client with no `url` ref
 
 `local.*` functions live in directories outside `convex/`, which the bundler takes as its `local`
 option. They read and write `localTable` rows, read replicated ones, and never reach the
-deployment. The client calls a public one by its import:
-`client.mutation(toggle, { documentId })`.
+deployment. A public one is a Convex function reference, imported from its module where a
+deployed one comes from `api`, and called as any other: `useQuery(pinned)`,
+`useMutation(toggle)`, `client.mutation(toggle, { documentId })`.
 
 A local action runs on the device with Convex's action context (`runQuery`, `runMutation`,
 `scheduler`, `storage`, `auth`), online or offline, for what only the device can do: `fetch` from

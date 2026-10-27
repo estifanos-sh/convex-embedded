@@ -8,12 +8,13 @@ import { Application } from "./application";
 import type { ThreadData } from "./host";
 import { ThreadRunner } from "./runner";
 
+const DEFAULT_PATH = "embedded.store";
+
 /**
  * Options for the Node and Bun native-storage clients: Convex's client options beside the store's.
  *
  * @remarks The store, its runtime and the application's functions run on a worker thread the
- * client owns; a hosted `url` is optional. A Convex option the device cannot honour is refused
- * `EMBEDDED_UNSUPPORTED`.
+ * client owns. A Convex option the device cannot honour is refused `EMBEDDED_UNSUPPORTED`.
  * @public
  */
 export interface ConvexEmbeddedClientOptions extends BaseConvexClientOptions {
@@ -26,11 +27,9 @@ export interface ConvexEmbeddedClientOptions extends BaseConvexClientOptions {
 
   /**
    * The store's file, resolved from the working directory. One client owns it at a time.
+   * @defaultValue `"embedded.store"`
    */
-  path: string;
-
-  /** Hosted Convex deployment URL. Omit it for device-only execution. */
-  url?: string;
+  path?: string;
 
   /** The application's `@opentelemetry/api` module; every diagnostic span is mirrored into it. */
   otel?: OpenTelemetry;
@@ -43,9 +42,9 @@ export interface ConvexEmbeddedClientOptions extends BaseConvexClientOptions {
  * @internal
  */
 export class ThreadClient extends EmbeddedClient {
-  constructor(options: ConvexEmbeddedClientOptions, entry: URL) {
-    const remote = options.url === undefined ? undefined : { url: options.url };
-    const { application, path } = options;
+  constructor(url: string | undefined, options: ConvexEmbeddedClientOptions, entry: URL) {
+    const remote = url === undefined ? undefined : { url };
+    const { application, path = DEFAULT_PATH } = options;
     const href = (
       application instanceof URL
         ? application
@@ -79,10 +78,8 @@ export class ThreadClient extends EmbeddedClient {
  * and settles every call it held. See `/platform/node`.
  * @example
  * ```ts
- * const client = new ConvexEmbeddedClient({
+ * const client = new ConvexEmbeddedClient(process.env.CONVEX_URL, {
  *   application: new URL("./convex/embedded.generated.js", import.meta.url),
- *   path: ".convex-embedded/app.store",
- *   url: process.env.CONVEX_URL,
  * });
  *
  * await client.open();
@@ -93,11 +90,13 @@ export class ConvexEmbeddedClient extends ThreadClient {
   /**
    * Starts nothing: `open()` starts the store's worker thread.
    *
-   * @param options The application's generated module, the store, and optional hosted replication.
+   * @param url The Convex deployment URL, as Convex's clients take it; `undefined` keeps all work
+   * on this device.
+   * @param options Convex's client options, the application's generated module and the store.
    * @throws {@link EmbeddedError} `EMBEDDED_UNSUPPORTED` for a Convex option the device cannot
    * honour.
    */
-  constructor(options: ConvexEmbeddedClientOptions) {
-    super(options, new URL("./node/worker.mjs", import.meta.url));
+  constructor(url: string | undefined, options: ConvexEmbeddedClientOptions) {
+    super(url, options, new URL("./node/worker.mjs", import.meta.url));
   }
 }

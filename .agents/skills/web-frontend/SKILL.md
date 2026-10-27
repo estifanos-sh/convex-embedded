@@ -17,10 +17,10 @@ The client is a drop-in for Convex's `ConvexReactClient`: `main.tsx` wraps the a
 app does: `useQuery(api.x, args | "skip")`, `usePaginatedQuery(api.documents.list, {}, {
 initialNumItems })`, `useMutation`, `useConvexConnectionState()`. A query's error throws into the
 nearest error boundary (`DemoErrorBoundary`, `demos/notes/web/src/startup-error.tsx`), as Convex's
-hook throws it. Only what a hook cannot take is wired by hand: a device-only query (`useQuery`
-types only Convex references) reads `client.watchQuery` through `useWatch`
-(`demos/notes/web/src/lib/use-watch.ts`), and an owner that holds watches outside React (`Body`,
-`demos/notes/web/src/lib/body.ts`, over `Pages`, `demos/notes/lib/pages.ts`) uses `watchQuery`.
+hook throws it. A device-only function is a Convex function reference imported from its
+`local/` module, so the same hooks take it (`useQuery(pinned)`). Only an owner that holds watches
+outside React (`Body`, `demos/notes/web/src/lib/body.ts`, over `Pages`,
+`demos/notes/lib/pages.ts`) uses `client.watchQuery` by hand.
 
 ## Owners are classes; components render
 

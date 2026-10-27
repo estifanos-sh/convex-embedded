@@ -95,7 +95,7 @@ Lifecycle is `open` and `close`; a class holding a resource implements `Symbol.a
 (Rust: `Drop`). There is no module-level state and no side table: what belongs to a value is a
 field on it. Each component function module exports `experimental_reuseContext`, so Convex keeps
 its evaluated context for the next call it serves and a warm call evaluates no module; that is
-sound only because no module keeps state. One composition root, `new ConvexEmbeddedClient(options)`, builds the tree;
+sound only because no module keeps state. One composition root, `new ConvexEmbeddedClient(url, options)`, builds the tree;
 collaborators arrive through constructors. A file holds one receiver (Rust: one `impl` block per
 receiver per file). A package entrypoint (a `src/*.ts` the build names as an entry; `src/public.ts` is the surface
 they re-export) is an exit, never a module another source file imports.

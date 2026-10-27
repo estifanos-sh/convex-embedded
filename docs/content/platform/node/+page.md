@@ -20,10 +20,9 @@ it by hand.
 ```ts
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/node";
 
-const client = new ConvexEmbeddedClient({
+const client = new ConvexEmbeddedClient(process.env.CONVEX_URL, {
   application: new URL("./convex/embedded.generated.js", import.meta.url),
   path: ".convex-embedded/app.store",
-  url: process.env.CONVEX_URL,
 });
 
 await client.open();
@@ -32,8 +31,10 @@ await client.open();
 `application` is the generated module as your program runs it: a `file:` URL, or a path resolved
 from the working directory. Both threads import it at run time, and with it the modules it names,
 from where they sit beside it, so run the sources as they are laid out: Bun runs them directly,
-and Node runs what a TypeScript build that keeps the layout emits. `path` is the store's file,
-`url` the optional Convex deployment, and `otel` your `@opentelemetry/api` module.
+and Node runs what a TypeScript build that keeps the layout emits. The first argument is
+the Convex deployment's URL, `undefined` for a device-only client; `path` is the store's file,
+resolved from the working directory (`embedded.store` by default), and `otel` your
+`@opentelemetry/api` module.
 
 Use `@estifanos-sh/convex-embedded/bun` for Bun; it takes the same options. `close()` closes the
 store and ends its worker. A worker that fails fails the client with `EMBEDDED_RUNTIME`, and

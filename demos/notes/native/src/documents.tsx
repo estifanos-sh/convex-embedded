@@ -1,5 +1,5 @@
 import { api } from "$convex/_generated/api";
-import { usePaginatedQuery } from "convex/react";
+import { usePaginatedQuery, useQuery } from "convex/react";
 import * as Haptics from "expo-haptics";
 import * as React from "react";
 import {
@@ -30,7 +30,6 @@ import {
 } from "./perf";
 import { colors, fontSize, radius, spacing } from "./theme";
 import { DocumentFailure, DocumentScreen, type DocumentScreenHandle } from "./document";
-import { useWatch } from "./use-watch";
 
 type DocumentListItem = Pick<DocumentRowProps, "document" | "opening" | "pinned">;
 type ListState = "loading" | "ready";
@@ -369,8 +368,7 @@ function PerfHud() {
 }
 
 function usePinnedDocuments(): readonly DocumentSummary[] {
-  const watch = React.useMemo(() => client.watchQuery(pinnedDocumentsQuery, {}), []);
-  const pinned = useWatch(watch);
+  const pinned = useQuery(pinnedDocumentsQuery);
   return React.useMemo(() => pinned ?? [], [pinned]);
 }
 

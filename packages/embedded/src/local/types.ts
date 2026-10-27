@@ -2,6 +2,8 @@ import type {
   ArgsArrayForOptionalValidator,
   ArgsArrayToObject,
   DefaultArgsForOptionalValidator,
+  DefaultFunctionArgs,
+  FunctionReference,
   GenericDataModel,
   ReturnValueForOptionalValidator,
   StorageWriter,
@@ -42,10 +44,10 @@ export type LocalMutationCtx<DataModel extends GenericDataModel> = Omit<
  */
 export type LocalActionCtx<DataModel extends GenericDataModel> = RuntimeActionCtx<DataModel>;
 
-declare const localFunction: unique symbol;
-
 /**
- * Opaque declaration of a function that executes only in the device runtime.
+ * A function that executes only in the device runtime: a Convex `FunctionReference`, so Convex's
+ * `useQuery`, `useMutation`, `useAction`, `usePaginatedQuery` and the client's `query`,
+ * `mutation` and `action` take it, and `FunctionArgs` and `FunctionReturnType` read it.
  *
  * @typeParam Kind Function category.
  * @typeParam Visibility Public or internal visibility.
@@ -56,57 +58,36 @@ declare const localFunction: unique symbol;
 export type LocalFunction<
   Kind extends LocalKind,
   Visibility extends FunctionVisibility,
-  Args,
+  Args extends DefaultFunctionArgs,
   Returns,
-> = {
+> = FunctionReference<Kind, Visibility, Args, Returns> & {
   readonly kind: Kind;
   readonly placement: "local";
   readonly visibility: Visibility;
-  readonly [localFunction]?: [Args, Returns];
 };
 
-/** Any public local query, as a constraint. */
-export type PublicLocalQuery = LocalQuery<"public", any, any>;
-/** Any public local mutation, as a constraint. */
-export type PublicLocalMutation = LocalMutation<"public", any, any>;
-/** Any public local action, as a constraint. */
-export type PublicLocalAction = LocalAction<"public", any, any>;
-
 /** Local-only query declaration. @typeParam Visibility Function visibility. @typeParam Args Argument object. @typeParam Returns Query result. */
-export type LocalQuery<Visibility extends FunctionVisibility, Args, Returns> = LocalFunction<
-  "query",
-  Visibility,
-  Args,
-  Returns
->;
+export type LocalQuery<
+  Visibility extends FunctionVisibility,
+  Args extends DefaultFunctionArgs,
+  Returns,
+> = LocalFunction<"query", Visibility, Args, Returns>;
 
 /** Local-only mutation declaration. @typeParam Visibility Function visibility. @typeParam Args Argument object. @typeParam Returns Mutation result. */
-export type LocalMutation<Visibility extends FunctionVisibility, Args, Returns> = LocalFunction<
-  "mutation",
-  Visibility,
-  Args,
-  Returns
->;
+export type LocalMutation<
+  Visibility extends FunctionVisibility,
+  Args extends DefaultFunctionArgs,
+  Returns,
+> = LocalFunction<"mutation", Visibility, Args, Returns>;
 
 /** Local-only action declaration. @typeParam Visibility Function visibility. @typeParam Args Argument object. @typeParam Returns Action result. */
-export type LocalAction<Visibility extends FunctionVisibility, Args, Returns> = LocalFunction<
-  "action",
-  Visibility,
-  Args,
-  Returns
->;
+export type LocalAction<
+  Visibility extends FunctionVisibility,
+  Args extends DefaultFunctionArgs,
+  Returns,
+> = LocalFunction<"action", Visibility, Args, Returns>;
 
 type LocalKind = "query" | "mutation" | "action";
-
-/** Extracts a local function's argument object. @typeParam F Local function declaration. */
-export type LocalFunctionArgs<F> =
-  F extends LocalFunction<LocalKind, FunctionVisibility, infer Args, unknown> ? Args : never;
-
-/** Extracts the promise-wrapped return type of a local function. @typeParam F Local function declaration. */
-export type LocalFunctionReturns<F> =
-  F extends LocalFunction<LocalKind, FunctionVisibility, unknown, infer Returns>
-    ? Promise<Awaited<Returns>>
-    : never;
 
 type LocalCtx<Kind extends LocalKind, DataModel extends GenericDataModel> = Kind extends "query"
   ? LocalQueryCtx<DataModel>
@@ -136,9 +117,4 @@ export type LocalBuilder<
   args?: ArgsValidator;
   returns?: ReturnsValidator;
   handler: (ctx: LocalCtx<Kind, DataModel>, ...args: OneOrZeroArgs) => ReturnValue;
-}) => LocalFunction<
-  Kind,
-  Visibility,
-  ArgsArrayToObject<OneOrZeroArgs>,
-  Kind extends "action" ? Awaited<ReturnValue> : ReturnValue
->;
+}) => LocalFunction<Kind, Visibility, ArgsArrayToObject<OneOrZeroArgs>, Awaited<ReturnValue>>;

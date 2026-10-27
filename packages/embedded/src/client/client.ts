@@ -23,13 +23,6 @@ import type { AuthSource } from "../storage/types";
 import type { StopOnUpdate } from "./watch";
 import { Queries, type QuerySource, type QueryWatch } from "./queries";
 import { Logger, type ConvexLogger } from "./logger";
-import type {
-  LocalFunctionArgs,
-  LocalFunctionReturns,
-  PublicLocalAction,
-  PublicLocalMutation,
-  PublicLocalQuery,
-} from "../local/types";
 import {
   EMBEDDED_LOCAL_REFERENCE,
   LOCAL_UNCONFIGURED_ERROR,
@@ -75,12 +68,6 @@ export type EmbeddedSpanAttributes = Attributes;
 export type { Watch };
 
 /** @internal */
-export type LocalArgs<Fn> =
-  LocalFunctionArgs<Fn> extends Record<string, never>
-    ? [args?: Record<string, never>]
-    : [args: LocalFunctionArgs<Fn>];
-
-/** @internal */
 export interface ConvexEmbeddedRemoteOptions {
   /** Value sent in the Convex-Client request header. */
   convexClientHeader?: string;
@@ -124,10 +111,9 @@ export interface ClientState {
 }
 
 type FunctionKind = "query" | "mutation" | "action";
-type LocalFunction = PublicLocalQuery | PublicLocalMutation | PublicLocalAction;
 /** A reference to a function of `Kind`, either kind Convex's client takes. */
 type Ref<Kind extends FunctionKind> = FunctionReference<Kind> | FunctionReference_future<Kind>;
-type QueryReference = Ref<"query"> | PublicLocalQuery;
+type QueryReference = Ref<"query">;
 
 /**
  * Convex's client options a device's client cannot honour, each with why: the replication
@@ -398,10 +384,6 @@ export class EmbeddedClient implements QuerySource {
     query: Query,
     ...args: OptionalRestArgs<Query>
   ): Promise<FunctionReturnType<Query>>;
-  query<Query extends PublicLocalQuery>(
-    query: Query,
-    ...args: LocalArgs<Query>
-  ): LocalFunctionReturns<Query>;
   async query(query: QueryReference, ...args: [Record<string, Value>?]): Promise<unknown> {
     const runner = await this.runner();
     const target = reference(query, runner.local.configured);
@@ -438,12 +420,8 @@ export class EmbeddedClient implements QuerySource {
     mutation: Mutation,
     ...argsAndOptions: ArgsAndOptions<Mutation, MutationOptions<FunctionArgs<Mutation>>>
   ): Promise<FunctionReturnType<Mutation>>;
-  mutation<Mutation extends PublicLocalMutation>(
-    mutation: Mutation,
-    ...args: LocalArgs<Mutation>
-  ): LocalFunctionReturns<Mutation>;
   async mutation(
-    mutation: Ref<"mutation"> | PublicLocalMutation,
+    mutation: Ref<"mutation">,
     ...argsAndOptions: [Record<string, Value>?, MutationOptions<Record<string, Value>>?]
   ): Promise<unknown> {
     const [args, options] = argsAndOptions;
@@ -466,7 +444,7 @@ export class EmbeddedClient implements QuerySource {
    * itself, so its update is not run (docs/laws/settlement.md, "Optimistic updates").
    */
   private async mutate(
-    mutation: Ref<"mutation"> | PublicLocalMutation,
+    mutation: Ref<"mutation">,
     arg: Record<string, Value> | undefined,
     optimisticUpdate: OptimisticUpdate<Record<string, Value>> | undefined,
     handedOff: () => void,
@@ -510,14 +488,7 @@ export class EmbeddedClient implements QuerySource {
     action: Action,
     ...args: OptionalRestArgs<Action>
   ): Promise<FunctionReturnType<Action>>;
-  action<Action extends PublicLocalAction>(
-    action: Action,
-    ...args: LocalArgs<Action>
-  ): LocalFunctionReturns<Action>;
-  async action(
-    action: Ref<"action"> | PublicLocalAction,
-    ...args: [Record<string, Value>?]
-  ): Promise<unknown> {
+  async action(action: Ref<"action">, ...args: [Record<string, Value>?]): Promise<unknown> {
     const runner = await this.runner();
     const target = reference(action, runner.local.configured);
     const name = functionName(target);
@@ -555,10 +526,6 @@ export class EmbeddedClient implements QuerySource {
     query: Query,
     ...argsAndOptions: ArgsAndOptions<Query, WatchQueryOptions>
   ): Watch<FunctionReturnType<Query>>;
-  watchQuery<Query extends PublicLocalQuery>(
-    query: Query,
-    ...argsAndOptions: [...LocalArgs<Query>, WatchQueryOptions?]
-  ): Watch<Awaited<LocalFunctionReturns<Query>>>;
   watchQuery(
     query: QueryReference,
     ...argsAndOptions: [Record<string, Value>?, WatchQueryOptions?]
@@ -1005,10 +972,7 @@ function convexState(session: SessionState): ConnectionState {
   };
 }
 
-function reference(
-  ref: Ref<FunctionKind> | LocalFunction,
-  localConfigured: boolean,
-): RuntimeReference {
+function reference(ref: Ref<FunctionKind>, localConfigured: boolean): RuntimeReference {
   const local = Registration.decode(ref);
   if (local === undefined) return ref;
   const name = local[EMBEDDED_LOCAL_REFERENCE];

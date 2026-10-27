@@ -17,7 +17,7 @@ import { handle } from "./client/handle";
  * emitted, so the app loads with no network once it has loaded once. See `/platform/browser`.
  * @example
  * ```ts
- * export const client = new ConvexEmbeddedClient({ url: import.meta.env.VITE_CONVEX_URL });
+ * export const client = new ConvexEmbeddedClient(import.meta.env.VITE_CONVEX_URL);
  * ```
  * @public
  */
@@ -26,19 +26,21 @@ export class ConvexEmbeddedClient extends BrowserClient {
    * Creates a browser client without opening its worker or OPFS store; `open()` or the first call
    * does.
    *
-   * @param options Convex's client options and the optional deployment `url`.
+   * @param url The Convex deployment URL, as `ConvexReactClient` takes it. Omit it to keep all
+   * work on this device.
+   * @param options Convex's client options.
    * @throws {@link EmbeddedError} `EMBEDDED_DEFINITION` when the bundle identity is malformed, and
    * from `open()` or the first call when the worker cannot load the adapter's module;
    * `EMBEDDED_UNSUPPORTED` for a Convex option the device cannot honour.
    */
-  constructor(options: ConvexEmbeddedClientOptions = {}) {
+  constructor(url?: string, options: ConvexEmbeddedClientOptions = {}) {
     const bundle = BundleIdentity.decode(embeddedIdentity);
     if (bundle === undefined) {
       throw new EmbeddedDefinitionError(
         "ConvexEmbeddedClient received a malformed bundle identity.",
       );
     }
-    super(options, bundle);
+    super(url, options, bundle);
     const shell = new Shell(embeddedShell);
     // The shell's install precaches every file the build wrote, the device pack's among them, so
     // it waits for the local runtime's open to settle rather than contend with it for the network.

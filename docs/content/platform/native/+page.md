@@ -48,10 +48,7 @@ graph, and rebuild the native app after changing the package version.
 ```ts
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
 
-const client = new ConvexEmbeddedClient({
-  path: "app.store",
-  url: process.env.EXPO_PUBLIC_CONVEX_URL,
-});
+const client = new ConvexEmbeddedClient(process.env.EXPO_PUBLIC_CONVEX_URL, { path: "app.store" });
 await client.open();
 ```
 

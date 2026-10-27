@@ -42,7 +42,7 @@ export class Reconnect {
   }
 
   async check(path: string): Promise<void> {
-    const client = new ConvexEmbeddedClient({ path, url: this.url });
+    const client = new ConvexEmbeddedClient(this.url, { path });
     const stops = [
       client[handle].connection.subscribe(({ replication }) =>
         this.log("connection", { ...replication }),

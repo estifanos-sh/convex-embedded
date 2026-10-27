@@ -38,7 +38,7 @@ this adapter adds, so a Vite application uses `/vite`.
 ```ts
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
 
-const client = new ConvexEmbeddedClient({ url: import.meta.env.VITE_CONVEX_URL });
+const client = new ConvexEmbeddedClient(import.meta.env.VITE_CONVEX_URL);
 await client.open();
 ```
 

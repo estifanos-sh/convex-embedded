@@ -1,11 +1,10 @@
 import { mkdir, readdir, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
-import type { FunctionReference } from "convex/server";
+import type { FunctionReference, FunctionReturnType, OptionalRestArgs } from "convex/server";
 import type { Value } from "convex/values";
 
-import type { LocalFunctionReturns, PublicLocalAction } from "../../src/local/types";
-import type { EmbeddedClient, LocalArgs, Watch } from "../../src/client/client";
+import type { EmbeddedClient, Watch } from "../../src/client/client";
 import { handle } from "../../src/client/handle";
 import type { Attributes, Span } from "../../src/client/trace";
 import type { Breaks, Speaks } from "./tamper";
@@ -121,10 +120,10 @@ export class Replica implements ReplicaPort {
   }
 
   /** Runs a device-only action of the bench's application. */
-  action<Action extends PublicLocalAction>(
+  action<Action extends FunctionReference<"action">>(
     reference: Action,
-    ...args: LocalArgs<Action>
-  ): LocalFunctionReturns<Action> {
+    ...args: OptionalRestArgs<Action>
+  ): Promise<FunctionReturnType<Action>> {
     return this.client().action(reference, ...args);
   }
 

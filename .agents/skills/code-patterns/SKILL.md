@@ -61,7 +61,7 @@ bag of callbacks.
 
 **Canonical: `Core`, `packages/embedded/src/client/core.ts`**: the store, schema, registry, ids
 and the two serialization points, built once by the runner and handed to each executor. One
-composition root, `new ConvexEmbeddedClient(options)` (per host: `packages/embedded/src/browser.ts`,
+composition root, `new ConvexEmbeddedClient(url, options)` (per host: `packages/embedded/src/browser.ts`,
 `packages/embedded/src/node/client.ts`), builds the tree; collaborators arrive through
 constructors.
 

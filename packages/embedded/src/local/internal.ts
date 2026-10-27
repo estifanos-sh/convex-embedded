@@ -1,4 +1,5 @@
 import { EmbeddedDefinitionError } from "../lib/error";
+import { Reference } from "../lib/reference";
 import type { GenericDataModel } from "convex/server";
 import type { GenericValidator, PropertyValidators } from "convex/values";
 
@@ -18,8 +19,9 @@ import type { LocalBuilder } from "./types";
  * definition and returns the registration the generated device manifest carries. The generated
  * `convex/embedded.generated.ts` exports one as `local`; its functions live in the directories
  * the bundler's `local` option names, outside `convex/`, are never deployed, and run online or
- * offline. A client calls a public one by its import: `client.mutation(toggle, args)`. See
- * `/guide/functions`.
+ * offline. Each is a Convex `FunctionReference`, imported from its module, so Convex's hooks and
+ * client take it as they take `api.module.name`: `useQuery(pinned)`,
+ * `client.mutation(toggle, args)`. See `/guide/functions`.
  *
  * @typeParam DataModel The device data model of the application schema.
  */
@@ -78,20 +80,28 @@ export class Local<DataModel extends GenericDataModel = GenericDataModel> {
   }
 }
 
-function registration<
-  Kind extends LocalRegistration["kind"],
-  Visibility extends FunctionVisibility,
->(
-  kind: Kind,
-  visibility: Visibility,
-  definition: {
-    args?: PropertyValidators | GenericValidator | void;
-    returns?: PropertyValidators | GenericValidator | void;
-    handler: (ctx: never, ...args: never) => unknown;
-  },
-): LocalRegistration<Kind, Visibility> {
+interface Definition {
+  args?: PropertyValidators | GenericValidator | void;
+  returns?: PropertyValidators | GenericValidator | void;
+  handler: (ctx: never, ...args: never) => unknown;
+}
+
+/**
+ * The registration a builder returns, typed as the `FunctionReference` its builder declares: as
+ * Convex's own references, its `_args` and `_returnType` exist only in the type.
+ */
+function registration<Fn>(
+  kind: LocalRegistration["kind"],
+  visibility: FunctionVisibility,
+  definition: Definition,
+): Fn;
+function registration(
+  kind: LocalRegistration["kind"],
+  visibility: FunctionVisibility,
+  definition: Definition,
+): unknown {
   const { args, returns, handler } = definition;
-  return {
+  const local: LocalRegistration = {
     kind,
     placement: "local",
     visibility,
@@ -100,7 +110,12 @@ function registration<
     handler,
     __embeddedHandler: handler,
     __embeddedPlacement: "local",
+    // A getter, so the name follows whichever stamp binds it: in place, or on a facade's copy.
+    get [Reference.NAME]() {
+      return this[EMBEDDED_LOCAL_REFERENCE];
+    },
   };
+  return local;
 }
 
 /** The `local` receiver whose builders define the device-only functions over `schema`. */
