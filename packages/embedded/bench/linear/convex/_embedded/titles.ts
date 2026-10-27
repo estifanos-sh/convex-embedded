@@ -12,6 +12,7 @@ export const { replicated, revisions } = new Module({
   manifest: {
     titles: {
       annotate: "mutation",
+      archive: "query",
       cut: "mutation",
       edit: "mutation",
       found: "mutation",

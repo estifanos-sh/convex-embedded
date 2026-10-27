@@ -30,7 +30,7 @@ import { Capabilities, capabilityValidator } from "./sequenced/capabilities";
 import { envelopeValidator } from "./sequenced/claim";
 import { Compile, type Written } from "./sequenced/compile";
 import { deletedValidator, Detached } from "./sequenced/detached";
-import { Driver } from "./sequenced/driver";
+import { Driver, type Listing } from "./sequenced/driver";
 import { Owed } from "./sequenced/owed";
 import { Fields } from "./sequenced/fields";
 import { Fieldwise } from "./sequenced/fieldwise";
@@ -649,8 +649,8 @@ export const named = query({
  * (convex-backend `committer.rs`, `is_readonly`), so it meets no stop, resume or job change; the
  * driver reads every queue before it stops, so a record queued while it ran is placed by it. A
  * driver running with other handles, a deploy's before it, may name functions the app no longer
- * has: the wake starts the next term with its own, and the older term's stop, resume and relay
- * are void. A wake that finds no record queued starts nothing (`Driver.due`).
+ * has: the wake starts the next term with its own, and the older term starts no batch past its
+ * next list, its stop, resume and relay void. A wake reads no queue (`Driver.wake`).
  */
 export const wake = internalMutation({
   args: { handles: v.optional(handlesValidator) },
@@ -663,25 +663,22 @@ export const wake = internalMutation({
 });
 
 /**
- * Whether a device call with `handles` has a `revive` to schedule (`Owed.due`), on the stale view
- * the call reads it on, and that view's snapshot.
+ * Whether a device call with `handles` has a term to start while records are queued
+ * (`Driver.due`), on the stale view the call reads it on.
  */
 export const due = internalQuery({
   args: { handles: handlesValidator },
-  returns: v.object({ snap: v.int64(), due: v.boolean() }),
-  handler: async (ctx, { handles }) => ({
-    snap: ctx.meta.getSnapshotTs(),
-    due: await Owed.due(ctx.db, handles),
-  }),
+  returns: v.boolean(),
+  handler: async (ctx, { handles }) => await Driver.due(ctx.db, handles),
 });
 
-/** A device call's handles run what refused ones left (`Owed.revive`). */
+/** A device call's handles start a term when `wake`, and run what refused ones left (`Owed.revive`). */
 export const revive = internalMutation({
-  args: { handles: v.optional(handlesValidator) },
+  args: { handles: v.optional(handlesValidator), wake: v.boolean() },
   returns: v.null(),
-  handler: async (ctx, { handles }) => {
+  handler: async (ctx, { handles, wake }) => {
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
-    await new Owed(ctx, handles).revive();
+    await new Owed(ctx, handles).revive(wake);
     return null;
   },
 });
@@ -713,16 +710,20 @@ export const relay = internalMutation({
 
 /**
  * Every field's oldest `limit` queued records, in arrival order, but those of the batches `after`
- * (placed, or being placed as this reads): the next batch of each. The `by_field` index is skipped
- * from field to field, each queue document read once, so a listing reads the ids it hands out and
- * those of `after` it passes, never a hot field's backlog.
+ * (placed, or being placed as this reads), and the driver's current term: the next batch of each,
+ * for a driver of that term. The `by_field` index is skipped from field to field, each queue
+ * document read once, so a listing reads the ids it hands out and those of `after` it passes,
+ * never a hot field's backlog.
  */
 export const queued = internalQuery({
   args: { limit: v.number(), after: v.array(v.id("queue")) },
-  returns: v.array(v.object({ field: v.string(), ids: v.array(v.id("queue")) })),
+  returns: v.object({
+    term: v.number(),
+    listing: v.array(v.object({ field: v.string(), ids: v.array(v.id("queue")) })),
+  }),
   handler: async (ctx, { limit, after }) => {
     const placing = new Set<string>(after);
-    const listing: { field: string; ids: Id<"queue">[] }[] = [];
+    const listing: Listing = [];
     let head = await ctx.db.query("queue").withIndex("by_field").first();
     while (head !== null) {
       const { field, _id: first, _creationTime: since } = head;
@@ -744,7 +745,8 @@ export const queued = internalQuery({
         .withIndex("by_field", (q) => q.gt("field", field))
         .first();
     }
-    return listing;
+    const driver = await ctx.db.query("sequencers").first();
+    return { term: driver?.term ?? 0, listing };
   },
 });
 
@@ -781,6 +783,22 @@ export const sequence = internalMutation({
   handler: async (ctx, { field, ids, handles }) => {
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
     await new Batch(ctx, handles).place(field, ids);
+    await new Detached(ctx, handles).wake(field);
+    return null;
+  },
+});
+
+/**
+ * Refuse the queued record `id`, which failed placing alone (`Driver`): placed as a Head of its
+ * Head writer that writes nothing (docs/laws/fields.md, Refusal), which its device archives as a
+ * `rejected` revision, so the field's chain goes on past it.
+ */
+export const reject = internalMutation({
+  args: { field: v.string(), id: v.id("queue"), handles: v.optional(handlesValidator) },
+  returns: v.null(),
+  handler: async (ctx, { field, id, handles }) => {
+    if ((await new Stamp(ctx.db).read()) !== "current") return null;
+    await new Batch(ctx, handles).refuse(field, id);
     await new Detached(ctx, handles).wake(field);
     return null;
   },

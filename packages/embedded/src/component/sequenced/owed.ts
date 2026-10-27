@@ -1,6 +1,7 @@
 import { internal } from "../_generated/api";
+import { DocumentSize } from "../../lib/size";
 import { Meter } from "../meter";
-import type { Id, MutationCtx, QueryCtx } from "../server";
+import type { Id, MutationCtx } from "../server";
 import { Detached } from "./detached";
 import { Driver } from "./driver";
 import { type Handles, Search } from "./search";
@@ -9,8 +10,10 @@ import { type Handles, Search } from "./search";
  * The work refused handles left (docs/laws/search.md, Handles): each device call that hands the
  * component handles (`check`) has the sequencer start a term with them when a refused one stopped
  * with records queued, and every owed settlement and pass run again with them (`revive`). The call
- * reads on a stale view, conflicting with nothing, and schedules `revive` only when something is
- * owed, so a call costs one read of the owed set and the driver's row.
+ * reads the owed set in its own transaction, which only a refused job's `add` and a revive write,
+ * never a push; and whether a term is due on a stale view, conflicting with nothing. A record
+ * queued past that view woke the driver itself when it was queued. It schedules `revive` only
+ * when something is due, so a call costs one read of the owed set and the driver's row.
  */
 export class Owed {
   constructor(
@@ -27,41 +30,39 @@ export class Owed {
     await db.insert("owed", owed);
   }
 
-  /** Whether a call with `handles` has a revive to schedule. */
-  static async due(this: void, db: QueryCtx["db"], handles: Handles): Promise<boolean> {
-    return (await db.query("owed").first()) !== null || (await Driver.due(db, handles)) !== null;
-  }
-
-  /**
-   * A device call's: `revive` scheduled with its handles when something is owed, or when the stale
-   * view it reads answers an older snapshot than the call's, which may lack it.
-   */
+  /** A device call's: `revive` scheduled with its handles when a term or anything owed is due. */
   async check(): Promise<void> {
     const { ctx, handles } = this;
     if (handles === undefined) return;
-    const view = await ctx.runQuery(
+    const wake = await ctx.runQuery(
       internal.sequencer.due,
       { handles },
       { useStaleSnapshot: true },
     );
-    if (!view.due && view.snap >= ctx.meta.getSnapshotTs()) return;
-    await ctx.scheduler.runAfter(0, internal.sequencer.revive, { handles });
+    if (!wake && (await ctx.db.query("owed").first()) === null) return;
+    await ctx.scheduler.runAfter(0, internal.sequencer.revive, { handles, wake });
   }
 
-  /** The sequencer woken, and each owed job run again, as the meter allows; the rest go next. */
-  async revive(): Promise<void> {
+  /**
+   * The sequencer woken when `wake`, and each owed job run again, as the meter allows, the
+   * scheduler's budget among it: each step schedules one job and holds back the revive that
+   * carries the rest, so the transaction never crosses Convex's limit on scheduled functions.
+   */
+  async revive(wake: boolean): Promise<void> {
     const { ctx, handles } = this;
-    await Driver.wake(ctx, handles);
+    if (wake) await Driver.wake(ctx, handles);
     const meter = new Meter(ctx);
     const search = new Search(ctx, handles);
     const detached = new Detached(ctx, handles);
+    const carried = handles === undefined ? {} : { handles };
     for await (const owed of ctx.db.query("owed")) {
-      if (!(await meter.reserve(Meter.STEP))) {
-        await ctx.scheduler.runAfter(
-          0,
-          internal.sequencer.revive,
-          handles === undefined ? {} : { handles },
-        );
+      const args = DocumentSize.value({ ...carried, ...owed, wake });
+      const step = Meter.plus(Meter.STEP, {
+        functionsScheduled: 2,
+        scheduledFunctionArgsBytes: 2 * args,
+      });
+      if (!(await meter.reserve(step))) {
+        await ctx.scheduler.runAfter(0, internal.sequencer.revive, { ...carried, wake: false });
         return;
       }
       if ("duty" in owed) {

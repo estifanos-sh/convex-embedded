@@ -7,6 +7,12 @@ import { type Handles, Search } from "./search";
 
 export type Listing = { field: string; ids: Id<"queue">[] }[];
 
+/** Every queue's next batch, and the term the driver row names as it was read. */
+export interface Listed {
+  readonly term: number;
+  readonly listing: Listing;
+}
+
 /**
  * The sequencer driver: one action for every field's chain, so its cost follows how long anything
  * is being typed, not how many fields are. Each field's chain is one batch after
@@ -20,13 +26,19 @@ export type Listing = { field: string; ids: Id<"queue">[] }[];
  * batch runs and the list is empty, the driver stops and lists once more: a record a push queued
  * before the stop is in that list, and the driver resumes unless a wake already started another;
  * one queued after it wakes a fresh driver. No chain mutation reads a queue's range, so none meets
- * a push. Its batches call the search handles the wake that started it was handed; a batch refused
+ * a push. Each list carries the driver's current term, and a term a wake has superseded starts
+ * nothing more: it ends once its running batches do, so at most one term starts batches. Its
+ * batches call the search handles the wake that started it was handed; a batch refused
  * `EMBEDDED_DEFINITION` met one the app no longer has (a deploy moved it), so the driver stops at
  * once rather than run it again, and the next push's wake, or the next device call that hands the
  * component handles (`Owed`), starts a term with its own. Any other failure of a batch is its
- * field's alone. An action drives it rather than mutations rescheduling themselves: a scheduled mutation
- * due a few milliseconds ahead can leave the scheduler idle for five seconds (measured), and a
- * batch's optimistic concurrency retries run in the action's own call.
+ * field's alone: the field runs again half as large, and a batch of one record that fails is that
+ * record's own failure, which refuses it (`sequencer.reject`, docs/laws/fields.md, Refusal) and
+ * moves the field past it. A refusal that itself fails leaves the record queued and out of the
+ * term's lists, for the next term a wake starts. An action drives it rather than mutations
+ * rescheduling themselves: a scheduled mutation due a few milliseconds ahead can leave the
+ * scheduler idle for five seconds (measured), and a batch's optimistic concurrency retries run in
+ * the action's own call.
  */
 export class Driver {
   /** Each field's batch limit: halved by a failed batch, doubled back by one that succeeds. */
@@ -35,6 +47,8 @@ export class Driver {
   readonly #placing = new Map<string, Id<"queue">[]>();
   /** Fields whose batch failed: the list read while it ran lacks its records, so it lists again. */
   readonly #failed = new Set<string>();
+  /** Records whose refusal failed, left queued for the next term. */
+  readonly #resting = new Set<Id<"queue">>();
   #started = 0;
   #known: Listing = [];
   #refused = false;
@@ -46,10 +60,19 @@ export class Driver {
   ) {}
 
   /**
-   * The driver's row when a wake with `handles` starts a term: no driver runs with them, or its
-   * job ended, and a record is queued. A wake that finds one running with them writes nothing.
+   * Whether a call with `handles` has a term to start: no driver runs with them, or its job ended,
+   * and a record is queued. Read on a stale view (`Owed.check`), so the queue read meets no push.
    */
-  static async due(
+  static async due(this: void, db: QueryCtx["db"], handles: Handles | undefined): Promise<boolean> {
+    if ((await Driver.#starting(db, handles)) === null) return false;
+    return (await db.query("queue").withIndex("by_field").first()) !== null;
+  }
+
+  /**
+   * The driver's row when a wake with `handles` starts a term: no driver runs with them, or its
+   * job ended. A wake that finds one running with them writes nothing.
+   */
+  static async #starting(
     this: void,
     db: QueryCtx["db"],
     handles: Handles | undefined,
@@ -58,18 +81,22 @@ export class Driver {
     if (driver === null) return null;
     const same =
       driver.handles?.version === handles?.version && driver.handles?.retire === handles?.retire;
-    if (driver.running && same) {
-      // A driver whose job is gone (it failed, or was canceled) runs nothing: start another.
-      const job = driver.job === undefined ? null : await db.system.get(driver.job);
-      if (job === null || job.state.kind === "pending" || job.state.kind === "inProgress")
-        return null;
-    }
-    return (await db.query("queue").withIndex("by_field").first()) === null ? null : driver;
+    if (!driver.running || !same) return driver;
+    // A driver whose job is gone (it failed, or was canceled) runs nothing: start another.
+    const job = driver.job === undefined ? null : await db.system.get(driver.job);
+    return job === null || job.state.kind === "pending" || job.state.kind === "inProgress"
+      ? null
+      : driver;
   }
 
-  /** Starts the next term with `handles` when one is due (`due`). */
+  /**
+   * Starts the next term with `handles` unless one runs with them. It reads only the driver's
+   * row and job, never a queue, so no push's enqueue meets it: a push's wake follows the record it
+   * queued, and a revive follows a stale view that found one (`due`); a term that finds every
+   * queue empty lists, stops and ends.
+   */
   static async wake(this: void, ctx: MutationCtx, handles: Handles | undefined): Promise<void> {
-    const driver = await Driver.due(ctx.db, handles);
+    const driver = await Driver.#starting(ctx.db, handles);
     if (driver === null) return;
     const term = driver.term + 1;
     const job = await ctx.scheduler.runAfter(0, internal.sequencer.drive, {
@@ -108,32 +135,55 @@ export class Driver {
             this.#running.delete(field);
             this.#placing.delete(field);
           },
-          (error: unknown) => {
-            // A batch that failed placed nothing: it lost its optimistic concurrency retries, ran
-            // past Convex's time limit, or a version of its text was refused (a document past
-            // Convex's size). Its field runs again half as large, so a batch that
-            // cannot fit shrinks to one record, and no other field waits on it. Dying here would
-            // leave the driver marked running with nothing driving it.
-            console.error(`sequencer: a batch of ${field} failed; running a smaller one`, error);
-            if (Search.moved(error)) this.#refused = true;
-            this.#limits.set(field, Math.max(1, Math.floor(limit / 2)));
-            this.#failed.add(field);
-            this.#running.delete(field);
-            this.#placing.delete(field);
-          },
+          (error: unknown) => this.#fail(field, batch, limit, error),
         ),
     );
   }
 
-  async #list(): Promise<Listing> {
+  /**
+   * A batch that failed placed nothing: it lost its optimistic concurrency retries, ran past
+   * Convex's time limit, or a version of its text was refused (a document past Convex's size, or
+   * the app's own versions function throwing). Its field runs again half as large, so a batch that
+   * cannot be placed shrinks to one record, whose failure is its own and refuses it; no other field
+   * waits on it. Dying here would leave the driver marked running with nothing driving it.
+   */
+  async #fail(field: string, batch: Id<"queue">[], limit: number, error: unknown): Promise<void> {
+    console.error(`sequencer: a batch of ${batch.length} of ${field} failed`, error);
+    const [only] = batch;
+    if (Search.moved(error)) this.#refused = true;
+    else if (batch.length === 1 && only !== undefined) await this.#refuse(field, only);
+    else this.#limits.set(field, Math.max(1, Math.floor(limit / 2)));
+    this.#failed.add(field);
+    this.#running.delete(field);
+    this.#placing.delete(field);
+  }
+
+  async #refuse(field: string, id: Id<"queue">): Promise<void> {
+    try {
+      await this.ctx.runMutation(internal.sequencer.reject, {
+        field,
+        id,
+        ...(this.handles === undefined ? {} : { handles: this.handles }),
+      });
+    } catch (error) {
+      console.error(
+        `sequencer: refusing a record of ${field} failed; it waits for a new term`,
+        error,
+      );
+      if (Search.moved(error)) this.#refused = true;
+      else this.#resting.add(id);
+    }
+  }
+
+  async #list(limit: number): Promise<Listed> {
     try {
       return await this.ctx.runQuery(internal.sequencer.queued, {
-        limit: LIMITS.sequencerBatch,
-        after: [...this.#placing.values()].flat(),
+        limit,
+        after: [...this.#placing.values()].flat().concat([...this.#resting]),
       });
     } catch (error) {
       console.error("sequencer: listing the queues failed", error);
-      return [];
+      return { term: this.term, listing: [] };
     }
   }
 
@@ -157,7 +207,12 @@ export class Driver {
           )
             this.#start(field, ids);
       }
-      this.#known = await this.#list();
+      const listed = await this.#list(LIMITS.sequencerBatch);
+      if (listed.term !== term) {
+        await Promise.all(this.#running.values());
+        return;
+      }
+      this.#known = listed.listing;
       for (const { field, ids } of this.#known)
         if (!this.#running.has(field) && ids.length > 0) this.#start(field, ids);
       if (this.#running.size > 0) continue;
@@ -166,9 +221,9 @@ export class Driver {
         // A record queued before the stop is in this list; one queued after it wakes a driver. A
         // list that failed may have missed one, so the driver resumes.
         const left = await ctx
-          .runQuery(internal.sequencer.queued, { limit: 1, after: [] })
+          .runQuery(internal.sequencer.queued, { limit: 1, after: [...this.#resting] })
           .catch(() => undefined);
-        if (left?.length === 0) return;
+        if (left?.listing.length === 0 || (left !== undefined && left.term !== term)) return;
         if (!(await ctx.runMutation(internal.sequencer.resume, { term }))) return;
         this.#known = [];
       } catch (error) {

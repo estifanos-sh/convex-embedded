@@ -39,6 +39,8 @@ import { Tops } from "./tops";
 interface Waiting {
   readonly record: Placing;
   readonly entry?: Id<"queue">;
+  /** Refused whole, as one whose placement alone crosses a limit is. */
+  readonly refused?: boolean;
 }
 
 /**
@@ -330,12 +332,15 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     // before it. A first record that cannot fit alone is refused (docs/laws/fields.md, Refusal).
     const placed: Row[] = [];
     let bytes = Log.page(doc.field);
-    for (const [at, { record }] of waiting.entries()) {
+    for (const [at, { record, refused }] of waiting.entries()) {
       if (at > 0 && !(await meter.reserve(Meter.STEP))) break;
-      const row = await head.fit(
-        (field) => Composite.#place(field, record, doc.seq + at + 1),
-        (held) => bytes + Log.row(held) <= LIMITS.documentBytes,
-      );
+      const row =
+        refused === true
+          ? undefined
+          : await head.fit(
+              (field) => Composite.#place(field, record, doc.seq + at + 1),
+              (held) => bytes + Log.row(held) <= LIMITS.documentBytes,
+            );
       if (row === undefined) {
         const first = waiting[0];
         if (at === 0 && first !== undefined) {

@@ -13,9 +13,18 @@ term, then lists once more, and resumes for a record queued before its stop; a r
 it wakes a fresh driver. Its batches call the search handles its wake was handed ("Search",
 Handles): a wake whose handles are not the running term's starts the next term, and a term a batch
 of which is refused `EMBEDDED_DEFINITION` stops at once, for the next push's wake or the next
-device call that hands the component handles (`revive`). A batch that fails otherwise (its
-optimistic concurrency retries lost, Convex's time limit, a version of its text refused) fails its
-field alone: the field runs again half as large, and every other field's batches go on. A push's first read-ahead reads on its snapshot, so a batch meets a push
+device call that hands the component handles (`revive`). Each list carries the driver row's term,
+and a term that lists a newer one starts no batch: it ends once the batches it already started do,
+so at most one term starts batches. A wake reads the driver's row and job and no queue, so it meets
+no push. A batch that fails otherwise (its optimistic concurrency retries lost, Convex's time
+limit, a version of its text refused) fails its field alone: the field runs again half as large,
+and every other field's batches go on. A batch of one record that fails is that record's own
+failure, the event that decides it, with no count and no clock: the record is refused
+(`sequencer.reject`), placed as a Head of its Head writer that writes nothing ("Fields", Refusal),
+which its device archives as a `rejected` revision, and the field's chain goes on past it, so a
+record that cannot be placed costs at most one failed batch per halving of `sequencerBatch` and
+one refusal. A refusal that itself fails leaves the record queued, out of the term's lists, for
+the next term a wake starts. A push's first read-ahead reads on its snapshot, so a batch meets a push
 only by moving a floor past the oldest version a record's `B` stands on, or under a later read-ahead
 segment or `ahead`, which read in the push's transaction what the call's own records wrote.
 The bounds the driver and its answers keep are declared protocol bounds (`LIMITS`:

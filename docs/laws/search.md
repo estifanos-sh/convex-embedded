@@ -174,8 +174,16 @@ below): `embedded:version` writes one, and `embedded:retire` deletes versions.
   device call that hands the component handles but queues nothing (a push's `begin`, a snapshot
   `open` and `close`, `unpin`, a replica's `remove`, `contracts.reset`) reads, on a stale view
   that conflicts with nothing, whether a term is due with its handles while records are queued,
-  or anything is owed, and only then schedules `revive`, which wakes the sequencer as a push's
-  wake does and runs each owed settlement and pass again with its handles. Until then a `retire`
+  and in its own transaction whether anything is owed (the `owed` set, which only a refused job
+  and a `revive` write, never a push), and only then schedules `revive`, which wakes the sequencer
+  as a push's wake does when the term was due and runs each owed settlement and pass again with
+  its handles, holding back in each step the scheduled function and its arguments, and the
+  `revive` that carries the rest, against Convex's limits. A record queued past the stale view woke
+  the sequencer itself when its push queued it, so a lagging view misses nothing a call must start.
+  A refusal Convex words so that `FunctionHandleNotFound` is not recognised fails its batch as
+  any other failure does ("Retention", the driver): the field shrinks to one record, whose
+  refusal fails the same way and leaves it queued for the next term, so each queued record costs
+  two failed calls a term and nothing loops. Until then a `retire`
   so ended is still adopted ("Adoption"), and a `reap` so ended is scheduled again by the next
   wake of its pass, which reads the job (`detached.job`); a reset slice reads `stalled`
   ("Contracts", Reset). A schema that searches no collaborative text hands none,

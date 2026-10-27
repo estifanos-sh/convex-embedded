@@ -52,7 +52,12 @@ export class Place {
   /** One batch of queued records `waiting`, at most what the meter leaves room for. */
   async batch(
     doc: Head,
-    waiting: readonly { readonly record: Doc<"records">; readonly entry: Id<"queue"> }[],
+    waiting: readonly {
+      readonly record: Doc<"records">;
+      readonly entry: Id<"queue">;
+      /** Refused whole, as one whose placement alone crosses a limit is. */
+      readonly refused?: boolean;
+    }[],
   ): Promise<void> {
     const reclaims = await this.#ancestry(waiting.map(({ record }) => record.writer));
     const head = await Descent.open(
@@ -69,10 +74,13 @@ export class Place {
     // bound waits for the next batch.
     let bytes = Log.page(doc.field);
     const fits = (row: Row): boolean => bytes + Log.row(row) <= LIMITS.documentBytes;
-    for (const [at, { record, entry }] of waiting.entries()) {
+    for (const [at, { record, entry, refused }] of waiting.entries()) {
       const placed = seq + 1;
       const edits = decodeResolved(Bytes.of(record.changes));
-      let row = await head.fit((text) => Place.#place(text, record, edits, placed), meter, fits);
+      let row =
+        refused === true
+          ? undefined
+          : await head.fit((text) => Place.#place(text, record, edits, placed), meter, fits);
       // A record whose placement alone crosses a Convex limit is refused (docs/laws/fields.md,
       // Refusal): a Head that writes nothing, which its device archives, never placed in part. A
       // later one waits.

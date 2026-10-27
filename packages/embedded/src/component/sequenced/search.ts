@@ -383,7 +383,10 @@ export class Search {
    * (`moved`); any other failure is the mutation's own, a row's data its insert refuses, and fails
    * the call as it is. Convex refuses such a handle before the callee runs (convex-backend
    * `crates/model/src/components/handles.rs`, `function_handle_not_found`), as a catchable error
-   * whose text is its whole message.
+   * whose text is its whole message, matched as a part of it in case a release adds to it. A
+   * refusal so worded that this misses fails its batch as any other failure does: the driver
+   * shrinks it to one record, whose refusal fails the same way and leaves it queued for the next
+   * term (`Driver`), so it costs each queued record two failed calls a term, never a loop.
    */
   async #call(handle: string, args: Record<string, unknown>): Promise<unknown> {
     if (!Search.#mutation(handle))
@@ -391,7 +394,8 @@ export class Search {
     try {
       return await this.ctx.runMutation(handle, args);
     } catch (error) {
-      if (!(error instanceof Error) || error.message !== "Function handle not found") throw error;
+      if (!(error instanceof Error) || !error.message.includes("Function handle not found"))
+        throw error;
       throw new ConvexError({
         code: "EMBEDDED_DEFINITION",
         message: `sequencer: the search versions function ${handle} names no function of this deployment`,

@@ -26,7 +26,7 @@ const CURED = "~cured";
  * The versions function the component calls by handle: `embedded.version`, refusing every version
  * of a title whose text holds `POISON` while its `run` does not end with `CURED`, as an
  * application's own data failure, so the `handles` check holds one searched row whose placements
- * fail while other rows place, until it cures it.
+ * fail while other rows place.
  */
 export const version = internalMutationGeneric({
   args: {

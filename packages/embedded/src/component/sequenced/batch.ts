@@ -33,6 +33,20 @@ export class Batch {
   ) {}
 
   async place(field: string, ids: readonly Id<"queue">[]): Promise<void> {
+    await this.#place(field, ids, false);
+  }
+
+  /**
+   * Refuse the queued record `id`, whose batch of one failed (`Driver`): placed as a Head of its
+   * Head writer that writes nothing (docs/laws/fields.md, Refusal), as one whose placement alone
+   * crosses a Convex limit is, so it leaves the queue, its device archives it, and the field's
+   * value is what it was.
+   */
+  async refuse(field: string, id: Id<"queue">): Promise<void> {
+    await this.#place(field, [id], true);
+  }
+
+  async #place(field: string, ids: readonly Id<"queue">[], refused: boolean): Promise<void> {
     const ctx = this.ctx;
     const entries = (await Promise.all(ids.map((id) => ctx.db.get(id)))).filter(
       (entry): entry is Doc<"queue"> => entry !== null,
@@ -48,7 +62,7 @@ export class Batch {
       const record = records[at];
       if (record === undefined || record === null)
         throw new EmbeddedInvariantError("sequencer: a queued record");
-      return { record, entry: entry._id };
+      return { record, entry: entry._id, refused };
     });
     if (Batch.text(doc)) await new Place(ctx, this.handles).batch(doc, waiting);
     else await Composite.place(ctx, doc, Batch.#kind(doc), waiting, false);

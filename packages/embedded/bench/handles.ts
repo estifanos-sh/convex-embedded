@@ -6,6 +6,7 @@ import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Lineage } from "../src/component/sequenced/lineage";
+import { LIMITS } from "../src/lib/limits";
 import { record } from "../src/lib/record";
 import { type Json, text } from "./runner/json";
 import { Footprint } from "./linear/footprint";
@@ -17,17 +18,24 @@ import { Verdict } from "./verdict";
 const seed = makeFunctionReference<"mutation">("titles:seed");
 const ids = makeFunctionReference<"query">("titles:ids");
 const edit = makeFunctionReference<"mutation">("titles:edit");
-const move = makeFunctionReference<"mutation">("titles:move");
+const archive = makeFunctionReference<"query">("titles:archive");
 const stats = makeFunctionReference<"query">("sequencer:stats");
 const handed = makeFunctionReference<"query">("sequencer:handles");
 const begin = makeFunctionReference<"mutation">("sequencer:begin");
 const mark = makeFunctionReference<"mutation">("sequencer:mark");
 
-/** The mark that fails a title's versions, and the filter value that cures it (`linear/convex/embedded.ts`). */
+/** The mark that fails a title's versions (`linear/convex/embedded.ts`). */
 const POISON = "\u2620";
-const CURED = "~cured";
-/** Keystrokes the second device types offline into its title while the poisoned record waits. */
+/** Keystrokes the second device types offline into its title while the poisoned record fails. */
 const TYPED = 100;
+/**
+ * Keystrokes the first device types offline at the start of its title after the poisoned one,
+ * which pushes them in one call behind it: a full batch whose every halving holds the poisoned
+ * record first.
+ */
+const BEHIND = LIMITS.sequencerBatch - 1;
+/** Keystrokes typed behind the second poisoned record, so its term is still placing at the begin. */
+const BACKLOG = 200;
 const BASE32 = "0123456789abcdefghjkmnpqrstvwxyz";
 const COUNTED = [
   "sequencer:begin",
@@ -36,6 +44,7 @@ const COUNTED = [
   "sequencer:wake",
   "sequencer:drive",
   "sequencer:sequence",
+  "sequencer:reject",
   "sequencer:relay",
   "sequencer:stop",
   "sequencer:resume",
@@ -48,18 +57,22 @@ type Handles = { version: string; retire: string };
  * The `handles` check (docs/laws/search.md, Handles; docs/laws/retention.md, the driver):
  *
  * 1. `poison`: a device types `POISON` into a title, whose every version the bench's versions
- *    function then refuses (an application's own data failure): its record queues and every batch
- *    of it fails. A second device types `TYPED` keystrokes offline into another title and comes
- *    back: every one of them is placed, the poisoned record's field failing alone, and the
- *    poisoned record stays queued.
- * 2. `stale`: a device call that queues nothing (`begin`) hands the component handles naming no
- *    function (this deployment's, their ids altered): the term it starts is refused and stops,
- *    with the poisoned record queued. Once the older term has ended too (its relay void), a hosted
- *    filter write cures the title, and no push follows: a `begin` with this deployment's handles
- *    alone places its record.
+ *    function then refuses (an application's own data failure), and `BEHIND` keystrokes after it
+ *    at the title's start, all offline, then comes back. The poisoned record's field halves its
+ *    batch down to that record alone, which fails and is refused: its device archives it as a
+ *    `rejected` revision, the keystrokes behind it are placed, and no batch fails after the
+ *    refusal. A second device types `TYPED` keystrokes offline into another title and comes back:
+ *    every one of them is placed.
+ * 2. `stale`: the device poisons the title again, with `BACKLOG` keystrokes behind, and as the
+ *    term placing them first fails, a device call that queues nothing (`begin`) hands the
+ *    component handles naming no function (this deployment's, their ids altered): the term it
+ *    starts is refused and stops, and the older term, superseded, starts no batch past its next
+ *    list and ends without a relay.
+ * 3. `begin`: a `begin` with this deployment's handles alone, and no push, starts a term that
+ *    refuses the second poisoned record and places what was left behind it.
  *
  * Every call of the sequencer's driver is counted from the function log, each phase between two
- * fences (`sequencer:mark`).
+ * fences (`sequencer:mark`); a batch is its term's by the drive that called it.
  */
 export class HandlesCheck {
   constructor(private readonly setting: Setting) {}
@@ -89,11 +102,17 @@ export class HandlesCheck {
     const [poisoned] = (await hosted.query(ids, { run: poisonRun })) as Titled[];
     const [typed] = (await hosted.query(ids, { run: `${run}:t` })) as Titled[];
     if (poisoned === undefined || typed === undefined) verdict.fail("the seeded titles are gone");
-    const poisonField = Lineage.ref("titles", poisoned.id, "title");
     const typedField = Lineage.ref("titles", typed.id, "title");
     const poisonPlace = { table: "titles", id: poisoned.id, field: "title" };
     const seq = async (field: string) =>
       (record(await hosted.query(stats, { field }))?.seq as number | undefined) ?? -1;
+    const poison = async (device: Replica, at: number, behind: string) => {
+      await device.online(false);
+      await device.mutation(edit, { id: poisoned.id, pos: at, remove: 0, text: POISON });
+      for (let n = 0; n < behind.length; n += 1)
+        await device.mutation(edit, { id: poisoned.id, pos: 0, remove: 0, text: behind[n] ?? "" });
+      await device.online(true);
+    };
 
     phase = "poison";
     console.info("handles: phase poison");
@@ -101,21 +120,8 @@ export class HandlesCheck {
     const first = new Replica(join(stores, `handles-first-${run}.db`), url);
     await first.open(true);
     await first.until<Titled[]>(ids, { run: poisonRun }, (rows) => rows.length === 1);
-    const poisonSeq = await seq(poisonField);
-    // The device's call answers once its record is placed, so the check goes on without it: the
-    // deployment's first failed batch of the record says it queued.
-    const poisonWrite = first
-      .mutation(edit, { id: poisoned.id, pos: title.length, remove: 0, text: ` ${POISON}` })
-      .then(
-        () => undefined,
-        (error: unknown) => String(error).slice(0, 300),
-      );
-    await HandlesCheck.until(log, fenceA, (events) =>
-      events.some(
-        (event) =>
-          event.identifier === "sequencer:sequence" && text(event.error).includes("poisoned"),
-      ),
-    );
+    // The watch holds the title on the device while it types offline.
+    const holding = first.watch(ids, { run: poisonRun }, () => {});
     const second = new Replica(join(stores, `handles-second-${run}.db`), url);
     await second.open(true);
     await second.until<Titled[]>(ids, { run: `${run}:t` }, (rows) => rows.length === 1);
@@ -124,15 +130,25 @@ export class HandlesCheck {
     for (let at = 0; at < TYPED; at += 1)
       await second.mutation(edit, { id: typed.id, pos: 5, remove: 0, text: "z" });
     const expected = `alpha${"z".repeat(TYPED)} beta`;
+    const cleared = `${"y".repeat(BEHIND)}${title}`;
+    await poison(first, title.length, "y".repeat(BEHIND));
     await second.online(true);
-    await second.idle();
+    await HandlesCheck.landed(live, poisonRun, (rows) => rows[0]?.title === cleared);
     await HandlesCheck.landed(live, `${run}:t`, (rows) => rows[0]?.title === expected);
+    await first.idle();
+    await second.idle();
     const placedTyped = (await seq(typedField)) - typedSeq;
-    const poisonQueued = await first.ahead([poisonPlace]);
-    const poisonUnplaced = (await seq(poisonField)) === poisonSeq;
-    if (!poisonQueued) failures.push("the poisoned record left the queue");
-    if (!poisonUnplaced) failures.push("the poisoned record was placed");
-    const countedA = await HandlesCheck.counted(log, fenceA, hosted);
+    const archivedA = (await first.query(archive, { id: poisoned.id })) as string[];
+    if (archivedA.length !== 1 || !archivedA[0]?.includes(POISON))
+      failures.push(`poison: the device archived ${JSON.stringify(archivedA)}`);
+    if (await first.ahead([poisonPlace]))
+      failures.push("poison: the device still waits on a record");
+    const eventsA = await HandlesCheck.window(log, fenceA, hosted);
+    const poisonA = HandlesCheck.poison(eventsA);
+    if (poisonA.rejected !== 1) failures.push(`poison: ${poisonA.rejected} refusals, not 1`);
+    if (poisonA.after > 0)
+      failures.push(`poison: ${poisonA.after} poisoned batches after the refusal`);
+    const countedA = HandlesCheck.counted(eventsA);
 
     phase = "stale";
     console.info("handles: phase stale");
@@ -142,62 +158,52 @@ export class HandlesCheck {
       version: HandlesCheck.stale(real.version),
       retire: HandlesCheck.stale(real.retire),
     };
+    await poison(first, cleared.length, "w".repeat(BACKLOG));
+    await HandlesCheck.until(log, fenceB, (events) =>
+      events.some(
+        (event) =>
+          event.identifier === "sequencer:sequence" && text(event.error).includes("poisoned"),
+      ),
+    );
     await hosted.mutation(begin, { handles: stale });
-    // The stale term is refused and stops; the older term runs on until its relay bound and
-    // ends at its relay, void under the newer term, which writes nothing.
     phase = "superseded";
     console.info("handles: phase superseded");
-    const ended = await HandlesCheck.until(log, fenceB, (events) => {
-      const refused = events.some(
-        (event) =>
-          event.identifier === "sequencer:sequence" &&
-          text(event.error).includes("EMBEDDED_DEFINITION"),
-      );
-      const voided = events.some(
-        (event) =>
-          event.identifier === "sequencer:relay" &&
-          Number(record(event.usageStats)?.databaseWriteDocuments ?? 0) === 0,
-      );
-      return refused && voided;
-    });
-    const refusedError = text(
-      ended.find(
-        (event) =>
-          event.identifier === "sequencer:sequence" &&
-          text(event.error).includes("EMBEDDED_DEFINITION"),
-      )?.error,
-    ).slice(0, 300);
-    await hosted.mutation(move, { id: poisoned.id, run: `${poisonRun}${CURED}` });
-    const cured = await seq(poisonField);
+    await HandlesCheck.until(
+      log,
+      fenceB,
+      (events) => HandlesCheck.superseded(events) !== undefined,
+    );
+    const eventsB = await HandlesCheck.window(log, fenceB, hosted);
+    const terms = HandlesCheck.terms(eventsB);
+    if (terms.late > 1)
+      failures.push(`stale: the superseded term started ${terms.late} batches past the newer one`);
+    if (terms.relays > 0) failures.push(`stale: ${terms.relays} relays`);
     const stillQueued = await first.ahead([poisonPlace]);
-    if (!stillQueued) failures.push("the poisoned record was placed before the device's begin");
-    const countedB = await HandlesCheck.counted(log, fenceB, hosted);
+    const countedB = HandlesCheck.counted(eventsB);
 
     phase = "begin";
     console.info("handles: phase begin");
     const fenceC = await HandlesCheck.fence(log, hosted);
     await hosted.mutation(begin, { handles: real });
-    await new Promise<void>((resolve) => {
-      const stop = live.onUpdate(stats, { field: poisonField }, (answer) => {
-        if ((record(answer)?.seq as number | undefined) === undefined) return;
-        if ((record(answer)?.seq as number) <= cured) return;
-        stop();
-        resolve();
-      });
-    });
-    const poisonRefused = await poisonWrite;
-    if (poisonRefused !== undefined) failures.push(`the poisoned write failed: ${poisonRefused}`);
+    const done = `${"w".repeat(BACKLOG)}${cleared}`;
+    await HandlesCheck.landed(live, poisonRun, (rows) => rows[0]?.title === done);
     await first.idle();
-    const placedPoison = !(await first.ahead([poisonPlace]));
-    if (!placedPoison) failures.push("the begin placed nothing of the queued record");
-    const countedC = await HandlesCheck.counted(log, fenceC, hosted);
+    const archivedC = (await first.query(archive, { id: poisoned.id })) as string[];
+    if (archivedC.length !== 2)
+      failures.push(`begin: the device archived ${archivedC.length}, not 2`);
+    if (await first.ahead([poisonPlace]))
+      failures.push("begin: the device still waits on a record");
+    const eventsC = await HandlesCheck.window(log, fenceC, hosted);
+    const poisonC = HandlesCheck.poison(eventsC);
+    const countedC = HandlesCheck.counted(eventsC);
     clearTimeout(guard);
     const finished = performance.now();
 
+    holding();
     await first.close();
     await second.close();
     await live.close();
-    if (placedTyped < 1) failures.push(`the second device's title moved ${placedTyped} seqs`);
+    if (placedTyped < TYPED) failures.push(`the second device's title moved ${placedTyped} seqs`);
     const measured: Row = {
       browser: "node",
       scale,
@@ -222,12 +228,13 @@ export class HandlesCheck {
         poison: {
           typed: TYPED,
           typedSeqs: placedTyped,
-          poisonQueued,
-          poisonUnplaced,
+          behind: BEHIND,
+          archived: archivedA.length,
+          ...poisonA,
           counted: countedA,
         },
-        stale: { refusedError, stillQueued, counted: countedB },
-        begin: { placedPoison, counted: countedC },
+        stale: { backlog: BACKLOG, ...terms, stillQueued, counted: countedB },
+        begin: { archived: archivedC.length, ...poisonC, counted: countedC },
       },
     };
     if (out !== undefined) {
@@ -237,6 +244,77 @@ export class HandlesCheck {
     }
     console.info(`check handles: ${JSON.stringify(report.check)}`);
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /**
+   * The poisoned batches of `events` (each failure of the versions function), the refusals, and
+   * how many poisoned batches failed after the last refusal.
+   */
+  static poison(events: readonly Json[]) {
+    const failed = events.filter(
+      (event) =>
+        event.identifier === "sequencer:sequence" && text(event.error).includes("poisoned"),
+    );
+    const rejects = events.filter(
+      (event) => event.identifier === "sequencer:reject" && !HandlesCheck.failed(event),
+    );
+    const last = Math.max(...rejects.map((event) => Number(event.timestamp)));
+    return {
+      failed: failed.length,
+      rejected: rejects.length,
+      after: failed.filter((event) => Number(event.timestamp) > last).length,
+    };
+  }
+
+  /**
+   * The newer term's refused batch, and the drive of the term it superseded: one that called
+   * batches of its own and ended with neither a stop nor a relay, its end void.
+   */
+  static superseded(events: readonly Json[]): { newer: Json; old: Json } | undefined {
+    const newer = events.find(
+      (event) =>
+        event.identifier === "sequencer:sequence" &&
+        text(event.error).includes("EMBEDDED_DEFINITION"),
+    );
+    if (newer === undefined) return undefined;
+    const old = events.find((drive) => {
+      if (drive.identifier !== "sequencer:drive" || drive.executionId === newer.parentExecutionId)
+        return false;
+      const called = events.filter((event) => event.parentExecutionId === drive.executionId);
+      return (
+        called.some((event) => event.identifier === "sequencer:sequence") &&
+        !called.some(
+          (event) =>
+            event.identifier === "sequencer:stop" || event.identifier === "sequencer:relay",
+        )
+      );
+    });
+    return old === undefined ? undefined : { newer, old };
+  }
+
+  /**
+   * The superseded term of `events`: the batches (sequence and reject) it called, how many of
+   * them began after the newer term's refused batch began (`late`), and the relays of the phase.
+   */
+  static terms(events: readonly Json[]) {
+    const began = (event: Json) => Number(event.timestamp) - Number(event.executionTime ?? 0);
+    const found = HandlesCheck.superseded(events);
+    const ours = events.filter(
+      (event) =>
+        (event.identifier === "sequencer:sequence" || event.identifier === "sequencer:reject") &&
+        event.parentExecutionId === found?.old.executionId,
+    );
+    const from = found === undefined ? Infinity : began(found.newer);
+    return {
+      drives: events.filter((event) => event.identifier === "sequencer:drive").length,
+      supersededBatches: ours.length,
+      late: ours.filter((event) => began(event) > from).length,
+      relays: events.filter((event) => event.identifier === "sequencer:relay").length,
+    };
+  }
+
+  static failed(this: void, event: Json): boolean {
+    return !(event.error === undefined || event.error === null || event.error === "");
   }
 
   /** Resolves once the deployment's titles of `run` satisfy `reached`. */
@@ -360,21 +438,25 @@ export class HandlesCheck {
     return since;
   }
 
-  /**
-   * The component's driver calls the log holds from `since` to a fence written now, by function:
-   * how many succeeded and failed, and the documents and bytes each read in all.
-   */
-  static async counted(log: string, since: number, hosted: ConvexHttpClient) {
+  /** The log's completions from `since` to a fence written now. */
+  static async window(log: string, since: number, hosted: ConvexHttpClient): Promise<Json[]> {
     const to = await HandlesCheck.fence(log, hosted);
+    return HandlesCheck.lines(log, since).filter((event) => Number(event.timestamp) < to);
+  }
+
+  /**
+   * The component's driver calls of `events`, by function: how many succeeded and failed, and the
+   * documents and bytes each read in all.
+   */
+  static counted(events: readonly Json[]) {
     const counted: Record<string, { ok: number; failed: number; read: number; bytes: number }> = {};
-    for (const event of HandlesCheck.lines(log, since)) {
+    for (const event of events) {
       const name = String(event.identifier);
       if (event.componentPath !== "embedded" || !COUNTED.includes(name)) continue;
-      if (Number(event.timestamp) >= to) continue;
       const usage = record(event.usageStats) ?? {};
       const row = (counted[name] ??= { ok: 0, failed: 0, read: 0, bytes: 0 });
-      if (event.error === undefined || event.error === null || event.error === "") row.ok += 1;
-      else row.failed += 1;
+      if (HandlesCheck.failed(event)) row.failed += 1;
+      else row.ok += 1;
       row.read += Number(usage.databaseReadDocuments ?? 0);
       row.bytes += Number(usage.databaseReadBytes ?? 0);
     }

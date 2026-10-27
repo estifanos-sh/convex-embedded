@@ -1,12 +1,14 @@
 import { makeFunctionReference } from "convex/server";
 import { type GenericId, v } from "convex/values";
 
-import { replicated } from "./_embedded/titles";
+import { replicated, revisions } from "./_embedded/titles";
 
 const edited = makeFunctionReference<
   "mutation",
   { id: GenericId<"titles">; pos: number; remove: number; text: string }
 >("titles:edit");
+
+const history = revisions("titles");
 
 /** The most rows one search answers in the `search` check. */
 const RESULTS = 25;
@@ -186,6 +188,22 @@ export const remove = replicated.mutation({
   handler: async (ctx, { id }) => {
     await ctx.db.delete(id);
     return null;
+  },
+});
+
+/** The title of each `rejected` revision of title `id`: the after-images its device archived. */
+export const archive = replicated.query({
+  args: { id: v.id("titles") },
+  handler: async (ctx, { id }) => {
+    const titles: string[] = [];
+    for (let cursor: string | null = null, done = false; !done;) {
+      const listed = await history.list(ctx, id, { numItems: 256, cursor });
+      for (const revision of listed.page)
+        if (revision.origin === "rejected") titles.push(revision.value?.title ?? "");
+      cursor = listed.continueCursor;
+      done = listed.isDone;
+    }
+    return titles;
   },
 });
 

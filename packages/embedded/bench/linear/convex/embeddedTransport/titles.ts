@@ -7,6 +7,7 @@ import * as $app from "../titles.js";
 
 const $transports = Transport.of($app, "titles", [
   "annotate",
+  "archive",
   "cut",
   "edit",
   "found",
@@ -24,6 +25,7 @@ const $transports = Transport.of($app, "titles", [
 
 export const {
   annotate,
+  archive,
   cut,
   edit,
   found,
