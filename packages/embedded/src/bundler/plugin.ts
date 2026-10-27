@@ -57,25 +57,29 @@ export class Plugin implements Bundler {
   /** Re-roots the application when the host resolves a root other than the working directory. */
   configure(root: string): void {
     const application = new Application(this.input, root);
-    if (application.root === this.application.root) return;
-    this.application = application;
-    this.project = undefined;
-    this.state = { kind: "idle" };
+    if (application.root !== this.application.root) this.reset(application);
   }
 
-  /** The bundle of the current root, opened and its generated contract written once. */
+  /**
+   * The bundle of the current root, opened and its generated contract written once. An open that
+   * an invalidation or a re-rooting overtook writes nothing and answers the newer open's bundle.
+   */
   open(): Promise<Bundle> {
     if (this.state.kind === "ready") return Promise.resolve(this.state.bundle);
     if (this.state.kind === "pending") return this.state.bundle;
-    const bundle = this.application.project().then(async (project) => {
+    const bundle: Promise<Bundle> = this.application.project().then(async (project) => {
+      if (!this.opening(bundle)) return this.open();
       this.project = project;
       const opened = await Bundle.open(project);
+      if (!this.opening(bundle)) return this.open();
       // The device bundle the compile builds imports the contract, which a fresh project lacks.
       await opened.generated.write();
+      if (!this.opening(bundle)) return this.open();
       await opened.compile(this.signingKey);
+      if (!this.opening(bundle)) return this.open();
       await opened.generated.write();
-      if (this.state.kind === "pending" && this.state.bundle === bundle)
-        this.state = { bundle: opened, kind: "ready" };
+      if (!this.opening(bundle)) return this.open();
+      this.state = { bundle: opened, kind: "ready" };
       return opened;
     });
     this.state = { bundle, kind: "pending" };
@@ -83,13 +87,18 @@ export class Plugin implements Bundler {
   }
 
   /**
-   * Forgets the open bundle when `file` is a source of it, the schema among them; says whether it
-   * was. The files the bundle writes are none: writing them reopens nothing.
+   * Forgets the open bundle when `file` is a source of it, the schema among them, or a file that
+   * decides where the application is (`Application.reads`); says whether it was. The files the
+   * bundle writes are none: writing them reopens nothing.
    */
   invalidate(file: string): boolean {
+    const resolved = path.resolve(file);
+    if (this.application.reads(resolved)) {
+      this.reset(new Application(this.input, this.application.root));
+      return true;
+    }
     const { project } = this;
     if (project === undefined) return false;
-    const resolved = path.resolve(file);
     if (resolved === project.generatedPath || project.generates(resolved)) return false;
     const source =
       project.source(resolved) ||
@@ -150,6 +159,16 @@ export class Plugin implements Bundler {
       const file = Virtual.facade.decode(id.slice(1));
       return file === undefined ? null : (bundle.virtual.facade(file) ?? null);
     });
+  }
+
+  private reset(application: Application): void {
+    this.application = application;
+    this.project = undefined;
+    this.state = { kind: "idle" };
+  }
+
+  private opening(bundle: Promise<Bundle>): boolean {
+    return this.state.kind === "pending" && this.state.bundle === bundle;
   }
 
   private use<T>(read: (bundle: Bundle) => T): T | Promise<T> {

@@ -5,23 +5,24 @@ struct ApplicationError: Error, CustomStringConvertible {
   let description: String
 }
 
-/// The application a plugin packs or generates for: its root, the nearest directory from `start`
-/// upward whose `node_modules` holds `@estifanos-sh/convex-embedded`; its Convex directory,
-/// `convex.json`'s `functions` there or `convex`; and its device-only functions, `local` there
-/// when present.
+/// The application a plugin packs or generates for. Its root is the nearest directory from `start`
+/// upward whose `node_modules` holds `@estifanos-sh/convex-embedded`, as Node resolves the package;
+/// the rest (the functions directory, the device-only functions) is the package's own rule, which
+/// `platform.mjs` in that installation applies, the one the Vite and Metro adapters follow.
 struct Application {
-  static let package = "node_modules/@estifanos-sh/convex-embedded/package.json"
+  static let package = "node_modules/@estifanos-sh/convex-embedded"
   // An Xcode build inherits launchd's PATH, which holds neither Homebrew's nor the node installer's
   // directory.
   static let installed = ["/opt/homebrew/bin", "/usr/local/bin"]
 
   let root: Path
-  let convex: String
-  let local: [String]
+  let program: Path
 
   init(from start: Path) throws {
     var directory = start
-    while !FileManager.default.fileExists(atPath: directory.appending(Application.package).string) {
+    while !FileManager.default.fileExists(
+      atPath: directory.appending(Application.package, "package.json").string)
+    {
       let parent = directory.removingLastComponent()
       if parent == directory {
         throw ApplicationError(
@@ -30,24 +31,35 @@ struct Application {
       directory = parent
     }
     root = directory
-    convex = try Application.functions(root.appending("convex.json")) ?? "convex"
-    var isDirectory: ObjCBool = false
-    let present = FileManager.default.fileExists(
-      atPath: root.appending("local").string, isDirectory: &isDirectory)
-    local = present && isDirectory.boolValue ? ["local"] : []
+    program = root.appending(Application.package, "dist", "internal", "platform.mjs")
   }
 
-  static func functions(_ file: Path) throws -> String? {
-    guard let data = FileManager.default.contents(atPath: file.string) else { return nil }
-    let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-    return json?["functions"] as? String
+  /// Runs `platform.mjs` with `arguments` after the command and the root, answering its output.
+  @discardableResult
+  func run(_ command: String, _ arguments: [String] = []) throws -> String {
+    let process = Process()
+    let output = Pipe()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    process.arguments = ["node", program.string, command, root.string] + arguments
+    process.environment = ProcessInfo.processInfo.environment.merging(["PATH": Application.path]) {
+      $1
+    }
+    process.standardOutput = output
+    try process.run()
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    if process.terminationStatus != 0 {
+      throw ApplicationError(
+        description: "platform.mjs \(command) exited \(process.terminationStatus)")
+    }
+    return String(decoding: data, as: UTF8.self)
   }
 
-  /// Every file under the Convex and device-only directories.
-  var sources: [Path] {
-    ([convex] + local).flatMap { name in
+  /// Every file under the functions and device-only directories.
+  func sources() throws -> [Path] {
+    try run("sources").split(separator: "\n").flatMap { directory in
       FileManager.default.enumerator(
-        at: URL(fileURLWithPath: root.appending(name).string), includingPropertiesForKeys: nil)?
+        at: URL(fileURLWithPath: String(directory)), includingPropertiesForKeys: nil)?
         .compactMap { ($0 as? URL)?.path }.map(Path.init) ?? []
     }
   }

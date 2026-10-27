@@ -17,7 +17,7 @@ export default defineConfig({
 The adapter finds the application as Convex's CLI does from Vite's root: the functions directory
 is `convex.json`'s `functions` (default `convex/`), the schema is its `schema.ts`, which the
 adapter evaluates again whenever it changes, and the device-only functions are those under
-`local/` when it exists. It discovers device-capable functions and writes, beside the schema:
+`local/` beside the functions directory when it exists. It discovers device-capable functions and writes, beside the schema:
 
 - `convex/embedded.generated.ts`, the contract: the schema's layout, the function manifest, the
   module graph's hash, and the `local` builder device-only functions import;

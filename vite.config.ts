@@ -5,8 +5,6 @@ const ignorePatterns = [
   ".claude/**",
   "**/convex/_generated/**",
   "packages/embedded/src/component/_generated/**",
-  // A link to packages/kotlin/gradle/pack.ts, checked there.
-  "packages/swift/Plugins/PackConvexEmbedded/pack.ts",
 ];
 
 // Read time through `lib/time.ts` (AGENTS.md, "Time").
@@ -100,15 +98,6 @@ export default defineConfig({
         files: ["packages/*/src/**"],
         rules: {
           "shape/no-namespace-object": "error",
-        },
-      },
-      {
-        // The Gradle front imports the application's schema and the installed package's bundler by
-        // a path computed at run time, which the type checker cannot see through.
-        files: ["packages/kotlin/gradle/**"],
-        rules: {
-          "typescript/no-unsafe-assignment": "off",
-          "typescript/no-unsafe-member-access": "off",
         },
       },
       {

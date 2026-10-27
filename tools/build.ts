@@ -1209,8 +1209,7 @@ const swiftRelease = (version: string | undefined, dir: string | undefined): voi
   );
   for (const name of ["Sources", "Plugins"])
     cpSync(join(SWIFT, name), join(tree, name), { recursive: true });
-  // The plugins share files by links in the checkout (the packer's into packages/kotlin); the
-  // release holds the files.
+  // The plugins share `Application.swift` by a link in the checkout; the release holds the file.
   for (const file of readdirSync(join(tree, "Plugins"), { recursive: true, encoding: "utf8" })) {
     const at = join(tree, "Plugins", file);
     if (!lstatSync(at).isSymbolicLink()) continue;

@@ -28,18 +28,33 @@ client.mutation("meta:updateLikes", mapOf("id" to id, "delta" to 1.0))
 the device keeps each user's rows and writes apart, as the [client](/guide/client#authentication)
 describes.
 
-The application's functions reach the app as a pack the build compiles. Apply the Gradle plugin
-from the app module, after the Android plugin:
+The application's functions reach the app as a pack the build compiles, through the Gradle plugin
+`dev.convex.embedded` in `packages/kotlin/plugin`. Include its build in the app's
+`settings.gradle.kts` and apply it to the app module beside the Android plugin:
 
 ```kotlin
-apply(from = "<path to packages/kotlin>/gradle/convex-embedded.gradle.kts")
-convexEmbedded { root.set(rootProject.layout.projectDirectory.dir("..")) }
+// settings.gradle.kts
+pluginManagement { includeBuild("<path to packages/kotlin>/plugin") }
+
+// app/build.gradle.kts
+plugins {
+    id("com.android.application")
+    id("dev.convex.embedded")
+}
 ```
 
-`root` is the directory whose `node_modules` hold `@estifanos-sh/convex-embedded`, `convex`
-(default `convex`) the Convex directory under it, `local` the device-only function directories and
-`name` the pack's name (default `convex-embedded`). The task runs `node` 24 or later, bundles the
-device functions and compiles them with the packer the package carries, into the app's assets.
+The plugin's root is the nearest directory from the project's upward whose `node_modules` holds
+`@estifanos-sh/convex-embedded`; from there the package finds the application as the Vite and Metro
+adapters do: `convex.json`'s `functions` (default `convex/`), its `schema.ts`, and `local/` beside
+it when it exists. `convexEmbedded { root.set(...); convex.set(...); local.set(...) }` overrides
+any of them, and `name` sets the pack's name (default `convex-embedded`). The tasks run `node` 24
+or later with the package's `dist/internal/platform.mjs`: each build bundles the device functions
+and compiles them with the packer the package carries, into the app's assets.
+
+An application with no web or Swift client writes the files `npx convex dev` deploys with
+`./gradlew generateConvexEmbedded`: `embedded.generated.ts`, `embeddedTransport/` and `_embedded/`
+beside the Convex functions, as the Vite and Metro adapters write them on every build. Run it
+after changing the functions, then push them.
 
 `EmbeddedStore.open(context, path, name)` names the store's path (default `embedded.store`, under
 the app's files' `convex-embedded` directory unless absolute) and the pack (default

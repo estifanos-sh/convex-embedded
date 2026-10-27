@@ -183,7 +183,7 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions | undefine
  * `convex/embeddedTransport/`, `convex/_embedded/`); commit them and never edit them. The
  * adapter finds the application as Convex's CLI does from the bundler's root: the functions
  * directory `convex.json` names (default `convex/`), its `schema.ts`, and the device-only
- * functions under `local/` when it exists; each option overrides what it finds. It reads
+ * functions under `local/` beside it when it exists; each option overrides what it finds. It reads
  * `convex/_generated`, so the first `convex dev --once` comes before the first build. A build of
  * an application it cannot compile for the device throws `EMBEDDED_DEFINITION`.
  *

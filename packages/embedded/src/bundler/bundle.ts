@@ -79,7 +79,7 @@ export class Bundle {
   readonly localExports: Record<string, string[]>;
   /**
    * Hash of the manifest plus every device source under its logical module id, used by the
-   * runtime identity: no checkout path, timestamp, or package version enters it.
+   * runtime identity: no checkout path, bundler root, timestamp, or package version enters it.
    */
   readonly moduleGraphHash: string;
   /**
@@ -130,7 +130,10 @@ export class Bundle {
     const hashed = [...graph.files].filter((file) => !Project.codegen(file));
     const modules = hashed.sort().map((file) => {
       const localModuleId = this.local(file);
-      const id = localModuleId ?? `app/${project.relative(file)}`;
+      // Relative to the functions directory, never the root: each host roots the same
+      // application elsewhere (Vite its app, Metro the workspace) and must write the same file.
+      const id =
+        localModuleId ?? `app/${path.relative(project.convexDir, file).split(path.sep).join("/")}`;
       const exports = (
         localModuleId === undefined ? [] : (this.localExports[localModuleId] ?? [])
       ).map((name) => ({ name, reference: `${localModuleId}:${name}` }));

@@ -21,7 +21,7 @@ let package = Package(
   targets: [
     .binaryTarget(name: "ConvexEmbeddedHost", path: "ConvexEmbedded.xcframework"),
     .target(name: "ConvexMobile", dependencies: ["ConvexEmbeddedHost"]),
-    .plugin(name: "PackConvexEmbedded", capability: .buildTool(), exclude: ["pack.ts"]),
+    .plugin(name: "PackConvexEmbedded", capability: .buildTool()),
     .plugin(
       name: "GenerateConvexEmbedded",
       capability: .command(
@@ -31,7 +31,6 @@ let package = Package(
         permissions: [
           .writeToPackageDirectory(
             reason: "Writes embedded.generated.ts, embeddedTransport/ and _embedded/")
-        ]),
-      exclude: ["generate.ts"]),
+        ])),
   ]
 )

@@ -33,9 +33,10 @@ describes.
 The application's functions reach the app as a pack the build compiles, through the package's two
 plugins, which take no options. Both find the application the same way: its root is the nearest
 directory, from the Xcode project's upward, whose `node_modules` holds
-`@estifanos-sh/convex-embedded` (`npm install` there first), its Convex directory is
-`convex.json`'s `functions` there or `convex`, and its device-only functions are its `local`
-directory when it has one. Both run `node` 24 or later, found on the build's `PATH`,
+`@estifanos-sh/convex-embedded` (`npm install` there first), and from there the package finds the
+rest as the Vite and Metro adapters do: `convex.json`'s `functions` (default `convex/`), its
+`schema.ts`, and `local/` beside it when it exists. Both run the package's
+`dist/internal/platform.mjs` with `node` 24 or later, found on the build's `PATH`,
 `/opt/homebrew/bin` or `/usr/local/bin`; Xcode asks once to trust each.
 
 - Add `PackConvexEmbedded` under the app target's Build Phases, Run Build Tool Plug-ins. Each

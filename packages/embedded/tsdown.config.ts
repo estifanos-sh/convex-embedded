@@ -26,6 +26,7 @@ const entry = {
   "devtools/index": "src/devtools.ts",
   "internal/device": "src/server/device/index.ts",
   "internal/local": "src/local/generated.ts",
+  "internal/platform": "src/bundler/platform.ts",
   "internal/replicated": "src/server/module.ts",
   "internal/transport": "src/server/transport.ts",
   local: "src/local.ts",

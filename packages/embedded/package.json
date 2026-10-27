@@ -56,6 +56,7 @@
     "dist/internal/device.mjs",
     "dist/internal/local.d.mts",
     "dist/internal/local.mjs",
+    "dist/internal/platform.mjs",
     "dist/internal/replicated.d.mts",
     "dist/internal/replicated.mjs",
     "dist/internal/transport.d.mts",

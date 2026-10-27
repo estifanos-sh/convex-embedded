@@ -207,7 +207,7 @@ export const toggle = local.mutation({
 
 **7. Configure Vite** in `vite.config.ts` with `plugins: [convexEmbedded()]`. The adapter finds
 your functions and schema as Convex's CLI does (`convex.json`'s `functions`, default `convex/`) and
-`local/` at the root, writes the generated files and bundles the worker, the WASM core and the
+`local/` beside them, writes the generated files and bundles the worker, the WASM core and the
 device pack. The demo's web app lives beside its functions rather than above them, so it names
 their directories:
 

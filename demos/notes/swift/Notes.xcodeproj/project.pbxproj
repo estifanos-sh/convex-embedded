@@ -133,7 +133,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\nexport PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\"\nrepo=\"$SRCROOT/../../..\"\nout=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\nif [ -f \"$repo/.env.local\" ]; then . \"$repo/.env.local\"; fi\nprintf %s \"${VITE_CONVEX_URL:-}\" > \"$out/deployment.txt\"\nnode \"$repo/packages/kotlin/gradle/pack.ts\" \"$repo/demos/notes/native\" ../convex \"$out\" convex-embedded ../local\n";
+			shellScript = "set -e\nexport PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\"\nrepo=\"$SRCROOT/../../..\"\nout=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\nif [ -f \"$repo/.env.local\" ]; then . \"$repo/.env.local\"; fi\nprintf %s \"${VITE_CONVEX_URL:-}\" > \"$out/deployment.txt\"\nnode \"$repo/node_modules/@estifanos-sh/convex-embedded/dist/internal/platform.mjs\" pack \"$repo\" \"$out\" convex-embedded\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

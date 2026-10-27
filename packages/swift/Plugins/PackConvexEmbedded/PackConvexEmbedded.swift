@@ -2,8 +2,8 @@ import Foundation
 import PackagePlugin
 
 /// Packs the application's Convex functions into the app's bundle as `convex-embedded.pack/`, the
-/// pack `EmbeddedStore.open()` names, by running `pack.ts` beside this file with `node` (24 or
-/// later), which bundles them with the installed package's bundler and compiles them with its pack
+/// pack `EmbeddedStore.open()` names, by running the installed package's `platform.mjs` with `node`
+/// (24 or later), which bundles them with the package's bundler and compiles them with its pack
 /// compiler. ``Application`` says which application.
 @main
 struct PackConvexEmbedded: BuildToolPlugin {
@@ -23,14 +23,13 @@ struct PackConvexEmbedded: BuildToolPlugin {
 #endif
 
 extension Application {
-  func pack(into work: Path) -> Command {
-    let packer = Path(#filePath).removingLastComponent().appending("pack.ts")
-    return .buildCommand(
-      displayName: "Pack \(convex) into convex-embedded.pack",
+  func pack(into work: Path) throws -> Command {
+    .buildCommand(
+      displayName: "Pack the Convex functions into convex-embedded.pack",
       executable: Path("/usr/bin/env"),
-      arguments: ["node", packer.string, root.string, convex, work.string, "convex-embedded"] + local,
+      arguments: ["node", program.string, "pack", root.string, work.string, "convex-embedded"],
       environment: ["PATH": Application.path],
-      inputFiles: [packer, root.appending(Application.package)] + sources,
+      inputFiles: [program, root.appending(Application.package, "package.json")] + (try sources()),
       outputFiles: [work.appending("convex-embedded.pack")])
   }
 }

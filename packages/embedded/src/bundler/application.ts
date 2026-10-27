@@ -26,13 +26,16 @@ const LOCAL = "local";
  * directory is the one Convex's CLI deploys from the root (`readProjectConfig` in convex's
  * `src/cli/lib/config.ts`): `convex.json`'s `functions` there, else `convex/`, or `src/convex/`
  * when `package.json` depends on `react-scripts`. Its schema is that directory's `schema.ts`, and
- * its device-only functions are `local/` at the root when it exists. Each option a configuration
- * names overrides what is found.
+ * its device-only functions are `local/` beside that directory when it exists, so every host that
+ * shares a `convex.json` finds the same application. Each option a configuration names overrides
+ * what is found.
  */
 export class Application {
   readonly root: string;
   readonly convexDir: string;
   readonly localDirs: readonly string[];
+  /** The files whose change can move what is found. */
+  private readonly decisive: readonly string[];
 
   constructor(
     private readonly input: ApplicationInput,
@@ -40,8 +43,24 @@ export class Application {
   ) {
     this.root = path.resolve(input.root ?? root);
     this.convexDir = path.resolve(this.root, input.convexDir ?? Application.functions(this.root));
-    const local = input.local ?? (directory(path.join(this.root, LOCAL)) ? LOCAL : []);
+    const beside = path.resolve(this.convexDir, "..", LOCAL);
+    const local = input.local ?? (directory(beside) ? beside : []);
     this.localDirs = [local].flat().map((dir) => path.resolve(this.root, dir));
+    this.decisive = [
+      path.join(this.root, "convex.json"),
+      path.join(this.root, "package.json"),
+      ...(input.local === undefined && this.localDirs.length === 0 ? [beside] : []),
+    ];
+  }
+
+  /**
+   * Whether a change to `file` can move what is found: `convex.json` or `package.json` at the
+   * root, or a file under a `local/` that did not exist when this was found.
+   */
+  reads(file: string): boolean {
+    return this.decisive.some(
+      (decisive) => file === decisive || file.startsWith(decisive + path.sep),
+    );
   }
 
   /** The project, its schema evaluated afresh unless the configuration hands it. */

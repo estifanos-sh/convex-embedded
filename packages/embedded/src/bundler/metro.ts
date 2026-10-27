@@ -254,6 +254,7 @@ class Metro {
  */
 class Live {
   private reopened: Promise<void> = Promise.resolve();
+  private readonly servers = new Set<unknown>();
 
   private constructor(
     private readonly plugin: Plugin,
@@ -279,24 +280,48 @@ class Live {
     return this.metro.resolve(context, moduleName, platform);
   }
 
-  /** Follows the file changes of the development server `server` (Metro's `Server`). */
+  /**
+   * Follows the file changes of the development server `server` (Metro's `Server`), once however
+   * often Metro enhances its middleware.
+   *
+   * @throws `EMBEDDED_DEFINITION` when the server has no watcher of the shape Metro's carries.
+   */
   watch(server: unknown): void {
+    if (this.servers.has(server)) return;
     const watcher = method(method(method(server, "getBundler"), "getBundler"), "getWatcher");
     const on = record(watcher)?.on;
-    if (typeof on !== "function") return;
+    if (typeof on !== "function")
+      throw new EmbeddedDefinitionError(
+        "Metro's development server has no watcher (`getBundler().getBundler().getWatcher().on`), so the embedded bundle could not follow its sources.",
+      );
     on.call(watcher, "change", (event: unknown) => this.change(event));
+    this.servers.add(server);
   }
 
+  /**
+   * Reopens the bundle after `event`, in order. A step that fails shows its error in the app; one
+   * that cannot even do that is a process warning, and the next change still reopens.
+   */
   private change(event: unknown): void {
-    const files = changed(event).filter((file) => this.plugin.invalidate(file));
-    if (files.length === 0) return;
-    this.reopened = this.reopened.then(async () => {
-      try {
-        this.metro = await Metro.open(await this.plugin.open(), this.cache, this.previous);
-      } catch (error) {
-        await this.metro.refuse(error);
-      }
-    });
+    this.reopened = this.reopened
+      .then(() => this.reopen(event))
+      .catch((error: unknown) => {
+        process.emitWarning(error instanceof Error ? error : String(error));
+      });
+  }
+
+  private async reopen(event: unknown): Promise<void> {
+    try {
+      const files = changed(event);
+      if (files === undefined)
+        throw new EmbeddedDefinitionError(
+          "Metro's watcher reported a change of a shape the embedded bundle cannot read (`changes` with `addedFiles`, `modifiedFiles` and `removedFiles`).",
+        );
+      if (files.filter((file) => this.plugin.invalidate(file)).length === 0) return;
+      this.metro = await Metro.open(await this.plugin.open(), this.cache, this.previous);
+    } catch (error) {
+      await this.metro.refuse(error);
+    }
   }
 }
 
@@ -306,7 +331,7 @@ class Live {
  * `convex/_embedded/`), compiles the device pack, and serves it from the
  * development server. It finds the application as Convex's CLI does from the project root: the
  * functions directory `convex.json` names (default `convex/`), its `schema.ts`, and the device-only
- * functions under `local/` when it exists; each option overrides what it finds. A development
+ * functions under `local/` beside it when it exists; each option overrides what it finds. A development
  * server reopens the bundle when one of its sources or the schema changes. `react-native bundle`
  * and `expo export:embed` must name where the app carries its resources (`--assets-dest` on iOS).
  * See `/platform/native`.
@@ -359,25 +384,34 @@ function method(value: unknown, name: string): unknown {
 
 /**
  * The files a Metro watcher's change event names: its `changes`' added, modified and removed
- * files, each a `[path, metadata]` pair whose path is relative to the event's `rootDir`.
+ * files, each a `[path, metadata]` pair whose path is relative to the event's `rootDir`;
+ * `undefined` when the event is not of that shape.
  */
-function changed(event: unknown): string[] {
+function changed(event: unknown): string[] | undefined {
   const fields = record(event);
   const changes = record(fields?.changes);
-  const root = text(fields?.rootDir) ?? "";
-  return ["addedFiles", "modifiedFiles", "removedFiles"].flatMap((key) =>
-    [...items(changes?.[key])].flatMap((entry) => {
+  const root = text(fields?.rootDir);
+  if (changes === undefined || root === undefined) return undefined;
+  const files: string[] = [];
+  for (const key of ["addedFiles", "modifiedFiles", "removedFiles"]) {
+    const entries = items(changes[key]);
+    if (entries === undefined) return undefined;
+    for (const entry of entries) {
       const file = Array.isArray(entry) ? text(entry[0]) : undefined;
-      return file === undefined ? [] : [path.resolve(root, file)];
-    }),
-  );
+      if (file === undefined) return undefined;
+      files.push(path.resolve(root, file));
+    }
+  }
+  return files;
 }
 
-/** The items of `value` when it is iterable, else none. */
-function items(value: unknown): Iterable<unknown> {
-  if (typeof value !== "object" || value === null || !(Symbol.iterator in value)) return [];
+/** The items of `value` when it is iterable, else `undefined`. */
+function items(value: unknown): Iterable<unknown> | undefined {
+  if (typeof value !== "object" || value === null || !(Symbol.iterator in value)) return undefined;
   const iterate = value[Symbol.iterator];
-  return typeof iterate === "function" ? { [Symbol.iterator]: () => iterate.call(value) } : [];
+  return typeof iterate === "function"
+    ? { [Symbol.iterator]: () => iterate.call(value) }
+    : undefined;
 }
 
 /**
