@@ -8,13 +8,14 @@ reference to the relevant specification. Match the surrounding comment density.
 
 A local-first runtime for Convex applications: plain Convex queries, mutations, pagination and
 file storage run on a device's own durable store (browser, Node, Bun, iOS, Android) and replicate
-with a Convex deployment. Only what the code cannot tell you lives here. The protocol's laws are
-[`docs/laws`](docs/laws/index.md); patterns and procedures are skills (`.agents/skills`, linked for
-Claude Code under `.claude/skills`), loaded when relevant:
+with a Convex deployment. Only what the code cannot tell you lives here. What the code must do is
+[`docs/spec`](docs/spec/index.md), and how it is written and built `docs/engineering`; patterns and
+procedures are skills (`.agents/skills`, linked for Claude Code under `.claude/skills`), loaded
+when relevant:
 
 | Skill                  | Load it                                                                                                                                             |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `embedded-laws`        | before changing or reviewing behaviour in `packages/embedded/src` or `crates/`: which law file governs which code                                   |
+| `embedded-laws`        | before changing or reviewing behaviour in `packages/embedded/src` or `crates/`: which spec file governs which code                                  |
 | `code-patterns`        | before writing or reviewing TypeScript in `packages/`, `tools/` or `demos/`: the Shape rules by example, and the review checklist                   |
 | `rust-patterns`        | before writing or reviewing Rust in `crates/`: views and `Txn`, generic shells, errors, async, codec, memory; overrides `rust-best-practices`       |
 | `cpp-coding-standards` | before writing or reviewing C++ or ObjC++: the C++ Core Guidelines (upstream, verbatim); `cpp-patterns` overrides it                                |
@@ -65,9 +66,10 @@ it; never work around the check.
   `local/` (device-only functions), `lib/`, `web/` (React and Vite), `native/` (React Native, an Expo app).
 - `tools/`: the multi-command programs, TypeScript run by `node` (`generate.ts`, `build.ts`, `sources.ts`,
   `backend.ts`, `citations.ts`, `contract/`, `hooks/`).
-- `docs/content`: the published documentation (`docs.json` is its sidebar); `docs/laws`: the
-  laws, tracked and unpublished, moving to `docs/spec` (one word per folder and file) as typed
-  rules `tools/spec` maps for TypeScript 7.1.
+- `docs/content`: the published documentation (`docs.json` is its sidebar); `docs/spec`: the
+  specification, tracked and unpublished, by the Convex concept an app author knows (one word per
+  folder and file), its `##` rules typed by `tools/spec` for TypeScript 7.1; `docs/engineering`:
+  the code's rules in the same form (`shape.md`, `size.md`, `lexicon.md`).
 - Generated, never hand-edited; `node tools/generate.ts` writes them all: every `_generated/`
   directory; in `packages/embedded/src`, `contract/generated.ts`, `lib/limits.ts`,
   `lib/domain.ts`, `lib/icu.ts`, `bundler/contract.ts` and `storage/call.ts`; `packages/kotlin/src/main/kotlin/dev/convex/embedded/wire/Wire.kt`,
@@ -81,16 +83,16 @@ it; never work around the check.
 
 ## Principles
 
-Every design question is decided by these, in order; the laws are their consequences. A question
+Every design question is decided by these, in order; the spec is their consequence. A question
 one of them answers is decided, not asked: only a new public API shape, a new error code no
 existing one fits, a paid service or credential, or shared infrastructure goes to the owner.
 
 1. **Convex is the specification.** An application reads and writes plain Convex; queries,
    mutations, `ctx.db`, pagination, file storage and their errors behave as Convex's do. Where the
-   device must differ (offline) it differs in the one way its law states, never by a mode or option.
+   device must differ (offline) it differs in the one way its spec rule states, never by a mode or option.
 2. **One clean path.** One implementation and one rule per behaviour: no arbitrary number, no
    threshold that switches algorithms, no fallback, no second read path. A bound exists only where
-   something outside imposes it (a Convex limit, an approved protocol law such as 256 commands a
+   something outside imposes it (a Convex limit, an approved protocol rule such as 256 commands a
    record), and crossing it is a typed refusal (`EMBEDDED_INADMISSIBLE` `limitExceeded`) that
    writes nothing. Code no product path reaches is deleted.
 3. **Events, never elapsed time.** An outcome is decided by causal facts, counts or explicit
@@ -162,7 +164,7 @@ names. `vp <name>` is a Vite+ built-in; `vp run <name>` a `package.json` script 
   and `vp run clippy`, `engines` and `checks` run it first; a bare `cargo` needs it run once, and
   fails saying so, for a build script never downloads.
 - Shipped artifacts build only through `tools/build.ts`, which verifies the profiles from
-  cargo's log; never change `[profile.release]` (`docs/laws/size.md`). macOS is arm64 only.
+  cargo's log; never change `[profile.release]` (`docs/engineering/size.md`, Profiles). macOS is arm64 only.
 - sccache (`~/.cargo/sccache-rift`) strips the checkout path from cache keys; keep
   `CARGO_TARGET_DIR` unset or inside the checkout.
 - Setup: `cp .env.example .env.local` and set `VITE_CONVEX_URL`; `vp exec playwright install
@@ -223,12 +225,14 @@ The skills show each in real code. In brief:
   TypeScript: `vp run dead`).
 - **Docs** (enforced: `tools/citations.ts`): every link in `docs/` and the backticked repo paths
   in this file and our skills name a tracked file; a `<!-- sample: path -->` block is verbatim.
-  A spec rule is cited by its id (enforced: `vp run spec`): `import type { Held }` from its file in
-  `docs/spec` and `{@link Held}` in TypeScript, `docs/spec/sync/pages.md, Held` in a Rust comment;
-  the citation stands in for a comment that would restate the rule.
+  A spec or engineering rule is cited by its id (enforced: `vp run spec`): `import type { Held }`
+  from its file in `docs/spec` and `{@link Held}` in TypeScript, `docs/spec/sync/pages.md, Held`
+  in a Rust comment; the citation stands in for a comment that would restate the rule. Anywhere
+  else, `docs/spec/<path>.md, Rule` (inside the spec, `<path>.md, Rule`) must name a file and rules
+  it holds (enforced: `tools/citations.ts`).
 - **Comments**: see the top; the hook reports narration it can recognise and new comments in a
   file that had none.
-- **Lexicon**: verbs and receivers in `docs/laws/lexicon.md`; a deliberate vocabulary change
+- **Lexicon**: verbs and receivers in `docs/engineering/lexicon.md`; a deliberate vocabulary change
   updates it in the same change.
 
 <!-- convex-ai-start -->

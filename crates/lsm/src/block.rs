@@ -3,7 +3,7 @@
 //! its bytes and one of wide rows about three quarters; the cache holds blocks unpacked, so only a
 //! miss decodes. Zstd keeps a tenth more away by coding base32 and base64 text below a byte a
 //! character, but a cold point read took 2.6 times as long and ingest up to 1.7 times, where LZ4
-//! took about a tenth more of either (`docs/laws/size.md`, Store blocks).
+//! took about a tenth more of either (`docs/engineering/size.md`, Blocks).
 
 use crate::Error;
 

@@ -108,15 +108,14 @@ late transfer) is refused as closed rather than reaching another store.
 ## Invariants
 
 - **Every wait ends on its event**: the loop waits on its inbox or the core's wake and never
-  polls; it checks its inbox before every continuation (Shape, `docs/laws/shape.md`; Settlement and
-  durability).
+  polls; it checks its inbox before every continuation (`docs/engineering/shape.md`, Loop).
 - **Inbound frames are bounded by the driver taking them** (Frames, `docs/spec/sync/frames.md`).
-- **Time and entropy enter here**, never in the core (Shape).
-- **Placing a pack is single-flight and verifies each file once** (Engine, "Pack").
+- **Time and entropy enter here**, never in the core (`docs/engineering/shape.md`, Time, Entropy).
+- **Placing a pack is single-flight and verifies each file once** (`docs/spec/runtime/pack/manifest.md`, Verified).
 - **A panic ends the pass** it happened in, and the store answers `EMBEDDED_INVARIANT` from then on.
 - **The performer table splits each turn in two**: the effects the platform performs
   (`BINDING_DECLARATION.performer`) to `perform`, the rest to `app`, each in the turn's order
-  (Shape).
+  (`docs/engineering/shape.md`, Loop).
 - **Each ABI settle callback fires exactly once**, on any thread, even when its call is dropped;
   no panic or exception crosses an ABI.
 

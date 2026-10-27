@@ -206,8 +206,9 @@ A replicated query watched by `useQuery(api.notes.list)`:
 
 ## Where the rules live
 
-The laws in `docs/laws` are the internal specification both the device and the deployment hold;
-each architecture page names the ones that govern its part. Every identity that must agree
+The rules in `docs/spec` are the internal specification both the device and the deployment hold,
+and `docs/engineering` how their code is written and built; each architecture page names the
+rules that govern its part. Every identity that must agree
 between two artifacts (the wire, the storage binding, the host bridge, the browser
 coordination, and the runtime's bytecode) is derived from declarations and compiled surfaces; see
 [contracts and generated code](/architecture/contracts). The

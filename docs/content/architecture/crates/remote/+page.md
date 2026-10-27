@@ -22,7 +22,7 @@ is a pure state machine that consumes events (bytes received, a connection opene
 completion) and emits actions (send these bytes, open a socket, wake me at this instant), and the
 host does the I/O. `crates/remote` became this in the lane that made the driver synchronous
 (`RemoteDriver::input` replacing its async loop); the host loop and the core follow the same rule
-(Shape, `docs/laws/shape.md`). What we added to the pattern is Principle 3: every wait in the
+(`docs/engineering/shape.md`, Waits). What we added to the pattern is Principle 3: every wait in the
 state machine is a state that one named input ends, and only three clocks exist, each one of
 Convex's own.
 
@@ -103,7 +103,7 @@ core combines them.
 - **One push batch at a time; settlements in order, each one store transaction**
   (Push, `docs/spec/sync/push.md`; Admission, `docs/spec/mutations/admission.md`).
 - **The session is fenced to its identity partition**: a job for an old partition is refused
-  (Partitions, `docs/spec/sync/auth/partitions.md`, "Session").
+  (Partitions, `docs/spec/sync/auth/partitions.md`, Session).
 - **A field is held while a held page discloses it or an own record is pending in it**
   (Feeds, HeldFields; Disclosure).
 - **An upload POST outlives the driver**: a close answers once none is unanswered (Files,
@@ -125,7 +125,7 @@ core combines them.
   the stamp of their latest source, so finding the holder or moving one claim costs a logarithm of
   the claims; the latest set of the highest rank holds the session, never the lowest provider
   number, so after a failover the latest carried source wins (Claims,
-  `docs/spec/sync/auth/claims.md`, "Latest").
+  `docs/spec/sync/auth/claims.md`, Latest).
 
 ## Further reading
 

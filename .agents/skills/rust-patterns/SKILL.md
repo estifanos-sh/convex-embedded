@@ -8,7 +8,8 @@ description: Convex Embedded's Rust conventions by canonical example from crates
 One Rust source builds four shipped artifacts (the browser WASM, the Node addon, the iOS and
 Android libraries), and the browser module is the one users download. How the code is shaped
 decides what LLVM can make small, so these rules are about shape as much as style. The normative
-text is `docs/laws/shape.md` and `docs/laws/size.md`; this page shows them in our code.
+text is `docs/engineering/shape.md` and `docs/engineering/size.md`; this page shows them in our
+code.
 
 **Enforced** means `cargo clippy --workspace --all-targets --locked -- -D warnings` (the workspace
 lints in the root `Cargo.toml`, `clippy.toml`), `vp run shape` (the `.ast-grep/rules` Rust rules) or
@@ -183,7 +184,7 @@ first-class cost.
   clock (`crates/storage/src/clock.rs`) reads that input:
   `std::time::SystemTime::now` is a disallowed method (**enforced**, `clippy.toml`).
 - Never change `[profile.release]`; the shipped profiles inherit it, and `tools/build.ts`
-  verifies every rustc invocation against them (`docs/laws/size.md`). Build shipped artifacts only
+  verifies every rustc invocation against them (`docs/engineering/size.md`, Verified). Build shipped artifacts only
   through it: `cargo build` beside the `rlib` crate type silently drops LTO.
 - A crate earns its bytes: the host already provides sockets, HTTP, TLS, timers and randomness.
   Merge engines the race compares are optional dependencies of `crates/bench` alone, behind its `rivals` feature (**enforced**:
@@ -203,5 +204,5 @@ first-class cost.
    and `anyhow`; it cannot see a deep clone a borrow would serve.)
 6. Any intermediate collection, large stack value or future, or a path that multiplies two sizes?
 7. Any `#[allow]`, or an `#[expect]` without a `reason`?
-8. Does the change move behaviour `docs/laws` states, and does the TypeScript port
+8. Does the change move behaviour `docs/spec` states, and does the TypeScript port
    (`packages/embedded/src/sequence`) change with `crates/sequence`?

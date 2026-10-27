@@ -2,13 +2,32 @@
 // relative to its page, or a docs page by its site slug (`/features/guarantees`), and a code block
 // after `<!-- sample: path -->` appears verbatim in that file. The agent harness (AGENTS.md and
 // the skills this repository writes, not those `skills-lock.json` installs) is held to its
-// backticked repository paths too, since an agent follows them.
+// backticked repository paths too, since an agent follows them. Every tracked text file is held
+// to its citations of the spec and the engineering rules (`docs/spec/sync/pages.md, Held`), and a
+// page of either to its own (`sync/pages.md, Held`): the file must exist and hold each rule named.
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { posix } from "node:path";
+import { extname, posix } from "node:path";
+import { Citations, Library } from "./spec/spec.ts";
 
 const SITE = "docs/content/";
-const LAWS = "docs/laws/";
 const SPEC = "docs/spec/";
+const ENGINEERING = "docs/engineering/";
+const TEXT = new Set([
+  ".md",
+  ".ts",
+  ".tsx",
+  ".rs",
+  ".toml",
+  ".yml",
+  ".yaml",
+  ".swift",
+  ".kt",
+  ".cpp",
+  ".hpp",
+  ".h",
+  ".mm",
+]);
 const SKILLS = ".agents/skills/";
 const LINK = /\]\((?!https?:|mailto:|#)([^)#\s]+)(?:#[^)]*)?\)/g;
 const SAMPLE = /<!-- sample: (\S+) -->\s*```[a-z]*\n(.*?)```/gs;
@@ -33,7 +52,7 @@ const harness = [
 ];
 const pages = [
   ...markdown(SITE),
-  ...markdown(LAWS),
+  ...markdown(ENGINEERING),
   ...markdown(SPEC),
   ...harness,
   "docs/AGENTS.md",
@@ -59,6 +78,17 @@ for (const page of pages) {
     if (!existsSync(cited.replace(/:\d+$/, ""))) {
       found.push(`${page}: \`${cited}\` names no file or directory`);
     }
+  }
+}
+const library = new Library(".");
+const tracked = execFileSync("jj", ["file", "list"], { encoding: "utf8" })
+  .split("\n")
+  .filter((path) => TEXT.has(extname(path)) && existsSync(path));
+for (const file of tracked) {
+  const relative = file.startsWith(SPEC) || file.startsWith(ENGINEERING);
+  for (const cited of new Citations(readFileSync(file, "utf8"), relative).found) {
+    const problem = library.check(cited);
+    if (problem !== undefined) found.push(`${file}: ${problem}`);
   }
 }
 if (found.length > 0) {

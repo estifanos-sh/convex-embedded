@@ -84,7 +84,7 @@ keyspaces about 8,900. Open is 6–7 ms where IndexedDB opens in under 2. Block 
 space (19.9 to 7.4 MiB) but cost load time (1,028 to 1,358 ms), and was removed again in favour of
 raw blocks and fewer syncs. LZ4 blocks came back once device storage was the larger cost: a
 narrow row keeps 44% of its bytes and a wide one 77%, for 0 to 15% more ingest time
-(`docs/laws/size.md`). Some designs were tried and reversed on measurement: keeping large
+(`docs/engineering/size.md`, Blocks). Some designs were tried and reversed on measurement: keeping large
 values only as their place in the log (WiscKey's separation) made every read of a recent value read
 a file on OPFS, and the values went back into the memtable.
 
@@ -173,5 +173,5 @@ packs byte-identical to the macOS compiler's. The bundler refuses a stale compil
 read, since QuickJS reads bytecode without checking it. A host places a pack by streaming each file
 into place, hashing it as it is copied, renaming it once it matches its name, and writing the
 manifest last, so a device counts as ready only once every section it names is present and
-verified. Reads never hash again (Engine, "Pack"). Whether an application update carries a new
+verified. Reads never hash again (`docs/spec/runtime/pack/manifest.md`, Verified). Whether an application update carries a new
 pack is an open question in that law.

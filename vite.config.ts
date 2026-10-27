@@ -183,7 +183,8 @@ export default defineConfig({
   },
   run: {
     tasks: {
-      // The Rust Shape rules oxlint cannot reach (`sgconfig.yml`), and the docs' links and samples.
+      // The Rust Shape rules oxlint cannot reach (`sgconfig.yml`), the docs' links and samples, and
+      // every tracked file's citations of the spec and engineering rules.
       shape: {
         command: "ast-grep test --skip-snapshot-tests && ast-grep scan && node tools/citations.ts",
       },
@@ -194,8 +195,9 @@ export default defineConfig({
       },
       lint: { command: "vp check" },
       generated: { command: "node tools/generate.ts --check" },
-      // The spec's citations (`tools/spec`): TypeScript 7.1 maps each spec file to its rules, so a
-      // rule a `.ts` import or a `.rs` comment cites and the spec does not hold fails here.
+      // The spec's citations (`tools/spec`): TypeScript 7.1 maps each spec and engineering file to
+      // its rules, so a rule a `.ts` import or a `.rs` comment cites and the file does not hold
+      // fails here.
       spec: {
         command: "tools/spec/node_modules/.bin/tsc -p tsconfig.spec.json --runExternalCode",
         cache: {
@@ -203,6 +205,7 @@ export default defineConfig({
             "tsconfig.spec.json",
             "pnpm-lock.yaml",
             "docs/spec/**",
+            "docs/engineering/**",
             "tools/spec/*.ts",
             "crates/**/*.rs",
             "packages/embedded/tsconfig.json",

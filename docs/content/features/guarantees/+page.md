@@ -5,7 +5,7 @@ description: What an acknowledged write means for commit, sync, remote settlemen
 
 # Guarantees
 
-This page summarises the normative laws in `docs/laws`. Each unsupported outcome is named explicitly. A converged replica is not
+This page summarises the normative specification in `docs/spec`. Each unsupported outcome is named explicitly. A converged replica is not
 evidence of zero loss: a write is accounted for only when it merged, or its version is archived.
 
 ## Lifecycle of an acknowledged write

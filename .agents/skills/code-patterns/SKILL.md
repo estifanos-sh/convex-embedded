@@ -5,8 +5,8 @@ description: Convex Embedded's TypeScript conventions shown by canonical example
 
 # Code patterns
 
-The normative text is `docs/laws/shape.md` (and `docs/laws/lexicon.md` for names); this skill shows
-it in our code. When new code has no obvious shape, open the file named beside the closest example
+The normative text is `docs/engineering/shape.md` (and `docs/engineering/lexicon.md` for names);
+this skill shows it in our code. When new code has no obvious shape, open the file named beside the closest example
 and copy its shape. What a check holds is marked **enforced**: `vp check` and `vp run shape` fail
 on it, and the per-edit hook (`tools/hooks/conventions.ts`) reports it when you save. The rest
 is judgment; the checklist at the end is how a reviewer applies it.
@@ -216,8 +216,8 @@ read for the rest.
 7. **One path.** A second implementation, a fallback, a threshold that switches algorithms, or a
    change to one engine port without the other?
 8. **Cost.** Anything quadratic, or a value translated between shapes no outside party requires?
-9. **Laws.** Does the change move a behaviour `docs/laws` states? Then the law changes in the same
-   change (the `embedded-laws` skill names the file).
+9. **Spec.** Does the change move a behaviour `docs/spec` states? Then the rule changes in the
+   same change (the `embedded-laws` skill names the file).
 10. **Comments.** Each added comment says what code cannot, or it goes.
 
 Flag only what breaks these rules or the change's stated purpose; a style preference is not a

@@ -184,8 +184,11 @@ Convex sends a result only when it changes.
 
 ## Rejected
 
-A refused write's rows, nothing committed, are released at the next release, back at the
-deployment's last answer, and the write is archived as a `rejected` revision.
+A refused write is archived as a `rejected` revision, and its rows, nothing committed, go back at
+once to the deployment's last answer, a row only the device inserted leaving the device; each is
+released at the next release (Quiet) unless a held query lists it then. A row a later local write
+stands on stays pending under that write, the refused write kept only in its archived after-image
+(`remote_settle_rejected_dirty`, `crates/storage/src/store/remote.rs`).
 
 ## Quiet
 

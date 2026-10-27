@@ -14,10 +14,14 @@ struct Application {
   static let setting = "CONVEX_EMBEDDED_NODE"
   static let signing = "CONVEX_EMBEDDED_SIGNING_KEY_FILE"
 
+  /// The package's or Xcode project's directory the plugin runs for, which a relative path the
+  /// environment names is read from.
+  let start: Path
   let root: Path
   let program: Path
 
   init(from start: Path) throws {
+    self.start = start
     var directory = start
     while !FileManager.default.fileExists(
       atPath: directory.appending(Application.package, "package.json").string)

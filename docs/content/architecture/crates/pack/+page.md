@@ -57,7 +57,7 @@ pack compiler is built and why bytecode is compiled ahead of time is told on
 - **Never lazy over the network.** The host placed every section the manifest names, verifying
   each file's digest once as it was copied, before the device counted as ready. A read then
   answers the bytes, answers that the section holds no such item (`Absent`), or fails because no
-  section is the name's, which is a packaging bug (Engine, "Pack").
+  section is the name's, which is a packaging bug (`docs/spec/runtime/pack/manifest.md`, Verified).
 - **A pack names its engine.** A manifest naming another engine's digest is refused before
   anything else is read. The engine's digest is the runtime contract, so a change to QuickJS or
   its bytecode format rotates it (Contracts).

@@ -78,7 +78,7 @@ The JavaScript half (Convex's globals and `ctx` inside the engine) is
   another engine is refused before anything runs.
 - **No WebAssembly** on the device (`docs/spec/runtime/globals.md`, Wasm).
 - **The 1 s execution limit holds only replicated runs** (Transactions,
-  `docs/spec/runtime/limits/transactions.md`, "Execution"; Local, "Unbound"). The
+  `docs/spec/runtime/limits/transactions.md`, Execution; `docs/spec/runtime/limits/local.md`, Unbound). The
   budget is counted in interrupt polls, not wall time, so a run's limit does not depend on how
   loaded the device is.
 

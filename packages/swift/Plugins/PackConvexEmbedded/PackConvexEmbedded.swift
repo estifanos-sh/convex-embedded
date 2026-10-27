@@ -5,7 +5,8 @@ import PackagePlugin
 /// pack `EmbeddedStore.open()` names, by running the installed package's `platform.mjs` with `node`
 /// (24 or later), which bundles them with the package's bundler and compiles them with its pack
 /// compiler. ``Application`` says which application. With the Ed25519 private key (a PKCS #8
-/// PEM file) that `CONVEX_EMBEDDED_SIGNING_KEY_FILE` names, it signs the pack and bundles the public half as
+/// PEM file) that `CONVEX_EMBEDDED_SIGNING_KEY_FILE` names, a relative path read from the package's
+/// or Xcode project's directory, it signs the pack and bundles the public half as
 /// `convex-embedded.key`.
 @main
 struct PackConvexEmbedded: BuildToolPlugin {
@@ -31,7 +32,7 @@ extension Application {
   func pack(into work: Path) throws -> Command {
     let node = try Application.node()
     let signing = ProcessInfo.processInfo.environment[Application.signing].flatMap {
-      $0.isEmpty ? nil : $0
+      $0.isEmpty ? nil : $0.hasPrefix("/") ? $0 : start.appending(subpath: $0).string
     }
     return .buildCommand(
       displayName: "Pack the Convex functions into convex-embedded.pack",

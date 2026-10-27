@@ -24,7 +24,7 @@ What `crates/lsm` keeps from that lineage, and where it says so:
 
 - **The memtable contract and version pinning of LevelDB.** One writer, readers on any thread
   holding a lock only to clone one `Arc`; a read pins an immutable version (memtables plus segment list) by cloning one
-  `Arc`, as LevelDB pins its version (`memtable.rs`; Segments, `docs/spec/storage/segments.md`, "Pin"). The memtable is
+  `Arc`, as LevelDB pins its version (`memtable.rs`; Segments, `docs/spec/storage/segments.md`, Pin). The memtable is
   a skip list, Pugh's structure, in an arena of chunks that never move, written without `unsafe`.
 - **LevelDB's and RocksDB's compaction discipline**: maintenance holds its own lock and takes the
   commit lock only to publish, so a commit waits on a publish at most and a read on neither lock.

@@ -1,6 +1,7 @@
 // A spec file as TypeScript sees it through the content mapper (`mapper.ts`), and the citations
 // of it in code comments. A spec file is a title and its rules: each `##` heading is a rule's id,
 // an identifier, and the text under it is what the rule holds.
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 
 /** `[virtualStart, virtualLength, start, length, kind]`: kind 0 is verbatim, 1 an atom. */
@@ -25,10 +26,13 @@ export interface Rule {
   readonly doc: string;
 }
 
-// A rule after the path's comma may open the comment's next line, and may sit in backticks, which
-// clippy's `doc_markdown` asks of a compound id in a doc comment.
+// A citation names a spec file by its path, rooted (`docs/spec/sync/pages.md`) or, on a page of the
+// spec, relative to `docs/spec` (`sync/pages.md`), and then any rules after commas (`, Held, Ack`).
+// A rule may open the next line, after a comment's marker, and may sit in backticks, which clippy's
+// `doc_markdown` asks of a compound id in a doc comment. A path is a whole token: no `+page.md`.
 const CITATION =
-  /docs\/spec\/([a-z]+(?:\/[a-z]+)*)\.md(?:,(?: |\n[ \t]*\/\/[/!]?[ \t]*)`?([A-Z][A-Za-z0-9]*)\b)?/g;
+  /(?<![\w/+.-])(docs\/(?:spec|engineering)\/)?([a-z]+(?:\/[a-z]+)*)\.md`?((?:,(?: |\n[ \t]*(?:\/\/[/!]?|#)?[ \t]*)`?[A-Z][A-Za-z0-9]*\b`?)*)/g;
+const CITED = /[A-Z][A-Za-z0-9]*/g;
 const HEADING = /^(#{1,2})[ \t]+(.+?)[ \t]*$/;
 const IDENTIFIER = /^[A-Z][A-Za-z0-9]*$/;
 const FENCE = /^```/;
@@ -92,6 +96,7 @@ export class Spec {
 }
 
 export interface Citation {
+  /** The cited file under `docs/`, without its extension: `spec/sync/pages`. */
   readonly file: string;
   readonly rule: string | undefined;
   readonly start: number;
@@ -99,24 +104,26 @@ export interface Citation {
 }
 
 /**
- * The citations a `//` comment makes of the spec: `docs/spec/<topic>/<file>.md, <Rule>` cites a
- * rule, and the path alone the file, whose title is its id.
+ * The citations a text makes of the spec and the engineering rules: `docs/spec/<topic>/<file>.md,
+ * <Rule>` cites a rule, and the path alone the file, whose title is its id. On a page of the spec
+ * (`relative`), a path may leave out `docs/spec/`.
  */
 export class Citations {
   readonly found: Citation[] = [];
 
-  constructor(content: string) {
+  constructor(content: string, relative = false) {
     for (const match of content.matchAll(CITATION)) {
-      const opens = content.lastIndexOf("\n", match.index) + 1;
-      if (!content.slice(opens, match.index).includes("//")) continue;
-      const file = match[1] ?? "";
-      const rule = match[2];
-      const end = match.index + match[0].length;
-      this.found.push(
-        rule === undefined
-          ? { file, rule, start: match.index, length: match[0].length }
-          : { file, rule, start: end - rule.length, length: rule.length },
-      );
+      const [whole, rooted, path = "", rules = ""] = match;
+      if (rooted === undefined && !relative) continue;
+      const file = `${rooted === undefined ? "spec/" : rooted.slice("docs/".length)}${path}`;
+      const after = match.index + whole.length - rules.length;
+      const named = [...rules.matchAll(CITED)];
+      if (named.length === 0) {
+        this.found.push({ file, rule: undefined, start: match.index, length: whole.length });
+      }
+      for (const rule of named) {
+        this.found.push({ file, rule: rule[0], start: after + rule.index, length: rule[0].length });
+      }
     }
   }
 
@@ -125,7 +132,7 @@ export class Citations {
     const mappings: Segment[] = [];
     for (const [index, cited] of this.found.entries()) {
       const id = cited.rule ?? Citations.title(cited.file);
-      const path = relative(dirname(fileName), resolve(root, `docs/spec/${cited.file}.md`));
+      const path = relative(dirname(fileName), resolve(root, `docs/${cited.file}.md`));
       text += "export type { ";
       mappings.push([
         text.length,
@@ -142,5 +149,33 @@ export class Citations {
   static title(file: string): string {
     const name = file.slice(file.lastIndexOf("/") + 1);
     return name.charAt(0).toUpperCase() + name.slice(1);
+  }
+}
+
+/** The spec and engineering files under a root, each read once, that citations are checked against. */
+export class Library {
+  private readonly read = new Map<string, Spec | undefined>();
+  private readonly root: string;
+
+  constructor(root: string) {
+    this.root = root;
+  }
+
+  /** Why a citation names nothing, or `undefined` when its file holds it. */
+  check(cited: Citation): string | undefined {
+    const spec = this.spec(cited.file);
+    if (spec === undefined) return `cites docs/${cited.file}.md, which does not exist`;
+    if (cited.rule === undefined || spec.rules.some(({ id }) => id === cited.rule)) {
+      return undefined;
+    }
+    return `cites \`${cited.rule}\`, which docs/${cited.file}.md does not hold`;
+  }
+
+  private spec(file: string): Spec | undefined {
+    if (!this.read.has(file)) {
+      const path = resolve(this.root, `docs/${file}.md`);
+      this.read.set(file, existsSync(path) ? new Spec(readFileSync(path, "utf8")) : undefined);
+    }
+    return this.read.get(file);
   }
 }

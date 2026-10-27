@@ -56,7 +56,7 @@ package changes.
 
 It writes `convex-embedded.pack/` into the bundle. Given the path of the developer's Ed25519 private key, a PKCS #8
 PEM file, in the environment variable `CONVEX_EMBEDDED_SIGNING_KEY_FILE` (a path, as SwiftPM may write the
-environment to disk; the Vite and Metro adapters' `pack.signingKey` is the PEM; write CI's secret to a file),
+environment to disk, a relative one read from the package's or Xcode project's directory; the Vite and Metro adapters' `pack.signingKey` is the PEM; write CI's secret to a file),
 `PackConvexEmbedded` signs the pack's manifest and bundles the
 public half as `convex-embedded.key`, the key the device verifies every pack it installs under; a
 build without one installs its pack unverified. `EmbeddedStore.open(path:name:)` names the

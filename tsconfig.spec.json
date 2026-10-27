@@ -10,7 +10,8 @@
     "packages/embedded/specs",
     "packages/embedded/bench",
     "crates/**/*.rs",
-    "docs/spec/**/*.md"
+    "docs/spec/**/*.md",
+    "docs/engineering/*.md"
   ],
   "exclude": [
     "packages/embedded/bench/native",

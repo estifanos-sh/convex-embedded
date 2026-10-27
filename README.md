@@ -56,4 +56,5 @@ own hooks read and write through it.
   [exports](docs/content/reference/exports/+page.md).
 
 How it is built is in the [architecture](docs/content/architecture/overview/+page.md); the
-protocol's normative laws, for contributors, are in [`docs/laws`](docs/laws/index.md).
+normative specification, for contributors, is in [`docs/spec`](docs/spec/index.md), and the code's
+own rules in [`docs/engineering`](docs/engineering/shape.md).

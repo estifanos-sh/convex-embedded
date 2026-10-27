@@ -3,12 +3,6 @@
 A record's verdict is a function of its bytes, its replica's admission row and its run on the
 deployment, never of delivery order or path.
 
-## Internal
-
-`runnerId` (routes a transient browser or process), `replicaId`, writers, `mutationId` (one mutation
-from commit to receipt) and `convexClientHeader` (the `Convex-Client` header) are internal:
-applications never create, persist or authorize with them.
-
 ## Writer
 
 A push admits only its replica id's writer's records; another is `EMBEDDED_INVALID_ARGUMENT`.

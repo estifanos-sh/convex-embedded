@@ -69,9 +69,9 @@ TypeScript both reproduce. Everything else is hand-written. See
   declaration, generated into Rust and TypeScript (`docs/spec/sync/contracts.md`, Limits;
   `docs/spec/runtime/limits/fields.md`, `docs/spec/runtime/limits/documents.md`).
 - **Time and entropy enter through the host.** Every core call takes one `Time`; the core reads no
-  clock and draws no randomness of its own beyond an action's crypto (Shape, `docs/laws/shape.md`).
+  clock and draws no randomness of its own beyond an action's crypto (`docs/engineering/shape.md`, Time, Entropy).
 - **`commitTs`.** A `CommitTs` placeholder is resolved in place to the commit's timestamp
-  (Timestamps, `docs/spec/mutations/commit/timestamps.md`, "Written").
+  (Timestamps, `docs/spec/mutations/commit/timestamps.md`, Written).
 
 ## Where the cost lives
 

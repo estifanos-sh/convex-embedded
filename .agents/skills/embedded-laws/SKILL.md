@@ -1,32 +1,31 @@
 ---
 name: embedded-laws
-description: Which of Convex Embedded's normative laws (docs/laws/*.md) govern which code, so the right law is read before behaviour changes -- collaborative fields and the write law, conflicts and merge, ids and lifecycle, admission, the component's tables, search, disclosure, errors, settlement and durability, tabs, pages, files, retention and reclaim, contracts, shape and size -- mapped to packages/embedded/src (component/sequenced, server, runtime, browser, storage, sequence, schema, bundler, contract) and crates/ (sequence, storage, remote, lsm, value, binding, node, host). Use before changing, reviewing or explaining behaviour in packages/embedded/src or crates/, when a comment cites a law ("Lexicon", "Size") or a spec rule (docs/spec/fields/merge.md, Head), when choosing an error code or refusal, or when deciding whether a change needs a law updated.
+description: Which of Convex Embedded's spec files (docs/spec/**) and engineering rules (docs/engineering/*.md) govern which code, so the right rule is read before behaviour changes -- collaborative fields and the write law, conflicts and merge, ids and lifecycle, admission, the component's tables, search, disclosure, errors, settlement and durability, tabs, pages, files, retention and reclaim, contracts, shape, size and names -- mapped to packages/embedded/src (component/sequenced, server, runtime, browser, storage, sequence, schema, bundler, contract) and crates/ (sequence, storage, remote, lsm, value, binding, node, host). Use before changing, reviewing or explaining behaviour in packages/embedded/src or crates/, when a comment cites a rule (docs/spec/fields/merge.md, Head; docs/engineering/size.md, Blocks), when choosing an error code or refusal, or when deciding whether a change needs a rule updated.
 ---
 
 # Embedded laws
 
-The laws in `docs/laws/` are the specification the device (Rust, `crates/`) and the deployment
-(TypeScript, `packages/embedded/src`) both hold; `docs/laws/index.md` indexes them. They are long:
-read the file the code you touch answers to, not all of them. A law that cites another section by
-its quoted title (`("Lexicon")`) names the file of that title in the index; a comment in the code
-that cites `docs/laws/<file>.md` names the law that code implements.
-
-The laws are moving to `docs/spec` (`queries/`, `mutations/`, `fields/`, `sync/`, `storage/`,
-`runtime/`, ...), each file a title and `##` rules whose headings are ids. A citation names a rule
-so `vp run spec` holds it, and stands in for any comment that would restate it (hover shows the
-rule): in TypeScript, `import type { Held } from ".../docs/spec/sync/pages.md"` and `{@link Held}`
-in a `/** */` doc; in Rust, `docs/spec/sync/pages.md, Held` on one comment line. Renaming or
-deleting a rule fails every citation of it.
+The spec in `docs/spec` is what the device (Rust, `crates/`) and the deployment (TypeScript,
+`packages/embedded/src`) both hold, by the Convex concept an app author knows (`queries/`,
+`mutations/`, `fields/`, `search/`, `files/`, `sync/`, `storage/`, `runtime/`, `errors/`;
+`docs/spec/index.md` maps them); `docs/engineering` holds the code's own rules (`shape.md`,
+`size.md`, `lexicon.md`). Read the file the code you touch answers to, not all of them. Each file is
+a title and `##` rules whose headings are ids. A citation names a rule so a check holds it, and
+stands in for any comment that would restate it (hover shows the rule): in TypeScript,
+`import type { Held } from ".../docs/spec/sync/pages.md"` and `{@link Held}` in a `/** */` doc; in
+Rust, `docs/spec/sync/pages.md, Held` on one comment line (both held by `vp run spec`); a rule
+citing another, `(fields/base.md, Batched)`, and any other file's `docs/spec/<path>.md, Rule`, held
+by `tools/citations.ts`. Renaming or deleting a rule fails every citation of it.
 
 Rules:
 
-- Read the governing law before changing behaviour. If your change moves what a law states, change
-  the law in the same change, verbatim where it still holds and tightened where it does not. A
-  behaviour no law states, on a path a law covers, is a finding.
-- The engine has two ports held to one output: a law about fields, conflicts or ids binds
+- Read the governing rule before changing behaviour. If your change moves what a rule states,
+  change the rule in the same change, verbatim where it still holds and tightened where it does
+  not. A behaviour no rule states, on a path the spec covers, is a finding.
+- The engine has two ports held to one output: a rule about fields, conflicts or ids binds
   `crates/sequence` and `packages/embedded/src/sequence` alike, and a change to one is a change to
   both (`node packages/embedded/bench/run.ts --race merge` holds them).
-- When the code and a law disagree, neither is presumed right: find which one the Principles in
+- When the code and a rule disagree, neither is presumed right: find which one the Principles in
   `AGENTS.md` and Convex's own behaviour support, and fix the other.
 
 ## By code area
@@ -59,10 +58,10 @@ Rules:
   `docs/spec/fields/lineage.md`, `docs/spec/storage/ids.md`, `docs/spec/fields/ids.md` (owners),
   `docs/spec/runtime/limits/documents.md` (table numbers).
 - `server/search.ts`: `docs/spec/search/versions.md`, `docs/spec/search/handles.md`, `docs/spec/search/hosted.md`, `docs/spec/storage/component/searched.md`.
-- `server/expression.ts`: `shape.md` (`.filter`, two hosts and no third).
+- `server/expression.ts`: `docs/engineering/shape.md` (Filter).
 - `component/uploads.ts`: `docs/spec/files/upload.md`; `component/meter.ts`, `bounds.ts`:
   `docs/spec/runtime/limits/`, `docs/spec/errors/codes.md`.
-- `server/device/`, `server/replicated.ts`: `size.md` (what a device bundles), `lexicon.md`.
+- `server/device/`, `server/replicated.ts`: `docs/engineering/size.md` (Device), `docs/engineering/lexicon.md`.
 
 ### Client: `packages/embedded/src/client/`, `schema/`, `lib/`
 
@@ -79,7 +78,7 @@ Rules:
 - `file.ts`, `upload.ts`, `upload-token.ts`: `docs/spec/files/storage.md`. `crates/kernel/src/schedule.rs`:
   `docs/spec/sync/auth/partitions.md` (Jobs).
 - `lib/error.ts`, `lib/refusal.ts`: `docs/spec/errors/`. `lib/digest.ts`, `lib/domain.ts`: `docs/spec/sync/contracts.md`.
-- `schema/define.ts`, `schema/field.ts`: `docs/spec/fields/kinds.md`, `lexicon.md`.
+- `schema/define.ts`, `schema/field.ts`: `docs/spec/fields/kinds.md`, `docs/engineering/lexicon.md`.
 
 ### Hosts: `packages/embedded/src/browser/`, `worker/`, `node/`, `storage/`, `native/`, `bundler/`
 
@@ -93,11 +92,11 @@ Rules:
 - `browser/shell.ts`, `bundler/shell.ts`: `docs/spec/runtime/shell.md`.
 - `storage/blobs.ts`, `storage/file.ts`, `native/blobs.ts`, `native/urls.ts`: `docs/spec/files/reads.md`, `docs/spec/files/transfer.md`.
 - `storage/call.ts`, `native.ts`, `loop.ts`, `artifact.ts`, `binding.ts`: `docs/spec/sync/contracts.md` (storage contract),
-  `shape.md` (the binding port).
+  `docs/engineering/shape.md` (Binding).
 - `bundler/generated.ts`: `docs/spec/sync/pages.md` (Transport) and `docs/spec/mutations/replay.md` (Transport, Builders: the generated `embeddedTransport/` and
   `_embedded/`, `server/transport.ts`, `server/module.ts`); `server/versions.ts`: `docs/spec/search/versions.md`,
   `docs/spec/storage/component/searched.md` (the versions `convex/embedded.ts` exports); `bundler/plugin.ts`,
-  `unplugin.ts`, `metro.ts`: `size.md`, `docs/spec/runtime/shell.md`.
+  `unplugin.ts`, `metro.ts`: `docs/engineering/size.md`, `docs/spec/runtime/shell.md`.
 
 ### Engine ports: `crates/sequence/` and `packages/embedded/src/sequence/`
 
@@ -121,7 +120,7 @@ Rules:
   `docs/spec/storage/ids.md`, `docs/spec/fields/lineage.md`. `file.rs`, `upload.rs`, `content.rs`,
   `crates/storage/src/arena.rs`, `chunks.rs`: `docs/spec/files/storage.md`. `records.rs`, `keyspace/`:
   `docs/spec/storage/layout.md`. `crates/storage/src/outbox.rs`: `docs/spec/storage/outbox.md`. `core.rs` (`job`): `docs/spec/storage/end.md` (Panic).
-- `crates/storage/src/query/`: `shape.md` (`.filter`), `docs/spec/search/ranking.md`.
+- `crates/storage/src/query/`: `docs/engineering/shape.md` (Filter), `docs/spec/search/ranking.md`.
 - `crates/remote/src/driver/dispatch.rs`, `settle.rs`, `backlog.rs` and `crates/remote/src/push.rs`: `docs/spec/sync/push.md`,
   `docs/spec/mutations/admission.md`, `docs/spec/sync/reclaim.md`. `rows.rs`, `scope.rs`, `subscription.rs` and `crates/remote/src/page.rs`:
   `docs/spec/sync/pages.md`. `feeds.rs`, `crates/remote/src/feed.rs`, `snapshot.rs`: `docs/spec/fields/feeds.md`,
@@ -146,10 +145,10 @@ Rules:
   `docs/spec/runtime/limits/` (for `limits`).
 - `crates/node/`, `crates/host/`: `docs/spec/storage/end.md` (store jobs and panics), `docs/spec/files/reads.md` (Android
   heap), `docs/spec/sync/contracts.md` (`host`).
-- `Cargo.toml` profiles, `tools/build.ts`: `size.md`.
+- `Cargo.toml` profiles, `tools/build.ts`: `docs/engineering/size.md`.
 - `crates/runtime/`, `crates/icu/`, `crates/pack/`, `packages/embedded/src/runtime/`,
   `src/bundler/device.ts`, `src/bundler/packer.ts`, `packages/embedded/bench/compat/`, `tools/icu.ts`: `docs/spec/runtime/`.
-- `packages/embedded/bench/`: `bench/SPEC.md` names the law each product check holds; the
+- `packages/embedded/bench/`: `bench/SPEC.md` names the rule each product check holds; the
   checks' doc comments cite it.
 
 ## By question
@@ -166,5 +165,5 @@ Rules:
 | What survives a crash, a closed tab, a power cut?                 | `docs/spec/storage/durability.md`, `docs/spec/storage/end.md`, `docs/spec/runtime/tabs.md` |
 | What may the deployment collect, and when?                        | `docs/spec/fields/floor.md`, `docs/spec/fields/pins.md` |
 | Does this change rotate a contract?                               | `docs/spec/sync/contracts.md`, `docs/spec/sync/reset.md` |
-| What may a device bundle, and how are artifacts built?            | `size.md`                                |
-| How should this be named?                                         | `lexicon.md`, `docs/spec/mutations/admission.md` (Internal) |
+| What may a device bundle, and how are artifacts built?            | `docs/engineering/size.md`              |
+| How should this be named?                                         | `docs/engineering/lexicon.md`           |

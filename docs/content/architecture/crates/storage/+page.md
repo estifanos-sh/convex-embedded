@@ -101,12 +101,12 @@ is a refusal, never a deletion.
 ## Invariants
 
 - **One transaction, one engine frame**; a mutation's reply and its record settle in one store
-  transaction (Push, `docs/spec/sync/push.md`, Settles; Shape, `docs/laws/shape.md`).
+  transaction (Push, `docs/spec/sync/push.md`, Settles; `docs/engineering/shape.md`, Run).
 - **The outbox.** A call's frame is written ahead of its commit, every fence syncs the outbox
   before the log, compaction rewrites the live frames when dead bytes reach live bytes, and the
   format never changes (`docs/spec/storage/outbox.md`, Frozen).
 - **A panic in a store job ends the instance**: later calls answer `Ended`, and the core reopens
-  the store (End, `docs/spec/storage/end.md`, "Panic").
+  the store (End, `docs/spec/storage/end.md`, Panic).
 - **A field is decoded per operation**: no decoded field is cached, so a read costs what it
   returns, not the field's pending records (`docs/spec/storage/fields/cost.md`, Resident).
 - **Files**: the arenas hold at most about twice the live bytes, and a chunk is written before

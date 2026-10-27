@@ -11,7 +11,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseSync, Visitor } from "vite-plus";
-import { Citations, Spec } from "../spec/spec.ts";
+import { type Citation, Citations, Library, Spec } from "../spec/spec.ts";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const SOURCES = new Set([".ts", ".mts", ".cts", ".tsx", ".rs"]);
@@ -276,50 +276,33 @@ const cited = async (files: string[]): Promise<string[]> => {
       ];
 };
 
-const CITED = /import type \{([^}]*)\} from "[^"]*docs\/spec\/([a-z/]+)\.md"/g;
+const CITED = /import type \{([^}]*)\} from "[^"]*docs\/(spec\/[a-z/]+)\.md"/g;
+const RULED = /^docs\/(spec|engineering)\/.+\.md$/;
 
-// What `vp run spec` fails on, for the files just edited: a rule cited that its spec file does not
-// hold, and a spec file whose headings are not rules.
+// What `vp run spec` and `tools/citations.ts` fail on, for the files just edited: a rule cited that
+// its file does not hold, and a spec or engineering file whose headings are not rules.
 const specified = (files: string[]): string[] => {
-  const read = new Map<string, Spec | undefined>();
-  const spec = (file: string): Spec | undefined => {
-    if (!read.has(file)) {
-      const path = join(ROOT, `docs/spec/${file}.md`);
-      read.set(file, existsSync(path) ? new Spec(readFileSync(path, "utf8")) : undefined);
-    }
-    return read.get(file);
-  };
+  const library = new Library(ROOT);
   const findings: string[] = [];
   for (const file of files) {
     const source = readFileSync(join(ROOT, file), "utf8");
-    if (file.startsWith("docs/spec/")) {
+    const ruled = RULED.test(file);
+    if (ruled) {
       for (const problem of new Spec(source).problems) {
         findings.push(`${file} spec: ${problem.messageText}`);
       }
-      continue;
     }
-    const cited = file.endsWith(".rs")
-      ? new Citations(source).found.map(({ file, rule }) => ({ file, rule }))
-      : [...source.matchAll(CITED)].flatMap(([, names = "", file = ""]) =>
-          names
-            .split(",")
-            .map((name) => name.trim().split(/\s+/)[0] ?? "")
-            .filter((rule) => rule !== "")
-            .map((rule) => ({ file, rule })),
-        );
-    for (const { file: cites, rule } of cited) {
-      const held = spec(cites);
-      if (held === undefined) {
-        findings.push(`${file} spec: cites docs/spec/${cites}.md, which does not exist.`);
-      } else if (
-        rule !== undefined &&
-        rule !== Citations.title(cites) &&
-        !held.rules.some(({ id }) => id === rule)
-      ) {
-        findings.push(
-          `${file} spec: cites \`${rule}\`, which docs/spec/${cites}.md does not hold.`,
-        );
-      }
+    const imported: Citation[] = [...source.matchAll(CITED)].flatMap(([, names = "", cites = ""]) =>
+      names
+        .split(",")
+        .map((name) => name.trim().split(/\s+/)[0] ?? "")
+        .filter((rule) => rule !== "")
+        .map((rule) => ({ file: cites, rule, start: 0, length: 0 })),
+    );
+    const cited = [...imported, ...new Citations(source, ruled).found];
+    for (const citation of cited) {
+      const problem = library.check(citation);
+      if (problem !== undefined) findings.push(`${file} spec: ${problem}.`);
     }
   }
   return findings;
@@ -344,9 +327,7 @@ const main = async (): Promise<number> => {
         `${file} generated: \`node tools/generate.ts\` writes this file; change its source and regenerate.`,
     ),
     ...groups.flat(),
-    ...specified(
-      files.filter((file) => sources.includes(file) || /^docs\/spec\/.+\.md$/.test(file)),
-    ),
+    ...specified(files.filter((file) => sources.includes(file) || RULED.test(file))),
   ];
   if (findings.length === 0) return 0;
   const skills = new Set(
