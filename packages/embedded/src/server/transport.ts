@@ -61,12 +61,22 @@ export class Transport {
     return { ...ctx, meta: { ...meta, getFunctionMetadata } };
   }
 
+  /** What a registered function or transport declares itself: a query, a mutation, or neither. */
+  private static kind(this: void, value: unknown): "query" | "mutation" | undefined {
+    if (typeof value !== "function" && (typeof value !== "object" || value === null))
+      return undefined;
+    if ("isQuery" in value && value.isQuery === true) return "query";
+    if ("isMutation" in value && value.isMutation === true) return "mutation";
+    return undefined;
+  }
+
   /**
    * The transport of each of `names`, the replicated functions of `module` (`app`) its generated
    * transport module exports. Convex evaluates that module as it analyzes a deploy, so a module
    * the bundler generated from another version of `app`, where `names` are not exactly the
    * exports carrying a transport, refuses the deploy there, naming the functions, instead of
-   * leaving a replicated function no device's record or page reaches.
+   * leaving a replicated function no device's record or page reaches. A transport counts only
+   * when it is of its function's kind, which is what the returned type names it by.
    *
    * @throws `EMBEDDED_DEFINITION` when `names` are not `app`'s replicated functions.
    */
@@ -93,7 +103,9 @@ export class Transport {
           Transport.KEY in value
             ? value[Transport.KEY]
             : undefined;
-        return transport === undefined ? [] : [[name, transport]];
+        return transport !== undefined && Transport.kind(transport) === Transport.kind(value)
+          ? [[name, transport]]
+          : [];
       }),
     );
     const stale = [...new Set([...carried.keys(), ...names])].filter(

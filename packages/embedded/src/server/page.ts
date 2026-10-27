@@ -114,7 +114,7 @@ const registrationValidator = v.object({
   groups: v.array(
     v.union(
       v.object({ closed: v.string() }),
-      v.object({ refused: v.string(), code: v.string() }),
+      v.object({ refused: v.string(), code: v.string(), refusal: v.optional(v.string()) }),
       v.object({
         replaces: v.optional(v.string()),
         pages: v.array(registeredValidator),
@@ -244,7 +244,7 @@ type Registered = Infer<typeof registeredValidator>;
 /** A registration group before the read signs it. */
 type Unsigned =
   | { closed: string }
-  | { refused: string; code: string }
+  | { refused: string; code: string; refusal?: string }
   | { replaces?: string; pages: Registered[] };
 type PageResult = Infer<typeof pageResultValidator>;
 /**
@@ -254,7 +254,12 @@ type PageResult = Infer<typeof pageResultValidator>;
 const heldValidator = v.union(
   v.object({ pageId: v.string() }),
   v.object({ pageId: v.string(), closed: v.literal(true) }),
-  v.object({ pageId: v.string(), refused: v.string(), code: v.string() }),
+  v.object({
+    pageId: v.string(),
+    refused: v.string(),
+    code: v.string(),
+    refusal: v.optional(v.string()),
+  }),
 );
 
 /**
@@ -560,7 +565,8 @@ export class Page {
       // a search spent, are answered by no group: the replica asks for them in its next read,
       // where the first open has the whole budget. Only the first can be refused `limitExceeded`,
       // as a lone call is; a later one whose run crossed a limit may have met only what the opens
-      // before it spent. Any other failure of an open is that open's alone.
+      // before it spent. A typed Embedded refusal of an open is that open's alone; any other throw
+      // fails the query as a lone Convex call does when it is the first open, and defers a later one.
       const meter = new Meter(ctx);
       let most: Partial<Usage> = {};
       for (const [index, opening] of request.opens.entries()) {
@@ -573,9 +579,13 @@ export class Page {
           answered = await this.answers(ctx, request.runtime, pieces, [], new Map(), []);
         } catch (error) {
           const why = Page.failed(error);
+          if (why === undefined) {
+            if (index > 0) break;
+            throw error;
+          }
           if (index > 0 && why.refusal === "limitExceeded") break;
-          groups.push({ refused: why.refused, code: why.code });
-          pages.push({ pageId: "", refused: why.refused, code: why.code, removed: [] });
+          groups.push(why);
+          pages.push({ pageId: "", ...why, removed: [] });
           most = Meter.most(most, before, await meter.used());
           continue;
         }
@@ -618,12 +628,16 @@ export class Page {
     return { pages: await Page.carried(ctx, pages), registration: { scope, groups: sent } };
   }
 
-  /** An open's failure as its group's refusal: an Embedded error keeps its code and text. */
-  private static failed(error: unknown): { refused: string; code: string; refusal?: string } {
+  /**
+   * An open's failure as its group's refusal: an Embedded error keeps its code, refusal and text.
+   * Any other throw is no refusal.
+   */
+  private static failed(
+    error: unknown,
+  ): { refused: string; code: string; refusal?: string } | undefined {
     const data = error instanceof ConvexError ? record(error.data) : undefined;
     const code = data?.code;
-    if (typeof code !== "string" || !Object.hasOwn(EMBEDDED_ERROR_CODES, code))
-      return { refused: "Server Error", code: "EMBEDDED_INVARIANT" };
+    if (typeof code !== "string" || !Object.hasOwn(EMBEDDED_ERROR_CODES, code)) return undefined;
     return {
       refused: typeof data?.message === "string" ? data.message : "Server Error",
       code,
@@ -692,7 +706,12 @@ export class Page {
         continue;
       }
       if ("refused" in group) {
-        held.push({ pageId: "", refused: group.refused, code: group.code });
+        held.push({
+          pageId: "",
+          refused: group.refused,
+          code: group.code,
+          ...(group.refusal === undefined ? {} : { refusal: group.refusal }),
+        });
         continue;
       }
       const digest = digests[index]?.digest ?? "";

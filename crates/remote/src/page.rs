@@ -474,6 +474,7 @@ pub enum PageAnswer {
         page_id: String,
         refused: String,
         code: String,
+        refusal: Option<String>,
     },
     /// The handler threw: the page holds no rows, and stays held so a later grant re-runs it.
     Refused {
@@ -547,17 +548,19 @@ impl PageAnswer {
         }
     }
 
-    /// A hold's refusal of one page's group (`{ pageId, refused, code }`).
+    /// A hold's refusal of one page's group (`{ pageId, refused, code, refusal? }`).
     fn withheld(value: Value) -> RemoteResult<Self> {
         let mut fields = Fields::open(value, "embedded:page refused group")?;
         let page_id = fields.string("pageId")?;
         let refused = fields.string("refused")?;
         let code = fields.string("code")?;
+        let refusal = fields.optional_string("refusal")?;
         fields.only(&[])?;
         Ok(Self::Withheld {
             page_id,
             refused,
             code,
+            refusal,
         })
     }
 

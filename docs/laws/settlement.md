@@ -49,7 +49,8 @@ function a deployment lacks; either settles the record `rejected`, kept on its d
 and page endpoints (`convex/embedded.ts`) hold the whole manifest, the only one a record or page
 is checked against. A module's replicated functions run on the manifest of its generated
 builders (`_embedded/<module>`, which the module imports `replicated` and `revisions` from, a
-directory Convex deploys as modules registering no function): its own functions and every one a reference in its import closure can name,
+directory Convex deploys as modules registering no function):
+its own functions and every one a reference in its import closure can name,
 read from the text (`api.x.y`, `internal.x.y`, `anyApi.x.y`, `makeFunctionReference("x:y")`);
 a chain cut by a computed segment names every function under its static part, and a bare `api`
 or a reference built from anything but a literal names every function. A nested call is checked

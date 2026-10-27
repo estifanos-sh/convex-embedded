@@ -1667,6 +1667,9 @@ impl RowsLane {
             waiting.extend(std::mem::take(&mut self.blocked).into_values().flatten());
             opening.late = Some(waiting.into());
         }
+        // Every late open goes in this request even when it continues another's page: opened alone
+        // from its cursor it reads the same rows and re-anchors in place when its predecessor is
+        // held (docs/laws/pages.md), where holding back would cost a round trip for each page of a chain.
         let late = opening.late.get_or_insert_with(VecDeque::new);
         let mut batch = Batch::open(session, self.epoch)?;
         while let Some(key) = late.pop_front() {
@@ -2063,8 +2066,14 @@ impl RowsLane {
                 ));
             };
             let group = answers.by_ref().take(count).collect::<Vec<_>>();
-            if let Some(PageAnswer::Withheld { refused, code, .. }) = group.first() {
-                let why = Refused::answered(refused, Some(code.clone()), None, None);
+            if let Some(PageAnswer::Withheld {
+                refused,
+                code,
+                refusal,
+                ..
+            }) = group.first()
+            {
+                let why = Refused::answered(refused, Some(code.clone()), refusal.clone(), None);
                 self.withhold(held.scope, why);
                 continue;
             }
@@ -2085,10 +2094,13 @@ impl RowsLane {
         }
         // The opens the read had no room for are asked for again: an interactive one at the
         // front, the others on the turn's pass.
-        for held in opens {
-            if front {
+        let left = opens.collect::<Vec<_>>();
+        if front {
+            for held in left.iter().rev() {
                 self.front.again(&held.scope);
-            } else {
+            }
+        } else {
+            for held in left {
                 self.reopen(held.scope);
             }
         }
