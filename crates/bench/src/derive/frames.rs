@@ -477,6 +477,9 @@ pub(crate) fn run() {
         writer: Writer::deployment(),
         counter: 79,
         head_of: Some((writer, 7)),
+        refused: Some(sequence::Failure::Rejected {
+            data: Some(Value::String("no".to_owned())),
+        }),
         root: Some([9; 32]),
         resolved: vec![
             v2::Op {
@@ -637,6 +640,7 @@ pub(crate) fn run() {
         writer: Writer::deployment(),
         counter: 80,
         head_of: None,
+        refused: None,
         root: Some([8; 32]),
         resolved: (1u32..)
             .zip(forms)

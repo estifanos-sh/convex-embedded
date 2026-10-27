@@ -4,7 +4,7 @@ import { LIMITS } from "../../lib/limits";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes2 } from "../../lib/writer";
 import { Writer } from "../../sequence/id";
-import { decodeEntry, decodeResolved, encodeEntry } from "../../sequence/op";
+import { decodeEntry, decodeResolved, encodeEntry, type Failure } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { Codec } from "../../sequence/v2/codec";
 import { Field } from "../../sequence/v2/field";
@@ -39,8 +39,8 @@ import { Tops } from "./tops";
 interface Waiting {
   readonly record: Placing;
   readonly entry?: Id<"queue">;
-  /** Refused whole, as one whose placement alone crosses a limit is. */
-  readonly refused?: boolean;
+  /** Refused whole for this failure, as one whose placement alone crosses a limit is. */
+  readonly refused?: Failure | undefined;
 }
 
 /**
@@ -335,7 +335,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     for (const [at, { record, refused }] of waiting.entries()) {
       if (at > 0 && !(await meter.reserve(Meter.STEP))) break;
       const row =
-        refused === true
+        refused !== undefined
           ? undefined
           : await head.fit(
               (field) => Composite.#place(field, record, doc.seq + at + 1),
@@ -344,7 +344,10 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       if (row === undefined) {
         const first = waiting[0];
         if (at === 0 && first !== undefined) {
-          const refused = { ...Rows.refused(first.record, doc.seq + 1), clock: 0 };
+          const failure = first.refused ?? Rows.limited;
+          const fits = (held: Row): boolean => bytes + Log.row(held) <= LIMITS.documentBytes;
+          const row = Rows.refused(first.record, doc.seq + 1, failure, fits);
+          const refused = { ...row, clock: 0 };
           bytes += Log.row(refused);
           placed.push(refused);
         }
@@ -465,6 +468,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       writer: author,
       counter: of === undefined ? record.counter : 0,
       headOf: of,
+      refused: undefined,
       root: undefined,
       resolved: placed.map(([path, held]) => new Op(path, held.op)),
     });

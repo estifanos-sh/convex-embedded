@@ -19,12 +19,16 @@ so at most one term starts batches. A wake reads the driver's row and job and no
 no push. A batch that fails otherwise (its optimistic concurrency retries lost, Convex's time
 limit, a version of its text refused) fails its field alone: the field runs again half as large,
 and every other field's batches go on. A batch of one record that fails is that record's own
-failure, the event that decides it, with no count and no clock: the record is refused
-(`sequencer.reject`), placed as a Head of its Head writer that writes nothing ("Fields", Refusal),
-which its device archives as a `rejected` revision, and the field's chain goes on past it, so a
+failure, the event that decides it, with no count and no clock, unless it lost its optimistic
+concurrency retries: contention is no failure of the record's, which never refuses a valid write
+(Principle 5). The record's own failure refuses it (`sequencer.reject`), placed as a Head of its
+Head writer that writes nothing ("Fields", Refusal), which carries the batch's error and its
+device archives as a `rejected` revision naming it, and the field's chain goes on past it, so a
 record that cannot be placed costs at most one failed batch per halving of `sequencerBatch` and
-one refusal. A refusal that itself fails leaves the record queued, out of the term's lists, for
-the next term a wake starts. A push's first read-ahead reads on its snapshot, so a batch meets a push
+one refusal. A record that lost to contention, and one whose refusal itself fails, rests: it stays
+queued and holds its field, which the term lists nothing at or after (so no later record of the
+field is placed ahead of it), while every other field goes on; the next term a wake starts tries
+it again. A push's first read-ahead reads on its snapshot, so a batch meets a push
 only by moving a floor past the oldest version a record's `B` stands on, or under a later read-ahead
 segment or `ahead`, which read in the push's transaction what the call's own records wrote.
 The bounds the driver and its answers keep are declared protocol bounds (`LIMITS`:

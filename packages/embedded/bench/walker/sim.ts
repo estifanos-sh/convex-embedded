@@ -192,12 +192,21 @@ export class Deployment {
       .place(placed, { writer, base, pin, seq, own: true, names: true }, new Mint(minter, from))
       .map(([path, done]) => new Op(path, done.op));
     const entry: Entry = merged
-      ? { seq, writer, counter, headOf: undefined, root: root(this.head), resolved: ops }
+      ? {
+          seq,
+          writer,
+          counter,
+          headOf: undefined,
+          refused: undefined,
+          root: root(this.head),
+          resolved: ops,
+        }
       : {
           seq,
           writer: minter,
           counter: 0,
           headOf: { writer, counter },
+          refused: undefined,
           root: root(this.head),
           resolved: ops,
         };
@@ -256,6 +265,7 @@ export class Deployment {
         writer: DEPLOYMENT,
         counter: 0,
         headOf: undefined,
+        refused: undefined,
         root: root(this.head),
         resolved: drops,
       };

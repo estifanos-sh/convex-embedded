@@ -712,29 +712,34 @@ export const relay = internalMutation({
 /**
  * Every field's oldest `limit` queued records, in arrival order, but those of the batches `after`
  * (placed, or being placed as this reads), and the driver's current term: the next batch of each,
- * for a driver of that term. The `by_field` index is skipped from field to field, each queue
- * document read once, so a listing reads the ids it hands out and those of `after` it passes,
- * never a hot field's backlog.
+ * for a driver of that term. A `resting` record (one whose batch of one lost to contention, or
+ * whose refusal failed) holds its field: nothing at or after it is listed, so no later record of
+ * the field is placed ahead of it. The `by_field` index is skipped from field to field, each
+ * queue document read once, so a listing reads the ids it hands out and those of `after` it
+ * passes, never a hot field's backlog.
  */
 export const queued = internalQuery({
-  args: { limit: v.number(), after: v.array(v.id("queue")) },
+  args: { limit: v.number(), after: v.array(v.id("queue")), resting: v.array(v.id("queue")) },
   returns: v.object({
     term: v.number(),
     listing: v.array(v.object({ field: v.string(), ids: v.array(v.id("queue")) })),
   }),
-  handler: async (ctx, { limit, after }) => {
+  handler: async (ctx, { limit, after, resting }) => {
     const placing = new Set<string>(after);
+    const held = new Set<string>(resting);
     const listing: Listing = [];
     let head = await ctx.db.query("queue").withIndex("by_field").first();
     while (head !== null) {
       const { field, _id: first, _creationTime: since } = head;
       const ids: Id<"queue">[] = [];
-      if (!placing.has(first)) ids.push(first);
-      if (ids.length < limit) {
+      const holds = held.has(first);
+      if (!holds && !placing.has(first)) ids.push(first);
+      if (!holds && ids.length < limit) {
         const rest = ctx.db
           .query("queue")
           .withIndex("by_field", (q) => q.eq("field", field).gt("_creationTime", since));
         for await (const entry of rest) {
+          if (held.has(entry._id)) break;
           if (placing.has(entry._id)) continue;
           ids.push(entry._id);
           if (ids.length >= limit) break;
@@ -790,16 +795,22 @@ export const sequence = internalMutation({
 });
 
 /**
- * Refuse the queued record `id`, which failed placing alone (`Driver`): placed as a Head of its
- * Head writer that writes nothing (docs/laws/fields.md, Refusal), which its device archives as a
- * `rejected` revision, so the field's chain goes on past it.
+ * Refuse the queued record `id`, which failed placing alone (`Driver`), with the `ConvexError`
+ * `data` it threw: placed as a Head of its Head writer that writes nothing (docs/laws/fields.md,
+ * Refusal), which its device archives as a `rejected` revision naming the failure, so the field's
+ * chain goes on past it.
  */
 export const reject = internalMutation({
-  args: { field: v.string(), id: v.id("queue"), handles: v.optional(handlesValidator) },
+  args: {
+    field: v.string(),
+    id: v.id("queue"),
+    data: v.optional(v.any()),
+    handles: v.optional(handlesValidator),
+  },
   returns: v.null(),
-  handler: async (ctx, { field, id, handles }) => {
+  handler: async (ctx, { field, id, data, handles }) => {
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
-    await new Batch(ctx, handles).refuse(field, id);
+    await new Batch(ctx, handles).refuse(field, id, data);
     await new Detached(ctx, handles).wake(field);
     return null;
   },

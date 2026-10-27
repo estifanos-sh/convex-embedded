@@ -191,15 +191,23 @@ export const remove = replicated.mutation({
   },
 });
 
-/** The title of each `rejected` revision of title `id`: the after-images its device archived. */
+/**
+ * Each `rejected` revision of title `id`: the after-image's title its device archived, and the
+ * code and `ConvexError` data the deployment refused it with.
+ */
 export const archive = replicated.query({
   args: { id: v.id("titles") },
   handler: async (ctx, { id }) => {
-    const titles: string[] = [];
+    const titles: { title: string; code: string | undefined; data: unknown }[] = [];
     for (let cursor: string | null = null, done = false; !done;) {
       const listed = await history.list(ctx, id, { numItems: 256, cursor });
       for (const revision of listed.page)
-        if (revision.origin === "rejected") titles.push(revision.value?.title ?? "");
+        if (revision.origin === "rejected")
+          titles.push({
+            title: revision.value?.title ?? "",
+            code: revision.code,
+            data: revision.data ?? null,
+          });
       cursor = listed.continueCursor;
       done = listed.isDone;
     }

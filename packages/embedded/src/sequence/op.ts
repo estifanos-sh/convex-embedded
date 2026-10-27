@@ -107,6 +107,18 @@ export interface Record {
 }
 
 /**
+ * Why the sequencer refused a record it placed as a Head that writes nothing
+ * (docs/laws/fields.md, Refusal), as the record's revision names it: the deployment's error
+ * (`EMBEDDED_REJECTED`, with the `ConvexError` data it threw), or Convex's limit
+ * (`EMBEDDED_INADMISSIBLE` `limitExceeded`).
+ */
+export type Failure =
+  | { readonly kind: "rejected"; readonly data: Value | undefined }
+  | { readonly kind: "limitExceeded" };
+
+const FAILURES = ["rejected", "limitExceeded"] as const;
+
+/**
  * One canonical entry: its seq, the record it names (a replica's when it merged, the
  * deployment's otherwise), the record a Head entry was written for (`headOf`), the visible root
  * after it, and its ops.
@@ -116,6 +128,8 @@ export interface Entry {
   readonly writer: Writer;
   readonly counter: number;
   readonly headOf: HeadOf | undefined;
+  /** Why the record `headOf` names was refused: carried by a Head entry alone. */
+  readonly refused: Failure | undefined;
   /** The field's view root after the entry: carried by a batch's last entry alone, where every feed answer page ends. */
   readonly root: Uint8Array | undefined;
   /** Its ops in the v2 canonical form (id form, drops included). */
@@ -542,8 +556,9 @@ export function decodeHead(bytes: Uint8Array): HeadRecord {
 }
 
 /**
- * `u64(seq) writer u64(counter) opt(writer[17] u64(counter)) opt(root) count op*`, its writer and
- * its ops' ids one message's; a Head's owner is spelled whole, apart from them.
+ * `u64(seq) writer u64(counter) opt(writer[17] u64(counter) opt(failure)) opt(root) count op*`,
+ * `failure := 0x00 opt(value) | 0x01`, its writer and its ops' ids one message's; a Head's owner
+ * is spelled whole, apart from them.
  */
 export function encodeEntry(entry: Entry): Uint8Array {
   return Bytes.encode((out) => {
@@ -556,6 +571,13 @@ export function encodeEntry(entry: Entry): Uint8Array {
       out.byte(1);
       out.raw(entry.headOf.writer.bytes);
       u64(out, entry.headOf.counter);
+      const refused = entry.refused;
+      if (refused === undefined) out.byte(0);
+      else {
+        out.byte(1);
+        out.byte(FAILURES.indexOf(refused.kind));
+        if (refused.kind === "rejected") writeValue(out, refused.data);
+      }
     }
     if (entry.root === undefined) out.byte(0);
     else {
@@ -573,15 +595,22 @@ export function decodeEntry(bytes: Uint8Array): Entry {
   const seq = readU64(reader);
   const writer = ids.readWriter(reader);
   const counter = readU64(reader);
-  const headOf = reader.bool()
-    ? { writer: new Writer(reader.take(WRITER).slice()), counter: readU64(reader) }
-    : undefined;
+  let headOf: HeadOf | undefined;
+  let refused: Failure | undefined;
+  if (reader.bool()) {
+    headOf = { writer: new Writer(reader.take(WRITER).slice()), counter: readU64(reader) };
+    if (reader.bool())
+      refused =
+        reader.tag(FAILURES.length) === 0
+          ? { kind: "rejected", data: readValue(reader) }
+          : { kind: "limitExceeded" };
+  }
   const root = reader.bool() ? reader.take(32).slice() : undefined;
   const resolved: Canonical[] = [];
   const held = reader.count();
   for (let at = 0; at < held; at++) resolved.push(Canonical.read(reader, ids));
   reader.finish();
-  return { seq, writer, counter, headOf, root, resolved };
+  return { seq, writer, counter, headOf, refused, root, resolved };
 }
 
 export function encodeAnswer(answer: Answer): Uint8Array {

@@ -24,8 +24,12 @@ const handed = makeFunctionReference<"query">("sequencer:handles");
 const begin = makeFunctionReference<"mutation">("sequencer:begin");
 const mark = makeFunctionReference<"mutation">("sequencer:mark");
 
-/** The mark that fails a title's versions (`linear/convex/embedded.ts`). */
+/**
+ * The marks that fail a title's versions (`linear/convex/embedded.ts`): `POISON` by an untyped
+ * throw, `TYPED_POISON` by a `ConvexError` whose data names `POISONED`.
+ */
 const POISON = "\u2620";
+const TYPED_POISON = "\u2623";
 /** Keystrokes the second device types offline into its title while the poisoned record fails. */
 const TYPED = 100;
 /**
@@ -51,6 +55,7 @@ const COUNTED = [
 ];
 
 type Titled = { id: string; title: string };
+type Archived = { title: string; code?: string; data: unknown };
 type Handles = { version: string; retire: string };
 
 /**
@@ -60,16 +65,19 @@ type Handles = { version: string; retire: string };
  *    function then refuses (an application's own data failure), and `BEHIND` keystrokes after it
  *    at the title's start, all offline, then comes back. The poisoned record's field halves its
  *    batch down to that record alone, which fails and is refused: its device archives it as a
- *    `rejected` revision, the keystrokes behind it are placed, and no batch fails after the
+ *    `rejected` revision coded `EMBEDDED_REJECTED` with no data (docs/laws/settlement.md, Origin),
+ *    the keystrokes behind it are placed, and no batch fails after the
  *    refusal. A second device types `TYPED` keystrokes offline into another title and comes back:
  *    every one of them is placed.
- * 2. `stale`: the device poisons the title again, with `BACKLOG` keystrokes behind, and as the
+ * 2. `stale`: the device poisons the title again, by `TYPED_POISON`, with `BACKLOG` keystrokes
+ *    behind, and as the
  *    term placing them first fails, a device call that queues nothing (`begin`) hands the
  *    component handles naming no function (this deployment's, their ids altered): the term it
  *    starts is refused and stops, and the older term, superseded, starts no batch past its next
  *    list and ends without a relay.
  * 3. `begin`: a `begin` with this deployment's handles alone, and no push, starts a term that
- *    refuses the second poisoned record and places what was left behind it.
+ *    refuses the second poisoned record, archived `EMBEDDED_REJECTED` with the `ConvexError`'s data,
+ *    and places what was left behind it.
  *
  * Every call of the sequencer's driver is counted from the function log, each phase between two
  * fences (`sequencer:mark`); a batch is its term's by the drive that called it.
@@ -106,9 +114,9 @@ export class HandlesCheck {
     const poisonPlace = { table: "titles", id: poisoned.id, field: "title" };
     const seq = async (field: string) =>
       (record(await hosted.query(stats, { field }))?.seq as number | undefined) ?? -1;
-    const poison = async (device: Replica, at: number, behind: string) => {
+    const poison = async (device: Replica, at: number, behind: string, mark: string) => {
       await device.online(false);
-      await device.mutation(edit, { id: poisoned.id, pos: at, remove: 0, text: POISON });
+      await device.mutation(edit, { id: poisoned.id, pos: at, remove: 0, text: mark });
       for (let n = 0; n < behind.length; n += 1)
         await device.mutation(edit, { id: poisoned.id, pos: 0, remove: 0, text: behind[n] ?? "" });
       await device.online(true);
@@ -131,16 +139,19 @@ export class HandlesCheck {
       await second.mutation(edit, { id: typed.id, pos: 5, remove: 0, text: "z" });
     const expected = `alpha${"z".repeat(TYPED)} beta`;
     const cleared = `${"y".repeat(BEHIND)}${title}`;
-    await poison(first, title.length, "y".repeat(BEHIND));
+    await poison(first, title.length, "y".repeat(BEHIND), POISON);
     await second.online(true);
     await HandlesCheck.landed(live, poisonRun, (rows) => rows[0]?.title === cleared);
     await HandlesCheck.landed(live, `${run}:t`, (rows) => rows[0]?.title === expected);
     await first.idle();
     await second.idle();
     const placedTyped = (await seq(typedField)) - typedSeq;
-    const archivedA = (await first.query(archive, { id: poisoned.id })) as string[];
-    if (archivedA.length !== 1 || !archivedA[0]?.includes(POISON))
+    const archivedA = (await first.query(archive, { id: poisoned.id })) as Archived[];
+    const [untyped] = archivedA;
+    if (archivedA.length !== 1 || untyped === undefined || !untyped.title.includes(POISON))
       failures.push(`poison: the device archived ${JSON.stringify(archivedA)}`);
+    else if (untyped.code !== "EMBEDDED_REJECTED" || untyped.data !== null)
+      failures.push(`poison: the untyped throw archived ${untyped.code} ${text(untyped.data)}`);
     if (await first.ahead([poisonPlace]))
       failures.push("poison: the device still waits on a record");
     const eventsA = await HandlesCheck.window(log, fenceA, hosted);
@@ -158,7 +169,7 @@ export class HandlesCheck {
       version: HandlesCheck.stale(real.version),
       retire: HandlesCheck.stale(real.retire),
     };
-    await poison(first, cleared.length, "w".repeat(BACKLOG));
+    await poison(first, cleared.length, "w".repeat(BACKLOG), TYPED_POISON);
     await HandlesCheck.until(log, fenceB, (events) =>
       events.some(
         (event) =>
@@ -188,9 +199,15 @@ export class HandlesCheck {
     const done = `${"w".repeat(BACKLOG)}${cleared}`;
     await HandlesCheck.landed(live, poisonRun, (rows) => rows[0]?.title === done);
     await first.idle();
-    const archivedC = (await first.query(archive, { id: poisoned.id })) as string[];
+    const archivedC = (await first.query(archive, { id: poisoned.id })) as Archived[];
     if (archivedC.length !== 2)
       failures.push(`begin: the device archived ${archivedC.length}, not 2`);
+    const typedRefusal = archivedC.find((archived) => archived.title.includes(TYPED_POISON));
+    if (
+      typedRefusal?.code !== "EMBEDDED_REJECTED" ||
+      record(typedRefusal.data)?.code !== "POISONED"
+    )
+      failures.push(`begin: the ConvexError archived ${JSON.stringify(typedRefusal)}`);
     if (await first.ahead([poisonPlace]))
       failures.push("begin: the device still waits on a record");
     const eventsC = await HandlesCheck.window(log, fenceC, hosted);
@@ -230,11 +247,19 @@ export class HandlesCheck {
           typedSeqs: placedTyped,
           behind: BEHIND,
           archived: archivedA.length,
+          code: untyped?.code,
+          data: untyped?.data,
           ...poisonA,
           counted: countedA,
         },
         stale: { backlog: BACKLOG, ...terms, stillQueued, counted: countedB },
-        begin: { archived: archivedC.length, ...poisonC, counted: countedC },
+        begin: {
+          archived: archivedC.length,
+          code: typedRefusal?.code,
+          data: typedRefusal?.data,
+          ...poisonC,
+          counted: countedC,
+        },
       },
     };
     if (out !== undefined) {
@@ -247,8 +272,9 @@ export class HandlesCheck {
   }
 
   /**
-   * The poisoned batches of `events` (each failure of the versions function), the refusals, and
-   * how many poisoned batches failed after the last refusal.
+   * The poisoned batches of `events` (each failure of the versions function), the refusals, how
+   * many poisoned batches failed after the last refusal, and the batches that lost to contention
+   * (Convex's optimistic concurrency failure, which rests a record rather than refusing it).
    */
   static poison(events: readonly Json[]) {
     const failed = events.filter(
@@ -259,9 +285,15 @@ export class HandlesCheck {
       (event) => event.identifier === "sequencer:reject" && !HandlesCheck.failed(event),
     );
     const last = Math.max(...rejects.map((event) => Number(event.timestamp)));
+    const contended = events.filter(
+      (event) =>
+        event.identifier === "sequencer:sequence" &&
+        text(event.error).includes("changed while this mutation was being run"),
+    );
     return {
       failed: failed.length,
       rejected: rejects.length,
+      contended: contended.length,
       after: failed.filter((event) => Number(event.timestamp) > last).length,
     };
   }

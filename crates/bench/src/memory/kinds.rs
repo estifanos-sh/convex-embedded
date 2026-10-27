@@ -334,6 +334,7 @@ impl Deployment {
                 writer,
                 counter,
                 head_of: None,
+                refused: None,
                 root: Some(root),
                 resolved: ops,
             }
@@ -357,6 +358,7 @@ impl Deployment {
                 writer: author,
                 counter: 0,
                 head_of: Some((writer, counter)),
+                refused: None,
                 root: Some(root),
                 resolved: ops,
             }

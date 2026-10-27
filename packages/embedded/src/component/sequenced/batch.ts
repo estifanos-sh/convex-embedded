@@ -3,7 +3,7 @@ import { ConvexError, type Value } from "convex/values";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import type { Writer } from "../../sequence/id";
-import { decodeEdits } from "../../sequence/op";
+import { decodeEdits, type Failure } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import type { Page } from "../../sequence/v2/store";
 import { Meter } from "../meter";
@@ -33,20 +33,25 @@ export class Batch {
   ) {}
 
   async place(field: string, ids: readonly Id<"queue">[]): Promise<void> {
-    await this.#place(field, ids, false);
+    await this.#place(field, ids, undefined);
   }
 
   /**
-   * Refuse the queued record `id`, whose batch of one failed (`Driver`): placed as a Head of its
-   * Head writer that writes nothing (docs/laws/fields.md, Refusal), as one whose placement alone
-   * crosses a Convex limit is, so it leaves the queue, its device archives it, and the field's
-   * value is what it was.
+   * Refuse the queued record `id`, whose batch of one failed, throwing `data` when it threw a
+   * `ConvexError` (`Driver`): placed as a Head of its Head writer that writes nothing and names
+   * the failure (docs/laws/fields.md, Refusal), as one whose placement alone crosses a Convex limit
+   * is, so it leaves the queue, its device archives it `EMBEDDED_REJECTED`, and the field's value
+   * is what it was.
    */
-  async refuse(field: string, id: Id<"queue">): Promise<void> {
-    await this.#place(field, [id], true);
+  async refuse(field: string, id: Id<"queue">, data: Value | undefined): Promise<void> {
+    await this.#place(field, [id], { kind: "rejected", data });
   }
 
-  async #place(field: string, ids: readonly Id<"queue">[], refused: boolean): Promise<void> {
+  async #place(
+    field: string,
+    ids: readonly Id<"queue">[],
+    refused: Failure | undefined,
+  ): Promise<void> {
     const ctx = this.ctx;
     const entries = (await Promise.all(ids.map((id) => ctx.db.get(id)))).filter(
       (entry): entry is Doc<"queue"> => entry !== null,

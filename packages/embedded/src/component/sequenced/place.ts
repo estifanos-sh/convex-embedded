@@ -1,6 +1,6 @@
 import { encodeRoots } from "../../sequence/v2/roots";
 import type { Value } from "convex/values";
-import { decodeResolved, encodeEntry, resolvedBytes } from "../../sequence/op";
+import { decodeResolved, encodeEntry, type Failure, resolvedBytes } from "../../sequence/op";
 import { FOLD } from "../../sequence/v2/integrate";
 import { Mint } from "../../sequence/v2/mint";
 import { Edit as Op2Edit } from "../../sequence/v2/ops";
@@ -55,8 +55,8 @@ export class Place {
     waiting: readonly {
       readonly record: Doc<"records">;
       readonly entry: Id<"queue">;
-      /** Refused whole, as one whose placement alone crosses a limit is. */
-      readonly refused?: boolean;
+      /** Refused whole for this failure, as one whose placement alone crosses a limit is. */
+      readonly refused?: Failure | undefined;
     }[],
   ): Promise<void> {
     const reclaims = await this.#ancestry(waiting.map(({ record }) => record.writer));
@@ -78,14 +78,14 @@ export class Place {
       const placed = seq + 1;
       const edits = decodeResolved(Bytes.of(record.changes));
       let row =
-        refused === true
+        refused !== undefined
           ? undefined
           : await head.fit((text) => Place.#place(text, record, edits, placed), meter, fits);
       // A record whose placement alone crosses a Convex limit is refused (docs/laws/fields.md,
       // Refusal): a Head that writes nothing, which its device archives, never placed in part. A
       // later one waits.
       if (row === undefined && at > 0) break;
-      row ??= Rows.refused(record, placed);
+      row ??= Rows.refused(record, placed, refused ?? Rows.limited, fits);
       bytes += Log.row(row);
       seq = placed;
       rows.push(row);
@@ -262,6 +262,7 @@ export class Place {
       writer: author,
       counter,
       headOf: head,
+      refused: undefined,
       root: undefined,
       resolved: ops,
     });

@@ -229,6 +229,7 @@ impl Deployment {
                 writer,
                 counter,
                 head_of: None,
+                refused: None,
                 root: Some(root),
                 resolved: ops,
             }
@@ -250,6 +251,7 @@ impl Deployment {
                 writer: minter,
                 counter: 0,
                 head_of: Some((writer, counter)),
+                refused: None,
                 root: Some(root),
                 resolved: ops,
             }
@@ -322,6 +324,7 @@ impl Deployment {
                 writer: DEPLOYMENT,
                 counter: 0,
                 head_of: None,
+                refused: None,
                 root: Some(self.head.root(&mut Hashes::default())?),
                 resolved: drops,
             };

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 use sequence::v2::rope::Rope;
-use sequence::{Answer, Edits, Entry, Kind, Own, Record, Write, Writer};
+use sequence::{Answer, Edits, Entry, Failure, Kind, Own, Record, Write, Writer};
 use value::{Limits, Value};
 
 use super::Txn;
@@ -24,7 +24,7 @@ use crate::keyspace::fields::Place;
 use crate::keyspace::search::Moved;
 use crate::keyspace::Keys;
 use crate::types::push::Image;
-use crate::types::AuthoritativeApplyResult;
+use crate::types::{AuthoritativeApplyResult, Rejection};
 
 /// A resident field's key: its identity, table, row and field.
 pub(crate) type Resident = (Arc<str>, String, String, String);
@@ -135,6 +135,14 @@ fn advance(at: u64, by: u64) -> Result<u64, StorageError> {
     at.checked_add(by)
         .filter(|next| *next <= SAFE)
         .ok_or_else(exhausted)
+}
+
+/// A merged record of this replica a page's Head entry names: its record, the after-image it
+/// shows at the field, and why the sequencer refused it, when it did.
+struct Late {
+    unsent: Unsent,
+    image: Option<Value>,
+    refused: Option<Failure>,
 }
 
 /// What one operation touched: the fields it took from the residents or read, those still
@@ -1058,8 +1066,8 @@ impl Txn<'_> {
                 meta.ready |= meta.seq >= meta.due;
                 held.finish((keys, &prefix), &mut staged)?;
                 staged.apply(keys);
-                late.retain(|(unsent, _)| own.contains(&unsent.record.counter));
-                for (unsent, _) in &late {
+                late.retain(|late| own.contains(&late.unsent.record.counter));
+                for Late { unsent, .. } in &late {
                     let mut unsent = unsent.clone();
                     unsent.kept = None;
                     keys.field_record_write(&identity, &unsent)?;
@@ -1070,8 +1078,8 @@ impl Txn<'_> {
                 Ok((fed, late))
             })?;
             if let Fed::Applied { archived, .. } = &mut fed {
-                for (unsent, image) in &late {
-                    self.archive_late(unsent, (place, image), archived)?;
+                for late in &late {
+                    self.archive_late(late, place, archived)?;
                 }
             }
             Ok(fed)
@@ -1086,14 +1094,15 @@ impl Txn<'_> {
     }
 
     /// The records a page's Head entries name that their pushes answered merged, with the
-    /// after-image each shows at this field, read before the page lands.
+    /// after-image each shows at this field, read before the page lands, and why the sequencer
+    /// refused each it refused.
     fn late(
         (keys, prefix): (&Keys<'_>, &Prefix),
         identity: &str,
         author: Option<Writer>,
         held: &mut Held,
         entries: &[Entry],
-    ) -> Result<Vec<(Unsent, Option<Value>)>, StorageError> {
+    ) -> Result<Vec<Late>, StorageError> {
         let Some(writer) = author else {
             return Ok(Vec::new());
         };
@@ -1107,24 +1116,33 @@ impl Txn<'_> {
                 continue;
             };
             if unsent.kept.is_some() {
-                late.push((counter, unsent));
+                late.push((counter, unsent, entry.refused.clone()));
             }
         }
-        let counters: Vec<u64> = late.iter().map(|(counter, _)| *counter).collect();
+        let counters: Vec<u64> = late.iter().map(|(counter, ..)| *counter).collect();
         let images = held.images((keys, prefix), Some(writer), &counters)?;
         Ok(late
             .into_iter()
             .zip(images)
-            .map(|((_, unsent), image)| (unsent, image))
+            .map(|((_, unsent, refused), image)| Late {
+                unsent,
+                image,
+                refused,
+            })
             .collect())
     }
 
     /// Archive a merged record the deployment wrote a Head for: each row its write changed, as its
-    /// device showed it, and the revisions listed, beside what the page already archived.
+    /// device showed it, and the revisions listed, beside what the page already archived, naming
+    /// why when the sequencer refused it (docs/laws/settlement.md, Origin).
     fn archive_late(
         &self,
-        unsent: &Unsent,
-        (place, image): ((&str, &str, &str), &Option<Value>),
+        Late {
+            unsent,
+            image,
+            refused,
+        }: &Late,
+        place: (&str, &str, &str),
         archived: &mut AuthoritativeApplyResult,
     ) -> Result<(), StorageError> {
         let Some(kept) = &unsent.kept else {
@@ -1144,7 +1162,15 @@ impl Txn<'_> {
             time: kept.time,
             counter: Some(unsent.record.counter),
             left: &left,
-            refused: None,
+            refused: refused.as_ref().map(|failure| match failure {
+                Failure::Rejected { data } => {
+                    super::revision::Refused::of(Rejection::Rejected, data.as_ref())
+                }
+                Failure::LimitExceeded => super::revision::Refused::of(
+                    Rejection::Inadmissible(crate::types::Refusal::LimitExceeded),
+                    None,
+                ),
+            }),
         };
         let now = super::millis(self.store().clock.lock().next());
         let images = super::revision::Images::new(&kept.images);

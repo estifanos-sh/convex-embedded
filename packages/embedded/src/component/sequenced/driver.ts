@@ -1,4 +1,5 @@
 import type { GenericActionCtx } from "convex/server";
+import { ConvexError } from "convex/values";
 
 import { LIMITS } from "../../lib/limits";
 import { internal } from "../_generated/api";
@@ -34,8 +35,10 @@ export interface Listed {
  * component handles (`Owed`), starts a term with its own. Any other failure of a batch is its
  * field's alone: the field runs again half as large, and a batch of one record that fails is that
  * record's own failure, which refuses it (`sequencer.reject`, docs/laws/fields.md, Refusal) and
- * moves the field past it. A refusal that itself fails leaves the record queued and out of the
- * term's lists, for the next term a wake starts. An action drives it rather than mutations
+ * moves the field past it, unless it lost to contention (Convex's optimistic concurrency failure),
+ * which is no failure of the record's. A contended record, and one whose refusal itself fails,
+ * rests: it stays queued and holds its field, which this term lists no further, for the next term
+ * a wake starts. An action drives it rather than mutations
  * rescheduling themselves: a scheduled mutation due a few milliseconds ahead can leave the
  * scheduler idle for five seconds (measured), and a batch's optimistic concurrency retries run in
  * the action's own call.
@@ -47,7 +50,10 @@ export class Driver {
   readonly #placing = new Map<string, Id<"queue">[]>();
   /** Fields whose batch failed: the list read while it ran lacks its records, so it lists again. */
   readonly #failed = new Set<string>();
-  /** Records whose refusal failed, left queued for the next term. */
+  /**
+   * Records left queued for the next term, each holding its field (`queued`): one whose batch of
+   * one lost to contention, or whose refusal failed.
+   */
   readonly #resting = new Set<Id<"queue">>();
   #started = 0;
   #known: Listing = [];
@@ -144,25 +150,48 @@ export class Driver {
    * A batch that failed placed nothing: it lost its optimistic concurrency retries, ran past
    * Convex's time limit, or a version of its text was refused (a document past Convex's size, or
    * the app's own versions function throwing). Its field runs again half as large, so a batch that
-   * cannot be placed shrinks to one record, whose failure is its own and refuses it; no other field
-   * waits on it. Dying here would leave the driver marked running with nothing driving it.
+   * cannot be placed shrinks to one record, whose failure is its own and refuses it, or, lost to
+   * contention, rests it; no other field waits on it. Dying here would leave the driver marked running with nothing driving it.
    */
   async #fail(field: string, batch: Id<"queue">[], limit: number, error: unknown): Promise<void> {
     console.error(`sequencer: a batch of ${batch.length} of ${field} failed`, error);
     const [only] = batch;
     if (Search.moved(error)) this.#refused = true;
-    else if (batch.length === 1 && only !== undefined) await this.#refuse(field, only);
+    else if (batch.length === 1 && only !== undefined && Driver.#contended(error))
+      this.#resting.add(only);
+    else if (batch.length === 1 && only !== undefined) await this.#refuse(field, only, error);
     else this.#limits.set(field, Math.max(1, Math.floor(limit / 2)));
     this.#failed.add(field);
     this.#running.delete(field);
     this.#placing.delete(field);
   }
 
-  async #refuse(field: string, id: Id<"queue">): Promise<void> {
+  /**
+   * Whether `error` is Convex's optimistic concurrency failure, its retries spent: contention, not
+   * the record's own failure, so the record rests for the next term rather than being refused.
+   * Matched on Convex's own wording as a part of the message (convex-backend
+   * `crates/errors/src/lib.rs` at a3099d84, `user_occ` and `OCC_ERROR_MSG`), as `Search` matches
+   * a moved handle; a release that rewords it refuses a contended record as its own failure.
+   */
+  static #contended(this: void, error: unknown): boolean {
+    if (!(error instanceof Error)) return false;
+    const message = error.message;
+    return (
+      message.includes("changed while this mutation was being run") ||
+      message.includes("this mutation changed while it was being run")
+    );
+  }
+
+  /**
+   * Refuse `id` with its batch's `error` as a push refuses a record whose handler threw
+   * (`EMBEDDED_REJECTED`, with the `ConvexError` data it threw, docs/laws/settlement.md, Origin).
+   */
+  async #refuse(field: string, id: Id<"queue">, failed: unknown): Promise<void> {
     try {
       await this.ctx.runMutation(internal.sequencer.reject, {
         field,
         id,
+        ...(failed instanceof ConvexError ? { data: failed.data } : {}),
         ...(this.handles === undefined ? {} : { handles: this.handles }),
       });
     } catch (error) {
@@ -179,7 +208,8 @@ export class Driver {
     try {
       return await this.ctx.runQuery(internal.sequencer.queued, {
         limit: LIMITS.sequencerBatch,
-        after: [...this.#placing.values()].flat().concat([...this.#resting]),
+        after: [...this.#placing.values()].flat(),
+        resting: [...this.#resting],
       });
     } catch (error) {
       console.error("sequencer: listing the queues failed", error);
@@ -221,7 +251,7 @@ export class Driver {
         // A record queued before the stop is in this list; one queued after it wakes a driver. A
         // list that failed may have missed one, so the driver resumes.
         const left = await ctx
-          .runQuery(internal.sequencer.queued, { limit: 1, after: [...this.#resting] })
+          .runQuery(internal.sequencer.queued, { limit: 1, after: [], resting: [...this.#resting] })
           .catch(() => undefined);
         if (left?.listing.length === 0 || (left !== undefined && left.term !== term)) return;
         if (!(await ctx.runMutation(internal.sequencer.resume, { term }))) return;

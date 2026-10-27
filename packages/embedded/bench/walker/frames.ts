@@ -364,6 +364,7 @@ export async function frames(): Promise<string[]> {
     writer: Writer.deployment(),
     counter: 79,
     headOf: { writer, counter: 7 },
+    refused: { kind: "rejected", data: "no" },
     root: new Uint8Array(32).fill(9),
     resolved: [
       new Canonical([], {
@@ -464,6 +465,7 @@ export async function frames(): Promise<string[]> {
           writer: Writer.deployment(),
           counter: 80,
           headOf: undefined,
+          refused: undefined,
           root: new Uint8Array(32).fill(8),
           resolved: forms.map((form, at) => new Canonical(path(at + 1), form)),
         }),

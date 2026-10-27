@@ -154,6 +154,18 @@ pub struct Record {
     pub fields: Vec<Write>,
 }
 
+/// Why the sequencer refused a record it placed as a Head that writes nothing
+/// (docs/laws/fields.md, Refusal), as the record's revision names it: the deployment's error
+/// (`EMBEDDED_REJECTED`, with the `ConvexError` data it threw), or Convex's limit
+/// (`EMBEDDED_INADMISSIBLE` `limitExceeded`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Failure {
+    Rejected { data: Option<Value> },
+    LimitExceeded,
+}
+
+const FAILURES: u64 = 2;
+
 /// One canonical entry: its seq, the record it names (a replica's when it merged, the
 /// deployment's otherwise), the record a Head entry was written for (`head_of`: its writer and
 /// counter), the visible root after it, and its ops.
@@ -163,6 +175,8 @@ pub struct Entry {
     pub writer: Writer,
     pub counter: u64,
     pub head_of: Option<(Writer, u64)>,
+    /// Why the record `head_of` names was refused: carried by a Head entry alone.
+    pub refused: Option<Failure>,
     /// The field's view root after the entry: carried by a batch's last entry alone, where every
     /// feed answer page ends.
     pub root: Option<[u8; 32]>,
@@ -666,8 +680,9 @@ impl Record {
 }
 
 impl Entry {
-    /// `u64(seq) writer u64(counter) opt(writer[17] u64(counter)) opt(root) count op*`, its writer
-    /// and its ops' ids one message's; a Head's owner is spelled whole, apart from them.
+    /// `u64(seq) writer u64(counter) opt(writer[17] u64(counter) opt(failure)) opt(root) count
+    /// op*`, `failure := 0x00 opt(value) | 0x01`, its writer and its ops' ids one message's; a
+    /// Head's owner is spelled whole, apart from them.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Bytes::new();
@@ -678,6 +693,13 @@ impl Entry {
         out.option(self.head_of.as_ref(), &mut |out, (writer, counter)| {
             out.raw(&writer.0);
             out.u64(*counter);
+            out.option(self.refused.as_ref(), &mut |out, failure| match failure {
+                Failure::Rejected { data } => {
+                    out.byte(0);
+                    write_value(out, data.as_ref());
+                }
+                Failure::LimitExceeded => out.byte(1),
+            });
         });
         out.option(self.root.as_ref(), &mut |out, root| out.raw(root));
         out.count(self.resolved.len());
@@ -693,8 +715,19 @@ impl Entry {
         let seq = read_u64(&mut reader)?;
         let writer = ids.read_writer(&mut reader)?;
         let counter = read_u64(&mut reader)?;
-        let head_of = reader
-            .option(&mut |reader| Ok((Writer(reader.array::<WRITER>()?), read_u64(reader)?)))?;
+        let mut refused = None;
+        let head_of = reader.option(&mut |reader| {
+            let of = (Writer(reader.array::<WRITER>()?), read_u64(reader)?);
+            refused = reader.option(&mut |reader| {
+                Ok(match reader.tag(FAILURES)? {
+                    0 => Failure::Rejected {
+                        data: read_value(reader)?,
+                    },
+                    _ => Failure::LimitExceeded,
+                })
+            })?;
+            Ok(of)
+        })?;
         let root = reader.option(&mut |reader| reader.array::<32>())?;
         let count = reader.count()?;
         let mut resolved = Vec::with_capacity(count.min(1024));
@@ -707,6 +740,7 @@ impl Entry {
             writer,
             counter,
             head_of,
+            refused,
             root,
             resolved,
         })

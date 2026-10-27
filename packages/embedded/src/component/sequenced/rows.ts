@@ -1,6 +1,12 @@
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Writer } from "../../sequence/id";
-import { decodeEntry, decodeResolved, encodeEntry, resolvedBytes } from "../../sequence/op";
+import {
+  decodeEntry,
+  decodeResolved,
+  encodeEntry,
+  type Failure,
+  resolvedBytes,
+} from "../../sequence/op";
 import { Edit, type Op } from "../../sequence/v2/ops";
 import { Bytes } from "./bytes";
 import type { Placing, Row } from "./fields";
@@ -24,12 +30,29 @@ export class Rows {
     );
   }
 
+  /** Why a record whose placement alone crosses a Convex limit, or no log page can hold, is refused. */
+  static readonly limited: Failure = { kind: "limitExceeded" };
+
   /**
-   * `record` refused at `seq`, for crossing a Convex limit or for a row no log page can hold: a
-   * Head entry of its Head writer that writes nothing, so its writer's branch holds none of it and
-   * its device archives its version.
+   * `record` refused at `seq` for `failure`: a Head entry of its Head writer that writes nothing
+   * and names the failure, so its writer's branch holds none of it and its device archives its
+   * version under that code. A row whose failure's data the log page cannot hold (`fits`, Convex's
+   * document size) is refused `limitExceeded` without it, so no data keeps a record queued.
    */
-  static refused(this: void, record: Placing, seq: number): Row {
+  static refused(
+    this: void,
+    record: Placing,
+    seq: number,
+    failure: Failure,
+    fits: (row: Row) => boolean,
+  ): Row {
+    const row = Rows.#refused(record, seq, failure);
+    return failure.kind === "limitExceeded" || fits(row)
+      ? row
+      : Rows.#refused(record, seq, Rows.limited);
+  }
+
+  static #refused(this: void, record: Placing, seq: number, failure: Failure): Row {
     const writer = new Writer(Bytes.of(record.writer));
     const author = Writer.head(writer, record.counter);
     const headOf = { writer, counter: record.counter };
@@ -38,6 +61,7 @@ export class Rows {
       writer: author,
       counter: 0,
       headOf,
+      refused: failure,
       root: undefined,
       resolved: [],
     });
@@ -64,6 +88,7 @@ export class Rows {
       writer,
       counter: 0,
       headOf: undefined,
+      refused: undefined,
       root: undefined,
       resolved: [...ops],
     });
